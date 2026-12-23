@@ -39,14 +39,14 @@ struct GAIA_API Automation {
     bool checked = false;
     std::int64_t failures = 0;
     std::string lastAlert;
+    std::string sessionId;  // the GAIA app chat it was asked for in; its messages land there
 
     bool repeats() const { return everySeconds > 0; }
 };
 
-/// The approval card's note on a reminder while Discord isn't paired; the Agent UI
-/// translates it by this exact text (webui components/riskNote.ts).
-inline constexpr const char* kUndeliveredNote =
-    "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+/// The approval card's note on an automation asked for in a terminal while Discord isn't paired.
+inline constexpr const char* kDesktopAppOnlyNote =
+    "This shows up in the GAIA desktop app, not in this terminal. If the app is closed, it shows the next time you open it.";
 
 class GAIA_API AutomationStore {
 public:
@@ -75,6 +75,7 @@ public:
         bool alert = false;
         std::string quiet;
         std::string days;
+        std::string sessionId;
     };
 
     struct EditRequest {
@@ -121,6 +122,9 @@ public:
     /// Override how trigger trial checks run (used in unit tests).
     void setCheckRunner(CheckRunner runner);
 
+    /// The GAIA app chat the tools run in, saved with each automation they create; "" outside the app.
+    void setChatSession(std::string sessionId) { chatSession_ = std::move(sessionId); }
+
     static std::string formatInterval(std::int64_t seconds);
     static std::string formatLocalTime(double epoch);
     static std::string formatShortWhen(double epoch, double nowEpoch);
@@ -148,8 +152,8 @@ public:
     /// pause_automation, resume_automation, remove_automation.
     void registerTools(ToolRegistry& registry);
 
-    /// Whether anything can deliver an automation now: Discord is paired.
-    bool delivers() const;
+    /// Whether automations also reach the user's Discord DM: Discord is paired.
+    bool reachesDiscord() const;
 
 private:
     std::string resolvePath() const;
@@ -161,6 +165,7 @@ private:
 
     std::string path_;
     CheckRunner checkRunner_;
+    std::string chatSession_;
 };
 
 }  // namespace gaia

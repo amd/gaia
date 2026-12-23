@@ -1418,10 +1418,6 @@
     overflow-wrap: anywhere;
 }
 
-.automation-messaging {
-    align-self: flex-start;
-}
-
 /* Add skills from a link */
 .skill-link-form,
 .skill-link-head,

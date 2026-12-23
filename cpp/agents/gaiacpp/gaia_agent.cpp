@@ -111,6 +111,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     }
     if (options_.automations) {
         automations_ = std::make_unique<AutomationStore>(options_.automationsPath);
+        automations_->setChatSession(options_.sessionId);
     }
     if (options_.documents) {
         EmbedFunction embed;
@@ -1684,8 +1685,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
                       "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
                       "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
-                      "at, and say. If create_automation notes that Discord is not connected yet, mention that "
-                      "automations deliver through Discord under Settings > Messaging.")
+                      "at, and say. They arrive in the GAIA desktop app; say so in the words create_automation returns.")
                 : std::string()) +
            (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
                 ? std::string(
@@ -1762,8 +1762,8 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
-    if (automations_->delivers()) return "";
-    return kUndeliveredNote;
+    if (automations_->reachesDiscord()) return "";
+    return kDesktopAppOnlyNote;
 }
 
 namespace {
@@ -3562,6 +3562,19 @@ std::optional<std::string> extractPrecedingPath(const std::string& prose, size_t
     return std::nullopt;
 }
 
+// "No `report.md` was created": a negator right before the path denies the save.
+bool isNegatedPath(const std::string& prose, const std::string& path, size_t before) {
+    static const std::regex negator(
+        R"((?:^|[^\w'-])(?:no|not\s+(?:a|any|the)|never\s+(?:a|any))\s+(?:(?:file|output)\s+)?$)",
+        std::regex::icase);
+    size_t pathStart = prose.rfind(path, before);
+    if (pathStart == std::string::npos) return false;
+    while (pathStart > 0 && std::string("`\"'*(").find(prose[pathStart - 1]) != std::string::npos) --pathStart;
+    size_t lineStart = pathStart;
+    while (lineStart > 0 && std::string("\n.!?:;").find(prose[lineStart - 1]) == std::string::npos) --lineStart;
+    return std::regex_search(prose.substr(lineStart, pathStart - lineStart), negator);
+}
+
 }  // namespace
 
 std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
@@ -3600,6 +3613,7 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
         const size_t vEnd = vStart + static_cast<size_t>(it->length(0));
         if (isThirdPartyAgentAfterPassive(prose, vEnd)) continue;
         if (auto p = extractPrecedingPath(prose, vStart)) {
+            if (isNegatedPath(prose, *p, vStart)) continue;
             if (!isLibraryName(*p) && std::find(out.begin(), out.end(), *p) == out.end()) out.push_back(std::move(*p));
         }
     }

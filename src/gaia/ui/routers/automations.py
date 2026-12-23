@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings → Automations: list, pause, resume and remove what GAIA runs on its own.
+"""Settings → Automations: what GAIA runs on its own, and what that told the user.
 
 Reads and writes the same store as ``gaia automation`` (``gaia.automations.
 store``), so the app, the terminal and chat always show the same list. A
@@ -17,12 +17,11 @@ from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 
 from gaia.automations import files, store
-from gaia.logger import get_logger
 
+from ..database import ChatDatabase
+from ..dependencies import get_db
 from ..models import WireModel
 from ..security import require_local_pc, require_ui_header
-
-log = get_logger(__name__)
 
 router = APIRouter(
     prefix="/api/automations",
@@ -55,10 +54,35 @@ class AutomationRow(WireModel):
 
 
 class AutomationList(WireModel):
-    """Every automation; ``delivers`` is null when Discord's state can't be read."""
-
     automations: List[AutomationRow]
-    delivers: Optional[bool]
+
+
+class AutomationDeliveryRow(WireModel):
+    """One message an automation delivered in the app."""
+
+    id: str
+    name: str
+    #: One of ``store.KINDS``; "" for a notice from GAIA itself.
+    kind: str
+    text: str
+    due_at: float
+    delivered_at: float
+    late: bool
+    failed: bool
+    #: The chat it is a message in; null when it is a notification.
+    session_id: Optional[str]
+    announced: bool
+    read: bool
+
+
+class AutomationDeliveryList(WireModel):
+    deliveries: List[AutomationDeliveryRow]
+
+
+class DeliveryMarked(WireModel):
+    """``first`` is false when it was marked before, e.g. by another window."""
+
+    first: bool
 
 
 def _row(item: store.Automation) -> Dict[str, Any]:
@@ -83,16 +107,36 @@ def _row(item: store.Automation) -> Dict[str, Any]:
     }
 
 
-def _delivers() -> Optional[bool]:
-    """Whether a paired Discord DM would receive what these send; None when
-    the Discord state can't be read, so the app says it couldn't check."""
-    from gaia.messaging.discord import state
+_MARKS = {"announce": "announced", "read": "read", "dismiss": "dismissed"}
 
-    try:
-        return state.load_config().paired
-    except files.StateFileError as e:
-        log.warning("Discord state unreadable, so delivery is unknown: %s", e)
-        return None
+
+@router.get(
+    "/deliveries",
+    response_model=AutomationDeliveryList,
+    response_model_exclude_unset=True,
+)
+def list_deliveries(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
+    fields = AutomationDeliveryRow.model_fields
+    return {
+        "deliveries": [
+            {k: v for k, v in row.items() if k in fields}
+            for row in db.automation_deliveries()
+        ]
+    }
+
+
+@router.post(
+    "/deliveries/{delivery_id}/{mark}",
+    dependencies=[Depends(require_ui_header)],
+    response_model=DeliveryMarked,
+    response_model_exclude_unset=True,
+)
+def mark_delivery(
+    delivery_id: str,
+    mark: Literal["announce", "read", "dismiss"],
+    db: ChatDatabase = Depends(get_db),
+) -> Dict[str, Any]:
+    return {"first": db.mark_automation_delivery(delivery_id, _MARKS[mark])}
 
 
 def _load():
@@ -105,7 +149,7 @@ def _load():
 @router.get("", response_model=AutomationList, response_model_exclude_unset=True)
 def list_automations() -> Dict[str, Any]:
     items = _load()
-    return {"automations": [_row(a) for a in items], "delivers": _delivers()}
+    return {"automations": [_row(a) for a in items]}
 
 
 @router.post(

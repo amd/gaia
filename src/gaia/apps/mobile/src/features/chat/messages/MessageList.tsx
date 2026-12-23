@@ -11,6 +11,7 @@ import { describeError, useT } from '@/i18n/useT';
 import { ErrorState, List, ListSkeleton, Stack } from '@/ui';
 
 import { AssistantBubble } from './AssistantBubble';
+import { AutomationBubble } from './AutomationBubble';
 import { JumpButton } from './JumpButton';
 import { registerJumpToMessage } from './jumpToMessage';
 import { UserBubble } from './UserBubble';
@@ -32,7 +33,7 @@ export function MessageListView({ messages, loading = false, error, onRetry, liv
     const t = useT();
     const { listRef, following, showJump, onScroll, jumpToBottom } = useFollowScroll<Message>();
     const latency = useMemo(() => latencyByMessage(messages), [messages]);
-    const shown = useMemo(() => messages.filter((m) => m.role !== 'system').reverse(), [messages]);
+    const shown = useMemo(() => messages.filter((m) => m.role !== 'system' || m.automation).reverse(), [messages]);
 
     const bringIntoView = useCallback(
         (index: number) => listRef.current?.scrollToIndex({ index, viewPosition: 0.5, animated: true }),
@@ -61,7 +62,9 @@ export function MessageListView({ messages, loading = false, error, onRetry, liv
                 data={shown}
                 keyExtractor={(m) => String(m.id)}
                 renderItem={({ item, index }) =>
-                    item.role === 'user' ? (
+                    item.automation ? (
+                        <AutomationBubble message={item} origin={item.automation} />
+                    ) : item.role === 'user' ? (
                         <UserBubble message={item} onCollapse={() => bringIntoView(index)} />
                     ) : (
                         <AssistantBubble

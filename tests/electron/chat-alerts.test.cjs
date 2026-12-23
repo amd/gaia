@@ -93,6 +93,14 @@ describe("chat banners", () => {
     expect(win.webContents.send).toHaveBeenCalledWith("tray:navigate", "session:abc");
   });
 
+  test("a banner with no chat opens the notifications when clicked", async () => {
+    const win = createMockWindow();
+    new NotificationService(win, null, null);
+    await electronMock.ipcMain.simulateInvoke("notification:show", { title: "Reminder", body: "Stretch" });
+    MockNotification.instances[0].emit("click");
+    expect(win.webContents.send).toHaveBeenCalledWith("tray:navigate", "notifications");
+  });
+
   test("refuses a malformed payload and reports no OS support", async () => {
     new NotificationService(createMockWindow(), null);
     await expect(electronMock.ipcMain.simulateInvoke("notification:show", { body: "x" })).rejects.toThrow(TypeError);

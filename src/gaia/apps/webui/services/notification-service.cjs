@@ -62,15 +62,16 @@ class NotificationService {
   // ── Chat alerts ──────────────────────────────────────────────────────
 
   /**
-   * Show an OS banner for a chat event. Clicking it focuses the window and
-   * opens that chat. Silent: the renderer plays the user's chosen sound.
+   * Show an OS banner. Clicking it focuses the window and opens its chat, or
+   * the notifications when it names none. Silent: the renderer plays the
+   * user's chosen sound.
    *
-   * @param {{title: string, body: string, sessionId: string}} payload
+   * @param {{title: string, body: string, sessionId?: string}} payload
    * @returns {boolean} false when the OS has no notification support.
    */
   showChatBanner(payload) {
-    if (!payload || typeof payload.title !== "string" || typeof payload.sessionId !== "string") {
-      throw new TypeError("notification:show expects {title, body, sessionId}");
+    if (!payload || typeof payload.title !== "string" || !["string", "undefined"].includes(typeof payload.sessionId)) {
+      throw new TypeError("notification:show expects {title, body, sessionId?}");
     }
     if (!Notification.isSupported()) {
       console.warn("[notif] OS notifications not supported on this platform");
@@ -87,7 +88,7 @@ class NotificationService {
       if (this.mainWindow.isMinimized()) this.mainWindow.restore();
       this.mainWindow.show();
       this.mainWindow.focus();
-      this._sendToRenderer("tray:navigate", `session:${payload.sessionId}`);
+      this._sendToRenderer("tray:navigate", payload.sessionId ? `session:${payload.sessionId}` : "notifications");
     });
     osNotif.show();
     return true;
