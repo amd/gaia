@@ -42,6 +42,7 @@ struct StdioOptions {
     bool acceptEdits = false;  // file edits inside editRoots run without asking
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
+    bool reasoningDeltas = false;  // also send `reasoning` events (acp's thought chunks)
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
     bool memory = true;                  // false = the memory dump says memory is off
@@ -71,6 +72,10 @@ std::string cloudProviderOf(const std::string& modelId);
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
 /// tools natively, and the answer streams only when tool calls are native.
 void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
+
+/// Ids of the chat models this agent's server can run now.
+/// @throws std::runtime_error when its model list is unusable.
+json switchableChatModels(GaiaAgent& agent);
 
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();

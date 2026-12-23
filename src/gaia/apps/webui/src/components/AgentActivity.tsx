@@ -7,8 +7,6 @@ import {
     Wrench,
     ListChecks,
     AlertCircle,
-    CheckCircle2,
-    Loader2,
     Search,
     FileText,
     Terminal,
@@ -24,9 +22,6 @@ import {
     FolderLock,
     Brain,
     MessageCircleQuestionMark,
-    Circle,
-    CircleDot,
-    CircleStop,
     Sparkles,
     Link,
     AudioLines,
@@ -36,7 +31,6 @@ import {
     Bell,
     Calculator,
     Clock,
-    Hourglass,
     type LucideIcon,
 } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
@@ -60,6 +54,7 @@ import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
 import './AgentActivity.css';
+import { StatusRing, type RingStatus } from './StatusRing';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
 import { visibleName, markStrayDirection } from './CalendarApproval';
@@ -1168,14 +1163,14 @@ function StageList({ steps, stages, running, awaitingUser = false, moodHost = fa
     );
 }
 
+/** A plan's marks, in the same shapes the chat list uses. */
+export const PLAN_RING: Record<StageMark, RingStatus> = {
+    done: 'ready', running: 'working', waiting: 'needs', failed: 'failed', stopped: 'stopped', pending: 'idle',
+};
+
 /** A stage's mark: ticked, under way, waiting on the user, stopped short or not started. */
 function StageIcon({ status }: { status: StageMark }) {
-    if (status === 'done') return <CheckCircle2 size={14} className="plan-icon-done" />;
-    if (status === 'running') return <CircleDot size={14} className="stage-icon-running" />;
-    if (status === 'waiting') return <Hourglass size={14} className="stage-icon-waiting" />;
-    if (status === 'failed') return <AlertCircle size={14} className="plan-icon-failed" />;
-    if (status === 'stopped') return <CircleStop size={14} className="plan-icon-stopped" />;
-    return <Circle size={14} className="plan-icon-pending" />;
+    return <StatusRing status={status === 'running' ? 'current' : PLAN_RING[status]} />;
 }
 
 const STEPS_WINDOW_MIN_ROWS = 8;
@@ -1519,11 +1514,10 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, answere
 
 /** A folded line's mark: an error or a run where every call failed, a step the user declined, where it stopped, else a check. */
 function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean }) {
-    if (rows.some(isTurnError)) return <AlertCircle size={13} className="agent-icon-error" />;
-    if (allCallsFailed(rows)) return <AlertCircle size={13} className="flow-tool-icon is-error" />;
-    if (rows.some(declinedCall)) return <Ban size={13} className="flow-steps-done" />;
-    if (stopped) return <CircleStop size={13} className="flow-steps-done" />;
-    return <CheckCircle2 size={13} className="flow-steps-done" />;
+    if (rows.some(isTurnError) || allCallsFailed(rows)) return <StatusRing status="failed" size={14} />;
+    if (rows.some(declinedCall)) return <Ban size={14} className="flow-steps-done" />;
+    // Finished work is not news: its check stays grey.
+    return <span className="flow-steps-done"><StatusRing status={stopped ? 'stopped' : 'ready'} size={14} /></span>;
 }
 
 /** While the turn runs, one line: what it is doing now and for how long, opening to the steps so far. */
@@ -1931,11 +1925,7 @@ const PLAN_STATUS_LABEL: Record<PlanItemStatus, MessageKey> = {
 };
 
 function PlanStatusIcon({ status }: { status?: PlanItemStatus }) {
-    if (status === 'done') return <CheckCircle2 size={13} className="plan-icon-done" />;
-    if (status === 'running') return <Loader2 size={13} className="flow-tool-spinner" />;
-    if (status === 'failed') return <AlertCircle size={13} className="plan-icon-failed" />;
-    if (status === 'stopped') return <CircleStop size={13} className="plan-icon-stopped" />;
-    return <Circle size={13} className="plan-icon-pending" />;
+    return <StatusRing status={status === 'running' ? 'current' : PLAN_RING[status ?? 'pending']} size={14} />;
 }
 
 /** The plan as a checklist: each step done, running, failed or not started. */

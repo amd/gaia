@@ -1,9 +1,9 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, Hash, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
+import { Copy, Hash, Pencil, Pin, PinOff, Shapes, Trash2 } from 'lucide-react';
 import { useEscapeLayer } from '../hooks/useEscapeToClose';
 import { useT } from '../i18n/useT';
 import type { Session } from '../types';
@@ -14,6 +14,7 @@ interface SessionRowMenuItemsProps {
     session: Session;
     variant: 'popover' | 'context';
     onRename: () => void;
+    onChangeIcon: () => void;
     onPin: () => void;
     onCopyId: () => void;
     onCopyTitle: () => void;
@@ -24,6 +25,7 @@ export function SessionRowMenuItems({
     session,
     variant,
     onRename,
+    onChangeIcon,
     onPin,
     onCopyId,
     onCopyTitle,
@@ -38,6 +40,10 @@ export function SessionRowMenuItems({
             <button type="button" role={itemRole} className="popover-item" onClick={onRename}>
                 <Pencil size={iconSize} aria-hidden="true" />
                 <span>{t('row.rename')}</span>
+            </button>
+            <button type="button" role={itemRole} className="popover-item" onClick={onChangeIcon}>
+                <Shapes size={iconSize} aria-hidden="true" />
+                <span>{t('chatIcon.change')}</span>
             </button>
             <button type="button" role={itemRole} className="popover-item" onClick={onPin}>
                 {session.pinned ? <PinOff size={iconSize} aria-hidden="true" /> : <Pin size={iconSize} aria-hidden="true" />}
@@ -76,37 +82,12 @@ export function SessionRowMenuItems({
     );
 }
 
-interface SessionContextMenuProps {
-    session: Session;
-    x: number;
-    y: number;
-    returnFocusTo: HTMLElement | null;
-    onClose: () => void;
-    onRename: () => void;
-    onPin: () => void;
-    onCopyId: () => void;
-    onCopyTitle: () => void;
-    onDelete: () => void;
-}
-
-export function SessionContextMenu({
-    session,
-    x,
-    y,
-    returnFocusTo,
-    onClose,
-    onRename,
-    onPin,
-    onCopyId,
-    onCopyTitle,
-    onDelete,
-}: SessionContextMenuProps) {
-    const t = useT();
-    const menuRef = useRef<HTMLDivElement>(null);
+/** Where a menu opened at (x, y) goes so all of it stays in the window. */
+export function useMenuPlacement(ref: RefObject<HTMLElement | null>, x: number, y: number): { left: number; top: number } {
     const [pos, setPos] = useState<{ left: number; top: number }>({ left: x, top: y });
 
     useLayoutEffect(() => {
-        const el = menuRef.current;
+        const el = ref.current;
         if (!el) return;
         const vw = window.innerWidth;
         const vh = window.innerHeight;
@@ -125,7 +106,40 @@ export function SessionContextMenu({
             left: Math.min(Math.max(rawLeft, EDGE_GAP), maxLeft),
             top: Math.min(Math.max(rawTop, EDGE_GAP), maxTop),
         });
-    }, [x, y, session.id]);
+    }, [ref, x, y]);
+    return pos;
+}
+
+interface SessionContextMenuProps {
+    session: Session;
+    x: number;
+    y: number;
+    returnFocusTo: HTMLElement | null;
+    onClose: () => void;
+    onRename: () => void;
+    onChangeIcon: () => void;
+    onPin: () => void;
+    onCopyId: () => void;
+    onCopyTitle: () => void;
+    onDelete: () => void;
+}
+
+export function SessionContextMenu({
+    session,
+    x,
+    y,
+    returnFocusTo,
+    onClose,
+    onRename,
+    onChangeIcon,
+    onPin,
+    onCopyId,
+    onCopyTitle,
+    onDelete,
+}: SessionContextMenuProps) {
+    const t = useT();
+    const menuRef = useRef<HTMLDivElement>(null);
+    const pos = useMenuPlacement(menuRef, x, y);
 
     useEscapeLayer(true);
 
@@ -203,6 +217,7 @@ export function SessionContextMenu({
                 session={session}
                 variant="context"
                 onRename={onRename}
+                onChangeIcon={onChangeIcon}
                 onPin={onPin}
                 onCopyId={onCopyId}
                 onCopyTitle={onCopyTitle}
