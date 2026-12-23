@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Optional
 
 from gaia.automations import files
+from gaia.daemon.instance import pid_alive
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -53,20 +54,6 @@ def _locked():
     return file_lock(path())
 
 
-def _alive(pid: int) -> bool:
-    import psutil
-
-    try:
-        return psutil.Process(pid).status() not in (
-            psutil.STATUS_ZOMBIE,
-            psutil.STATUS_DEAD,
-        )
-    except psutil.NoSuchProcess:
-        return False
-    except psutil.AccessDenied:
-        return True
-
-
 def _read() -> Optional[Lease]:
     data = files.read_json(path(), "Delete it; the next tick writes a new one.")
     if data is None:
@@ -91,7 +78,7 @@ def holder(now: Optional[float] = None) -> Optional[Lease]:
 
 
 def _free(lease: Lease, now: float) -> bool:
-    return now - lease.at > STALE_SECONDS or not _alive(lease.pid)
+    return now - lease.at > STALE_SECONDS or not pid_alive(lease.pid)
 
 
 def claim(owner: str, now: Optional[float] = None, pid: Optional[int] = None) -> bool:
