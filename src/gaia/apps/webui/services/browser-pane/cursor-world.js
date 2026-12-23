@@ -62,10 +62,10 @@
       position:fixed;
       box-sizing:border-box;
       pointer-events:none;
-      border:2px solid rgba(212,180,126,.92);
-      background:rgba(212,180,126,.11);
+      border:2px solid rgba(69,200,222,.92);
+      background:rgba(69,200,222,.11);
       border-radius:8px;
-      box-shadow:0 0 0 3px rgba(212,180,126,.22),0 0 16px rgba(212,180,126,.28);
+      box-shadow:0 0 0 3px rgba(69,200,222,.22),0 0 16px rgba(69,200,222,.28);
       opacity:0;
       transition:opacity 180ms ease,left 220ms cubic-bezier(.22,1,.36,1),top 220ms cubic-bezier(.22,1,.36,1),width 220ms cubic-bezier(.22,1,.36,1),height 220ms cubic-bezier(.22,1,.36,1);
     }
@@ -79,7 +79,7 @@
       margin-left:-4px;
       margin-top:-4px;
       border-radius:50%;
-      background:radial-gradient(circle,rgba(246,201,118,.9) 0%,rgba(212,180,126,.35) 60%,rgba(212,180,126,0) 100%);
+      background:radial-gradient(circle,rgba(122,222,236,.9) 0%,rgba(69,200,222,.35) 60%,rgba(69,200,222,0) 100%);
       pointer-events:none;
       opacity:0;
       will-change:transform,opacity;
@@ -95,9 +95,9 @@
       height:34px;
       margin-left:-17px;
       margin-top:-17px;
-      border:2px solid rgba(246,201,118,.95);
-      background:rgba(212,180,126,.20);
-      box-shadow:0 0 12px rgba(246,201,118,.45);
+      border:2px solid rgba(122,222,236,.95);
+      background:rgba(69,200,222,.20);
+      box-shadow:0 0 12px rgba(122,222,236,.45);
       transform:scale(.3);
     }
     .ripple-inner{
@@ -172,7 +172,7 @@
       display:block;
       width:24px;
       height:24px;
-      filter:drop-shadow(0 0 9px rgba(212,180,126,.62)) drop-shadow(0 3px 6px rgba(0,0,0,.48));
+      filter:drop-shadow(0 0 9px rgba(69,200,222,.62)) drop-shadow(0 3px 6px rgba(0,0,0,.48));
     }
     .pill{
       display:inline-flex;
@@ -189,7 +189,7 @@
       font:600 11.5px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
       letter-spacing:.01em;
       box-shadow:0 6px 20px rgba(0,0,0,.45),0 0 14px rgba(69,200,222,.16),inset 0 1px 0 rgba(255,255,255,.08);
-      border:1px solid rgba(212,180,126,.38);
+      border:1px solid rgba(69,200,222,.38);
       white-space:nowrap;
       max-width:250px;
       overflow:hidden;
@@ -302,15 +302,15 @@
   const pointerSvg = svg("svg", { class: "pointer", width: "24", height: "24", viewBox: "0 0 24 24", fill: "none", "aria-hidden": "true" }, [
     svg("defs", {}, [
       svg("linearGradient", { id: "gaia-ptr-grad", x1: "4", y1: "3", x2: "19", y2: "20", gradientUnits: "userSpaceOnUse" }, [
-        svg("stop", { offset: "0%", "stop-color": "#F8D286" }),
-        svg("stop", { offset: "55%", "stop-color": "#E5B567" }),
-        svg("stop", { offset: "100%", "stop-color": "#C89446" }),
+        svg("stop", { offset: "0%", "stop-color": "#7ADEEC" }),
+        svg("stop", { offset: "55%", "stop-color": "#2FA9BD" }),
+        svg("stop", { offset: "100%", "stop-color": "#0F7382" }),
       ]),
     ]),
     svg("path", {
       d: "M4.5 3.2L19.6 10.9C20.2 11.2 20.1 12.1 19.4 12.3L13.1 13.8L10.3 19.9C10.0 20.6 9.0 20.5 8.8 19.8L4.0 4.1C3.8 3.5 4.0 2.9 4.5 3.2Z",
       fill: "url(#gaia-ptr-grad)",
-      stroke: "#FFF9EC",
+      stroke: "#FFFFFF",
       "stroke-width": "1.65",
       "stroke-linejoin": "round",
     }),
@@ -522,7 +522,7 @@
       return true;
     }
 
-    // Smooth quadratic Bezier arc with gentle perpendicular curve + fading gold comet trail.
+    // Smooth quadratic Bezier arc with gentle perpendicular curve + fading comet trail.
     const nx = -dy / dist;
     const ny = dx / dist;
     const arc = Math.min(28, Math.max(10, dist * 0.14)) * (dx >= 0 ? -1 : 1);
