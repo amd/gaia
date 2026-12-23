@@ -7,6 +7,7 @@ import type { IndexJob, IndexJobFile } from '../types';
 import { useT } from '../i18n/useT';
 import type { Translate } from '../i18n/translator';
 import { isolate, type MessageKey } from '../i18n/registry';
+import { localizeDiskFull } from '../utils/diskFull.core';
 import { splitFailureReason } from '../utils/documentLibrary.core';
 import { StatusEyes } from './StatusEyes';
 
@@ -75,7 +76,7 @@ export function folderFileReason(t: Translate, file: IndexJobFile): string | nul
     if (file.state !== 'failed') return null;
     const key = file.error_kind ? FOLDER_FAILURE_REASONS[file.error_kind] : undefined;
     if (key) return t(key, { name: file.file.split('/').pop() ?? file.file });
-    return file.error ? splitFailureReason(file.error).summary : null;
+    return file.error ? splitFailureReason(localizeDiskFull(t, file.error)).summary : null;
 }
 
 const SETTLED = new Set(['done', 'failed', 'cancelled']);

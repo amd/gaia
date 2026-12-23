@@ -2055,6 +2055,14 @@ class ChatDatabase:
         now = self._now()
         picked_json = json.dumps(page_elements) if page_elements else None
         with self._transaction():
+            # A resend a full disk kept from saving never ended: this turn's
+            # answer must not count as its own and drop what it set aside.
+            for turn in self._conn.execute(
+                "SELECT question_id FROM unfinished_turns "
+                "WHERE session_id = ? AND owner = ?",
+                (session_id, current_owner()),
+            ).fetchall():
+                self._settle_replaced(turn["question_id"], False)
             cursor = self._conn.execute(
                 "INSERT INTO messages (session_id, role, content, created_at, page_elements) "
                 "VALUES (?, 'user', ?, ?, ?)",

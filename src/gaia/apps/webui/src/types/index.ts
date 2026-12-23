@@ -582,6 +582,8 @@ export interface Message {
     page_elements?: PageElementWire[] | null;
     /** Notices from adding indexed files to the document library. */
     libraryNotices?: string[];
+    /** Client-side: why the server couldn't save this reply (`done.not_saved`), so it is only on this screen. */
+    notSaved?: string;
     /** Set when an automation posted this message, rather than a turn. */
     automation?: AutomationOrigin | null;
 }
