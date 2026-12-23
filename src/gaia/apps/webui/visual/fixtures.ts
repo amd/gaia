@@ -468,6 +468,8 @@ const ROUTES: Record<string, unknown> = {
     // Installed, so no screen shows the "GAIA agent isn't installed" notice unless its test asks.
     'GET /agents': { agents: [{ id: 'gaia', name: 'GAIA', description: '', source: 'installed', conversation_starters: [], models: [] }], total: 1 },
     'GET /connectors': { connectors: [] },
+    // Settings can ask for this in the background from any page.
+    'GET /connectors/agent-mcps': { agent_mcps: [] },
     'GET /memory/settings': { memory_enabled: true },
     // Nobody has chosen, as on a fresh install.
     'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
