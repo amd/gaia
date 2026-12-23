@@ -55,6 +55,9 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 	private _emittedTextToolCallKeys = new Set<string>();
 	private _emittedTextToolCallIds = new Set<string>();
 
+	/** VS Code's name for each tool, by the name it was sent under. */
+	private _toolNames: Map<string, string> | undefined;
+
 	/** Buffer for handling control tokens that might be split across streaming chunks. */
 	private _controlTokenBuffer = "";
 
@@ -274,7 +277,9 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 		try {
 			const baseUrl = await this.getServerUrl();
 
-            const openaiMessages = convertMessages(messages);
+            const toolConfig = convertTools(options);
+            this._toolNames = toolConfig.toolNames;
+            const openaiMessages = convertMessages(messages, toolConfig.toolNames);
 
 			// Inject workspace information if available and not already present
 			const workspaceFolders = vscode.workspace.workspaceFolders;
@@ -300,8 +305,6 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
 			console.log("[GAIA Model Provider] Converted to OpenAI messages:", JSON.stringify(openaiMessages, null, 2));
 
 			validateRequest(messages);
-
-            const toolConfig = convertTools(options);
 
         if (options.tools && options.tools.length > 128) {
             throw new Error("Cannot have more than 128 tools per request.");
@@ -842,7 +845,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
         }
         this._emittedTextToolCallKeys.add(key);
         const id = `tct_${Math.random().toString(36).slice(2, 10)}`;
-        progress.report(new vscode.LanguageModelToolCallPart(id, name, parsed.value));
+        progress.report(new vscode.LanguageModelToolCallPart(id, this._toolNames?.get(name) ?? name, parsed.value));
         return true;
     }
 
@@ -888,7 +891,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
             const canonical = JSON.stringify(parameters);
             this._emittedTextToolCallKeys.add(`${buf.name}:${canonical}`);
         } catch { /* ignore */ }
-        progress.report(new vscode.LanguageModelToolCallPart(id, buf.name, parameters));
+        progress.report(new vscode.LanguageModelToolCallPart(id, this._toolNames?.get(buf.name) ?? buf.name, parameters));
         this._toolCallBuffers.delete(index);
         this._completedToolCallIndices.add(index);
     }
@@ -921,7 +924,7 @@ export class GaiaChatModelProvider implements LanguageModelChatProvider {
                 const canonical = JSON.stringify(parsed.value);
                 this._emittedTextToolCallKeys.add(`${name}:${canonical}`);
             } catch { /* ignore */ }
-            progress.report(new vscode.LanguageModelToolCallPart(id, name, parsed.value));
+            progress.report(new vscode.LanguageModelToolCallPart(id, this._toolNames?.get(name) ?? name, parsed.value));
             this._toolCallBuffers.delete(idx);
             this._completedToolCallIndices.add(idx);
         }

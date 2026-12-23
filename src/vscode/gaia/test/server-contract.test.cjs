@@ -26,6 +26,7 @@ Module._load = function(name, parent, main) {
     return name === 'vscode' ? vscode : originalLoad.call(this, name, parent, main);
 };
 const { GaiaChatModelProvider } = require('../out/provider');
+const { convertTools } = require('../out/utils');
 Module._load = originalLoad;
 
 const secrets = { get: async () => undefined };
@@ -106,6 +107,42 @@ test('status lines are decorated by event, and bookkeeping is hidden', async (t)
     ]);
     assert.equal(text, '🚀 Processing request...\n🔄 PLANNING: Creating or refining plan\n'
         + '🔧 Using tool: read_file\n⚠️ Warning: low memory\n\n✅ Completed in 2 steps\n\n');
+});
+
+test('tool schemas keep the types they declare', () => {
+    const { tools } = convertTools({ tools: [{ name: 'resize', description: '', inputSchema: {
+        type: 'object',
+        properties: { size: { type: 'number' }, width: { type: 'number' }, mode: { enum: ['fit', 'fill'] }, n: { type: 'integer' } },
+    } }] });
+    assert.deepEqual(tools[0].function.parameters.properties, {
+        size: { type: 'number' }, width: { type: 'number' }, mode: { enum: ['fit', 'fill'] }, n: { type: 'integer' },
+    });
+});
+
+test('every tool is sent under a distinct valid name', () => {
+    const names = ['my.tool', 'my_tool', 'my__tool', '1st', 'a'.repeat(70) + 'x', 'a'.repeat(70) + 'y'];
+    const { tools, toolNames } = convertTools({ tools: names.map((name) => ({ name, description: '' })) });
+    const sent = tools.map((tool) => tool.function.name);
+    assert.equal(new Set(sent).size, names.length);
+    for (const name of sent) { assert.match(name, /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/); }
+    assert.deepEqual(sent.map((name) => toolNames.get(name)), names);
+    assert.equal(sent[1], 'my_tool');
+    assert.equal(sent[2], 'my__tool');
+});
+
+test('a returned call names the tool VS Code offered, and history uses the sent name', async (t) => {
+    const tools = [{ name: 'my.tool', description: '' }];
+    const native = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'my_tool', arguments: '{}' } }] } }] };
+    const inText = chunk('<|tool_call_begin|>my_tool:0<|tool_call_argument_begin|>{"a":1}<|tool_call_end|>');
+    const messages = [
+        { role: 2, content: [new LanguageModelToolCallPart('c0', 'my.tool', {})] },
+        { role: 1, content: [{ callId: 'c0', content: [] }] },
+    ];
+    const { calls, sent, error } = await chat(t, [native, inText, STOP], { tools, messages });
+    assert.equal(error, undefined);
+    assert.deepEqual(calls.map((call) => call.name), ['my.tool', 'my.tool']);
+    assert.equal(sent.tools[0].function.name, 'my_tool');
+    assert.equal(sent.messages[0].tool_calls[0].function.name, 'my_tool');
 });
 
 test('advertised limits are the server\'s, and modest when it gives none', async (t) => {
