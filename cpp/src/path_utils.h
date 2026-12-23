@@ -170,7 +170,7 @@ inline bool isolated() {
     if (value != "1" && value != "true" && value != "yes" && value != "on") {
         throw std::runtime_error("GAIACPP_ISOLATED is \"" + value + "\", which is neither on nor off. Set it to 1 or 0.");
     }
-    if (normalize(envValue("GAIA_HOME")).empty() && normalize(envValue("GAIA_CONFIG_DIR")).empty()) {
+    if (normalize(envValue("GAIA_HOME")).empty()) {
         throw std::runtime_error("GAIACPP_ISOLATED needs GAIA_HOME: set GAIA_HOME to the folder that holds your app's "
                                  "own GAIA data.");
     }

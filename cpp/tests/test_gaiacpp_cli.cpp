@@ -3823,6 +3823,8 @@ TEST_F(GaiacppCli, IsolatedReadsSettingsAndSkillsFromGaiaHomeOnly) {
     env["GAIACPP_ISOLATED"] = "1";
     env["GAIA_HOME"] = "";
     refused("GAIACPP_ISOLATED needs GAIA_HOME");
+    env["GAIA_CONFIG_DIR"] = own.string();
+    refused("GAIACPP_ISOLATED needs GAIA_HOME");
 }
 
 // A user:password@ part in the model-server address authenticates requests and never reaches output.
