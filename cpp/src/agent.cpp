@@ -261,7 +261,7 @@ Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
     RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
-    lemonade_.setUsersServer(config.usersServer);
+    lemonade_.setUsersServer(config.usersServer, config.reloadBelowWindow);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = gaia::setting(gaia::Setting::BaseUrl);
@@ -408,7 +408,7 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     lemonade_.setBaseUrl(newConfig.baseUrl);
     lemonade_.setModel(newConfig.modelId);
     lemonade_.setContextSize(newConfig.contextSize);
-    lemonade_.setUsersServer(newConfig.usersServer);
+    lemonade_.setUsersServer(newConfig.usersServer, newConfig.reloadBelowWindow);
     lemonade_.setDebug(newConfig.debug);
 }
 
@@ -4520,8 +4520,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const LemonadeHealth h = lemonade_.healthCheck();
         const bool loaded = h.running && h.modelId == cfg.modelId;
         if (cfg.usersServer) {
-            // GAIA never reloads the user's model, so its window is the budget, larger or smaller.
-            cfg.loadedContextSize = loaded ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
+            // A model that stays loaded sets the budget, larger or smaller; one about to be reloaded gets contextSize.
+            const bool stays = loaded && !lemonade_.wouldReload(h.contextSize, cfg.contextSize);
+            cfg.loadedContextSize = stays ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
             std::lock_guard<std::mutex> lock(configMutex_);
             config_.loadedContextSize = cfg.loadedContextSize;  // helpers this turn starts size to it too
         } else if (loaded && h.contextSize > cfg.contextSize) {

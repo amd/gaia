@@ -1262,6 +1262,15 @@ Settings buildSettings(const Cli& cli) {
                       << " is your own Lemonade Server, so a model loaded there too small may be reloaded: "
                       << e.what() << '\n';
         }
+        // GAIA's own apps never name a server for their child, so a named one means another app hosts it.
+        const bool named = server.source == gaia::ServerSource::Flag || server.source == gaia::ServerSource::GaiaBaseUrlEnv ||
+                           server.source == gaia::ServerSource::SettingsFile ||
+                           (!appChild && server.source == gaia::ServerSource::LemonadeEnv && !gaiaServer.envKeyForeign);
+        // A guest on a server GAIA doesn't run reloads a model only for a window it can't work in or was asked for.
+        if (!s.cfg.usersServer && named && gaia::isSharedLemonade(s.cfg.baseUrl, gaiaServer)) {
+            s.cfg.usersServer = true;
+            s.cfg.reloadBelowWindow = windowGiven ? s.cfg.contextSize : gaia::kSmallestSharedWindow;
+        }
     }
     s.mcpConfig = mcpConfig;
     s.file = settingsFile;
