@@ -648,6 +648,35 @@ TEST(GaiaAgentTest, SystemInfoFiguresAreInRangeOnThisOs) {
     EXPECT_NEAR(diskUsed, (diskTotal - diskFree) / diskTotal * 100.0, 2.0) << r.dump();
 }
 
+// "Is dark mode on?" and "what is my time zone?" need no shell command, so no approval.
+TEST(GaiaAgentTest, SystemInfoReadsSettingsAndInstalledProgramsWhenAskedForThatSection) {
+    const auto tool = BashTools::systemInfo();
+    EXPECT_EQ(tool.policy, ToolPolicy::ALLOW);
+    const json settings = tool.callback({{"section", "settings"}});
+    EXPECT_EQ(settings.value("status", ""), "success") << settings.dump();
+    EXPECT_FALSE(settings.contains("memory_total_gb")) << "only the section asked for";
+    for (const char* name : {"system", "displays", "dark_mode", "power_plan", "default_browser", "time_zone", "language",
+                             "network", "wifi", "bluetooth"}) {
+        EXPECT_TRUE(settings.contains(name) || settings.value("note", "").find(name) != std::string::npos)
+            << name << " is neither reported nor named as missing: " << settings.dump();
+    }
+#ifdef _WIN32
+    ASSERT_TRUE(settings.contains("system")) << settings.dump();
+    EXPECT_EQ(settings["system"].value("name", "").rfind("Windows", 0), 0u) << settings.dump();
+    EXPECT_FALSE(settings.value("time_zone", "").empty()) << settings.dump();
+#endif
+
+    const json programs = tool.callback({{"section", "installed_programs"}});
+    if (programs.value("status", "") == "success") {
+        EXPECT_FALSE(programs["installed_programs"].empty());
+        EXPECT_LE(programs["installed_programs"].size(), 300u);
+    } else {
+        EXPECT_NE(programs.value("error", "").find("installed programs"), std::string::npos) << programs.dump();
+    }
+    EXPECT_EQ(tool.callback({{"section", "HKLM\\SAM"}}).value("status", ""), "error") << "a fixed list, never a path";
+    EXPECT_TRUE(tool.callback(json::object()).contains("memory_total_gb")) << "no section is the machine itself";
+}
+
 TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     Workdir w;
     bench::MockLlmServer mock;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "pc_settings.h"
 #include "text_util.h"
 #include "tool_limits.h"
 
@@ -679,7 +680,7 @@ ToolInfo BashTools::systemInfo(std::function<json()> hardwareInfo) {
     info.parameters = {};
     info.callback = [hardwareInfo = std::move(hardwareInfo)](const json& args) { return doSystemInfo(args, hardwareInfo); };
     info.policy = ToolPolicy::ALLOW;
-    return info;
+    return withPcSettings(std::move(info));
 }
 
 json BashTools::doSystemInfo(const json& /*args*/, const std::function<json()>& hardwareInfo) {
