@@ -689,6 +689,32 @@ TEST(HistoryFolding, AFlagshipSizedPromptInASmallWindowStillSummarizes) {
     }
 }
 
+TEST(HistoryFolding, AnAutomaticReplyFitsBesideALargePromptEvenWithoutSummaries) {
+    for (bool automatic : {false, true}) {
+        Rig rig;
+        useLongPrompt(rig, 34000, 16384);
+        auto cfg = rig.agent->config();
+        cfg.featureTier = "full";
+        cfg.historyCompaction = false;
+        cfg.maxTokens = 8192;
+        cfg.maxTokensFromWindow = automatic;
+        rig.agent->setConfig(cfg);
+        loadedAt(rig, 16384);
+        rig.turn("Hello.");
+        const auto request = json::parse(rig.mock.receivedBodies().back());
+        const int reply = request.at("max_tokens").get<int>();
+        if (automatic) {
+            EXPECT_GE(reply, 1024);
+            EXPECT_LE(lastTurnBytes(rig.mock) / 4 + reply, 16384u);
+            EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+        } else {
+            EXPECT_EQ(reply, 8192);
+            ASSERT_EQ(rig.warnings.size(), 1u);
+            EXPECT_NE(rig.warnings.front().find("This request is about"), std::string::npos);
+        }
+    }
+}
+
 TEST(HistoryFolding, AWindowTheInstructionsNearlyFillKeepsAnsweringShortMessages) {
     Rig rig;
     useLongPrompt(rig, 60000, 16384);

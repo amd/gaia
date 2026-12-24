@@ -450,6 +450,13 @@ TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
     std::ifstream log(steps);
     std::string step;
     ASSERT_TRUE(static_cast<bool>(std::getline(log, step))) << "serve wrote no step log";
+    // The deliberately oversized turn must record the warning before the
+    // server sends it. The mock accepts it, so the call must still be logged.
+    const auto warning = json::parse(step);
+    EXPECT_EQ(warning["kind"], "context_over_cap") << step;
+    EXPECT_EQ(warning["step"], 1);
+    EXPECT_GT(warning.at("request_tokens_est").get<long>(), warning.at("room").get<long>());
+    ASSERT_TRUE(static_cast<bool>(std::getline(log, step))) << "serve omitted the call after the warning";
     EXPECT_EQ(json::parse(step)["kind"], "llm") << step;
 }
 #endif

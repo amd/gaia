@@ -4673,7 +4673,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
     const auto history = historyBytes(messages);
     const double historyTokens = static_cast<double>(history) * perByte;
-    if (cfg.historyCompaction || fitHistory || mayGrow) {
+    const bool automaticReply = cfg.maxTokensFromWindow && !hostedAtStart;
+    if (cfg.historyCompaction || fitHistory || mayGrow || automaticReply) {
         promptOverheadBytes = promptBytes(composeSystemPromptFor(cfg));
     }
     long budget = historyBudget(cfg, evictWindow, promptOverheadBytes);
@@ -4697,19 +4698,22 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     if (cfg.historyCompaction) {
         foldsHistory = foldOlderTurns(messages, turnStart, cfg, evictWindow, promptOverheadBytes, removedFront);
-        // Long instructions can borrow reply room in historyBudget. Reserve
-        // the same amount on the wire. Still warn for an oversized question.
-        const long overhead = initialTokens(0, promptOverheadBytes);
-        if (!hostedAtStart && cfg.replyTokenLimit() > kMinReplyRoom &&
-            overhead + evictWindow / 8 > historyRoom(evictWindow, cfg.maxTokens)) {
-            const long left = evictWindow - initialTokens(historyBytes(messages), promptOverheadBytes);
-            if (left < cfg.replyTokenLimit()) cfg.maxTokens = static_cast<int>((std::max)(kMinReplyRoom, left));
-        }
     } else if (fitHistory && historyTokens > budget && std::none_of(messages.begin(), messages.end(), isToolResultMessage)) {
         // A new question can put a previously fitting conversation over
         // budget. Keep tool histories intact for the result evictor below.
         const std::vector<Message> raw(messages.begin(), messages.begin() + turnStart);
         dropTurnsThatDoNotFit(messages, turnStart, raw, 0, budget / perByte, removedFront);
+    }
+    // A small local window can reserve half its tokens for a default reply.
+    // Let a large system prompt borrow that room, even with summaries off.
+    // A user-specified limit still follows the history folding policy.
+    const long overhead = initialTokens(0, promptOverheadBytes);
+    const bool borrowing = cfg.historyCompaction &&
+                           overhead + evictWindow / 8 > historyRoom(evictWindow, cfg.maxTokens);
+    const bool crowded = automaticReply && overhead + evictWindow / 8 > requestRoom(evictWindow, cfg.replyTokenLimit());
+    if (!hostedAtStart && (borrowing || crowded) && cfg.replyTokenLimit() > kMinReplyRoom) {
+        const long left = evictWindow - initialTokens(historyBytes(messages), promptOverheadBytes);
+        if (left < cfg.replyTokenLimit()) cfg.maxTokens = static_cast<int>((std::max)(kMinReplyRoom, left));
     }
     // Earlier turns' results predate this turn's first step, so they may leave at its head.
     if (evictor) (void)evictor->select({messages.begin(), messages.begin() + turnStart}, 0, 0, evictWindow);
