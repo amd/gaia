@@ -429,6 +429,12 @@ def test_p_passes_gaiacpp_its_own_switches(monkeypatch, gaiacpp, started):
 
 
 _GAIACPP_RUN_SWITCHES = [
+    ["--no-audio-generation"],
+    ["--no-browser"],
+    ["--no-file-tools"],
+    ["--no-image-generation"],
+    ["--no-scratchpad"],
+    ["--no-step-list"],
     ["--append-system-prompt", "Answer in French."],
     ["--append-system-prompt-file", "rules.md"],
     ["--resume", "20261208-abc"],
