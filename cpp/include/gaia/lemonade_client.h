@@ -312,6 +312,9 @@ public:
     /// @throws std::runtime_error if load fails
     void ensureModelLoaded(const std::string& modelName = "", int ctxSize = -1);
 
+    /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
+    bool wouldReload(int loadedCtx, int ctxSize) const;
+
     /// Validate that the server context window is large enough for the given token count.
     /// Returns {true, ""} on success or when server is unreachable (non-blocking).
     /// Mirrors Python validate_context_size().

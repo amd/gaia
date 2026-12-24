@@ -4520,8 +4520,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const LemonadeHealth h = lemonade_.healthCheck();
         const bool loaded = h.running && h.modelId == cfg.modelId;
         if (cfg.usersServer) {
-            // GAIA never reloads the user's model, so its window is the budget, larger or smaller.
-            cfg.loadedContextSize = loaded ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
+            // A model that stays loaded sets the budget, larger or smaller; one about to be reloaded gets contextSize.
+            const bool stays = loaded && !lemonade_.wouldReload(h.contextSize, cfg.contextSize);
+            cfg.loadedContextSize = stays ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
             std::lock_guard<std::mutex> lock(configMutex_);
             config_.loadedContextSize = cfg.loadedContextSize;  // helpers this turn starts size to it too
         } else if (loaded && h.contextSize > cfg.contextSize) {

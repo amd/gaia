@@ -2457,6 +2457,30 @@ TEST_F(GaiacppCli, AModelLoadedOnAServerGaiaDoesNotRunIsNotReloaded) {
     EXPECT_EQ(mock.loadRequestCount() + mock.unloadRequestCount(), 0);
 }
 
+// The first turn starts before the model is reloaded, or before anything tells its window.
+TEST_F(GaiacppCli, ANamedServersFirstTurnIsSizedToTheWindowItWillRunAt) {
+    const auto entry = [](const std::string& options) {
+        return R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe_options":)" + options + "}]}";
+    };
+    struct Case {
+        std::string health, flags;
+        int loads, replyRoom;
+    };
+    for (const Case& c : std::vector<Case>{{entry(R"({"ctx_size":16384})"), " --ctx-size 65536", 1, 16384},
+                                           {entry(R"({"ctx_size":4096})"), "", 1, 8192},
+                                           {entry(R"({"ctx_size":131072})"), " --ctx-size 65536", 0, 32768},
+                                           {entry("{}"), " --ctx-size 65536", 0, 16384}}) {
+        bench::MockLlmServer mock;
+        mock.setHealth(c.health);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", c.flags);
+        ASSERT_EQ(r.exitCode, 0) << c.health << c.flags << r.stderr_output;
+        EXPECT_EQ(mock.loadRequestCount(), c.loads) << c.health << c.flags;
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        EXPECT_EQ(json::parse(mock.receivedBodies()[0])["max_tokens"].get<int>(), c.replyRoom) << c.health << c.flags;
+    }
+}
+
 // `gaia init` can leave GAIA on a system Lemonade it doesn't start itself. Nobody named that
 // server, so a model Lemonade loaded small still gets GAIA's window.
 TEST_F(GaiacppCli, AModelLoadedSmallOnTheServerGaiaFindsItselfIsReloaded) {
