@@ -45,6 +45,7 @@
 #include <gaia/security.h>
 #include <gaia/session.h>
 #include <gaia/utf8.h>
+#include <gaia/web_tools.h>
 
 #include "acp_server.h"
 #include "auto_approve.h"
@@ -1548,6 +1549,9 @@ int runMcp(const Cli& cli) {
     cfg.silentMode = true;
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.uncheckedNeedsFullAccess = true;
+    // Many MCP clients give up on a call after 60 seconds.
+    options.searchPatience = std::chrono::seconds(45);
+    options.searchPatiencePerCall = true;
     std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
@@ -2548,6 +2552,7 @@ int main(int argc, char** argv) {
         } catch (const std::exception& e) {
             std::cerr << "[gaia] warning: " << e.what() << "\n";
         }
+        if (const std::string home = gaia::gaiaHome(); !home.empty()) gaia::WebTools::setSearchStateFile(home + "/search_wait.json");
         // Before any tool runs: a command's environment must not be able to turn it on.
         cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
