@@ -60,6 +60,7 @@ from gaia.agents.base.verification import (
     verification_check_label,
     verification_check_target,
 )
+from gaia.env import without_git_overrides
 from gaia.eval import research_quality
 from gaia.eval.bench import config as bench_config
 from gaia.eval.bench import (
@@ -464,12 +465,12 @@ def gh_sandbox(workdir: Path) -> ghstub.GhSandbox:
     )
 
 
-def probe_env(workdir: Path) -> Optional[Dict[str, str]]:
+def probe_env(workdir: Path) -> Dict[str, str]:
     """Tests and probes see the task's ``gh`` stand-in, as the agent did."""
     gh = gh_sandbox(workdir)
+    env = without_git_overrides(os.environ)
     if not gh.state.is_file():
-        return None
-    env = dict(os.environ)
+        return env
     env.update(gh.env)
     env["PATH"] = os.pathsep.join([str(gh.bin_dir), env.get("PATH", "")])
     return env
@@ -1592,6 +1593,7 @@ def _revision() -> Optional[str]:
     proc = subprocess.run(
         [git, "rev-parse", "--short=12", "HEAD"],
         cwd=REPO_ROOT,
+        env=without_git_overrides(os.environ),
         capture_output=True,
         text=True,
         stdin=subprocess.DEVNULL,

@@ -92,8 +92,16 @@ def test_scrubbed_json_stays_valid(tmp_path):
 
 
 def test_git_overrides_do_not_leak_or_break_status_in_a_task(tmp_path):
+    fixture = tmp_path / "task"
+    fixture.mkdir()
+    other = tmp_path / "outside"
     base = {
         **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_DIR": str(other / ".git"),
+        "GIT_INDEX_FILE": str(other / "index"),
+        "GIT_WORK_TREE": str(other),
         "GIT_CONFIG_COUNT": "2",
         "GIT_CONFIG_KEY_0": "http.extraHeader",
         "GIT_CONFIG_VALUE_0": "Authorization: " + FAKE_GITHUB,
@@ -109,8 +117,16 @@ def test_git_overrides_do_not_leak_or_break_status_in_a_task(tmp_path):
         for name in env
     )
     assert FAKE_GITHUB not in "".join(env.values())
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, env=env, check=True)
-    subprocess.run(["git", "status", "--short"], cwd=tmp_path, env=env, check=True)
+    assert {"GIT_DIR", "GIT_INDEX_FILE", "GIT_WORK_TREE"}.isdisjoint(env)
+    subprocess.run(
+        ["git", "init", "-q", "--template="], cwd=fixture, env=env, check=True
+    )
+    subprocess.run(["git", "status", "--short"], cwd=fixture, env=env, check=True)
+    root = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel"], cwd=fixture, env=env, text=True
+    )
+    assert Path(root.strip()).resolve() == fixture.resolve()
+    assert not other.exists()
 
 
 def test_agent_env_puts_the_stand_in_and_toolchain_first():

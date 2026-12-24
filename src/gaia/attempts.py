@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import psutil
 
 from gaia import gaiacpp_client
-from gaia.env import child_env
+from gaia.env import child_env, without_git_overrides
 from gaia.logger import get_logger
 from gaia.utils.process_tree import launch
 
@@ -108,37 +108,9 @@ class AttemptsError(RuntimeError):
     """``--attempts`` cannot run here; the message says what to do instead."""
 
 
-#: Set by git for hooks it runs; inherited, they would point every command
-#: here, and every attempt's, at the caller's real repository.
-_GIT_LOCAL_ENV = (
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_DIR",
-    "GIT_GRAFT_FILE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_NAMESPACE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_PREFIX",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_SHALLOW_FILE",
-    "GIT_WORK_TREE",
-)
-
-
 def clean_env(**extra: str) -> Dict[str, str]:
     """This process's environment without git's per-repository variables."""
-    env = {
-        k: v
-        for k, v in child_env().items()
-        if k not in _GIT_LOCAL_ENV
-        and not k.startswith("GIT_CONFIG_KEY_")
-        and not k.startswith("GIT_CONFIG_VALUE_")
-    }
+    env = without_git_overrides(child_env())
     env.update(extra)
     return env
 
