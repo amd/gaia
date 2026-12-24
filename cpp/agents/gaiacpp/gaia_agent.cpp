@@ -2052,6 +2052,7 @@ std::string userHomeFolder() {
 constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
 constexpr const char* kNothingListed = "nothing to list";
 constexpr const char* kToRead = "How much there is to read: ";
+constexpr const char* kAllowed = "The user allowed these in this chat: ";
 
 // The folder lines `history` last stated in a turn context, "" when it never did.
 std::string lastFolderNote(const std::vector<Message>& history) {
@@ -2069,7 +2070,9 @@ std::string lastFolderNote(const std::vector<Message>& history) {
         std::string note;
         std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
         for (std::string line; std::getline(lines, line);) {
-            if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0) note += line + "\n";
+            if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0 || line.rfind(kAllowed, 0) == 0) {
+                note += line + "\n";
+            }
         }
         if (!note.empty()) return note;
     }
@@ -2745,6 +2748,15 @@ void GaiaAgent::onTurnStart() {
         note += std::string(kToRead) + size + ". Your context window holds " + std::to_string(config().contextSize) +
                 " tokens.\n";
     }
+    std::string opened;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        std::set<std::string> named;
+        for (const auto& path : openedFolders_) {
+            if (named.insert(path).second) opened += (opened.empty() ? "" : ", ") + path;
+        }
+    }
+    if (!opened.empty()) note += kAllowed + opened + "\n";
     // Said again only when it changed: the chat already ends on the same lines otherwise.
     if (!note.empty() && note == stated) note.clear();
     std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2906,11 +2918,8 @@ std::string GaiaAgent::systemContext() const {
             // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
             out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + workingFolder());
         }
+        // Not what the user allows later (turnContext): changing this makes the model read everything again.
         for (const auto& r : options_.workspaceRoots) out << " " << r;
-        {
-            std::lock_guard<std::mutex> lock(turnListingMu_);
-            for (const auto& opened : openedFolders_) out << " " << opened << " (the user allowed it in this chat)";
-        }
         if (canAskForPaths()) {
             out << ". Don't search the whole disk or the home folder, or ask to: if a file the user needs isn't in "
                    "these folders and they gave no path, say so. When the user gives the path of a file or folder "
