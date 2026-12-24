@@ -1315,7 +1315,10 @@ constexpr SectionEntry kSections[] = {
          "  never becomes a turn. While she is working, \"stop\", \"wait\" or \"actually\342\200\246\"\n"
          "  cancels the work; anything else you say waits until she is done.\n"
          "- **Yes or no.** When GAIA needs your OK for a tool she asks out loud, and\n"
-         "  \"yes\" or \"no\" answers the prompt. The card is on screen too.\n"
+         "  \"yes\" or \"no\" answers the prompt. A \"yes\" counts once she has finished asking;\n"
+         "  if you answered early, say it again. \"No\", \"stop\" and \"cancel\" count at any\n"
+         "  moment. The card is on screen too. Until you answer, the screen reads\n"
+         "  **Waiting for you**.\n"
          "- **Mute and settings.** The microphone button at the top of the voice screen\n"
          "  mutes you; GAIA keeps talking and working. The button beside it opens\n"
          "  volume, voice, speed and the wake word; a new voice or speed is used from\n"
@@ -1329,15 +1332,16 @@ constexpr SectionEntry kSections[] = {
          "- **The first time**, voice mode offers to download the speech models it needs,\n"
          "  with their size. Nothing downloads until you click **Download**.\n"
          "- **Spoken replies are English-only for now.** In another language, dictation\n"
-         "  works and voice mode shows GAIA's short answer as a caption instead.\n"
-         "- **Voice mode needs the Full-featured agent.** Fast and light doesn't give\n"
-         "  spoken replies yet: on it, voice mode says so instead of answering. Switch in\n"
-         "  **Settings \342\200\272 Models \342\200\272 Agent**. Dictation works on both.",
+         "  works and voice mode shows GAIA's short answer as a caption instead.",
      "",
-     "settings.voice|settings.agent"},
+     "settings.voice"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Dictation and voice mode",
-     "**Settings \342\206\222 Models \342\206\222 Voice** holds read-aloud's voice and speed (**Speaking**), the\n"
+     "- **Voice mode needs the Full-featured agent.** Fast and light doesn't give\n"
+         "  spoken replies yet: on it, voice mode says so instead of answering. Switch in\n"
+         "  **Settings \342\200\272 Models \342\200\272 Agent**. Dictation works on both.\n"
+         "\n"
+         "**Settings \342\206\222 Models \342\206\222 Voice** holds read-aloud's voice and speed (**Speaking**), the\n"
          "microphone, the language you speak and the speech recognizer (**Listening**), and\n"
          "for voice mode: **Hands-free** or **Push to talk** (hold the button or Space), how\n"
          "long a pause ends your turn (300\342\200\2231200 ms), whether GAIA says what it is doing\n"
@@ -1350,7 +1354,7 @@ constexpr SectionEntry kSections[] = {
          "microphone settings for you.\n"
          "Voice works on the PC running GAIA, not over mobile access or from a paired device.",
      "",
-     "settings.voice"},
+     "settings.agent|settings.voice"},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Private chat",
      "Click the eye button in a chat's header to make that chat private: it isn't saved to memory and can't change what is already there. Click it again to turn private off.",

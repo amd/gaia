@@ -25,9 +25,12 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "What you can do › Ask and get answers › Dictation and voice mode",
-            "where": [],
-            "text_bytes": 201
+            "title": "Chatting with GAIA › Dictation and voice mode",
+            "where": [
+              "Settings › Models › Agent",
+              "Settings › Models › Voice"
+            ],
+            "text_bytes": 1014
           }
         ],
         "app_card": {
