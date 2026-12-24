@@ -323,7 +323,8 @@ last final release's, on the same runner, for each model on the default ladder
 prompt cache, then write a longer reply. The job fails when this build's first-turn
 prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
 decoding more than 10% slower than the release's on any model. Both run in the same hour
-on the same machine, so no stored timings go stale. The job summary has the table.
+on the same machine, so no stored timings go stale. The job summary has the table. A model
+that could not be measured also fails the job, as not measured rather than as a regression.
 
 Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
 in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.

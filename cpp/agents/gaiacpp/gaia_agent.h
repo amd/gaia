@@ -169,6 +169,9 @@ public:
     /// Options::unattended says it for a whole run. Such a turn never changes a protected folder.
     void setUnattendedCheck(std::function<bool()> nobodyAnswers) { unattendedCheck_ = std::move(nobodyAnswers); }
 
+    /// Whether full access answers this turn's approvals now, for a host that switches it mid-chat.
+    void setFullAccessCheck(std::function<bool()> on) { fullAccessCheck_ = std::move(on); }
+
     /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
     bool fullAccess() const { return options_.fullAccess; }
 
@@ -793,6 +796,7 @@ private:
     ToolInfo withFileAnswers(ToolInfo confined, ToolCallback direct);
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
+    std::function<bool()> fullAccessCheck_;
     bool canAskForPaths() const;  // whether a tool call outside the folders asks the user, rather than being refused
     std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
