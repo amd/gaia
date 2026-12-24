@@ -750,6 +750,78 @@ TEST(MemoryStorePromptBlock, ASensitiveFactNeverReachesThePromptBlock) {
     EXPECT_EQ(block.find("spare key is under"), std::string::npos) << block;
 }
 
+// `days` from now as the store keeps a due date, at `clock`.
+std::string dueIn(int days, const std::string& clock = "T00:00:00") {
+    std::time_t t = std::time(nullptr) + days * 86400;
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &t);
+#else
+    localtime_r(&t, &local);
+#endif
+    char day[16];
+    std::strftime(day, sizeof day, "%Y-%m-%d", &local);
+    return day + clock;
+}
+
+TEST(MemoryStoreReminders, WhatIsDueIsListedUntilItWasRaised) {
+    MemoryStore m(":memory:");
+    m.remember("Renew the passport", "reminder", "", "", false, dueIn(-3));
+    m.remember("Call Sam", "reminder", "", "", false, dueIn(0, "T23:59:00"));
+    m.remember("Water the plants", "reminder", "", "", false, dueIn(0));
+    m.remember("Book the train", "reminder", "", "", false, dueIn(2));
+    m.remember("Likes tea");
+    const auto due = m.dueReminders();
+    ASSERT_EQ(due.size(), 3u);
+    EXPECT_EQ(due[0].line, "Call Sam (due today at 23:59)");
+    EXPECT_EQ(due[1].line, "Water the plants (due today)");
+    EXPECT_EQ(due[2].line, "Renew the passport (overdue, was due " + dueIn(-3, "") + ")");
+    EXPECT_EQ(m.dueReminders(1).size(), 1u);
+
+    const std::string prompt = m.promptBlock();
+    m.markReminded(due);
+    EXPECT_TRUE(m.dueReminders().empty());
+    EXPECT_EQ(m.promptBlock(), prompt) << "marking one must not change the system prompt";
+    EXPECT_EQ(m.recall("", "reminder").size(), 4u) << "all stay on file";
+}
+
+TEST(MemoryStoreReminders, SensitiveAndCredentialLikeOnesAreLeftOut) {
+    const std::string path = (std::filesystem::temp_directory_path() / "gaia-due-reminders.db").string();
+    std::filesystem::remove(path);
+    {
+        MemoryStore m(path);
+        m.remember("Therapy session", "reminder", "", "", true, dueIn(-1));
+        const std::string id = m.remember("Rotate it", "reminder", "", "", false, dueIn(-1));
+        Database(path).prepare("UPDATE knowledge SET content = ? WHERE id = ?")
+            .bindAll("Rotate password: hunter2hunter2", id).execute();
+        EXPECT_TRUE(m.dueReminders().empty());
+    }
+    std::filesystem::remove(path);
+}
+
+TEST(MemoryStoreReminders, ADueTimeInAnotherZoneCountsByThisPCsDay) {
+    MemoryStore m(":memory:");
+    // The far ends of the zones: past everywhere, and not yet reached anywhere.
+    m.remember("Past", "reminder", "", "", false, dueIn(-2, "T00:00:00-12:00"));
+    m.remember("Ahead", "reminder", "", "", false, dueIn(2, "T23:00:00+14:00"));
+    const auto due = m.dueReminders();
+    ASSERT_EQ(due.size(), 1u);
+    EXPECT_EQ(due[0].line.rfind("Past (", 0), 0u) << due[0].line;
+}
+
+// The Python agent nudges ahead of the day; that must not use up the reminder on the day.
+TEST(MemoryStoreReminders, OneRaisedBeforeItsDayIsRaisedOnItsDay) {
+    const std::string path = (std::filesystem::temp_directory_path() / "gaia-early-reminder.db").string();
+    std::filesystem::remove(path);
+    {
+        MemoryStore m(path);
+        const std::string id = m.remember("Pay rent", "reminder", "", "", false, dueIn(0));
+        Database(path).prepare("UPDATE knowledge SET reminded_at = ? WHERE id = ?").bindAll(dueIn(-2), id).execute();
+        EXPECT_EQ(m.dueReminders().size(), 1u);
+    }
+    std::filesystem::remove(path);
+}
+
 TEST(MemoryStorePromptBlock, APastDueReminderStaysOutOfThePromptBlock) {
     MemoryStore m(":memory:");
     m.remember("Call the dentist about the crown", "reminder", "", "", false, "2020-01-01");

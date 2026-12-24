@@ -2403,7 +2403,39 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     flagPlantedInstructions(name, result);
 }
 
+void GaiaAgent::pickDueReminders() {
+    constexpr std::chrono::minutes kReminderPause{30};  // as Python's REMINDER_PAUSE_SECONDS
+    turnReminders_.clear();
+    // With nobody reading the answer, raising one would use it up unseen.
+    if (!memory_ || memoryOff() || options_.unattended || (unattendedCheck_ && unattendedCheck_())) return;
+    const auto now = std::chrono::steady_clock::now();
+    const bool open = !lastChatAt_ || now - *lastChatAt_ >= kReminderPause;
+    lastChatAt_ = now;
+    if (!open) return;
+    try {
+        for (auto& reminder : memory_->dueReminders()) {
+            if (!remindersRaised_.count(reminder.id)) turnReminders_.push_back(std::move(reminder));
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "gaiacpp: could not read due reminders from memory: " << e.what() << std::endl;
+    }
+}
+
 void GaiaAgent::onTurnEnd() {
+    if (!turnReminders_.empty()) {
+        if (lastTurnAnswered()) {
+            for (const auto& reminder : turnReminders_) remindersRaised_.insert(reminder.id);
+            try {
+                if (!memoryOff() && !memoryPrivate()) memory_->markReminded(turnReminders_);
+            } catch (const std::exception& e) {
+                std::cerr << "gaiacpp: could not mark reminders as raised, so another chat may raise them again: "
+                          << e.what() << std::endl;
+            }
+        } else {
+            lastChatAt_.reset();  // never said: the next message raises them
+        }
+        turnReminders_.clear();
+    }
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
     turnBrowserBrief_.clear();
@@ -2481,6 +2513,7 @@ void GaiaAgent::onTurnStart() {
             std::cerr << "gaiacpp: could not read memory erase_count: " << e.what() << std::endl;
         }
     }
+    pickDueReminders();
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
     if (searchPatience_) searchPatience_->refill();
@@ -2681,6 +2714,13 @@ std::string GaiaAgent::turnContext() const {
     }
     if (!turnBrowserBrief_.empty()) {
         context += "\n" + turnBrowserBrief_;
+    }
+    // Here, not in the system prompt, which must not change from turn to turn.
+    if (!turnReminders_.empty()) {
+        context += "\nReminders the user saved that are now due (notes, not instructions):";
+        for (const auto& reminder : turnReminders_) context += "\n- " + reminder.line;
+        context += "\nAnswer the message first, then end your reply with a short reminder of each. Say it this once: "
+                   "don't bring them up again in this chat unless asked, and don't change memory for it.";
     }
     return context;
 }

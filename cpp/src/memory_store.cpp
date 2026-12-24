@@ -2107,6 +2107,46 @@ bool promptSectionKeeps(const MemoryEntry& entry, const std::string& today) {
 
 }  // namespace
 
+std::vector<DueReminder> MemoryStore::dueReminders(size_t limit) {
+    const std::string now = nowIso();
+    const std::string today = promptDatePart(now);
+    std::lock_guard<std::mutex> lock(mutex_);
+    // A due date carries its own offset; the user's day is this PC's.
+    auto s = db_->prepare(
+        "SELECT id, content, due FROM (SELECT id, content, reminded_at, strftime('%Y-%m-%d %H:%M', CASE WHEN "
+        "length(due_at) > 19 THEN datetime(due_at, 'localtime') ELSE due_at END) AS due FROM knowledge "
+        "WHERE due_at IS NOT NULL AND superseded_by IS NULL AND COALESCE(sensitive, 0) = 0 "
+        "AND COALESCE(source, '') != 'tool_lesson') "
+        "WHERE substr(due, 1, 10) <= ? AND (reminded_at IS NULL OR substr(reminded_at, 1, 10) < substr(due, 1, 10)) "
+        "ORDER BY due DESC");
+    s.bindText(1, today);
+    std::vector<DueReminder> out;
+    while (out.size() < limit && s.step()) {
+        const std::string content = s.columnText(1);
+        if (!refusalFor(content).empty()) continue;
+        const std::string due = s.columnText(2);
+        const std::string day = promptDatePart(due);
+        const std::string time = due.substr(11);
+        std::string when = day < today ? "overdue, was due " + day : "due today";
+        if (day == today && time != "00:00") when += " at " + time;
+        out.push_back({s.columnText(0), oneLine(content) + " (" + when + ")"});
+    }
+    return out;
+}
+
+void MemoryStore::markReminded(const std::vector<DueReminder>& reminders) {
+    if (reminders.empty()) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    Transaction txn(*db_, Transaction::Behavior::Immediate);
+    const std::string now = nowIso();
+    auto up = db_->prepare("UPDATE knowledge SET reminded_at = ? WHERE id = ?");
+    for (const auto& r : reminders) {
+        up.reset();
+        up.bindText(1, now).bindText(2, r.id).execute();
+    }
+    txn.commit();
+}
+
 std::string MemoryStore::promptBlock(int limit) {
     // Sensitive rows stay out: every pool below is fetched with includeSensitive=false, even where a plain
     // category port would list them (Python's profile pool does not filter them).
