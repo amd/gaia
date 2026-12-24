@@ -58,11 +58,35 @@ jobs:
 
       # Rename restored results to baseline path so the compare step can find it
       - name: Rename restored cache to baseline
+        id: baseline
         shell: bash
         run: |
           if [ -f cpp/benchmark-results.json ]; then
             mv cpp/benchmark-results.json cpp/benchmark-baseline.json
+          else
+            echo "missing=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # On a cache miss measure the exact PR base in a separate checkout.
+      # Never use the proposed binaries as their own baseline or publish a
+      # PR's numbers to the main-branch cache.
+      - name: Check out the PR base for a cold size comparison
+        if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .benchmark-base
+          persist-credentials: false
+
+      - name: Measure binary sizes at the PR base
+        if: inputs.sizes_only && steps.baseline.outputs.missing == 'true'
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test -n "$BASE_SHA"
+          test "$(git -C .benchmark-base rev-parse HEAD)" = "$BASE_SHA"
+          bash cpp/benchmarks/rebuild_size_baseline.sh .benchmark-base cpp/benchmark-baseline.json
 
       # Build static library + examples + benchmarks
       - name: Configure CMake (static + benchmarks)
@@ -151,8 +175,14 @@ jobs:
               only_sizes='.results |= map(select(.name | startswith("binary_size_")))'
               jq "$only_sizes" "$BASELINE" > cpp/benchmark-baseline-sizes.json
               jq "$only_sizes" "$CURRENT" > cpp/benchmark-results-sizes.json
-              [ "$(jq '.results | length' cpp/benchmark-results-sizes.json)" = 3 ] || {
-                echo "::error::expected 3 binary_size_* metrics in cpp/benchmark-results.json"; exit 1; }
+              for file in cpp/benchmark-{baseline,results}-sizes.json; do
+                jq -e '
+                  (.results | map(.name) | sort) ==
+                    ["binary_size_example_exe_bytes", "binary_size_shared_lib_bytes", "binary_size_static_lib_bytes"] and
+                  all(.results[]; .unit == "bytes" and (.value | type == "number") and .value > 0)
+                ' "$file" >/dev/null || {
+                  echo "::error::Expected three positive binary sizes in $file"; exit 1; }
+              done
               BASELINE=cpp/benchmark-baseline-sizes.json
               CURRENT=cpp/benchmark-results-sizes.json
             fi
@@ -161,7 +191,7 @@ jobs:
               --baseline "$BASELINE" \
               --current  "$CURRENT"
           elif [ "$SIZES_ONLY" = "true" ]; then
-            echo "::error::No benchmark baseline from main to compare binary sizes against (cache benchmark-baseline-${{ matrix.os }}-* missing or expired). The next push to main that touches cpp/ and passes C++ Benchmarks saves one; re-run this job after that."
+            echo "::error::The binary size comparison requires a cache hit or a measured PR base."
             exit 1
           else
             echo "::warning::No benchmark baseline found — this run establishes the baseline"
