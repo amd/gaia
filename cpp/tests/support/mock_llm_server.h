@@ -195,8 +195,14 @@ public:
         return embeddingRequests_;
     }
 
+    void setEmbeddingHandler(std::function<std::string(const std::string&)> handler) {
+        std::lock_guard<std::mutex> lk(mu_);
+        embeddingHandler_ = std::move(handler);
+    }
+
     void setEmbeddingResponse(std::string body) {
         std::lock_guard<std::mutex> lk(mu_);
+        embeddingHandler_ = {};
         embeddingResponse_ = std::move(body);
     }
 
@@ -356,7 +362,7 @@ private:
         server_->Post("/api/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
             std::lock_guard<std::mutex> lk(mu_);
             embeddingRequests_.push_back(req.body);
-            res.set_content(embeddingResponse_, "application/json");
+            res.set_content(embeddingHandler_ ? embeddingHandler_(req.body) : embeddingResponse_, "application/json");
         });
 
         server_->Post("/api/v1/chat/completions",
@@ -599,6 +605,7 @@ private:
     std::atomic<int> modelsDelayMs_{0};
     std::vector<std::string> embeddingRequests_;
     std::string embeddingResponse_;
+    std::function<std::string(const std::string&)> embeddingHandler_;
     std::string modelsList_ = kModelsList;
     std::string health_;
     int healthStatus_ = 200;

@@ -146,23 +146,24 @@ bool onlyPythonImports(const std::string& code) {
 namespace {
 
 // A replacement that starts inside a block can accidentally move a
-// following function-level return into that block. Limit this check to
-// snippets that dedent at their final return, with no replacement at
-// that depth. It is not a control-flow analysis of whole functions.
+// following function-level return into that block. The match can be
+// only the return line itself. Require a dedent when the snippet does
+// include context and leave deliberate indentation repairs alone.
 bool movedReturnIntoBlock(const std::string& before, const std::string& change) {
     if (before.size() > 16384 || before.find("return ") == std::string::npos ||
         change.find("return ") == std::string::npos) return false;
     std::string line, last;
     std::istringstream original(before);
-    size_t previous = 0, depth = 0;
+    size_t previous = 0, depth = 0, lines = 0;
     while (std::getline(original, line)) {
         const auto pos = line.find_first_not_of(" \t\r");
         if (pos == std::string::npos || line[pos] == '#') continue;
+        ++lines;
         previous = depth;
         depth = pos;
         last = line;
     }
-    if (!depth || previous <= depth || last.compare(depth, 7, "return ") != 0) return false;
+    if (!depth || (lines > 1 && previous <= depth) || last.compare(depth, 7, "return ") != 0) return false;
     bool deeperReturn = false;
     std::istringstream proposed(change);
     while (std::getline(proposed, line)) {
@@ -194,8 +195,9 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
             return "This would hardcode the agent's temporary scratch directory into the program. It disappears "
                    "after this session. Preserve the project's portable paths and check the failing assertion.";
         }
-        if (!wholeFile && movedReturnIntoBlock(before, change)) {
-            return "The last return moved inside a nested block. When that branch is skipped the function may "
+        static const std::regex indentation(R"(\b(?:re-?)?indent(?:s|ed|ing|ation|ationerror)?\b)", std::regex::icase);
+        if (!wholeFile && movedReturnIntoBlock(before, change) && !std::regex_search(request, indentation)) {
+            return "The last return moved to a deeper indentation. When that branch is skipped the function may "
                    "now return None. Keep a return at the original indentation and check both paths.";
         }
     }
@@ -263,6 +265,23 @@ std::string guidance(const std::string& request, bool canRun) {
         }
     }
     const auto text = detail::lowerAscii(request);
+    // A short explanation still needs to describe the contract of the
+    // code. Compare proposals with the original before judging a patch.
+    static const std::regex sourceQuestion(
+        R"(\b(?:what does|how does|explain|summarize|describe)\b[^\n?]{0,192})"
+        R"((?:\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh)\b|\b[a-z_]\w*\([^\n()]{0,80}\)))");
+    if (std::regex_search(text, sourceQuestion)) {
+        note += "\nFor a code explanation, name the relevant functions and describe the input, exact return types "
+                "and important side effects shown by the code. Keep to the requested length.";
+    }
+    static const std::regex review(R"(\b(?:review|approve|critique)\b)");
+    static const std::regex patch(R"(\b(?:patch|diff|pull request|proposed change|pr #?\d+)\b)");
+    if (std::regex_search(text, review) && std::regex_search(text, patch)) {
+        note += "\nCompare the proposed code with the original. Prioritize behavior changed by the patch. "
+                "Trace boundary cases (empty, single, repeated or malformed input) through both versions. "
+                "Check the exact semantics of any changed library call. Give a concrete example of each regression "
+                "and separate it from pre-existing limitations.";
+    }
     if (execute && text.find("label") != std::string::npos && text.find("issue") != std::string::npos &&
         (text.find("github") != std::string::npos || text.find("gh ") != std::string::npos)) {
         note += "\nGitHub labels: github-triage is a skill, not a tool. Use check_cli_setup for gh. "

@@ -567,6 +567,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/task_checks.cpp
+        agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
@@ -750,6 +751,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_document_index.cpp
         tests/test_pdf_text.cpp
         tests/test_gaia_agent.cpp
+        agents/gaiacpp/gaia_setup.cpp
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp
         tests/test_browser_pane.cpp
@@ -765,6 +767,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/task_checks.cpp
+        agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
@@ -903,7 +906,7 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
         target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
                        tests/test_shell_confinement_windows.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_acp.cpp agents/gaiacpp/acp_server.cpp)
         target_compile_definitions(tests_mock PRIVATE

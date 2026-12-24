@@ -484,6 +484,41 @@ def test_sdk_rejects_a_stream_without_a_terminal_event(monkeypatch, events):
         agent.process_query("hello")
 
 
+def test_native_skill_matching_switches_are_session_local(monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    for key in ("DISCOVERY", "SUGGEST", "AUTOLOAD", "SUGGEST_TAU", "AUTOLOAD_TAU"):
+        monkeypatch.delenv(f"GAIA_SKILL_{key}", raising=False)
+    monkeypatch.setenv("GAIA_SKILL_AUTOLOAD_MARGIN", "0.2")
+    config = GaiaAgentConfig(
+        skill_discovery=True,
+        skill_suggestions=True,
+        skill_autoload=False,
+        skill_suggestion_threshold=0.33,
+        skill_autoload_threshold=0.45,
+        skill_autoload_margin=0.05,
+        env={"GAIA_SKILL_AUTOLOAD_TAU": "0.61"},
+    )
+    assert config.session()._env == {
+        "GAIA_SKILL_DISCOVERY": "1",
+        "GAIA_SKILL_SUGGEST": "1",
+        "GAIA_SKILL_AUTOLOAD": "0",
+        "GAIA_SKILL_SUGGEST_TAU": "0.33",
+        "GAIA_SKILL_AUTOLOAD_TAU": "0.61",
+    }
+    assert config.env == {"GAIA_SKILL_AUTOLOAD_TAU": "0.61"}
+    assert not GaiaAgentConfig().session()._env
+
+
+@pytest.mark.parametrize("value", [True, "0.4", -0.1, 1.1, float("nan"), float("inf")])
+def test_config_rejects_invalid_skill_scores(monkeypatch, value):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.delenv("GAIA_SKILL_AUTOLOAD_TAU", raising=False)
+    with pytest.raises(ValueError, match="GAIA_SKILL_AUTOLOAD_TAU"):
+        GaiaAgentConfig(skill_autoload_threshold=value).session()
+
+
 def test_context_eviction_settings_are_local_to_each_session(monkeypatch):
     gaiapy = pytest.importorskip("gaiapy")
 
@@ -583,6 +618,9 @@ def test_permission_switches_require_real_booleans(monkeypatch, name):
         "debug",
         "memory_incognito",
         "dynamic_tools",
+        "skill_discovery",
+        "skill_suggestions",
+        "skill_autoload",
     ],
 )
 def test_sdk_rejects_truthy_strings_in_config_switches(name):

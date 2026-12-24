@@ -321,6 +321,10 @@ protected:
                 {"GAIA_CONFIG_DIR", std::nullopt},
                 {"GAIA_CTX_SIZE", std::nullopt},
                 {"GAIA_MEMORY_DISABLED", std::nullopt},
+                {"GAIA_SKILL_SUGGEST", std::nullopt},
+                {"GAIA_SKILL_AUTOLOAD", std::nullopt},
+                {"GAIA_SKILL_DISCOVERY", std::nullopt},
+                {"GAIA_FAST", std::nullopt},
                 {"GAIA_BASE_URL", std::nullopt},
                 {"GAIA_CPP_BASE_URL", std::nullopt},
                 {"GAIA_API_KEY", std::nullopt},
@@ -6554,7 +6558,8 @@ TEST_F(GaiacppSidecar, IndexDocumentsUsesLocalEmbeddingsAndRebuildsOnDeviceChang
     mock().setModelsList(json{{"data", json::array({json{{"id", gpu}, {"recipe", "llamacpp"}},
                                                     json{{"id", npu}, {"recipe", "flm"}}})}}.dump());
     mock().setEmbeddingResponse(R"({"data":[{"index":0,"embedding":[1.0,0.0]}]})");
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // Count document embeddings alone. The mixed case below exercises both consumers.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_SKILL_SUGGEST", std::string("0")}}));
     for (const auto& model : {gpu, npu}) {
         if (model == npu) std::ofstream(root_ / "home" / "config.json") << R"({"embedding_device":"npu"})";
         mock().pushResponse(toolReply("query_documents", {{"query", "car"}}));
@@ -6580,6 +6585,57 @@ TEST_F(GaiacppSidecar, IndexDocumentsUsesLocalEmbeddingsAndRebuildsOnDeviceChang
         EXPECT_NE(requests[requests.size() - 2].find("automobile"), std::string::npos);
         EXPECT_NE(requests.back().find("car"), std::string::npos);
     }
+}
+
+TEST_F(GaiacppSidecar, SkillHintsAndDocumentEmbeddingsKeepTheirInputsSeparate) {
+    const auto file = work_ / "vehicles.txt";
+    std::ofstream(file) << "The automobile is blue.";
+    const auto dir = root_ / "home" / "skills" / "fleet";
+    fs::create_directories(dir);
+    std::ofstream(dir / "SKILL.md")
+        << "---\nname: fleet\ndescription: Inspect fleet records.\n---\n\nPrivate fleet notes.\n";
+    mock().setModelsList(R"({"data":[{"id":"embeddinggemma-300m-GGUF","recipe":"llamacpp","downloaded":true}]})");
+    mock().setEmbeddingHandler([](const std::string& body) {
+        const auto input = json::parse(body).at("input");
+        json data = json::array();
+        for (const auto& item : input) {
+            const std::string text = item.get<std::string>();
+            const bool unrelated = text.find("title: none | text: ") == 0 &&
+                                   text.find("Inspect fleet records.") == std::string::npos;
+            data.push_back({{"embedding", unrelated ? json::array({0, 1}) : json::array({1, 0})}});
+        }
+        return json{{"data", data}}.dump();
+    });
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_SKILL_SUGGEST", std::string("1")}}));
+    mock().pushResponse(toolReply("query_documents", {{"query", "car"}}));
+    mock().pushResponse(answerReply("Blue."));
+    json body = {{"session_id", "fleet-test"}, {"allowed_paths", json::array({work_.string()})},
+                 {"documents", json::array({file.string()})}};
+    Turn turn(port_, queryBody("fleet-turn", "Look up the fleet color", body));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    const auto events = turn.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << turn.describe();
+    const auto requests = mock().receivedBodies();
+    ASSERT_GE(requests.size(), 2u);
+    EXPECT_NE(requests.front().find("consider fleet"), std::string::npos);
+    EXPECT_EQ(requests.front().find("Private fleet notes."), std::string::npos);
+    EXPECT_NE(requests.back().find("automobile"), std::string::npos);
+    size_t passages = 0, searches = 0, classifications = 0;
+    for (const auto& batch : mock().embeddingRequests()) {
+        const auto request = json::parse(batch);
+        EXPECT_EQ(request.at("model"), "embeddinggemma-300m-GGUF");
+        for (const auto& item : request.at("input")) {
+            const auto text = item.get<std::string>();
+            if (text.find("title: none | text: ") == 0) continue;
+            if (text == "task: classification | query: Look up the fleet color") ++classifications;
+            else if (text.find("automobile") != std::string::npos) ++passages;
+            else if (text.find("car") != std::string::npos) ++searches;
+            else ADD_FAILURE() << "Unexpected embedding input: " << text;
+        }
+    }
+    EXPECT_EQ(passages, 1u);
+    EXPECT_EQ(searches, 1u);
+    EXPECT_EQ(classifications, 1u);
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsExplicitOverrideFailsWhenMissing) {

@@ -150,6 +150,23 @@ public:
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
 
+    /// The same eligibility and active set used by the prompt and load_skill.
+    using BundleVerifier = std::function<bool(const Skill&)>;
+    void setBundleVerifier(BundleVerifier verify) { verifyBundle_ = std::move(verify); }
+    void setCatalogEnabled(bool enabled) { catalogEnabled_ = enabled; }
+    bool offered(const Skill& skill) const;
+    std::set<std::string> activeNames() const;
+
+    /// Strong load_skill recommendations use the same provenance and grant
+    /// checks as automatic loading, without activating the skill.
+    bool canRecommend(const std::string& name, bool fullAccess) const;
+
+    /// Opt-in semantic selection. False leaves the match as a suggestion.
+    /// A load still checks provenance, availability, size and shell grants.
+    bool loadMatched(const std::string& name, int contextSize, bool fullAccess);
+    void beginSkillTurn(bool fullAccess);
+    void inheritUnloads(const SkillLibrary& previous, bool fullAccess);
+
     /// For a compact model, leave out a skill that needs a tool its tier withholds or that can run
     /// none of the tools it needs: a compact model improvises a stand-in for a missing tool, while a
     /// full model reads why and says what it can't do.
@@ -217,7 +234,7 @@ public:
 
     /// Whether a skill loaded into requests or opened with load_skill declares `shell:execute:<binary>`
     /// and may hold it: bundled or installed, not imported, and not experimental.
-    bool grantsBinary(const std::string& binary) const;
+    bool grantsBinary(const std::string& binary, bool fullAccess = false) const;
 
 private:
     std::string renderPromptWithStatus(json* status) const;
@@ -227,6 +244,7 @@ private:
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
     AvailabilityCheck availability_;
+    Skill checkedPromptSkill(const std::string& name, const Skill& meta) const;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
@@ -240,7 +258,14 @@ private:
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
-    std::set<std::string> opened_;         // folders of skills the model opened with load_skill
+    std::set<std::string> opened_;  // folders of skills the model opened with load_skill
+    BundleVerifier verifyBundle_;
+    bool trustedMatch(const Skill& skill) const;
+    std::optional<Skill> checkedMatch(const std::string& name, bool fullAccess) const;
+    bool catalogEnabled_ = true;
+    std::map<std::string, int> autoLoaded_;  // turns left including the current turn
+    std::set<std::string> collapsed_;
+    std::set<std::string> unloaded_;  // no further automatic loads in this session
 };
 
 } // namespace gaia

@@ -329,6 +329,36 @@ set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installe
 Turning off web access disables Hub lookup, installation, URL capture and
 Python skill calls.
 
+### Local skill suggestions
+
+The native agent can match the current request to installed skills. It uses
+the configured embedding device or model on a local Lemonade server. Set
+`GAIA_SKILL_SUGGEST=1` to request matching with the default embedder, or
+`0` to turn it off. The agent checks the local model list before sending
+text. It never downloads a model for matching. A failed embedding pauses
+suggestions for one minute. The ordinary catalogue remains available.
+
+`GAIA_SKILL_AUTOLOAD=1` lets the strongest matches enter the prompt automatically.
+The default is off. Automatic loading requires the calibrated EmbeddingGemma
+GGUF model, memory and skill discovery. It checks the context budget and verifies
+the selected folder against the embedded files or a community or verified Hub
+installation with a recorded digest. Locally written and imported skills stay
+suggestions. A skill granting a program requires Full Access. Leaving Full Access
+revokes that automatic grant. Explicitly unloading a skill keeps automatic
+loading off for that skill in the session.
+
+The same settings are available through `gaiapy`. For example, this enables
+suggestions and leaves loading to the model or the user.
+
+```python
+from gaiapy import GaiaAgentConfig
+
+config = GaiaAgentConfig(skill_suggestions=True, skill_autoload=False)
+```
+
+See [skill matching and thresholds](/spec/agent-skills#auto-load) and
+[environment settings](/cpp/gaiacpp-reference) for the configuration fields.
+
 ### Python tools supplied by skills
 
 After `load_skill`, the native agent can call a declared tool with

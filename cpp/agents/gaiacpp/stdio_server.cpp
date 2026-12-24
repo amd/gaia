@@ -273,6 +273,7 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
 }
 
 StdioServer::~StdioServer() {
+    agent_.setSkillFullAccess({});
     if (options_.questions) agent_.toolRegistry().removeTool("request_user_input");
     agent_.toolRegistry().setSandboxExecutor({});
     if (reader_.joinable()) reader_.join();
@@ -1165,6 +1166,10 @@ int StdioServer::run() {
             return askToRead(files, grant);
         };
         agent_.setFileCards(std::move(cards));
+        agent_.setSkillFullAccess([this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return fullAccess_;
+        });
         // With nobody asked, the audit log is the only record of what the shell ran.
         agent_.toolRegistry().setRunObserver(shellAuditObserver(
             [this] {

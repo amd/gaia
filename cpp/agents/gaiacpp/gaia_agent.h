@@ -38,6 +38,7 @@
 namespace gaia {
 
 class TurnMarker;
+class SkillSuggester;
 
 class GaiaAgent : public Agent {
 public:
@@ -158,6 +159,9 @@ public:
     /// `active` returns false while something wider answers this agent's approvals (full
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
+
+    /// Hosts can switch Full Access between turns independently of tool pre-approval.
+    void setSkillFullAccess(std::function<bool()> active) { skillFullAccess_ = std::move(active); }
 
     /// Whether a pre-approved run may run this shell command: a gh read or write a loaded skill's
     /// grant lists, or one that would run without a card for a person too, so read-only, checkable,
@@ -390,6 +394,9 @@ public:
 
     /// Change the session prompt between turns, respecting role and tool restrictions.
     void setSessionSkill(const std::string& name, bool enabled);
+
+    /// Retain explicit unloads when the sidecar rebuilds this session.
+    void inheritSkillUnloads(const GaiaAgent& previous);
 
     /// Append the API client's instructions without replacing the agent's own prompt.
     void setCallerSystemPrompt(const std::string& text);
@@ -748,6 +755,8 @@ private:
     std::string turnBrowserBrief_;               // active per-turn /gaia-browser instructions, cleared on turn end
     std::shared_ptr<BrowserPaneSession> browserPane_;
     std::unique_ptr<SkillLibrary> skills_;
+    std::unique_ptr<SkillSuggester> skillSuggester_;
+    std::string skillMatchNote_;
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
     std::vector<std::string> toolMaterial_;  // this session's latest tool results, whitespace folded
@@ -838,6 +847,8 @@ private:
     std::function<bool()> unattendedCheck_;
     bool canAskForPaths() const;  // whether a tool call outside the folders asks the user, rather than being refused
     std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
+    std::function<bool()> skillFullAccess_;
+    bool skillFullAccess() const { return skillFullAccess_ ? skillFullAccess_() : options_.fullAccess; }
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_

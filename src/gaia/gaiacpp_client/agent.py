@@ -67,6 +67,12 @@ class GaiaAgentConfig:
     memory_incognito: bool = False
     chunk_overlap: Optional[int] = None
     dynamic_tools: Optional[bool] = None
+    skill_discovery: Optional[bool] = None
+    skill_suggestions: Optional[bool] = None
+    skill_autoload: Optional[bool] = None
+    skill_suggestion_threshold: Optional[float] = None
+    skill_autoload_threshold: Optional[float] = None
+    skill_autoload_margin: Optional[float] = None
 
     def __post_init__(self) -> None:
         self._validate_switches()
@@ -82,9 +88,17 @@ class GaiaAgentConfig:
             "debug",
             "memory_incognito",
             "dynamic_tools",
+            "skill_discovery",
+            "skill_suggestions",
+            "skill_autoload",
         ):
             value = getattr(self, name)
-            if name == "dynamic_tools" and value is None:
+            if value is None and name in (
+                "dynamic_tools",
+                "skill_discovery",
+                "skill_suggestions",
+                "skill_autoload",
+            ):
                 continue
             if not isinstance(value, bool):
                 raise TypeError(f"{name} must be a boolean")
@@ -142,6 +156,12 @@ class GaiaAgentConfig:
         # Keep the SDK's historical precedence. Per-session env overrides the
         # inherited environment, and both override the configuration fields.
         for key, value in (
+            ("GAIA_SKILL_DISCOVERY", self.skill_discovery),
+            ("GAIA_SKILL_SUGGEST", self.skill_suggestions),
+            ("GAIA_SKILL_AUTOLOAD", self.skill_autoload),
+            ("GAIA_SKILL_SUGGEST_TAU", self.skill_suggestion_threshold),
+            ("GAIA_SKILL_AUTOLOAD_TAU", self.skill_autoload_threshold),
+            ("GAIA_SKILL_AUTOLOAD_MARGIN", self.skill_autoload_margin),
             ("GAIA_CONTEXT_EVICTION", self.context_eviction),
             ("GAIA_EVICT_THRESHOLD", self.context_eviction_threshold_tokens),
             ("GAIA_EVICT_KEEP", self.context_eviction_keep_steps),
@@ -149,7 +169,21 @@ class GaiaAgentConfig:
         ):
             if value is None or key in env or key in os.environ:
                 continue
-            if key == "GAIA_CONTEXT_EVICTION":
+            if key in (
+                "GAIA_SKILL_DISCOVERY",
+                "GAIA_SKILL_SUGGEST",
+                "GAIA_SKILL_AUTOLOAD",
+            ):
+                env[key] = "1" if value else "0"
+                continue
+            if key.startswith("GAIA_SKILL_"):
+                if (
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not 0 <= value <= 1
+                ):
+                    raise ValueError(f"{key} must be a finite number between 0 and 1")
+            elif key == "GAIA_CONTEXT_EVICTION":
                 if not isinstance(value, str) or value.strip().lower() not in (
                     "auto",
                     "on",

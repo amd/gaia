@@ -614,7 +614,10 @@ TEST(GaiaAgentTest, TestRepairPreservesBothReturnPathsAndPortableFiles) {
     EXPECT_NE(issue->find("indentation"), std::string::npos);
     EXPECT_FALSE(pythonEditProblem(fix, before, moved + "\n    return status", false));
     EXPECT_FALSE(pythonEditProblem(fix, before, "        status = work()\n    return status", false));
-    EXPECT_FALSE(pythonEditProblem(fix, "    return old", "        return new", false));
+    EXPECT_TRUE(pythonEditProblem(fix, "    return old", "        return new", false));
+    EXPECT_FALSE(pythonEditProblem(fix, "    return old", "    return new", false));
+    EXPECT_FALSE(pythonEditProblem(fix, "    return old", "        return new\n    return old", false));
+    EXPECT_FALSE(pythonEditProblem(fix + " Fix the indentation.", "    return old", "        return new", false));
     EXPECT_FALSE(pythonEditProblem("Indent these lines.", before, moved, false));
     const std::string local = "output = '/tmp/temporary-session/out.log'";
     EXPECT_TRUE(pythonEditProblem(fix, "output = temp()", local, false, "temporary-session"));
@@ -636,6 +639,25 @@ TEST(GaiaAgentTest, PytestGuidanceDistinguishesMissingTestsFromARefusal) {
     EXPECT_FALSE(requestsNewTests("How would I add pytest tests?"));
     EXPECT_TRUE(guidance("Do not change the tests. Explain how to add pytest tests later.", false).empty());
     EXPECT_TRUE(guidance("Explain pytest fixtures.", true).empty());
+}
+
+TEST(GaiaAgentTest, CodeExplanationsCoverTheContractAndPatchReviewsFocusOnChanges) {
+    using task_checks::guidance;
+    const auto explanation = guidance("What does src/convert.ts do? Keep it brief.", false);
+    EXPECT_NE(explanation.find("exact return types"), std::string::npos);
+    EXPECT_NE(explanation.find("requested length"), std::string::npos);
+    EXPECT_EQ(explanation.find("run "), std::string::npos);
+    const auto review = guidance("Review this diff for the parser. Do not run commands.", true);
+    EXPECT_NE(review.find("both versions"), std::string::npos);
+    EXPECT_NE(review.find("pre-existing"), std::string::npos);
+    EXPECT_EQ(review.find("pytest"), std::string::npos);
+    EXPECT_NE(guidance("Explain db.lookup(id).", false).find("exact return types"), std::string::npos);
+    EXPECT_TRUE(guidance("Explain the function of the pancreas.", true).empty());
+    EXPECT_TRUE(guidance("Describe the scientific method.", false).empty());
+    EXPECT_TRUE(guidance("Summarize my class notes.", false).empty());
+    EXPECT_TRUE(guidance("Review my schedule.", true).empty());
+    EXPECT_TRUE(guidance("What does that word mean?", true).empty());
+    EXPECT_TRUE(guidance("Send a diff to the client.", true).empty());
 }
 
 TEST(GaiaAgentTest, RepeatingAnEscapedEditStillRequiresApproval) {

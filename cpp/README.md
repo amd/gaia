@@ -225,6 +225,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
 | `GAIA_EVICT_THRESHOLD` | library | Half the window | Prompt tokens past which old tool results are evicted |
+| `GAIA_FAST` | gaiacpp | off | `1` suppresses skill discovery and matching in fast sessions |
 | `GAIA_FEATURE_TIER` | gaiacpp | `auto` | Tool tier (`auto`, `full`, `compact`), as `--feature-tier` |
 | `GAIA_FINAL_CHECK` | gaiacpp | `1` | `0` takes a `-p` run's first answer as given, as `--no-final-check` |
 | `GAIA_GAIA_SIDECAR_TOKEN` | gaiacpp | - | Set by the GAIA daemon: the token that starts the sidecar |
@@ -261,7 +262,13 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
 | `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads strong, trusted skill matches before the turn |
+| `GAIA_SKILL_AUTOLOAD_MARGIN` | gaiacpp | `0.03` | Minimum lead over unrelated skills for automatic loading |
+| `GAIA_SKILL_AUTOLOAD_TAU` | gaiacpp | `0.40` | Minimum similarity for automatic loading |
+| `GAIA_SKILL_DISCOVERY` | gaiacpp | on | `0` hides the skill catalogue and stops suggestions and automatic loading |
 | `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
+| `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests local skill matching, `0` disables it. Requires memory and a local model |
+| `GAIA_SKILL_SUGGEST_TAU` | gaiacpp | `0.37` | Minimum similarity for a skill suggestion |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |

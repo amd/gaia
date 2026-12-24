@@ -255,6 +255,9 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
     ),
+    "GAIA_FAST": EnvVar(
+        "off", "`1` suppresses skill discovery and matching in fast sessions"
+    ),
     "GAIA_FINAL_CHECK": EnvVar(
         "`1`",
         "`0` takes a `-p` run's first answer as given, as `--no-final-check`",
@@ -357,6 +360,26 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_SHELL_STATE": EnvVar(
         "-",
         "Not a setting: a `ShellSession` never carries it from one command to the next",
+    ),
+    "GAIA_SKILL_AUTOLOAD": EnvVar(
+        "off", "`1` loads strong, trusted skill matches before the turn"
+    ),
+    "GAIA_SKILL_AUTOLOAD_MARGIN": EnvVar(
+        "`0.03`", "Minimum lead over unrelated skills for automatic loading"
+    ),
+    "GAIA_SKILL_AUTOLOAD_TAU": EnvVar(
+        "`0.40`", "Minimum similarity for automatic loading"
+    ),
+    "GAIA_SKILL_DISCOVERY": EnvVar(
+        "on",
+        "`0` hides the skill catalogue and stops suggestions and automatic loading",
+    ),
+    "GAIA_SKILL_SUGGEST": EnvVar(
+        "configured local embedder",
+        "`1` requests local skill matching, `0` disables it. Requires memory and a local model",
+    ),
+    "GAIA_SKILL_SUGGEST_TAU": EnvVar(
+        "`0.37`", "Minimum similarity for a skill suggestion"
     ),
     "GAIA_STEP_LOG": EnvVar(
         "-",

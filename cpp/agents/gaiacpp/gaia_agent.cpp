@@ -54,6 +54,7 @@
 #include "python_service.h"
 #include "path_utils.h"
 #include "task_checks.h"
+#include "skill_suggester.h"
 #include "tool_search.h"
 #include "wait_condition.h"
 #include "text_regex.h"
@@ -98,8 +99,12 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     setPinsConversationSlot(true);
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    skillSuggester_ = std::make_unique<SkillSuggester>();
+    if (!options_.skills) skillSuggester_->warnInactive("skills disabled.");
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
+        skills_->setBundleVerifier(isEmbeddedSkill);
+        skills_->setCatalogEnabled(skillSuggester_->settings.discovery);
         setSkillLoader(skills_.get());
         // Read per call: the model, and with it the feature tier, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
@@ -271,6 +276,10 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillComman
 void GaiaAgent::setCallerSystemPrompt(const std::string& text) {
     options_.appendSystemPrompt = text;
     rebuildSystemPrompt();
+}
+
+void GaiaAgent::inheritSkillUnloads(const GaiaAgent& previous) {
+    if (skills_ && previous.skills_) skills_->inheritUnloads(*previous.skills_, skillFullAccess());
 }
 
 void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
@@ -2162,7 +2171,7 @@ bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {
 }
 
 GhVerdict GaiaAgent::grantedGh(const std::string& command) const {
-    if (!skills_ || !skills_->grantsBinary("gh")) return {};
+    if (!skills_ || !skills_->grantsBinary("gh", skillFullAccess())) return {};
     const GhVerdict verdict = classifyGhCommand(command, !BashTools::detectShell().empty());
     if (verdict.access != GhAccess::Read && verdict.access != GhAccess::Write) return verdict;
     // An exported GH_HOST, GH_TOKEN or PATH changes where gh points or which gh runs.
@@ -2951,6 +2960,10 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (name == "unload_skill" && result.is_object() && result.value("status", "") == "success") {
+        skillMatchNote_.clear();
+        rebuildSystemPrompt();
+    }
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
         args.is_object() && args.contains("command") && args["command"].is_string()) {
@@ -3194,7 +3207,6 @@ void GaiaAgent::onTurnStart() {
                 toolRegistry().setEnabled(name, hasSkills);
             }
         }
-        rebuildSystemPrompt();
     }
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
@@ -3247,6 +3259,19 @@ void GaiaAgent::onTurnStart() {
     {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
+    }
+    skillMatchNote_.clear();
+    if (skills_) {
+        const bool full = skillFullAccess();
+        skills_->beginSkillTurn(full);
+        if (toolRegistry().isEnabled("load_skill") && !toolRegistry().isWithheld("load_skill")) {
+            skillMatchNote_ = skillSuggester_->match(turnRequest(), *skills_, config(), options_.embeddingModel,
+                                                   full, memory_ && !memOff && !memPrivate,
+                                                   [this] { return isCancelled(); });
+        } else {
+            skillSuggester_->warnInactive("no skills available or load_skill withheld.");
+        }
+        rebuildSystemPrompt();
     }
     const fs::path here = fs::u8path(workingFolder());
     std::string listing = folderListing(here);
@@ -3369,6 +3394,7 @@ std::string GaiaAgent::turnContext() const {
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
+    context += skillMatchNote_;
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     if (turnRequest().size() <= 4096 && !asksForNoAction(turnRequest())) {

@@ -4,7 +4,11 @@
 #include <gtest/gtest.h>
 
 #include "support/env.h"
+#include "support/mock_llm_server.h"
+#include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/skill_suggester.h"
 
+#include <gaia/agent_events.h>
 #include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
@@ -1214,3 +1218,357 @@ TEST(SkillLockTest, RemoveDropsTheLockEntry) {
     EXPECT_FALSE(document["skills"].contains("lock-demo"));
     EXPECT_EQ(document["schema_version"], 1);
 }
+
+TEST(SkillMatchingTest, GeneralQuestionsDoNotInviteAutomaticActions) {
+    for (const auto& q : {"What is RSS and how do feeds work? Answer in two sentences.",
+                          "Why does indexing work?", "Explain to me how timers work.",
+                          "What is the difference between RSS and Atom?", "What does depreciation mean?"}) {
+        EXPECT_TRUE(SkillSuggester::topicQuestion(q)) << q;
+    }
+    for (const auto& q : {"Why did my server fall over?", "Why did it fail? Here are the logs.",
+                          "What does summary.md mean?", "How do I filter a spreadsheet?", "Build slides."}) {
+        EXPECT_FALSE(SkillSuggester::topicQuestion(q)) << q;
+    }
+}
+
+TEST(SkillMatchingTest, LeadIncludesAlreadyLoadedCompetitorsAndCompanionsMustEarnTheirScore) {
+    std::map<std::string, Skill> skills;
+    for (const char* key : {"code", "slides", "docs", "report"}) skills[key].name = key;
+    SkillMatchSettings options;
+    std::map<std::string, double> scores{{"slides", .62}, {"report", .61}, {"docs", .39}, {"code", .2}};
+    const auto select = [&](std::set<std::string> active = {}, int window = 131072) {
+        return SkillSuggester::select(options, skills, scores, active, window);
+    };
+    EXPECT_TRUE(select().suggested.empty());
+    EXPECT_TRUE(select({"slides"}).suggested.empty());
+    skills["report"].gaia.extra["pairs_with"] = {"slides"};
+    skills["slides"].gaia.extra["pairs_with"] = {"docs"};
+    EXPECT_EQ(select().suggested, (std::vector<std::string>{"slides", "report"}));
+    EXPECT_TRUE(select().load.empty());
+    options.autoload = true;
+    EXPECT_EQ(select().load, (std::vector<std::string>{"slides", "report"}));
+    EXPECT_EQ(select({}, 65536).load, (std::vector<std::string>{"slides"}));
+    scores.at("docs") = .595;
+    EXPECT_EQ(select().suggested, (std::vector<std::string>{"slides", "report", "docs"}));
+    EXPECT_EQ(select().load, (std::vector<std::string>{"slides"}));
+    scores.at("code") = .60;
+    EXPECT_FALSE(select().suggested.empty());  // exactly the minimum lead
+    EXPECT_TRUE(select().load.empty());
+    scores.at("code") = .60 + .0001;
+    EXPECT_TRUE(select().suggested.empty());
+    scores = {{"slides", .36}};
+    EXPECT_TRUE(select().suggested.empty());
+    scores.at("slides") = .37;
+    EXPECT_EQ(select().suggested, (std::vector<std::string>{"slides"}));
+    EXPECT_TRUE(select().load.empty());
+    EXPECT_TRUE(select({"slides"}).suggested.empty());
+}
+
+TEST(SkillMatchingTest, AutoLoadRequiresAnIntactHubInstallOrABundledSkill) {
+    TempTree t;
+    const auto root = t.path() / "skills";
+    tieredSkill(root, "notes", "community", {});
+    SkillLibrary lib({t.root("user", "skills")});
+    EXPECT_FALSE(lib.loadMatched("notes", 65536, true));
+    lockAsHubInstall(root, "notes", "community");
+    ASSERT_TRUE(lib.loadMatched("notes", 65536, false));
+    EXPECT_NE(lib.renderPrompt().find("Body of notes"), std::string::npos);
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    EXPECT_EQ(tools.executeTool("unload_skill", {{"name", "notes"}})["status"], "success");
+    EXPECT_FALSE(lib.isLoaded("notes"));
+    EXPECT_FALSE(lib.loadMatched("notes", 65536, true));
+    SkillLibrary rebuilt({t.root("user", "skills")});
+    rebuilt.inheritUnloads(lib, true);
+    EXPECT_FALSE(rebuilt.loadMatched("notes", 65536, true));
+    EXPECT_TRUE(rebuilt.loadSkill("notes"));  // explicit session pin
+    ToolRegistry otherTools;
+    rebuilt.registerTools(otherTools);
+    EXPECT_EQ(otherTools.executeTool("unload_skill", {{"name", "notes"}})["status"], "error");
+    SkillLibrary other({t.root("user", "skills")});
+    std::ofstream(root / "notes" / "SKILL.md", std::ios::app) << "changed";
+    EXPECT_THROW(other.loadMatched("notes", 65536, false), SkillError);
+    EXPECT_FALSE(other.isLoaded("notes"));
+}
+
+TEST(SkillMatchingTest, ImportedAndExperimentalInstallsAndMissingToolsStaySuggestions) {
+    TempTree t;
+    const auto root = t.path() / "skills";
+    tieredSkill(root, "draft", "experimental", {});
+    lockAsHubInstall(root, "draft", "experimental");
+    SkillLibrary lib({t.root("user", "skills")});
+    EXPECT_FALSE(lib.loadMatched("draft", 65536, true));
+    t.skill("project", "coding", "Code", "Do work");
+    SkillLibrary imported({t.root("claude-project", "project")});
+    EXPECT_FALSE(imported.loadMatched("coding", 65536, true));
+    SkillLibrary blocked({t.root("agent-bundled", "project")});
+    blocked.setAvailabilityCheck([](const Skill&) { return "missing tool"; });
+    EXPECT_FALSE(blocked.loadMatched("coding", 65536, false));
+}
+
+TEST(SkillMatchingTest, ShellPermissionNeedsFullAccessAndCannotFollowItBackIntoAskMode) {
+    TempTree t;
+    tieredSkill(t.path() / "pack", "forge", "verified", {"shell:execute:gh"});
+    const auto root = t.root("agent-bundled", "pack");
+    SkillLibrary run({root});
+    EXPECT_FALSE(run.loadMatched("forge", 65536, true));  // a loose folder is not a bundle
+    auto verified = [](const Skill& skill) { return skill.name == "forge"; };
+    run.setBundleVerifier(verified);
+    EXPECT_FALSE(run.loadMatched("forge", 65536, false));
+    EXPECT_FALSE(run.grantsBinary("gh"));
+    EXPECT_TRUE(run.loadMatched("forge", 65536, true));
+    EXPECT_TRUE(run.grantsBinary("gh", true));
+    EXPECT_FALSE(run.grantsBinary("gh", false));
+    SkillLibrary ask({root});
+    ask.setBundleVerifier(verified);
+    ask.inheritUnloads(run, false);
+    EXPECT_FALSE(ask.grantsBinary("gh"));
+    EXPECT_FALSE(ask.loadMatched("forge", 65536, true));
+    run.beginSkillTurn(false);
+    EXPECT_FALSE(run.isLoaded("forge"));
+    EXPECT_FALSE(run.grantsBinary("gh", true));
+    EXPECT_FALSE(run.loadMatched("forge", 65536, true));
+}
+
+TEST(SkillMatchingTest, ThreeTurnsThenOnlyACatalogueReminderUntilMatchedAgain) {
+    TempTree t;
+    t.skill("pack", "notes", "Write notes", "Preserve the source text.");
+    SkillLibrary lib({t.root("agent-bundled", "pack")});
+    lib.setBundleVerifier([](const Skill& skill) { return skill.name == "notes"; });
+    ASSERT_TRUE(lib.loadMatched("notes", 8192, false));
+    for (int turn = 0; turn < 3; ++turn) {
+        EXPECT_NE(lib.renderPrompt().find("Preserve the source text."), std::string::npos);
+        lib.beginSkillTurn(false);
+    }
+    EXPECT_FALSE(lib.isLoaded("notes"));
+    EXPECT_EQ(lib.renderPrompt().find("Preserve the source text."), std::string::npos);
+    EXPECT_NE(lib.renderPrompt().find("previously loaded"), std::string::npos);
+    EXPECT_TRUE(lib.loadMatched("notes", 8192, false));
+    EXPECT_TRUE(lib.unloadSkill("notes"));
+    EXPECT_FALSE(lib.loadMatched("notes", 8192, false));
+}
+
+TEST(SkillMatchingTest, TheBudgetIncludesTheEffectiveBodiesAlreadyLoaded) {
+    TempTree t;
+    t.skill("pack", "one", "Review", std::string(3000, 'a'));
+    t.skill("pack", "two", "Write", std::string(3000, 'b'));
+    SkillLibrary lib({t.root("agent-bundled", "pack")});
+    lib.setBundleVerifier([](const Skill&) { return true; });
+    ASSERT_TRUE(lib.loadSkill("one"));
+    EXPECT_FALSE(lib.loadMatched("two", 8192, false));
+    EXPECT_TRUE(lib.loadMatched("two", 65536, false));
+}
+
+TEST(SkillMatchingTest, ValidatesThresholdsEvenWhenAnEmbedderIsNotRunning) {
+    testsupport::EnvGuard tau("GAIA_SKILL_AUTOLOAD_TAU");
+    for (const char* bad : {"nan", "inf", "0.9x", "0,41", "-1", "1.5"}) {
+        tau.set(bad);
+        EXPECT_THROW(SkillMatchSettings::read(), std::invalid_argument) << bad;
+    }
+    tau.set("0.41");
+    EXPECT_DOUBLE_EQ(SkillMatchSettings::read().loadFloor, 0.41);
+}
+
+namespace {
+
+struct MatchingFixture : public testing::Test {
+    testsupport::EnvGuard suggest{"GAIA_SKILL_SUGGEST"}, autoload{"GAIA_SKILL_AUTOLOAD"};
+    testsupport::EnvGuard floor{"GAIA_SKILL_SUGGEST_TAU"}, tau{"GAIA_SKILL_AUTOLOAD_TAU"};
+    testsupport::EnvGuard margin{"GAIA_SKILL_AUTOLOAD_MARGIN"};
+    testsupport::EnvGuard fast{"GAIA_FAST"}, discovery{"GAIA_SKILL_DISCOVERY"};
+    TempTree tree;
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    const std::string model = "user.embeddinggemma-300m-GGUF";
+    const json local = {{"id", model}, {"recipe", "llamacpp"}, {"downloaded", true}};
+
+    void SetUp() override {
+        fast.clear();
+        discovery.clear();
+        floor.clear();
+        tau.clear();
+        margin.clear();
+        suggest.set("1");
+        autoload.set("0");
+        tree.skill("pack", "slides", "Prepare a slide deck.", "Write titles.");
+        cfg.baseUrl = mock.baseUrl();
+        cfg.contextSize = 32768;
+        mock.setModelsList(json{{"data", json::array({local})}}.dump());
+        mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]},{"embedding":[1,0]}]})");
+    }
+
+    std::string match(SkillSuggester& finder, SkillLibrary& lib, const std::string& request,
+                      bool memory = true, const std::string& embedding = "") {
+        return finder.match(request, lib, cfg, embedding.empty() ? model : embedding, false,
+                            memory, [] { return false; });
+    }
+};
+
+TEST_F(MatchingFixture, NativeAgentLoadsBeforeTheFirstReplyAndHonorsSessionUnloads) {
+    testsupport::EnvGuard home("GAIA_HOME"), memory("GAIA_MEMORY_DISABLED"), privacy("GAIA_MEMORY_INCOGNITO");
+    home.set(tree.path().u8string());
+    memory.clear();
+    privacy.clear();
+    autoload.set("1");
+    const auto root = tree.path() / "skills";
+    tieredSkill(root, "notes", "community", {});
+    lockAsHubInstall(root, "notes", "community");
+
+    GaiaAgent::Options options;
+    options.memoryPath = ":memory:";
+    options.webTools = false;
+    options.workspaceRoots = {tree.path().u8string()};
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.streaming = false;
+    cfg.silentMode = true;
+    cfg.maxSteps = 3;
+    GaiaAgent agent(cfg, options);
+    const std::string answer = R"({"choices":[{"message":{"role":"assistant","content":"Done."}}]})";
+    mock.pushResponse(answer);
+    agent.processQuery("Prepare the notes");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    ASSERT_EQ(mock.embeddingRequests().size(), 1u);
+    const auto first = json::parse(bodies[0]).at("messages");
+    EXPECT_NE(first.front().dump().find("Body of notes."), std::string::npos);
+    EXPECT_NE(first.back().dump().find("loaded notes"), std::string::npos);
+
+    agent.setSessionSkill("notes", false);
+    GaiaAgent rebuilt(cfg, options);
+    rebuilt.inheritSkillUnloads(agent);
+    mock.pushResponse(answer);
+    rebuilt.processQuery("More notes");
+    const auto later = mock.receivedBodies();
+    ASSERT_EQ(later.size(), 2u);
+    EXPECT_EQ(later[1].find("Body of notes."), std::string::npos);
+    EXPECT_NE(later[1].find("consider notes"), std::string::npos);
+}
+
+TEST_F(MatchingFixture, EmbedsFirstLinesOnceAndRefreshesChangedDescriptions) {
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    EXPECT_NE(match(finder, lib, "Build a talk").find("slides"), std::string::npos);
+    EXPECT_FALSE(lib.isLoaded("slides"));
+    ASSERT_EQ(mock.embeddingRequests().size(), 1u);
+    const auto first = json::parse(mock.embeddingRequests().front());
+    EXPECT_EQ(first["input"], json::array({"title: none | text: Prepare a slide deck.",
+                                          "task: classification | query: Build a talk"}));
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    EXPECT_NE(match(finder, lib, "Prepare slides").find("slides"), std::string::npos);
+    ASSERT_EQ(mock.embeddingRequests().size(), 2u);
+    EXPECT_EQ(json::parse(mock.embeddingRequests().back())["input"].size(), 1u);
+    tree.skill("pack", "slides", "Build presentations.", "New body.");
+    lib.refresh();
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]},{"embedding":[1,0]}]})");
+    EXPECT_NE(match(finder, lib, "Prepare slides").find("slides"), std::string::npos);
+    EXPECT_EQ(json::parse(mock.embeddingRequests().back())["input"][0], "title: none | text: Build presentations.");
+    EXPECT_TRUE(mock.receivedPullBodies().empty());
+}
+
+TEST_F(MatchingFixture, OnlyRecommendTrustedMatchesAndLeaveTheChoiceToTheModelByDefault) {
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    EXPECT_NE(match(finder, lib, "Create slides").find("consider slides"), std::string::npos);
+    lib.setBundleVerifier([](const Skill&) { return true; });
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    EXPECT_NE(match(finder, lib, "Create slides").find("call load_skill('slides') before"), std::string::npos);
+    EXPECT_FALSE(lib.isLoaded("slides"));
+}
+
+TEST_F(MatchingFixture, CancelledQueryLeavesTheEmbeddingCacheUsableImmediately) {
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    ASSERT_FALSE(match(finder, lib, "Prepare slides").empty());
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    const auto cancelAfterResponse = [&] { return mock.embeddingRequests().size() >= 2; };
+    EXPECT_TRUE(finder.match("Another deck", lib, cfg, model, false, true, cancelAfterResponse).empty());
+    EXPECT_NE(match(finder, lib, "Prepare slides").find("slides"), std::string::npos);
+    ASSERT_EQ(mock.embeddingRequests().size(), 3u);
+    EXPECT_EQ(json::parse(mock.embeddingRequests().back())["input"].size(), 1u);
+}
+
+TEST_F(MatchingFixture, OptInLoadsTheBestSkillOnceAndHonorsUnloading) {
+    autoload.set("1");
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    lib.setBundleVerifier([](const Skill&) { return true; });
+    EXPECT_NE(match(finder, lib, "Build slides").find("loaded slides"), std::string::npos);
+    EXPECT_TRUE(lib.isLoaded("slides"));
+    EXPECT_TRUE(match(finder, lib, "More slides").empty());
+    EXPECT_EQ(mock.embeddingRequests().size(), 1u);
+    ASSERT_TRUE(lib.unloadSkill("slides"));
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    EXPECT_NE(match(finder, lib, "Build slides").find("consider slides"), std::string::npos);
+    EXPECT_FALSE(lib.isLoaded("slides"));
+}
+
+TEST_F(MatchingFixture, ExplicitCommandsPrivateMemoryAndRemoteServersNeverEmbedTheUserText) {
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    for (const auto& s : {"", "   ", "/skills", "run /slides", "What is a spreadsheet?"}) {
+        EXPECT_TRUE(match(finder, lib, s).empty()) << s;
+    }
+    EXPECT_TRUE(match(finder, lib, "Build a talk", false).empty());
+    EXPECT_TRUE(match(finder, lib, EventInbox::frame({{"timer", "Build slides"}})).empty());
+    autoload.set("1");
+    fast.set("1");
+    SkillSuggester quick;
+    EXPECT_TRUE(match(quick, lib, "Build a talk").empty());
+    fast.clear();
+    discovery.set("0");
+    SkillSuggester hidden;
+    EXPECT_TRUE(match(hidden, lib, "Build a talk").empty());
+    discovery.clear();
+    cfg.baseUrl = "https://example.invalid/api/v1";
+    EXPECT_TRUE(match(finder, lib, "Build slides").empty());
+    cfg.baseUrl = mock.baseUrl();
+    suggest.set("0");
+    autoload.set("1");
+    SkillSuggester off;
+    EXPECT_TRUE(match(off, lib, "Build slides").empty());
+    EXPECT_EQ(mock.modelsRequestCount(), 0);
+    EXPECT_TRUE(mock.embeddingRequests().empty());
+}
+
+TEST_F(MatchingFixture, ConflictingAliasesAbsentDownloadsOrCloudProvidersBlockEmbedding) {
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    for (auto cause : {"recipe", "downloaded", "cloud_provider"}) {
+        auto other = local;
+        other["id"] = "embeddinggemma-300m-GGUF";
+        if (std::string(cause) == "downloaded") other[cause] = false;
+        else other[cause] = "cloud";
+        mock.setModelsList(json{{"data", json::array({local, other})}}.dump());
+        SkillSuggester finder;
+        EXPECT_TRUE(match(finder, lib, "Prepare slides").empty()) << cause;
+        EXPECT_TRUE(match(finder, lib, "Prepare slides").empty());
+    }
+    EXPECT_EQ(mock.modelsRequestCount(), 3);  // retries cool down for 60s
+    EXPECT_TRUE(mock.embeddingRequests().empty());
+    EXPECT_TRUE(mock.receivedPullBodies().empty());
+}
+
+TEST_F(MatchingFixture, CorruptEmbeddingsLeaveTheCatalogueAndPauseAutomaticRetries) {
+    autoload.set("1");
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    for (const char* response : {R"({"data":[]})", R"({"data":[{"embedding":[1,0]},{"embedding":[1]}]})",
+                                 R"({"data":[{"embedding":[1,0]},{"embedding":[0,0]}]})"}) {
+        SkillSuggester finder;
+        mock.setEmbeddingResponse(response);
+        EXPECT_TRUE(match(finder, lib, "Prepare slides").empty());
+        EXPECT_TRUE(match(finder, lib, "Prepare slides").empty());
+        EXPECT_FALSE(lib.isLoaded("slides"));
+        EXPECT_NE(lib.renderPrompt().find("Prepare a slide deck."), std::string::npos);
+    }
+    EXPECT_EQ(mock.embeddingRequests().size(), 3u);
+}
+
+TEST_F(MatchingFixture, TheAutoloadThresholdOnlyAppliesToTheCalibratedEmbedder) {
+    autoload.set("1");
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    mock.setModelsList(R"({"data":[{"id":"other-embedder","recipe":"llamacpp","downloaded":true}]})");
+    EXPECT_NE(match(finder, lib, "Build slides", true, "other-embedder").find("consider slides"), std::string::npos);
+    EXPECT_FALSE(lib.isLoaded("slides"));
+}
+
+}  // namespace

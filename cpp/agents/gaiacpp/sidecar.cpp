@@ -50,6 +50,7 @@
 #include "daemon_watch.h"
 #include "delegation.h"
 #include "embedded_skills.h"
+#include "skill_suggester.h"
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "model_turns.h"
@@ -641,26 +642,8 @@ struct ModelServer {
 // use a downloaded, unambiguous local recipe on this machine. Never pull one.
 std::string documentEmbedder(LemonadeClient& client, const std::string& url, const std::string& requested) {
     const std::string model = requested.empty() ? savedEmbeddingModel() : requested;
-    if (isLoopbackUrl(url)) {
-        const auto catalog = client.listModels();
-        const auto& entries = catalog.at("data");
-        if (!entries.is_array()) throw std::runtime_error("Invalid model list for document search.");
-        // Lemonade sometimes omits the user. prefix. Reject conflicting
-        // aliases and send the ID actually advertised by the server.
-        std::string selected;
-        for (const auto& entry : entries) {
-            const auto id = entry.value("id", "");
-            if (!modelIdsMatch(id, model)) continue;
-            const auto provider = entry.find("cloud_provider");
-            if (!entry.value("downloaded", true) || !isLocalRecipe(entry.value("recipe", "")) ||
-                (provider != entry.end() && !provider->is_null() && *provider != "")) {
-                selected.clear();
-                break;
-            }
-            if (selected.empty() || id == model) selected = id;
-        }
-        if (!selected.empty()) return selected;
-    }
+    const auto selected = localEmbeddingModel(client, url, model);
+    if (!selected.empty()) return selected;
     if (!requested.empty())
         throw std::runtime_error("Document search requires a downloaded local model on this PC: " + requested);
     return {};
@@ -1146,6 +1129,8 @@ private:
         o.sessionId = s.temporary ? "" : s.id;
         Session* raw = &s;
         auto agent = std::make_unique<GaiaAgent>(cfg, o);
+        agent->setSkillFullAccess([raw] { return raw->bypass.load(); });
+        if (s.agent) agent->inheritSkillUnloads(*s.agent);
         agent->setMemorySessionId(s.temporary ? "" : s.id);
         s.launchEffort = agent->config().reasoningEffort;  // GAIA_REASONING_EFFORT, read by the constructor
         // The constructor applies GAIA_BASE_URL and GAIA_CONTEXT_SIZE; the launch flags beat them.
