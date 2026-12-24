@@ -1474,7 +1474,8 @@ void GaiaAgent::registerTools() {
                 (write ? !args.contains("append") || args["append"] == false : old != args.end() && old->is_string())) {
                 const auto issue = task_checks::pythonEditProblem(
                     turnRequest(), write ? "" : old->get_ref<const std::string&>(),
-                    body->get_ref<const std::string&>(), write);
+                    body->get_ref<const std::string&>(), write,
+                    scratchDir_.empty() ? "" : fs::u8path(scratchDir_).filename().u8string());
                 if (issue) {
                     // Feedback is advisory. A deliberate repeat can still write
                     // literal examples and passes through the usual approval gate.

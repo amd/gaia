@@ -604,6 +604,40 @@ TEST(GaiaAgentTest, RejectsTheExtraEscapingBeforeWritingAndAcceptsTheCorrection)
     EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "\"\"\"Hello\"\"\"");
 }
 
+TEST(GaiaAgentTest, TestRepairPreservesBothReturnPathsAndPortableFiles) {
+    using task_checks::pythonEditProblem;
+    const std::string fix = "Tests passed locally but failed on CI. Please fix them.";
+    const std::string before = "        status = work()\n        save(status)\n    return status";
+    const std::string moved = "        value = work()\n        save(value)\n        return value";
+    const auto issue = pythonEditProblem(fix, before, moved, false);
+    ASSERT_TRUE(issue);
+    EXPECT_NE(issue->find("indentation"), std::string::npos);
+    EXPECT_FALSE(pythonEditProblem(fix, before, moved + "\n    return status", false));
+    EXPECT_FALSE(pythonEditProblem(fix, before, "        status = work()\n    return status", false));
+    EXPECT_FALSE(pythonEditProblem(fix, "    return old", "        return new", false));
+    EXPECT_FALSE(pythonEditProblem("Indent these lines.", before, moved, false));
+    const std::string local = "output = '/tmp/temporary-session/out.log'";
+    EXPECT_TRUE(pythonEditProblem(fix, "output = temp()", local, false, "temporary-session"));
+    EXPECT_FALSE(pythonEditProblem(fix, local, local, false, "temporary-session"));
+    EXPECT_FALSE(pythonEditProblem(fix + " Use temporary-session.", "", local, true, "temporary-session"));
+    EXPECT_FALSE(pythonEditProblem(fix, "", local, true));
+    EXPECT_NE(task_checks::guidance(fix, true).find("twice"), std::string::npos);
+    EXPECT_EQ(task_checks::guidance(fix + " Do not run commands.", true).find("twice"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, PytestGuidanceDistinguishesMissingTestsFromARefusal) {
+    using namespace task_checks;
+    const auto note = guidance("This module has no tests. Add pytest tests for its output.", true);
+    EXPECT_NE(note.find("capsys.readouterr()"), std::string::npos);
+    EXPECT_TRUE(requestsNewTests("No tests yet. Add pytest tests."));
+    EXPECT_FALSE(requestsNewTests("Please do not add pytest tests."));
+    EXPECT_FALSE(requestsNewTests("Leave the tests alone. Explain how to add pytest tests later."));
+    EXPECT_FALSE(requestsNewTests("Do not change tests. We could add pytest tests later."));
+    EXPECT_FALSE(requestsNewTests("How would I add pytest tests?"));
+    EXPECT_TRUE(guidance("Do not change the tests. Explain how to add pytest tests later.", false).empty());
+    EXPECT_TRUE(guidance("Explain pytest fixtures.", true).empty());
+}
+
 TEST(GaiaAgentTest, RepeatingAnEscapedEditStillRequiresApproval) {
     for (auto decision : {ToolConfirmResult::DENY, ToolConfirmResult::ALLOW_ONCE}) {
         Workdir w;

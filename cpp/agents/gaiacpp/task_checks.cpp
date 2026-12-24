@@ -88,12 +88,19 @@ bool asksForTestRepair(const std::string& request) {
 bool requestsNewTests(const std::string& request) {
     if (request.size() > 4096) return false;
     static const std::regex add(
-        R"(\b(?:add|write|create|include|implement)\s+(?:(?:a|an|new|some|one|more|unit|integration|regression|automated|failing)\s+){0,4}tests?\b)",
+        R"(\b(?:add|write|create|include|implement)\s+(?:(?:a|an|new|some|one|more|unit|pytest|integration|regression|automated|failing)\s+){0,4}tests?\b)",
+        std::regex::icase);
+    if (!std::regex_search(request, add)) return false;
+    // A description of missing coverage can precede the request. Keep
+    // restrictions and questions even when they span separate sentences.
+    static const std::regex missing(
+        R"(\b(?:has|have|there are)\s+no\s+tests?\b|(?:^|[.!?\n])\s*no tests yet\b)",
         std::regex::icase);
     static const std::regex avoid(
-        R"(\b(?:no|not|skip|avoid|without|never|do not|don(?:'|\xE2\x80\x99)?t|how (?:can|do|should) i)\b[^.!?\n]{0,60}\btests?\b)",
+        R"(\b(?:no|not|skip|avoid|without|never|don(?:'|\xE2\x80\x99)?t|how (?:to|(?:can|do|should|would|could) (?:i|we|you)))\b[^.!?\n]{0,60}\btests?\b)",
         std::regex::icase);
-    return std::regex_search(request, add) && !std::regex_search(request, avoid);
+    const auto instruction = std::regex_replace(request, missing, "tests");
+    return !std::regex_search(instruction, avoid);
 }
 
 bool conditionalOption(const std::string& request) {
@@ -136,8 +143,41 @@ bool onlyPythonImports(const std::string& code) {
     return found;
 }
 
+namespace {
+
+// A replacement that starts inside a block can accidentally move a
+// following function-level return into that block. Limit this check to
+// snippets that dedent at their final return, with no replacement at
+// that depth. It is not a control-flow analysis of whole functions.
+bool movedReturnIntoBlock(const std::string& before, const std::string& change) {
+    if (before.size() > 16384 || before.find("return ") == std::string::npos ||
+        change.find("return ") == std::string::npos) return false;
+    std::string line, last;
+    std::istringstream original(before);
+    size_t previous = 0, depth = 0;
+    while (std::getline(original, line)) {
+        const auto pos = line.find_first_not_of(" \t\r");
+        if (pos == std::string::npos || line[pos] == '#') continue;
+        previous = depth;
+        depth = pos;
+        last = line;
+    }
+    if (!depth || previous <= depth || last.compare(depth, 7, "return ") != 0) return false;
+    bool deeperReturn = false;
+    std::istringstream proposed(change);
+    while (std::getline(proposed, line)) {
+        const auto pos = line.find_first_not_of(" \t\r");
+        if (pos == std::string::npos || line[pos] == '#') continue;
+        if (pos <= depth) return false;
+        if (line.compare(pos, 7, "return ") == 0) deeperReturn = true;
+    }
+    return deeperReturn;
+}
+
+}  // namespace
+
 std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
-                                             const std::string& change, bool wholeFile) {
+                                             const std::string& change, bool wholeFile, const std::string& scratchName) {
     if (request.empty() || request.size() > 4096 || change.empty() || change.size() > 65536) return {};
     // Do not interpret Python string contents. These patterns occur at the
     // beginning of a module, or in place of an entire Python definition.
@@ -148,6 +188,17 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
         std::regex::icase);
     const auto first = change.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
+    if (asksForTestRepair(request) && !std::regex_search(request, literal)) {
+        if (!scratchName.empty() && change.find(scratchName) != std::string::npos &&
+            before.find(scratchName) == std::string::npos && request.find(scratchName) == std::string::npos) {
+            return "This would hardcode the agent's temporary scratch directory into the program. It disappears "
+                   "after this session. Preserve the project's portable paths and check the failing assertion.";
+        }
+        if (!wholeFile && movedReturnIntoBlock(before, change)) {
+            return "The last return moved inside a nested block. When that branch is skipped the function may "
+                   "now return None. Keep a return at the original indentation and check both paths.";
+        }
+    }
     if (!wholeFile && before.size() <= 16384 && requestsNewTests(request)) {
         static const std::regex replace(R"(\b(?:replace|remove|delete|rename|rewrite|refactor)\b.{0,36}\btest)",
                                         std::regex::icase);
@@ -241,6 +292,10 @@ std::string guidance(const std::string& request, bool canRun) {
                 "existing test or changing only the implementation does not add coverage. Keep every existing "
                 "test. To add a top-level test to a Python file, use file_write with append=true and "
                 "new_line=true. Include only the new function, with real line breaks.";
+        if (text.find("pytest") != std::string::npos) {
+            note += " For pytest use tmp_path for input files and capsys.readouterr() for printed output. "
+                    "Assert on the captured .out and .err text. A single print can make several write calls.";
+        }
     }
     if (!execute) return note;
     static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
@@ -250,6 +305,11 @@ std::string guidance(const std::string& request, bool canRun) {
                 "from the project root now. For Python tests with def test_* use python -m pytest -q. Read the "
                 "failing assertion and its implementation. For intermittent failures compare a clean first run "
                 "with a repeat. Fix the cause, preserve the assertions and rerun the suite.";
+        if (text.find("flaky") != std::string::npos || text.find("intermittent") != std::string::npos ||
+            (text.find("pass") != std::string::npos && text.find("fail") != std::string::npos)) {
+            note += " Trace what is returned on the first and subsequent calls. Check both branches. After "
+                    "the fix, run the failing test twice without clearing state or changing temporary paths.";
+        }
     } else if (std::regex_search(request, maintain)) {
         note += "\nPreserve unrelated options and validation. When inserting lines with file_edit, include the matched "
                 "lines in new_string so they are preserved. Check imports for new names. Exercise the changed "
