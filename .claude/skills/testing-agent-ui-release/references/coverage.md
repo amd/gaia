@@ -155,6 +155,9 @@ a power cut would; a tray quit doesn't test that.
   itself and checks each one. Read the answers too. Add a file type when a user's file breaks one.
 - Then ask the app two or three of the same questions about the same files, and read what the
   screen shows: the steps, the sources and the files made.
+- **Edit an attached file between two questions.** Ask about one line, change another line on
+  disk, then ask about that one. Repeating the first question proves nothing, because the
+  answer is already in the chat. rc17 named the old value both times (#11510).
 - **List the controls before you judge the look (TRUST-1).** Open every screen of the last final
   release and this one side by side. A redesign once dropped the model, size and context controls
   from its own plan because the pictures looked cleaner without them.
@@ -221,6 +224,11 @@ a power cut would; a tray quit doesn't test that.
 - **Confirm each message was accepted before you read an answer.** Wait for the new user
   message's id, then for its reply. Reading "the last answer" returns the previous chat's
   when the send was refused or slow, and a failure then looks like a pass.
+- **Before a hidden-window check, wait until `document.visibilityState` reads `hidden`**, and
+  print it with every sample. Covering or minimising the window takes a few seconds to
+  register, and a DevTools focus override left on by an earlier script keeps it `visible`.
+- **Stop several replies in a row, and check that each one stopped** (idle within a second or
+  two, and nothing queued). An old script stopped only the first and queued the rest unseen.
 - **Every pass times the first reply in the app itself**, on each default model and on a cloud
   one: "Hi" sent right after opening GAIA, "Hi" after it has been open for 30 seconds, and the
   second message. Timing gaiacpp alone hid a 3.4 s agent start on rc16, and that the prompt is
