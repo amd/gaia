@@ -908,8 +908,8 @@ def _assert_purgeable_home(
 
     if resolved in _shared_config_dirs(user_home):
         raise UnsafeGaiaHomeError(
-            f"Refusing to {tier} {resolved}: other programs keep their settings "
-            f"there too. {hint} Delete GAIA's own files in it by hand."
+            f"Refusing to uninstall: {resolved} is a folder other programs keep "
+            f"their settings in too. {hint} Delete GAIA's own files in it by hand."
         )
 
     # A home that isn't there yet has nothing to delete, so an identity check on
