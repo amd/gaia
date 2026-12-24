@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "task_checks.h"
+#include <gaia/gh_policy.h>
+#include <gaia/security.h>
 #include "text_util.h"
 
 #include <algorithm>
@@ -253,6 +255,58 @@ std::optional<std::string> cliRetryHint(const std::string& command) {
     return {};
 }
 
+bool reviewOnly(const std::string& request) {
+    if (request.empty() || request.size() > 4096) return false;
+    // Code examples aren't instructions. Ask for an unambiguous review
+    // clause, with only feedback requests before or after it. If the user
+    // also asks for work ("then improve it"), leave the normal policy intact.
+    std::string text, fence;
+    for (const auto& line : detail::splitLines(request)) {
+        const auto stripped = detail::trimAllSpace(line);
+        if (!fence.empty()) {
+            if (detail::startsWith(stripped, fence)) fence.clear();
+            continue;
+        }
+        if (detail::startsWith(stripped, "```") || detail::startsWith(stripped, "~~~")) {
+            fence = stripped.substr(0, 3);
+            continue;
+        }
+        if (detail::startsWith(line, "    ") || detail::startsWith(line, "\t")) continue;
+        if (!stripped.empty()) text += detail::lowerAscii(stripped) + "\n";
+    }
+    static const std::regex boundary(R"([,;:.!?][ \t\n]+|\n+|\s+\b(?:and|then|also|before|after)\b\s+)");
+    static const std::regex subject(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:review|critique)\b)"
+        R"(.{0,180}(?:\b(?:patch|diff|pull request|proposed change|pr|code)\b)"
+        R"(|\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh)\b))");
+    static const std::regex feedback(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:say|tell|explain|list|report|describe|summarize|)"
+        R"(identify|flag|comment on|point out|suggest|recommend|assess|evaluate|what|why|how|whether|is|does|)"
+        R"(would you (?:approve|recommend|accept|reject)|read[ -]only|do not|don't|no changes)\b)");
+    static const std::regex order(
+        R"(^(?:(?:most|least|highest|lowest) [a-z -]{1,32} (?:first|last)|by (?:severity|impact|priority))[.!?]?$)");
+    bool review = false;
+    for (std::sregex_token_iterator part(text.begin(), text.end(), boundary, -1), end; part != end; ++part) {
+        const std::string clause = detail::trimAllSpace(part->str());
+        if (clause.empty()) continue;
+        if (std::regex_search(clause, subject)) review = true;
+        else if (!review && detail::startsWith(clause, "you are ")) continue;
+        else if (!std::regex_search(clause, feedback) && !std::regex_match(clause, order)) return false;
+    }
+    return review;
+}
+
+bool reviewInspection(const std::string& command, bool posix, const std::string& folder) {
+    if (isReadOnlyShellCommand(command, posix, folder)) return true;
+    if (classifyGhCommand(command, posix).access == GhAccess::Read) return true;
+    // A plain git diff can be inspected without applying it. This check
+    // never grants approval. Shell permissions and workspace checks follow.
+    static const std::regex inspect(
+        R"(^git (?:--no-pager )?(?:diff|status|show|log)(?: +(?:--(?:stat|name-only|name-status|oneline|short|cached|staged|no-color|no-ext-diff)?|)"
+        R"([a-zA-Z0-9_./][a-zA-Z0-9_./~-]*)){0,32}$)");
+    return command.size() <= 2048 && std::regex_match(command, inspect);
+}
+
 std::string guidance(const std::string& request, bool canRun) {
     if (request.size() > 4096) return {};
     std::string note;
@@ -276,11 +330,17 @@ std::string guidance(const std::string& request, bool canRun) {
     }
     static const std::regex review(R"(\b(?:review|approve|critique)\b)");
     static const std::regex patch(R"(\b(?:patch|diff|pull request|proposed change|pr #?\d+)\b)");
+    const bool feedbackOnly = reviewOnly(request);
+    if (feedbackOnly) {
+        note += "\nReview only. Leave the files unchanged. Read the original, then report your findings. "
+                "Do not implement or apply the proposal.";
+    }
     if (std::regex_search(text, review) && std::regex_search(text, patch)) {
         note += "\nCompare the proposed code with the original. Prioritize behavior changed by the patch. "
                 "Trace boundary cases (empty, single, repeated or malformed input) through both versions. "
                 "Check the exact semantics of any changed library call. Give a concrete example of each regression "
-                "and separate it from pre-existing limitations.";
+                "and separate it from pre-existing limitations. If validation changes, identify any newly accepted "
+                "invalid input and explain whether it violates the contract before recommending approval.";
     }
     if (execute && text.find("label") != std::string::npos && text.find("issue") != std::string::npos &&
         (text.find("github") != std::string::npos || text.find("gh ") != std::string::npos)) {

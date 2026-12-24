@@ -28,6 +28,10 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
 // Explain CLI syntax on a failed attempt. No command is executed by a hint.
 std::optional<std::string> cliRetryHint(const std::string& command);
 
+// A request for feedback on code does not by itself authorize a patch.
+bool reviewOnly(const std::string& request);
+bool reviewInspection(const std::string& command, bool posix, const std::string& folder);
+
 // Short guidance beside the request. This never starts a command or changes permissions.
 std::string guidance(const std::string& request, bool canRun);
 

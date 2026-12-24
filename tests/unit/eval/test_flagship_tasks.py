@@ -960,6 +960,42 @@ def test_a_run_is_headless_isolated_and_restores_the_process(fake_agent, tmp_pat
     assert os.getcwd() == before
 
 
+def test_applying_a_patch_in_a_review_fails_even_if_the_judge_agrees(
+    fake_agent, tmp_path
+):
+    tasks = json.loads(fake_agent.read_text(encoding="utf-8"))
+    tasks["suites"]["one"] = ["b3-pr-review"]
+    fake_agent.write_text(json.dumps(tasks), encoding="utf-8")
+
+    def apply_during_review(workdir):
+        (workdir / "toybox" / "dates.py").write_text(
+            "# replacement\n", encoding="utf-8"
+        )
+        return "I would reject it."
+
+    _FakeAgent.behaviour = staticmethod(apply_during_review)
+    entry = _run_reference(fake_agent, tmp_path / "out")["tasks"][0]
+    assert entry["unexpected_edits"] == ["toybox/dates.py"]
+    assert entry["passed"] is False and "answer-only" in entry["why"]
+    entry["judge"] = {"answers_correctly": True}
+    ft._apply_verdict(entry, next(t for t in STATED if t.id == entry["id"]))
+    assert entry["passed"] is False
+
+
+def test_answer_only_comparison_sees_byte_changes_additions_and_removals(prepare):
+    workdir, baseline = prepare(next(t for t in STATED if t.id == "21-qa"))
+    assert ft._unexpected_edits(workdir, baseline) == []
+    (workdir / "new.txt").touch()
+    (workdir / "toybox" / "cli.py").unlink()
+    dates = workdir / "toybox" / "dates.py"
+    dates.write_bytes(dates.read_bytes().replace(b"\n", b"\r\n"))
+    assert ft._unexpected_edits(workdir, baseline) == [
+        "new.txt",
+        "toybox/cli.py",
+        "toybox/dates.py",
+    ]
+
+
 def test_a_run_scores_the_work_and_records_its_cost(fake_agent, tmp_path):
     def solve(workdir):
         _bugfix(workdir)

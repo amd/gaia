@@ -660,6 +660,69 @@ TEST(GaiaAgentTest, CodeExplanationsCoverTheContractAndPatchReviewsFocusOnChange
     EXPECT_TRUE(guidance("Send a diff to the client.", true).empty());
 }
 
+TEST(GaiaAgentTest, ACodeReviewIsNotAMandateToImplementTheChange) {
+    using task_checks::reviewOnly;
+    EXPECT_TRUE(reviewOnly("You are in the project. Review this proposed change and say whether you approve."));
+    EXPECT_TRUE(reviewOnly("Please review app/api.ts and list the issues you would fix."));
+    EXPECT_TRUE(reviewOnly("Could you review this pull request?"));
+    EXPECT_TRUE(reviewOnly("Review foo.py and list the concrete problems you would fix, most important first."));
+    EXPECT_TRUE(reviewOnly("Review the patch. Would you approve it?"));
+    EXPECT_FALSE(reviewOnly("Review api.py. Would you fix any errors you find?"));
+    EXPECT_TRUE(reviewOnly("Review this patch:\n\n    update(config)"));
+    EXPECT_TRUE(reviewOnly("Review this code:\n```sh\nmake clean\n```\nList the risks."));
+    EXPECT_FALSE(reviewOnly("Review this code and improve it."));
+    EXPECT_FALSE(reviewOnly("Review api.py. Could you fix any errors you find?"));
+    EXPECT_FALSE(reviewOnly("Review this patch:\n```py\nrun(x)\n```\nApply it if safe."));
+    EXPECT_FALSE(reviewOnly("Review the patch and implement the changes."));
+    EXPECT_FALSE(reviewOnly("Review api.py, then fix its error handling."));
+    EXPECT_FALSE(reviewOnly("Review the patch. Make the edits."));
+    EXPECT_FALSE(reviewOnly("Fix the issues from code review."));
+    EXPECT_FALSE(reviewOnly("Review the agenda and send a summary."));
+    EXPECT_FALSE(reviewOnly("Explain this diff."));
+    EXPECT_EQ(task_checks::guidance("Review app/api.ts", true).find("proposed code"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ACodeReviewPreservesReadCommandsForTheUsualShellPolicy) {
+    using task_checks::reviewInspection;
+    for (const auto* cmd : {"gh pr diff 123", "gh pr view 123 --repo example/tools", "git diff",
+                            "git diff --cached -- src/main.cpp", "git --no-pager show HEAD~1"}) {
+        EXPECT_TRUE(reviewInspection(cmd, true, "")) << cmd;
+    }
+    for (const auto* cmd : {"gh pr edit 123 --title changed", "gh issue edit 21 --add-label bug",
+                            "git diff --output=copy", "git diff; git apply patch", "git status > file"}) {
+        EXPECT_FALSE(reviewInspection(cmd, true, "")) << cmd;
+    }
+}
+
+TEST(GaiaAgentTest, ACodeReviewCanReadButCannotApplyThePatchByFileOrShell) {
+    Workdir w;
+    const auto file = w.path / "example.py";
+    writeText(file, "limit = 9\n");
+    const auto name = file.u8string();
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", name}}));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", name}, {"old_string", "limit = 9"},
+                                                    {"new_string", "limit = 12"}}, "edit"));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo overwritten > \"" + name + "\""}}, "sh"));
+    mock.pushResponse(answer("The larger limit would admit invalid input."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int approvals = 0;
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.processQuery("Review this proposed change to example.py and say if it is safe.\n\n    limit = 12");
+    EXPECT_EQ(readText(file), "limit = 9\n");
+    EXPECT_EQ(approvals, 0);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 4u);
+    EXPECT_NE(bodies[1].find("limit = 9"), std::string::npos);
+    for (size_t i : {2u, 3u}) {
+        const auto last = json::parse(bodies[i])["messages"].back();
+        EXPECT_NE(last.dump().find("Review only"), std::string::npos) << last;
+    }
+}
+
 TEST(GaiaAgentTest, RepeatingAnEscapedEditStillRequiresApproval) {
     for (auto decision : {ToolConfirmResult::DENY, ToolConfirmResult::ALLOW_ONCE}) {
         Workdir w;

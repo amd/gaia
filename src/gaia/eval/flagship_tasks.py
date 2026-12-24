@@ -719,6 +719,21 @@ def _files(root: Path) -> set:
     }
 
 
+def _unexpected_edits(workdir: Path, baseline: Path) -> List[str]:
+    """Questions and reviews ask for answers, never edits to the fixture.
+
+    Compare the project after setup, including new, empty, or deleted files.
+    The displayed diff normalizes line endings and can be truncated.
+    """
+    before, after = _files(baseline), _files(workdir)
+    changed = before ^ after
+    for rel in before & after:
+        path = workdir / rel
+        if path.is_symlink() or path.read_bytes() != (baseline / rel).read_bytes():
+            changed.add(rel)
+    return sorted(changed)
+
+
 def project_snapshot(root: Path = FIXTURE) -> str:
     """The project's files, for a judge with no tools."""
     text = "\n".join(
@@ -1162,6 +1177,8 @@ class TaskResult:
     gh_blocked_writes: int = 0
     #: Tools that ran after the answer on work nobody asked for (``calls_after_answer``).
     after_answer: List[str] = field(default_factory=list)
+    #: Project changes during an answer-only task invalidate the attempt.
+    unexpected_edits: List[str] = field(default_factory=list)
     #: How its tools reached the answer key (``answer_key_contact``); "" when clean.
     contamination: str = ""
     #: A research task's sourcing check (``research_quality.assess``).
@@ -1481,6 +1498,8 @@ def run_task(
                 shown = diff or "(no changes to the workspace)"
             else:
                 diff, shown = "", workspace_diff(workdir, baseline)
+            if task.check == "stated":
+                result.unexpected_edits = _unexpected_edits(workdir, baseline)
             if result.harness == harness.GAIA:
                 result.after_answer = calls_after_answer(
                     ran.conversation, prompt, workdir
@@ -1503,6 +1522,11 @@ def run_task(
                 result.error = result.why = ran.error
             elif no_patch:
                 result.passed, result.why = False, no_patch
+            elif result.unexpected_edits:
+                result.passed = False
+                result.why = "changed files during an answer-only task: " + ", ".join(
+                    result.unexpected_edits[:5]
+                )
             elif result.after_answer:
                 result.passed = False
                 result.why = "kept working after its answer: " + ", ".join(
@@ -2445,6 +2469,8 @@ def _apply_verdict(entry: Dict[str, Any], task: Task) -> None:
     it (``swebench_grade_run``); the judge grades its quality only.
     """
     if entry.get("error") or entry.get("after_answer") or entry.get("contamination"):
+        return
+    if entry.get("unexpected_edits"):
         return
     grade = entry["judge"]
     if task.check == "stated" and grade.get("answers_correctly") is not None:
