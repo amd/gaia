@@ -309,6 +309,27 @@ TEST_F(GaiacppCli, QuietStillPrintsWhyAModelErrorFailedTheRun) {
     }
 }
 
+// The library's error carries the TUI's advice; a -p user has --model, not /model.
+TEST_F(GaiacppCli, AnUnknownModelNamesTheModelFlagNotTheTuiCommand) {
+    const std::string cliHint = "Pick another model with --model, or change the default with "
+                                "`gaia config set default_model <model-id>`.";
+    for (const std::string format : {"text", "json"}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model 'mock-model' was not found.",)"
+                          R"("type":"model_not_found"}})");
+        const gaia::ProcessResult r = run(mock, "", " --output-format " + format + " --no-final-check");
+        ASSERT_EQ(r.exitCode, 1) << format << ": " << r.stderr_output;
+        const std::string answer =
+            format == "json" ? json::parse(r.stdout_output).value("result", "") : r.stdout_output;
+        EXPECT_NE(answer.find("There is no model called `mock-model`"), std::string::npos) << format << ": " << answer;
+        EXPECT_NE(answer.find(cliHint), std::string::npos) << format << ": " << answer;
+        for (const std::string& stream : {r.stdout_output, r.stderr_output}) {
+            EXPECT_EQ(stream.find("/model in the TUI"), std::string::npos) << format << ": " << stream;
+        }
+    }
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
@@ -2242,6 +2263,25 @@ TEST_F(GaiacppCli, TheReplyLimitFollowsTheLoadedWindowUnlessOneIsGiven) {
         ASSERT_EQ(run(mock, "", " --max-tokens 5000").exitCode, 0);
         EXPECT_EQ(limitIn(mock), 5000) << "a limit that was asked for is kept";
     }
+}
+
+// A model GAIA finds already loaded with a larger window (a Loom bundle's is fixed at 1M) keeps to the
+// user's cap, on every way of starting a turn, and is not reloaded for it.
+TEST_F(GaiacppCli, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
+    fs::create_directories(dir_ / "gaia-home");
+    std::ofstream(dir_ / "gaia-home" / "config.json") << R"({"max_context_tokens":32768})";
+    const auto limit = [&](const std::string& args) {
+        bench::MockLlmServer mock;
+        mock.setHealth(R"({"status":"ok","all_models_loaded":[
+            {"model_name":"mock-model","recipe":"loom","max_context_window":1048576}]})");
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (mock.receivedBodies().empty()) return -1;
+        return json::parse(mock.receivedBodies().back()).value("max_tokens", 0);
+    };
+    EXPECT_EQ(limit(""), 8192) << "a quarter of the 32K cap";
+    EXPECT_EQ(limit(" --ctx-size 65536"), 16384) << "a window asked for wins over the cap";
 }
 
 TEST_F(GaiacppCli, MaxHelpersMustBeAWholeNumber) {

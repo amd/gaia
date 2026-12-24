@@ -2481,6 +2481,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginOpensUrlWithConfirmationAndRefuses
 
 TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTimesOutHonestly) {
     const std::string token = "login-closed-timeout-tok";
+    std::atomic<bool> closeOncePaused{false};
     std::atomic<bool> tabClosed{false};
 
     httplib::Server bridge;
@@ -2489,6 +2490,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTim
         const std::string op = body.value("op", "");
         res.status = 200;
         if (op == "pause_for_login") {
+            tabClosed.store(closeOncePaused.load());
             res.set_content(gaia::json({
                 {"tabId", "tab-paused"},
                 {"url", "https://example.com/login"},
@@ -2544,12 +2546,8 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginFailsFastWhenPausedTabClosedAndTim
     EXPECT_TRUE(timeoutRes.value("timed_out", false));
 
     // 2. Closing the paused tab fails fast with closed: true, resumed: false.
-    std::thread closeThread([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(30));
-        tabClosed.store(true);
-    });
+    closeOncePaused.store(true);
     const gaia::json closedRes = session->waitForLogin("Sign in", "", true, 5, 20);
-    closeThread.join();
     EXPECT_EQ(closedRes.value("status", ""), "ok");
     EXPECT_FALSE(closedRes.value("paused_for_login", true));
     EXPECT_FALSE(closedRes.value("resumed", true));
