@@ -97,6 +97,16 @@ def path() -> Path:
     return gaia_home() / "automations" / "automations.json"
 
 
+def desktop_app_used() -> bool:
+    """Whether GAIA's desktop app has run on this data folder; keep in step with
+    ``AutomationStore::desktopAppUsed`` in ``cpp/src/automation_store.cpp``."""
+    home = path().parent.parent
+    return any(
+        (home / name).exists()
+        for name in ("chat/gaia_chat.db", "electron-install-state.json")
+    )
+
+
 def _locked():
     from gaia.utils.file_lock import file_lock
 
