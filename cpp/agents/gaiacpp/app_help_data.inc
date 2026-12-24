@@ -3789,7 +3789,7 @@ constexpr SectionEntry kSections[] = {
          "says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,\n"
          "document search and skills) or **Full**. Each card says about how much memory it\n"
          "saves. **Customize** switches single parts on or off, each with a line on what\n"
-         "it does; a part that does nothing for the agent in use says so. A changed setup\n"
+         "it does; a part that does nothing for the agent in use says so, and so does a part the chat model never gets (\"Not offered on Qwen3.5 2B\"), whatever the mode. A changed setup\n"
          "shows **Customized from** its mode and a **Reset** button. Changes apply from\n"
          "your next message in any chat, and GAIA restarts the agent for them; while a\n"
          "chat is answering, they are refused until it finishes. Turning image reading\n"

@@ -365,6 +365,47 @@ describe('FeatureSettings', () => {
         },
     );
 
+    // #11256: Full on a small chat model must not look like everything runs.
+    it('on Full with a small model, helpers show off with why, and the switch cannot turn them on', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, {
+            harness: 'gaiacpp', chat_model: 'Qwen3.5 2B', not_offered: { helpers: 'all' },
+        }));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(screen.getByTestId('features-model-limits')).toHaveTextContent(
+            'Some parts never run on Qwen3.5 2B, whatever you pick here, because it is a small model.',
+        );
+        const helpers = toggle('Helper agents');
+        expect(helpers).not.toBeChecked();
+        expect(helpers).toBeDisabled();
+        expect(container.querySelector('[data-part="helpers"]')).toHaveTextContent('Not offered on Qwen3.5 2B. A larger chat model gets it.');
+        expect(helpers.getAttribute('aria-describedby')).toContain('features-part-helpers-limit');
+        fireEvent.click(helpers);
+        expect(mockedApi.updateHarness).not.toHaveBeenCalled();
+        // Every other part stays as the mode has it.
+        expect(toggle('Memory')).toBeChecked();
+        expect(toggle('Memory')).toBeEnabled();
+    });
+
+    it('on Full-featured with a small model, pictures are named as not offered but the rest of the part works', async () => {
+        mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, {
+            chat_model: 'Gemma 4 E4B', not_offered: { media: 'pictures' },
+        }));
+        const { container } = render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        const media = toggle('Pictures and sound');
+        expect(media).toBeChecked();
+        expect(media).toBeEnabled();
+        expect(container.querySelector('[data-part="media"]')).toHaveTextContent("Creating pictures isn't offered on Gemma 4 E4B.");
+    });
+
+    it('says nothing about the model when it gets every part', async () => {
+        render(<FeatureSettings />);
+        await screen.findByRole('radio', { name: /^Full/ });
+        expect(screen.queryByTestId('features-model-limits')).toBeNull();
+        expect(screen.queryByText(/Not offered on/)).toBeNull();
+    });
+
     it('says when some memory waits for a restart, without the server sentences', async () => {
         mockedApi.updateHarness.mockResolvedValue({ ...harnessView('light'), not_freed: ['Gemma-4 could not be unloaded'] });
         render(<FeatureSettings />);
