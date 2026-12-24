@@ -212,13 +212,6 @@ class DeviceStore:
         self._seen_written.pop(device_id, None)
         return bool(gone)
 
-    def revoke_all(self) -> List[str]:
-        with self._lock, self._conn:
-            ids = [r["id"] for r in self._conn.execute("SELECT id FROM paired_devices")]
-            self._conn.execute("DELETE FROM paired_devices")
-        self._seen_written.clear()
-        return ids
-
     def expire(self) -> List[str]:
         """Revoke the devices pending too long or unused too long; their ids."""
         now = self._clock()

@@ -91,6 +91,7 @@ def _requeue(item: store.Automation) -> None:
 
 
 def run_one(item: store.Automation, sink: Sink) -> None:
+    store.check_schedule(item)
     if item.kind == store.KIND_REMINDER:
         _reminder(item, sink)
     elif item.kind == store.KIND_TRIGGER:

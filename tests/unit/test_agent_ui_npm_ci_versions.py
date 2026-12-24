@@ -5,7 +5,10 @@
 Dependabot writes `src/gaia/apps/webui/package-lock.json` with npm 11.
 Workflows run Node >=26.15.1 <27 (bundled npm 11). Non-publish jobs keep
 `npx -y npm@11` (`build-installers.yml` pins `npm@11.21.3`), and the two
-publish jobs keep bare `npm ci --omit=dev --ignore-scripts`.
+publish jobs keep bare `npm ci --omit=dev --ignore-scripts`. The hardware setup
+job uses bare `npm ci` too: on Windows, npm 11.21.3's `npx npm@11` can't start the
+npm bundled with Node. GitHub's Windows runners set a separate npm prefix, so there
+npx installs its own copy and works.
 The headless installer journeys install the same lockfile from shell and
 PowerShell scripts, so they are pinned here too.
 """
@@ -131,7 +134,7 @@ CASES = [
         ".github/workflows/test_agent_ui_setup_hw.yml",
         "setup",
         ">=26.15.1 <27",
-        "npx -y npm@11 ci --ignore-scripts",
+        "npm ci --ignore-scripts",
         None,
     ),
     (

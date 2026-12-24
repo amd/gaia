@@ -1333,6 +1333,64 @@ TEST(OfficeReaderHardeningTest, WordFilesGetTheSameChecks) {
     EXPECT_EQ(damagedErr.find(d.path.filename().string()), std::string::npos) << damagedErr;
 }
 
+std::string docxBodyText(const TempDir& d, const std::string& body) {
+    const std::string docx = writeBinary(
+        d.path / "body.docx",
+        buildStoredZip({{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"}}));
+    std::vector<std::pair<int, std::string>> pages;
+    EXPECT_EQ(extractError(docx, &pages), "");
+    return pages.empty() ? "" : pages[0].second;
+}
+
+TEST(DocxTextTest, CharactersStoredAsElementsAreKept) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>0199</w:t></w:r></w:p>"), "555-0199\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>2019</w:t><w:noBreakHyphen /><w:t>2021</w:t></w:r></w:p>"),
+              "2019-2021\n");
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Invoice</w:t><w:ptab w:relativeTo="margin" w:alignment="right" )"
+                              R"(w:leader="none"/><w:t>42</w:t></w:r></w:p>)"),
+              "Invoice\t42\n");
+}
+
+TEST(DocxTextTest, TabStopDefinitionsAddNoText) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>)"
+                              R"(<w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>)"),
+              "A\tB\n");
+}
+
+TEST(DocxTextTest, TrackedMoveIsReadOnceAtItsNewPlace) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>A.</w:t></w:r><w:moveFrom w:id="1" w:author="a>b"><w:r>)"
+                              R"(<w:t>Pay 100.</w:t><w:noBreakHyphen/></w:r></w:moveFrom></w:p>)"
+                              R"(<w:p><w:r><w:t>B.</w:t></w:r><w:moveTo w:id="2" w:author="me"><w:r>)"
+                              R"(<w:t>Pay 100.</w:t></w:r></w:moveTo></w:p>)"),
+              "A.\nB.Pay 100.\n");
+}
+
+TEST(DocxTextTest, MoveMarkersWithoutContentSwallowNothing) {
+    TempDir d;
+    // Word marks a moved paragraph with an empty <w:moveFrom/> in its properties.
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:moveFromRangeStart w:id="1" w:name="move1"/><w:pPr><w:rPr>)"
+                              R"(<w:moveFrom w:id="2" w:author="me"/></w:rPr></w:pPr><w:r><w:t>Kept.</w:t></w:r>)"
+                              R"(<w:moveFrom w:id="3"><w:r><w:t>Moved.</w:t></w:r></w:moveFrom>)"
+                              R"(<w:moveFromRangeEnd w:id="1"/></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
+              "Kept.\nAfter.\n");
+}
+
+TEST(DocxTextTest, UnclosedMoveKeepsTheRestOfTheDocument) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(</w:moveFrom><w:p><w:moveFrom w:id="1"><w:r><w:t>One.</w:t></w:r></w:p>)"
+                              R"(<w:p><w:r><w:t>Two.</w:t></w:r><w:moveFrom w:id="2"><w:r><w:t>Gone.</w:t></w:r>)"
+                              R"(</w:moveFrom></w:p><w:p><w:r><w:t>Three.</w:t></w:r></w:p>)"),
+              "One.\nTwo.\nThree.\n");
+    std::string many;
+    for (int i = 0; i < 200000; ++i) many += "<w:moveFrom>";
+    const auto start = std::chrono::steady_clock::now();
+    EXPECT_EQ(docxBodyText(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom"), "End.\n");
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {
     TempDir d;
     std::string sheets;
