@@ -277,8 +277,8 @@ TEST(ContextEviction, ASixteenKWindowNeverOverflowsAndAnEvictedFactReadsBack) {
     EXPECT_EQ(beforeRecall.front().rfind("[evicted: read_file", 0), 0u) << beforeRecall.front();
     EXPECT_NE(beforeRecall.front().find("read_tool_output(output_id=1)"), std::string::npos);
     EXPECT_EQ(bodies[kReads].find(fileText(1)), std::string::npos);
-    // The stub keeps the lines with numbers in them, so many follow-ups need no read.
-    EXPECT_NE(beforeRecall.front().find("Key lines:"), std::string::npos) << beforeRecall.front();
+    // The stub must not retain answer-bearing lines: a model must re-read the archived output.
+    EXPECT_EQ(beforeRecall.front().find(secretOf(1)), std::string::npos) << beforeRecall.front();
     // read_tool_output returns it verbatim.
     const auto afterRecall = toolTexts(json::parse(bodies[kReads + 1])["messages"]);
     EXPECT_NE(afterRecall.back().find(secretOf(1)), std::string::npos) << afterRecall.back().substr(0, 300);

@@ -3002,11 +3002,12 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
             }
         }
         // Say outright the text is absent: a small model otherwise answers from the stub.
-        const std::string digest = resultDigest(body);
+        // Do not copy any part of the result into the stub. Even a short digest can contain
+        // the exact fact the user asks for, and a model may treat that stale excerpt as the
+        // current file contents instead of calling read_tool_output.
         const std::string stub = "[evicted: " + what + "; " + std::to_string(body.size()) +
-                                 " chars, not shown to save context" +
-                                 (digest.empty() ? "" : ". Key lines:\n" + digest + "\nFull text") +
-                                 "; read_tool_output(output_id=" + std::to_string(id) + ") returns it]";
+                                 " chars, not shown to save context; read_tool_output(output_id=" +
+                                 std::to_string(id) + ") returns it]";
         freed += estimateTokens(body) - estimateTokens(stub);
         std::string stubbed = m.content.substr(0, at) + stub;
         originals[stubbed] = std::move(m.content);
