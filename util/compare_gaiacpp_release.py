@@ -16,6 +16,9 @@ It fails when, on any model, this build:
 * takes longer to its first token by more than ``--max-ttft-growth``; or
 * decodes slower by more than ``--max-tps-drop``.
 
+Exit codes: 0 every model measured and within the margins, 3 a regression, 2 a model
+that could not be measured. Any other code is a crash, which measured nothing either.
+
 Needs a running Lemonade with the models downloaded, and the GPU to itself.
 
 Usage::
@@ -47,6 +50,10 @@ RUN_TIMEOUT_SECONDS = 900
 MAX_COLD_CACHE_SHARE = 0.1
 #: Below this the first-token time is noise, so the ratio gate gets this much slack.
 TTFT_SLACK_SECONDS = 0.5
+
+EXIT_NOT_MEASURED = 2
+#: Not 1, which is also what Python exits with when this script crashes.
+EXIT_REGRESSED = 3
 
 Runs = List[Dict[str, Any]]
 Results = Dict[str, Dict[str, Runs]]
@@ -93,12 +100,16 @@ def parse_result(
     )
 
 
-def _run(binary: str, model: str, prompt: str, home: str) -> Dict[str, Any]:
+def _run(base: str, binary: str, model: str, prompt: str, home: str) -> Dict[str, Any]:
     env = dict(os.environ)
     # A scratch home: no memories, skills or chats of the runner's reach the prompt.
     env.update(
         {"HOME": home, "USERPROFILE": home, "GAIA_HOME": str(Path(home) / ".gaia")}
     )
+    # GAIA's env.ps1 sets this marker, which makes gaiacpp ignore LEMONADE_BASE_URL and
+    # look for the server under GAIA_HOME; the scratch home has none.
+    env.pop("GAIA_LEMONADE_EMBEDDED", None)
+    env["LEMONADE_BASE_URL"] = base
     proc = subprocess.run(
         [binary, "-p", prompt, "-m", model, "--output-format", "json"],
         stdin=subprocess.DEVNULL,
@@ -155,9 +166,9 @@ def measure(base: str, binary: str, model: str, home: str) -> Dict[str, Any]:
     # /stats holds only a run's last request, so both prompts must answer in one model call;
     # a second call reads warm, and cold_numbers refuses it.
     unload(base, model)
-    first = _run(binary, model, FIRST_TURN_PROMPT, home)
+    first = _run(base, binary, model, FIRST_TURN_PROMPT, home)
     cold = _request(base, "GET", "/stats")
-    _run(binary, model, DECODE_PROMPT, home)
+    _run(base, binary, model, DECODE_PROMPT, home)
     decode = _request(base, "GET", "/stats")
     return cold_numbers(model, first, cold, decode)
 
@@ -247,19 +258,27 @@ def main(argv: Optional[List[str]] = None) -> int:
                 f"{label} {path} is not a file. Build gaiacpp, or download the release's, first.",
                 file=sys.stderr,
             )
-            return 2
+            return EXIT_NOT_MEASURED
     base = base_url(args.base_url)
     results: Results = {}
+    not_measured: List[str] = []
     with tempfile.TemporaryDirectory(prefix="gaiacpp-release-compare-") as home:
         for model in args.models:
             legs: Dict[str, Runs] = {"old": [], "new": []}
-            for run in range(args.runs):
-                # Alternate which program goes first, so neither always meets a warmer GPU.
-                order = ("old", "new") if run % 2 == 0 else ("new", "old")
-                for leg in order:
-                    binary = args.old if leg == "old" else args.new
-                    legs[leg].append(measure(base, binary, model, home))
-                    print(f"{model} {leg} run {run + 1}: {legs[leg][-1]}", flush=True)
+            try:
+                for run in range(args.runs):
+                    # Alternate which program goes first, so neither always meets a warmer GPU.
+                    order = ("old", "new") if run % 2 == 0 else ("new", "old")
+                    for leg in order:
+                        binary = args.old if leg == "old" else args.new
+                        legs[leg].append(measure(base, binary, model, home))
+                        print(
+                            f"{model} {leg} run {run + 1}: {legs[leg][-1]}", flush=True
+                        )
+            # What a run raises: RuntimeError, a timeout, no connection (OSError), bad JSON (ValueError).
+            except (RuntimeError, subprocess.TimeoutExpired, OSError, ValueError) as e:
+                not_measured.append(f"{model}: {e}")
+                continue
             results[model] = legs
 
     failures = judge(
@@ -269,7 +288,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(
-            json.dumps({"results": results, "failures": failures}, indent=2),
+            json.dumps(
+                {
+                    "results": results,
+                    "failures": failures,
+                    "not_measured": not_measured,
+                },
+                indent=2,
+            ),
             encoding="utf-8",
         )
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -278,14 +304,17 @@ def main(argv: Optional[List[str]] = None) -> int:
             fh.write(
                 "## gaiacpp against the last release\n\n" + table(results) + "\n\n"
             )
-            fh.write(
-                "\n".join(f"- {f}" for f in failures)
-                or "No regressions past the allowed margins."
-            )
+            lines = [f"- {f}" for f in failures]
+            lines += [f"- Not measured: {n}" for n in not_measured]
+            fh.write("\n".join(lines) or "No regressions past the allowed margins.")
             fh.write("\n")
     for failure in failures:
         print(f"FAIL: {failure}", file=sys.stderr)
-    return 1 if failures else 0
+    for reason in not_measured:
+        print(f"NOT MEASURED: {reason}", file=sys.stderr)
+    if failures:
+        return EXIT_REGRESSED
+    return EXIT_NOT_MEASURED if not_measured else 0
 
 
 if __name__ == "__main__":
