@@ -346,7 +346,7 @@ export function DevicesSettings() {
 /** Connect, away routes, pairing, waiting and paired devices: shown while phones and tablets are on. */
 function DeviceControls({ status }: { status: DeviceAccessStatus }) {
     const t = useT();
-    const { devices, refresh, setStatus } = useDeviceStore();
+    const { devices, loadError, refresh, setStatus } = useDeviceStore();
     const [offer, setOffer] = useState<DevicePairingOffer | null>(null);
     const [expired, setExpired] = useState(false);
     const [busy, setBusy] = useState(false);
