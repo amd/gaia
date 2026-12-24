@@ -170,6 +170,31 @@ describe('VoiceScreen states', () => {
         expect(controller.setChime).toHaveBeenCalledWith(false);
     });
 
+    const ended = (label: string, result: string, step: object) => ({
+        phase: 'listening' as const,
+        log: [{ id: 1, kind: 'tool' as const, text: '', tool: 'run_shell_command', label, result, done: true, ok: false, step: { id: 1, type: 'tool' as const, label: 'Tool', active: false, timestamp: 0, ...step } }],
+    });
+
+    it('a step you declined is a plain sentence, with nothing in red', () => {
+        const { container } = show(ended('You declined: Deleting notes.txt', 'denied: declined by the user', { declined: true }));
+        const row = container.querySelector('.vs-row.is-tool')!;
+        expect(row).toHaveTextContent('You declined: Deleting notes.txt');
+        expect(row).not.toHaveTextContent('denied:');
+        expect(row.querySelector('.vs-call-res')).toBeNull();
+        expect(row.querySelector('.is-failed')).toBeNull();
+        expect(row.querySelector('.vs-call-st svg')).toHaveClass('is-declined');
+    });
+
+    it.each([
+        ['failed', 'Failed: Deleting notes.txt', { success: false }],
+        ['timed out', 'Timed out: Deleting notes.txt', { timedOut: true }],
+    ])('a step that %s keeps its red line and icon', (_, label, step) => {
+        const { container } = show(ended(label, 'rm: notes.txt: No such file', step));
+        const row = container.querySelector('.vs-row.is-tool')!;
+        expect(row.querySelector('.vs-call-res.is-failed')).toHaveTextContent('No such file');
+        expect(row.querySelector('.vs-call-st svg')).toHaveClass('is-failed');
+    });
+
     it('a picture a tool made is shown under its row', () => {
         const { container } = show({
             phase: 'thinking',

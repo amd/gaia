@@ -363,6 +363,7 @@
 
 .vs-call-st .is-ok { color: var(--accent-green); }
 .vs-call-st .is-failed { color: var(--danger); }
+.vs-call-st .is-declined { color: var(--text-muted); }
 
 .vs-call-args {
     display: block;

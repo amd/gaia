@@ -64,6 +64,8 @@ function LogRow({ row }: { row: VoiceLogRow }) {
     const t = useT();
     const waiting = useVoiceStore((s) => s.waiting) && row.kind === 'tool' && !row.done;
     const label = waiting ? t('activity.waiting') : row.label;
+    // Your own no is not a failure: the sentence says it all.
+    const declined = !!row.step?.declined;
     if (row.kind === 'answer') {
         return <div className="vs-result"><RenderedContent content={row.text} /></div>;
     }
@@ -76,12 +78,12 @@ function LogRow({ row }: { row: VoiceLogRow }) {
                     <span className="vs-call">
                         <span className="vs-call-fn">
                             <span className="vs-call-st" aria-hidden="true">
-                                {row.done ? (row.ok === false ? <X size={13} className="is-failed" /> : <Check size={13} className="is-ok" />) : waiting ? <ShieldQuestion size={13} /> : <i className="vs-spin" />}
+                                {row.done ? (row.ok === false ? <X size={13} className={declined ? 'is-declined' : 'is-failed'} /> : <Check size={13} className="is-ok" />) : waiting ? <ShieldQuestion size={13} /> : <i className="vs-spin" />}
                             </span>
                             <bdi dir="ltr">{row.tool}</bdi>
                         </span>
                         {label && <span className="vs-call-args"><bdi>{label}</bdi></span>}
-                        {row.result && <span className={`vs-call-res${row.ok === false ? ' is-failed' : ''}`}><bdi>{row.result}</bdi></span>}
+                        {row.result && !declined && <span className={`vs-call-res${row.ok === false ? ' is-failed' : ''}`}><bdi>{row.result}</bdi></span>}
                     </span>
                     {row.image && <img className="vs-shot" src={`/api/files/image?path=${encodeURIComponent(row.image)}`} alt="" />}
                 </div>
