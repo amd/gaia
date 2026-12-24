@@ -2559,10 +2559,11 @@ void Agent::tellHistoryDropped(int turns, long tokens) {
 bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                            size_t overheadBytes, size_t& removed) {
     long budget = historyBudget(cfg, window, overheadBytes);
-    // A host that re-sent the whole chat gets back the summary it was given last turn.
+    // A host can start from a saved resize summary. Its bytes participate
+    // in the prefix hash so an identical resend can reuse a newer fold.
     const std::vector<Message> raw(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(turnStart));
     size_t rawOffset = 0;
-    if (foldedPrefix_ && !raw.empty() && !hs::carriesSummary(openingText(raw.front())) &&
+    if (foldedPrefix_ && !raw.empty() &&
         foldedPrefix_->count <= turnStart && startsTurn(messages[foldedPrefix_->count]) &&
         prefixHash(raw, foldedPrefix_->count) == foldedPrefix_->hash) {
         rawOffset = foldedPrefix_->count;

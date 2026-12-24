@@ -10,6 +10,7 @@
 #include <regex>
 #include <thread>
 
+#include <gaia/history_summary.h>
 #include <gaia/secure_random.h>
 #include <gaia/security.h>
 
@@ -146,7 +147,9 @@ Message messageFromJson(const json& m) {
     } else if (m.contains("content") && m["content"].is_array()) {
         for (const auto& part : m["content"]) {
             if (!part.is_object() || !part.contains("text") || !part["text"].is_string()) continue;
-            if (!msg.content.empty()) msg.content += "\n";
+            // The resize summary is its own part. Its closing marker
+            // already carries the blank line before the user's question.
+            if (!msg.content.empty() && history_summary::blockOf(msg.content) != msg.content) msg.content += "\n";
             msg.content += part["text"].get<std::string>();
         }
     }

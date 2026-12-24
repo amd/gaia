@@ -34,7 +34,14 @@ from typing import Any, Callable, ContextManager, Dict, Optional, Tuple
 
 from fastapi import HTTPException
 
-from gaia.agents.base.history_compaction import compaction_enabled
+from gaia.agents.base.history_compaction import (
+    CompactionError,
+    SummaryRecord,
+    compaction_enabled,
+    pin_turns,
+    saved_resize_summary,
+    with_summary,
+)
 from gaia.agents.install_hints import LEGACY_FLAGSHIP_AGENT_IDS
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.daemon.broker_client import BrokerUnavailableError, LeaseWaitCancelled
@@ -3052,6 +3059,7 @@ def _relayed_turns(
     sse_handler,
     session_id: str | None,
     complete: bool = False,
+    saved: SummaryRecord | None = None,
 ) -> list:
     """The chat's recorded turns that fit *model_id*'s history budget, kept whole.
 
@@ -3061,10 +3069,12 @@ def _relayed_turns(
     """
     from gaia.agents.base.history import CutReporter, fit_turns, relayed_history_budget
 
+    # A resize may already have folded a prefix. Older agents need the
+    # summary pinned while the UI fits the remaining turns to the window.
+    visible = with_summary(turns[saved.boundary :], saved.text) if saved else turns
     if complete:
-        # The sidecar summarizes what no longer fits, so it gets every turn.
-        sse_handler.relay_hidden_turns = 0
-        return turns
+        sse_handler.relay_hidden_turns = len(turns) - len(visible)
+        return visible
     budget = relayed_history_budget(
         model_id, query, cloud=bool(model_id) and bool(_ui_cloud_provider(model_id))
     )
@@ -3083,7 +3093,11 @@ def _relayed_turns(
             }
         )
 
-    kept = fit_turns(turns, budget, on_cut, reporter)
+    kept = (
+        pin_turns(None, visible, budget, on_cut, reporter)
+        if saved
+        else fit_turns(visible, budget, on_cut, reporter)
+    )
     sse_handler.relay_hidden_turns = len(turns) - len(kept)
     return kept
 
@@ -4041,7 +4055,27 @@ def _dispatch_sidecar_query(
     )
     context: list = []
     try:
-        if relayed_turns is None:
+        saved = (
+            saved_resize_summary(f"session:{session_id}", turns)
+            if turns and session_id and profile.agent_id == FLAGSHIP_AGENT_ID
+            else None
+        )
+        if relayed_turns is None and saved:
+            # Before API 2.25 the wire held only pairs. Match against the
+            # original tool transcript, then pin the fold on its text view.
+            if len(history_pairs) != len(turns):
+                raise CompactionError(
+                    "This agent cannot align the saved summary with the chat. Update the agent to replay recorded turns."
+                )
+            pairs = [
+                [{"role": "user", "content": q}, {"role": "assistant", "content": a}]
+                for q, a in history_pairs
+            ]
+            fitted = _relayed_turns(
+                pairs, model_id, query, sse_handler, session_id, saved=saved
+            )
+            context = [message for pair in fitted for message in pair]
+        elif relayed_turns is None:
             context = _relayed_history(
                 history_pairs, model_id, query, sse_handler, session_id
             )
@@ -4053,7 +4087,16 @@ def _dispatch_sidecar_query(
                 sse_handler,
                 session_id,
                 complete=turns_complete,
+                saved=saved,
             )
+    except CompactionError as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": f"Could not read this chat's saved summary: {plain_error(exc)}",
+            }
+        )
+        return
     except (LemonadeClientError, ModelFitError, GaiaConfigError) as exc:
         sse_handler._emit(
             {

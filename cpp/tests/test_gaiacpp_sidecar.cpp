@@ -5391,6 +5391,33 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
 
 // ---- turns_complete: the whole chat, with older turns folded into a summary ----
 
+TEST_F(GaiacppSidecar, AResizeSummaryOpensAMultipartTurnWithoutChangingTheQuestion) {
+    const auto block = gaia::history_summary::renderBlock(
+        gaia::history_summary::composeSummary({"Save this for me."}, "- locker code 4719", 1024));
+    const auto parts = json::array({{{"type", "text"}, {"text", block}},
+                                    {{"type", "image_url"}, {"image_url", {{"url", "data:image/png;base64,AA=="}}}},
+                                    {{"type", "text"}, {"text", "Which locker?"}}});
+    const auto history = json::array({json::array({{{"role", "user"}, {"content", parts}},
+                                                    {{"role", "assistant"}, {"content", "Locker 4719."}}})});
+    mock().pushResponse(answerReply("Noted."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HISTORY_COMPACTION", std::string("on")}}));
+    Turn turn(port_, queryBody("resize-parts", "Thanks.", {{"session_id", "chat-resize"},
+                                                           {"turns_complete", true}, {"turns", history}}));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(turn.events(), "final")) << turn.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    for (const auto& msg : requests.front().at("messages")) {
+        if (msg.at("role") != "user") continue;
+        const auto text = msg.at("content").get<std::string>();
+        EXPECT_EQ(gaia::history_summary::blockOf(text), block);
+        EXPECT_EQ(gaia::history_summary::withoutSummary(text), "Which locker?");
+        return;
+    }
+    FAIL() << "The saved turn was missing";
+}
+
+
 TEST_F(GaiacppSidecar, TurnsCompleteNeedsTheTurnsAndTheChatsId) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     for (const json& extra : {json{{"turns_complete", true}, {"session_id", "chat-1"}},

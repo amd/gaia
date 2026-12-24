@@ -889,6 +889,34 @@ TEST(HistoryFolding, AHostThatResendsTheWholeChatGetsTheSameSummaryBack) {
     EXPECT_NE(firstUserOfLastTurn(rig.mock).find("\"My locker code is 1111.\""), std::string::npos);
 }
 
+TEST(HistoryFolding, AResentResizeSummaryReusesANewerFoldOnlyWhileTheSavedPrefixMatches) {
+    Rig rig;
+    HostChat host{rig, {}};
+    const auto saved = [](const std::string& code) {
+        return hs::renderBlock(hs::composeSummary({"Please keep the locker code."}, "- locker code " + code, 1024));
+    };
+    host.turn("Repeat that later.");
+    host.chat.front().content = saved("4719") + "Repeat that later.";
+    host.turn(rig.sized(0.6, host.chat));
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+    rig.mock.pushResponse(answer("- locker code 4719, requested later"));
+    host.turn(rig.sized(0.95, host.chat));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    const auto folded = hs::blockOf(firstUserOfLastTurn(rig.mock));
+    ASSERT_NE(folded.find("requested later"), std::string::npos);
+
+    host.turn("Which locker?");
+    EXPECT_EQ(summaryCalls(rig.mock), 1u);
+    EXPECT_EQ(hs::blockOf(firstUserOfLastTurn(rig.mock)), folded);
+
+    host.chat.front().content = saved("8123") + "Repeat that later.";
+    rig.mock.pushResponse(answer("- locker code 8123"));
+    host.turn("Check it again.");
+    EXPECT_EQ(summaryCalls(rig.mock), 2u);
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock).find("4719"), std::string::npos);
+    EXPECT_NE(firstUserOfLastTurn(rig.mock).find("8123"), std::string::npos);
+}
+
 TEST(HistoryFolding, ARepeatedWholeChatResendAfterAFailedSummaryDoesNotSummarizeAgain) {
     Rig rig;
     HostChat host{rig};

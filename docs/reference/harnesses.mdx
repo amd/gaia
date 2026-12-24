@@ -71,6 +71,19 @@ does not run Lemonade generation, transcription or embedding models. Start
 a new session to change providers. In a Claude TUI session, use
 `/model claude-haiku-4-5` to change models on the same provider. The daemon cannot use this launch flag.
 
+## Resizing a chat in Agent UI
+
+Before reducing a local model’s context window, you can summarize older turns
+from the session panel. The UI asks the chat’s current model for the summary
+and leaves the original messages intact. Raw file reads and document search
+results stay out of the summary request. The conversation itself can still
+contain quoted material.
+
+With chat summaries enabled, the next native turn receives the summary and
+the messages it leaves uncovered. Editing an earlier message invalidates
+summaries that covered it. The engine handles any further automatic folding.
+Turning summaries off restores normal window fitting from the full transcript.
+
 ## Calling the engine from Python
 
 ```python
