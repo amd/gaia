@@ -224,6 +224,7 @@ def test_the_contract_suite_runs_on_the_gaiacpp_each_platform_built():
     # The binary this leg built, not a download or a stand-in.
     assert FIND_BUILT_GAIACPP in step["run"]
     assert 'GAIA_TEST_GAIACPP="${bin}"' in step["run"]
+    assert step["env"]["GAIA_TEST_REQUIRE_GAIACPP"] == "1"
     assert "GAIA_TEST_HARNESSES" not in step["run"] + str(step.get("env", {}))
     # Release calls supply a version. Every PR platform runs the suite.
     assert step["if"] == "${{ !inputs.version }}"
@@ -381,6 +382,14 @@ def test_native_unit_lane_fails_if_ctest_discovers_nothing():
     _loud(job, step)
 
 
+def test_the_benchmark_probe_requires_the_selected_binary():
+    job = _job("build_eval_gaiacpp.yml", "smoke")
+    step = job["steps"][_running(job, "first_turn_gate")]
+    assert step["env"]["GAIA_TEST_REQUIRE_GAIACPP"] == "1"
+    assert 'GAIA_TEST_GAIACPP="$GAIA_BENCH_GAIACPP"' in step["run"]
+    _loud(job, step)
+
+
 def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():
     job = _job("test_distributed_seams.yml", "distributed-seams")
     index = _running(job, CONTRACT_SUITE)
@@ -388,6 +397,7 @@ def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():
     fetched = job["steps"][_running(job, FETCH)]
     assert _running(job, FETCH) < index
     assert step["env"]["GAIA_TEST_GAIACPP"] == "${{ steps.gaiacpp.outputs.binary }}"
+    assert step["env"]["GAIA_TEST_REQUIRE_GAIACPP"] == "1"
     assert fetched["id"] == "gaiacpp"
     # Without a cpp/ change in the pull request, gaiacpp is always part of the run.
     assert "harnesses=gaiapy,gaiacpp" in fetched["run"]

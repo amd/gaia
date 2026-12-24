@@ -188,6 +188,7 @@ jobs:
         timeout-minutes: 12
         env:
           GAIA_MEMORY_DISABLED: "1"
+          GAIA_TEST_REQUIRE_GAIACPP: "1"
           GAIA_TEST_GAIACPP: ${{ steps.gaiacpp.outputs.binary }}
           GAIA_TEST_HARNESSES: ${{ steps.gaiacpp.outputs.harnesses }}
         run: |

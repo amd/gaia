@@ -359,6 +359,7 @@ jobs:
         timeout-minutes: 25
         env:
           GAIA_MEMORY_DISABLED: "1"
+          GAIA_TEST_REQUIRE_GAIACPP: "1"
         run: |
           set -euo pipefail
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"

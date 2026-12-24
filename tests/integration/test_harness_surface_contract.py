@@ -129,6 +129,30 @@ def difference(scenario: str, surface: str, harness: str) -> Optional[Difference
     return None
 
 
+def test_required_binary_never_uses_a_stale_local_build(tmp_path, monkeypatch):
+    from tests.integration.harness_contract import world as contract
+
+    monkeypatch.setattr(contract, "REPO", tmp_path)
+    monkeypatch.setenv("GAIA_TEST_GAIACPP", " ")
+    monkeypatch.delenv("GAIA_TEST_REQUIRE_GAIACPP", raising=False)
+    name = "gaiacpp.exe" if os.name == "nt" else "gaiacpp"
+    local = tmp_path / "cpp" / "build" / name
+    local.parent.mkdir(parents=True)
+    local.touch()
+    assert gaiacpp_binary() == local.resolve()
+
+    monkeypatch.setenv("GAIA_TEST_REQUIRE_GAIACPP", "1")
+    with pytest.raises(FileNotFoundError, match="Set GAIA_TEST_GAIACPP"):
+        gaiacpp_binary()
+    selected = tmp_path / "selected" / local.name
+    monkeypatch.setenv("GAIA_TEST_GAIACPP", str(selected))
+    with pytest.raises(FileNotFoundError, match="not a file"):
+        gaiacpp_binary()
+    selected.parent.mkdir()
+    selected.touch()
+    assert gaiacpp_binary() == selected.resolve()
+
+
 def test_every_expected_difference_is_documented():
     undocumented = [
         f"{d.scenario}/{d.surface}/{d.harness}: {d.doc} no longer says {d.quote!r}"

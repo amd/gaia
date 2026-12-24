@@ -68,6 +68,11 @@ def gaiacpp_binary() -> Optional[Path]:
                 "(cmake --build cpp/build --target gaiacpp) and point it there."
             )
         return path.resolve()
+    if os.environ.get("GAIA_TEST_REQUIRE_GAIACPP") == "1":
+        raise FileNotFoundError(
+            "Set GAIA_TEST_GAIACPP to the binary this job built or downloaded. "
+            "GAIA_TEST_REQUIRE_GAIACPP=1 disables local build discovery."
+        )
     name = "gaiacpp.exe" if sys.platform == "win32" else "gaiacpp"
     for found in sorted((REPO / "cpp" / "build").glob(f"**/{name}")):
         if found.is_file():
