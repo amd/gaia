@@ -111,12 +111,12 @@ chat's session panel, where a smaller size checks the chat's history first; see
 off by default, so each model gets its full window where memory allows. A cap lowers
 a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
 so it uses less memory and resends less with each message. A model that is already loaded with a larger
-window isn't reloaded, but chats on it keep to the cap from the next message. The cap holds between messages
-on both agent programs. On gaiacpp, the default, it also holds during a long task: older file contents and tool
-results are cleared to stay under it, and GAIA can read them again. When clearing isn't enough, the request is
-still sent and the chat shows a warning with its size. It never takes a local
-model below its smallest window: the card says so when your cap is below it, and the
-model keeps that smallest window. A **Context size** you pick for one model wins over
+window stays loaded. GAIA applies the cap from your next message and during long tasks.
+As the chat fills up, gaiacpp clears older file contents and tool results to make room.
+It can read them again. If the request still exceeds the cap, GAIA sends it and shows a
+warning in the chat with the request size. When the cap falls below the smallest window
+a local model supports, the card tells you and the model
+keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
 
 Some models can think more or less before they answer. For those the card also
