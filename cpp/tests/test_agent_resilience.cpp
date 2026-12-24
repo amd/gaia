@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/recording_console.h"
 #include "support/wait_until.h"
@@ -788,6 +789,53 @@ TEST(ToolRegistryCoercion, OnlyWholeValuesAreCoerced) {
     EXPECT_EQ(bad["n"], "12abc");
     EXPECT_EQ(bad["f"], "x");
     EXPECT_EQ(bad["b"], "yes");
+}
+
+// Models fill in every argument a tool lists, writing "nothing" as null, "" or "none".
+TEST(ToolRegistryCoercion, AnOptionalArgumentSentEmptyIsLeftOut) {
+    ToolRegistry reg;
+    json got;
+    reg.registerTool("t", "", [&got](const json& a) -> json { got = a; return json{{"status", "success"}}; },
+                     {{"path", ToolParamType::STRING, true, ""},
+                      {"n", ToolParamType::INTEGER, false, ""},
+                      {"f", ToolParamType::NUMBER, false, ""},
+                      {"b", ToolParamType::BOOLEAN, false, ""},
+                      {"s", ToolParamType::STRING, false, ""},
+                      {"list", ToolParamType::ARRAY, false, ""}});
+    for (const json& empty : {json(nullptr), json(""), json("none"), json("None"), json(" null ")}) {
+        const json r = reg.executeTool("t", {{"path", "a"}, {"n", empty}, {"f", empty}, {"b", empty}});
+        EXPECT_EQ(r["status"], "success") << empty << r.dump();
+        EXPECT_EQ(got, (json{{"path", "a"}})) << empty;
+    }
+    EXPECT_EQ(reg.executeTool("t", {{"path", "a"}, {"s", nullptr}, {"list", nullptr}})["status"], "success");
+    EXPECT_EQ(got, (json{{"path", "a"}}));
+}
+
+TEST(ToolRegistryCoercion, EmptyTextAndRequiredArgumentsAreNeverLeftOut) {
+    ToolRegistry reg;
+    json got;
+    reg.registerTool("t", "", [&got](const json& a) -> json { got = a; return json{{"status", "success"}}; },
+                     {{"content", ToolParamType::STRING, true, ""}, {"quiet", ToolParamType::STRING, false, ""}});
+    // An empty file, and '' to clear a setting; "none" is a word like any other in a text argument.
+    EXPECT_EQ(reg.executeTool("t", {{"content", ""}, {"quiet", ""}})["status"], "success");
+    EXPECT_EQ(got, (json{{"content", ""}, {"quiet", ""}}));
+    reg.executeTool("t", {{"content", "none"}, {"quiet", "none"}});
+    EXPECT_EQ(got, (json{{"content", "none"}, {"quiet", "none"}}));
+
+    reg.registerTool("n", "", [](const json&) -> json { return json{{"status", "success"}}; },
+                     {{"n", ToolParamType::INTEGER, true, ""}});
+    for (const json& empty : {json(nullptr), json(""), json("none")}) {
+        const json r = reg.executeTool("n", {{"n", empty}});
+        EXPECT_EQ(r["status"], "error") << empty;
+        EXPECT_NE(r["error"].get<std::string>().find("'n' should be integer"), std::string::npos) << r.dump();
+    }
+}
+
+TEST(ToolRegistryCoercion, ANullTheSchemaAllowsIsPassedOn) {
+    // An MCP server's nullable field: null there can mean "clear it".
+    const std::vector<ToolParameter> params = {
+        {"due", ToolParamType::STRING, false, "", json{{"anyOf", {{{"type", "string"}}, {{"type", "null"}}}}}}};
+    EXPECT_EQ(ToolRegistry::coerceArgsToSchema(params, json{{"due", nullptr}}), (json{{"due", nullptr}}));
 }
 
 TEST(WebToolsTest, RefusesLocalAndPrivateAddresses) {
@@ -2837,6 +2885,94 @@ TEST(AgentStreaming, AProviderThatKeepsTimingOutIsAskedOnceMoreAndNotForAClosing
         EXPECT_EQ(r["status"], "error");
         EXPECT_EQ(r["result"].get<std::string>().rfind("Fireworks AI took too long to answer. Try again.", 0), 0u) << r["result"];
         EXPECT_EQ(r["result"].get<std::string>().find("CURL"), std::string::npos) << r["result"];
+    }
+}
+
+namespace {
+// A reply that opens the stream, sends nothing for `silenceMs`, and only then answers.
+void pushSilentThenAnswer(bench::MockLlmServer& mock, int silenceMs) {
+    mock.pushPacedSseStream(": connected\n\n" + sse({delta({{"content", "late"}}, "stop")}), silenceMs);
+}
+}  // namespace
+
+TEST(AgentStreaming, AHostedModelThatGoesSilentIsGivenUpOnAndAskedOnceMore) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("1");
+    for (const bool recovers : {true, false}) {
+        SCOPED_TRACE(recovers);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        pushSilentThenAnswer(mock, 3000);
+        if (recovers) mock.pushSseStream(sse({delta({{"content", "Hello."}}, "stop")}));
+        else for (int i = 0; i < 3; ++i) pushSilentThenAnswer(mock, 3000);
+        AgentConfig cfg = cloudCfg(mock);
+        cfg.llmRetries = 6;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        std::vector<std::string> said;
+        agent.setOutputHandler(std::make_unique<WarningsConsole>(&said));
+        const json r = agent.processQuery("Say hello.");
+        EXPECT_EQ(r["result"], recovers ? "Hello." : "Fireworks AI took too long to answer. Try again.") << r.dump();
+        EXPECT_EQ(mock.requestCount(), 2) << "each try is a whole wait, so it is asked once more only";
+        ASSERT_FALSE(said.empty());
+        EXPECT_EQ(said[0].rfind("Fireworks AI took too long to answer. Retry 1/1 in ", 0), 0u) << said[0];
+    }
+}
+
+TEST(AgentStreaming, AHostedReplyThatGoesSilentPartWayKeepsItsText) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("1");
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushPacedSseStream(sse({delta({{"content", "Once upon a time"}}), delta({{"content", " the end"}}, "stop")}), 3000);
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    const json r = agent.processQuery("Write a long story.");
+    EXPECT_EQ(r["result"], "Fireworks AI took too long to answer. What was already written is kept above. Try again.");
+    ASSERT_TRUE(r.contains("reply_cut")) << r.dump();
+    EXPECT_EQ(r["reply_cut"]["text"], "Once upon a time");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentStreaming, ALocalModelReadingALongPromptInSilenceIsWaitedFor) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("1");
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    pushSilentThenAnswer(mock, 2500);
+    ResilienceAgent agent(cloudCfg(mock, kModel));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Read this.")["result"], "late");
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentStreaming, AHostedModelThatSendsOnlyKeepAlivesWhileItThinksIsWaitedFor) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    idle.set("2");
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    std::string thinking;
+    for (int i = 0; i < 7; ++i) thinking += ": keep-alive\n\n";
+    mock.pushPacedSseStream(thinking + sse({delta({{"content", "42"}}, "stop")}), 400);
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("Think hard.")["result"], "42");
+    EXPECT_EQ(mock.requestCount(), 1) << "the limit is on silence, not on the whole wait";
+}
+
+TEST(AgentStreaming, AnUnreadableIdleLimitSaysWhichSettingToFix) {
+    testsupport::EnvGuard idle("GAIA_LLM_STREAM_IDLE_TIMEOUT");
+    for (const char* bad : {"soon", "0", "-5", "nan"}) {
+        idle.set(bad);
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(sse({delta({{"content", "hi"}}, "stop")}));
+        ResilienceAgent agent(cloudCfg(mock));
+        agent.initForTest();
+        const json r = agent.processQuery("hi");
+        EXPECT_EQ(r["status"], "error") << bad;
+        EXPECT_NE(r["result"].get<std::string>().find("GAIA_LLM_STREAM_IDLE_TIMEOUT"), std::string::npos) << r.dump();
+        EXPECT_EQ(mock.requestCount(), 0);
     }
 }
 

@@ -256,6 +256,12 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_LEARNING_IDLE_SECONDS": EnvVar(
         "`60`", "Daemon sidecar: quiet seconds before a skill-learning review starts"
     ),
+    "GAIA_LLM_STREAM_IDLE_TIMEOUT": EnvVar(
+        "`120`",
+        "Seconds a hosted model's streamed reply may send nothing, keep-alives included, "
+        "before gaiacpp gives up on it. A local model is not held to it. The Python "
+        "agent reads it too",
+    ),
     "GAIA_MCP_IDLE_SECONDS": EnvVar(
         "`900`",
         "Daemon sidecar: seconds a chat goes unused before the MCP servers it started "
