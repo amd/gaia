@@ -73,7 +73,16 @@ def secret_values(
 
 #: Settings of whatever Claude Code session launched the run. Inherited, they
 #: would route and configure the agent under test by where it was started.
-HOST_SESSION_PREFIXES = ("ANTHROPIC_", "CLAUDE")
+# Git treats the count and all indexed pairs as a unit. Dropping only
+# KEY_n leaves every git command broken and can expose credentials in
+# VALUE_n (e.g. http.extraHeader) to tools running inside the fixture.
+HOST_SESSION_PREFIXES = (
+    "ANTHROPIC_",
+    "CLAUDE",
+    "GIT_CONFIG_KEY_",
+    "GIT_CONFIG_VALUE_",
+)
+HOST_GIT_SETTINGS = {"GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
 
 
 def agent_env(
@@ -92,7 +101,9 @@ def agent_env(
     env = {
         name: value
         for name, value in (os.environ if base is None else base).items()
-        if not is_secret_name(name) and not name.startswith(HOST_SESSION_PREFIXES)
+        if not is_secret_name(name)
+        and not name.upper().startswith(HOST_SESSION_PREFIXES)
+        and name.upper() not in HOST_GIT_SETTINGS
     }
     prefix = [p for p in path_prefix if p]
     if prefix:
