@@ -375,7 +375,7 @@ describe('DevicesSettings: the phones and tablets switch', () => {
         render(<DevicesSettings />);
         const toggle = await screen.findByRole('switch', feature);
         expect(toggle).not.toBeChecked();
-        expect(screen.getByText(/Nothing can connect until you also allow it below/)).toBeInTheDocument();
+        expect(screen.getByText(/No device can connect until you also turn on Allow paired devices to connect/)).toBeInTheDocument();
         expect(screen.getAllByRole('switch')).toHaveLength(1);
         expect(screen.queryByRole('button', { name: 'Pair a phone or tablet' })).toBeNull();
         expect(sentKeys()).toEqual(['GET /devices/feature']);
@@ -399,10 +399,12 @@ describe('DevicesSettings: the phones and tablets switch', () => {
 
     it('springs back off and says why when turning on fails', async () => {
         replies['GET /devices/feature'] = { body: { enabled: false } };
-        replies['POST /devices/feature'] = { status: 500, body: { detail: "GAIA couldn't save ~/.gaia/config.json (Permission denied)." } };
+        replies['POST /devices/feature'] = { status: 500, body: { detail: '~/.gaia/config.json: Permission denied' } };
         render(<DevicesSettings />);
         fireEvent.click(await screen.findByRole('switch', feature));
-        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't turn this on: GAIA couldn't save ~/.gaia/config.json (Permission denied). Try again, or restart GAIA.");
+        const alert = await screen.findByRole('alert');
+        expect(alert.querySelector('.settings-error')).toHaveTextContent("Couldn't turn this on. Try again, or restart GAIA.");
+        expect(alert.querySelector('.devices-error-detail bdi[dir="ltr"]')).toHaveTextContent('~/.gaia/config.json: Permission denied');
         await waitFor(() => expect(screen.getByRole('switch', feature)).not.toBeChecked());
         expect(screen.queryByRole('button', { name: 'Pair a phone or tablet' })).toBeNull();
     });
@@ -448,6 +450,6 @@ describe('DevicesSettings: the phones and tablets switch', () => {
         render(<DevicesSettings />);
         await screen.findByText('Phone a');
         fireEvent.click(screen.getByRole('switch', feature));
-        expect(await screen.findByRole('alertdialog')).toHaveTextContent("Your 1 paired device can't connect while this is off. It stays paired");
+        expect(await screen.findByRole('alertdialog')).toHaveTextContent("Your paired device can't connect while this is off. It stays paired");
     });
 });

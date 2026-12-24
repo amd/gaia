@@ -310,7 +310,10 @@ export function DevicesSettings() {
                     <p className="settings-hint" id="devices-enable-hint">{t('settings.devices.enableHint')}</p>
                 </div>
                 <Presence show={enableError !== null} kind="height">
-                    <p className="settings-error" role="alert">{t('settings.devices.enableFailed', { detail: (enableError ?? '').replace(/[.\s]+$/, '') })}</p>
+                    <div className="devices-enable-failed" role="alert">
+                        <p className="settings-error">{t('settings.devices.enableFailed')}</p>
+                        {enableError ? <p className="devices-error-detail"><bdi dir="ltr">{enableError}</bdi></p> : null}
+                    </div>
                 </Presence>
                 <Presence show={offError !== null} kind="height">
                     <p className="settings-error" role="alert">{offError}</p>

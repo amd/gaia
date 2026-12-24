@@ -147,3 +147,16 @@
     flex-direction: column;
     gap: 14px;
 }
+
+.devices-enable-failed {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.devices-error-detail {
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+}

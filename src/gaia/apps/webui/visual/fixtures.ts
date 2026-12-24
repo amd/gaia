@@ -888,7 +888,7 @@ export async function withDevices(page: Page, state: { status: Record<string, un
 export async function withDevicesOff(page: Page, { failTurnOn = false } = {}): Promise<void> {
     await page.route('**/api/devices/feature', (route) => {
         if (route.request().method() !== 'POST') return route.fulfill({ json: { enabled: false } });
-        if (failTurnOn) return route.fulfill({ status: 500, json: { detail: "GAIA couldn't save ~/.gaia/config.json (Permission denied)." } });
+        if (failTurnOn) return route.fulfill({ status: 500, json: { detail: '~/.gaia/config.json: Permission denied' } });
         return route.fulfill({ json: { enabled: true } });
     });
 }

@@ -7344,13 +7344,26 @@ for (const locale of ['en', 'de', 'ar']) {
             await page.locator('#devices-enable-title').click();
             const dialog = page.getByRole('alertdialog');
             await expect(dialog).toBeVisible();
-            // The safe choice has the focus, and the count reads left to right.
+            // The safe choice has the focus.
             await expect(dialog.locator('.btn-danger')).not.toBeFocused();
-            // One of the two is paired; the other still waits for the PC's OK and isn't counted.
-            await expect(dialog.locator('bdi[dir="ltr"]').first()).toHaveText('1');
-            // The body is one paragraph: the count sits inside its sentence, not on a line of its own.
-            await expect(dialog.locator('.confirm-body > bdi')).toHaveCount(0);
+            // One of the two is paired (the other still waits for the PC's OK): one device needs no number.
+            await expect(dialog.locator('.confirm-body bdi')).toHaveCount(0);
+            await expect(dialog.locator('.confirm-body')).not.toContainText('1');
             await shot(page, `devices-${locale}-disable${size}`);
+            expect(await audit(page)).toEqual([]);
+        });
+
+        test(`settings devices: turning on fails, ${width} px (${locale})`, async ({ page }) => {
+            await openAt(page, (p) => withDevicesOff(p, { failTurnOn: true }));
+            await page.locator('#devices-enable-title').click();
+            // A plain sentence in red, then the raw cause on its own line, read left to right.
+            await expect(page.locator('.devices-enable-failed .settings-error')).toHaveText(
+                { en: "Couldn't turn this on. Try again, or restart GAIA.", de: 'Konnte nicht eingeschaltet werden. Versuche es erneut oder starte GAIA neu.', ar: /تعذّر تفعيل هذا/ }[locale] as string | RegExp,
+            );
+            await expect(page.locator('.devices-error-detail bdi[dir="ltr"]')).toHaveText('~/.gaia/config.json: Permission denied');
+            await expect(page.locator('#devices-enable-switch')).not.toBeChecked();
+            await expect(page.locator('.devices-access')).toHaveCount(0);
+            await shot(page, `devices-${locale}-enableFailed${size}`);
             expect(await audit(page)).toEqual([]);
         });
     }
@@ -7375,17 +7388,6 @@ test('settings devices: pairing from connect off (en)', async ({ page }) => {
     await expect(page.getByText('Allow paired devices to connect is now on')).toBeVisible();
     await expect(page.locator('#devices-connect-switch')).toBeChecked();
     await shot(page, 'devices-en-pairFromOff');
-    expect(await audit(page)).toEqual([]);
-});
-
-test('settings devices: turning on fails (en)', async ({ page }) => {
-    await open(page, '', 'en', (p) => withDevicesOff(p, { failTurnOn: true }), 'dark');
-    await openDevices(page);
-    await page.locator('#devices-enable-title').click();
-    await expect(page.getByRole('alert')).toContainText("Couldn't turn this on: GAIA couldn't save");
-    await expect(page.locator('#devices-enable-switch')).not.toBeChecked();
-    await expect(page.locator('.devices-access')).toHaveCount(0);
-    await shot(page, 'devices-en-enableFailed');
     expect(await audit(page)).toEqual([]);
 });
 
