@@ -2151,7 +2151,8 @@ std::string pageText(const std::string& url, const std::string& type, const std:
 namespace {
 
 // Keep the address, port, timeout, cancellation and redirect checks identical for text and binary reads.
-json getWebResponse(std::string& url, HttpResponse& resp, size_t limit, const std::string& accept) {
+json getWebResponse(std::string& url, HttpResponse& resp, size_t limit, const std::string& accept,
+                    std::vector<std::string>* contactedUrls = nullptr) {
     const CallClock clock;
     for (int hop = 0;; ++hop) {
         if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
@@ -2202,6 +2203,7 @@ json getWebResponse(std::string& url, HttpResponse& resp, size_t limit, const st
                               {"Accept", accept}};
         try {
             HttpClient client(cfg);
+            if (contactedUrls) contactedUrls->push_back(url);
             resp = client.get(path);
         } catch (const HttpError& e) {
             if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
@@ -2316,7 +2318,8 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         static_cast<size_t>(std::max<long long>(1000, args.value("max_chars", kDefaultMaxChars)));
     const long long offsetArg = args.value("offset", 0LL);
     if (offsetArg < 0) {
-        return {{"status", "error"}, {"url", url}, {"error", "offset must be a character position, 0 or more."}};
+        return {{"status", "error"}, {"url", url}, {"contacted_urls", json::array()},
+                {"error", "offset must be a character position, 0 or more."}};
     }
     const size_t offset = static_cast<size_t>(offsetArg);
     std::string find = args.value("find", "");
@@ -2338,16 +2341,22 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     if (cache) {
         if (auto page = cache->get(url)) {
             json out = pageWindow(*page, offset, maxChars, find, true);
+            out["contacted_urls"] = json::array();
             out["from_cache"] = true;
             annotateEmptyHtml(out, *page);
             return out;
         }
     }
     const std::string requested = url;
+    std::vector<std::string> contactedUrls;
+    const auto withContactedUrls = [&contactedUrls](json out) {
+        out["contacted_urls"] = contactedUrls;
+        return out;
+    };
 
     HttpResponse resp;
-    auto error = getWebResponse(url, resp, kMaxBodyBytes, "text/html,text/plain,application/json,*/*");
-    if (!error.is_null()) return error;
+    auto error = getWebResponse(url, resp, kMaxBodyBytes, "text/html,text/plain,application/json,*/*", &contactedUrls);
+    if (!error.is_null()) return withContactedUrls(std::move(error));
     const bool cut = resp.truncated || resp.body.size() > kMaxBodyBytes;
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
@@ -2355,9 +2364,11 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     std::string notText;
     WebPageCache::Page page{url, type, pageText(url, type, resp.body, cut, notText), cut};
     if (!notText.empty()) {
-        return {{"status", "error"}, {"url", url}, {"content_type", type}, {"error", notText}};
+        return withContactedUrls(
+            {{"status", "error"}, {"url", url}, {"content_type", type}, {"error", notText}});
     }
     json out = pageWindow(page, offset, maxChars, find, cache != nullptr);
+    out["contacted_urls"] = contactedUrls;
     annotateEmptyHtml(out, page);
     if (cache) {
         if (url != requested) cache->put(url, page);

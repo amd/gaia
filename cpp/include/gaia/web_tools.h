@@ -68,8 +68,10 @@ public:
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
     /// to a loopback, private, link-local, metadata, benchmarking or documentation
-    /// address is refused. GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and the
-    /// private ranges only, as the Python agent's opt-in does: link-local (cloud
+    /// address is refused. Its result's `contacted_urls` lists each request that
+    /// actually began, in order; a rejected redirect target is not listed.
+    /// GAIA_WEB_FETCH_ALLOW_PRIVATE=1 opens loopback and the private ranges only,
+    /// as the Python agent's opt-in does: link-local (cloud
     /// metadata), multicast and reserved addresses stay refused. Ports 22, 23, 25,
     /// 445, 3306, 5432, 6379 and 27017 are refused on every hop, with or without
     /// that setting. A host named in GAIA_WEB_ALLOWED_HOSTS
