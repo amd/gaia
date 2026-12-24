@@ -23,6 +23,7 @@ from tests.integration.harness_contract.world import (
     ABSENT_MODEL,
     EMBEDDER,
     World,
+    _kill,
     _kill_pid,
     gaiacpp_binary,
 )
@@ -36,6 +37,7 @@ pytestmark = pytest.mark.integration
 
 MODEL = "Qwen3.5-4B-GGUF"
 OTHER_MODEL = "Qwen3-VL-4B-Instruct-GGUF"
+CLOUD_MODEL = "fireworks.deepseek-v4p1"
 #: Names tools gaiacpp holds back ("search", "image"), which used to change the
 #: tool list, and so the prompt, by the words of the first message.
 FIRST = "Search the web for an image of a walrus and reply with one word"
@@ -104,7 +106,9 @@ def open_app(request, tmp_path_factory):
         )
     made: List[World] = []
 
-    def start(model=MODEL, slots=1, loaded=MODEL, rules=None, **settings) -> World:
+    def start(
+        model=MODEL, slots=1, loaded=MODEL, rules=None, local_only=False, **settings
+    ) -> World:
         world = World(
             _world_base(tmp_path_factory) / f"first-{uuid.uuid4().hex[:8]}",
             src=SRC,
@@ -116,6 +120,10 @@ def open_app(request, tmp_path_factory):
             default_model=model, last_model=model, flagship_agent="gaiacpp", **settings
         )
         world.mark_agent_installed()
+        if local_only:
+            (world.gaia_home / "policy.json").write_text(
+                '{"network_policy": "local_ai_only"}', encoding="utf-8"
+            )
         setup_done = world.gaia_home / "chat" / "initialized"
         setup_done.parent.mkdir(parents=True)
         setup_done.write_text("ready", encoding="utf-8")
@@ -189,6 +197,43 @@ def test_a_message_sent_while_the_prompt_is_read_does_not_wait(open_app):
     assert time.monotonic() - started < 15, world.describe()
 
 
+def test_the_app_closing_while_the_prompt_is_read_leaves_nothing_behind(open_app):
+    world = open_app(rules=SLOW_PRIME)
+    _priming(world)
+    _kill(world.backend)
+    world.start_backend()
+    started = time.monotonic()
+    _ask_first(world)
+    assert time.monotonic() - started < 15, world.describe()
+
+
+def test_a_headless_run_warms_nothing_up(open_app):
+    world = open_app(model=CLOUD_MODEL, loaded=None)
+    _load(world, MODEL)
+    before = len(world.requests())
+    ran = world.run(
+        [
+            str(gaiacpp_binary()),
+            "-p",
+            FIRST,
+            "-m",
+            MODEL,
+            "--base-url",
+            f"http://127.0.0.1:{world.fake_port}/api/v1",
+        ]
+    )
+    assert (ran.returncode, ran.stdout.strip()) == (0, "walrus"), ran.stderr
+    asked = _replies(world, before)
+    assert len(asked) == 1, asked
+
+
+def test_local_only_still_reads_the_prompt_into_a_local_model(open_app):
+    world = open_app(local_only=True)
+    _left_open(world)
+    assert len(_replies(world)) == 1, world.describe()
+    assert _ask_first(world)["words_read"] < NEW_WORDS, world.describe()
+
+
 def test_the_agent_dying_while_the_prompt_is_read_costs_only_the_warm_up(open_app):
     world = open_app(rules=SLOW_PRIME)
     _priming(world)
@@ -237,18 +282,19 @@ def test_opening_a_new_chat_does_not_read_an_unchanged_prompt_again(open_app):
 
 
 @pytest.mark.parametrize(
-    "model, loaded, why",
+    "model, loaded, local_only, why",
     [
-        ("fireworks.deepseek-v4p1", None, "fireworks.deepseek-v4p1 runs in the cloud"),
-        (ABSENT_MODEL, None, f"{ABSENT_MODEL} is not downloaded yet"),
-        (MODEL, OTHER_MODEL, f"{OTHER_MODEL} is loaded"),
+        (CLOUD_MODEL, None, False, f"{CLOUD_MODEL} runs in the cloud"),
+        (CLOUD_MODEL, None, True, f"{CLOUD_MODEL} runs in the cloud"),
+        (ABSENT_MODEL, None, False, f"{ABSENT_MODEL} is not downloaded yet"),
+        (MODEL, OTHER_MODEL, False, f"{OTHER_MODEL} is loaded"),
     ],
-    ids=["cloud", "not-downloaded", "another-model-loaded"],
+    ids=["cloud", "cloud-local-only", "not-downloaded", "another-model-loaded"],
 )
 def test_only_the_agent_starts_where_nothing_may_be_loaded(
-    open_app, model, loaded, why
+    open_app, model, loaded, local_only, why
 ):
-    world = open_app(model=model, loaded=loaded)
+    world = open_app(model=model, loaded=loaded, local_only=local_only)
     before = len(world.requests())
     _ended(world)
     _wait_for(lambda: _agent_pid(world), "the agent's start", world)

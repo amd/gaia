@@ -531,6 +531,9 @@ struct AgentConfig {
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;
+    /// On the user's own server, a model loaded with a smaller window than this is still reloaded
+    /// (0 = never). Its new window isn't saved there. Set by the host, not JSON.
+    int reloadBelowWindow = 0;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1

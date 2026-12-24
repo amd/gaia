@@ -565,18 +565,29 @@ def _local_model_problem(client, model_id: Optional[str]) -> Optional[str]:
     return None if downloaded else f"{local} is not downloaded yet"
 
 
+def _not_gaias_server() -> Optional[str]:
+    """Why nothing may be sent to the model server unasked, or None when it is GAIA's own."""
+    from gaia.llm import lemonade_client as lemonade
+    from gaia.llm.lemonade_choice import is_users_server
+
+    url = lemonade.resolve_lemonade_base_url()
+    if is_users_server(url) or not lemonade._is_local_url(url):
+        return "the model server is not GAIA's own"
+    return None
+
+
 def _background_load_problem(model_id: str) -> Optional[str]:
     """Why loading *model_id* unasked would cost the user something, or None."""
     from gaia.llm import lemonade_client as lemonade
-    from gaia.llm.lemonade_choice import is_users_server
     from gaia.llm.lemonade_service import window_hidden
     from gaia.llm.model_fit import SHARED_RAM_SOURCES, ModelFitError
 
     if window_hidden():
         return "GAIA's window is hidden"
+    not_ours = _not_gaias_server()
+    if not_ours:
+        return not_ours
     url = lemonade.resolve_lemonade_base_url()
-    if is_users_server(url) or not lemonade._is_local_url(url):
-        return "the model server is not GAIA's own"
     low_memory = preload_skip_reason()
     if low_memory:
         return low_memory
@@ -622,7 +633,8 @@ def _warm_relayed_chat(
     Only the agent is started, and None returned, where nothing may be loaded or
     read: a cloud model (a request costs money), one not downloaded, and, unless
     the user picked the model, one whose load :func:`_background_load_problem`
-    objects to. A model already loaded is primed whatever its size.
+    objects to. A model already loaded is primed whatever its size, unasked only
+    on GAIA's own server: another app may be using the user's.
     """
     from gaia.daemon.sidecars.errors import SidecarError
     from gaia.llm.hybrid import is_hybrid_model, start_model
@@ -657,6 +669,8 @@ def _warm_relayed_chat(
         problem = (
             _background_load_problem(local) if background else preload_skip_reason()
         )
+    elif background:
+        problem = _not_gaias_server()
     if problem:
         logger.info("Warm-up (%s) starts the agent only: %s", reason, problem)
         agent.join()

@@ -5,7 +5,7 @@ ARG TZ
 ENV TZ="$TZ"
 
 # Pin Node.js version for consistency
-ARG NODE_MAJOR=20
+ARG NODE_MAJOR=26
 
 # Install Node.js and basic development tools
 RUN apt-get update && apt-get install -y --no-install-recommends \

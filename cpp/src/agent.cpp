@@ -4,6 +4,7 @@
 #include "gaia/agent.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
+#include "gaia/file_changes.h"
 #include "gaia/history_summary.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
@@ -261,7 +262,7 @@ Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
     RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
-    lemonade_.setUsersServer(config.usersServer);
+    lemonade_.setUsersServer(config.usersServer, config.reloadBelowWindow);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = gaia::setting(gaia::Setting::BaseUrl);
@@ -408,7 +409,7 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     lemonade_.setBaseUrl(newConfig.baseUrl);
     lemonade_.setModel(newConfig.modelId);
     lemonade_.setContextSize(newConfig.contextSize);
-    lemonade_.setUsersServer(newConfig.usersServer);
+    lemonade_.setUsersServer(newConfig.usersServer, newConfig.reloadBelowWindow);
     lemonade_.setDebug(newConfig.debug);
 }
 
@@ -2425,6 +2426,15 @@ bool noteHiddenTurns(std::vector<Message>& messages) {
     return false;
 }
 
+// The tokens a request may fill before the user is told it is over the window. Matches what history trimming
+// leaves on purpose: a quarter of the window for the reply, some of it lent to history when the instructions
+// are long. Older turns can still be trimmed, so a chat may use all but the smallest reply room.
+long overCapRoom(int window, int replyTokens, long overheadTokens, bool olderTurns) {
+    const long room = window - (std::min)(replyTokens, window / 4);
+    const long lent = (std::min)(static_cast<long>(window), overheadTokens + window / 8L);
+    return (std::max)({room, lent, olderTurns ? window - kMinReplyRoom : 0L});
+}
+
 // Index of the oldest turn start kept whole so the turns from it cost at most `goalBytes`;
 // the newest turn is always kept, and nothing at or after `limit` is ever cut.
 size_t keepFrom(const std::vector<Message>& messages, const std::vector<size_t>& starts, double goalBytes,
@@ -3489,7 +3499,9 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
             // Capture server name and tool name; use callMcpTool for auto-reconnect
             std::string serverName = name;
             std::string originalToolName = mcpTool.name;
-            toolInfo.callback = [this, serverName, originalToolName](const json& args) -> json {
+            const bool mayWrite = mcpTool.requiresConfirmation();
+            toolInfo.callback = [this, serverName, originalToolName, mayWrite](const json& args) -> json {
+                if (mayWrite) noteUntrackedWork("mcp", serverName + ": " + originalToolName);
                 return callMcpTool(serverName, originalToolName, args);
             };
 
@@ -4532,8 +4544,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const LemonadeHealth h = lemonade_.healthCheck();
         const bool loaded = h.running && h.modelId == cfg.modelId;
         if (cfg.usersServer) {
-            // GAIA never reloads the user's model, so its window is the budget, larger or smaller.
-            cfg.loadedContextSize = loaded ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
+            // A model that stays loaded sets the budget, larger or smaller; one about to be reloaded gets contextSize.
+            const bool stays = loaded && !lemonade_.wouldReload(h.contextSize, cfg.contextSize);
+            cfg.loadedContextSize = stays ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
             std::lock_guard<std::mutex> lock(configMutex_);
             config_.loadedContextSize = cfg.loadedContextSize;  // helpers this turn starts size to it too
         } else if (loaded && h.contextSize > cfg.contextSize) {
@@ -4734,14 +4747,65 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
     };
     // The last request as counted plus what was added since, so new results count before they are sent.
-    const auto clearToFit = [&](const std::string& systemPrompt, int step) {
+    const auto requestEstimate = [&](const std::string& systemPrompt) {
         const double bytes = static_cast<double>(bytesToSend(systemPrompt));
         const long counted = llmCallLog.empty() ? 0L : llmCallLog.back().value("input_tokens", 0L);
-        const double tokens = counted > 0 && measuredBytes > 0
-                                  ? counted + (bytes - static_cast<double>(measuredBytes)) * kGuessedTokensPerByte
-                                  : bytes * (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte);
-        clearResults(evictor->selectToFit(messages, step, std::lround(tokens),
-                                          requestRoom(evictWindow, cfg.replyTokenLimit())));
+        return std::lround(counted > 0 && measuredBytes > 0
+                               ? counted + (bytes - static_cast<double>(measuredBytes)) * kGuessedTokensPerByte
+                               : bytes * (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte));
+    };
+    bool overCapWarned = false;
+    // What clearing and history trimming can't bring under the window is still sent, with a warning.
+    const auto warnIfOverCap = [&](int step, const std::string& systemPrompt) {
+        const size_t textBytes = historyBytes(messages);
+        const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+        const long overhead = std::lround(static_cast<double>(bytesToSend(systemPrompt) - textBytes) *
+                                          (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedOverheadPerByte));
+        const bool counted = measuredBytes > 0 && !llmCallLog.empty() && llmCallLog.back().value("input_tokens", 0L) > 0;
+        const long left = counted ? requestEstimate(systemPrompt)
+                                  : std::lround(static_cast<double>(textBytes) * perByte) + overhead;
+        const long older = std::lround(static_cast<double>(bytesBetween(messages, 0, turnStart)) * perByte);
+        int window = evictWindow;
+        long room = 0;
+        const auto isOver = [&] {
+            room = overCapRoom(window, cfg.replyTokenLimit(), overhead, false);
+            if (left - older > room) return true;
+            if (older > 0) room = overCapRoom(window, cfg.replyTokenLimit(), overhead, true);
+            return left > room;
+        };
+        if (!isOver()) return;
+        if (!hostedAtStart) {
+            // Another program may have loaded the model with a larger window than the configured one.
+            const LemonadeHealth h = lemonade_.healthCheck();
+            const int loaded = h.running && h.modelId == cfg.modelId ? cappedLoadedWindow(cfg, h.contextSize) : 0;
+            if (loaded > window) {
+                window = loaded;
+                if (!isOver()) return;
+            }
+        }
+        if (stepLogger_) {
+            stepLogger_({{"kind", "context_over_cap"},
+                         {"step", step},
+                         {"request_tokens_est", left},
+                         {"room", room},
+                         {"window", window}});
+        }
+        // Said once a turn; the step log has each one.
+        if (std::exchange(overCapWarned, true)) return;
+        console_->printKeyedWarning(
+            "This request is about " + std::to_string(left) + " tokens, more than the " + std::to_string(room) +
+                " a " + std::to_string(window) +
+                "-token context window leaves beside the reply, even after older tool results were "
+                "cleared. It is sent anyway, so the model may refuse it or miss part of it. Raise the context "
+                "cap in Settings › Models › Agent (max_context_tokens) if you set one, or start a new chat.",
+            "chat.contextOverCap",
+            {{"size", std::to_string(left)}, {"room", std::to_string(room)}, {"window", std::to_string(window)}});
+    };
+    const auto clearToFit = [&](const std::string& systemPrompt, int step) {
+        const long estimate = requestEstimate(systemPrompt);
+        const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
+        clearResults(evictor->selectToFit(messages, step, estimate, room));
+        warnIfOverCap(step, systemPrompt);
     };
     std::string lastError;
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
@@ -5388,6 +5452,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // A server that reports no usage is measured from the text, leaning high.
             if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
             clearResults(evictor->select(messages, stepsTaken, live, evictWindow));
+            warnIfOverCap(stepsTaken, turnSystemPrompt);
         } else if (evictsToFit) {
             clearToFit(turnSystemPrompt, stepsTaken);
         }
@@ -5591,7 +5656,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
         totalUsage += std::exchange(discardedUsage_, {});
-        if (evictsToFit) measuredBytes = bytesToSend(turnSystemPrompt);
+        if (evictor) measuredBytes = bytesToSend(turnSystemPrompt);
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
@@ -6254,6 +6319,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
                 const std::string closingPrompt = composeSystemPromptFor(cfg);
                 if (evictsToFit) clearToFit(closingPrompt, stepsTaken + 1);
+                if (evictsEarly) warnIfOverCap(stepsTaken + 1, closingPrompt);
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;

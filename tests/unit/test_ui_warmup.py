@@ -1019,7 +1019,13 @@ def gaiacpp_chat(monkeypatch):
     from gaia.ui import _chat_helpers as chat
 
     seen = SimpleNamespace(
-        loads=[], primes=[], resident=False, room=None, downloaded=True, model=GEMMA
+        loads=[],
+        primes=[],
+        resident=False,
+        room=None,
+        downloaded=True,
+        model=GEMMA,
+        theirs=None,
     )
     monkeypatch.setattr(chat, "get_agent_registry", lambda: None)
     monkeypatch.setattr(
@@ -1027,6 +1033,7 @@ def gaiacpp_chat(monkeypatch):
     )
     monkeypatch.setattr(warmup, "_device_for", lambda client, model: "gpu")
     monkeypatch.setattr(warmup, "_background_load_problem", lambda model: seen.room)
+    monkeypatch.setattr(warmup, "_not_gaias_server", lambda: seen.theirs)
     monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
     client = lemonade_client.LemonadeClient
     monkeypatch.setattr(
@@ -1088,6 +1095,17 @@ def test_a_loaded_model_is_primed_however_little_room_is_left(gaiacpp_chat):
     _warm(warmup.NEW_CHAT)
     assert gaiacpp_chat.loads == []
     assert gaiacpp_chat.primes == [(GEMMA, True)], "an unchanged prompt is skipped"
+
+
+def test_a_model_loaded_on_the_users_own_server_is_sent_nothing_unasked(
+    gaiacpp_chat, agent_starts
+):
+    gaiacpp_chat.resident, gaiacpp_chat.theirs = True, "not GAIA's own"
+    assert _warm(warmup.APP_START) is None
+    assert agent_starts == [1]
+    assert gaiacpp_chat.primes == []
+    _warm("model pick")
+    assert gaiacpp_chat.primes == [(GEMMA, False)], "the user asked for this one"
 
 
 def test_a_failed_prime_leaves_the_loaded_model_ready(gaiacpp_chat, monkeypatch):

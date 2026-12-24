@@ -15,7 +15,7 @@ from gaia.ui.sidecar import relay
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
 from gaia.ui.sse_handler import SSEOutputHandler
 
-from .test_empty_answer_tail import _run, runtime  # noqa: F401  (fixture)
+from .test_empty_answer_tail import _run
 
 GAIACPP_ID = "mc46ac16e8fd97649"
 
@@ -103,7 +103,7 @@ def test_only_forget_results_are_renamed():
 
 
 @pytest.mark.asyncio
-async def test_the_named_row_is_saved_with_the_turn(runtime):  # noqa: F811
+async def test_the_named_row_is_saved_with_the_turn(chat_runtime):
     """Reopening the chat shows the same row the live turn did."""
     start = {
         "type": "tool_start",
@@ -118,9 +118,11 @@ async def test_the_named_row_is_saved_with_the_turn(runtime):  # noqa: F811
         "narration": "Deleting from memory: Allergic to shellfish",
     }
 
-    sid, _events = await _run(runtime, [start, result])
+    sid, _events = await _run(chat_runtime, [start, result])
 
     [step] = [
-        s for s in runtime.get_messages(sid)[-1]["agent_steps"] if s["type"] == "tool"
+        s
+        for s in chat_runtime.get_messages(sid)[-1]["agent_steps"]
+        if s["type"] == "tool"
     ]
     assert step["narration"] == "Deleting from memory: Allergic to shellfish"

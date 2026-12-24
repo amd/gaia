@@ -92,7 +92,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         // Read per call: the model, and with it the feature tier, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
             const AgentConfig now = this->config();
-            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
+            std::vector<std::string> needs = skill.gaia.toolsRequired;
+            if (hasBrowserPane()) needs.erase(std::remove(needs.begin(), needs.end(), "browser_open"), needs.end());
+            return skillUnavailableReason(skill.name, needs, now.modelId,
                                           now.compactFeatures(), !options_.imageModel.empty());
         });
     }
@@ -795,7 +797,13 @@ void GaiaAgent::registerTools() {
     if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+    if (options_.webTools) {
+        searchPatience_ = std::make_shared<SearchPatience>(options_.searchPatience, [this](const std::string& message) {
+            console().printToolProgress("web_search", message);
+        });
+        searchPatience_->eachSearch = options_.searchPatiencePerCall;
+        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); }, searchPatience_);
+    }
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
@@ -1538,6 +1546,11 @@ void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
     removedDocuments_ = std::move(paths);
 }
 
+void GaiaAgent::setDocumentNote(std::string note) {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    documentNote_ = std::move(note);
+}
+
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
     if (ask) {
         ask = [this, ask = std::move(ask)](const std::string& path) {
@@ -1631,6 +1644,8 @@ bool GaiaAgent::hasMailTool() const {
     }
     return false;
 }
+
+bool GaiaAgent::hasBrowserPane() const { return tools().hasTool("browser_open") && tools().isEnabled("browser_open"); }
 
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
@@ -1767,7 +1782,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 : std::string()) +
            unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
-                                     hasMailTool()) +
+                                     hasMailTool(), hasBrowserPane()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -2480,6 +2495,7 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    if (searchPatience_) searchPatience_->refill();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
@@ -2654,14 +2670,17 @@ std::string GaiaAgent::turnContext() const {
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
     std::strftime(zone, sizeof zone, "%Z", &local);
     std::string note;
+    std::string documents;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         note = turnFolderNote_;
+        documents = documentNote_;
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
+    if (!documents.empty()) context += "\n" + documents;
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     // So the model doesn't tell the user a server they set up doesn't exist.

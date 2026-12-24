@@ -58,7 +58,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Railway CLI
         # Pinned: this job holds RAILWAY_TOKEN. Its install script fetches the CLI binary.
