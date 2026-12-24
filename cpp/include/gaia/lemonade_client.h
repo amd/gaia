@@ -89,7 +89,6 @@ struct GAIA_API LemonadeStatus {
     /// The models in memory: /health's all_models_loaded entries, each with its
     /// model_name (else its checkpoint) repeated as "id". Downloaded models are listModels().
     std::vector<json> loadedModels;
-    json healthData;
     std::string error;  // why the server could not be reached (empty when it answered)
 };
 
@@ -154,10 +153,8 @@ struct GAIA_API ToolCallFlood : std::runtime_error {
 ///   - getModelDetails()        → GET /models/{id}
 ///   - unloadModel()            → POST /unload
 ///   - checkModelLoaded()       → whether /health lists the model as in memory
-///   - getStats()               → GET /stats
 ///   - getSystemInfo()          → GET /system-info
 ///   - getHardwareInfo()        → /system-info, or the hardware it reported last
-///   - setParams()              → POST /params
 ///   - loadModel()              → POST /load {"model_name":…, "ctx_size":…}
 ///   - ensureModelLoaded()      → load only when necessary
 ///   - chatCompletions()        → POST /chat/completions, returns raw response body
@@ -249,10 +246,6 @@ public:
     /// Mirrors Python check_model_loaded().
     bool checkModelLoaded(const std::string& modelId);
 
-    /// Get inference statistics from the server.
-    /// Mirrors Python get_stats().
-    json getStats();
-
     /// Get system hardware information.
     /// @param verbose  Include detailed hardware info
     /// Mirrors Python get_system_info().
@@ -268,9 +261,6 @@ public:
     ///         request and has not answered; then, with nothing kept, std::runtime_error.
     /// Mirrors Python get_hardware_info().
     json getHardwareInfo(std::optional<double> firstWaitSec = std::nullopt);
-
-    /// Set server-side parameters.
-    json setParams(const json& params);
 
     /// Download a model with a streamed POST /pull, calling `onProgress` for each
     /// progress event. A built-in model is pulled by name alone; `checkpoint` /
@@ -322,6 +312,9 @@ public:
     /// @throws std::runtime_error if load fails
     void ensureModelLoaded(const std::string& modelName = "", int ctxSize = -1);
 
+    /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
+    bool wouldReload(int loadedCtx, int ctxSize) const;
+
     /// Validate that the server context window is large enough for the given token count.
     /// Returns {true, ""} on success or when server is unreachable (non-blocking).
     /// Mirrors Python validate_context_size().
@@ -351,7 +344,8 @@ public:
     ///                     counts; keep-alive lines and empty events are not. A reply
     ///                     that keeps producing runs as long as it needs.
     /// @throws std::runtime_error on HTTP or connection error, a reply that stops
-    ///         producing, or one over maxReplyBytes()
+    ///         producing, one that ends with neither a finish_reason nor [DONE],
+    ///         or one over maxReplyBytes()
     std::string chatCompletionsStreaming(const json& requestBody,
                                          StreamCallback onToken,
                                          int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
@@ -390,9 +384,13 @@ public:
         if (pollIntervalMs > 0) unloadSettlePollMs_ = pollIntervalMs;
     }
     /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
-    /// keeps the window its owner gave it and is never reloaded, whatever that window is.
+    /// keeps the window its owner gave it and is never reloaded, unless that window is known and
+    /// below `reloadBelow`.
     bool usersServer() const { return usersServer_; }
-    void setUsersServer(bool users) { usersServer_ = users; }
+    void setUsersServer(bool users, int reloadBelow = 0) {
+        usersServer_ = users;
+        reloadBelowWindow_ = reloadBelow;
+    }
 
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
@@ -458,6 +456,7 @@ private:
     std::string model_;
     int contextSize_ = 0;
     bool usersServer_ = false;
+    int reloadBelowWindow_ = 0;
     std::string loadedRecipe_;
     std::string recipeModel_;
     std::string slotModel_;

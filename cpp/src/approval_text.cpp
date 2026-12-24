@@ -148,6 +148,13 @@ std::string promptSummary(const std::string& tool, const json& args) {
     if (tool == kPathAccessPrompt) {
         const std::string kind = argOf(args, "kind");
         if (kind == "folder") return "Allow GAIA to use the folder " + one("path") + " and everything in it for this session?";
+        if (kind == "files" && args.contains("paths") && args["paths"].is_array()) {
+            std::string list;
+            for (const auto& path : args["paths"]) {
+                if (path.is_string()) list += "\n    " + visible(path.get<std::string>(), Shown::Name);
+            }
+            return "Allow GAIA to use these " + std::to_string(args["paths"].size()) + " files for this session?\n" + list;
+        }
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
@@ -165,6 +172,15 @@ std::string promptSummary(const std::string& tool, const json& args) {
                (landing.newLine ? "\n\nWhat will be added on a new line:\n"
                                 : "\n\nWhat will be added to the end of that line:\n") +
                shownBlock(content);
+    }
+    if (tool == kWriteFilesPrompt && args.is_object() && args.contains("files") && args["files"].is_array()) {
+        std::string out = counted(static_cast<long long>(args["files"].size()), "new file", "new files") + " in " + one("folder");
+        for (const auto& file : args["files"]) {
+            const bool adds = file.is_object() && file.value("append", false);
+            out += "\n\n" + visible(leafOf(argOf(file, "path")), Shown::Name) + (adds ? " (added to the end):\n" : ":\n") +
+                   shownBlock(argOf(file, "content"));
+        }
+        return out;
     }
     if (tool == "file_edit") {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +
@@ -258,6 +274,13 @@ std::string grantLabel(const std::string& key) {
     if (key.rfind(family, 0) == 0 && key.size() >= family.size() + 2) {
         const std::string folder = key.substr(family.size(), key.size() - family.size() - 2);
         return "changes to files in " + visible(std::filesystem::u8path(folder).make_preferred().u8string(), Shown::Name);
+    }
+    for (const auto& [grant, words] : {std::pair<const char*, const char*>{FileIOTools::kNewFilesFamily, "new files in "},
+                                       {FileIOTools::kFileReadsFamily, "reading files in "}}) {
+        const std::string start = std::string(grant) + ":";
+        if (key.rfind(start, 0) != 0 || key.size() < start.size() + 2) continue;
+        const std::string folder = key.substr(start.size(), key.size() - start.size() - 2);
+        return words + visible(std::filesystem::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
     const size_t colon = key.find(':');
     if (colon != std::string::npos) {

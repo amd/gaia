@@ -8,6 +8,7 @@ import './ModelPicker.css';
 import './setup/setup.css';
 import * as api from '../services/api';
 import * as providersApi from '../services/providersApi';
+import { keepModels, lastModels, lastProviders, lastRunModes, readModels, readProviders, readRunModes } from '../services/modelReads';
 import { isCloudNoModels, requestErrorText } from '../utils/requestErrors';
 import { useChatStore } from '../stores/chatStore';
 import {
@@ -18,15 +19,28 @@ import { InfoBubble } from './InfoBubble';
 import { SupportTag } from './SupportTag';
 import { formatPrice } from './settings/cloudPrice';
 import { useT, type Translate } from '../i18n/useT';
-import { providerName, providerNotice, runModeOfModelId, runModeOfProvider, shownInModelMenus } from '../utils/providerText';
+import { LOCAL_PROVIDER, providerName, providerNotice, runModeOfModelId, runModeOfProvider, shownInModelMenus } from '../utils/providerText';
+import { lostModelShort, lostModelText } from '../utils/lostModel';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { MarkedText, markLtr } from './MarkedText';
+import { log } from '../utils/logger';
 import type { ProviderInfo, ProviderModel, RunModeId, RunModesView } from '../types';
 
 interface ProviderModels {
     provider: ProviderInfo;
     models: ProviderModel[];
     error?: string;
+    /** Still being read; `models` are the ones last read, if any. */
+    pending?: boolean;
+}
+
+/** *providers* with the models last read for each, to draw while they are read again. */
+function knownGroups(providers: ProviderInfo[]): ProviderModels[] {
+    return providers.filter(shownInModelMenus).map((provider) => {
+        if (provider.blocked || (provider.remote && !provider.models_discovered)) return { provider, models: [] };
+        const models = lastModels(provider.id)?.models ?? [];
+        return { provider, models: models.filter((m) => m.available !== false), pending: true };
+    });
 }
 
 const DOWNLOAD_POLL_MS = 2000;
@@ -152,6 +166,9 @@ export function RunModeChip() {
     const [groups, setGroups] = useState<ProviderModels[] | null>(null);
     // Each mode's chat model, so a mode can be switched to without opening its list.
     const [view, setView] = useState<RunModesView | null>(null);
+    // Until the provider list answers, nothing is known about a cloud connection.
+    const [providersKnown, setProvidersKnown] = useState(false);
+    const reads = useRef({ started: 0, landed: 0 });
     const [expanded, setExpanded] = useState<Record<RunModeId, boolean>>(NO_MODE_EXPANDED);
     const [showAllFireworksModels, setShowAllFireworksModels] = useState(false);
     const [query, setQuery] = useState('');
@@ -187,32 +204,69 @@ export function RunModeChip() {
     // Set when the Fireworks list expands, so focus moves to its first newly visible model.
     const focusFirstShown = useRef<string | null>(null);
 
+    // Reading the run modes needs no model server, so they are there before the menu opens.
+    useEffect(() => {
+        readRunModes(true).catch((err) => log.ui.warn('Run modes not read ahead; opening the menu reads them again', err));
+    }, []);
+
     const load = useCallback(async (quiet = false) => {
+        const mine = ++reads.current.started;
+        const lands = () => {
+            if (mine < reads.current.landed) return false;
+            reads.current.landed = mine;
+            return true;
+        };
+        const readGroup = async (provider: ProviderInfo): Promise<{ group: ProviderModels; unavailable: number }> => {
+            if (provider.blocked) return { group: { provider, models: [], error: t('settings.privacy.localOnlyBlocked') }, unavailable: 0 };
+            if (provider.remote && !provider.models_discovered) return { group: { provider, models: [] }, unavailable: 0 };
+            try {
+                const response = await readModels(provider.id, !quiet);
+                rememberNames(response.models);
+                const models = response.models.filter((m) => m.available !== false);
+                return {
+                    group: { provider, models, error: response.blocked ? t('settings.privacy.localOnlyBlocked') : undefined },
+                    unavailable: response.models.length - models.length,
+                };
+            } catch (err) {
+                return { group: { provider, models: [], error: requestErrorText(err) }, unavailable: 0 };
+            }
+        };
         if (!quiet) {
-            focusOnLoad.current = false;
             setError(null);
-            setGroups(null);
+            const last = lastProviders();
+            const modes = lastRunModes();
+            if (modes) setView(modes);
+            setProvidersKnown(!!last);
+            setGroups(knownGroups(last?.providers ?? [LOCAL_PROVIDER]));
+            focusOnLoad.current = true;
+            // Ahead of the provider list, which can take seconds; readGroup joins it.
+            readModels(LOCAL_PROVIDER.id, true).catch((err) => log.ui.warn('Local models not read ahead', err));
         }
         try {
-            const [{ providers, lemonade_error }, modes] = await Promise.all([api.listProviders(), api.getRunModes()]);
+            const modesRead = readRunModes(!quiet).then((modes) => { if (lands()) setView(modes); });
+            // Awaited below; when the provider list fails first, that failure is the one shown.
+            modesRead.catch(() => undefined);
+            const { providers, lemonade_error } = await readProviders(!quiet);
             if (lemonade_error) throw new Error(lemonade_error);
-            setView(modes);
             const shown = providers.filter(shownInModelMenus);
-            const lists = await Promise.all(shown.map(async (provider) => {
-                if (provider.blocked) return { provider, models: [], error: t('settings.privacy.localOnlyBlocked') };
-                if (provider.remote && !provider.models_discovered) return { provider, models: [] };
-                try {
-                    const response = await api.listProviderModels(provider.id);
-                    return { provider, models: response.models, error: response.blocked ? t('settings.privacy.localOnlyBlocked') : undefined };
-                } catch (err) {
-                    return { provider, models: [], error: requestErrorText(err) };
-                }
+            if (!quiet && lands()) {
+                setProvidersKnown(true);
+                setGroups(knownGroups(providers));
+            }
+            const read = await Promise.all(shown.map(async (provider) => {
+                const one = await readGroup(provider);
+                // Each list shows as it lands, so one slow provider doesn't hold up the rest.
+                if (!quiet && lands()) setGroups((prev) => prev && prev.map((g) => (g.provider.id === provider.id ? one.group : g)));
+                return one;
             }));
-            rememberNames(lists.flatMap((g) => g.models));
-            setUnavailable(lists.flatMap((g) => g.models).filter((m) => m.available === false).length);
-            if (!quiet) focusOnLoad.current = true;
-            setGroups(lists.map((g) => ({ ...g, models: g.models.filter((m) => m.available !== false) })));
+            await modesRead;
+            if (!lands()) return;
+            setProvidersKnown(true);
+            setUnavailable(read.reduce((sum, r) => sum + r.unavailable, 0));
+            setGroups(read.map((r) => r.group));
         } catch (err) {
+            if (!lands()) return;
+            if (!quiet) setGroups(null);
             setError(requestErrorText(err));
         }
     }, [rememberNames, t]);
@@ -232,12 +286,13 @@ export function RunModeChip() {
         setRefreshingProvider(provider.id);
         try {
             const response = await providersApi.refreshProviderModels(provider.id);
+            keepModels(provider.id, response);
             rememberNames(response.models);
             const visible = response.models.filter((m) => m.available !== false);
             // A refresh only succeeds once Lemonade found models with the key.
             setGroups((prev) => prev && prev.map((g) => (
                 g.provider.id === provider.id
-                    ? { ...g, provider: { ...g.provider, models_discovered: true }, models: visible, error: undefined }
+                    ? { ...g, provider: { ...g.provider, models_discovered: true }, models: visible, error: undefined, pending: false }
                     : g
             )));
         } catch (err) {
@@ -266,13 +321,13 @@ export function RunModeChip() {
     }, [open, load]);
 
     useEffect(() => {
-        if (!open || !groups || !focusOnLoad.current) return;
+        if (!open || !groups || !view || !focusOnLoad.current) return;
         const row = list.current?.querySelector<HTMLElement>('[role="option"][tabindex="0"]');
         if (!row) return;
         focusOnLoad.current = false;
         row.focus();
         row.scrollIntoView?.({ block: 'nearest' });
-    }, [open, groups]);
+    }, [open, groups, view]);
 
     useEffect(() => {
         const providerId = focusFirstShown.current;
@@ -418,7 +473,7 @@ export function RunModeChip() {
 
     useEffect(() => {
         // Wait out the download request itself; until it answers, the row still reads "not downloaded".
-        if (!pickAfterDownload || !groups || requestsPending > 0) return;
+        if (!pickAfterDownload || !groups || groups.some((g) => g.pending) || requestsPending > 0) return;
         const { model, provider } = pickAfterDownload;
         // Count each refreshed list once, not every effect run (`choose` changes too).
         const missedPoll = () => {
@@ -495,10 +550,14 @@ export function RunModeChip() {
             .filter((g) => g.models.length > 0);
     const hasAnyModels = !!groups?.some((g) => g.models.length > 0);
     const groupsIn = (mode: RunModeId) => (shownGroups ?? []).filter((g) => modeOf(g) === mode);
+    /** Nothing read yet says whether *mode* can be used, so it can't be picked. */
+    const isUnknown = (mode: RunModeId) => (mode !== 'local' && !providersKnown)
+        || groupsIn(mode).some((g) => g.pending && g.models.length === 0);
+    const reading = !providersKnown || !!groups?.some((g) => g.pending);
     const isExpanded = (mode: RunModeId) => searching || expanded[mode];
     const queuedGroup = queued ? groups?.find((g) => g.models.some((m) => sameModelId(queued, m.id))) : undefined;
     // The mode new messages run in: a queued pick already counts.
-    const activeMode: RunModeId | null = active?.model ? runModeOfProvider({ id: active.provider, remote: !!active.remote }) : null;
+    const activeMode: RunModeId | null = active?.model && !(active.lost && active.place === null) ? runModeOfProvider({ id: active.provider, remote: !!active.remote }) : null;
     const currentMode: RunModeId | null = queuedGroup ? modeOf(queuedGroup) : activeMode;
     // The gateway shows only where its menus would list it, or while it is the one in use.
     const shownModes = MODES.filter((mode) => mode !== 'gateway'
@@ -567,11 +626,13 @@ export function RunModeChip() {
 
     /** The line under a mode's name: its chat model, or what stands in the way of using it. */
     const modeState = (mode: RunModeId): { text: string; warning: boolean } | null => {
+        if (active?.lost && !queued && mode === currentMode) return { text: `${lostModelShort(t, active.lost)} · ${active.lost.name}`, warning: true };
         const inMode = groupsIn(mode);
         const target = chatOf(mode);
         const name = target ? displayModelName(target) : null;
         if (mode !== 'local') {
             if (inMode.some((g) => g.provider.blocked)) return { text: t('settings.privacy.localOnlyBlocked'), warning: true };
+            if (!providersKnown) return name ? { text: name, warning: false } : null;
             const connected = inMode.filter((g) => g.provider.models_discovered);
             if (connected.length === 0 && mode === 'gateway') {
                 return { text: t('runMode.gatewayNotConnected'), warning: currentMode === 'gateway' };
@@ -595,7 +656,8 @@ export function RunModeChip() {
         return name ? { text: name, warning: false } : null;
     };
 
-    const chipMode: RunModeId | null = place ? (place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local') : null;
+    const lost = !queued && chipModel === active?.model ? active?.lost : null;
+    const chipMode: RunModeId | null = lost ? (active?.place === 'cloud' ? 'cloud' : null) : place ? (place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local') : null;
     const Icon = chipMode ? MODE_ICONS[chipMode] : HelpCircle;
     const name = chipModel ? displayModelName(chipModel) : t('runMode.noModel');
     const label = chipMode ? t(`runMode.${chipMode}`) : t('runMode.unknown');
@@ -613,6 +675,8 @@ export function RunModeChip() {
             ? t('modelChip.queuedTitle', { model: displayModelName(queued) })
             : active?.config_error
                 ? active.config_error
+                : lost
+                    ? lostModelText(t, lost)
                 : notDownloaded
                     ? t('modelChip.notDownloadedTitle', { name })
                     : !place
@@ -626,7 +690,7 @@ export function RunModeChip() {
             <button
                 ref={anchor}
                 type="button"
-                className={`composer-chip${notDownloaded || queueError || autoSwitchError ? ' is-warning' : ''}`}
+                className={`composer-chip${notDownloaded || lost || queueError || autoSwitchError ? ' is-warning' : ''}`}
                 onClick={() => setOpen((v) => !v)}
                 aria-haspopup="dialog"
                 aria-expanded={open}
@@ -634,6 +698,8 @@ export function RunModeChip() {
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">{label}</span>
+                {/* The title names it for a screen reader. */}
+                {chipModel && !queued && <bdi dir="ltr" className="composer-chip-detail is-model" aria-hidden="true">{displayModelName(chipModel)}</bdi>}
                 {queued && (
                     <span className="composer-chip-next">
                         <ArrowRight size={11} className="composer-chip-next-arrow" aria-hidden="true" />
@@ -644,6 +710,7 @@ export function RunModeChip() {
                     </span>
                 )}
                 {notDownloaded && <Download size={12} aria-label={t('modelChip.notDownloaded')} />}
+                {lost && !autoSwitchError && <AlertCircle size={12} aria-label={lostModelShort(t, lost)} />}
                 {autoSwitchError && <AlertCircle size={12} aria-label={t('modelChip.switchFailed')} />}
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
@@ -655,6 +722,7 @@ export function RunModeChip() {
                 title={t('runMode.customize')}
             >
                 <SlidersHorizontal size={13} aria-hidden="true" />
+                <span className="run-mode-customize-word">{t('runMode.customizeWord')}</span>
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('runMode.menuLabel')} align="end" className="model-menu run-mode-menu">
                 {turnRunning && (
@@ -667,10 +735,10 @@ export function RunModeChip() {
                 {autoSwitchError && <div className="popover-message is-error" role="alert">{autoSwitchError}</div>}
                 {queueError && <div className="popover-message is-error" role="alert">{queueError}</div>}
                 {error && <div className="popover-message is-error" role="alert">{error}</div>}
-                {!groups && !error && (
+                {(!groups || !view) && !error && (
                     <div className="popover-message"><Loader2 size={13} className="spin" /> {t('modelMenu.loading')}</div>
                 )}
-                {groups && hasAnyModels && (
+                {groups && view && (hasAnyModels || reading) && (
                     <div className="run-mode-search-wrap">
                         <Search size={13} className="run-mode-search-icon" aria-hidden="true" />
                         <input
@@ -685,9 +753,9 @@ export function RunModeChip() {
                         />
                     </div>
                 )}
-                {groups && (
-                <div ref={list} role="listbox" aria-label={t('runMode.menuLabel')} onKeyDown={onListKey}>
-                {searching && visibleModes.length === 0 && (
+                {groups && view && (
+                <div ref={list} role="listbox" aria-label={t('runMode.menuLabel')} aria-busy={reading || undefined} onKeyDown={onListKey}>
+                {searching && visibleModes.length === 0 && !reading && (
                     <div className="popover-message">{t('settings.model.noMatch')}</div>
                 )}
                 {visibleModes.map((mode) => {
@@ -703,7 +771,7 @@ export function RunModeChip() {
                             {...rowProps(`mode:${mode}`)}
                             aria-selected={currentMode === mode}
                             onClick={() => pickMode(mode)}
-                            disabled={switching !== null}
+                            disabled={switching !== null || (mode !== currentMode && isUnknown(mode))}
                         >
                             <span className="popover-item-check" aria-hidden="true">
                                 {currentMode === mode ? <Check size={13} /> : null}
@@ -736,7 +804,10 @@ export function RunModeChip() {
                                 : <ChevronRight size={13} className="run-mode-chevron" aria-hidden="true" />}
                         </button>
                     </div>
-                    {isExpanded(mode) && groupsIn(mode).map(({ provider, models, error: groupError }) => (
+                    {isExpanded(mode) && !searching && isUnknown(mode) && (
+                        <div className="popover-message" role="status"><Loader2 size={13} className="spin" aria-hidden="true" /> {t('modelMenu.loading')}</div>
+                    )}
+                    {isExpanded(mode) && groupsIn(mode).map(({ provider, models, error: groupError, pending }) => (
                     <div key={provider.id} role="group" aria-label={providerName(t, provider)} className="run-mode-models">
                         {mode === 'cloud' && (
                             <div className="popover-heading popover-heading-row">
@@ -790,7 +861,7 @@ export function RunModeChip() {
                                 </span>
                             </button>
                         )}
-                        {!groupError && models.length === 0 && provider.models_discovered !== false && (
+                        {!groupError && !pending && models.length === 0 && provider.models_discovered !== false && (
                             <div className="popover-message">{t('modelMenu.noModels')}</div>
                         )}
                         {fireworksVisibleModels(provider, models).map((m, i, visible) => {

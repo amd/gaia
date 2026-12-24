@@ -713,7 +713,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     def set_model_server(
         mode: str, base_url: str = "", api_key: str = ""
     ) -> Dict[str, Any]:
-        """Switch which Lemonade Server GAIA uses (Settings > Model server).
+        """Switch which Lemonade Server GAIA uses (Settings > Advanced > Model server).
 
         Args:
             mode: "gaia" for GAIA's own server, or "external" for yours.

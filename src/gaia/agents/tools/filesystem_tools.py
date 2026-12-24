@@ -45,6 +45,7 @@ from gaia.filesystem.name_match import (
     glob_matches_mid_word,
 )
 from gaia.logger import get_logger
+from gaia.utils.parsing import password_protected_message
 from gaia.utils.sizes import format_size
 from gaia.utils.user_folders import documents_dir
 
@@ -2026,6 +2027,8 @@ class FileSystemToolsMixin:
             try:
                 with open(path, "rb") as f:
                     reader = _pdf.PdfReader(f)
+                    if reader.is_encrypted and not reader.decrypt(""):
+                        return password_protected_message(path)
                     num_pages = len(reader.pages)
 
                     lines = [f"File: {path} (PDF, {num_pages} pages)"]

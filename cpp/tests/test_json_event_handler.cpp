@@ -619,6 +619,12 @@ void expectStdioContract(const std::vector<std::string>& lines) {
     }
 }
 
+// The event for a warning the apps show in the reader's language, as every reader of the wire expects it.
+json keyedWarningSample() {
+    std::ifstream in(std::string(GAIA_REPO_FIXTURES_DIR) + "/stdio/gaia_stdio_wire.json");
+    return json::parse(in)["samples"]["keyed_warning"];
+}
+
 std::string reply(const json& message) {
     return json{{"choices", json::array({{{"message", message}}})},
                 {"usage", {{"prompt_tokens", 100}, {"completion_tokens", 7}, {"total_tokens", 107}}}}
@@ -740,6 +746,20 @@ TEST(JsonEventStdio, ToolCallResultPreviewAndFinalFollowTheContract) {
                            {"usage",
                             {{"steps", 2}, {"input_tokens", 2100}, {"cached_tokens", 900}, {"tokens", 60},
                              {"tools_used", 1}}}}));
+}
+
+TEST(JsonEventStdio, AKeyedWarningCarriesItsLevelKeyAndParams) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json want = keyedWarningSample();
+    h.printStreamToken("Before it.");
+    static_cast<OutputHandler&>(h).printKeyedWarning(want["message"], want["key"], want["params"]);
+    const auto ev = sink.events();
+    ASSERT_EQ(ev.size(), 2u) << json(sink.lines()).dump();
+    EXPECT_EQ(ev[0]["type"], "token") << "text already said comes first";
+    EXPECT_EQ(ev[1], want);
+    expectStdioContract(sink.lines());
 }
 
 TEST(JsonEventStdio, FinalReportsClearedToolResultsOnlyWhenSomeWereCleared) {

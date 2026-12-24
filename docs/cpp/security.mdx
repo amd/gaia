@@ -309,7 +309,7 @@ The file format is:
 }
 ```
 
-Two connected servers never hold one registered name `mcp_<server>_<tool>` (`fs_backup` with `read`, `fs` with `backup_read`): the second tool is not registered, and the console says which.
+Two connected servers never hold one registered name `mcp_<server>_<tool>` (`fs_backup` with `read`, `fs` with `backup_read`): the second tool is not registered, and the console says which. The same goes for two names that become one once a dot or space is changed to `_`.
 
 The `Agent` constructor creates an `AllowedToolsStore` automatically. You can also manage it directly:
 

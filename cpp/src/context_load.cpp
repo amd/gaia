@@ -44,10 +44,14 @@ void readServerContext(const json& context, UsageStats& usage) {
 
 json measuredContextUsage(const UsageStats& call, const std::vector<Message>& messages,
                           const std::string& systemPrompt, int fallbackWindow, int replyReserve,
-                          const std::string& model) {
-    if (call.serverPromptTokens <= 0) return nullptr;
+                          const std::string& model, ContextCount count, size_t toolSchemaBytes) {
+    const bool provider = count == ContextCount::Provider;
+    const int prompt = provider ? call.promptTokens : call.serverPromptTokens;
+    const int serverWindow = provider ? 0 : call.serverWindow;
+    if (prompt <= 0) return nullptr;
     long long system = aboutTokens(systemPrompt.size());
-    long long tools = 0;
+    long long definitions = aboutTokens(toolSchemaBytes);
+    long long tools = definitions;
     long long history = 0;
     int turns = 0;
     for (const auto& m : messages) {
@@ -68,27 +72,28 @@ json measuredContextUsage(const UsageStats& call, const std::vector<Message>& me
             break;
         }
     }
-    // The reply is the server's own count.
+    // The reply is counted too, not estimated.
     history += call.completionTokens;
-    const long long total = static_cast<long long>(call.serverPromptTokens) + call.completionTokens;
+    const long long total = static_cast<long long>(prompt) + call.completionTokens;
     const long long estimated = system + tools + history;
     if (estimated > total) {
         system = system * total / estimated;
         tools = tools * total / estimated;
+        definitions = definitions * total / estimated;
         history = history * total / estimated;
     }
-    json measured = {{"source", "lemonade"},
+    json measured = {{"source", provider ? "provider" : "lemonade"},
                      {"model", model},
-                     {"prompt_tokens", call.serverPromptTokens},
+                     {"prompt_tokens", prompt},
                      {"completion_tokens", call.completionTokens}};
-    if (call.serverWindow > 0) measured["window"] = call.serverWindow;
-    return {{"window", call.serverWindow > 0 ? call.serverWindow : fallbackWindow},
+    if (serverWindow > 0) measured["window"] = serverWindow;
+    return {{"window", serverWindow > 0 ? serverWindow : fallbackWindow},
             {"reply_reserve", replyReserve},
             {"system", system},
             {"skills", 0},
             {"memory", 0},
             {"tools", tools},
-            {"tool_definitions", 0},
+            {"tool_definitions", definitions},
             {"documents", 0},
             {"history", history},
             {"query", 0},

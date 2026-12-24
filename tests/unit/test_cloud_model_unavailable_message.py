@@ -126,7 +126,7 @@ def test_agent_ui_wording_points_a_local_only_refusal_at_the_app_setting():
     )
     shown = _agent_ui_wording(blocked)
     assert "gaia config" not in shown
-    assert shown.endswith("turn off Local only under Settings > Privacy.")
+    assert shown.endswith("turn off Local only under Settings > Safety and privacy.")
     # The CLI keeps its command.
     assert "gaia config set network_policy cloud_allowed" in SETTINGS_HINT
 

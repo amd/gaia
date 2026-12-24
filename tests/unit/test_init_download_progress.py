@@ -101,11 +101,16 @@ def test_the_streamed_pull_request_is_valid(client, kwargs, forbidden, required)
 
 def test_progress_redraws_are_throttled_and_skip_empty_files():
     console = MagicMock()
-    progress = _DownloadProgress(console, "m")
+    now = [100.0]
+    progress = _DownloadProgress(console, "m", clock=lambda: now[0])
     for n in range(500):
         progress({"event": "progress", "percent": 0, "bytes_total": 0})
         progress({"event": "progress", "bytes_downloaded": n, "bytes_total": 999})
     assert console.print_download_progress.call_count == 1
+
+    now[0] += 60
+    progress({"event": "progress", "bytes_downloaded": 500, "bytes_total": 999})
+    assert console.print_download_progress.call_count == 2
 
 
 def test_progress_draws_a_bar_and_prints_the_error_reason():

@@ -38,7 +38,7 @@
 }
 
 .info-bubble-title {
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .info-bubble-lines {

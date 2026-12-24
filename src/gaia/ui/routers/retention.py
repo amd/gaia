@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings › Privacy: delete chats older than N days (off by default)."""
+"""Settings › Safety and privacy: delete chats older than N days (off by default)."""
 
 import asyncio
 import logging

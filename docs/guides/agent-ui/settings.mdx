@@ -68,7 +68,7 @@ right way round, and code always reads left to right.
 system** to follow your computer's setting. It is the dark mode switch; the
 palettes below change the colors within it.
 
-**Colors** uses Slate, a neutral gray, by default. Pick one of eight palettes
+**Colors** uses Slate, a soft, slightly warm gray, by default. Pick one of eight palettes
 instead (Stone and ink, Blue marble, Glacier, Forest floor, Sage and mist,
 Basalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own
 accent and background tint. Each works in light and dark, and with custom
@@ -98,13 +98,13 @@ At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD'
 
 The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.
 
-**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
+**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music or read your mail, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
 
 A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.
 
 The terminal UI shares the agent with the Agent UI, and a terminal session on Full-featured restarts it on gaiapy. When the program running differs from the one picked here, the card says which one is answering; picking your choice again switches back. A switch never cuts off an answer: while the terminal is answering, it is refused with a note saying so, and you can switch once that answer finishes.
 
-While gaiacpp is the agent, the message box shows a **Fast and light** chip beside the run-mode chip; click it to come back here. Full-featured shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)**.
+A chip under the message box names the agent in use, **Fast and light** or **Full-featured**; click it to switch, or to come back here. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)**.
 
 Setup and each GAIA update download gaiacpp when it is the agent, so it is normally already here. If gaiacpp is the agent (chosen, or the default you never changed) and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
 
@@ -118,7 +118,7 @@ How much of GAIA runs: **Automatic** (the default; GAIA picks for this PC and
 says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,
 document search and skills) or **Full**. Each card says about how much memory it
 saves. **Customize** switches single parts on or off, each with a line on what
-it does; a part that does nothing for the agent in use says so. A changed setup
+it does; a part that does nothing for the agent in use says so, and so does a part the chat model never gets ("Not offered on Qwen3.5 2B"), whatever the mode. A changed setup
 shows **Customized from** its mode and a **Reset** button. Changes apply from
 your next message in any chat, and GAIA restarts the agent for them; while a
 chat is answering, they are refused until it finishes. Turning image reading
@@ -502,6 +502,16 @@ gaia --ui --ui-port 8080
 <Accordion title="Database locked error">
 
 Close any other GAIA Agent UI or CLI instances. Only one writer at a time is supported.
+
+</Accordion>
+
+<Accordion title="The disk is full">
+
+When there's no room left, GAIA says **The disk is full**, names the drive, and tells you it couldn't save what you just did: a new chat, a message, a setting, a memory or a document. Nothing already saved is lost.
+
+- **Free some space on that drive**, then do it again. You don't need to restart GAIA. A document that failed for this reason has **Retry**
+- **An answer that couldn't be saved stays on screen** with a note under it. Copy it before you send another message or leave the chat, because GAIA has no other copy
+- **Models take the most room.** Remove ones you don't use in **Settings → Models → Model provider**, under **Manage downloads and disk space**
 
 </Accordion>
 

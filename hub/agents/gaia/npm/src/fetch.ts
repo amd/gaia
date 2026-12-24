@@ -1,16 +1,16 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 /**
- * Binary fetcher for both components (`sidecar` and `tui`).
+ * Binary fetcher for every component (`gaiacpp`, `sidecar` and `tui`).
  *
  * Resolves the current platform → looks the component up in
  * `binaries.lock.json` → downloads it from THAT COMPONENT's base URL
  * (overridable) → **verifies its SHA-256 against the lock and fails loudly on
  * any mismatch** → writes it into a cache dir → `chmod +x` on POSIX.
  *
- * The two components come from different hub lanes: the sidecar from
- * `agents/gaia/<agentVersion>/`, the TUI from `agents/terminal-hub/<tuiVersion>/`
- * (the same binary a core install runs as `gaia tui`). Each entry's base URL
+ * The components come from different places: gaiacpp from the core GAIA release
+ * on GitHub, the sidecar from `agents/gaia/<agentVersion>/`, the TUI from
+ * `agents/terminal-hub/<tuiVersion>/` on the hub. Each entry's base URL
  * comes from its own component, never from a shared top-level one.
  *
  * The SHA verify is the security boundary: a tampered, truncated, or
@@ -26,9 +26,24 @@ import os from "node:os";
 import path from "node:path";
 
 import { IntegrityError, PlatformError } from "./errors.js";
+import {
+  GAIACPP_PATH_ENV,
+  GAIACPP_RECORD_NAME,
+  agentProgramFor,
+  atLeast,
+  gaiacppDir,
+  gaiacppExecutableName,
+  gaiacppStamp,
+  ownGaiacpp,
+  readGaiacppRecord,
+  savedAgentProgram,
+  writeGaiacppRecord,
+} from "./gaiacpp.js";
+import { gaiaHome } from "./home.js";
 import { createLogger } from "./logger.js";
 import { joinUrl } from "./url.js";
 import {
+  COMPONENTS,
   type BinaryLock,
   type BinaryLockEntry,
   type ComponentName,
@@ -58,13 +73,13 @@ export const SIDECAR_AGENT_ID = "gaia";
 export const INSTALLED_SENTINEL_NAME = ".installed";
 
 /**
- * The daemon's own sidecar cache — `~/.gaia/agents/gaia/`, mirroring
+ * The daemon's own sidecar cache — `<GAIA home>/agents/gaia/`, mirroring
  * `gaia.daemon.sidecars.fetch.default_cache_dir("gaia")`. Staging the verified
  * sidecar here means the daemon's own fetch is a SHA-256 cache hit instead of a
  * second download. This path is a cross-repo contract with the daemon.
  */
 export function daemonSidecarCacheDir(agentId = SIDECAR_AGENT_ID): string {
-  return path.join(os.homedir(), ".gaia", "agents", agentId);
+  return path.join(gaiaHome(), "agents", agentId);
 }
 
 /**
@@ -76,6 +91,13 @@ export function daemonSidecarCacheDir(agentId = SIDECAR_AGENT_ID): string {
  */
 function installsForThisHost(component: ComponentName, platformKey: string): boolean {
   return component === "sidecar" && platformKey === currentPlatformKey();
+}
+
+/** Record a verified gaiacpp the way `gaiacpp_fetch.download` does; returns an undo. */
+function recordGaiacpp(lock: BinaryLock, outDir: string, sha256: string): Promise<() => Promise<void>> {
+  const { componentVersion, baseUrl } = componentLock(lock, "gaiacpp");
+  const tag = baseUrl.replace(/\/+$/, "").split("/").pop()!;
+  return writeGaiacppRecord(outDir, { version: componentVersion, sha256, tag });
 }
 
 /**
@@ -165,6 +187,8 @@ export interface FetchResult {
   url: string;
   /** True when the on-disk binary was reused (hash already matched). */
   cached: boolean;
+  /** Set when an installed gaiacpp was left in place: why. `url` is then empty. */
+  kept?: string;
 }
 
 function sha256Hex(buf: Buffer): string {
@@ -295,7 +319,7 @@ export async function fetchBinary(opts: FetchOptions): Promise<FetchResult> {
     throw new TypeError("fetchBinary requires an outDir to write the binary into");
   }
   if (!opts?.component) {
-    throw new TypeError('fetchBinary requires a component ("sidecar" or "tui")');
+    throw new TypeError(`fetchBinary requires a component (${COMPONENTS.join(", ")})`);
   }
   const fetchImpl = opts.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== "function") {
@@ -308,6 +332,8 @@ export async function fetchBinary(opts: FetchOptions): Promise<FetchResult> {
   // Per-component: the sidecar and the TUI live in different hub lanes at
   // different versions, so there is no single base URL to fall back to.
   const baseUrl = opts.baseUrl ?? componentBaseUrl(lock, opts.component);
+  const isGaiacppInstall =
+    opts.component === "gaiacpp" && platformKey === currentPlatformKey();
 
   if (isPlaceholderSha(entry.sha256)) {
     throw new PlatformError(
@@ -342,6 +368,7 @@ export async function fetchBinary(opts: FetchOptions): Promise<FetchResult> {
           executable: entry.executable,
         });
       }
+      if (isGaiacppInstall) await recordGaiacpp(lock, outDir, existing);
       return {
         component: opts.component,
         binaryPath,
@@ -395,10 +422,13 @@ export async function fetchBinary(opts: FetchOptions): Promise<FetchResult> {
     throw e;
   }
 
+  let undoRecord: (() => Promise<void>) | undefined;
   try {
+    if (isGaiacppInstall) undoRecord = await recordGaiacpp(lock, outDir, sha);
     await fsp.rename(tmp, binaryPath);
   } catch (e) {
     await fsp.rm(tmp, { force: true }).catch(() => undefined);
+    if (undoRecord) await undoRecord();
     throw new Error(
       `downloaded and verified the ${opts.component}, but could not move it into place ` +
         `at ${binaryPath}: ${(e as Error).message}. ` +
@@ -443,7 +473,7 @@ export async function fetchBinary(opts: FetchOptions): Promise<FetchResult> {
 export interface FetchAllOptions extends Omit<FetchOptions, "component" | "outDir"> {
   /** Cache dir for the TUI. Defaults to `defaultCacheDir(lock.agentVersion)`. */
   tuiDir?: string;
-  /** Cache dir for the sidecar. Defaults to the daemon's `~/.gaia/agents/gaia`. */
+  /** Cache dir for the sidecar. Defaults to `daemonSidecarCacheDir()`. */
   sidecarDir?: string;
 }
 
@@ -454,7 +484,8 @@ export interface FetchAllResult {
 }
 
 /**
- * Fetch + verify BOTH binaries. Sequential on purpose: the sidecar is the large
+ * Fetch + verify the Python sidecar and the TUI, for an app that starts the
+ * sidecar itself. `fetchForRun` is what `gaia` uses. Sequential on purpose: the sidecar is the large
  * download and a failure there should not race a half-finished TUI download.
  *
  * The sidecar lands in the daemon's own cache dir so the daemon — which owns
@@ -475,6 +506,99 @@ export async function fetchAll(opts: FetchAllOptions = {}): Promise<FetchAllResu
     outDir: opts.tuiDir ?? defaultCacheDir(lock.agentVersion),
   });
   return { sidecar, tui, lock };
+}
+
+/**
+ * The gaiacpp already on this PC, when it must not be replaced: the user's own
+ * build, or one at least as new as the pinned release. A copy the daemon would
+ * refuse (its record is unusable or does not match) is never kept.
+ */
+async function keptGaiacpp(
+  lock: BinaryLock,
+  platformKey: string,
+  force: boolean,
+): Promise<FetchResult | undefined> {
+  const keep = (binaryPath: string, sha256: string, kept: string): FetchResult => ({
+    component: "gaiacpp",
+    binaryPath,
+    platformKey,
+    sha256,
+    url: "",
+    cached: true,
+    kept,
+  });
+  const own = ownGaiacpp();
+  if (own) return keep(own, (await fileSha256(own))!, `${GAIACPP_PATH_ENV} names it`);
+
+  const dir = gaiacppDir();
+  const binaryPath = path.join(dir, gaiacppExecutableName(platformKey));
+  const sha256 = await fileSha256(binaryPath);
+  // The pinned bytes are a cache hit for fetchBinary, which also restores the record.
+  if (!sha256 || sha256 === lock.components["gaiacpp"]?.platforms[platformKey]?.sha256) {
+    return undefined;
+  }
+  const record = await readGaiacppRecord(dir);
+  if (record === null || (record && record.sha256.toLowerCase() !== sha256)) {
+    log.info(`${binaryPath} does not match its ${GAIACPP_RECORD_NAME}; installing the pinned one`);
+    return undefined;
+  }
+  const version = record?.version ?? (await gaiacppStamp(binaryPath));
+  const pinned = componentLock(lock, "gaiacpp").componentVersion;
+  const newEnough = version === undefined ? undefined : atLeast(version, pinned);
+  if (newEnough === undefined) {
+    return keep(binaryPath, sha256, "its version could not be read, so it may be your own build");
+  }
+  if (!newEnough) return undefined;
+  if (version !== pinned) return keep(binaryPath, sha256, `${version} is newer than ${pinned}`);
+  return force ? undefined : keep(binaryPath, sha256, `it is already ${version}`);
+}
+
+/** Install the pinned gaiacpp where the daemon starts it, unless a newer one is there. */
+export async function fetchGaiacpp(
+  opts: Omit<FetchOptions, "component" | "outDir" | "platformKey"> = {},
+): Promise<FetchResult> {
+  const lock = opts.lock ?? loadLock(opts.lockPath ?? defaultLockPath());
+  return (
+    (await keptGaiacpp(lock, currentPlatformKey(), Boolean(opts.force))) ??
+    fetchBinary({ ...opts, lock, component: "gaiacpp", outDir: gaiacppDir() })
+  );
+}
+
+export interface FetchForRunResult {
+  /** The agent program the daemon starts here, by GAIA's name for it. */
+  program: string;
+  /** Its binary, or null when this package does not ship that program. */
+  agent: FetchResult | null;
+  tui: FetchResult;
+  lock: BinaryLock;
+}
+
+/**
+ * Fetch + verify what `gaia` launches: the agent program the daemon will start,
+ * and the TUI. For another platform the default program is staged beside the TUI.
+ */
+export async function fetchForRun(opts: FetchAllOptions = {}): Promise<FetchForRunResult> {
+  const lock = opts.lock ?? loadLock(opts.lockPath ?? defaultLockPath());
+  const platformKey = opts.platformKey ?? currentPlatformKey();
+  const forThisHost = platformKey === currentPlatformKey();
+  const tuiDir = opts.tuiDir ?? defaultCacheDir(lock.agentVersion);
+  const program = agentProgramFor(lock, platformKey, forThisHost ? savedAgentProgram() : undefined);
+  const common = { ...opts, lock, platformKey };
+
+  let agent: FetchResult | null = null;
+  if (program === "gaiacpp") {
+    agent = forThisHost
+      ? await fetchGaiacpp(common)
+      : await fetchBinary({ ...common, component: "gaiacpp", outDir: tuiDir });
+  } else if (program === "gaiapy") {
+    agent = await fetchBinary({
+      ...common,
+      component: "sidecar",
+      outDir: opts.sidecarDir ?? daemonSidecarCacheDir(),
+    });
+  }
+  const tui = await fetchBinary({ ...common, component: "tui", outDir: tuiDir });
+  return { program, agent, tui, lock };
 }
 
 /** Sync existence check, for the lifecycle layer. */

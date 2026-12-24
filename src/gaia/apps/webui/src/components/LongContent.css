@@ -24,12 +24,12 @@
 
 /* ~9 lines of the message. */
 .msg-collapsible.is-collapsed {
-    max-height: calc(9 * 1.65em);
+    max-height: calc(9 * 1.55 * var(--fs-prose));
 }
 
-/* 20 lines of 13px code at 1.65, plus the pre's 16px top and bottom padding. */
+/* 20 lines of code at 1.65, plus the pre's own padding. */
 .code-block.is-collapsed pre {
-    max-height: calc(20 * 13px * 1.65 + 32px);
+    max-height: calc(20 * 1.65 * var(--read-code-block) + 22px);
 }
 
 /* 20 lines of step output. */
@@ -71,13 +71,12 @@
     display: flex;
     width: 100%;
     margin: 0;
-    padding: 6px 14px;
+    padding: 8px 18px;
     border: none;
-    border-top: 1px solid var(--border-code);
     border-radius: 0;
     background: var(--bg-code-raised);
-    font-family: var(--font-mono);
-    font-size: 11px;
+    font-family: var(--font-sans);
+    font-size: var(--fs-label);
     color: var(--text-code-dim);
 }
 .code-expand-toggle:hover,

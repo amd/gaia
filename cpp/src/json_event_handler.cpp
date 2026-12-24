@@ -64,6 +64,7 @@ struct JsonEventOutputHandler::State {
     std::function<std::string(const std::string&)> shellNote;
     std::function<std::string(const std::string&)> toolNote;
     std::function<ToolConfirmResult(const std::string&, const json&, const std::function<ToolConfirmResult()>&)> policy;
+    std::function<std::optional<std::string>(const std::string&)> grantOffer;
     std::function<void(const json&)> sink;
 
     std::mutex outMutex;
@@ -149,7 +150,10 @@ struct JsonEventOutputHandler::State {
         const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
         // A note's grant could not cover what a later call carries, so "always" isn't offered.
-        const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
+        const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
+        const std::string key = offered                                   ? *offered
+                                : info && !chained && riskNote.empty()    ? grantKeyOf(*info, args)
+                                                                          : "";
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
@@ -278,6 +282,7 @@ JsonEventOutputHandler::JsonEventOutputHandler(JsonEventOptions options)
     state_->timeout = options_.confirmTimeout;
     state_->shellNote = options_.shellNote;
     state_->toolNote = options_.toolNote;
+    state_->grantOffer = options_.grantOffer;
     state_->policy = options_.confirmPolicy;
     state_->sink = options_.sink;
 }
@@ -700,6 +705,13 @@ void JsonEventOutputHandler::printWarning(const std::string& message) {
     emit({{"type", "status"},
           {"status", "warning"},
           {"message", message}});
+}
+
+void JsonEventOutputHandler::printKeyedWarning(const std::string& message, const std::string& key,
+                                               const json& params) {
+    if (!stdio()) return printWarning(message);
+    flushTokens();
+    emit({{"type", "status"}, {"message", message}, {"level", "warning"}, {"key", key}, {"params", params}});
 }
 
 void JsonEventOutputHandler::printInfo(const std::string& message) {

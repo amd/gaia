@@ -76,7 +76,7 @@
     gap: 8px;
     color: var(--text-primary);
     font-size: 15px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     letter-spacing: 0.02em;
 }
 
@@ -113,7 +113,7 @@
     background: var(--text-primary);
     color: var(--bg-primary);
     font-size: 9.5px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     line-height: 15px;
     text-align: center;
 }
@@ -134,7 +134,7 @@
     border-radius: var(--radius-lg);
     color: var(--text-primary);
     font-size: var(--fs-body);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     line-height: 1.4;
     text-align: start;
 }
@@ -147,7 +147,7 @@
     flex-shrink: 0;
 }
 
-.sb-nav-item svg:not(.duo) {
+.sb-nav-item > svg:not(.duo) {
     color: var(--text-secondary);
 }
 
@@ -215,7 +215,7 @@
     padding: 0 12px 6px;
     color: var(--text-muted);
     font-size: var(--fs-caption);
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .sb-group ul {
@@ -241,13 +241,14 @@
 .sb-row.is-active {
     background: var(--bg-selected);
 }
+.sb-row.is-active .sb-row-title { font-weight: var(--fw-title); }
 
-/* Hidden, they leave the title the whole row; shown, they take room from it rather
-   than cover it, since a Latin title in an Arabic row starts on their side. */
+/* Always out of the row's flow, on its first line, so showing them moves nothing. */
 .sb-row-actions {
     position: absolute;
-    inset-block: 0;
+    inset-block-start: 0;
     inset-inline-end: 0;
+    height: calc(1.4 * var(--fs-body) + 18px); /* .sb-row-main's line and padding */
     display: flex;
     flex: none;
     align-items: center;
@@ -257,9 +258,18 @@
 
 .sb-row:hover .sb-row-actions,
 .sb-row:focus-within .sb-row-actions {
-    position: static;
     opacity: 1;
     pointer-events: auto;
+}
+
+/* The title gives them room (69px past the row's padding, and an 8px gap; 18px more beside
+   the private mark), since a Latin title in an Arabic row starts on their side. The 100%
+   keeps this cap out of line breaking, so the time stays on its line. */
+.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-title {
+    max-width: min(100%, 100cqi - 77px);
+}
+.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-icon + .sb-row-title {
+    max-width: min(100%, 100cqi - 95px);
 }
 
 .sb-row-actions.is-editing {
@@ -291,7 +301,7 @@
     color: var(--text-primary);
     font: inherit;
     font-size: var(--fs-body);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     outline: none;
 }
 
@@ -307,7 +317,7 @@
 .sb-row-title {
     flex: 1;
     min-width: 0;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     overflow: hidden;
     white-space: nowrap;
     text-overflow: clip;
@@ -350,6 +360,7 @@
 @keyframes sb-title-in { from { opacity: 0.2; } to { opacity: 1; } }
 
 .sb-row-text {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -381,13 +392,13 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* The row's buttons take the time's place, and the row keeps its height. */
+/* The row's buttons take the time's place. */
 .sb-row:hover .sb-row-time,
 .sb-row:focus-within .sb-row-time {
     visibility: hidden;
 }
 
-/* One coloured word, then what it is about, quietly. */
+/* One coloured word, then what it is about, quietly. Only the middle gives way. */
 .sb-row-status {
     display: flex;
     min-width: 0;
@@ -396,7 +407,7 @@
 }
 
 .sb-row-detail {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     color: var(--text-muted);
@@ -406,9 +417,40 @@
     animation-timeline: scroll(self inline);
 }
 
-.sb-row-status > .sb-row-detail::before {
-    content: '·';
+.sb-row-elapsed {
+    flex: none;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.sb-row-dot {
+    flex: none;
     margin-inline: 5px;
+    color: var(--text-muted);
+}
+
+/* The eyes stand in the icon column, at the size of the chat's own icon. */
+.sb-row-lead .status-eyes {
+    margin-inline: 1px;
+}
+
+.sb-runs .status-eyes {
+    margin: 0;
+}
+
+/* ── Collapsed: one button for every chat at work ── */
+.sb-runs {
+    flex-direction: column;
+    gap: 2px;
+    width: auto;
+    margin: 6px 8px 0;
+}
+.sb-runs-count {
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
 }
 
 /* ── Search results ── */
@@ -419,7 +461,7 @@
 
 /* News carries more weight until it is read. */
 .sb-row.is-unread .sb-row-title {
-    font-weight: 600;
+    font-weight: var(--fw-strong);
 }
 
 .sb-row-snippet {
@@ -657,7 +699,7 @@ html[dir='rtl'] .sb-row-menu-id {
     padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -745,12 +787,17 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--text-muted);
 }
 
+.sb-location-place.is-warning {
+    color: var(--accent-yellow);
+}
+
+/* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
     overflow: hidden;
-    white-space: nowrap;
-    text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
+    overflow-wrap: anywhere;
 }
 
 .sb-location:hover {

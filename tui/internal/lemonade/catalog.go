@@ -152,10 +152,12 @@ func isChatModel(m Model) bool {
 		return false
 	}
 	chat, other := false, false
+	// The same labels as NON_CHAT_LABELS in src/gaia/installer/model_choice.py, pinned by a test.
 	for _, label := range m.Labels {
 		switch label {
-		case "embeddings", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription", "classification",
-			"video", "image-to-video", "3d", "audio-generation":
+		case "embeddings", "embedding", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription",
+			"realtime-transcription", "classification", "video", "image-to-video", "3d", "audio-generation",
+			"voice-design", "upscaling":
 			other = true
 		case "single-turn":
 			// FLM builds that answer one message at a time cannot hold a conversation.

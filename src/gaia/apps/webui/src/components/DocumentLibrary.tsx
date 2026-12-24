@@ -3,7 +3,7 @@
 
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useEffect, useState, useCallback, useId, useRef } from 'react';
-import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
+import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -11,6 +11,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { requestErrorParam } from '../utils/requestErrors';
+import { attachDocuments, attachFailureText } from '../utils/chatDocuments';
 import { formatSize } from '../utils/format';
 import { examplePath } from '../utils/platform';
 import { cleanPastedPath } from '../utils/pastedPath';
@@ -26,10 +27,12 @@ import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
 import { describeSkippedFiles, folderJobFailure } from './folderIndexResult';
 import { FOLDER_FAILURE_REASONS, FolderIndexProgress, folderFileState, folderJobFileAt, folderJobFiles, folderNameOf } from './FolderIndexProgress';
+import { localizeDiskFull } from '../utils/diskFull.core';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
 import { visibleName } from './CalendarApproval';
+import { StatusEyes } from './StatusEyes';
 
 /** A folder's first indexing error as one sentence: "empty.txt: File is empty." */
 function folderErrorSentence(error: string): string {
@@ -153,7 +156,7 @@ export function DocumentLibrary() {
     const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
             currentSessionId, sessions, updateSessionInList,
             draftDocumentIds, addDraftDocuments, removeDraftDocument } = useChatStore();
-    // Document search off under Settings › Features: the server refuses adds, so don't offer them.
+    // Document search off under Settings › Abilities: the server refuses adds, so don't offer them.
     const [docsOff, setDocsOff] = useState(false);
     useEffect(() => {
         let live = true;
@@ -371,30 +374,22 @@ export function DocumentLibrary() {
     }, [targetSessionId, targetChatName, updateSessionInList, addDraftDocuments, t]);
 
     /** Attach a folder's newly indexed documents where the user chose. */
-    const attachIndexed = useCallback(async (docIds: string[], label: string) => {
+    const attachIndexed = useCallback(async (docs: Document[], label: string) => {
+        const docIds = docs.map((d) => d.id).filter(Boolean);
         if (docIds.length === 0) return;
         if (!targetSessionId) {
             addDraftDocuments(docIds);
             log.doc.info(`"${label}" will be attached to the next new chat`);
             return;
         }
-        const attached: string[] = [];
-        for (const id of docIds) {
-            try {
-                await api.attachDocument(targetSessionId, id);
-                attached.push(id);
-            } catch (attachErr) {
-                log.doc.warn(`Could not attach document to session: ${attachErr}`);
-            }
-        }
-        const freshSession = useChatStore.getState().sessions.find(s => s.id === targetSessionId);
-        const existing = freshSession?.document_ids ?? [];
-        const added = attached.filter((id) => !existing.includes(id));
-        if (added.length > 0) {
-            updateSessionInList(targetSessionId, { document_ids: [...existing, ...added] });
+        const failures = await attachDocuments(targetSessionId, docIds);
+        if (failures.length > 0) {
+            const nameOf = (id: string) => docs.find((d) => d.id === id)?.filename || id;
+            setActionError(attachFailureText(t, failures, nameOf, targetChatName));
+            return;
         }
         log.doc.info(`Attached "${label}" to session ${targetSessionId}`);
-    }, [targetSessionId, updateSessionInList, addDraftDocuments]);
+    }, [targetSessionId, targetChatName, addDraftDocuments, t]);
 
     // Shared upload state-machine: preflight extension check, set UI state,
     // run the caller-provided uploader, attach the result where the user
@@ -500,7 +495,7 @@ export function DocumentLibrary() {
      */
     const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean, attach = true) => {
         setFolderJob(null);
-        if (attach) await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
+        if (attach) await attachIndexed(result.documents, folderName);
         const jobFailure = folderJobFailure(t, result);
         if (jobFailure) {
             setUploadError({ filename: folderName, error: jobFailure, kind: 'folder_job_failed' });
@@ -838,7 +833,7 @@ export function DocumentLibrary() {
                     return (
                         <div className="doc-indexing-status">
                             <span className="doc-indexing-label">
-                                <Loader size={12} className="doc-spin" />
+                                <StatusEyes act="read" />
                                 {folderFileState(t, jobFile)}
                             </span>
                         </div>
@@ -853,7 +848,7 @@ export function DocumentLibrary() {
                                 <div className="doc-indexing-bar-fill" />
                             </div>
                             <span className="doc-indexing-label">
-                                <Loader size={12} className="doc-spin" />
+                                <StatusEyes act="read" />
                                 {startTime ? t.hint(t('docs.indexingLabel'), elapsed(startTime)) : t('docs.indexing')}
                             </span>
                         </div>
@@ -874,7 +869,7 @@ export function DocumentLibrary() {
                 const hint = failureHint(t, doc.error_kind);
                 const serverReason = serverFailureText(doc.error_kind, t);
                 const waiting = waitsForServerReturn(doc.error_kind);
-                const lastError = serverReason ?? doc.last_error;
+                const lastError = serverReason ?? (doc.last_error && localizeDiskFull(t, doc.last_error));
                 const reason = lastError ? splitFailureReason(lastError) : null;
                 return (
                     <div className="doc-failure">
@@ -1037,7 +1032,7 @@ export function DocumentLibrary() {
                         >
                             {isUploading ? (
                                 <>
-                                    <div className="upload-spinner" />
+                                    <StatusEyes act="read" />
                                     <p>{uploadStatus}</p>
                                 </>
                             ) : (
@@ -1197,8 +1192,8 @@ export function DocumentLibrary() {
                             </div>
                         )}
                         {groups.map((group) => (
-                            <section key={group.key} className="doc-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
-                                <h4 className="doc-group-title">{group.title}</h4>
+                            <section key={group.key} className="library-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
+                                <h4 className="library-group-title">{group.title}</h4>
                                 {group.docs.map((doc) => (
                                     <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                         <div className="doc-row-head">
