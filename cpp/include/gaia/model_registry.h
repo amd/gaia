@@ -124,9 +124,10 @@ GAIA_API std::string skillUnavailableReason(const std::string& skillName,
 
 /// The system-prompt block naming what the user may ask for that gaiacpp can't do: the
 /// Full-featured-only features on any model, and image creation on a compact one. A
-/// transcription model or a connected mail tool takes its line out.
+/// transcription model, a connected mail tool or the browser pane's tools take their line out.
 GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact,
                                                bool imageModelSet, bool canTranscribe = false,
-                                               bool hasMailTools = false);
+                                               bool hasMailTools = false,
+                                               bool hasBrowserPane = false);
 
 } // namespace gaia

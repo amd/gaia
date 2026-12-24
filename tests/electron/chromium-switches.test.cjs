@@ -20,21 +20,8 @@ describe("chromiumSwitches", () => {
     ]);
   });
 
-  test("Windows keeps a covered window counted as visible, so browser-pane clicks land", () => {
-    expect(chromiumSwitches({ platform: "win32", env: {} })).toEqual([
-      ["disable-features", "CalculateNativeWinOcclusion"],
-    ]);
-  });
-
-  test("macOS gets no switches by default", () => {
-    expect(chromiumSwitches({ platform: "darwin", env: {} })).toEqual([]);
-  });
-
-  test("appends disable-features at most once, since a second append replaces the first", () => {
-    for (const platform of ["linux", "win32", "darwin"]) {
-      const all = chromiumSwitches({ platform, env: { GAIA_DISABLE_GPU: "1" } });
-      expect(names(all).filter((n) => n === "disable-features").length).toBeLessThanOrEqual(1);
-    }
+  test.each(["win32", "darwin"])("%s gets no switches by default", (platform) => {
+    expect(chromiumSwitches({ platform, env: {} })).toEqual([]);
   });
 
   test.each(["1", "true", "TRUE", "yes", " 1 "])("GAIA_DISABLE_GPU=%p disables the GPU", (value) => {

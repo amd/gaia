@@ -6,8 +6,9 @@ Evicting old tool results from the re-sent context changes the prompt prefix,
 so the next call re-reads everything after the eviction point at the uncached
 price once. Whether that pays back depends on how much cheaper a cached token
 is: the ratio here is ``cached price / uncached price`` for input tokens, and
-``context_eviction="auto"`` turns eviction on only when it is at least
-:data:`AUTO_EVICTION_MIN_RATIO`. An unknown model is not guessed at.
+``context_eviction="auto"`` turns early eviction on only when it is at least
+:data:`AUTO_EVICTION_MIN_RATIO`. Below that ratio or when unknown, ``auto``
+still runs fit-to-window clearing so a context cap holds mid-task.
 """
 
 from typing import Dict, Optional
