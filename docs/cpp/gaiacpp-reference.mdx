@@ -32,7 +32,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--allow-dir DIR` (repeatable) or `GAIA_ALLOWED_PATHS` | Holds the run to the working folder plus those folders, with the shell guardrails back on (credential files, protected folders and paths outside are refused). A command GAIA can't check (`python`, a script) still runs and is not held to the folders. `--allow-dir .` holds a run to just its working folder |
 | `--max-steps`, `--max-turn-seconds` | Bound the run by steps or time |
 
-`-p`, `--stdio`, `acp`, `serve` and `--mcp` are different modes: pass one. `serve` and `acp` must be the first argument. `acp` runs each session as `--stdio` does, so every flag that names `--stdio` on this page means the same with `acp`, except `--dev`. The daemon mode starts when `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN` is set and no other mode is given; you don't start it by hand.
+`-p`, `--stdio`, `acp`, `serve` and `--mcp` are different modes: pass one. `serve` and `acp` must be the first argument. The `--stdio` flags also apply to `acp` sessions, with three exceptions. Use `--dev`, `--filesystem-index-path` and `--scratchpad-db-path` outside ACP. The daemon mode starts when `GAIA_GAIA_SIDECAR_TOKEN_FILE` or `GAIA_GAIA_SIDECAR_TOKEN` is set and no other mode is given; you don't start it by hand.
 
 ## Subcommands
 
@@ -50,7 +50,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ## Flags
 
-"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config`, the three `--browser-*` limits and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
 
 ### Model and endpoint
 
@@ -130,6 +130,11 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-vision` | All, daemon | No `analyze_image`; image attachments are refused |
 | `--no-full-model-server` | All, daemon | Loads a llama.cpp chat model with one slot and a smaller cache instead of three slots, about 1 GB less. GAIA passes it in Light and Balanced mode. A config of `harness_mode` `light` or `balanced` does the same |
 | `--bare` | All | No web tools, plus `--no-vision --no-memory --no-documents --no-skills` (a configured skill set still loads). Shell commands keep the network; add `--no-web` to refuse that too |
+| `--browser-timeout SECONDS` | All, daemon | Time limit for a direct web fetch or download, including redirects. Accepts 1 to 30 seconds |
+| `--browser-max-download-size BYTES` | Interactive, `--stdio` chat, persistent daemon chat | Maximum saved download size, from 1 to 104857600 bytes (100 MiB) |
+| `--browser-rate-limit-ms MS` | All, daemon | Minimum time between direct fetches and downloads to the same host, including redirects. Accepts 1 to 30000 milliseconds and defaults to 1000 |
+| `--filesystem-index-path FILE` | Interactive, `--stdio` chat only | Store file bookmarks in this absolute local `.db`, `.sqlite` or `.sqlite3` file |
+| `--scratchpad-db-path FILE` | Interactive, `--stdio` chat only | Store saved tables in this absolute local `.db`, `.sqlite` or `.sqlite3` file. Choose a different file from the bookmark database |
 | `--screenshots` | All | Adds `take_screenshot`, which asks before each capture |
 | `--disallowed-tools TOOLS` | All but daemon | Takes tools away by name or `*` glob, comma- or space-separated, repeatable (`web_*,mcp_github_*`). Adds to the settings file's `disallowedTools`. A name that matches no tool stops the run. Refused in the daemon: use `disallowedTools` or each request's `disallowed_tools`. Taking away `search_tools` or `call_tool` shows the model every remaining tool, since it can no longer look them up |
 | `--allowed-tools TOOLS` | All but daemon | The only tools the agent may see or call, written as for `--disallowed-tools` (`file_read,mcp_github_get_*`). Fails closed: a tool an MCP server or skill adds later stays out, and a tool both lists name is withheld. Tools you name are offered to the model directly, even ones it otherwise looks up with `search_tools`. Repeating the flag adds to one list; with the settings file's `allowedTools` it narrows that list. Listing a tool doesn't approve it. A name that matches no tool stops the run, and lists that leave no tool are a warning on stderr. Refused in the daemon: use `allowedTools` or each request's `allowed_tools` |

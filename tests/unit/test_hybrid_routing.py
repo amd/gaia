@@ -859,8 +859,11 @@ def test_p_hybrid_attempts_share_one_decision(
     scratch.mkdir()
     seen = {}
 
-    def fake_attempts(text, count, flags):
+    monkeypatch.setattr(print_mode, "read_piped_input", lambda: b"failure log")
+
+    def fake_attempts(text, count, flags, *, piped):
         seen["flags"] = flags
+        seen["piped"] = piped
         return text, [{"is_error": False, "status": "success"}] * count, scratch
 
     monkeypatch.setattr(attempts, "run_attempts", fake_attempts)
@@ -869,6 +872,8 @@ def test_p_hybrid_attempts_share_one_decision(
     assert len(router.calls) == 1
     # Every attempt and the combining turn run on the one chosen model.
     assert seen["flags"][:2] == ["--model", STRONG]
+    assert seen["piped"] == b"failure log"
+    assert [kw["piped"] for _, kw in turns] == [b"failure log"]
     assert [kw["model"] for _, kw in turns] == [STRONG]
 
 

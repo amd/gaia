@@ -6,6 +6,7 @@ The real binary: tests/integration/test_gaiacpp_client.py.
 """
 
 import importlib.util
+import io
 import json
 import sys
 import time
@@ -328,6 +329,27 @@ def test_a_child_that_dies_mid_turn_raises_with_its_last_words(fake):
         assert "the model fell over" in e.value.stderr
         with pytest.raises(GaiacppExitedError):
             agent.ask("again")
+
+
+def test_an_exit_waits_for_the_stderr_reader(fake, monkeypatch):
+    from gaia.gaiacpp_client._binary import StderrTail
+
+    drain = StderrTail.drain
+
+    def slow_reader(self, stream):
+        # Reproduce the order that occurs under load. The child has exited
+        # and stdout has reached EOF before stderr publishes its final line.
+        data = stream.read()
+        time.sleep(0.1)
+        drain(self, io.BytesIO(data))
+
+    monkeypatch.setattr(StderrTail, "drain", slow_reader)
+    with _session(fake, "die") as agent:
+        with pytest.raises(GaiacppExitedError) as error:
+            agent.ask("hi")
+        assert error.value.returncode == 7
+        assert "the model fell over" in error.value.stderr
+        assert "the model fell over" in str(error.value)
 
 
 def test_a_line_that_is_not_json_is_a_protocol_error(fake):
