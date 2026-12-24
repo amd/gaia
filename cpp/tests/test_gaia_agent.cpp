@@ -546,6 +546,23 @@ TEST(GaiaAgentTest, CheckWeekStartsOnlyWithAnUnambiguousCalendarAndColumn) {
     EXPECT_TRUE(weekStartMismatch("Weeks starting Monday", "count\t\"Week Start\"\r\n1\t\"2024-01-02\"\r\n"));
 }
 
+TEST(GaiaAgentTest, WeekStartChecksCatchTimestampsAndRejectAmbiguousOrInvalidDates) {
+    const auto check = [](const std::string& cell) {
+        return task_checks::weekStartMismatch("Group by ISO week.", "week_start,total\n" + cell + ",7\n");
+    };
+    const auto problem = check("\"2024-01-07 23:59:59.999999995\"");
+    ASSERT_TRUE(problem);
+    EXPECT_NE(problem->find("2024-01-07 is a Sunday"), std::string::npos);
+    EXPECT_NE(problem->find("unit='D'"), std::string::npos);
+    EXPECT_TRUE(check("2024-01-08 23:59:59.999999999"));
+    EXPECT_TRUE(check("2024-01-09T00:00:00"));
+    EXPECT_FALSE(check("2024-01-08 00:00:00.000000000"));
+    EXPECT_FALSE(check("2024-01-09 25:00:00"));
+    EXPECT_FALSE(check("2024-02-31 23:59:59.999999999"));
+    EXPECT_FALSE(check("2024-01-09T00:00:00+01:00"));
+    EXPECT_FALSE(check("2024-01-09 notes"));
+}
+
 TEST(GaiaAgentTest, ADeclinedOrUnansweredWriteIsNotRetriedByTheAnswerCheck) {
     for (auto decision : {ToolConfirmResult::DENY, ToolConfirmResult::UNATTENDED}) {
         Workdir w;
@@ -675,6 +692,53 @@ TEST(GaiaAgentTest, PytestGuidanceDistinguishesMissingTestsFromARefusal) {
     EXPECT_FALSE(requestsNewTests("How would I add pytest tests?"));
     EXPECT_TRUE(guidance("Do not change the tests. Explain how to add pytest tests later.", false).empty());
     EXPECT_TRUE(guidance("Explain pytest fixtures.", true).empty());
+}
+
+TEST(GaiaAgentTest, PytestCliGuidanceFollowsTheParserAndRespectsExplicitInstructions) {
+    using namespace task_checks;
+    const std::string request = "Add pytest tests for this command.";
+    const std::string code = "import argparse\ndef run(args):\n    parser.parse_args(args)\n    return 0\n";
+    EXPECT_TRUE(testingPythonCli(request, "bin/run.py", code));
+    EXPECT_FALSE(testingPythonCli("Explain this module.", "bin/run.py", code));
+    EXPECT_FALSE(testingPythonCli("Do not write pytest tests.", "bin/run.py", code));
+    EXPECT_FALSE(testingPythonCli(request, "sample.txt", code));
+    EXPECT_FALSE(testingPythonCli(request, "cli.py", "import argparse\np.parse_args()"));
+    EXPECT_FALSE(testingPythonCli(request, "cli.py", "import argparse\np.parse_args(sys.argv[1:])"));
+    const std::string patch = "with patch('sys.stdout') as stream:\n    with pytest.raises(SystemExit):\n"
+                              "        run(flags)";
+    const auto warning = pythonEditProblem(request, "", patch, true);
+    ASSERT_TRUE(warning);
+    EXPECT_NE(warning->find("capsys"), std::string::npos);
+    EXPECT_FALSE(pythonEditProblem(request + " Mock sys.stdout.", "", patch, true));
+    EXPECT_FALSE(pythonEditProblem(request, "", patch, true, "", "", true));
+    EXPECT_FALSE(pythonEditProblem(request, "", "with pytest.raises(SystemExit):\n    run([])", true));
+}
+
+TEST(GaiaAgentTest, PytestCliReadAndFailureExplainHowToReachTheValidationBranch) {
+    Workdir w;
+    const auto file = w.path / "run.py";
+    writeText(file, "import argparse\ndef run(opts):\n    argparse.ArgumentParser().parse_args(opts)\n    return 1\n");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", file.u8string()}}));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python -m pytest -q"}}, "run"));
+    mock.pushResponse(answer("The test run failed."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
+    ToolInfo runner;
+    runner.name = "bash_execute";
+    runner.description = "Report a failing CLI test.";
+    runner.policy = ToolPolicy::ALLOW;
+    runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+    runner.callback = [](const json&) {
+        return json{{"status", "error"}, {"exit_code", 1}, {"stdout", "argparse.py:42: SystemExit: 2\n1 failed"}};
+    };
+    agent.toolRegistry().registerTool(std::move(runner));
+    agent.processQuery("Write pytest tests for run.py and run them.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u);
+    EXPECT_NE(bodies[2].find("Fix the failing tests in place"), std::string::npos);
+    EXPECT_NE(bodies[1].find("Omit the program name"), std::string::npos);
+    EXPECT_NE(bodies[1].find("Only a real exit"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, FastConversationsKeepTheVoiceAndOnlyTheSmallToolSetOnEveryTurn) {
@@ -1481,7 +1545,8 @@ TEST(GaiaAgentTest, WrongWeekdayInSavedTableSendsTheAnswerBack) {
     Workdir w;
     bench::MockLlmServer mock;
     const auto dest = (w.path / "sales.csv").u8string();
-    mock.pushResponse(toolCallResponse("file_write", {{"path", dest}, {"content", "week_start,total\n2024-01-02,4\n"}}));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", dest},
+                                                       {"content", "week_start,total\n2024-01-02 23:59:59.999999998,4\n"}}));
     mock.pushResponse(answer("I saved sales.csv with Monday dates."));
     mock.pushResponse(toolCallResponse("file_write", {{"path", dest}, {"content", "week_start,total\n2024-01-01,4\n"}}, "c2"));
     mock.pushResponse(answer("I saved sales.csv after correcting the dates."));

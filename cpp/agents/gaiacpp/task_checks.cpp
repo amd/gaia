@@ -47,7 +47,8 @@ std::optional<int> requestedStart(const std::string& request) {
 
 std::string weekRule(int start) {
     return std::string("Weeks start on ") + kDays[start] + ". Pandas weekly periods name the END day. Use "
-           "to_period('W-" + kEnds[start] + "').dt.start_time for that boundary.";
+           "to_period('W-" + kEnds[start] + "').dt.start_time for that boundary. "
+           "Numeric weekday offsets passed to pandas.to_timedelta need unit='D' for days.";
 }
 
 // Only accept a real date. At local noon the weekday is independent of the DST
@@ -331,6 +332,18 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
                    "after this session. Preserve the project's portable paths and check the failing assertion.";
         }
     }
+    if (change.find("pytest.raises(SystemExit") != std::string::npos &&
+        (change.find("sys.stdout") != std::string::npos || change.find("sys.stderr") != std::string::npos) &&
+        change.find("patch(") != std::string::npos && requestsNewTests(request) &&
+        !std::regex_search(request, literal)) {
+        static const std::regex explicitMock(R"(\b(?:mock\w*|patch\w*|systemexit)\b)", std::regex::icase);
+        if (!std::regex_search(request, explicitMock)) {
+            return "Check whether the tested function returns a code or calls sys.exit. "
+                   "Assert returned codes directly. pytest.raises(SystemExit) is only for a genuine exit. "
+                   "Pass capsys to the test, call the function, then use captured = capsys.readouterr() "
+                   "and check captured.out and captured.err. Patching the streams hides the printed text.";
+        }
+    }
     if (!fileWrite && before.size() <= 16384 && requestsNewTests(request)) {
         static const std::regex replace(R"(\b(?:replace|remove|delete|rename|rewrite|refactor)\b.{0,36}\btest)",
                                         std::regex::icase);
@@ -494,6 +507,14 @@ bool sourceQuestion(const std::string& text) {
     return std::regex_search(text, question) && !std::regex_search(text, quote);
 }
 }  // namespace
+
+bool testingPythonCli(const std::string& request, const std::string& path, const std::string& content) {
+    if (!detail::endsWith(path, ".py") || content.size() > 65536 || content.find("argparse") == std::string::npos ||
+        content.find(".parse_args") == std::string::npos || !requestsNewTests(request) ||
+        detail::lowerAscii(request).find("pytest") == std::string::npos) return false;
+    static const std::regex direct(R"(\.parse_args\([ \t]{0,16}[A-Za-z_]\w{0,63}[ \t]{0,16}\))");
+    return std::regex_search(content, direct);
+}
 
 bool explainingReturnValue(const std::string& request, const std::string& path, const std::string& content) {
     if (request.empty() || request.size() > 4096 || content.size() > 65536 ||
@@ -768,10 +789,23 @@ std::optional<std::string> weekStartMismatch(const std::string& request, const s
         std::string date;
         for (size_t i = 0; i <= *target; ++i) std::getline(fields, date, sep);
         if (!date.empty() && date.back() == '\r') date.pop_back();
-        if (date.size() == 12 && date.front() == '"' && date.back() == '"') date = date.substr(1, 10);
-        const auto actual = weekday(date);
-        if (actual && *actual != *start) {
-            return "The saved week start " + date + " is a " + kDays[*actual] + ". " + weekRule(*start);
+        if (date.size() >= 2 && date.front() == '"' && date.back() == '"') date = date.substr(1, date.size() - 2);
+        // A numeric timedelta without an explicit unit can produce a time a
+        // few nanoseconds before midnight. Validate the entire local timestamp
+        // before using the calendar date. Leave ambiguous time zones alone.
+        const bool timed = date.size() > 10;
+        if (timed) {
+            static const std::regex timestamp(
+                R"(\d{4}-\d{2}-\d{2}[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?)");
+            if (date.size() > 29 || !std::regex_match(date, timestamp)) continue;
+        }
+        const auto day = date.substr(0, 10);
+        const auto actual = weekday(day);
+        if (!actual) continue;
+        if (*actual != *start || date.find("23:59:59.999999") != std::string::npos) {
+            std::string problem = "The saved week start " + day + " is a " + kDays[*actual] + ". ";
+            if (timed) problem += "Check " + date + " before grouping. Numeric offsets default to nanoseconds. ";
+            return problem + weekRule(*start);
         }
     }
     return {};

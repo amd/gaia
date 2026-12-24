@@ -3104,18 +3104,26 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     // and its hash exact, and never turn any of the file text into instructions.
     if (name == "file_read" && result.is_object() && !result.contains("error") && !result.contains("hint") &&
         result.contains("content") && result["content"].is_string() && args.contains("path") &&
-        args["path"].is_string() && (!result.contains("truncated") || result["truncated"] == false) &&
-        task_checks::explainingReturnValue(turnRequest(), args["path"].get_ref<const std::string&>(),
-                                           result["content"].get_ref<const std::string&>())) {
-        result["hint"] = "Trace the return expressions. In the first sentence, name the functions, what they "
-                         "accept and the concrete type of value they return when evident. A purpose alone "
-                         "can leave the output unclear. Respect the user's length and scope.";
-        if (task_checks::explanationOnly(turnRequest())) {
-            result["hint"] = "Trace the return expressions and any uncaught exception for the input asked about. "
-                             "Before answering a project behavior question, read the relevant README or other "
-                             "project documentation if available. If it disagrees with the implementation, name "
-                             "the discrepancy and say which behavior actually occurs. Give the answer directly. "
-                             "Omit completion or change summaries for read-only work.";
+        args["path"].is_string() && (!result.contains("truncated") || result["truncated"] == false)) {
+        const auto& path = args["path"].get_ref<const std::string&>();
+        const auto& content = result["content"].get_ref<const std::string&>();
+        if (task_checks::testingPythonCli(turnRequest(), path, content)) {
+            result["hint"] = "argparse.parse_args(argv) expects arguments only. Omit the program name when you "
+                             "pass a list directly. Check all required options. For a branch that returns a "
+                             "status, assert the returned value directly. Only a real exit raises SystemExit. "
+                             "Use pytest's capsys fixture for printed output. Call capsys.readouterr() once "
+                             "after the function and assert on its .out and .err strings.";
+        } else if (task_checks::explainingReturnValue(turnRequest(), path, content)) {
+            result["hint"] = "Trace the return expressions. In the first sentence, name the functions, what they "
+                             "accept and the concrete type of value they return when evident. A purpose alone "
+                             "can leave the output unclear. Respect the user's length and scope.";
+            if (task_checks::explanationOnly(turnRequest())) {
+                result["hint"] = "Trace the return expressions and any uncaught exception for the input asked about. "
+                                 "Before answering a project behavior question, read the relevant README or other "
+                                 "project documentation if available. If it disagrees with the implementation, name "
+                                 "the discrepancy and say which behavior actually occurs. Give the answer directly. "
+                                 "Omit completion or change summaries for read-only work.";
+            }
         }
     }
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
@@ -3125,6 +3133,15 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
                                                 result["exit_code"].get<int>(), suggestTestRun() ? turnRequest() : "",
                                                 canCheckGitHub())) {
             result["hint"] = *hint;
+        } else if (task_checks::requestsNewTests(turnRequest()) && result.contains("stdout") &&
+                   result["stdout"].is_string()) {
+            const auto& output = result["stdout"].get_ref<const std::string&>();
+            if (output.find("SystemExit") != std::string::npos && output.find("argparse.py") != std::string::npos) {
+                result["hint"] = "The failing test reached an argparse exit. Check the actual arguments. "
+                                 "Pass just the options and positional values to parse_args, excluding the program "
+                                 "name. Supply every required flag to reach the validation code. Fix the failing "
+                                 "tests in place. Appending more cases leaves the originals failing.";
+            }
         }
     }
     // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,

@@ -40,6 +40,9 @@ bool reviewOnly(const std::string& request);
 bool explanationOnly(const std::string& request);
 bool reviewInspection(const std::string& command, bool posix, const std::string& folder);
 
+// Guidance after reading a CLI whose parser accepts an argument list.
+bool testingPythonCli(const std::string& request, const std::string& path, const std::string& content);
+
 // A short explanation should connect the input to the value that the code returns.
 bool explainingReturnValue(const std::string& request, const std::string& path, const std::string& content);
 
