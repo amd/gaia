@@ -114,6 +114,8 @@ class MachineCapacity:
     #: Lemonade's name for the GPU whose memory ``memory_gb`` is, or ``None``
     #: when the pool is system RAM or Lemonade named no device.
     gpu_name: Optional[str] = None
+    #: Loom would run on a Radeon gfx120X here, with no Strix Halo to run it on.
+    loom_on_radeon: bool = False
 
     @property
     def on_gpu(self) -> bool:
@@ -503,7 +505,14 @@ def capacity_from_system_info(info: Dict[str, Any]) -> MachineCapacity:
         installed_ram_gb=_installed_ram_gb(info, ram),
         carve_out_gb=pool[2],
         gpu_name=pool[3],
+        loom_on_radeon=_loom_on_radeon(info.get("devices") or {}),
     )
+
+
+def _loom_on_radeon(devices: Dict[str, Any]) -> bool:
+    """Loom's GPU here is a Radeon gfx120X, by the ``family`` Lemonade reports."""
+    families = {str(g.get("family") or "").lower() for _, _, g in _gpu_entries(devices)}
+    return "gfx1151" not in families and any(f.startswith("gfx120") for f in families)
 
 
 def _installed_ram_gb(info: Dict[str, Any], physical_gb: float) -> Optional[float]:

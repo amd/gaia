@@ -18,6 +18,17 @@ REGISTRY = REPO_ROOT / "cpp" / "src" / "model_registry.cpp"
 ROW = re.compile(r'\{\s*"(?P<id>[^"]+)"\s*,\s*(?P<flag>true|false)\s*\}')
 
 
+def _with_aliases(table: dict) -> dict:
+    """*table* plus each ``kSameModel`` build, which C++ looks up as its listed model."""
+    text = REGISTRY.read_text(encoding="utf-8")
+    body = text[
+        text.index("kSameModel = {") : text.index("for (const auto& [build, listed]")
+    ]
+    aliases = dict(re.findall(r'\{"([^"]+)",\s*"([^"]+)"\}', body))
+    assert aliases, "no rows parsed from kSameModel"
+    return {**table, **{b: table[m] for b, m in aliases.items() if m in table}}
+
+
 def _cpp_table() -> list[tuple[str, bool]]:
     text = REGISTRY.read_text(encoding="utf-8")
     body = text[text.index("kModels = {") : text.index("return kModels;")]
@@ -37,7 +48,7 @@ def _python_table() -> list[tuple[str, bool]]:
 def test_the_cpp_table_lists_every_python_model_with_the_same_flag():
     cpp = _cpp_table()
     assert cpp, f"no rows parsed from {REGISTRY}"
-    assert dict(cpp) == dict(_python_table()), (
+    assert _with_aliases(dict(cpp)) == dict(_python_table()), (
         "cpp/src/model_registry.cpp and MODELS in src/gaia/llm/lemonade_client.py "
         "differ; mirror the change in the same commit"
     )
@@ -54,7 +65,7 @@ def _cpp_thinking() -> dict[str, bool]:
 def test_the_cpp_thinking_table_matches_python():
     python = {r.model_id: r.thinking for r in MODELS.values() if r.thinking is not None}
     assert python, "MODELS sets no thinking switch; the C++ table has nothing to mirror"
-    assert _cpp_thinking() == python, (
+    assert _with_aliases(_cpp_thinking()) == python, (
         "kThinking in cpp/src/model_registry.cpp and MODELS' thinking flags "
         "differ; mirror the change in the same commit"
     )
@@ -102,7 +113,7 @@ def test_the_cpp_smallest_windows_match_python():
     python: dict[str, int] = {}
     for r in MODELS.values():
         python.setdefault(r.model_id, r.min_ctx_size)
-    assert cpp == python, (
+    assert _with_aliases(cpp) == python, (
         "kMinContext in cpp/src/model_registry.cpp and MODELS' min_ctx_size "
         "differ; mirror the change in the same commit"
     )
@@ -121,7 +132,7 @@ def test_the_cpp_thinking_levels_match_python():
     assert (
         python
     ), "MODELS lists no thinking levels; the C++ table has nothing to mirror"
-    assert cpp == python, (
+    assert _with_aliases(cpp) == python, (
         "kThinkingLevels in cpp/src/model_registry.cpp and MODELS' thinking_levels "
         "differ; mirror the change in the same commit"
     )
@@ -161,7 +172,7 @@ def test_the_cpp_table_has_no_duplicate_rows():
 def test_gaias_default_models_take_native_tool_calls():
     from gaia.llm.lemonade_client import DEFAULT_MODEL_LADDER
 
-    table = dict(_cpp_table())
+    table = _with_aliases(dict(_cpp_table()))
     for model_id in DEFAULT_MODEL_LADDER:
         assert table[model_id] is True, model_id
 
@@ -200,7 +211,7 @@ def test_the_cpp_sampling_table_matches_python():
     assert (
         python
     ), "MODEL_SAMPLING_PROFILES is empty; the C++ table has nothing to mirror"
-    assert _cpp_sampling() == python, (
+    assert _with_aliases(_cpp_sampling()) == python, (
         "kSampling in cpp/src/model_registry.cpp and MODEL_SAMPLING_PROFILES "
         "differ; mirror the change in the same commit"
     )

@@ -476,12 +476,17 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
-# The same Qwen4 compiled for Loom, AMD's HRX runtime, offered where Lemonade
-# runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB it holds fits beside
-# other apps, which takes a 128 GB Strix Halo. Experimental: offered with a
-# warning, never picked for the user (EXPERIMENTAL_CHAT_MODELS). Lemonade
-# 2026.50.10 is the first to serve it.
-LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
+# The same Qwen4 weights compiled for Loom, AMD's HRX runtime, offered on a
+# Strix Halo where Lemonade runs Loom and the ~50 GB GAIA charges it fits beside
+# other apps, which takes a 128 GB PC. Experimental: offered with a warning,
+# never picked for the user (EXPERIMENTAL_CHAT_MODELS). Lemonade 2026.50.10 is
+# the first to serve it.
+LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom"
+
+# Qwen4's Q4_K_M build for Loom, which took that place before: the one that also
+# supports a Radeon gfx120X, so the one offered there (``offered_ladder``).
+# Elsewhere it lists only where already downloaded or chosen, and is never migrated.
+LOOM_Q4_K_M_MODEL_NAME = "Qwen4-35B-A3B-Loom"
 
 # The large default before Qwen4: out of the ladder, still offered as an
 # option. `gaia init` moves a saved ``default_model`` of it to Qwen4 once, where
@@ -580,6 +585,7 @@ VISION_CHAT_MODELS = frozenset(
         DEFAULT_MODEL_NAME,
         LARGE_DEFAULT_MODEL_NAME,
         LOOM_DEFAULT_MODEL_NAME,
+        LOOM_Q4_K_M_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
         FLASH_OPTION_MODEL_NAME,
         MUSE_GLIMMER_MODEL_NAME,
@@ -807,6 +813,7 @@ def downloaded_vision_model(
             DEFAULT_MODEL_NAME,
             LARGE_DEFAULT_MODEL_NAME,
             LOOM_DEFAULT_MODEL_NAME,
+            LOOM_Q4_K_M_MODEL_NAME,
             RETIRED_LARGE_DEFAULT_MODEL_NAME,
             FLASH_OPTION_MODEL_NAME,
             MUSE_GLIMMER_MODEL_NAME,
@@ -3126,7 +3133,9 @@ MODELS = {
         thinking_levels=("low", "high", "xhigh"),
         recipe="loom",
         # As Lemonade lists it.
-        size_gb=38.2,
+        size_gb=39.2,
+        # Its native window, so a larger size saved in Settings still loads.
+        max_ctx_size=1048576,
     ),
     # --- Qwen3.6 35B A3B: the retired large default, never picked now ---
     # 35B MoE (3B active), a Lemonade built-in on llama.cpp (UD-Q4_K_XL +
@@ -3345,6 +3354,14 @@ MODELS = {
     ),
 }
 
+MODELS["qwen4-35b-a3b-q4-k-m-loom"] = replace(
+    MODELS["qwen4-35b-a3b-loom"],
+    model_id=LOOM_Q4_K_M_MODEL_NAME,
+    display_name="Qwen4 35B A3B on Loom (Q4_K_M) (Multimodal)",
+    size_gb=38.2,
+    max_ctx_size=None,
+)
+
 
 def find_model_requirement(model_id: Optional[str]) -> Optional[ModelRequirement]:
     """The MODELS entry for ``model_id``, tolerating the ``user.`` namespace.
@@ -3553,6 +3570,7 @@ MODEL_SAMPLING_PROFILES: Dict[str, CardSampling] = {
     ),
     LARGE_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
     LOOM_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
+    LOOM_Q4_K_M_MODEL_NAME: _QWEN4_35B_A3B,
     # The MTP build is the same weights plus a speculative-decoding head.
     "Qwen3.6-35B-A3B-GGUF": _QWEN3_6_35B_A3B,
     "Qwen3.6-35B-A3B-MTP-GGUF": _QWEN3_6_35B_A3B,
@@ -3919,6 +3937,7 @@ def lemonade_server_version(client: "LemonadeClient") -> Optional[str]:
 MIN_LEMONADE_FOR_MODEL = {
     LARGE_DEFAULT_MODEL_NAME: "2026.50.3",
     LOOM_DEFAULT_MODEL_NAME: "2026.50.10",
+    LOOM_Q4_K_M_MODEL_NAME: "2026.50.10",
 }
 
 
@@ -3954,9 +3973,24 @@ DEFAULT_MODEL_LADDER = (
     TINY_DEFAULT_MODEL_NAME,
 )
 
+
+def offered_ladder(capacity=None) -> Tuple[str, ...]:
+    """``DEFAULT_MODEL_LADDER`` with the Loom build this PC's GPU runs.
+
+    Only the Q4_K_M build supports a Radeon gfx120X. *capacity* None, or a GPU
+    Lemonade did not name, keeps the ladder's own.
+    """
+    if not getattr(capacity, "loom_on_radeon", False):
+        return DEFAULT_MODEL_LADDER
+    return tuple(
+        LOOM_Q4_K_M_MODEL_NAME if m == LOOM_DEFAULT_MODEL_NAME else m
+        for m in DEFAULT_MODEL_LADDER
+    )
+
+
 #: Models every picker tags Experimental with a crash warning, and setup never
 #: picks on its own: Qwen4 on Loom can crash mid-chat. One the user chose stays.
-EXPERIMENTAL_CHAT_MODELS = frozenset({LOOM_DEFAULT_MODEL_NAME})
+EXPERIMENTAL_CHAT_MODELS = frozenset({LOOM_DEFAULT_MODEL_NAME, LOOM_Q4_K_M_MODEL_NAME})
 
 #: Why the pick passed over an experimental model. Shown in the Agent UI too,
 #: so it names no command.
@@ -3983,6 +4017,7 @@ VERIFIED_MODELS = frozenset(
         *DEFAULT_MODEL_LADDER,
         *NPU_MODEL_LADDER,
         DEFAULT_EMBEDDING_MODEL,
+        LOOM_Q4_K_M_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
     }
 )
@@ -4171,6 +4206,8 @@ def below_gemma(model_id: str) -> bool:
 def above_gemma(model_id: str) -> bool:
     """A ladder model larger than Gemma, the default every PC had before the
     ladder knew small models."""
+    if model_id == LOOM_Q4_K_M_MODEL_NAME:
+        return True  # The ladder's Loom build on a Radeon.
     return model_id in DEFAULT_MODEL_LADDER and DEFAULT_MODEL_LADDER.index(
         model_id
     ) < DEFAULT_MODEL_LADDER.index(DEFAULT_MODEL_NAME)
@@ -4330,7 +4367,7 @@ def recommend_default_chat_model(
         # back to the model every PC ran before the ladder knew its memory.
         return DEFAULT_MODEL_NAME, [(LARGE_DEFAULT_MODEL_NAME, str(e))], None
     candidates, unsupported = [], []
-    for model_id in DEFAULT_MODEL_LADDER:
+    for model_id in offered_ladder(capacity):
         mr = find_model_requirement(model_id)
         if model_id in EXPERIMENTAL_CHAT_MODELS:
             unsupported.append((model_id, EXPERIMENTAL_PASSED_OVER))

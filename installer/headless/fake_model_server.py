@@ -171,12 +171,12 @@ CATALOG: Dict[str, Dict[str, Any]] = {
         "recipe": "kokoro",
         "checkpoint": "mikkoph/kokoro-onnx",
     },
-    # GAIA's one tested model on Lemonade's Loom engine.
-    "Qwen4-35B-A3B-Loom": {
+    # The Loom model GAIA offers on a Strix Halo.
+    "Qwen4-35B-A3B-UD-Q4_K_XL-Loom": {
         "size": 4.0,
         "labels": ["chat", "vision", "tool-calling"],
         "recipe": "loom",
-        "checkpoint": "loom-fun/Qwen-Qwen4-35B-A3B-loom:chat",
+        "checkpoint": "loom-fun/Qwen4-35B-A3B-UD-Q4_K_XL-loom:chat",
     },
     # A Loom model GAIA hasn't tested: offered only with Experimental backends on.
     "Qwen3-8B-Loom": {

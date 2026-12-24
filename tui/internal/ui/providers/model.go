@@ -396,6 +396,7 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 		}
 		entries = lemonade.OnlyProvenNPU(entries, chosen)
 		entries = lemonade.OnlyTestedEngines(entries, chosen, readExperimental())
+		entries = lemonade.OnlyThisGPUsLoomBuild(entries, chosen, capacity)
 	}
 	return modelsMsg{source: c, entries: entries, capacity: line, err: err, note: note}
 }

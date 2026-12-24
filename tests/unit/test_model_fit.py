@@ -1155,7 +1155,7 @@ def _with_loom(info, state):
 @pytest.mark.parametrize(
     "info, loom_fits",
     [
-        # Loom runs here and its ~49 GB fits beside other apps.
+        # Loom runs here and its ~50 GB fits beside other apps.
         (_with_loom(STRIX_HALO_128, "installable"), True),
         # Loom runs, but 48 GB is left once other apps get theirs.
         (_with_loom(STRIX_HALO_64, "installable"), False),

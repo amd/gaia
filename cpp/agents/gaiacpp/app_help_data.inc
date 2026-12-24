@@ -4020,7 +4020,7 @@ constexpr SectionEntry kSections[] = {
      "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
          "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
-         "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a\n"
+         "and Loom (Qwen4 35B A3B on Loom is shown either way, tagged **Experimental**; an earlier build you downloaded or chose stays listed as Qwen4 35B A3B on Loom (Q4_K_M)), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a\n"
          "backend or model you already chose keeps working. See\n"
          "Try backends GAIA hasn't tested.\n"
          "\n"
@@ -4631,7 +4631,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "**Verified** models passed GAIA's evaluations. **Untested** ones are used at your\n"
          "own risk: they may run, but tools, documents or images might not work well.\n"
-         "**Experimental** marks Qwen4-35B-A3B-Loom, offered where Lemonade runs Loom but never\n"
+         "**Experimental** marks Qwen4-35B-A3B-UD-Q4_K_XL-Loom, offered where Lemonade runs Loom but never\n"
          "picked for you, because it may crash mid-chat. Choose it and setup warns: switch to\n"
          "Qwen4 35B A3B if chat stops. The model picker (`/model`) tags it the same way and lists\n"
          "it under **All models**, not **Recommended**.\n"
@@ -5939,7 +5939,7 @@ constexpr SectionEntry kSections[] = {
          "Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI\n"
          "NPU, chosen by picking that model. It applies the next time the chat model\n"
          "loads. With `gaia config set experimental_backends true`, the model pickers also\n"
-         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is\n"
+         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-UD-Q4_K_XL-Loom is\n"
          "listed without it where Loom runs, tagged **Experimental**) and Qwen4 35B A3B NPU, tagged\n"
          "**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).",
      "",

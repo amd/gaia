@@ -52,7 +52,10 @@ type Recommended struct {
 	Recipe     string  `json:"recipe"`
 	// Engine is the Lemonade recipe a built-in runs on, for the fit check
 	// only; Recipe stays empty because a pull naming one for a built-in 400s.
-	Engine    string `json:"engine"`
+	Engine string `json:"engine"`
+	// LoomGPU is the GPU a Loom build is offered on, "strix_halo" or "radeon"
+	// (gfx120X), as gaia.llm.lemonade_client.offered_ladder picks it.
+	LoomGPU   string `json:"loom_gpu"`
 	MMProj    string `json:"mmproj"`
 	Vision    bool   `json:"vision"`
 	Reasoning bool   `json:"reasoning"`

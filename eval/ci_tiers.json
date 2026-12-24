@@ -32,18 +32,18 @@
   "max_machines": 3,
   "halo_model": "Qwen4-35B-A3B-GGUF",
   "baselines": {
-    "Qwen4-35B-A3B-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom",
+    "Qwen4-35B-A3B-UD-Q4_K_XL-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom",
     "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
     "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
   },
   "harness_baselines": {
     "gaiapy": {
-      "Qwen4-35B-A3B-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom",
+      "Qwen4-35B-A3B-UD-Q4_K_XL-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom",
       "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen",
       "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship"
     },
     "gaiacpp": {
-      "Qwen4-35B-A3B-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom-gaiacpp",
+      "Qwen4-35B-A3B-UD-Q4_K_XL-Loom": "tests/fixtures/eval_baselines/gaia-flagship-qwen-loom-gaiacpp",
       "Qwen4-35B-A3B-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp",
       "Gemma-4-E4B-it-GGUF": "tests/fixtures/eval_baselines/gaia-flagship-gaiacpp"
     }

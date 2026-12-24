@@ -239,7 +239,7 @@ test('a server that already has the models still gets setup, which installs the 
 // offers GAIA's tested Loom model but no other chat model on that engine.
 test('Skip for now on Reading images skips its test, and an untested engine is not offered', async ({ page, journey, say, shot, open }) => {
     const LOOM = 'Qwen3-8B-Loom';
-    const TESTED_LOOM = 'Qwen4-35B-A3B-Loom';
+    const TESTED_LOOM = 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom';
     await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM, TESTED_LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
     await journey.startBackend();
     await open();

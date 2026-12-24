@@ -17,7 +17,7 @@ icon: sparkles
 
 language: cpp
 min_gaia_version: "0.18.0"
-models: [Gemma-4-E4B-it-GGUF, Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom]
+models: [Gemma-4-E4B-it-GGUF, Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-UD-Q4_K_XL-Loom, Qwen4-35B-A3B-Loom]
 
 requirements:
   min_memory_gb: 8

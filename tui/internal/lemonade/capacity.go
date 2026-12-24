@@ -31,6 +31,9 @@ type Capacity struct {
 	// engines holds the recipes Lemonade reports a usable backend for on this
 	// PC, as gaia.llm.lemonade_client._engine_unavailable_for judges them.
 	engines map[string]bool
+	// loomOnRadeon mirrors MachineCapacity.loom_on_radeon: Loom would run on a
+	// Radeon gfx120X here, with no Strix Halo to run it on.
+	loomOnRadeon bool
 }
 
 // usableBackendStates mirrors gaia.llm.model_server_info._USABLE_STATES.
@@ -87,6 +90,7 @@ type gpuInfo struct {
 	Available  *bool   `json:"available"`
 	Integrated bool    `json:"integrated"`
 	Name       string  `json:"name"`
+	Family     string  `json:"family"`
 	VRAMGB     float64 `json:"vram_gb"`
 	VirtualGB  float64 `json:"virtual_mem_gb"`
 }
@@ -177,7 +181,23 @@ func capacityFrom(info systemInfo) (Capacity, error) {
 	c.NPUMemoryGB = npuMemoryGB(info)
 	c.InstalledRAMGB = installedRAMGB(info)
 	c.engines = usableEngines(info)
+	c.loomOnRadeon = loomOnRadeon(info)
 	return c, err
+}
+
+// loomOnRadeon mirrors gaia.llm.model_fit._loom_on_radeon.
+func loomOnRadeon(info systemInfo) bool {
+	radeon := false
+	for _, list := range []gpuList{info.Devices.AMD, info.Devices.AMDIGPU, info.Devices.AMDDGPU} {
+		for _, g := range list {
+			family := strings.ToLower(g.Family)
+			if g.available() && family == "gfx1151" {
+				return false
+			}
+			radeon = radeon || (g.available() && strings.HasPrefix(family, "gfx120"))
+		}
+	}
+	return radeon
 }
 
 // installedRAMGB mirrors gaia.llm.model_fit._installed_ram_gb: Physical Memory,
