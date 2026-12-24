@@ -48,6 +48,8 @@ ARTIFACT_MB = {
     # A single gaiacpp executable, largest platform 7.24 MB compressed in run 51461820753.
     "engine-check-${{ matrix.key }}": 8,
     "wrapper-test-engine-linux-x64": 8,
+    # The Windows developer installer uses that engine (5.73 MB in run 51499174630).
+    "winsetup-engine-check-win32-x64": 8,
     "gaia-agent-${{ matrix.key }}": 181,
     "gaia-agent-${{ matrix.artifacts }}": 308,
     "gaia-agent-linux-x64": 181,

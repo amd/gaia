@@ -459,6 +459,17 @@ jobs:
       - name: Fetch the engine built for the frozen core check
         if: github.event_name == 'pull_request' && inputs.core_artifact == ''
         uses: actions/download-artifact@v8
+        id: download_dev_engine
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: ${{ inputs.artifact_prefix }}winsetup-engine-check-win32-x64
+          path: shareable-engine
+
+      - name: Download the developer engine (second try)
+        if: github.event_name == 'pull_request' && inputs.core_artifact == '' && steps.download_dev_engine.outcome == 'failure'
+        uses: actions/download-artifact@v8
+        timeout-minutes: 2
         with:
           name: ${{ inputs.artifact_prefix }}winsetup-engine-check-win32-x64
           path: shareable-engine
