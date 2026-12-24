@@ -1494,10 +1494,11 @@ DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
     }
 }
 
-std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path) {
+std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path,
+                                                                     const std::string& asExtension) {
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) throw std::runtime_error("No such file: " + path);
-    const std::string ext = lowerExt(path);
+    const std::string ext = asExtension.empty() ? lowerExt(path) : asExtension;
     std::vector<std::pair<int, std::string>> pages;
     if (ext == ".pdf") {
         const ShellSafePath safe(path);

@@ -1,6 +1,8 @@
 # Binary test fixtures — prevent LF/CRLF mangling
 cpp/tests/fixtures/*.png binary
 cpp/tests/fixtures/*.jpg binary
+# The PDF is nearly all ASCII, so git would take it for text.
+cpp/tests/fixtures/documents/* binary
 
 # content_digest hashes these fixture bytes raw (#2468), so an autocrlf checkout
 # would change the hash and fail the vectors on Windows only.
