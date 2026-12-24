@@ -2516,7 +2516,10 @@ TEST(AgentStreaming, AProviderRefusalInsideTheStreamSaysWhyInsteadOfRequestFaile
     const std::string pick = " Pick another model with /model in the TUI.";
     const struct { int status; std::string result, kind; } cases[] = {
         {404, "Fireworks AI doesn't offer gpt-oss-120b any more." + pick, "model_missing"},
-        {403, "Fireworks AI doesn't let your account use gpt-oss-120b: it needs another service or plan." + pick,
+        {403,
+         "Fireworks AI refused this request for gpt-oss-120b: your account may not have access to it, or its "
+         "content filter blocked the message. Resending it is refused again; reword the message if it may have "
+         "been filtered." + pick,
          "auth"},
         {429, "Fireworks AI is over its rate limit for gpt-oss-120b, so try again shortly." + pick, "limit"}};
     for (const auto& c : cases) {
@@ -2533,6 +2536,18 @@ TEST(AgentStreaming, AProviderRefusalInsideTheStreamSaysWhyInsteadOfRequestFaile
         EXPECT_FALSE(r.contains("reply_cut")) << r.dump();
         EXPECT_EQ(mock.requestCount(), 1);
         EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81") << "the next message still works";
+    }
+}
+
+TEST(AgentStreaming, AProviderRefusalSentAsARealHttpStatusKeepsTheProvidersWords) {
+    // Adversarial: Lemonade's own HTTP error nests status_code under details; only the stream event is reworded.
+    for (const bool streaming : {false, true}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, denialBody("Forbidden by provider"), 403);
+        const json r = runCloud(mock, "fireworks.gpt-oss-120b", streaming);
+        const std::string text = r["result"].get<std::string>();
+        EXPECT_NE(text.find("Forbidden by provider"), std::string::npos) << text;
+        EXPECT_EQ(text.find("refused this request"), std::string::npos) << text;
     }
 }
 

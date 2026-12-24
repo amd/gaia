@@ -647,8 +647,10 @@ class TestTurnRetryable:
             # gaiacpp's words for a provider's streamed 404 and 403 (#11354).
             "Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model "
             "with /model in the TUI.",
-            "Fireworks AI doesn't let your account use flux-pro: it needs another "
-            "service or plan. Pick another model with /model in the TUI.",
+            "Fireworks AI refused this request for flux-pro: your account may not "
+            "have access to it, or its content filter blocked the message. "
+            "Resending it is refused again; reword the message if it may have been "
+            "filtered. Pick another model with /model in the TUI.",
         ],
     )
     def test_a_model_that_is_not_there_is_not_retryable(self, text):

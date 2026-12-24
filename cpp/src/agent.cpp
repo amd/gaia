@@ -829,20 +829,24 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
-/// A cloud provider's refusal of the model itself (HTTP 403 or 429), already worded for the user.
+/// A cloud provider's refusal relayed inside the stream (HTTP 403 or 429), already worded for the user.
 struct ProviderRefusal : HttpError {
     using HttpError::HttpError;
 };
 
-/// When the cloud provider behind `modelId` refused it with a 404, 403 or 429, throws that in one
-/// sentence for the user (ModelNotListed for the 404, else ProviderRefusal); returns otherwise.
+/// When the cloud provider behind `modelId` refused it inside the stream with a 404, 403 or 429, throws
+/// that in plain words for the user (ModelNotListed for the 404, else ProviderRefusal); returns otherwise.
 void throwProviderRefusal(const std::exception& e, const std::string& provider, const std::string& modelId) {
     const auto* http = dynamic_cast<const HttpError*>(&e);
     if (!http || provider.empty()) return;
     const int status = http->status();
     if (status != 404 && status != 403 && status != 429) return;
-    // Only an error the server relayed, not a wrong address's own 404 page (a streamed body may be cut short).
-    if (http->body().find("\"error\"") == std::string::npos) return;
+    // Only Lemonade's relayed stream event, which names no reason; a direct HTTP error keeps the provider's words.
+    const json relayed = json::parse(http->body(), nullptr, false);
+    if (!relayed.is_object() || !relayed.contains("error") || !relayed["error"].is_object() ||
+        !relayed["error"].contains("status_code")) {
+        return;
+    }
     std::string who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
     if (who.rfind("the ", 0) == 0) who[0] = 'T';
     const auto dot = modelId.find('.');
@@ -850,9 +854,12 @@ void throwProviderRefusal(const std::exception& e, const std::string& provider, 
     // The TUI's hint sentence, which the Agent UI and the CLI swap for their own (surface_hints.py).
     const std::string pick = "Pick another model with /model in the TUI.";
     if (status == 404) throw ModelNotListed(who + " doesn't offer " + model + " any more. " + pick);
+    // A streamed 403 can be a denied account or a content filter: the event doesn't say which.
     const std::string said = status == 403
-                                 ? who + " doesn't let your account use " + model +
-                                       ": it needs another service or plan. " + pick
+                                 ? who + " refused this request for " + model +
+                                       ": your account may not have access to it, or its content filter blocked "
+                                       "the message. Resending it is refused again; reword the message if it may "
+                                       "have been filtered. " + pick
                                  : who + " is over its rate limit for " + model + ", so try again shortly. " + pick;
     throw ProviderRefusal(said, http->url(), status, http->body(), false, http->retryAfter());
 }

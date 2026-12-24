@@ -210,7 +210,7 @@ describe('retryWontHelp', () => {
         expect(retryWontHelp(WORDED)).toBe(true);
         expect(retryWontHelp('Model \'nope\' was not found.')).toBe(true);
         expect(retryWontHelp("Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model from the model menu next to the Send button.")).toBe(true);
-        expect(retryWontHelp("Fireworks AI doesn't let your account use flux-pro: it needs another service or plan.")).toBe(true);
+        expect(retryWontHelp("Fireworks AI refused this request for flux-pro: your account may not have access to it, or its content filter blocked the message. Resending it is refused again; reword the message if it may have been filtered.")).toBe(true);
         expect(describeFailedTurn("Fireworks AI doesn't offer gpt-oss-120b any more.").sections).toEqual(['model']);
     });
 
