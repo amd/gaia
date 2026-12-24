@@ -119,6 +119,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-file-tools` | All, daemon | Removes file reads, edits, writes, directory listings, search and bookmarks. Shell commands and document tools have separate controls. |
 | `--no-scratchpad` | All, daemon | Removes scratchpad table tools. |
 | `--no-step-list` | All, daemon | Removes `update_plan` from the tools available to the model. |
+| `--enable-sd-edit-tools` | All, daemon | Offers `edit_image` and `upscale_image` with downloaded local models. Requires media and image generation. See [image editing](/reference/harnesses#editing-and-upscaling-local-images). |
 | `--enable-3d-tools` | All, daemon | Offers `generate_3d_model` to turn a local image into a GLB file using an installed TRELLIS model. Requires image tools and a local Lemonade server. |
 | `--no-image-generation` | All, daemon | Disables image generation and its model and history tools. Image analysis has a separate setting. |
 | `--no-audio-generation` | All, daemon | Disables speech synthesis, document narration, music and sound effects. Configured transcription stays available. |
@@ -450,6 +451,7 @@ can add their own.
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
 | Images | `list_sd_models`, `get_generation_history` | Free | Full tier without `--no-media` |
 | Images | `generate_image` | Ask | Full tier without `--no-media` |
+| Images | `edit_image`, `upscale_image` | Ask each time | With `--enable-sd-edit-tools` and image generation enabled. Each operation reads the source and saves new PNG files. |
 | Audio | `list_audio_generation_models` | Free | Full tier without `--no-media` |
 | Dictation | `dictate_document` | Ask before reading | Windows and Linux without `--no-media`. Reads text, PDF or Office documents. [Listening mode](/reference/harnesses#speech-recordings) uses the configured chat model and saves a script. |
 | Speech | `text_to_speech` | Ask before saving a copy | Windows and Linux without `--no-media`. Uses downloaded Kokoro on a loopback Lemonade server. Returns a WAV by default or MP3 for a new `.mp3` output path. |

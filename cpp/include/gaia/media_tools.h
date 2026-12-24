@@ -73,6 +73,7 @@ struct GAIA_API MediaToolsOptions {
     /// System instructions and one untrusted transcript window. No tools.
     std::function<std::string(const std::string&, const std::string&)> transcriptReply;
     bool enable3dTools = false;  // opt-in local image-to-GLB, also requires image tools
+    bool enableImageEditing = false;
 };
 
 class GAIA_API MediaTools {

@@ -513,6 +513,8 @@ _NEEDS_A_DOWNLOADED_MODEL = frozenset(
         "/audio/transcriptions",
         "/audio/speech",
         "/images/generations",
+        "/images/edits",
+        "/images/upscale",
         "/3d/generations",
     }
 )
@@ -957,7 +959,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(header) + len(asset)))
             self.end_headers()
             self.wfile.write(header + asset)
-        elif path == "/images/generations":
+        elif path in ("/images/generations", "/images/edits", "/images/upscale"):
+            if path != "/images/generations" and not body.get("image"):
+                self._refuse(400, "missing source image", body)
+                return
+            if path == "/images/edits" and not body.get("prompt"):
+                self._refuse(400, "missing edit prompt", body)
+                return
             _remember(_catalog_id(model))
             image = base64.b64encode(_fake_png()).decode("ascii")
             self._json(
@@ -1262,6 +1270,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     _lemonade_version = version
     if args.catalog:
         _catalog.update(CATALOG)
+        for name, labels in (
+            ("Flux-2-Klein-4B", ["image"]),
+            ("RealESRGAN-x4plus", ["image", "upscaling"]),
+        ):
+            if name in args.model:
+                _catalog[name] = {
+                    "size": None,
+                    "labels": labels,
+                    "recipe": "sd-cpp",
+                    "checkpoint": "test/" + name,
+                }
         if "TRELLIS-3D" in args.model:
             _catalog["TRELLIS-3D"] = {
                 "size": None,

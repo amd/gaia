@@ -1566,7 +1566,10 @@ class SSEOutputHandler(OutputHandler):
         # Media-producing tools return a verified local path.  The client gets
         # it through a typed card rather than scraping a model-written path out
         # of prose, so opening it cannot become an agent-output execution sink.
+        "generate_3d_model": "media",
         "generate_image": "media",
+        "edit_image": "media",
+        "upscale_image": "media",
         "generate_music": "media",
         "generate_sound_effect": "media",
         "text_to_speech": "media",

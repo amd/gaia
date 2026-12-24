@@ -8303,6 +8303,8 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     o.desktop = true;
     o.transcribeModel = "whisper";
     o.imageModel = "sd";
+    o.enableImageEditing = true;
+    o.enable3dTools = true;
     GaiaAgent agent(cfgFor(mock), o);
     std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
     ASSERT_TRUE(in) << "tests/fixtures/gaiacpp_tools.json";

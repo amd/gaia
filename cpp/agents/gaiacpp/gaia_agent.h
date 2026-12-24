@@ -118,6 +118,7 @@ public:
         // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
         std::string answerSchema;
         std::string sessionId;           // desktop chat session id for GAIA Browser pane
+        bool enableImageEditing = false;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the

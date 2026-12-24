@@ -710,17 +710,22 @@ def test_sdk_tool_family_switches_are_independent_and_strict(name, flag, monkeyp
             GaiaAgentConfig(**{name: value})
 
 
-def test_sdk_mesh_generation_requires_an_explicit_boolean(monkeypatch):
+@pytest.mark.parametrize(
+    "field,flag",
+    [
+        ("enable_3d_tools", "--enable-3d-tools"),
+        ("enable_sd_edit_tools", "--enable-sd-edit-tools"),
+    ],
+)
+def test_sdk_optional_image_tools_require_explicit_booleans(monkeypatch, field, flag):
     from gaia.gaiacpp_client import GaiaAgentConfig
 
     monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **options: options)
-    assert "--enable-3d-tools" not in GaiaAgentConfig().session()["args"]
-    assert GaiaAgentConfig(enable_3d_tools=True).session()["args"] == [
-        "--enable-3d-tools"
-    ]
+    assert flag not in GaiaAgentConfig().session()["args"]
+    assert GaiaAgentConfig(**{field: True}).session()["args"] == [flag]
     for value in (None, 1, "yes"):
-        with pytest.raises(TypeError, match="enable_3d_tools"):
-            GaiaAgentConfig(enable_3d_tools=value)
+        with pytest.raises(TypeError, match=field):
+            GaiaAgentConfig(**{field: value})
 
 
 def test_sdk_developer_mode_is_local_and_explicit(monkeypatch):

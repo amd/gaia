@@ -343,15 +343,24 @@ void AgentConfig::validate() const {
 
 // http(s)://localhost, 127.x.x.x or [::1] — where a local Lemonade listens.
 bool isLoopbackUrl(const std::string& url) {
-    const size_t scheme = url.find("://");
-    if (scheme == std::string::npos) return false;
-    std::string host = url.substr(scheme + 3);
-    host = host.substr(0, host.find_first_of("/?#"));
-    // A user:password@ part hides the real host from the checks below.
-    if (host.find('@') != std::string::npos) return false;
-    if (!host.empty() && host[0] == '[') return host.rfind("[::1]", 0) == 0;
-    host = host.substr(0, host.find(':'));
-    if (host == "localhost") return true;
+    // Match the HTTP transport's scheme and authority boundaries. Do not
+    // accept an ambiguous authority or a prefix of a bracketed host.
+    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) return false;
+    const size_t begin = url.find("://") + 3;
+    const auto authority = url.substr(begin, url.find('/', begin) - begin);
+    if (authority.empty() || authority.find_first_of("@?#") != std::string::npos) return false;
+    const auto bracket = authority.find(']');
+    const auto colon = authority.find(':', bracket == std::string::npos ? 0 : bracket + 1);
+    if (colon != std::string::npos) {
+        const auto port = authority.substr(colon + 1);
+        if (port.empty() || port.size() > 5 || port.find_first_not_of("0123456789") != std::string::npos)
+            return false;
+        const int number = std::stoi(port);
+        if (number == 0 || number > 65535) return false;
+    }
+    const auto host = authority.substr(0, colon);
+    if (host == "[::1]" || host == "localhost") return true;
+    if (host.empty() || host.back() == '.') return false;
     int octets = 0, first = -1;
     size_t i = 0;
     while (i < host.size()) {
@@ -361,7 +370,7 @@ bool isLoopbackUrl(const std::string& url) {
             value = value * 10 + (host[i++] - '0');
             ++digits;
         }
-        if (digits == 0 || value > 255) return false;
+        if (digits == 0 || value > 255 || (digits > 1 && host[i - digits] == '0')) return false;
         if (++octets == 1) first = value;
         if (i == host.size()) break;
         if (host[i++] != '.') return false;

@@ -216,6 +216,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         scratchpad=True,
         step_list=True,
         image_generation=True,
+        image_editing=True,
         mesh_generation=False,
         audio_generation=True,
         max_helpers=None,
@@ -250,6 +251,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         "scratchpad",
         "step_list",
         "image_generation",
+        "image_editing",
         "mesh_generation",
         "audio_generation",
     ):

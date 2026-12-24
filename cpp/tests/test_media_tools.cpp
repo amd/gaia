@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/approval_text.h>
 #include <gaia/media_tools.h>
 #include <gaia/tool_registry.h>
 
@@ -129,13 +130,14 @@ TEST(MediaToolsTest, OnlyApprovedInstalledLocalMeshModelsReceiveTheImage) {
     std::ofstream(source, std::ios::binary) << png;
     const auto args = json{{"image_path", "~/sample.png"}};
     for (const std::string mode : {"off", "no-images", "deny", "blocked", "missing", "unknown", "remote", "hosted",
-                                   "wrong-type", "ambiguous", "cancelled", "cancel-on-acquire", "unauthorized",
+                                   "wrong-type", "provider", "ambiguous", "cancelled", "cancel-on-acquire", "unauthorized",
                                    "truncated", "corrupt", "old", "interrupted", "local"}) {
         SCOPED_TRACE(mode);
         const json entry = {{"id", mode == "unknown" ? "other" : "TRELLIS-3D"}, {"downloaded", mode != "missing"},
                             {"labels", mode == "wrong-type" ? json::array({"chat"}) : json::array({"3d"})},
                             {"recipe", mode == "hosted" ? "cloud" : mode == "wrong-type" ? "llamacpp" : "trellis"}};
         auto catalog = json::array({entry});
+        if (mode == "provider") catalog[0]["cloud_provider"] = "hosted";
         if (mode == "ambiguous") {
             catalog.push_back({{"id", "TRELLIS-3D"}, {"downloaded", true}, {"recipe", "cloud"}, {"labels", {"3d"}}});
         }
@@ -799,6 +801,7 @@ struct ImageMockServer {
     int port = 0;
     std::string lastAuth;
     json lastRequest;
+    std::atomic<int> transformCalls{0};
     int generateCalls = 0;
     int generateStatus = 200;
     std::string generateBody = std::string(R"({"data":[{"b64_json":")") + kTinyPngB64 + R"("}]})";
@@ -823,6 +826,24 @@ struct ImageMockServer {
         srv.Get("/api/v1/models", [this](const httplib::Request& req, httplib::Response& res) {
             lastAuth = req.get_header_value("Authorization");
             res.set_content(modelsBody.dump(), "application/json");
+        });
+        srv.Post("/api/v1/images/edits", [this](const httplib::Request& req, httplib::Response& res) {
+            const auto file = req.form.get_file("image");
+            lastAuth = req.get_header_value("Authorization");
+            lastRequest = {{"filename", file.filename}, {"type", file.content_type},
+                           {"image", file.content == MediaTools::base64Decode(kTinyPngB64)}};
+            for (const auto* key : {"model", "prompt", "response_format", "size", "n"})
+                lastRequest[key] = req.form.get_field(key);
+            ++transformCalls;
+            res.status = generateStatus;
+            res.set_content(generateBody, "application/json");
+        });
+        srv.Post("/api/v1/images/upscale", [this](const httplib::Request& req, httplib::Response& res) {
+            lastAuth = req.get_header_value("Authorization");
+            lastRequest = json::parse(req.body, nullptr, false);
+            ++transformCalls;
+            res.status = generateStatus;
+            res.set_content(generateBody, "application/json");
         });
         srv.Post("/api/v1/images/generations", [this](const httplib::Request& req, httplib::Response& res) {
             ++generateCalls;
@@ -1229,6 +1250,140 @@ TEST(MediaToolsTest, GenerateImageReadsConfigDefaultsSavesPngAndSupportsOverride
     clearImages();
     EXPECT_EQ(reg.executeTool("get_generation_history", json::object())["total_generations"], 0);
     EXPECT_TRUE(fs::is_regular_file(savedPath));
+}
+
+TEST(MediaToolsTest, ImageEditingRespectsLocalModelsPermissionsAndBatchIntegrity) {
+    testsupport::ScopedHome home;
+    const auto source = home.path() / "photo.png";
+    const auto out = home.path() / "outputs";
+    const auto png = MediaTools::base64Decode(kTinyPngB64);
+    std::ofstream(source, std::ios::binary) << png;
+    const auto read = [](const fs::path& file) {
+        std::ifstream stream(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream), {});
+    };
+    ImageMockServer server;
+    auto& models = server.modelsBody["data"];
+    models.at(1)["downloaded"] = true;
+    auto& editor = models.back();
+    editor["downloaded"] = true;
+    bool remote = false, blocked = true, approved = false, cancel = false;
+    MediaToolsOptions options;
+    options.chatEndpoint = [&] {
+        return MediaEndpoint{remote ? "https://example.invalid/api/v1" : server.url(), "test-key"};
+    };
+    options.imageOutputDir = [&] { return out.u8string(); };
+    options.checkDocument = [&](const std::string& path) {
+        EXPECT_EQ(fs::u8path(path), source);
+        return blocked ? "read scope denied" : "";
+    };
+    options.enableImageTools = true;
+    ToolRegistry defaults;
+    MediaTools::registerAll(defaults, options);
+    EXPECT_FALSE(defaults.hasTool("edit_image"));
+    EXPECT_FALSE(defaults.hasTool("upscale_image"));
+    options.enableImageEditing = true;
+    options.enableImageTools = false;
+    ToolRegistry disabled;
+    MediaTools::registerAll(disabled, options);
+    EXPECT_FALSE(disabled.hasTool("edit_image"));
+    EXPECT_FALSE(disabled.hasTool("upscale_image"));
+
+    options.enableImageTools = true;
+    options.cancelled = [&] { return cancel; };
+    ToolRegistry tools;
+    std::function<void()> clear;
+    MediaTools::registerAll(tools, options, clear);
+    int approvals = 0;
+    tools.setConfirmCallback([&](const std::string& name, const json&) {
+        ++approvals;
+        EXPECT_TRUE(name == "edit_image" || name == "upscale_image");
+        return approved ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+    });
+    const json upscale = {{"image_path", "~/photo.png"}};
+    const json edit = {{"image_path", "~/photo.png"}, {"prompt", "lighten the sky"}, {"size", "512x512"}, {"n", 2}};
+    const auto summary = approvalSummary("edit_image", edit);
+    for (const auto* piece : {"photo.png", "Flux-2-Klein-4B", "2 edited images", "lighten the sky"})
+        EXPECT_NE(summary.find(piece), std::string::npos) << summary;
+    EXPECT_NE(approvalSummary("upscale_image", upscale).find("RealESRGAN-x4plus"), std::string::npos);
+    const auto rejected = [&](const json& args) {
+        const auto result = tools.executeTool("edit_image", args);
+        EXPECT_TRUE(result.contains("error")) << result;
+        EXPECT_EQ(server.transformCalls.load(), 0);
+    };
+    rejected(edit);
+    EXPECT_EQ(approvals, 1);
+    approved = true;
+    tools.forgetDeclinedCalls();
+    rejected(edit);
+    blocked = false;
+    for (const json& change : std::vector<json>{{{"n", 0}}, {{"n", true}}, {{"n", 11}}, {{"size", "-1x2"}},
+                                                {{"size", "8192x8192"}}, {{"prompt", " "}}, {{"model", "RealESRGAN-x4plus"}},
+                                                {{"model", "not-installed"}}}) {
+        auto args = edit;
+        args.update(change);
+        rejected(args);
+    }
+    remote = true;
+    rejected(edit);
+    remote = false;
+    editor["cloud_provider"] = "hosted";
+    rejected(edit);
+    editor["cloud_provider"] = nullptr;
+    models.at(1)["cloud_provider"] = "hosted";
+    EXPECT_TRUE(tools.executeTool("upscale_image", upscale).contains("error"));
+    EXPECT_EQ(server.transformCalls.load(), 0);
+    models.at(1)["cloud_provider"] = "";
+    editor["recipe"] = "cloud";
+    rejected(edit);
+    editor["recipe"] = "sd-cpp";
+    editor["downloaded"] = false;
+    rejected(edit);
+    editor["downloaded"] = true;
+    cancel = true;
+    rejected(edit);
+    cancel = false;
+    EXPECT_FALSE(fs::exists(out));
+
+    const auto callsBefore = approvals;
+    const auto upscaled = tools.executeTool("upscale_image", upscale);
+    ASSERT_EQ(upscaled.at("status"), "success") << upscaled;
+    EXPECT_EQ(server.transformCalls.load(), 1);
+    EXPECT_EQ(server.lastRequest, (json{{"image", kTinyPngB64}, {"model", "RealESRGAN-x4plus"}}));
+    EXPECT_EQ(server.lastAuth, "Bearer test-key");
+    const auto first = fs::u8path(upscaled.at("image_path").get<std::string>());
+    EXPECT_EQ(read(first), png);
+    EXPECT_NE(first, source);
+
+    json reply = {{"data", json::array({{{"b64_json", kTinyPngB64}}, {{"b64_json", "bm90IGFuIGltYWdl"}}})}};
+    server.generateBody = reply.dump();
+    const auto broken = tools.executeTool("edit_image", edit);
+    EXPECT_TRUE(broken.contains("error")) << broken;
+    EXPECT_EQ(std::distance(fs::directory_iterator(out), fs::directory_iterator{}), 1);
+    EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 1);
+    reply["data"][1]["b64_json"] = kTinyPngB64;
+    server.generateBody = reply.dump();
+    const auto edited = tools.executeTool("edit_image", edit);
+    ASSERT_EQ(edited.at("status"), "success") << edited;
+    EXPECT_EQ(approvals, callsBefore + 3);
+    EXPECT_EQ(server.transformCalls.load(), 3);
+    EXPECT_EQ(server.lastAuth, "Bearer test-key");
+    EXPECT_EQ(server.lastRequest, (json{{"model", "Flux-2-Klein-4B"}, {"prompt", "lighten the sky"},
+                                        {"image", true}, {"filename", "image.png"}, {"type", "image/png"},
+                                        {"size", "512x512"}, {"n", "2"}, {"response_format", "b64_json"}}));
+    ASSERT_EQ(edited.at("count"), 2);
+    ASSERT_EQ(edited.at("image_paths").size(), 2u);
+    EXPECT_NE(edited.at("image_paths")[0], edited.at("image_paths")[1]);
+    for (const auto& name : edited.at("image_paths")) {
+        const auto file = fs::u8path(name.get<std::string>());
+        EXPECT_EQ(file.parent_path(), fs::canonical(out));
+        EXPECT_EQ(read(file), png);
+    }
+    EXPECT_EQ(read(source), png);
+    EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 2);
+    clear();
+    EXPECT_EQ(tools.executeTool("get_generation_history", json::object())["total_generations"], 0);
+    EXPECT_EQ(read(first), png);
 }
 
 TEST(MediaToolsTest, GenerateImageFailsLoudlyOnMissingModelHttpErrorsBadBase64AndTraversal) {

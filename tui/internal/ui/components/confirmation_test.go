@@ -158,6 +158,9 @@ func TestClassifyActionRiskKnownActions(t *testing.T) {
 	for action, want := range map[string]RiskTier{
 		"write_file":                RiskWrite,
 		"edit_file":                 RiskWrite,
+		"edit_image":                RiskWrite,
+		"upscale_image":             RiskWrite,
+		"generate_3d_model":         RiskWrite,
 		"install_skill":             RiskWrite,
 		"share_engineering_context": RiskWrite,
 		"forget_everything":         RiskDestructive,

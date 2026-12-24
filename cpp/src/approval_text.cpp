@@ -302,6 +302,17 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         const std::string to = one("output_path");
         return to.empty() ? "Generate speech" : "Save speech to " + to;
     }
+    if (tool == "edit_image" || tool == "upscale_image") {
+        const bool edit = tool == "edit_image";
+        const auto model = one("model");
+        const auto n = args.find("n");
+        const auto count = n != args.end() && n->is_number_integer() ? n->get<long long>() : 1;
+        std::string text = "Read " + one("image_path") + " with local " +
+                           (model.empty() ? (edit ? "Flux-2-Klein-4B" : "RealESRGAN-x4plus") : model);
+        if (!edit) return text + " and save an upscaled copy";
+        return text + " and save " + counted(count, "edited image", "edited images") + "\n" +
+               clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
+    }
     if (tool == "generate_3d_model") {
         const auto model = one("model");
         return "Read " + one("image_path") + " and save a GLB model with local " +

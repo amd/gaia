@@ -262,6 +262,10 @@ public:
                                const HttpHeaders& headers = {}, int timeoutSec = 0,
                                int connectTimeoutSec = 0);
 
+    /// Upload a file and bound both the time and size of the response, as in postWithLimits().
+    HttpResponse postMultipartWithLimits(const std::string& path, const std::vector<HttpMultipartPart>& parts,
+                                         const HttpReplyLimits& limits);
+
     HttpResponse postStreaming(const std::string& path, const std::string& body,
                                HttpChunkCallback onChunk,
                                const HttpHeaders& headers = {}, int timeoutSec = 0,

@@ -3,7 +3,7 @@
 
 ## Native tools
 
-The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **127** tools across configurations. **76** may request approval. The available set depends on the platform, model, permissions and integrations.
+The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **130** tools across configurations. **79** may request approval. The available set depends on the platform, model, permissions and integrations.
 
 Inspect the tools enabled in a fresh session with a local build.
 
@@ -21,9 +21,9 @@ The comparison below uses the full catalog. Shared names do not prove equivalent
 
 `answer_question_about_image`, `browse_directory`, `dump_document`, `edit_file`, `evaluate_retrieval`, `execute_python_file`, `fetch_page`, `fetch_webpage`, `file_info`, `find_files`, `get_file_info`, `index_directory`, `list_recent_files`, `query_specific_file`, `rag_status`, `read_file`, `run_python`, `run_shell_command`, `search_code_index`, `search_directory`, `search_file`, `search_file_content`, `search_indexed_chunks`, `search_web`, `tree`, `write_file`
 
-### Native catalog only (44)
+### Native catalog only (47)
 
-`append_engineering_context`, `approve_engineering_code`, `bash_execute`, `browser_batch`, `browser_browse`, `browser_scroll`, `browser_tabs`, `browser_wait_for_login`, `call_tool`, `create_automation`, `delegate_task`, `dismiss_skill_suggestion`, `edit_automation`, `engineering_status`, `env_inspect`, `file_edit`, `file_read`, `file_search`, `file_write`, `gaia_fix_status`, `get_mcp_prompt`, `git_diff`, `git_log`, `git_show`, `git_status`, `list_automations`, `list_mcp_prompts`, `list_mcp_resources`, `list_skill_suggestions`, `open_engineering_app`, `pause_automation`, `read_mcp_resource`, `remove_automation`, `resume_automation`, `review_skill_suggestion`, `revoke_engineering_context`, `run_skill_tool`, `search_code`, `share_engineering_context`, `start_gaia_fix`, `transcribe_audio`, `undo_skill_changes`, `web_fetch`, `web_search`
+`append_engineering_context`, `approve_engineering_code`, `bash_execute`, `browser_batch`, `browser_browse`, `browser_scroll`, `browser_tabs`, `browser_wait_for_login`, `call_tool`, `create_automation`, `delegate_task`, `dismiss_skill_suggestion`, `edit_automation`, `edit_image`, `engineering_status`, `env_inspect`, `file_edit`, `file_read`, `file_search`, `file_write`, `gaia_fix_status`, `generate_3d_model`, `get_mcp_prompt`, `git_diff`, `git_log`, `git_show`, `git_status`, `list_automations`, `list_mcp_prompts`, `list_mcp_resources`, `list_skill_suggestions`, `open_engineering_app`, `pause_automation`, `read_mcp_resource`, `remove_automation`, `resume_automation`, `review_skill_suggestion`, `revoke_engineering_context`, `run_skill_tool`, `search_code`, `share_engineering_context`, `start_gaia_fix`, `transcribe_audio`, `undo_skill_changes`, `upscale_image`, `web_fetch`, `web_search`
 
 ### Migrating historical tool calls
 

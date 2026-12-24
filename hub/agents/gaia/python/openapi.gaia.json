@@ -287,6 +287,17 @@
             ],
             "title": "File Tools"
           },
+          "image_editing": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Editing"
+          },
           "image_generation": {
             "anyOf": [
               {

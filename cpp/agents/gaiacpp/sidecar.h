@@ -66,6 +66,7 @@ struct SidecarOptions {
     // GAIA_AUTO_APPROVE_TOOLS: gated tools run unasked in every chat, as on the Python agent.
     // A run's own skip_permissions or full access, which go further, still decide for that run.
     bool preApproveTools = false;
+    bool enableImageEditing = false;
 };
 
 /// Serve until stopped. Throws std::runtime_error when the token is missing

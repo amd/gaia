@@ -430,6 +430,7 @@ def test_p_passes_gaiacpp_its_own_switches(monkeypatch, gaiacpp, started):
 
 _GAIACPP_RUN_SWITCHES = [
     ["--enable-3d-tools"],
+    ["--enable-sd-edit-tools"],
     ["--no-audio-generation"],
     ["--no-browser"],
     ["--no-file-tools"],

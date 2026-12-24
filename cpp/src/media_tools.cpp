@@ -36,6 +36,7 @@
 #include "speech_audio.h"
 #include "transcript_tools.h"
 #include "gaia/secrets.h"
+#include "stb_image.h"
 
 namespace fs = std::filesystem;
 
@@ -355,28 +356,32 @@ private:
     bool complete_ = false;
 };
 
-// Image-to-3D is an explicit opt-in. Only a local, installed model may
-// receive image bytes. Catalog lookup must never trigger a download.
-void requireMeshModel(const MediaEndpoint& ep, const std::string& model) {
-    if (!isLoopbackUrl(ep.baseUrl)) throw std::runtime_error("3D generation requires local Lemonade");
+// These tools send a user's image. Both the endpoint and the selected
+// model have to be local, and a lookup must not trigger a download.
+json installedLocalImageModel(const MediaEndpoint& ep, const std::string& model) {
+    if (!isLoopbackUrl(ep.baseUrl)) throw std::runtime_error("Use local Lemonade for image input");
     const auto catalog = parseBoundedJson(clientFor(ep, 30).get("/models?show_all=true").body);
     const auto& entries = catalog.at("data");
     if (!entries.is_array()) throw std::runtime_error("Unexpected Lemonade model list");
-    bool found = false;
+    const json* match = nullptr;
     for (const auto& entry : entries) {
         if (!entry.is_object() || entry.value("id", "") != model) continue;
-        if (found) throw std::runtime_error("The 3D model ID is ambiguous in Lemonade");
-        found = true;
-        const std::string recipe = entry.value("recipe", "");
-        const auto labels = entry.find("labels");
-        const bool tagged = labels != entry.end() && labels->is_array() &&
-                            std::find(labels->begin(), labels->end(), "3d") != labels->end();
-        if (!isLocalRecipe(recipe) || (recipe != "trellis" && !tagged))
-            throw std::runtime_error("Choose a local TRELLIS 3D model in Lemonade");
-        if (!entry.value("downloaded", false))
-            throw std::runtime_error("Download the 3D model in Lemonade first");
+        if (match) throw std::runtime_error("The model ID is ambiguous in Lemonade");
+        match = &entry;
     }
-    if (!found) throw std::runtime_error("Register and download the TRELLIS 3D model in Lemonade first");
+    if (!match || !match->value("downloaded", false))
+        throw std::runtime_error("Register and download the selected model in Lemonade first");
+    const auto provider = match->find("cloud_provider");
+    if (!isLocalRecipe(match->value("recipe", "")) ||
+        (provider != match->end() && !provider->is_null() && *provider != ""))
+        throw std::runtime_error("Choose a local model without a cloud provider");
+    return *match;
+}
+
+bool hasModelLabel(const json& entry, const std::string& label) {
+    const auto labels = entry.find("labels");
+    return labels != entry.end() && labels->is_array() &&
+           std::find(labels->begin(), labels->end(), label) != labels->end();
 }
 
 // A GLB 2.0 file has a little-endian header and a JSON chunk before
@@ -405,6 +410,179 @@ bool validGlb(const std::string& mesh) {
     }
 }
 
+std::string checkedImagePath(const MediaToolsOptions& opts, const std::string& raw) {
+    if (raw.empty() || raw.find('\0') != std::string::npos) throw std::runtime_error("A local image path is required");
+    const auto path = fs::absolute(fs::u8path(paths::expandUser(raw))).u8string();
+    const auto& check = opts.checkDocument ? opts.checkDocument : opts.checkPath;
+    if (check) {
+        const auto why = check(path);
+        if (!why.empty()) throw std::runtime_error(why);
+    }
+    const auto refusal = credentialFileReason(path);
+    if (!refusal.empty()) throw std::runtime_error(refusal);
+    return path;
+}
+
+struct ImageHistory {
+    std::mutex mutex;
+    std::vector<json> records;
+
+    void add(json record) {
+        record["created_at"] = timestampTag(true);
+        std::lock_guard<std::mutex> lock(mutex);
+        records.push_back(std::move(record));
+    }
+};
+
+// Check dimensions before allocating pixels. A signature alone accepts e.g.
+// a truncated reply or a text file with a PNG header.
+constexpr uint64_t kImageEditPixels = 32u * 1024 * 1024;
+void validateImageBytes(const std::uint8_t* bytes, size_t size, bool png) {
+    const auto type = detectImageMimeType(bytes, size);
+    if (size < 12 || size > GAIA_MAX_IMAGE_BYTES || type != (png ? "image/png" : "image/jpeg"))
+        throw std::runtime_error(png ? "Expected a PNG image within GAIA_MAX_IMAGE_BYTES" : "Expected a JPEG image");
+    int w = 0, h = 0, channels = 0;
+    const int length = static_cast<int>(size);
+    if (!stbi_info_from_memory(bytes, length, &w, &h, &channels) || w <= 0 || h <= 0 ||
+        uint64_t(w) * uint64_t(h) > kImageEditPixels)
+        throw std::runtime_error("Invalid image header or dimensions above 32 megapixels");
+    std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> pixels(
+        stbi_load_from_memory(bytes, length, &w, &h, &channels, 4), stbi_image_free);
+    if (!pixels) throw std::runtime_error("Cannot decode the image");
+}
+
+json transformImage(const MediaToolsOptions& opts, const json& args, bool edit) {
+    const auto model = trim(args.value("model", edit ? "Flux-2-Klein-4B" : "RealESRGAN-x4plus"));
+    if (model.empty() || model.find('\0') != std::string::npos)
+        throw std::runtime_error("An image model ID is required");
+    const auto prompt = edit ? trim(args.at("prompt").get<std::string>()) : "";
+    const auto size = edit ? trim(args.value("size", "")) : "";
+    const auto n = edit ? args.value("n", json(1)) : json(1);
+    if (edit && prompt.empty()) throw std::runtime_error("Image editing requires a prompt");
+    if (!n.is_number_integer() || n < 1 || n > 10) throw std::runtime_error("n must be an integer from 1 to 10");
+    static const std::regex dimensions(R"(^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$)");
+    if (!size.empty()) {
+        if (!std::regex_match(size, dimensions)) throw std::runtime_error("Expected size WIDTHxHEIGHT");
+        const auto split = size.find('x');
+        if (std::stoul(size.substr(0, split)) * std::stoul(size.substr(split + 1)) > kImageEditPixels)
+            throw std::runtime_error("Requested size exceeds 32 megapixels");
+    }
+    const auto count = n.get<size_t>();
+    const auto ensureActive = [&] {
+        if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Image request cancelled");
+    };
+    ensureActive();
+    const auto path = checkedImagePath(opts, args.at("image_path").get<std::string>());
+    const auto ext = lowerExt(path);
+    const bool png = ext == ".png";
+    if (!png && !(edit && (ext == ".jpg" || ext == ".jpeg")))
+        throw std::runtime_error(edit ? "Choose a local PNG or JPEG file" : "Upscaling requires a PNG file");
+    const auto source = Image::fromFile(path);
+    validateImageBytes(source.bytes().data(), source.size(), png);
+    const auto directory = opts.imageOutputDir ? opts.imageOutputDir() : MediaTools::defaultImageOutputDir();
+    if (directory.empty()) throw std::runtime_error("Set GAIA_HOME to save edited images");
+    const auto ep = opts.chatEndpoint();
+    const auto entry = installedLocalImageModel(ep, model);
+    const auto recipe = entry.value("recipe", "");
+    if ((recipe != "sd-cpp" && recipe != "thenoise") ||
+        (edit ? !isImageCatalogEntry(entry) : !hasModelLabel(entry, "upscaling")))
+        throw std::runtime_error(edit ? "Choose a local image editing model" : "Choose a local upscaling model");
+    ensureActive();
+    const auto hold = opts.holdModel ? opts.holdModel(model) : nullptr;
+    if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the image model");
+    auto http = clientFor(ep, 900);
+    if (opts.cancelled) {
+        http.setCancelCheck([cancelled = opts.cancelled, hold] {
+            (void)hold;  // A cancelled HTTP worker may outlive the calling thread.
+            return cancelled();
+        });
+    }
+    const HttpReplyLimits limits{900, 96u * 1024 * 1024};
+    const auto response = [&] {
+        if (!edit) {
+            const auto body = json{{"image", base64Encode(source.bytes())}, {"model", model}}.dump();
+            ensureActive();
+            return http.postWithLimits("/images/upscale", body, limits);
+        }
+        const auto& bytes = source.bytes();
+        std::vector<HttpMultipartPart> parts = {
+            {"model", model, "", ""}, {"prompt", prompt, "", ""}, {"n", std::to_string(count), "", ""},
+            {"response_format", "b64_json", "", ""},
+            {"image", std::string(bytes.begin(), bytes.end()), png ? "image.png" : "image.jpg", source.mimeType()}};
+        if (!size.empty()) parts.push_back({"size", size, "", ""});
+        ensureActive();
+        return http.postMultipartWithLimits("/images/edits", parts, limits);
+    }();
+    ensureActive();
+    const auto reply = parseBoundedJson(response.body);
+    const auto& data = reply.at("data");
+    if (!data.is_array() || data.size() != count)
+        throw std::runtime_error("Lemonade did not return the requested number of images");
+
+    // Each file is exclusively created. Until every result is valid and
+    // closed, the owners remove all outputs of this call on failure.
+    fs::create_directories(fs::u8path(directory));
+    const auto root = fs::canonical(fs::u8path(directory));
+    std::vector<std::unique_ptr<MediaFile>> files;
+    std::vector<std::string> outputs;
+    const auto stem = std::string(edit ? "edited_" : "upscaled_") + timestampTag() + "_" +
+                      std::to_string(std::random_device{}());
+    for (const auto& item : data) {
+        ensureActive();
+        const auto image = MediaTools::base64Decode(item.at("b64_json").get_ref<const std::string&>());
+        validateImageBytes(reinterpret_cast<const std::uint8_t*>(image.data()), image.size(), true);
+        const auto target = root / (stem + "_" + std::to_string(outputs.size() + 1) + ".png");
+        auto file = std::make_unique<MediaFile>(target);
+        if (!file->write(image.data(), image.size())) throw std::runtime_error("Cannot save image");
+        file->closeChecked();
+        outputs.push_back(target.u8string());
+        files.push_back(std::move(file));
+    }
+    json result = {{"status", "success"}, {"source_image", path}, {"image_path", outputs.front()},
+                   {"image_paths", outputs}, {"count", count}, {"model", model},
+                   {"display_message", "Saved " + outputs.front()}};
+    if (edit) result["prompt"] = prompt;
+    ensureActive();
+    for (const auto& file : files) file->commit();
+    return result;
+}
+
+void registerImageEdits(ToolRegistry& registry, const std::shared_ptr<MediaToolsOptions>& opts,
+                        const std::shared_ptr<ImageHistory>& history) {
+    for (bool edit : {true, false}) {
+        ToolInfo tool;
+        tool.name = edit ? "edit_image" : "upscale_image";
+        tool.description = edit ? "Edit a local PNG or JPEG using Lemonade and save new PNG copies."
+                                : "Upscale a local PNG with Lemonade and save a new PNG.";
+        tool.parameters = {{"image_path", ToolParamType::STRING, true, "Local source image path."},
+                           {"model", ToolParamType::STRING, false, edit ? "Installed model, default Flux-2-Klein-4B."
+                                                                        : "Installed model, default RealESRGAN-x4plus."}};
+        if (edit) {
+            tool.parameters.push_back({"prompt", ToolParamType::STRING, true, "The requested changes."});
+            tool.parameters.push_back({"size", ToolParamType::STRING, false, "Output WIDTHxHEIGHT."});
+            tool.parameters.push_back({"n", ToolParamType::INTEGER, false, "Number of images, 1 to 10 (default 1)."});
+        }
+        tool.policy = ToolPolicy::CONFIRM;
+        tool.allowAlways = false;
+        tool.atomic = true;
+        tool.callback = [opts, history, edit](const json& args) -> json {
+            try {
+                auto result = transformImage(*opts, args, edit);
+                history->add(result);
+                return result;
+            } catch (const HttpError& error) {
+                return {{"status", "error"}, {"error", "Local image request failed (HTTP " +
+                        std::to_string(error.status()) + "). Check Lemonade and the selected model."}};
+            } catch (const json::exception&) {
+                return {{"status", "error"}, {"error", "Invalid image arguments, model catalog or image reply"}};
+            } catch (const std::exception& error) {
+                return {{"status", "error"}, {"error", std::string("Image request failed: ") + error.what()}};
+            }
+        };
+        registry.registerTool(std::move(tool));
+    }
+}
+
 json generateMesh(const MediaToolsOptions& opts, const json& args) {
     const auto raw = args.at("image_path").get<std::string>();
     const std::string model = trim(args.value("model", "TRELLIS-3D"));
@@ -417,15 +595,7 @@ json generateMesh(const MediaToolsOptions& opts, const json& args) {
     if (!seed.is_number_integer()) throw std::runtime_error("3D seed must be an integer");
     if (background != "threshold" && background != "rembg" && background != "none")
         throw std::runtime_error("3D background removal must be threshold, rembg or none");
-    if (raw.empty() || raw.find('\0') != std::string::npos) throw std::runtime_error("A local image path is required");
-    const auto path = fs::absolute(fs::u8path(paths::expandUser(raw))).u8string();
-    const auto& check = opts.checkDocument ? opts.checkDocument : opts.checkPath;
-    if (check) {
-        const auto why = check(path);
-        if (!why.empty()) throw std::runtime_error(why);
-    }
-    const auto refusal = credentialFileReason(path);
-    if (!refusal.empty()) throw std::runtime_error(refusal);
+    const auto path = checkedImagePath(opts, raw);
     const auto source = Image::fromFile(path);
     if (source.size() < 12) throw std::runtime_error("The image is incomplete");
     const auto directory = opts.imageOutputDir ? opts.imageOutputDir() : MediaTools::defaultImageOutputDir();
@@ -435,7 +605,9 @@ json generateMesh(const MediaToolsOptions& opts, const json& args) {
     };
     ensureActive();
     const MediaEndpoint ep = opts.chatEndpoint();
-    requireMeshModel(ep, model);
+    const auto entry = installedLocalImageModel(ep, model);
+    if (entry.value("recipe", "") != "trellis" && !hasModelLabel(entry, "3d"))
+        throw std::runtime_error("Choose a local TRELLIS 3D model in Lemonade");
     const auto hold = opts.holdModel ? opts.holdModel(model) : nullptr;
     if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the 3D model");
     const json body = {{"model", model}, {"image", base64Encode(source.bytes())},
@@ -1343,11 +1515,8 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
         registry.registerTool(std::move(listTool));
 
         // Each registry owns its results. Never enumerate the shared image cache.
-        struct ImageHistory {
-            std::mutex mutex;
-            std::vector<json> records;
-        };
         auto history = std::make_shared<ImageHistory>();
+        if (opts->enableImageEditing && opts->enableImageTools) registerImageEdits(registry, opts, history);
         clearImages = [history] {
             std::lock_guard<std::mutex> lock(history->mutex);
             history->records.clear();
@@ -1640,10 +1809,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 if (!size.empty()) result["size"] = size;
                 if (steps.has_value()) result["steps"] = *steps;
                 if (seed.has_value()) result["seed"] = *seed;
-                json record = result;
-                record["created_at"] = timestampTag(true);
-                std::lock_guard<std::mutex> lock(history->mutex);
-                history->records.push_back(std::move(record));
+                history->add(result);
                 return result;
             } catch (const HttpError& e) {
                 return {{"status", "error"}, {"error", formatImageHttpError(model, ep, e, serverMessage(e))}};

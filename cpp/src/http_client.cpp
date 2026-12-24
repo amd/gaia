@@ -871,6 +871,12 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
                                            std::function<HttpResponse(Impl&)> request) {
     const std::function<bool()> check = impl->config.cancelCheck;
     if (!check) return request(*impl);
+    // Preparing a large upload can take time. Never start its worker if
+    // cancellation was already requested while assembling the body.
+    if (check()) {
+        const auto url = impl->resolve(path).url;
+        throw HttpError(std::string(method) + " " + url + " was cancelled before sending.", url);
+    }
 
     auto state = std::make_shared<CancelState>();
     std::thread worker([impl, state, request] {
@@ -953,6 +959,15 @@ HttpResponse HttpClient::postMultipart(const std::string& path,
     return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
         return impl.doPostMultipart(path, parts, headers, timeoutSec, connectTimeoutSec);
     });
+}
+
+HttpResponse HttpClient::postMultipartWithLimits(const std::string& path,
+                                                  const std::vector<HttpMultipartPart>& parts,
+                                                  const HttpReplyLimits& limits) {
+    httplib::UploadFormDataItems items;
+    for (const auto& part : parts) items.push_back({part.name, part.content, part.filename, part.contentType});
+    const httplib::MultipartFormDataWriter writer;
+    return postWithLimits(path, writer.serialize(items), limits, {{"Content-Type", writer.content_type()}});
 }
 
 HttpResponse HttpClient::postStreaming(const std::string& path, const std::string& body,

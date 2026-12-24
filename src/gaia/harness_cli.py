@@ -41,6 +41,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--effort": True,
     "--embedding-model": True,
     "--enable-3d-tools": False,
+    "--enable-sd-edit-tools": False,
     "--feature-tier": True,
     "--image-model": True,
     "--index": True,

@@ -899,6 +899,19 @@ TEST(HttpClientTest, PostWithLimitsKeepsAReplyUpToTheSizeLimitAndNoFurther) {
     }
 }
 
+TEST(HttpClientTest, MultipartUploadsRespectReplyLimits) {
+    bench::MockLlmServer server;
+    HttpClient http(server.baseUrl());
+    const std::vector<HttpMultipartPart> parts = {{"file", "test", "image.png", "image/png"}};
+    EXPECT_THROW(http.postMultipartWithLimits("/test/peer", parts, {10, 1}), HttpError);
+    const auto response = http.postMultipartWithLimits("/test/peer", parts, {10, 1024});
+    EXPECT_GT(response.body.size(), 1u);
+
+    http.setCancelCheck([] { return true; });
+    EXPECT_THROW(http.postMultipartWithLimits("/api/v1/chat/completions", parts, {10, 1024}), HttpError);
+    EXPECT_EQ(server.requestCount(), 0);
+}
+
 TEST(HttpClientTest, PostWithLimitsReportsAnErrorStatusWithItsBody) {
     bench::MockLlmServer server;
     HttpClient http(server.baseUrl());

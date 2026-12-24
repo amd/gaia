@@ -101,6 +101,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_image: ImageIcon,
     answer_question_about_image: ImageIcon,
     generate_image: ImageIcon,
+    edit_image: ImageIcon,
+    upscale_image: ImageIcon,
+    generate_3d_model: ImageIcon,
     take_screenshot: ImageIcon,
     // RAG & documents
     query_documents: BookOpen,

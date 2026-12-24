@@ -446,6 +446,25 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "lighten the sky in sample.png",
+        "tool_calls": [
+            {
+                "name": "edit_image",
+                "arguments": {"image_path": "sample.png", "prompt": "lighten the sky"},
+            }
+        ],
+        "then": "Checked the edit.",
+        "echo_results": True,
+    },
+    {
+        "when": "upscale sample.png",
+        "tool_calls": [
+            {"name": "upscale_image", "arguments": {"image_path": "sample.png"}}
+        ],
+        "then": "Checked the enlargement.",
+        "echo_results": True,
+    },
+    {
         "when": "make a 3D model of sample.png",
         "tool_calls": [
             {"name": "generate_3d_model", "arguments": {"image_path": "sample.png"}}
@@ -584,6 +603,10 @@ def model_server(tmp_path_factory, export_source, download_server):
                 "--catalog",
                 "--model",
                 "TRELLIS-3D",
+                "--model",
+                "Flux-2-Klein-4B",
+                "--model",
+                "RealESRGAN-x4plus",
                 "--model",
                 "kokoro-v1",
                 "--model",
@@ -2622,6 +2645,76 @@ def test_sdk_mesh_stays_hidden_without_both_permissions(pc, options):
         **options,
     ) as agent:
         assert "generate_3d_model" not in agent.get_tools_info()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"enable_sd_edit_tools": True, "enable_media": False},
+        {"enable_sd_edit_tools": True, "enable_sd_tools": False},
+    ],
+)
+def test_sdk_image_edits_need_media_images_and_explicit_opt_in(pc, options):
+    import gaiapy
+
+    work, common = pc
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        feature_tier="full",
+        **options,
+    ) as agent:
+        assert not {"edit_image", "upscale_image"} & agent.get_tools_info().keys()
+
+
+@pytest.mark.parametrize(
+    "query", ["lighten the sky in sample.png", "upscale sample.png"]
+)
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_sdk_image_edit_preserves_the_source_and_checks_consent(pc, query, decision):
+    import base64
+
+    import gaiapy
+
+    work, common = pc
+    image = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a8kAAAAASUVORK5CYII="
+    )
+    source = work / "sample.png"
+    source.write_bytes(image)
+    prompts = []
+
+    def confirm(event):
+        prompts.append(event)
+        return decision
+
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        enable_sd_edit_tools=True,
+        feature_tier="full",
+        enable_memory=False,
+        on_confirmation=confirm,
+    ) as agent:
+        tools = agent.get_tools_info()
+        assert {"edit_image", "upscale_image"} <= tools.keys()
+        assert "generate_3d_model" not in tools
+        answer = agent.process_query(query, timeout=60, trace=True)
+        assert len(prompts) == 1, (prompts, answer)
+        assert source.name in str(prompts[0])
+        assert source.read_bytes() == image
+        folder = Path(common["env"]["GAIA_HOME"]) / "cache/sd/images"
+        outputs = list(folder.glob("*.png"))
+        if decision == "deny":
+            assert not outputs
+        else:
+            assert len(outputs) == 1, answer
+            assert outputs[0].read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny"])

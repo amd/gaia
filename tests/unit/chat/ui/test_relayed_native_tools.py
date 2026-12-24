@@ -932,6 +932,85 @@ def test_relayed_generate_image_produces_inline_media_card_and_output(
     ]
 
 
+@pytest.mark.parametrize("tool", ["edit_image", "upscale_image"])
+def test_image_changes_show_write_status_preview_and_all_outputs(
+    tmp_path, monkeypatch, tool
+):
+    import gaia.config as gaia_config
+    from gaia.ui.generated_media import media_card
+    from gaia.ui.turn_summary import TurnLedger
+
+    monkeypatch.setattr(gaia_config, "GAIA_CONFIG_DIR", tmp_path)
+    folder = tmp_path / "cache" / "sd" / "images"
+    folder.mkdir(parents=True)
+    paths = [folder / "one.png"]
+    if tool == "edit_image":
+        paths.append(folder / "two.png")
+    for path in paths:
+        path.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+    args = {"image_path": "original.png"}
+    payload = {
+        "status": "success",
+        "source_image": "original.png",
+        "image_path": str(paths[0]),
+        "image_paths": [str(p) for p in paths],
+    }
+    handler = _relay(
+        {"type": "tool_call", "tool": tool, "args": args},
+        {"type": "tool_result", "tool": tool, "data": payload},
+    )
+    assert any(
+        event["type"] == "status" and tool in event["message"]
+        for event in handler.events
+    )
+    card = media_card(handler.events[-1], args)
+    assert card["data"]["path"] == str(paths[0].resolve())
+
+    ledger = TurnLedger()
+    ledger.tool_started(tool)
+    ledger.tool_args(args)
+    ledger.tool_result(payload, True)
+    outputs = ledger.summary(location=None)["outputs"]
+    assert [item["path"] for item in outputs] == [str(p) for p in paths]
+    assert all(item["kind"] == "image" for item in outputs)
+
+
+def test_generated_mesh_is_a_file_output_but_the_source_is_not(tmp_path):
+    from gaia.ui.turn_summary import TurnLedger
+
+    source = tmp_path / "source.png"
+    target = tmp_path / "result.glb"
+    source.write_bytes(b"input")
+    target.write_bytes(b"glTF")
+    tool = "generate_3d_model"
+    args = {"image_path": str(source)}
+    payload = {"status": "success", "model_path": str(target)}
+    events = _relay(
+        {"type": "tool_call", "tool": tool, "args": args},
+        {"type": "tool_result", "tool": tool, "data": payload},
+    ).events
+    assert any(
+        event["type"] == "status" and tool in event["message"] for event in events
+    )
+
+    ledger = TurnLedger()
+    for result, success in (
+        (dict(payload, status="error"), True),
+        (dict(payload, model_path=str(source)), True),
+        (dict(payload, model_path="result.glb"), True),
+        (payload, False),
+    ):
+        ledger.tool_started(tool)
+        ledger.tool_result(result, success)
+    assert ledger.written_files() == []
+    ledger.tool_started(tool)
+    ledger.tool_result(payload, True)
+    assert ledger.written_files() == [str(target)]
+    summary = ledger.summary(location=None)
+    assert [item["path"] for item in summary["files"]] == [str(target)]
+    assert not summary["outputs"]
+
+
 class TestDocumentDrafts:
     """The document pane fills from a ``file_write`` while gaiacpp's model writes it."""
 

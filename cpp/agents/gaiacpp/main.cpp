@@ -209,6 +209,7 @@ struct Cli {
     bool noScratchpad = false;
     bool noStepList = false;
     bool noImageGeneration = false;
+    bool enableImageEditing = false;
     bool enable3dTools = false;
     bool noAudioGeneration = false;
     bool noMedia = false;
@@ -377,6 +378,7 @@ void printUsage() {
         "                            Shell, document and data tools still follow workspace permissions.\n"
         "  --no-scratchpad           Omit the scratchpad table tools\n"
         "  --no-step-list            Omit the task plan tool in stdio and desktop sessions\n"
+        "  --enable-sd-edit-tools    Allow local image edits and upscaling with installed image models\n"
         "  --enable-3d-tools         Allow local image-to-GLB with installed TRELLIS and image tools\n"
         "  --no-image-generation     Disable image generation and its model and history tools\n"
         "  --no-audio-generation     Disable audio generation while keeping transcription available\n"
@@ -722,6 +724,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-file-tools") cli.noFileTools = true;
         else if (a == "--no-scratchpad") cli.noScratchpad = true;
         else if (a == "--no-step-list") cli.noStepList = true;
+        else if (a == "--enable-sd-edit-tools") cli.enableImageEditing = true;
         else if (a == "--enable-3d-tools") cli.enable3dTools = true;
         else if (a == "--no-image-generation") cli.noImageGeneration = true;
         else if (a == "--no-audio-generation") cli.noAudioGeneration = true;
@@ -1629,6 +1632,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.scratchpad = !cli.noScratchpad;
     o.imageTools = !cli.noMedia && !cli.noImageGeneration;
     o.enable3dTools = o.imageTools && cli.enable3dTools;
+    o.enableImageEditing = o.imageTools && cli.enableImageEditing;
     o.audioGeneration = !cli.noMedia && !cli.noAudioGeneration;
     if (!cli.noMedia) o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
@@ -2911,6 +2915,7 @@ int main(int argc, char** argv) {
             so.noStepList = cli.noStepList;
             so.noImageGeneration = cli.noImageGeneration;
             so.enable3dTools = cli.enable3dTools;
+            so.enableImageEditing = cli.enableImageEditing;
             so.noAudioGeneration = cli.noAudioGeneration;
             so.noMedia = cli.noMedia;
             if (!cli.noMedia) {

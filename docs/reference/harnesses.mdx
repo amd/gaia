@@ -149,6 +149,7 @@ enabled on supported surfaces, subject to model, tier and workspace settings.
 | `enable_browser=False` | `--no-browser` | Hide interactive browser tools. Web search and fetch remain available. |
 | `enable_filesystem=False` | `--no-file-tools` | Hide file read, write, edit, search, listing and bookmark tools. |
 | `enable_scratchpad=False` | `--no-scratchpad` | Hide scratchpad table tools. |
+| `enable_sd_edit_tools=True` | `--enable-sd-edit-tools` | Allow local image editing and upscaling with installed models. Off by default. |
 | `enable_3d_tools=True` | `--enable-3d-tools` | Allow an installed local TRELLIS model to turn images into GLB files. Off by default. |
 | `enable_sd_tools=False` | `--no-image-generation` | Turn off image generation and its model and history tools. |
 | `enable_audio_generation_tools=False` | `--no-audio-generation` | Turn off music, sound effects, speech synthesis and document narration. Keep configured transcription available. |
@@ -531,6 +532,26 @@ distribution and frozen launcher. Historical tool-cost tests use this baseline. 
 For historical comparisons, `gaia eval retrieval` reports the Python SDK and
 Python retrieval tool on the same chunks. It runs without the reference
 agent. These scores do not measure native document search.
+
+### Editing and upscaling local images
+
+Use `--enable-sd-edit-tools` or pass `enable_sd_edit_tools=True` to
+`gaiapy.GaiaAgent`. Keep media and image tools enabled. The agent checks
+the source against its read permissions and asks for approval. It sends
+the image only to a local Lemonade server with the selected model already
+downloaded.
+
+- `edit_image` takes `image_path` (PNG or JPEG) and `prompt`. It uses
+  `Flux-2-Klein-4B` by default. Set `size` to a width and height such as
+  `512x512`, and `n` to request one to ten results.
+- `upscale_image` takes `image_path` (PNG). It uses `RealESRGAN-x4plus`
+  by default. Both tools accept an optional `model` ID.
+
+The source stays unchanged. The tools save new PNGs in `cache/sd/images`
+under the GAIA configuration directory. `image_path` holds the first path
+and `image_paths` holds the complete list. If a reply is incomplete or a
+file cannot be written, the operation reports an error and removes any
+files it created for that request.
 
 ### 3D models from a local image
 

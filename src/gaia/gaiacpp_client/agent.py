@@ -112,6 +112,7 @@ class GaiaAgentConfig:
     dynamic_skills_threshold: Optional[float] = None
     auto_index: Optional[bool] = None
     resend_reasoning_across_requests: bool = False
+    enable_sd_edit_tools: bool = False
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -130,6 +131,7 @@ class GaiaAgentConfig:
             "enable_scratchpad",
             "enable_sd_tools",
             "enable_3d_tools",
+            "enable_sd_edit_tools",
             "enable_audio_generation_tools",
             "step_list",
             "enable_skills",
@@ -259,6 +261,7 @@ class GaiaAgentConfig:
             ("--no-step-list", not self.step_list),
             ("--no-image-generation", not self.enable_sd_tools),
             ("--enable-3d-tools", self.enable_3d_tools),
+            ("--enable-sd-edit-tools", self.enable_sd_edit_tools),
             ("--no-audio-generation", not self.enable_audio_generation_tools),
             ("--no-documents", not self.enable_documents),
             ("--no-vision", not self.enable_vision),

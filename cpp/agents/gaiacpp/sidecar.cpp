@@ -489,6 +489,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
+        {"edit_image", "sd"}, {"upscale_image", "sd"},
         {"list_audio_generation_models", "audio"}, {"text_to_speech", "audio"}, {"dictate_document", "audio"},
         {"generate_music", "audio"}, {"generate_sound_effect", "audio"},
         {"get_generation_history", "sd"}, {"transcribe_audio", "audio"}, {"transcribe_media", "audio"},
@@ -1129,6 +1130,7 @@ private:
         o.audioGeneration = !opts_.noMedia && !opts_.noAudioGeneration;
         o.imageTools = !opts_.noMedia && !opts_.noImageGeneration;
         o.enable3dTools = o.imageTools && opts_.enable3dTools;
+        o.enableImageEditing = o.imageTools && opts_.enableImageEditing;
         if (o.imageTools) o.imageModel = opts_.imageModel;
         if (!opts_.noMedia) {
             o.transcribeModel = opts_.transcribeModel;
@@ -1981,6 +1983,8 @@ private:
         if (action == "generate_music") return "Generating music";
         if (action == "generate_sound_effect") return "Generating sound effect";
         if (action == "generate_image") return "Generating image";
+        if (action == "edit_image") return "Editing image";
+        if (action == "upscale_image") return "Upscaling image";
         if (action == kPathAccessPrompt) return "Accessing a folder or file";
         std::string label = action;
         std::replace(label.begin(), label.end(), '_', ' ');
@@ -2066,6 +2070,7 @@ private:
                 {"scratchpad", !opts_.noScratchpad},
                 {"step_list", !opts_.noStepList},
                 {"image_generation", !opts_.noMedia && !opts_.noImageGeneration},
+                {"image_editing", opts_.enableImageEditing && !opts_.noMedia && !opts_.noImageGeneration},
                 {"mesh_generation", opts_.enable3dTools && !opts_.noMedia && !opts_.noImageGeneration},
                 {"audio_generation", !opts_.noMedia && !opts_.noAudioGeneration},
                 {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
