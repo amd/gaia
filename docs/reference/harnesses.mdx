@@ -149,6 +149,7 @@ enabled on supported surfaces, subject to model, tier and workspace settings.
 | `enable_browser=False` | `--no-browser` | Hide interactive browser tools. Web search and fetch remain available. |
 | `enable_filesystem=False` | `--no-file-tools` | Hide file read, write, edit, search, listing and bookmark tools. |
 | `enable_scratchpad=False` | `--no-scratchpad` | Hide scratchpad table tools. |
+| `enable_3d_tools=True` | `--enable-3d-tools` | Allow an installed local TRELLIS model to turn images into GLB files. Off by default. |
 | `enable_sd_tools=False` | `--no-image-generation` | Turn off image generation and its model and history tools. |
 | `enable_audio_generation_tools=False` | `--no-audio-generation` | Turn off music, sound effects, speech synthesis and document narration. Keep configured transcription available. |
 | `step_list=False` | `--no-step-list` | Hide the app's `update_plan` tool. |
@@ -503,6 +504,24 @@ distribution and frozen launcher. Historical tool-cost tests use this baseline. 
 For historical comparisons, `gaia eval retrieval` reports the Python SDK and
 Python retrieval tool on the same chunks. It runs without the reference
 agent. These scores do not measure native document search.
+
+### 3D models from a local image
+
+Install a TRELLIS model in local Lemonade. Start the native agent with
+`--enable-3d-tools` or pass `enable_3d_tools=True` to `gaiapy.GaiaAgent`.
+Leave image generation and media enabled. Fast mode omits the tool.
+
+Ask the agent to make a 3D model from an image in an allowed folder.
+`generate_3d_model` requests approval to read the image and save a new
+GLB file in GAIA's generated images folder (`cache/sd/images` under the
+configuration directory). It returns `model_path`, `format`, `model` and
+the size in `bytes`. The default model ID is `TRELLIS-3D`. Generation can
+displace the chat model from memory. GAIA checks that the selected model
+is already downloaded and uses a local recipe before sending image bytes.
+
+The tool accepts resolutions of 512, 1024 or 1536, an integer seed and
+`bg_removal` set to `threshold`, `rembg` or `none`. The defaults are 512,
+42 and `threshold`.
 
 ### Speech recordings
 

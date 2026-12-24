@@ -282,9 +282,9 @@ json audioModels(const MediaEndpoint& ep) {
 
 // The HTTP reader can outlive a cancelled call. It owns the partial file
 // until the last chunk callback returns. No partial file is ever advertised.
-class AudioFile {
+class MediaFile {
 public:
-    explicit AudioFile(const fs::path& path) : path_(path) {
+    explicit MediaFile(const fs::path& path) : path_(path) {
 #ifdef _WIN32
         file_ = _wfopen(path.c_str(), L"wbx");
 #else
@@ -292,9 +292,9 @@ public:
 #endif
         if (!file_) throw std::runtime_error("Could not create a new file at " + path.u8string());
     }
-    AudioFile(const AudioFile&) = delete;
-    AudioFile& operator=(const AudioFile&) = delete;
-    ~AudioFile() {
+    MediaFile(const MediaFile&) = delete;
+    MediaFile& operator=(const MediaFile&) = delete;
+    ~MediaFile() {
         if (file_) std::fclose(file_);
         if (!complete_) {
             std::error_code ec;
@@ -330,16 +330,17 @@ public:
     void closeChecked() {
         const int closed = std::fclose(file_);
         file_ = nullptr;
-        if (closed != 0 || failed_) throw std::runtime_error("Could not write the audio file");
+        if (closed != 0 || failed_) throw std::runtime_error("Could not write the media file");
     }
+    // Link after validation and close. An existing file is never replaced,
+    // and the destructor removes only our private staging name.
+    void publishNew(const fs::path& target) const { fs::create_hard_link(path_, target); }
     void finish(const fs::path& publishTo = {}, bool mp3 = false) {
         closeChecked();
         if (!mp3 && (size_ < 44 || (header_.substr(0, 4) != "RIFF" && header_.substr(0, 4) != "RF64") ||
             header_.substr(8) != "WAVE")) throw std::runtime_error("Lemonade returned invalid WAV data");
         if (!publishTo.empty()) {
-            // Publish validated audio atomically without replacing any existing
-            // file. The destructor removes our private partial name.
-            fs::create_hard_link(path_, publishTo);
+            publishNew(publishTo);
             return;
         }
         complete_ = true;
@@ -353,6 +354,149 @@ private:
     bool failed_ = false;
     bool complete_ = false;
 };
+
+// Image-to-3D is an explicit opt-in. Only a local, installed model may
+// receive image bytes. Catalog lookup must never trigger a download.
+void requireMeshModel(const MediaEndpoint& ep, const std::string& model) {
+    if (!isLoopbackUrl(ep.baseUrl)) throw std::runtime_error("3D generation requires local Lemonade");
+    const auto catalog = parseBoundedJson(clientFor(ep, 30).get("/models?show_all=true").body);
+    const auto& entries = catalog.at("data");
+    if (!entries.is_array()) throw std::runtime_error("Unexpected Lemonade model list");
+    bool found = false;
+    for (const auto& entry : entries) {
+        if (!entry.is_object() || entry.value("id", "") != model) continue;
+        if (found) throw std::runtime_error("The 3D model ID is ambiguous in Lemonade");
+        found = true;
+        const std::string recipe = entry.value("recipe", "");
+        const auto labels = entry.find("labels");
+        const bool tagged = labels != entry.end() && labels->is_array() &&
+                            std::find(labels->begin(), labels->end(), "3d") != labels->end();
+        if (!isLocalRecipe(recipe) || (recipe != "trellis" && !tagged))
+            throw std::runtime_error("Choose a local TRELLIS 3D model in Lemonade");
+        if (!entry.value("downloaded", false))
+            throw std::runtime_error("Download the 3D model in Lemonade first");
+    }
+    if (!found) throw std::runtime_error("Register and download the TRELLIS 3D model in Lemonade first");
+}
+
+// A GLB 2.0 file has a little-endian header and a JSON chunk before
+// any binary chunks. Reject truncated bodies and HTML error pages.
+bool validGlb(const std::string& mesh) {
+    if (mesh.size() < 24 || mesh.compare(0, 4, "glTF") != 0 || mesh.compare(16, 4, "JSON") != 0) return false;
+    const auto word = [&](size_t offset) {
+        const auto* p = reinterpret_cast<const uint8_t*>(mesh.data() + offset);
+        return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+    };
+    if (word(4) != 2 || word(8) != mesh.size() || word(12) == 0) return false;
+    for (size_t at = 12; at < mesh.size();) {
+        if (mesh.size() - at < 8) return false;
+        const size_t size = word(at);
+        if (size % 4 || size > mesh.size() - at - 8) return false;
+        at += 8 + size;
+    }
+    // Keep the metadata parse bounded independently of the binary mesh.
+    constexpr size_t maxMetadata = 8 * 1024 * 1024;
+    if (word(12) > maxMetadata) return false;
+    try {
+        const auto metadata = parseBoundedJson(mesh.substr(20, word(12)));
+        return metadata.at("asset").at("version") == "2.0";
+    } catch (const json::exception&) {
+        return false;
+    }
+}
+
+json generateMesh(const MediaToolsOptions& opts, const json& args) {
+    const auto raw = args.at("image_path").get<std::string>();
+    const std::string model = trim(args.value("model", "TRELLIS-3D"));
+    const std::string background = args.value("bg_removal", "threshold");
+    const json resolution = args.value("resolution", json(512));
+    const json seed = args.value("seed", json(42));
+    if (model.empty()) throw std::runtime_error("A 3D model ID is required");
+    if (!resolution.is_number_integer() || (resolution != 512 && resolution != 1024 && resolution != 1536))
+        throw std::runtime_error("3D resolution must be 512, 1024 or 1536");
+    if (!seed.is_number_integer()) throw std::runtime_error("3D seed must be an integer");
+    if (background != "threshold" && background != "rembg" && background != "none")
+        throw std::runtime_error("3D background removal must be threshold, rembg or none");
+    if (raw.empty() || raw.find('\0') != std::string::npos) throw std::runtime_error("A local image path is required");
+    const auto path = fs::absolute(fs::u8path(paths::expandUser(raw))).u8string();
+    const auto& check = opts.checkDocument ? opts.checkDocument : opts.checkPath;
+    if (check) {
+        const auto why = check(path);
+        if (!why.empty()) throw std::runtime_error(why);
+    }
+    const auto refusal = credentialFileReason(path);
+    if (!refusal.empty()) throw std::runtime_error(refusal);
+    const auto source = Image::fromFile(path);
+    if (source.size() < 12) throw std::runtime_error("The image is incomplete");
+    const auto directory = opts.imageOutputDir ? opts.imageOutputDir() : MediaTools::defaultImageOutputDir();
+    if (directory.empty()) throw std::runtime_error("Set GAIA_HOME to save generated models");
+    const auto ensureActive = [&] {
+        if (opts.cancelled && opts.cancelled()) throw std::runtime_error("3D generation cancelled");
+    };
+    ensureActive();
+    const MediaEndpoint ep = opts.chatEndpoint();
+    requireMeshModel(ep, model);
+    const auto hold = opts.holdModel ? opts.holdModel(model) : nullptr;
+    if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the 3D model");
+    const json body = {{"model", model}, {"image", base64Encode(source.bytes())},
+                       {"resolution", resolution}, {"seed", seed}, {"bg_removal", background}};
+    auto http = clientFor(ep, 1800);
+    // The HTTP worker keeps the client (and its cancel check) alive when
+    // cancelling a blocked read. Reserve the model until that worker exits.
+    if (opts.cancelled) {
+        http.setCancelCheck([cancelled = opts.cancelled, hold] {
+            (void)hold;
+            return cancelled();
+        });
+    }
+    const HttpReplyLimits limits{1800, 256u * 1024 * 1024};
+    const auto payload = body.dump();
+    ensureActive();
+    const auto reply = http.postWithLimits("/3d/generations", payload, limits, {}, 1800, 10);
+    ensureActive();
+    if (!validGlb(reply.body)) throw std::runtime_error("Lemonade returned an invalid GLB model");
+
+    fs::create_directories(fs::u8path(directory));
+    const auto root = fs::canonical(fs::u8path(directory));
+    const auto target = root / ("mesh_" + timestampTag() + "_" + std::to_string(std::random_device{}()) + ".glb");
+    auto staging = target;
+    staging += ".part";
+    MediaFile file(staging);
+    if (!file.write(reply.body.data(), reply.body.size())) throw std::runtime_error("Cannot save the GLB file");
+    file.closeChecked();
+    ensureActive();
+    file.publishNew(target);
+    return {{"status", "success"}, {"model_path", target.u8string()}, {"model", model},
+            {"format", "glb"}, {"bytes", reply.body.size()}};
+}
+
+void registerMesh(ToolRegistry& registry, const std::shared_ptr<MediaToolsOptions>& opts) {
+    ToolInfo tool;
+    tool.name = "generate_3d_model";
+    tool.description = "Create a GLB 3D model from a local image using installed TRELLIS. "
+                       "Saves to GAIA's generated images folder.";
+    tool.parameters = {{"image_path", ToolParamType::STRING, true, "Path of a readable local image."},
+                       {"model", ToolParamType::STRING, false, "Installed local model ID. Defaults to TRELLIS-3D."},
+                       {"resolution", ToolParamType::INTEGER, false, "512 (default), 1024 or 1536."},
+                       {"seed", ToolParamType::INTEGER, false, "Random seed. Defaults to 42."},
+                       {"bg_removal", ToolParamType::STRING, false, "threshold (default), rembg or none."}};
+    tool.policy = ToolPolicy::CONFIRM;
+    tool.allowAlways = false;
+    tool.atomic = true;
+    tool.callback = [opts](const json& args) -> json {
+        try {
+            return generateMesh(*opts, args);
+        } catch (const HttpError& e) {
+            return {{"status", "error"}, {"error", "Local 3D request failed (HTTP " + std::to_string(e.status()) +
+                (e.status() == 401 || e.status() == 403 ? "). Check LEMONADE_API_KEY." : "). Check Lemonade.")}};
+        } catch (const json::exception&) {
+            return {{"status", "error"}, {"error", "Invalid 3D arguments or Lemonade model catalog"}};
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", std::string("3D generation failed: ") + e.what()}};
+        }
+    };
+    registry.registerTool(std::move(tool));
+}
 
 fs::path audioTarget(const MediaToolsOptions& opts, const json& args, const std::string& name) {
     if (!args.contains("save_to") || args["save_to"].is_null()) return {};
@@ -377,7 +521,7 @@ void copyAudio(const MediaToolsOptions& opts, const json& args, const std::strin
             // Recheck after inference. Another process may have changed the folder.
             const auto checked = audioTarget(opts, args, name);
             std::ifstream input(path, std::ios::binary);
-            AudioFile copy(checked);
+            MediaFile copy(checked);
             char buffer[32768];
             while (input.read(buffer, sizeof(buffer)) || input.gcount()) {
                 if (!copy.write(buffer, input.gcount())) throw std::runtime_error("Failed to copy the audio");
@@ -435,7 +579,7 @@ json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) 
         if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the audio model");
         auto http = clientFor(ep, 1800);
         http.setCancelCheck(opts.cancelled);
-        auto wav = std::make_shared<AudioFile>(cache / (name + ".part"));
+        auto wav = std::make_shared<MediaFile>(cache / (name + ".part"));
         auto reply = http.postStreaming("/audio/generations", body.dump(),
             [wav, hold](const char* data, size_t len) {
                 (void)hold;  // Keep the model reserved until the last chunk, even on cancellation.
@@ -525,7 +669,7 @@ json recordSpeech(const MediaToolsOptions& opts, const json& args, const std::st
     auto hold = opts.holdModel ? opts.holdModel(kSpeechModel) : nullptr;
     if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the speech model");
     fs::create_directories(cache);
-    AudioFile file(cache / (name + ".part"));
+    MediaFile file(cache / (name + ".part"));
     if (!mp3) file.writeSpeech(std::string(44, '\0'));
     int shape = 0;
     double duration = 0;
@@ -712,7 +856,7 @@ json dictateDocument(const MediaToolsOptions& opts, const json& args) {
         auto script = audio;
         script.replace_extension(".script.md");
         auto save = [&text](const fs::path& target) {
-            AudioFile out(target);
+            MediaFile out(target);
             out.writeSpeech(text);
             out.finishScript();
         };
@@ -968,14 +1112,14 @@ ToolInfo MediaTools::screenshotTool(std::function<std::string(const std::string&
     return t;
 }
 
-// Publish neither file on a failed write. AudioFile opens exclusively, and
+// Publish neither file on a failed write. MediaFile opens exclusively, and
 // rolls back its own new file unless both closes succeeded.
 void transcript::saveNew(const std::string& path, const std::string& body, const json& timings) {
-    AudioFile text(fs::u8path(path));
+    MediaFile text(fs::u8path(path));
     text.writeSpeech(body);
     text.closeChecked();
     if (!timings.is_null()) {
-        AudioFile sidecar(fs::u8path(path + ".timing.json"));
+        MediaFile sidecar(fs::u8path(path + ".timing.json"));
         sidecar.writeSpeech(timings.dump());
         sidecar.finishScript();
     }
@@ -992,6 +1136,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
     auto opts = std::make_shared<MediaToolsOptions>(std::move(options));
 
     if (opts->enableAudioGeneration) registerAudioGeneration(registry, opts);
+    if (opts->enable3dTools && opts->enableImageTools) registerMesh(registry, opts);
     transcript::Transcribe timed;
     if (!opts->transcribeModel.empty()) {
         ToolInfo t;

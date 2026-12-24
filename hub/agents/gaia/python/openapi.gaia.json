@@ -317,6 +317,17 @@
             "title": "Memory",
             "type": "boolean"
           },
+          "mesh_generation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mesh Generation"
+          },
           "scratchpad": {
             "anyOf": [
               {

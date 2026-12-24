@@ -118,6 +118,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-file-tools` | All, daemon | Removes file reads, edits, writes, directory listings, search and bookmarks. Shell commands and document tools have separate controls. |
 | `--no-scratchpad` | All, daemon | Removes scratchpad table tools. |
 | `--no-step-list` | All, daemon | Removes `update_plan` from the tools available to the model. |
+| `--enable-3d-tools` | All, daemon | Offers `generate_3d_model` to turn a local image into a GLB file using an installed TRELLIS model. Requires image tools and a local Lemonade server. |
 | `--no-image-generation` | All, daemon | Disables image generation and its model and history tools. Image analysis has a separate setting. |
 | `--no-audio-generation` | All, daemon | Disables speech synthesis, document narration, music and sound effects. Configured transcription stays available. |
 | `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `skill_status`, `load_skill`, `unload_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |

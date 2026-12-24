@@ -104,6 +104,7 @@ class GaiaAgentConfig:
     enable_filesystem: bool = True
     enable_scratchpad: bool = True
     enable_sd_tools: bool = True
+    enable_3d_tools: bool = False
     enable_audio_generation_tools: bool = True
     step_list: bool = True
     developer_mode: Optional[bool] = None
@@ -124,6 +125,7 @@ class GaiaAgentConfig:
             "enable_filesystem",
             "enable_scratchpad",
             "enable_sd_tools",
+            "enable_3d_tools",
             "enable_audio_generation_tools",
             "step_list",
             "enable_skills",
@@ -230,6 +232,7 @@ class GaiaAgentConfig:
             ("--no-scratchpad", not self.enable_scratchpad),
             ("--no-step-list", not self.step_list),
             ("--no-image-generation", not self.enable_sd_tools),
+            ("--enable-3d-tools", self.enable_3d_tools),
             ("--no-audio-generation", not self.enable_audio_generation_tools),
             ("--no-documents", not self.enable_documents),
             ("--no-vision", not self.enable_vision),

@@ -124,6 +124,7 @@ class HarnessSettings(models._Strict):
     scratchpad: Optional[bool] = None
     step_list: Optional[bool] = None
     image_generation: Optional[bool] = None
+    mesh_generation: Optional[bool] = None
     audio_generation: Optional[bool] = None
     max_helpers: Optional[int]
     ctx_size: int

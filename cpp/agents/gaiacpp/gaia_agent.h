@@ -92,6 +92,7 @@ public:
         bool localTranscription = false;  // require a downloaded model on this PC
         std::string audioBaseUrl;    // empty = the agent's endpoint
         bool audioGeneration = true; // Lemonade music and sound effects
+        bool enable3dTools = false;  // requires a local TRELLIS model and enabled image tools
         bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
         std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
         bool desktop = false;        // interactive desktop tools require approval each time

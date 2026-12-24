@@ -1948,6 +1948,7 @@ void GaiaAgent::registerTools() {
             };
         }
         m.enableImageTools = options_.imageTools;
+        m.enable3dTools = options_.enable3dTools;
         m.enableAudioGeneration = options_.audioGeneration;
         m.cancelled = [this] { return isCancelled(); };
         m.holdModel = [this](const std::string& model) -> std::shared_ptr<void> {

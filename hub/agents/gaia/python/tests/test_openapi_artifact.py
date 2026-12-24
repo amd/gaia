@@ -216,6 +216,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         scratchpad=True,
         step_list=True,
         image_generation=True,
+        mesh_generation=False,
         audio_generation=True,
         max_helpers=None,
         ctx_size=8192,
@@ -249,6 +250,7 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         "scratchpad",
         "step_list",
         "image_generation",
+        "mesh_generation",
         "audio_generation",
     ):
         del legacy[field]

@@ -40,6 +40,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--deny-gated": False,
     "--effort": True,
     "--embedding-model": True,
+    "--enable-3d-tools": False,
     "--feature-tier": True,
     "--image-model": True,
     "--index": True,

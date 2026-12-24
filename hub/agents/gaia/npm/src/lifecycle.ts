@@ -104,6 +104,7 @@ export interface VersionResponse {
     scratchpad?: boolean;
     step_list?: boolean;
     image_generation?: boolean;
+    mesh_generation?: boolean;
     audio_generation?: boolean;
     max_helpers?: number | null;
     ctx_size?: number;

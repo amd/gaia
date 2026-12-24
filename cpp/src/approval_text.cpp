@@ -302,6 +302,11 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         const std::string to = one("output_path");
         return to.empty() ? "Generate speech" : "Save speech to " + to;
     }
+    if (tool == "generate_3d_model") {
+        const auto model = one("model");
+        return "Read " + one("image_path") + " and save a GLB model with local " +
+               (model.empty() ? "TRELLIS-3D" : model);
+    }
     if (tool == "generate_image" || tool == "generate_music" || tool == "generate_sound_effect") {
         const std::string to = one(tool == "generate_image" ? "output_path" : "save_to");
         const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);

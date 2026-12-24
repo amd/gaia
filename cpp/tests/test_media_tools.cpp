@@ -10,6 +10,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <thread>
 
@@ -22,13 +23,24 @@ namespace fs = std::filesystem;
 
 namespace {
 
+std::string meshFixture() {
+    // A GLB 2.0 header followed by one aligned JSON chunk.
+    std::string body = R"({"asset":{"version":"2.0"}})";
+    while (body.size() % 4) body.push_back(' ');
+    const auto word = [](size_t v) { return std::string(1, static_cast<char>(v)) + std::string(3, '\0'); };
+    return "glTF" + word(2) + word(20 + body.size()) + word(body.size()) + "JSON" + body;
+}
+
 struct MediaServer {
     httplib::Server srv;
     std::thread t;
     int port = 0;
     std::string lastModel, lastFileName, lastFileType, lastAuth, lastFormat;
     size_t lastFileSize = 0;
-    MediaServer(std::string catalog = "", std::string response = R"({"text":"hello from the meeting"})") {
+    std::atomic<int> meshPosts{0};
+    std::atomic<bool> releaseMesh{false};
+    MediaServer(std::string catalog = "", std::string response = R"({"text":"hello from the meeting"})",
+                std::string mesh = "") {
         srv.Get("/api/v1/models", [catalog](const httplib::Request&, httplib::Response& res) {
             res.set_content(catalog, "application/json");
         });
@@ -41,6 +53,29 @@ struct MediaServer {
             lastFileType = f.content_type;
             lastFileSize = f.content.size();
             res.set_content(response, "application/json");
+        });
+        srv.Post("/api/v1/3d/generations", [this, mesh](const httplib::Request& req, httplib::Response& res) {
+            ++meshPosts;
+            EXPECT_EQ(req.get_header_value("Authorization"), "Bearer test-key");
+            const auto request = json::parse(req.body);
+            EXPECT_EQ(request["model"], "TRELLIS-3D");
+            EXPECT_EQ(request["resolution"], 512);
+            EXPECT_EQ(request["bg_removal"], "threshold");
+            EXPECT_EQ(request["seed"], 42);
+            EXPECT_EQ(request["image"], "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a8kAAAAASUVORK5CYII=");
+            if (mesh == "interrupted") {
+                EXPECT_TRUE(testsupport::waitUntil([this] { return releaseMesh.load(); }, "mesh cancellation"));
+            }
+            if (mesh == "unauthorized") {
+                res.status = 401;
+                res.set_content("reflected test-key", "text/plain");
+                return;
+            }
+            auto reply = meshFixture();
+            if (mesh == "truncated") reply.pop_back();
+            if (mesh == "corrupt") reply[20] = 'x';
+            if (mesh == "old") reply[reply.find("2.0")] = '1';
+            res.set_content(reply, "model/gltf-binary");
         });
         srv.Post("/api/v1/images/generations", [this](const httplib::Request& req, httplib::Response& res) {
             lastModel = json::parse(req.body).value("model", "");
@@ -83,6 +118,96 @@ TEST(MediaToolsTest, RegisteredOnlyWhenConfigured) {
     EXPECT_FALSE(reg.hasTool("text_to_speech"));
     EXPECT_FALSE(reg.hasTool("generate_sound_effect"));
     EXPECT_FALSE(reg.hasTool("list_audio_generation_models"));
+}
+
+TEST(MediaToolsTest, OnlyApprovedInstalledLocalMeshModelsReceiveTheImage) {
+    testsupport::ScopedHome home;
+    const auto source = home.path() / "sample.png";
+    const auto out = home.path() / "models";
+    const auto png = MediaTools::base64Decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a8kAAAAASUVORK5CYII=");
+    std::ofstream(source, std::ios::binary) << png;
+    const auto args = json{{"image_path", "~/sample.png"}};
+    for (const std::string mode : {"off", "no-images", "deny", "blocked", "missing", "unknown", "remote", "hosted",
+                                   "wrong-type", "ambiguous", "cancelled", "cancel-on-acquire", "unauthorized",
+                                   "truncated", "corrupt", "old", "interrupted", "local"}) {
+        SCOPED_TRACE(mode);
+        const json entry = {{"id", mode == "unknown" ? "other" : "TRELLIS-3D"}, {"downloaded", mode != "missing"},
+                            {"labels", mode == "wrong-type" ? json::array({"chat"}) : json::array({"3d"})},
+                            {"recipe", mode == "hosted" ? "cloud" : mode == "wrong-type" ? "llamacpp" : "trellis"}};
+        auto catalog = json::array({entry});
+        if (mode == "ambiguous") {
+            catalog.push_back({{"id", "TRELLIS-3D"}, {"downloaded", true}, {"recipe", "cloud"}, {"labels", {"3d"}}});
+        }
+        MediaServer server(json{{"data", catalog}}.dump(), "{}", mode);
+        ToolRegistry tools;
+        MediaToolsOptions o;
+        o.enable3dTools = mode != "off";
+        o.enableImageTools = mode != "no-images";
+        o.chatEndpoint = [&] {
+            return MediaEndpoint{mode == "remote" ? "https://example.invalid" : server.url(), "test-key"};
+        };
+        o.imageOutputDir = [&] { return out.u8string(); };
+        o.checkDocument = [&](const std::string& file) -> std::string {
+            EXPECT_EQ(fs::u8path(file), source);
+            return mode == "blocked" ? "not granted" : "";
+        };
+        auto slot = std::make_shared<int>(0);
+        bool cancelled = false;
+        o.cancelled = [&] {
+            if (cancelled) return true;
+            if (mode != "interrupted" || !server.meshPosts.load()) return false;
+            EXPECT_GT(slot.use_count(), 1);
+            return true;
+        };
+        o.holdModel = [&](const std::string& id) -> std::shared_ptr<void> {
+            EXPECT_EQ(id, "TRELLIS-3D");
+            cancelled = mode == "cancel-on-acquire";
+            return mode == "cancelled" ? nullptr : slot;
+        };
+        MediaTools::registerAll(tools, o);
+        if (mode == "off" || mode == "no-images") {
+            EXPECT_FALSE(tools.hasTool("generate_3d_model"));
+            continue;
+        }
+        int approvals = 0;
+        tools.setConfirmCallback([&](const std::string& name, const json& input) {
+            ++approvals;
+            EXPECT_EQ(name, "generate_3d_model");
+            EXPECT_EQ(input.at("image_path"), "~/sample.png");
+            return mode == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto result = tools.executeTool("generate_3d_model", args);
+        server.releaseMesh = true;
+        EXPECT_TRUE(testsupport::waitUntil([&] { return slot.use_count() == 1; }, "mesh model release"));
+        EXPECT_EQ(approvals, 1);
+        EXPECT_EQ(result.dump().find("test-key"), std::string::npos);
+        const bool sent = mode == "local" || mode == "unauthorized" || mode == "truncated" ||
+                          mode == "corrupt" || mode == "old" || mode == "interrupted";
+        EXPECT_EQ(server.meshPosts.load(), sent ? 1 : 0);
+        if (mode != "local") {
+            EXPECT_EQ(result["status"], mode == "deny" ? "denied" : "error") << result;
+            EXPECT_FALSE(fs::exists(out));
+            if (mode == "unauthorized") EXPECT_NE(result.dump().find("LEMONADE_API_KEY"), std::string::npos);
+            continue;
+        }
+        ASSERT_EQ(result["status"], "success") << result;
+        EXPECT_EQ(result["format"], "glb");
+        const auto target = fs::u8path(result.at("model_path").get<std::string>());
+        EXPECT_EQ(target.parent_path(), fs::canonical(out));
+        EXPECT_EQ(target.extension(), ".glb");
+        std::ifstream input(target, std::ios::binary);
+        const std::string saved{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+        EXPECT_EQ(saved, meshFixture());
+        EXPECT_EQ(result["bytes"], saved.size());
+        for (const auto& file : fs::directory_iterator(out)) EXPECT_EQ(file.path(), target);
+        for (const auto& bad : {json{{"resolution", 513}}, json{{"seed", 1.5}}, json{{"bg_removal", "anything"}}}) {
+            auto changed = args;
+            changed.update(bad);
+            EXPECT_EQ(tools.executeTool("generate_3d_model", changed)["status"], "error");
+        }
+        EXPECT_EQ(server.meshPosts.load(), 1);
+    }
 }
 
 TEST(MediaToolsTest, LocalTranscriptionChecksTheModelBeforeSendingAnyRecording) {

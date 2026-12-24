@@ -40,6 +40,7 @@ struct SidecarOptions {
     bool noScratchpad = false;
     bool noStepList = false;
     bool noImageGeneration = false;
+    bool enable3dTools = false;
     bool noAudioGeneration = false;
     bool noMedia = false;
     std::string transcribeModel, imageModel;

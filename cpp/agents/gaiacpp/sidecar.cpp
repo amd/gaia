@@ -1122,6 +1122,7 @@ private:
         o.scratchpad = !opts_.noScratchpad;
         o.audioGeneration = !opts_.noMedia && !opts_.noAudioGeneration;
         o.imageTools = !opts_.noMedia && !opts_.noImageGeneration;
+        o.enable3dTools = o.imageTools && opts_.enable3dTools;
         if (o.imageTools) o.imageModel = opts_.imageModel;
         if (!opts_.noMedia) {
             o.transcribeModel = opts_.transcribeModel;
@@ -2059,6 +2060,7 @@ private:
                 {"scratchpad", !opts_.noScratchpad},
                 {"step_list", !opts_.noStepList},
                 {"image_generation", !opts_.noMedia && !opts_.noImageGeneration},
+                {"mesh_generation", opts_.enable3dTools && !opts_.noMedia && !opts_.noImageGeneration},
                 {"audio_generation", !opts_.noMedia && !opts_.noAudioGeneration},
                 {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
                 {"ctx_size", opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize}};

@@ -440,6 +440,14 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "make a 3D model of sample.png",
+        "tool_calls": [
+            {"name": "generate_3d_model", "arguments": {"image_path": "sample.png"}}
+        ],
+        "then": "Checked the mesh.",
+        "echo_results": True,
+    },
+    {
         "when": "narrate a greeting",
         "tool_calls": [
             {"name": "text_to_speech", "arguments": {"text": "Welcome to GAIA."}}
@@ -568,6 +576,8 @@ def model_server(tmp_path_factory, export_source, download_server):
                 "--script",
                 str(script),
                 "--catalog",
+                "--model",
+                "TRELLIS-3D",
                 "--model",
                 "kokoro-v1",
                 "--model",
@@ -2542,6 +2552,75 @@ def test_sdk_scopes_native_media_and_helpers(pc):
             "transcribe_audio",
             "analyze_image",
         } <= tools.keys()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"enable_3d_tools": True, "enable_media": False},
+        {"enable_3d_tools": True, "enable_sd_tools": False},
+    ],
+)
+def test_sdk_mesh_stays_hidden_without_both_permissions(pc, options):
+    import gaiapy
+
+    work, common = pc
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        feature_tier="full",
+        **options,
+    ) as agent:
+        assert "generate_3d_model" not in agent.get_tools_info()
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_sdk_mesh_saves_a_glb_only_when_approved(pc, decision):
+    import base64
+
+    import gaiapy
+
+    work, common = pc
+    image = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a8kAAAAASUVORK5CYII="
+    )
+    (work / "sample.png").write_bytes(image)
+    prompts = []
+
+    def confirm(event):
+        prompts.append(event)
+        return decision
+
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        enable_memory=False,
+        enable_3d_tools=True,
+        feature_tier="full",
+        on_confirmation=confirm,
+    ) as agent:
+        assert "generate_3d_model" in agent.get_tools_info()
+        answer = agent.process_query(
+            "make a 3D model of sample.png", timeout=60, trace=True
+        )
+        assert len(prompts) == 1, (prompts, answer)
+        assert "sample.png" in str(prompts[0])
+        assert (work / "sample.png").read_bytes() == image
+        out = Path(common["env"]["GAIA_HOME"]) / "cache/sd/images"
+        files = list(out.glob("*.glb"))
+        assert not list(out.glob("*.part"))
+        if decision == "deny":
+            assert not files
+            return
+        assert len(files) == 1, answer
+        mesh = files[0].read_bytes()
+        assert mesh[:4] == b"glTF" and int.from_bytes(mesh[8:12], "little") == len(mesh)
+        assert json.loads(mesh[20:])["asset"]["version"] == "2.0"
 
 
 @pytest.mark.parametrize(
