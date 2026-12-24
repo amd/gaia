@@ -8,6 +8,9 @@
 #include <string>
 #include <thread>
 
+#include <gaia/security.h>
+#include <gaia/utf8.h>
+
 #include "bash_tools.h"
 #include "path_utils.h"
 
@@ -56,6 +59,16 @@ std::string waitCommandAsRun(const json& args) {
     const auto dir = args.find("working_directory");
     const std::string directory = dir != args.end() && dir->is_string() ? paths::expandUser(dir->get<std::string>()) : "";
     return directory.empty() ? command : "cd " + singleQuoted(directory) + " && " + command;
+}
+
+std::string onceOnlyWaitRefusal(const json& args) {
+    const auto command = args.find("command");
+    if (command == args.end() || !command->is_string()) return "";
+    const std::string text = command->get<std::string>();
+    if (!approvedOneTimeOnly(text, !BashTools::detectShell().empty())) return "";
+    return "Not run: `" + utf8Clip(text, 200) + "` needs the user's approval each time it runs, so it "
+           "can't be polled. Run it once with bash_execute instead, or wait on a plain check such as "
+           "`test -f <file>` or `curl -sf <url>`.";
 }
 
 ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cancelled) {
