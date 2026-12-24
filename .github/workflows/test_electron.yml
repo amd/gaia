@@ -16,6 +16,7 @@ on:
       # Repo files the Electron and Agent UI tests read outside their own trees.
       - 'tests/fixtures/browser_pane/**'
       - 'tests/fixtures/webui/**'
+      - 'eval/ux_gates.json'
       - 'src/gaia/ui/__init__.py'
       - 'src/gaia/ui/server.py'
       - 'tests/fixtures/skill_command_cases.json'
@@ -43,6 +44,7 @@ on:
       - 'tests/electron/**'
       - 'tests/fixtures/browser_pane/**'
       - 'tests/fixtures/webui/**'
+      - 'eval/ux_gates.json'
       - 'src/gaia/ui/__init__.py'
       - 'src/gaia/ui/server.py'
       - 'tests/fixtures/skill_command_cases.json'
@@ -240,6 +242,12 @@ jobs:
         working-directory: src/gaia/apps/webui
         run: |
           npm run test:scroll
+
+      - name: Check that long chats stay responsive
+        if: runner.os == 'Linux'
+        working-directory: src/gaia/apps/webui
+        run: |
+          npm run perf:gate
 
   test-apps-integration:
     name: Test Apps Integration
