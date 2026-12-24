@@ -29,6 +29,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <thread>
 #include <deque>
@@ -820,6 +821,20 @@ std::string reasoningTail(const std::string& text, size_t keep) {
     return text.substr(from);
 }
 
+/// Seconds a hosted model's stream may send nothing: GAIA_LLM_STREAM_IDLE_TIMEOUT, as the Python agent reads it.
+int hostedSilenceSec() {
+    constexpr double kDefault = 120;
+    const std::string raw = detail::trim(getEnvVar("GAIA_LLM_STREAM_IDLE_TIMEOUT"));
+    if (raw.empty()) return static_cast<int>(kDefault);
+    char* end = nullptr;
+    const double seconds = std::strtod(raw.c_str(), &end);
+    if (*end != '\0' || !std::isfinite(seconds) || seconds <= 0) {
+        throw std::runtime_error("GAIA_LLM_STREAM_IDLE_TIMEOUT must be a number of seconds greater than 0, got \"" + raw +
+                                 "\". Unset it to use the default (120).");
+    }
+    return static_cast<int>(std::ceil((std::min)(seconds, static_cast<double>(LEMONADE_REQUEST_TIMEOUT))));
+}
+
 /// The model server lists no model by this name, so no load or download can start.
 struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -981,7 +996,11 @@ const RelayedFault* relayedFault(const std::exception& e) {
         {"problem with the local ssl certificate", kReplyProviderInsecure, 0},
         {"failed writing received data", kReplyCutOff, 0},  // our own side hung up
         {"", kReplyProviderFailed, -1}};
-    const std::string text = detail::lowerAscii(relayedText(e));
+    std::string text = detail::lowerAscii(relayedText(e));
+    // GAIA's own wait for the stream ran out: the same fault, seen from this side.
+    if (const auto* http = dynamic_cast<const HttpError*>(&e); http && http->transport() == TransportFailure::Timeout) {
+        text = kCurlMark + "timeout was reached";
+    }
     const size_t at = text.find(kCurlMark);
     if (at == std::string::npos) return nullptr;
     for (const auto& fault : kFaults) {
@@ -1353,6 +1372,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
     }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
+    // Silence from a hosted model means it is stuck; a local one can be reading a long prompt.
+    const bool hosted = runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty() || !resolveCloudProvider(cfg).empty();
+    const int silenceSec = cfg.streaming && hosted ? hostedSilenceSec() : 0;
 
     // ---- Streaming path ----
     if (cfg.streaming) {
@@ -1464,7 +1486,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
-                timeoutSec
+                timeoutSec,
+                silenceSec
             );
         } catch (const std::exception& e) {
             if (pastCallCutoff() && !cancelRequested()) {
@@ -4315,11 +4338,13 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
     if (!who.empty()) {
         // The provider's own address: the connection that broke was the one to it.
         const auto* http = dynamic_cast<const HttpError*>(&e);
-        if (!http || (http->transport() != TransportFailure::Dropped &&
-                      http->transport() != TransportFailure::EndedEarly)) {
+        const TransportFailure failure = http ? http->transport() : TransportFailure::None;
+        if (failure != TransportFailure::Dropped && failure != TransportFailure::EndedEarly &&
+            failure != TransportFailure::Timeout) {
             return "";
         }
         if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
+        if (failure == TransportFailure::Timeout) return who + kReplyProviderSlow;
     } else {
         const RelayedFault* fault = relayedFault(e);
         if (!fault) return "";
