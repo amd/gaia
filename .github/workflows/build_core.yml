@@ -154,8 +154,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Node 25+ Linux x64 binaries dynamically link against libatomic.so.1.
           dnf install -y --setopt=install_weak_deps=False \
-            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils
+            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils libatomic
           ln -sf /usr/bin/python3.12 /usr/local/bin/python
           echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
           echo "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" >> "$GITHUB_PATH"
@@ -205,7 +206,7 @@ jobs:
         if: steps.want.outputs.build == 'true'
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
@@ -218,7 +219,6 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           set -euo pipefail
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break

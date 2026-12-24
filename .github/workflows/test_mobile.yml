@@ -48,10 +48,9 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       # Type-checking follows @webui imports into the Agent UI, which resolves its own packages.
-      # npm 11 writes both lockfiles; Node 22 bundles npm 10.
       - name: Install Agent UI dependencies
         working-directory: src/gaia/apps/webui
         run: npx -y npm@11 ci

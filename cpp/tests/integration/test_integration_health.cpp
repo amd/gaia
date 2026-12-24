@@ -49,7 +49,7 @@ static std::string toLower(std::string s) {
     return s;
 }
 
-static gaia::AgentConfig healthTestConfig(int maxSteps = 3) {
+static gaia::AgentConfig healthTestConfig(int maxSteps = 5) {
     gaia::AgentConfig cfg;
     cfg.baseUrl    = testBaseUrl();
     cfg.modelId    = testModel();
@@ -74,7 +74,7 @@ static constexpr const char* kDisk =
 
 class HealthTestAgent : public gaia::Agent {
 public:
-    explicit HealthTestAgent(int maxSteps = 3)
+    explicit HealthTestAgent(int maxSteps = 5)
         : Agent(healthTestConfig(maxSteps)) {
         init();
 
@@ -100,6 +100,9 @@ public:
         if (!ok) {
             throw std::runtime_error("Failed to connect to Windows MCP server (uvx windows-mcp)");
         }
+
+        // Keep only the diagnostic tool, even if the server offers more.
+        toolRegistry().allowOnlyTools({"mcp_windows_PowerShell"});
     }
 
     ~HealthTestAgent() override {
@@ -161,10 +164,8 @@ TEST_F(IntegrationHealthTest, CheckMemory) {
     EXPECT_TRUE(measured("TotalVisibleMemorySize", answer)) << answer;
     EXPECT_FALSE(answer.empty()) << "Expected non-empty response";
     std::string lower = toLower(answer);
-    bool hasMemInfo = lower.find("gb") != std::string::npos
-                   || lower.find("memory") != std::string::npos
-                   || lower.find("ram") != std::string::npos;
-    EXPECT_TRUE(hasMemInfo) << "Expected memory info in answer, got: " << answer;
+    bool hasMemInfo = std::regex_search(lower, std::regex(R"(\d\W{0,6}ki?b\b)"));
+    EXPECT_TRUE(hasMemInfo) << "Expected a memory size in KiB in answer, got: " << answer;
 }
 
 TEST_F(IntegrationHealthTest, CheckCpu) {
@@ -177,13 +178,8 @@ TEST_F(IntegrationHealthTest, CheckCpu) {
     EXPECT_TRUE(measured("NumberOfCores", answer)) << answer;
     EXPECT_FALSE(answer.empty()) << "Expected non-empty response";
     std::string lower = toLower(answer);
-    bool hasCpuInfo = lower.find("core") != std::string::npos
-                   || lower.find("processor") != std::string::npos
-                   || lower.find("cpu") != std::string::npos
-                   || lower.find("amd") != std::string::npos
-                   || lower.find("intel") != std::string::npos
-                   || lower.find("ryzen") != std::string::npos;
-    EXPECT_TRUE(hasCpuInfo) << "Expected CPU info in answer, got: " << answer;
+    bool hasCoreCount = std::regex_search(lower, std::regex(R"(\d\W{1,6}(\w+\W+)?cores?|cores?\W{1,6}\d)"));
+    EXPECT_TRUE(hasCoreCount) << "Expected a core count in answer, got: " << answer;
 }
 
 TEST_F(IntegrationHealthTest, CheckDisk) {

@@ -23,9 +23,8 @@ test_base_keyring_dep.py (#1621).
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
-SETUP_PY = Path(__file__).resolve().parents[2] / "setup.py"
+from tests.unit.packaging_helpers import SETUP_PY, parse_extra
 
 # Single source of truth for the expected range. Update this constant and
 # setup.py's requirement/comment together when supporting another major.
@@ -39,30 +38,6 @@ _PORT_INSTRUCTION = (
 )
 
 
-def _parse_extra(name: str) -> list[str]:
-    """Extract the requirement strings from a named extras_require block.
-
-    Walks the file line by line so brackets that appear inside ``# comments``
-    don't confuse a naive non-greedy regex match.
-    """
-    lines = SETUP_PY.read_text(encoding="utf-8").splitlines()
-    in_block = False
-    body: list[str] = []
-    for raw in lines:
-        stripped = raw.strip()
-        if not in_block:
-            if re.match(rf'"{re.escape(name)}"\s*:\s*\[', stripped):
-                in_block = True
-            continue
-        if stripped.startswith("]"):
-            break
-        if stripped.startswith("#"):
-            continue
-        body.append(raw)
-    assert in_block, f'Could not find "{name}" extra in setup.py extras_require'
-    return re.findall(r'"([^"]+)"', "\n".join(body))
-
-
 def _pin_and_preceding_comment(name: str, pin_prefix: str) -> tuple[str, str]:
     """Return ``(pin_requirement_string, comment_text_directly_above_it)``.
 
@@ -70,8 +45,8 @@ def _pin_and_preceding_comment(name: str, pin_prefix: str) -> tuple[str, str]:
     ``pin_prefix`` inside the ``extras_require[name]`` block, then walks
     backward collecting the contiguous run of ``# ...`` comment lines
     immediately above it (stopping at the first non-comment line). Mirrors
-    ``_parse_extra``'s line-walking style, but keeps the comment text that
-    ``_parse_extra`` deliberately discards.
+    ``parse_extra``'s line-walking style, but keeps the comment text that
+    ``parse_extra`` deliberately discards.
     """
     lines = SETUP_PY.read_text(encoding="utf-8").splitlines()
     in_block = False
@@ -117,7 +92,7 @@ def test_mcp_extra_supports_2_x() -> None:
     claims to describe it), so a contradiction between the two can't hide
     behind a comment nobody re-checked.
     """
-    mcp_reqs = _parse_extra("mcp")
+    mcp_reqs = parse_extra("mcp")
     assert EXPECTED_MCP_PIN in mcp_reqs, (
         f'#2940: setup.py\'s "mcp" extras_require block does not pin '
         f'"{EXPECTED_MCP_PIN}". ' + _PORT_INSTRUCTION + "\n"

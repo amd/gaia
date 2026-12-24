@@ -58,12 +58,31 @@ private:
     size_t bytes_ = 0;
 };
 
+/// How long searches wait for a site that turned them away to answer again. The searches sharing
+/// one of these share its time, so many in one answer don't each wait the whole of it.
+struct GAIA_API SearchPatience {
+    static constexpr std::chrono::milliseconds kDefault{11 * 60 * 1000};  // tries after 1, 3, 6 and 10 minutes
+
+    explicit SearchPatience(std::chrono::milliseconds limit = kDefault,
+                            std::function<void(const std::string& message)> onWait = nullptr)
+        : total(limit), left(limit), progress(std::move(onWait)) {}
+
+    /// Start over with the whole time, for a new turn.
+    void refill() { left = total; }
+
+    std::chrono::milliseconds total;
+    std::chrono::milliseconds left;
+    bool eachSearch = false;  // every search gets the whole time: a host with no turns
+    std::function<void(const std::string& message)> progress;  // told what is being waited for
+};
+
 class GAIA_API WebTools {
 public:
     /// With a cache, a page is fetched once until the cache is cleared.
-    /// `userText` is passed to openUrl.
+    /// `userText` is passed to openUrl, `patience` to webSearch.
     static void registerAll(ToolRegistry& registry, std::shared_ptr<WebPageCache> cache = nullptr,
-                            std::function<std::string()> userText = nullptr);
+                            std::function<std::string()> userText = nullptr,
+                            std::shared_ptr<SearchPatience> patience = nullptr);
 
     /// web_fetch: GET an http(s) URL and return its text (HTML reduced to text).
     /// Redirects are followed by hand (at most 5), and every hop that resolves
@@ -98,14 +117,14 @@ public:
     /// count. "" if none.
     static std::string forwardedUrl(const std::string& url);
 
-    /// web_search: query DuckDuckGo (html endpoint, falling back to lite on
-    /// rate-limit/bot-check responses) and return structured results
-    /// ({title, url, snippet}). Both endpoints share one kTimeLimitSec. Once DuckDuckGo
-    /// turns a search away, Tavily, Brave Search or SearXNG is asked only when the user set
-    /// its key or URL (TAVILY_API_KEY, BRAVE_API_KEY or their Settings > Connectors entry,
-    /// SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
+    /// web_search: query DuckDuckGo and return structured results ({title, url, snippet}). A
+    /// search turned away waits and asks again, a minute later and then less often, until it is answered, stopped or
+    /// out of `patience` (null: each search has its own). Searches are spaced
+    /// out, across every GAIA run on the PC. Before waiting out a refusal, Tavily, Brave
+    /// Search or SearXNG is asked, only when the user set its key or URL (TAVILY_API_KEY,
+    /// BRAVE_API_KEY or their Settings > Connectors entry, SEARXNG_URL). A search that succeeded is reused for five minutes. Policy: ALLOW (matches
     /// Full-featured search_web; still refused when internet-off or --no-web is active).
-    static ToolInfo webSearch();
+    static ToolInfo webSearch(std::shared_ptr<SearchPatience> patience = nullptr);
 
     /// Starts the default browser on a URL; false when none could be started.
     using UrlOpener = std::function<bool(const std::string& url)>;
@@ -141,6 +160,17 @@ public:
 
     /// Tests: replace kTimeLimitSec; zero restores it.
     static void setTimeLimitForTests(std::chrono::milliseconds limit);
+
+    /// Keep how long a search site is left alone after it turned a search away in this file, so the
+    /// next process waits too instead of asking again. "" (the default) keeps it in memory only.
+    static void setSearchStateFile(const std::string& path);
+
+    /// Tests: replace the seconds between two tries of a search that was turned away; -1 restores them.
+    static void setSearchRetryForTests(std::chrono::milliseconds gap);
+
+    /// Tests: space the searches of every site this far apart; below 0
+    /// restores the default, which spaces DuckDuckGo's only.
+    static void setSearchIntervalForTests(std::chrono::milliseconds interval);
 
     /// Tests: forget every search provider that turned a search away, and every search remembered.
     static void resetSearchCooldownsForTests();
@@ -185,7 +215,7 @@ public:
 
 private:
     static json doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache);
-    static json doWebSearch(const json& args);
+    static json doWebSearch(const json& args, SearchPatience& patience);
     static json doOpenUrl(const json& args, const UrlOpener& opener);
 };
 

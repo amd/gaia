@@ -1104,6 +1104,15 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     return result;
 }
 
+bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {
+    // Only Lemonade's own API can load a model.
+    if (baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    // A larger loaded window serves the request; reloading would evict another client's model.
+    if (ctxSize == 0 || loadedCtx >= ctxSize) return false;
+    // The user's own server keeps whatever window its owner loaded the model at.
+    return !usersServer_ || (loadedCtx > 0 && loadedCtx < reloadBelowWindow_);
+}
+
 void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize) {
     std::string effectiveModel = modelName.empty() ? model_ : modelName;
     int effectiveCtx = (ctxSize < 0) ? contextSize_ : ctxSize;
@@ -1141,9 +1150,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         recipeModel_ = effectiveModel;
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
-        // A larger loaded window serves the request; reloading would evict another client's model.
-        // The user's own server keeps whatever window its owner loaded the model at.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
+        if (cloud || !wouldReload(loadedCtx, effectiveCtx)) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
