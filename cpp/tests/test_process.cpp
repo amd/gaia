@@ -2073,3 +2073,68 @@ TEST_F(ShellSessionTest, PersistentShellSurvivesShadowedCommandAliasAndReadonlyV
         EXPECT_NE(after.stdout_output.find("after_ok"), std::string::npos) << after.stdout_output;
     }
 }
+
+TEST_F(ShellSessionTest, PersistentShellPicksUpParentPathAndEnvChanges) {
+    testsupport::EnvGuard pathGuard("PATH");
+    testsupport::EnvGuard dropGuard("GAIA_PARENT_DROP_TEST");
+    dropGuard.set("present_before");
+    const std::string origPath = std::getenv("PATH") ? std::getenv("PATH") : "";
+    const fs::path addedBin = dirB_ / "new_bin";
+    fs::create_directories(addedBin);
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        dropGuard.set("present_before");
+        pathGuard.set(origPath);
+        ShellSession session(dirA_.u8string(), shell);
+        const auto pid1 = session.run("export GAIA_KEEP_ME=still_here; echo \"$$:$GAIA_PARENT_DROP_TEST\"", 5000);
+        ASSERT_EQ(pid1.exitCode, 0) << shell;
+        EXPECT_NE(pid1.stdout_output.find(":present_before"), std::string::npos);
+        const std::string firstPid = pid1.stdout_output.substr(0, pid1.stdout_output.find(':'));
+
+#ifdef _WIN32
+        const std::string sep = ";";
+#else
+        const std::string sep = ":";
+#endif
+        pathGuard.set(addedBin.string() + sep + origPath);
+        dropGuard.clear();
+
+        const auto after = session.run("echo \"$$:$GAIA_KEEP_ME:${GAIA_PARENT_DROP_TEST-gone}:$PATH\"", 5000);
+        ASSERT_EQ(after.exitCode, 0) << shell << ": " << after.stderr_output;
+        EXPECT_NE(after.stdout_output.find(":still_here:gone:"), std::string::npos) << after.stdout_output;
+        EXPECT_NE(after.stdout_output.find("new_bin"), std::string::npos) << after.stdout_output;
+        EXPECT_EQ(after.stdout_output.find(firstPid + ":"), std::string::npos)
+            << "expected respawn after parent env change";
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellBadShellPathReportsError) {
+#ifndef _WIN32
+    ShellSession session(dirA_.u8string(), "/no/such/gaia_shell_xyz");
+    const auto r = session.run("echo hi", 5000);
+    EXPECT_EQ(r.exitCode, 127);
+    EXPECT_NE(r.stderr_output.find("failed to exec shell"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("/no/such/gaia_shell_xyz"), std::string::npos) << r.stderr_output;
+#else
+    GTEST_SKIP() << "POSIX exec error-reporting check";
+#endif
+}
+
+TEST_F(ShellSessionTest, PersistentShellTimeoutEndsEarlierBackgroundJob) {
+#ifndef _WIN32
+    ShellSession session(dirA_.u8string());
+    const auto started = session.run("sleep 60 >/dev/null 2>&1 & echo PID=$!", 5000);
+    ASSERT_EQ(started.exitCode, 0) << started.stderr_output;
+    const size_t pos = started.stdout_output.find("PID=");
+    ASSERT_NE(pos, std::string::npos) << started.stdout_output;
+    const pid_t bgPid = static_cast<pid_t>(std::atoi(started.stdout_output.c_str() + pos + 4));
+    ASSERT_GT(bgPid, 0);
+
+    const auto timedOut = session.run("sleep 60", 500);
+    EXPECT_TRUE(timedOut.timedOut);
+    EXPECT_TRUE(testsupport::waitUntil([&] { return kill(bgPid, 0) != 0; },
+                                       "earlier background job to end on later timeout"));
+#else
+    GTEST_SKIP() << "POSIX form of the shared-shell timeout contract";
+#endif
+}

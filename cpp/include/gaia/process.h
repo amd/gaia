@@ -219,6 +219,15 @@ public:
 /// a fresh shell on the next call. `reset()` also closes the live shell so
 /// functions, aliases and unexported variables are discarded. Windows without a
 /// POSIX shell still runs each command as a one-shot cmd.exe batch script.
+/// If the parent process updates its environment (for example after installing
+/// a CLI tool and refreshing `PATH`), the next `run()` respawns the shell so
+/// it inherits the change while keeping unaffected session overrides and `cwd`.
+/// Background jobs started with `&` share the live shell's process group
+/// (POSIX) or job (Windows), so a timeout or cancel on a later command ends
+/// them too. While idle, nobody reads the shell's output pipes, so a chatty
+/// background job should redirect its stdout/stderr to a file or `/dev/null`
+/// (otherwise it stalls once the pipe buffer fills, and up to 256 KB written
+/// while idle is discarded before the next command).
 ///
 /// Windows without a POSIX shell: commands run as a cmd.exe batch script,
 /// because keeping `cd` and `set` requires running in the same interpreter and

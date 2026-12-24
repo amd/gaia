@@ -72,7 +72,10 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "Commands start in the task folder, so relative paths need no 'cd' to it "
         "first. A 'cd' or an exported variable stays in effect for later "
         "commands; the current directory is returned as cwd, and a note says "
-        "when it is not the task folder. On Windows without a POSIX shell, "
+        "when it is not the task folder. Background jobs started with & share "
+        "this shell: redirect their stdout/stderr to a file or /dev/null so "
+        "they don't stall while idle, and a timeout or cancel on a later "
+        "command ends them too. On Windows without a POSIX shell, "
         "commands run as a cmd.exe script, so write a for-loop variable as %%i "
         "rather than %i. Very long output keeps its start and its end, with a "
         "line between them saying how much was left out. A command gets " +

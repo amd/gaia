@@ -1699,6 +1699,12 @@ struct PersistentShell {
         long maxFd = sysconf(_SC_OPEN_MAX);
         if (maxFd < 0 || maxFd > 65536) maxFd = 65536;
 
+        // Build command and error message before fork(): the child may only make async-signal-safe calls.
+        const bool useShWrapper = shellPath.find_first_of(" \t") != std::string::npos;
+        const std::string execCmd =
+            useShWrapper ? ("exec " + shellPath + " -c " + posixQuote(bootstrap)) : std::string();
+        const std::string execErr = "ShellSession: failed to exec shell '" + shellPath + "'\n";
+
         const pid_t child = fork();
         if (child < 0) {
             errOut = "ShellSession: fork failed: " + std::string(strerror(errno));
@@ -1719,12 +1725,13 @@ struct PersistentShell {
             for (int fd = 3; fd < maxFd; ++fd) close(fd);
 
             const auto execShell = [&] {
-                if (shellPath.find_first_of(" \t") != std::string::npos) {
-                    const std::string cmd = "exec " + shellPath + " -c " + posixQuote(bootstrap);
-                    execl("/bin/sh", "sh", "-c", cmd.c_str(), static_cast<char*>(nullptr));
+                if (useShWrapper) {
+                    execl("/bin/sh", "sh", "-c", execCmd.c_str(), static_cast<char*>(nullptr));
                 } else {
                     execlp(shellPath.c_str(), shellPath.c_str(), "-c", bootstrap, static_cast<char*>(nullptr));
                 }
+                const ssize_t ignored = write(STDERR_FILENO, execErr.data(), execErr.size());
+                (void)ignored;
                 _exit(127);
             };
 #   ifdef __linux__
@@ -1938,8 +1945,9 @@ struct PersistentShell {
                     rcSeenAt = now;
                 }
             }
-            if (haveRcFile && !readOut && !readErr &&
-                now - rcSeenAt >= std::chrono::milliseconds(20)) {
+            const auto grace = (stdoutEof || stderrEof) ? std::chrono::milliseconds(20)
+                                                        : std::chrono::milliseconds(500);
+            if (haveRcFile && !readOut && !readErr && now - rcSeenAt >= grace) {
                 // At least one sentinel never reached our pipe: recycle the shell so the next
                 // command gets clean stdout/stderr.
                 stop(true);
@@ -1990,6 +1998,7 @@ struct ShellSession::Impl {
     /// Windows when a bash/sh was detected). False means a cmd.exe batch file.
     bool posixScript = true;
     std::map<std::string, std::string> baselineEnv;
+    std::map<std::string, std::string> parentEnvAtStart;  ///< parent env the live shell inherited
     std::map<std::string, std::string> overrides;   ///< set or changed by the session
     std::set<std::string> unset;                    ///< removed by the session
     /// True once baselineEnv is the environment the shell itself starts with.
@@ -2274,6 +2283,7 @@ ShellSession::ShellSession(const std::string& startCwd, const std::string& shell
     impl_->cwd = start.u8string();
     impl_->startCwd = impl_->cwd;
     impl_->baselineEnv = captureProcessEnv();
+    impl_->parentEnvAtStart = impl_->baselineEnv;
 
 #ifdef _WIN32
     // A POSIX shell is used when one was named (gaiacpp detects Git
@@ -2417,6 +2427,33 @@ ProcessResult ShellSession::run(const std::string& command,
     if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
 #endif
     if (impl_->posixScript) {
+        // Respawn if the parent process updated its environment (e.g. cli_setup refreshed PATH
+        // or dropForeignLemonadeKey removed a variable) so the live shell never keeps stale values.
+        const auto currentParentEnv = captureProcessEnv();
+        if (currentParentEnv != impl_->parentEnvAtStart) {
+            for (const auto& kv : currentParentEnv) {
+                auto it = impl_->parentEnvAtStart.find(kv.first);
+                if (it == impl_->parentEnvAtStart.end() || it->second != kv.second) {
+                    impl_->overrides.erase(kv.first);
+                    impl_->unset.erase(kv.first);
+                    impl_->pendingEnv.erase(kv.first);
+                }
+            }
+            for (const auto& kv : impl_->parentEnvAtStart) {
+                if (currentParentEnv.find(kv.first) == currentParentEnv.end()) {
+                    impl_->overrides.erase(kv.first);
+                    impl_->unset.erase(kv.first);
+                    impl_->pendingEnv.erase(kv.first);
+                }
+            }
+            impl_->parentEnvAtStart = currentParentEnv;
+            impl_->baselineEnv = currentParentEnv;
+            impl_->baselineFromShell = false;
+            if (impl_->shellProc.alive()) {
+                impl_->shellProc.stop(false);
+                impl_->shellInitialized = false;
+            }
+        }
         const std::string tempError =
             "ShellSession: could not create a temporary file in the system temp "
             "directory. Check that it exists and is writable.";
