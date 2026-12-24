@@ -723,6 +723,64 @@ TEST(GaiaAgentTest, ACodeReviewCanReadButCannotApplyThePatchByFileOrShell) {
     }
 }
 
+TEST(GaiaAgentTest, PythonMultilineEditsCanAddImportsWithoutDroppingExistingDependencies) {
+    const auto check = [](const std::string& request, const std::string& replacement, const std::string& source) {
+        return task_checks::pythonEditProblem(request, "import json", replacement, false, "", source);
+    };
+    const std::string source = "import json\nvalue = json.loads(data)\n";
+    const auto warning = check("Add an environment option.", "import os", source);
+    ASSERT_TRUE(warning);
+    EXPECT_NE(warning->find("import json\nimport os"), std::string::npos);
+    EXPECT_FALSE(check("Add an option.", "import json\nimport os", source));
+    EXPECT_FALSE(check("Replace json with tomllib.", "import tomllib", source));
+    EXPECT_FALSE(check("Update dependencies.", "import tomllib", "import json\nprint(1)\n"));
+    EXPECT_FALSE(check("Add an option.", "import os", ""));
+}
+
+TEST(GaiaAgentTest, PythonMultilineEditsProtectTheFollowingSiblingWithoutReindentingSource) {
+    const std::string source = "def start():\r\n    configure()\r\n    run()\r\n";
+    const auto check = [&](const std::string& replacement, const std::string& original) {
+        return task_checks::pythonEditProblem("Update the program", "configure()", replacement, false, "", original);
+    };
+    const std::string lost = "value = env()\nconfigure(value)";
+    EXPECT_TRUE(check(lost, source));
+    EXPECT_TRUE(check("value = env()\r\nconfigure(value)\r\n", source));
+    EXPECT_FALSE(check("value = env()\n    configure(value)", source));
+    EXPECT_FALSE(check("configure()\nif enabled:", source));
+    EXPECT_FALSE(check(lost, source + source));
+    EXPECT_FALSE(check(lost, "configure()\nrun()\n"));
+    EXPECT_FALSE(check(lost, "def start():\n    configure()\nrun()\n"));
+    EXPECT_FALSE(check(lost, ""));
+    EXPECT_FALSE(task_checks::pythonEditProblem("Reindent the code", "configure()", lost, false, "", source));
+    EXPECT_FALSE(task_checks::pythonEditProblem("Write this verbatim", "configure()", lost, false, "", source));
+}
+
+TEST(GaiaAgentTest, PythonMultilineEditUsesThePreviousReadAndConfirmsOnlyTheCorrectedPatch) {
+    Workdir w;
+    const auto file = w.path / "app.py";
+    writeText(file, "def start():\n    configure()\n    run()\n");
+    bench::MockLlmServer mock;
+    const auto path = file.u8string();
+    mock.pushResponse(toolCallResponse("file_read", {{"path", path}}));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", path}, {"old_string", "configure()"},
+                                                    {"new_string", "value = env()\nconfigure(value)"}}, "bad"));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", path}, {"old_string", "    configure()"},
+                                                    {"new_string", "    value = env()\n    configure(value)"}}, "ok"));
+    mock.pushResponse(answer("Done."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int approvals = 0;
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.processQuery("Update app.py to configure with the value from env().");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 4u);
+    EXPECT_NE(bodies[2].find("inherits the spaces"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+    EXPECT_EQ(readText(file), "def start():\n    value = env()\n    configure(value)\n    run()\n");
+}
+
 TEST(GaiaAgentTest, RepeatingAnEscapedEditStillRequiresApproval) {
     for (auto decision : {ToolConfirmResult::DENY, ToolConfirmResult::ALLOW_ONCE}) {
         Workdir w;

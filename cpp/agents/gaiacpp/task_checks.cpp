@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <ctime>
 #include <regex>
 #include <set>
@@ -177,10 +178,38 @@ bool movedReturnIntoBlock(const std::string& before, const std::string& change) 
     return deeperReturn;
 }
 
+// A substring edit inherits whitespace before old_string only on its first
+// line. If the last statement escapes the block, the unchanged sibling
+// following it becomes an unexpected indent. Leave ambiguous matches and
+// block transitions alone.
+bool losesLineIndent(const std::string& source, const std::string& before, const std::string& change) {
+    if (source.empty() || before.empty() || before.find('\n') != std::string::npos ||
+        change.find('\n') == std::string::npos || change.find("\"\"\"") != std::string::npos ||
+        change.find(std::string(3, '\'')) != std::string::npos) return false;
+    const auto at = source.find(before);
+    if (at == std::string::npos || at == 0 || source.find(before, at + 1) != std::string::npos) return false;
+    const auto line = source.rfind('\n', at - 1) + 1;
+    if (at <= line || source.find_first_not_of(" \t", line) != at) return false;
+    const auto next = source.find_first_not_of(" \t\r", at + before.size());
+    if (next == std::string::npos || source[next] != '\n') return false;
+    const auto indent = source.substr(line, at - line);
+    if (source.compare(next + 1, indent.size(), indent) != 0) return false;
+    const auto sibling = next + 1 + indent.size();
+    if (sibling >= source.size() || !std::isalpha(static_cast<unsigned char>(source[sibling]))) return false;
+    const auto last = change.find_last_not_of(" \t\r\n");
+    if (last == std::string::npos || change[last] == ':' || change[last] == '\\') return false;
+    const auto start = change.rfind('\n', last);
+    if (start == std::string::npos) return false;
+    const auto statement = change.find_first_not_of(" \t", start + 1);
+    return statement - start - 1 < indent.size() &&
+           std::isalpha(static_cast<unsigned char>(change[statement]));
+}
+
 }  // namespace
 
 std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
-                                             const std::string& change, bool wholeFile, const std::string& scratchName) {
+                                             const std::string& change, bool wholeFile, const std::string& scratchName,
+                                             const std::string& source) {
     if (request.empty() || request.size() > 4096 || change.empty() || change.size() > 65536) return {};
     // Do not interpret Python string contents. These patterns occur at the
     // beginning of a module, or in place of an entire Python definition.
@@ -191,13 +220,37 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
         std::regex::icase);
     const auto first = change.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
+    static const std::regex indentation(R"(\b(?:re-?)?indent(?:s|ed|ing|ation|ationerror)?\b)", std::regex::icase);
+    if (!wholeFile && losesLineIndent(source, before, change) && !std::regex_search(request, literal) &&
+        !std::regex_search(request, indentation)) {
+        return "Only the first replacement line inherits the spaces before old_string. The last line would "
+               "leave its block and the next unchanged line would be unexpectedly indented. Include the "
+               "original leading whitespace in old_string and indent every replacement line inside the block.";
+    }
+    if (!wholeFile && !source.empty() && before.size() <= 128 && change.size() <= 128 &&
+        !std::regex_search(request, literal)) {
+        // Adding a dependency sometimes replaces the adjacent import, even
+        // though the module is still in use. A deliberate migration can
+        // replace it, and adding an import alongside it is always fine.
+        static const std::regex singleImport(R"(^import[ \t]+([a-zA-Z_]\w*)$)");
+        static const std::regex migration(
+            R"(\b(?:replace|remove|delete|swap|migrate|switch|rename|drop|instead of)\b)", std::regex::icase);
+        const auto original = detail::trimAllSpace(before);
+        const auto proposed = detail::trimAllSpace(change);
+        std::smatch match;
+        if (std::regex_match(original, match, singleImport) && std::regex_match(proposed, singleImport) &&
+            original != proposed && source.find(original) != std::string::npos &&
+            source.find(match[1].str() + ".") != std::string::npos && !std::regex_search(request, migration)) {
+            return "The file still uses " + match[1].str() + ". This edit replaces its import. Keep both "
+                   "imports on separate lines. Use this replacement:\n" + original + "\n" + proposed;
+        }
+    }
     if (asksForTestRepair(request) && !std::regex_search(request, literal)) {
         if (!scratchName.empty() && change.find(scratchName) != std::string::npos &&
             before.find(scratchName) == std::string::npos && request.find(scratchName) == std::string::npos) {
             return "This would hardcode the agent's temporary scratch directory into the program. It disappears "
                    "after this session. Preserve the project's portable paths and check the failing assertion.";
         }
-        static const std::regex indentation(R"(\b(?:re-?)?indent(?:s|ed|ing|ation|ationerror)?\b)", std::regex::icase);
         if (!wholeFile && movedReturnIntoBlock(before, change) && !std::regex_search(request, indentation)) {
             return "The last return moved to a deeper indentation. When that branch is skipped the function may "
                    "now return None. Keep a return at the original indentation and check both paths.";
@@ -364,7 +417,9 @@ std::string guidance(const std::string& request, bool canRun) {
                 "For Python argparse keep the option name, import os and use this pattern (adapt names):\n"
                 "    env_value = os.getenv('APP_PATH')\n"
                 "    parser.add_argument('--path', default=env_value, required=not env_value)\n"
-                "Use default= for the environment value. Preserve unrelated arguments.";
+                "Use default= for the environment value. Preserve unrelated arguments and existing imports. "
+                "Include the original indentation in old_string and every line of new_string.";
+        if (execute) note += " Exercise the changed parser itself after the last edit. A passing suite may never import it.";
     }
     if (requestsNewTests(request)) {
         note += "\nThe request includes adding tests. Save a test that exercises the new behavior. Reading an "

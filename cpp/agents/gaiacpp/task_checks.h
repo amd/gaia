@@ -23,7 +23,8 @@ bool onlyPythonImports(const std::string& code);
 // escaping. Report the problem without rewriting text or running code.
 std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
                                              const std::string& change, bool wholeFile,
-                                             const std::string& scratchName = {});
+                                             const std::string& scratchName = {},
+                                             const std::string& source = {});
 
 // Explain CLI syntax on a failed attempt. No command is executed by a hint.
 std::optional<std::string> cliRetryHint(const std::string& command);

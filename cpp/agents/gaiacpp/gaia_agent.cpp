@@ -1494,14 +1494,29 @@ void GaiaAgent::registerTools() {
             const auto old = args.find("old_string");
             if (body != args.end() && body->is_string() &&
                 (write ? !args.contains("append") || args["append"] == false : old != args.end() && old->is_string())) {
+                // Reuse the most recent matching read. Never open a path
+                // before the workspace and confirmation checks below.
+                const auto& calls = turnToolCalls();
+                std::string source;
+                if (!write && (body->get_ref<const std::string&>().find('\n') != std::string::npos ||
+                               task_checks::onlyPythonImports(old->get_ref<const std::string&>()))) {
+                    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+                        if (!it->succeeded || !it->args.contains("path") || it->args["path"] != args["path"]) continue;
+                        if (it->name == "file_write" || it->name == "file_edit") break;
+                        if (it->name != "file_read") continue;
+                        const auto saved = json::parse(it->output, nullptr, false);
+                        if (saved.contains("content") && saved["content"].is_string())
+                            source = saved["content"].get<std::string>();
+                        break;
+                    }
+                }
                 const auto issue = task_checks::pythonEditProblem(
                     turnRequest(), write ? "" : old->get_ref<const std::string&>(),
                     body->get_ref<const std::string&>(), write,
-                    scratchDir_.empty() ? "" : fs::u8path(scratchDir_).filename().u8string());
+                    scratchDir_.empty() ? "" : fs::u8path(scratchDir_).filename().u8string(), source);
                 if (issue) {
                     // Feedback is advisory. A deliberate repeat can still write
                     // literal examples and passes through the usual approval gate.
-                    const auto& calls = turnToolCalls();
                     const bool warned = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
                         return prior.name == tool.name && !prior.succeeded && prior.args == args &&
                                prior.output.find("check_python_edit") != std::string::npos;
