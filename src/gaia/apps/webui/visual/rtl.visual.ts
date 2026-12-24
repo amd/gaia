@@ -768,6 +768,26 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    test(`an open skill list follows the message box when something loads above it (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 420 });
+        const skills = Array.from({ length: 24 }, (_, i) => ({ ...SKILL_LIST[0], name: `skill-${String(i).padStart(2, '0')}` }));
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
+            route.fulfill({ json: { skills, invalid: {} } })));
+        await page.locator('.new-chat textarea').first().fill('/');
+        const menu = page.locator('.skill-menu');
+        await expect(menu.getByRole('option')).toHaveCount(24);
+        const composer = page.locator('.new-chat .composer');
+        const before = (await composer.boundingBox())!.y;
+        await page.evaluate(() => {
+            const late = document.createElement('div');
+            late.style.height = '60px';
+            document.querySelector('.new-chat-inner')!.prepend(late);
+        });
+        await expect.poll(async () => (await composer.boundingBox())!.y, 'the message box did not move').toBeGreaterThan(before + 5);
+        await expect.poll(async () => { const m = (await menu.boundingBox())!; return m.y + m.height; }, 'the list runs off the bottom of the window').toBeLessThanOrEqual(420);
+        await expect.poll(async () => (await menu.boundingBox())!.y, 'the list runs off the top of the window').toBeGreaterThanOrEqual(0);
+    });
+
     for (const [width, height] of [[1280, 800], [390, 844], [1280, 420]]) {
         test(`a long skill list stays inside a ${width}x${height} window (${locale})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
@@ -10829,6 +10849,7 @@ for (const locale of ['ar', 'en']) {
         await expect(page.locator('.perm-card-title')).toBeVisible();
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
@@ -14222,5 +14243,17 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.sb-location')).toHaveAttribute('title', /amd\.DeepSeek-V4\.1-Flash/);
         expect(await audit(page)).toEqual([]);
         await shot(page, `footer-long-model-${locale}`);
+        // A name on several lines raises the bell; its panel must stay clear of it.
+        await name.evaluate((el) => { el.textContent = 'DeepSeek-V4.1-Flash-Instruct-Preview-1214-Extended'; });
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        const panel = page.locator('.notification-center');
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+        const bell = (await page.locator('.sb-bottom-actions .sb-icon-btn').first().boundingBox())!;
+        const box = (await panel.boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the bell').toBeLessThanOrEqual(bell.y);
+        const label = (await page.locator('.sb-location').boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the model name').toBeLessThanOrEqual(label.y);
+        expect(box.y, 'the panel runs off the top').toBeGreaterThanOrEqual(0);
+        await shot(page, `footer-long-model-panel-${locale}`);
     });
 }
