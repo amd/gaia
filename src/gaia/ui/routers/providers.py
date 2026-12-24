@@ -1234,12 +1234,25 @@ def _check_model_available(model_id: str) -> Optional[str]:
         return str(e)
 
 
+#: The model itself is gone, so chat stops on it until the user picks another.
+_GONE = (_PROVIDER_GONE, _NOT_OFFERED, _NOT_FOUND, _NOT_LISTED, _NOT_DOWNLOADED)
+
+
+def _use_last_model(db: ChatDatabase, last: str) -> None:
+    """Make *last*, the user's newest pick, the model the app names and runs."""
+    if custom_model_override(db) is None:
+        # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
+        db.set_setting(PICKED_MODEL_SETTING, last)
+    db.set_setting("custom_model", last)
+
+
 def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
     """Apply ``last_model`` from config.json once per backend run.
 
-    Never runs a different model quietly: when the saved one cannot run, the
-    result says why and the UI asks the user to pick. A restore that changes
-    the model loads it, unless *load* is False (start-up loads it itself).
+    Never runs a different model quietly: when the saved one is gone it still
+    becomes the active one, so messages are refused until the user picks. The
+    result says why. A restore that changes the model loads it, unless *load*
+    is False (start-up loads it itself).
     """
     global _restore_result
     with _restore_lock:
@@ -1294,10 +1307,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
 
             current = (db.get_setting("custom_model") or "").strip()
             unchanged = _model_ids_match(last, current or resolve_default_chat_model())
-            if custom_model_override(db) is None:
-                # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
-                db.set_setting(PICKED_MODEL_SETTING, last)
-            db.set_setting("custom_model", last)
+            _use_last_model(db, last)
             if load and not unchanged and provider_of(last) == LOCAL:
                 from gaia.ui import warmup
 
@@ -1309,6 +1319,11 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
                 "message": None if unchanged else "Restored your last model.",
             }
         else:
+            if reason in _GONE:
+                if (GaiaConfig.load().last_model or "").strip() != last:
+                    # Another model was picked during the check; look at that one.
+                    return {"status": "pending", "message": None}
+                _use_last_model(db, last)
             label = model_label(last)
             _restore_result = {
                 "status": "failed",
