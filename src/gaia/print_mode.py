@@ -188,23 +188,15 @@ def _win32_pipe_ready(handle: Any) -> bool:
     import ctypes
 
     waiting = ctypes.c_ulong(0)
-    # ctypes offers the last-error helpers only on Windows; the win32 tests
-    # mock kernel32 on other platforms, so tolerate their absence there.
-    set_last_error = getattr(ctypes, "set_last_error", None)
-    if set_last_error is not None:
-        set_last_error(0)
+    ctypes.set_last_error(0)  # type: ignore[attr-defined]
     if not _win32_kernel32().PeekNamedPipe(
         handle, None, 0, None, ctypes.byref(waiting), None
     ):
-        get_last_error = getattr(ctypes, "get_last_error", None)
-        error = get_last_error() if get_last_error is not None else 0
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
         if error in _WIN_PEEK_EOF_ERRORS:
             return True
         exc = OSError(error, "PeekNamedPipe failed on standard input")
-        try:
-            exc.winerror = error  # type: ignore[attr-defined]
-        except AttributeError:
-            pass
+        exc.winerror = error  # type: ignore[attr-defined]
         raise exc
     return waiting.value > 0
 
@@ -333,7 +325,9 @@ def read_piped_input(
             if sys.platform == "win32" and winerror in _WIN_READ_EOF_ERRORS:
                 break
             if total > 0:
-                raise ValueError(f"gaia -p: the piped text was cut short ({exc}).") from exc
+                raise ValueError(
+                    f"gaia -p: the piped text was cut short ({exc})."
+                ) from exc
             print(
                 f"gaia -p: standard input could not be read ({exc}), so the "
                 "run goes on with the prompt alone.",

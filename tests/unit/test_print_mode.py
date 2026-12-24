@@ -7,10 +7,12 @@ import io
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
 import types
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -478,10 +480,18 @@ def test_run_appends_piped_input_beside_prompt(monkeypatch):
     def fake_turn(text, **_kwargs):
         seen["text"] = text
         return {
-            "type": "result", "is_error": False, "status": "success",
-            "result": "ok", "model": "m", "num_steps": 1, "num_tool_calls": 0,
-            "input_tokens": 1, "cached_tokens": 0, "output_tokens": 1,
-            "duration_s": 0.1, "error_count": 0,
+            "type": "result",
+            "is_error": False,
+            "status": "success",
+            "result": "ok",
+            "model": "m",
+            "num_steps": 1,
+            "num_tool_calls": 0,
+            "input_tokens": 1,
+            "cached_tokens": 0,
+            "output_tokens": 1,
+            "duration_s": 0.1,
+            "error_count": 0,
         }
 
     monkeypatch.setattr(print_mode, "_run_turn", fake_turn)
@@ -489,6 +499,85 @@ def test_run_appends_piped_input_beside_prompt(monkeypatch):
     assert seen["text"].startswith("What went wrong?")
     assert "error: boom\n" in seen["text"]
     assert "<piped_input>" in seen["text"]
+
+
+# A child process stands in for `gaiapy -p`: the real `run`, with only the
+# model call and routing replaced, so its stdin is a real OS pipe.
+_PIPED_CHILD = """
+import sys
+from gaia import print_mode
+
+def _turn(text, **_kwargs):
+    return {
+        "type": "result",
+        "is_error": False,
+        "status": "success",
+        "result": text,
+        "model": "m",
+        "num_steps": 1,
+        "num_tool_calls": 0,
+        "input_tokens": 1,
+        "cached_tokens": 0,
+        "output_tokens": 1,
+        "duration_s": 0.1,
+        "error_count": 0,
+    }
+
+print_mode._agent_in_process = lambda: True
+print_mode._route = lambda text, model, base_url, yes=False: (model, None, None)
+print_mode._run_turn = _turn
+sys.exit(print_mode.run(sys.argv[1]))
+"""
+
+
+def _piped_child_env():
+    env = dict(os.environ)
+    src = str(Path(print_mode.__file__).resolve().parents[1])
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH")) if p)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def test_real_pipe_delivers_prompt_and_piped_text():
+    proc = subprocess.run(
+        [sys.executable, "-c", _PIPED_CHILD, "What went wrong?"],
+        input="error: boom\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_piped_child_env(),
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("What went wrong?")
+    assert "<piped_input>\nerror: boom\n" in proc.stdout
+    assert proc.stdout.rstrip().endswith("</piped_input>")
+    assert "nothing arrived" not in proc.stderr
+
+
+def test_real_open_pipe_with_nothing_on_it_gives_up_with_a_warning():
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _PIPED_CHILD, "What went wrong?"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_piped_child_env(),
+    )
+    try:
+        # stdin stays open and silent until the child has exited.
+        proc.wait(timeout=120)
+        out = proc.stdout.read().decode("utf-8")
+        err = proc.stderr.read().decode("utf-8")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            stream.close()
+    assert proc.returncode == 0, err
+    assert out.strip() == "What went wrong?"
+    assert "nothing arrived" in err
+    assert "prompt alone" in err
 
 
 def test_read_prompt_reads_and_strips_stdin(monkeypatch):
