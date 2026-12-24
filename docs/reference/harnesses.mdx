@@ -174,9 +174,20 @@ The directory must be readable in this session. See the
 
 `resend_reasoning_within_turn` controls whether the engine sends reasoning
 back to the model between tool calls during one request. Leave it unset to
-use the native `GAIA_RESEND_REASONING` setting. The engine clears this state
-before the next user turn. The old Python `resend_reasoning_across_requests`
-option is unsupported and raises `TypeError`.
+use the native `GAIA_RESEND_REASONING` setting. By default, the engine drops
+these fields before the next user turn.
+
+Set `resend_reasoning_across_requests=True` to return a model's reasoning
+fields on later turns of one live SDK session. This uses the native
+`--stdio --resend-reasoning-across-requests` option. The same model endpoint
+receives those fields again, which costs input tokens. Enable it only for
+a server you trust. It requires memory and within-turn reasoning. Fast mode, a private session
+or an explicit setting that disables within-turn reasoning rejects it.
+
+The engine keeps the fields in memory separately from the visible history.
+Clearing, replacing or resuming a conversation discards them, as does
+switching models, servers or credentials. Saved transcripts omit the
+fields. Only completed turns can supply them to the next request.
 
 Use `agent.list_tools(verbose=False)` for a compact listing.
 Call `agent.get_tools_info()` between turns to inspect the tools enabled in

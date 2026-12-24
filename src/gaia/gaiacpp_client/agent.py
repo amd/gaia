@@ -111,6 +111,7 @@ class GaiaAgentConfig:
     dynamic_skills: Optional[bool] = None
     dynamic_skills_threshold: Optional[float] = None
     auto_index: Optional[bool] = None
+    resend_reasoning_across_requests: bool = False
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -143,6 +144,7 @@ class GaiaAgentConfig:
             "skill_suggestions",
             "skill_autoload",
             "resend_reasoning_within_turn",
+            "resend_reasoning_across_requests",
         ):
             value = getattr(self, name)
             if value is None and name in (
@@ -170,6 +172,19 @@ class GaiaAgentConfig:
             normalize_project_context(
                 self.project_context, "project_context", "Pass auto, full or off."
             )
+        if self.resend_reasoning_across_requests:
+            if self.fast:
+                raise ValueError(
+                    "resend_reasoning_across_requests is unavailable in fast mode"
+                )
+            if self.memory_incognito or not self.enable_memory:
+                raise ValueError(
+                    "resend_reasoning_across_requests is unavailable in private sessions"
+                )
+            if self.resend_reasoning_within_turn is False:
+                raise ValueError(
+                    "resend_reasoning_across_requests requires within-turn reasoning"
+                )
         if self.project_root is not None and not os.fspath(self.project_root).strip():
             raise ValueError("project_root needs a nonempty path")
         if self.feature_tier is not None and self.feature_tier not in (
@@ -232,6 +247,10 @@ class GaiaAgentConfig:
         for flag, enabled in (
             ("--workspace", self.workspace_access),
             ("--no-memory", self.memory_incognito or not self.enable_memory),
+            (
+                "--resend-reasoning-across-requests",
+                self.resend_reasoning_across_requests,
+            ),
             ("--no-web", not self.enable_web),
             ("--no-media", not self.enable_media),
             ("--no-browser", not self.enable_browser),

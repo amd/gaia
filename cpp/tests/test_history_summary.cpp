@@ -715,6 +715,27 @@ TEST(HistoryFolding, AnAutomaticReplyFitsBesideALargePromptEvenWithoutSummaries)
     }
 }
 
+TEST(HistoryFolding, EarlierTurnsDoNotHideAnExplicitReplyThatExceedsTheWindow) {
+    Rig rig;
+    useLongPrompt(rig, 16000, 16384);
+    auto cfg = rig.agent->config();
+    cfg.featureTier = "full";
+    cfg.historyCompaction = false;
+    cfg.maxTokens = 8192;
+    cfg.maxTokensFromWindow = false;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 16384);
+    rig.turn(filler(1, 9000));
+    ASSERT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    rig.turn(filler(2, 7800));
+    const auto request = json::parse(rig.mock.receivedBodies().back());
+    ASSERT_EQ(request.at("max_tokens"), 8192);
+    ASSERT_NE(request.dump().find("Routine notes, part 1"), std::string::npos);
+    ASSERT_GT(lastTurnBytes(rig.mock) / 4 + 8192u, 16384u);
+    ASSERT_EQ(rig.warnings.size(), 1u);
+    EXPECT_NE(rig.warnings.front().find("This request is about"), std::string::npos);
+}
+
 TEST(HistoryFolding, AWindowTheInstructionsNearlyFillKeepsAnsweringShortMessages) {
     Rig rig;
     useLongPrompt(rig, 60000, 16384);

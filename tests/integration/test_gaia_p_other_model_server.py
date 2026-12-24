@@ -44,6 +44,7 @@ class _Gateway(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.requests = []
         self.require_key = True
+        self.reply = {"role": "assistant", "content": ANSWER}
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -81,7 +82,7 @@ class _Handler(BaseHTTPRequestHandler):
         return self._reply(
             200,
             {
-                "choices": [{"message": {"role": "assistant", "content": ANSWER}}],
+                "choices": [{"message": self.server.reply}],
                 "usage": {
                     "prompt_tokens": 10,
                     "completion_tokens": 5,
@@ -137,16 +138,112 @@ def _scratch_env(home: Path, binary: Path) -> dict:
     return env
 
 
+def _required_binary():
+    binary = gaiacpp_binary()
+    if binary is None:
+        assert "gaiacpp" not in os.environ.get("GAIA_TEST_HARNESSES", "").split(",")
+        pytest.skip("Build gaiacpp or set GAIA_TEST_GAIACPP for the real binary test.")
+    return binary
+
+
+@pytest.mark.parametrize(
+    "flag,value,detail",
+    [
+        ("GAIA_FAST", "1", "GAIA_FAST=0"),
+        ("GAIA_MEMORY_DISABLED", "1", "private"),
+        ("GAIA_RESEND_REASONING", "0", "within-turn"),
+    ],
+)
+def test_native_reasoning_rejects_incompatible_session_settings(
+    tmp_path, flag, value, detail
+):
+    binary = _required_binary()
+    env = _scratch_env(tmp_path, binary)
+    env[flag] = value
+    done = subprocess.run(
+        [binary, "--stdio", "--resend-reasoning-across-requests"],
+        cwd=tmp_path,
+        env=env,
+        input="",
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 2, done
+    assert detail in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_sdk_reasoning_is_scoped_to_a_live_conversation(
+    tmp_path, gateway, monkeypatch, enabled
+):
+    from gaia.gaiacpp_client import GaiaAgent
+
+    binary = _required_binary()
+    home, work = tmp_path / "home", tmp_path / "work"
+    (home / ".gaia").mkdir(parents=True)
+    work.mkdir()
+    env = _scratch_env(home, binary)
+    for name in set(os.environ) - env.keys():
+        monkeypatch.delenv(name)
+    env.update(GAIA_MEMORY_DISABLED="0", GAIA_NO_DOTENV="1")
+    gateway.require_key = False
+    marker = "only-for-the-same-model"
+    gateway.reply["reasoning_content"] = marker
+    history = work / "0123456789abcdef.sqlite3"
+    opts = dict(
+        binary=binary,
+        model_id="mock",
+        base_url=f"http://127.0.0.1:{gateway.server_address[1]}/v1",
+        working_directory=work,
+        env=env,
+        history_file=history,
+        enable_web=False,
+        enable_skills=False,
+        resend_reasoning_within_turn=True,
+        resend_reasoning_across_requests=enabled,
+    )
+
+    def ask(agent, question):
+        gateway.requests.clear()
+        result = agent.process_query(question, trace=True, timeout=60)
+        assert result["status"] == "success", result
+        assert result["result"] == ANSWER
+        assert marker not in json.dumps(result)
+        return [
+            m
+            for req in gateway.requests
+            if req["path"] == "/v1/chat/completions"
+            for m in req["body"]["messages"]
+            if m["role"] == "assistant"
+        ]
+
+    with GaiaAgent(**opts) as agent:
+        assert not ask(agent, "first message")
+        previous = ask(agent, "second message")
+        assert [m["content"] for m in previous] == [ANSWER]
+        assert previous[0].get("reasoning_content") == (marker if enabled else None)
+    assert history.is_file()
+    assert all(
+        marker.encode() not in path.read_bytes()
+        for path in work.glob(history.name + "*")
+    )
+    with GaiaAgent(**opts) as agent:
+        resumed = ask(agent, "another message")
+        assert [m["content"] for m in resumed] == [ANSWER, ANSWER]
+        assert all("reasoning_content" not in m for m in resumed)
+        agent.clear_history()
+        assert not ask(agent, "new conversation")
+
+
 def test_saved_key_reaches_only_its_own_loopback_server(tmp_path, gateway, monkeypatch):
     """A second local server must not inherit the saved server's credentials."""
     from gaia import config, harness_cli
     from gaia.connectors import store
     from gaia.gaiacpp_client import Session, run
 
-    binary = gaiacpp_binary()
-    if binary is None:
-        assert "gaiacpp" not in os.environ.get("GAIA_TEST_HARNESSES", "").split(",")
-        pytest.skip("Build gaiacpp or set GAIA_TEST_GAIACPP for the real binary test.")
+    binary = _required_binary()
     home = tmp_path / "home"
     profile = home / ".gaia"
     profile.mkdir(parents=True)

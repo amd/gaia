@@ -69,6 +69,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--effort LEVEL` | One lower-case word: `low`, `medium`, `high`, … (the level saved in GAIA, else not sent) | All | Sent as `reasoning_effort` with every request. Also `--reasoning-effort`; env `GAIA_REASONING_EFFORT` |
 | `--reasoning-budget N` | Whole number, 0 for none (32768 with `-p`, else none) | All but daemon | Stops a reply whose reasoning passes about N tokens before any answer or tool call, and asks the model to act. Env `GAIA_REASONING_BUDGET` |
 | `--no-resend-reasoning` | | All but daemon | Doesn't send a reply's reasoning back with it for the rest of the turn. Only `-p` sends it by default, and only when the server returned it. Env `GAIA_RESEND_REASONING=0` |
+| `--resend-reasoning-across-requests` | | `--stdio` | Resend reasoning to the same model on following turns of one live conversation. Requires within-turn reasoning and memory. Saved chats omit it. Unavailable in fast mode and for messaging or API requests. |
 
 ### Running a task
 

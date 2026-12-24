@@ -744,8 +744,18 @@ def test_sdk_optional_reasoning_switch_selects_the_native_setting():
     from gaia.gaiacpp_client import GaiaAgentConfig
 
     key = "GAIA_RESEND_REASONING"
-    with pytest.raises(TypeError, match="resend_reasoning_across_requests"):
-        GaiaAgentConfig(resend_reasoning_across_requests=True)
+    flag = "--resend-reasoning-across-requests"
+    assert flag not in GaiaAgentConfig().session()._argv_tail
+    opted_in = GaiaAgentConfig(resend_reasoning_across_requests=True)
+    assert flag in opted_in.session()._argv_tail
+    for conflict in (
+        {"fast": True},
+        {"enable_memory": False},
+        {"memory_incognito": True},
+        {"resend_reasoning_within_turn": False},
+    ):
+        with pytest.raises(ValueError, match="resend_reasoning_across_requests"):
+            GaiaAgentConfig(resend_reasoning_across_requests=True, **conflict)
     assert key not in GaiaAgentConfig().session()._env
     for enabled in (True, False):
         config = GaiaAgentConfig(resend_reasoning_within_turn=enabled)
@@ -842,6 +852,7 @@ def test_permission_switches_require_real_booleans(monkeypatch, name):
         "enable_documents",
         "enable_vision",
         "resend_reasoning_within_turn",
+        "resend_reasoning_across_requests",
         "enable_skills",
         "debug",
         "memory_incognito",

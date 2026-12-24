@@ -63,6 +63,7 @@
 #include "piped_input.h"
 #include "result_schema.h"
 #include "sidecar.h"
+#include "skill_suggester.h"
 #include "stdio_server.h"
 #include "stoppable_stdin.h"
 #include "text_util.h"
@@ -189,6 +190,7 @@ struct Cli {
     int timeLimit = -1;        // -1 = not given
     bool noFinalCheck = false;
     bool noResendReasoning = false;
+    bool resendAcrossRequests = false;
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
@@ -292,6 +294,10 @@ void printUsage() {
         "  --no-resend-reasoning     Don't send a reply's reasoning back with it for the rest\n"
         "                            of the turn (sent only when the server returned it; env\n"
         "                            GAIA_RESEND_REASONING=0)\n"
+        "  --resend-reasoning-across-requests\n"
+        "                            With --stdio, also send reasoning on following turns\n"
+        "                            to the same model. Kept in memory until a chat reset or\n"
+        "                            model switch. Requires memory and within-turn reasoning.\n"
         "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
         "                            reasoning_effort: a word the model takes, such as\n"
         "                            low or high; the levels differ by model, and one\n"
@@ -675,6 +681,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
         else if (a == "--no-final-check") cli.noFinalCheck = true;
         else if (a == "--no-resend-reasoning") cli.noResendReasoning = true;
+        else if (a == "--resend-reasoning-across-requests") cli.resendAcrossRequests = true;
         else if (a == "--time-limit") {
             const std::string v = need(i, a);
             cli.timeLimit = toInt(a, v);
@@ -844,6 +851,8 @@ Cli parseArgs(int argc, char** argv) {
                            cli.fullAccess || cli.acceptEdits || cli.workspace || cli.skipPermissions)) {
         usageError("--api-request needs --stdio without a history file or permission overrides");
     }
+    if (cli.resendAcrossRequests && (cli.mode != Cli::Mode::Stdio || cli.apiRequest))
+        usageError("--resend-reasoning-across-requests needs a single --stdio conversation");
     if (cli.questions && (cli.mode != Cli::Mode::Stdio || cli.apiRequest))
         usageError("--stdio-questions needs an interactive --stdio host");
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
@@ -1164,7 +1173,7 @@ Settings buildSettings(const Cli& cli) {
     // Unattended, each step sees the reasoning that led to the last ones (a step that
     // couldn't see why it had chosen something chose again). A file, the environment or the flag
     // still sets it.
-    if (cli.mode == Cli::Mode::Print) merged["resendReasoning"] = true;
+    if (cli.mode == Cli::Mode::Print || cli.resendAcrossRequests) merged["resendReasoning"] = true;
     std::string mcpConfig;
     std::string provider;  // "" when nothing names one
     std::string settingsFrom = "The settings";
@@ -1861,6 +1870,15 @@ int runStdio(const Cli& cli) {
         const std::string surface = gaia::StdioServer::surfaceFromEnv();
         const Settings settings = buildSettings(cli);
         gaia::AgentConfig cfg = settings.cfg;
+        if (cli.resendAcrossRequests) {
+            if (cli.noMemory || surface == "messaging")
+                usageError("--resend-reasoning-across-requests is unavailable for private or messaging sessions");
+            if (gaia::fastModeEnabled())
+                usageError("--resend-reasoning-across-requests requires a full session. Set GAIA_FAST=0.");
+            if (!cfg.resendReasoning)
+                usageError("--resend-reasoning-across-requests requires within-turn reasoning (GAIA_RESEND_REASONING=1)");
+            cfg.resendReasoningAcrossRequests = true;
+        }
         cfg.silentMode = true;
         cfg.debug = cli.debug || cli.dev;
         const gaia::NativeToolCalls launchMode = cfg.nativeToolCalls;

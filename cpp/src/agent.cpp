@@ -400,30 +400,39 @@ AgentConfig Agent::config() const {
 void Agent::setConfig(const AgentConfig& newConfig) {
     newConfig.validate();
     const std::string key = keyIfSet(newConfig);
-    {
-        std::lock_guard<std::mutex> lock(configMutex_);
-        config_ = newConfig;
-        config_.apiKey = key;
-        systemPromptDirty_ = true;
+    // Publish the route and its client settings together. These setters only update local
+    // fields. A callback cannot redirect an active conversation to a different server.
+    std::lock_guard<std::mutex> lock(configMutex_);
+    const bool changed = config_.modelId != newConfig.modelId || config_.baseUrl != newConfig.baseUrl ||
+                         config_.apiKey != key || config_.apiKeyHeader != newConfig.apiKeyHeader;
+    const bool busy = inFlight_.load();
+    if (changed && busy) {
+        throw std::runtime_error("Cannot switch model, endpoint or credentials while processQuery() is running");
     }
-    // Update LemonadeClient outside configMutex_ to avoid holding the lock
-    // across external calls (guards against future LemonadeClient → Agent callbacks).
-    lemonade_.setApiKey(key, newConfig.apiKeyHeader);
-    lemonade_.setBaseUrl(newConfig.baseUrl);
-    lemonade_.setModel(newConfig.modelId);
+    if (changed || !newConfig.resendReasoningAcrossRequests) priorReasoning_.clear();
+    config_ = newConfig;
+    config_.apiKey = key;
+    systemPromptDirty_ = true;
+    if (!busy) {
+        lemonade_.setApiKey(key, newConfig.apiKeyHeader);
+        lemonade_.setBaseUrl(newConfig.baseUrl);
+        lemonade_.setModel(newConfig.modelId);
+    }
     lemonade_.setContextSize(newConfig.contextSize);
     lemonade_.setUsersServer(newConfig.usersServer, newConfig.reloadBelowWindow);
     lemonade_.setDebug(newConfig.debug);
 }
 
 void Agent::setModel(const std::string& modelId) {
-    {
-        std::lock_guard<std::mutex> lock(configMutex_);
-        config_.modelId = modelId;
-        // The model decides whether native tool calling is on, which decides
-        // whether the response-format template belongs in the prompt.
-        systemPromptDirty_ = true;
+    std::lock_guard<std::mutex> lock(configMutex_);
+    if (inFlight_.load()) {
+        if (config_.modelId == modelId) return;
+        throw std::runtime_error("Cannot switch model while processQuery() is running");
     }
+    if (config_.modelId != modelId) priorReasoning_.clear();
+    config_.modelId = modelId;
+    // Native tool calling and the response-format template depend on the model.
+    systemPromptDirty_ = true;
     lemonade_.setModel(modelId);
 }
 
@@ -1310,7 +1319,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
 
     if (cfg.showPrompts) {
         // Escape control characters even in tool results. Never include transport headers.
-        console_->printPrompt(msgArray.dump(-1, ' ', true, json::error_handler_t::replace), "LLM messages");
+        json visible = msgArray;
+        for (auto& message : visible) {
+            message.erase("reasoning_content");
+            message.erase("reasoning");
+        }
+        console_->printPrompt(visible.dump(-1, ' ', true, json::error_handler_t::replace), "LLM messages");
     }
     requestBody["messages"] = msgArray;
     if (pinsConversationSlot_) {
@@ -1880,6 +1894,19 @@ size_t dropOldReasoning(std::vector<Message>& messages, size_t keep) {
         Message& m = messages[i];
         if (!m.reasoning) continue;
         if (seen++ < keep) continue;
+        freed += m.reasoning->size();
+        m.reasoning.reset();
+    }
+    return freed;
+}
+
+// Optional history must not push out visible instructions or a tool result. Discard
+// whole fields from the oldest reply first, keeping newer ones when there is room.
+size_t shedReasoning(std::vector<Message>& messages, size_t need) {
+    size_t freed = 0;
+    for (auto& m : messages) {
+        if (freed >= need) break;
+        if (!m.reasoning) continue;
         freed += m.reasoning->size();
         m.reasoning.reset();
     }
@@ -4179,7 +4206,8 @@ void Agent::setHistory(std::vector<Message> history) {
     repairToolCallPairing(history);
     // Ids a saved history names were another process's; a new output must not answer to one.
     long long named = 0;
-    for (const auto& m : history) {
+    for (auto& m : history) {
+        m.reasoning.reset();  // Replacing a transcript never imports model-private fields.
         for (const std::string key : {"output_id=", "[output "}) {
             for (size_t at = m.content.find(key); at != std::string::npos; at = m.content.find(key, at + 1)) {
                 size_t end = at + key.size();
@@ -4195,6 +4223,8 @@ void Agent::setHistory(std::vector<Message> history) {
         std::lock_guard<std::mutex> lock(toolOutputsMutex_);
         if (named >= nextToolOutputId_) nextToolOutputId_ = static_cast<int>(named) + 1;
     }
+    std::lock_guard<std::mutex> lock(configMutex_);
+    priorReasoning_.clear();
     conversationHistory_ = std::move(history);
 }
 
@@ -4608,8 +4638,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::vector<Message> messages;
 
     // Prepopulate with history
-    for (const auto& msg : conversationHistory_) {
-        messages.push_back(msg);
+    const bool carryReasoning = cfg.resendReasoningAcrossRequests && cfg.resendReasoning &&
+                                !reasoningRefused_ && allowReasoningHistory();
+    {
+        std::lock_guard<std::mutex> lock(configMutex_);
+        messages = conversationHistory_;
+        if (carryReasoning) {
+            for (auto& [index, text] : priorReasoning_) messages.at(index).reasoning = std::move(text);
+        }
+        priorReasoning_.clear();
     }
 
     std::vector<Message> turnMessages = userMessages;
@@ -4672,9 +4709,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const bool mayGrow = !hostedAtStart && !cfg.maxTokensFromWindow && !cfg.usersServer && !cfg.modelId.empty();
     const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
     const auto history = historyBytes(messages);
-    const double historyTokens = static_cast<double>(history) * perByte;
+    double historyTokens = static_cast<double>(history) * perByte;
     const bool automaticReply = cfg.maxTokensFromWindow && !hostedAtStart;
-    if (cfg.historyCompaction || fitHistory || mayGrow || automaticReply) {
+    if (cfg.historyCompaction || fitHistory || mayGrow || automaticReply || carryReasoning) {
         promptOverheadBytes = promptBytes(composeSystemPromptFor(cfg));
     }
     long budget = historyBudget(cfg, evictWindow, promptOverheadBytes);
@@ -4687,6 +4724,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             cfg.loadedContextSize = cappedLoadedWindow(cfg, health.contextSize, console_.get());
             evictWindow = cfg.servedWindow();
             budget = historyBudget(cfg, evictWindow, promptOverheadBytes);
+        }
+    }
+    if (carryReasoning) {
+        // Fit the visible transcript first. The next fold, history drop or oversized
+        // request must not be triggered solely by a previous reply's optional fields.
+        const double allowance = budget * (cfg.historyCompaction ? kFoldFraction : 1.0);
+        const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
+        const double excess = (std::max)(historyTokens - allowance,
+                                         static_cast<double>(initialTokens(history, promptOverheadBytes) - room));
+        if (excess > 0) {
+            const size_t freed = shedReasoning(messages, static_cast<size_t>(std::ceil(excess / perByte)));
+            historyTokens = static_cast<double>(history - freed) * perByte;
         }
     }
     // Judge the limit against the window the model is loaded with, as replyTokenLimit() does.
@@ -4781,26 +4830,19 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // What clearing and history trimming can't bring under the window is still sent, with a warning.
     const auto warnIfOverCap = [&](int step, size_t prompt) {
         const long left = requestEstimate(prompt);
-        const long older = std::lround(static_cast<double>(bytesBetween(messages, 0, turnStart)) * perByte);
+        // History trimming and reply adjustments already happened. Check the actual
+        // request, including any older turns that are still present.
         int window = evictWindow;
-        long room = 0;
-        const auto isOver = [&] {
-            // Reply room already accounts for any loan to a large prompt. Don't lend it
-            // twice or treat an explicit reply limit as if it had been reduced too.
-            room = requestRoom(window, cfg.replyTokenLimit());
-            if (left - older > room) return true;
-            // Older turns can still be trimmed. Allow the same minimum reply as historyBudget.
-            if (older > 0) room = (std::max)(room, window - kMinReplyRoom);
-            return left > room;
-        };
-        if (!isOver()) return;
+        long room = requestRoom(window, cfg.replyTokenLimit());
+        if (left <= room) return;
         if (!hostedAtStart) {
             // Another program may have loaded the model with a larger window than the configured one.
             const LemonadeHealth h = lemonade_.healthCheck();
             const int loaded = h.running && h.modelId == cfg.modelId ? cappedLoadedWindow(cfg, h.contextSize) : 0;
             if (loaded > window) {
                 window = loaded;
-                if (!isOver()) return;
+                room = requestRoom(window, cfg.replyTokenLimit());
+                if (left <= room) return;
             }
         }
         if (stepLogger_) {
@@ -4823,8 +4865,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     const auto clearToFit = [&](const std::string& systemPrompt, int step) {
         const size_t prompt = promptBytes(systemPrompt);
-        const long estimate = requestEstimate(prompt);
+        long estimate = requestEstimate(prompt);
         const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
+        if (carryReasoning && estimate > room) {
+            const double rate = (std::min)(perByte, kGuessedTokensPerByte);
+            if (shedReasoning(messages, static_cast<size_t>(std::ceil((estimate - room) / rate)))) {
+                estimate = requestEstimate(prompt);
+            }
+        }
         clearResults(evictor->selectToFit(messages, step, estimate, room));
         warnIfOverCap(step, prompt);
     };
@@ -5467,6 +5515,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             // A server that reports no usage is measured from the text, leaning high.
             if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
+            if (carryReasoning) {
+                const auto limits = evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
+                if (live > limits.threshold) {
+                    const size_t need = static_cast<size_t>(std::ceil((live - limits.threshold) / perByte));
+                    live -= std::lround(shedReasoning(messages, need) * perByte);
+                }
+            }
             clearResults(evictor->select(messages, stepsTaken, live, evictWindow));
             warnIfOverCap(stepsTaken, promptBytes(turnSystemPrompt));
         } else if (evictsToFit) {
@@ -6479,9 +6534,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // matching assistant turn carrying tool_calls is in history alongside them.
     // Strip image parts (base64 data URIs) so they don't accumulate in
     // history across turns — text-only retention by contract.
+    const bool budgetStopped = budgetStop != RunBudget::Stop::None;
+    const bool stopped = !budgetStopped && userCancelRequested();
+    const bool retain = carryReasoning && !reasoningRefused_ && !stopped && !budgetStopped &&
+                        !failed && !incomplete && allowReasoningHistory();
     const size_t bytesWithReasoning = historyBytes(messages);
     for (auto& msg : messages) {
-        msg.reasoning.reset();  // this turn's reasoning: a later turn starts from the answers
+        // When opted in, count the fields against the next turn's window and prune them
+        // with the rest of the history. Separate them before publishing the retained messages.
+        if (!retain) msg.reasoning.reset();
         if (msg.role == MessageRole::TOOL && !msg.toolCallId.has_value()) {
             std::string toolName = msg.name.value_or("tool");
             msg.role = MessageRole::USER;
@@ -6503,12 +6564,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // Then fit what is kept to the window the model is really loaded with.
     {
-        const size_t bytes = historyBytes(messages);
+        size_t bytes = historyBytes(messages);
         long tokens = static_cast<long>(bytes / 3);  // more than any tokenizer makes of it
         if (!llmCallLog.empty()) {
             const json& last = llmCallLog.back();
             const long counted = last.value("input_tokens", 0) + last.value("output_tokens", 0);
-            // Counted with this turn's reasoning, which is no longer kept: scaled to what is.
+            // Scale the server count to the text retained after reasoning and image removal.
             if (counted > 0) {
                 tokens = (bytesWithReasoning > bytes
                               ? static_cast<long>(static_cast<double>(counted) * bytes / bytesWithReasoning)
@@ -6531,6 +6592,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const LemonadeHealth h = lemonade_.healthCheck();
             if (h.running && h.modelId == cfg.modelId) window = (std::max)(window, cappedLoadedWindow(cfg, h.contextSize));
             const long room = historyRoom(window, cfg.maxTokens);
+            if (retain && tokens > room) {
+                const size_t keep = static_cast<size_t>(static_cast<double>(bytes) * room / tokens);
+                const size_t freed = shedReasoning(messages, bytes - keep);
+                tokens = static_cast<long>(static_cast<double>(tokens) * (bytes - freed) / bytes);
+                bytes -= freed;
+            }
             if (tokens > room && evictor) {
                 // Earlier turns keep their key lines; the whole text stays readable by id.
                 size_t lastTurn = 0;
@@ -6572,14 +6639,26 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      "may deny what they said."
                   << std::endl;
     }
-    const bool budgetStopped = budgetStop != RunBudget::Stop::None;
-    const bool stopped = !budgetStopped && userCancelRequested();
     if (stopped || budgetStopped) {
         appendReplyNote(messages, stopped ? kStoppedReplyNote : kBudgetStoppedReplyNote);
     } else if (failed && !llmError.empty() && !messages.empty() && messages.back().role != MessageRole::ASSISTANT) {
         appendReplyNote(messages, kFailedReplyNote);
     }
-    conversationHistory_ = messages;
+    {
+        std::lock_guard<std::mutex> lock(configMutex_);
+        const bool keep = retain && config_.resendReasoningAcrossRequests && config_.resendReasoning &&
+                          config_.modelId == cfg.modelId && config_.baseUrl == cfg.baseUrl &&
+                          config_.apiKey == cfg.apiKey && config_.apiKeyHeader == cfg.apiKeyHeader;
+        for (size_t i = 0; i < messages.size(); ++i) {
+            auto& msg = messages[i];
+            if (!msg.reasoning) continue;
+            if (keep && msg.role == MessageRole::ASSISTANT) {
+                priorReasoning_.emplace_back(i, std::move(*msg.reasoning));
+            }
+            msg.reasoning.reset();
+        }
+        conversationHistory_ = std::move(messages);
+    }
     eventTurn.shown = true;
 
     json result = {

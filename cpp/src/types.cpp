@@ -320,6 +320,8 @@ void AgentConfig::validate() const {
     // "none" is deliberately rejected: it would declare tools, forbid their use,
     // AND suppress the prompt-JSON template, leaving the agent no way to call
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
+    if (resendReasoningAcrossRequests && !resendReasoning)
+        throw std::invalid_argument("Resending reasoning across requests requires within-turn reasoning");
     if (reasoningBudget < 0)
         throw std::invalid_argument("reasoningBudget must be >= 0 (0 = no budget)");
     if (timeLimitSec < 0)

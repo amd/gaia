@@ -243,6 +243,7 @@ public:
     /// Clear conversation history (start a fresh topic).
     void clearHistory() {
         conversationHistory_.clear();
+        priorReasoning_.clear();
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
@@ -524,10 +525,11 @@ public:
 
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.
-    /// Changes take effect on the next processQuery() call.
+    /// Changes take effect on the next processQuery() call. A model, endpoint or credential
+    /// change during a turn throws std::runtime_error instead of redirecting the active request.
     void setConfig(const AgentConfig& newConfig);
 
-    /// Change the active model. The next request loads it.
+    /// Change the model between turns. A switch during a turn throws std::runtime_error.
     void setModel(const std::string& modelId);
 
     /// Convenience setters — take effect on the next processQuery() call.
@@ -655,6 +657,9 @@ protected:
     /// Called once when processQueryInternal exits (normal return or exception),
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}
+
+    /// A private session cannot carry reasoning into a later turn, even when explicitly requested.
+    virtual bool allowReasoningHistory() const { return true; }
 
     /// Called with each tool result once secrets are masked and before anything reads it, so a
     /// subclass can note or flag what the tool brought in. `name` is the resolved tool name.
@@ -1032,6 +1037,9 @@ private:
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
     std::vector<Message> conversationHistory_;
+    // Indexed only against the retained history. Keep the text out of history(), transcripts,
+    // saved chats and exports. Cleared on any replacement of that history or model switch.
+    std::vector<std::pair<size_t, std::string>> priorReasoning_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;

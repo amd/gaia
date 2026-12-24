@@ -4823,6 +4823,190 @@ TEST(AgentResendReasoning, ReasoningIsNotKeptForTheNextTurn) {
 }
 
 // A full context sheds the reasoning first, the newest kept, before any tool output.
+TEST(AgentResendReasoning, OptedInHistoryIsPrivateAndScopedToOneConversationAndModel) {
+    for (const std::string change : {"none", "replace", "clear", "model", "endpoint", "key", "disable"}) {
+        SCOPED_TRACE(change);
+        bench::MockLlmServer mock;
+        auto first = json::parse(call("c1", "add", R"({"a":1})"));
+        first["choices"][0]["message"]["reasoning"] = "first field";
+        mock.pushResponse(first.dump());
+        auto last = json::parse(answer("Done."));
+        last["choices"][0]["message"]["reasoning_content"] = "last field";
+        mock.pushResponse(last.dump());
+        mock.pushResponse(answer("Second."));
+        auto cfg = cfgFor(mock);
+        cfg.resendReasoning = cfg.resendReasoningAcrossRequests = true;
+        EXPECT_FALSE(AgentConfig::fromJson(cfg.toJson()).resendReasoningAcrossRequests);
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const json turn = agent.processQuery("go");
+        ASSERT_EQ(turn.at("result"), "Done.");
+        EXPECT_EQ(turn.dump().find("first field"), std::string::npos);
+        EXPECT_EQ(turn.dump().find("last field"), std::string::npos);
+        const auto history = agent.history();
+        for (const auto& m : history) EXPECT_FALSE(m.reasoning.has_value());
+        if (change == "replace") agent.setHistory(history);
+        if (change == "clear") agent.clearHistory();
+        if (change == "model") {
+            agent.setModel("another-model");
+            agent.setModel(cfg.modelId);
+        }
+        if (change == "endpoint" || change == "key" || change == "disable") {
+            auto other = cfg;
+            if (change == "endpoint") other.baseUrl += "/other";
+            if (change == "key") other.apiKey = "different-key";
+            if (change == "disable") other.resendReasoningAcrossRequests = false;
+            agent.setConfig(other);
+            agent.setConfig(cfg);
+        }
+        const auto next = agent.processQuery("again");
+        ASSERT_EQ(next.at("result"), "Second.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        const auto sent = json::parse(bodies.back()).at("messages");
+        const bool carry = change == "none";
+        EXPECT_EQ(sent.dump().find("first field") != std::string::npos, carry);
+        EXPECT_EQ(sent.dump().find("last field") != std::string::npos, carry);
+        if (carry) {
+            std::vector<json> assistants;
+            for (const auto& m : sent) {
+                if (m.at("role") == "assistant") assistants.push_back(m);
+            }
+            ASSERT_EQ(assistants.size(), 2u);
+            EXPECT_EQ(assistants[0].value("reasoning", ""), "first field");
+            EXPECT_EQ(assistants[1].value("reasoning_content", ""), "last field");
+        }
+    }
+}
+
+TEST(AgentResendReasoning, AnOptedInSessionOnlyKeepsFieldsForRepliesThatSurvivePruning) {
+    bench::MockLlmServer mock;
+    for (const std::string tag : {"earlier", "later", "last"}) {
+        auto reply = json::parse(answer("Noted."));
+        reply["choices"][0]["message"]["reasoning_content"] = tag;
+        mock.pushResponse(reply.dump());
+    }
+    auto cfg = cfgFor(mock);
+    cfg.maxHistoryMessages = 2;
+    cfg.resendReasoning = cfg.resendReasoningAcrossRequests = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    for (const std::string part : {"one", "two", "three"}) {
+        const auto turn = agent.processQuery(part);
+        ASSERT_EQ(turn.at("status"), "success");
+        ASSERT_LE(agent.history().size(), 2u);
+    }
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    EXPECT_EQ(sentReasoning(bodies.at(1)), std::vector<std::string>{"earlier"});
+    EXPECT_EQ(sentReasoning(bodies.at(2)), std::vector<std::string>{"later"});
+}
+
+TEST(AgentResendReasoning, AnActiveTurnCannotRedirectHistoryToAnotherServer) {
+    class RedirectAgent : public ResilienceAgent {
+    public:
+        using ResilienceAgent::ResilienceAgent;
+        std::string target;
+        void onTurnStart() override {
+            if (target.empty()) return;
+            auto other = config();
+            other.baseUrl = target;
+            EXPECT_THROW(setConfig(other), std::runtime_error);
+            other = config();
+            other.apiKey = "changed-key";
+            EXPECT_THROW(setConfig(other), std::runtime_error);
+            EXPECT_THROW(setModel("other-model"), std::runtime_error);
+        }
+    };
+    bench::MockLlmServer original, other;
+    auto reply = json::parse(answer("OK."));
+    reply["choices"][0]["message"]["reasoning_content"] = "retained-only-on-original";
+    original.pushResponse(reply.dump());
+    original.pushResponse(answer("Second."));
+    other.pushResponse(answer("Wrong server."));
+    auto cfg = cfgFor(original);
+    cfg.resendReasoning = cfg.resendReasoningAcrossRequests = true;
+    RedirectAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("start");
+    agent.target = other.baseUrl();
+    const auto result = agent.processQuery("again");
+    ASSERT_EQ(result.at("result"), "Second.");
+    EXPECT_TRUE(other.receivedBodies().empty());
+    EXPECT_NE(original.receivedBodies().back().find("retained-only-on-original"), std::string::npos);
+
+    // A replacement transcript cannot reintroduce a discarded field.
+    auto history = agent.history();
+    history.back().reasoning = "imported-field";
+    agent.setHistory(history);
+    agent.target.clear();
+    cfg.baseUrl = other.baseUrl();
+    agent.setConfig(cfg);
+    agent.processQuery("after switch");
+    const auto sent = other.receivedBodies();
+    ASSERT_EQ(sent.size(), 1u);
+    EXPECT_EQ(sent.front().find("imported-field"), std::string::npos);
+    EXPECT_EQ(sent.front().find("retained-only-on-original"), std::string::npos);
+}
+
+TEST(AgentResendReasoning, OptionalFieldsCannotEvictTheQuestionOrTheEvidence) {
+    for (const bool summaries : {false, true}) {
+        for (const size_t bytes : {24000u, 64000u}) {
+            SCOPED_TRACE(std::to_string(bytes) + (summaries ? " with summaries" : " without summaries"));
+            bench::MockLlmServer mock;
+            mock.pushResponse(call("c1", "big", "{}"));
+            auto reply = json::parse(answer("Found."));
+            reply["choices"][0]["message"]["reasoning_content"] = std::string(bytes, 'R');
+            mock.pushResponse(reply.dump());
+            mock.pushResponse(answer("Done."));
+            auto cfg = cfgFor(mock);
+            cfg.contextSize = 16384;
+            cfg.maxTokens = 4096;
+            cfg.historyCompaction = summaries;
+            cfg.resendReasoning = cfg.resendReasoningAcrossRequests = true;
+            ResilienceAgent agent(cfg);
+            agent.bigOutput = std::string(1200, 'a') + "visible-evidence";
+            agent.initForTest();
+            agent.processQuery("remember-visible-question");
+            agent.processQuery(std::string(11000, 'b'));
+            const auto bodies = mock.receivedBodies();
+            ASSERT_EQ(bodies.size(), 3u);
+            EXPECT_NE(bodies.back().find("remember-visible-question"), std::string::npos);
+            EXPECT_NE(bodies.back().find("visible-evidence"), std::string::npos);
+            EXPECT_EQ(bodies.back().find(std::string(100, 'R')), std::string::npos);
+        }
+    }
+}
+
+TEST(AgentResendReasoning, APrivateTurnNeverReadsOrWritesEarlierReasoning) {
+    class PrivateAgent : public ResilienceAgent {
+    public:
+        using ResilienceAgent::ResilienceAgent;
+        bool privateTurn = false;
+        bool allowReasoningHistory() const override { return !privateTurn; }
+    };
+    bench::MockLlmServer mock;
+    auto reply = json::parse(answer("Done."));
+    reply["choices"][0]["message"]["reasoning_content"] = "temporary field";
+    for (int i = 0; i < 4; ++i) mock.pushResponse(reply.dump());
+    auto cfg = cfgFor(mock);
+    cfg.resendReasoningAcrossRequests = true;
+    EXPECT_THROW(cfg.validate(), std::invalid_argument);
+    cfg.resendReasoning = true;
+    PrivateAgent agent(cfg);
+    agent.initForTest();
+    for (bool privateTurn : {false, true, false, false}) {
+        agent.privateTurn = privateTurn;
+        const auto turn = agent.processQuery("continue");
+        ASSERT_EQ(turn.at("status"), "success");
+    }
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_EQ(bodies.at(1).find("temporary field"), std::string::npos);
+    EXPECT_EQ(bodies.at(2).find("temporary field"), std::string::npos);
+    EXPECT_NE(bodies.at(3).find("temporary field"), std::string::npos);
+}
+
 TEST(AgentResendReasoning, AFullContextDropsOldReasoningFirst) {
     bench::MockLlmServer mock;
     const auto thoughtThenCall = [](const std::string& thought, const std::string& id) {

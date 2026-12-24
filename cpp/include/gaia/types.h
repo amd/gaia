@@ -559,10 +559,13 @@ struct AgentConfig {
     /// be checked against every requirement the task states before it stands.
     bool finalCheck = true;
     /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
-    /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
+    /// returned one (never otherwise). Dropped by default after the turn, and oldest first when the
     /// context is full. Off by default: it costs prompt tokens on every later step and some servers
     /// refuse the field. gaiacpp -p turns it on.
     bool resendReasoning = false;
+    /// Launch-only opt-in for an embedded conversation. Keep these fields in process memory
+    /// for the same model on following turns. Never inherited from saved agent settings.
+    bool resendReasoningAcrossRequests = false;
 
     /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
     /// again up to ten times instead of once, a streamed one included, and a stream that drops

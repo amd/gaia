@@ -378,6 +378,7 @@ protected:
     bool looksInGaiaDocuments(const std::string& name, const json& args) const;
 
     UsageStats sideUsage() const override;
+    bool allowReasoningHistory() const override { return options_.memory && !memoryOff() && !memoryPrivate(); }
 
 public:
     void clearSessionHistory() {
