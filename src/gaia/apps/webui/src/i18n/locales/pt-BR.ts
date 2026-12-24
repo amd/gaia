@@ -3006,7 +3006,7 @@ const messages: Messages = {
     'settings.devices.lede': 'Use o app do GAIA no seu celular ou tablet com este PC. Só os dispositivos que você parear e permitir aqui podem se conectar.',
     'settings.devices.connect': 'Permitir que dispositivos pareados se conectem',
     'settings.devices.enable': 'Usar o app do GAIA em celulares e tablets',
-    'settings.devices.enableHint': 'Ative isto para configurar o pareamento. Nenhum dispositivo pode se conectar até você também ativar “Permitir que dispositivos pareados se conectem”.',
+    'settings.devices.enableHint': 'Ative isto para configurar o pareamento. Um dispositivo só pode se conectar enquanto “Permitir que dispositivos pareados se conectem” estiver ativado. Se você o deixou ativado, os dispositivos pareados se reconectam assim que você ativar isto.',
     'settings.devices.enableFailed': 'Não foi possível ativar. Tente de novo ou reinicie o GAIA.',
     'settings.devices.disableTitle': 'Parar de usar o app do GAIA em celulares e tablets?',
     'settings.devices.disableBody.one': 'Seu dispositivo pareado não pode se conectar enquanto isto estiver desativado. Ele continua pareado, então ativar de novo deixa ele se conectar outra vez. Para remover um dispositivo de vez, use Remover ou Redefinir pareamento.',

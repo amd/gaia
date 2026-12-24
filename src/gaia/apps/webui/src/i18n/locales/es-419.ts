@@ -3006,7 +3006,7 @@ const messages: Messages = {
     'settings.devices.lede': 'Usa la app de GAIA en tu celular o tablet con esta PC. Solo pueden conectarse los dispositivos que vincules y permitas aquí.',
     'settings.devices.connect': 'Permitir que se conecten los dispositivos vinculados',
     'settings.devices.enable': 'Usar la app de GAIA en celulares y tablets',
-    'settings.devices.enableHint': 'Activa esto para configurar la vinculación. Ningún dispositivo puede conectarse hasta que también actives “Permitir que se conecten los dispositivos vinculados”.',
+    'settings.devices.enableHint': 'Activa esto para configurar la vinculación. Un dispositivo solo puede conectarse mientras “Permitir que se conecten los dispositivos vinculados” esté activado. Si lo dejaste activado, los dispositivos vinculados se reconectan en cuanto actives esto.',
     'settings.devices.enableFailed': 'No se pudo activar. Inténtalo de nuevo o reinicia GAIA.',
     'settings.devices.disableTitle': '¿Dejar de usar la app de GAIA en celulares y tablets?',
     'settings.devices.disableBody.one': 'Tu dispositivo vinculado no puede conectarse mientras esto esté desactivado. Sigue vinculado, así que al volver a activarlo podrá conectarse de nuevo. Para quitar un dispositivo para siempre, usa Quitar o Restablecer vinculación.',

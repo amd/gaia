@@ -2753,7 +2753,7 @@ const messages: Messages = {
     'settings.devices.connectHint': 'Über das lokale Netzwerk, in dem dieser PC ist. Solange das aus ist, kann sich nichts verbinden, ob gekoppelt oder nicht.',
     'settings.devices.portInUse': 'Port {port} wird von einer anderen App belegt, daher können sich keine Geräte verbinden. Schließe diese App und schalte das hier wieder ein.',
     'settings.devices.enable': 'Die GAIA-App auf Smartphones und Tablets verwenden',
-    'settings.devices.enableHint': 'Schalte das ein, um das Koppeln einzurichten. Verbinden kann sich erst ein Gerät, wenn du auch „Gekoppelten Geräten die Verbindung erlauben“ einschaltest.',
+    'settings.devices.enableHint': 'Schalte das ein, um das Koppeln einzurichten. Ein Gerät kann sich nur verbinden, solange „Gekoppelten Geräten das Verbinden erlauben“ an ist. Falls du das angelassen hast, verbinden sich gekoppelte Geräte, sobald du dies einschaltest.',
     'settings.devices.enableFailed': 'Konnte nicht eingeschaltet werden. Versuche es erneut oder starte GAIA neu.',
     'settings.devices.disableTitle': 'Die GAIA-App auf Smartphones und Tablets nicht mehr verwenden?',
     'settings.devices.disableBody.one': 'Dein gekoppeltes Gerät kann sich nicht verbinden, solange das aus ist. Es bleibt gekoppelt; schaltest du es wieder ein, kann es sich wieder verbinden. Um ein Gerät endgültig zu entfernen, nutze „Entfernen“ oder „Kopplung zurücksetzen“.',

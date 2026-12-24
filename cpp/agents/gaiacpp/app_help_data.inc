@@ -3811,7 +3811,7 @@ constexpr SectionEntry kSections[] = {
      "settings.messaging"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Phones and tablets",
-     "Use the GAIA phone app with this PC. The tab shows only on the PC, never to a phone or over mobile access. While **Use the GAIA app on phones and tablets** is off, it shows only that switch; turning it on shows the rest, with nothing able to connect yet. Turning it off asks first when phones are paired, and they stay paired for when it's back on. While **Allow paired devices to connect** is off, the Tailscale switch is dimmed and a line under it says to turn that switch on first; **Pair a phone or tablet** still works, turns that switch on for you and says so. See the Phone App guide.",
+     "Use the GAIA phone app with this PC. The tab shows only on the PC, never to a phone or over mobile access. While **Use the GAIA app on phones and tablets** is off, it shows only that switch; turning it on shows the rest, with nothing able to connect yet. Turning it off asks first when phones are paired, and they stay paired for when it's back on. Phones can connect only while **Allow paired devices to connect** is on; if you left it on, paired phones reconnect as soon as the switch is back on. **Pair a phone or tablet** turns that switch on for you if it is off, and says so. See the Phone App guide.",
      "settings.devices",
      "settings.devices"},
     {"agent_ui",
