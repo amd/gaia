@@ -16,9 +16,9 @@ the value shown in Cloud Console → Credentials → your Desktop client.
 
 Per AC23, ``SCOPE_DESCRIPTIONS`` pins the plain-language label for each scope
 so the AgentUI consent dialog and the CLI grant subcommand both render the
-same human-readable string for a given scope. A unit test in
-``test_scope_descriptions.py`` enforces that every scope used in any agent's
-``REQUIRED_CONNECTORS`` has an entry here.
+same human-readable string for a given scope.
+``tests/unit/connectors/test_scope_descriptions.py`` enforces that every scope a
+connector offers or the flagship asks for has an entry here.
 """
 
 from __future__ import annotations

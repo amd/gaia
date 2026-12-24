@@ -116,15 +116,15 @@ Supports both **streaming** (SSE) and **non-streaming** responses.
 | `model` | string | ✅ Yes | - | - | Model ID — an id registered in `AGENT_MODELS` |
 | `messages` | array | ✅ Yes | - | - | Array of message objects |
 | `stream` | boolean | No | `false` | - | Enable Server-Sent Events streaming |
-| `temperature` | number | No | `0.7` | 0.0 - 2.0 | Sampling temperature |
+| `temperature` | number | No | agent's own | 0.0 - 2.0 | Sampling temperature |
 | `max_tokens` | integer | No | - | > 0 | Maximum tokens to generate |
-| `top_p` | number | No | `1.0` | 0.0 - 1.0 | Nucleus sampling parameter |
+| `top_p` | number | No | agent's own | 0.0 - 1.0 | Nucleus sampling parameter |
 
 #### Message Object
 
 | Field | Type | Required | Values | Description |
 |-------|------|----------|--------|-------------|
-| `role` | string | ✅ Yes | `"system"`, `"user"`, `"assistant"`, `"tool"` | Message role |
+| `role` | string | ✅ Yes | `"system"`, `"developer"`, `"user"`, `"assistant"`, `"tool"` | Message role; `developer` is treated as `system` |
 | `content` | string | ✅ Yes | - | Message content |
 | `tool_calls` | array | No | - | Tool calls (assistant role only) |
 | `tool_call_id` | string | No | - | Tool call ID (tool role only) |
@@ -219,17 +219,30 @@ Supports both **streaming** (SSE) and **non-streaming** responses.
 
 ## Error Responses
 
-All errors follow OpenAI's error format.
+Errors from `/v1/chat/completions` and `/v1/models` carry OpenAI's `error`
+object, so OpenAI clients can read `message`, `type` and `code`. `code` is
+`null` when there is no specific one. `detail` holds the same error in FastAPI's
+own shape.
+
+| Status | `type` | `code` | When |
+|--------|--------|--------|------|
+| 400 | `invalid_request_error` | `null` | No user message, the last message isn't from the user, or a content part isn't text |
+| 401 | `authentication_error` | `invalid_api_key` | `GAIA_API_KEY` is set and the key is missing or wrong |
+| 403 | `permission_error` | `null` | A browser request from an origin that isn't allowed |
+| 404 | `invalid_request_error` | `model_not_found` | The model ID isn't registered |
+| 422 | `invalid_request_error` | `null` | A field is missing, has the wrong type or is out of range |
+| 500 | `server_error` | `null` | The agent failed before the reply started |
 
 ### 400 - Bad Request
 
 ```json
 {
   "error": {
-    "message": "messages is required",
+    "message": "No user message found in messages array",
     "type": "invalid_request_error",
-    "code": "invalid_request"
-  }
+    "code": null
+  },
+  "detail": "No user message found in messages array"
 }
 ```
 
@@ -238,24 +251,41 @@ All errors follow OpenAI's error format.
 ```json
 {
   "error": {
-    "message": "Model 'gaia-invalid' not found. Available models: <none registered>",
+    "message": "Model 'gaia-invalid' not found",
     "type": "invalid_request_error",
     "code": "model_not_found"
-  }
+  },
+  "detail": "Model 'gaia-invalid' not found"
 }
 ```
 
-### 500 - Internal Server Error
+### 422 - Invalid Field
+
+`detail` is a list with one entry per invalid field.
 
 ```json
 {
   "error": {
-    "message": "Agent processing failed: <details>",
-    "type": "internal_error",
-    "code": "agent_error"
-  }
+    "message": "messages: Field required",
+    "type": "invalid_request_error",
+    "code": null
+  },
+  "detail": [
+    {
+      "type": "missing",
+      "loc": ["body", "messages"],
+      "msg": "Field required",
+      "input": {"model": "gaia"}
+    }
+  ]
 }
 ```
+
+### Errors while streaming
+
+Once a stream has started its status is already 200, so a failure arrives as an
+`{"error": {"message": "...", "type": "server_error"}}` chunk followed by
+`data: [DONE]`.
 
 ---
 

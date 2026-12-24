@@ -703,15 +703,20 @@ struct LocalChat {
     json ask(const std::string& text, int reads) {
         for (int n = 1; n <= reads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
         mock.pushResponse(answerWith("done"));
+        open(reads + 5);
+        return agent->processQuery(text);
+    }
+    void open(int maxSteps, const std::function<void(AgentConfig&)>& tweak = nullptr) {
         AgentConfig cfg;
         cfg.baseUrl = mock.baseUrl();
         cfg.modelId = "Gemma-4-E4B-it-GGUF";
         cfg.contextSize = 16384;
-        cfg.maxSteps = reads + 5;
+        cfg.maxSteps = maxSteps;
         cfg.silentMode = true;
         cfg.streaming = false;
         cfg.llmRetries = 0;
         cfg.maxToolResultChars = 20000;
+        if (tweak) tweak(cfg);
         agent = std::make_unique<FileAgent>(cfg);
         agent->initForTest();
         auto capture = std::make_unique<WarningCapture>();
@@ -720,7 +725,6 @@ struct LocalChat {
         agent->setStepLogger([this](const json& step) {
             if (step.value("kind", "") == "context_over_cap") overCap.push_back(step);
         });
-        return agent->processQuery(text);
     }
 };
 
@@ -747,6 +751,38 @@ TEST(ContextEviction, AnEarlyClearingTurnThatFitsDoesNotWarn) {
     EXPECT_GT(chat.ask("read every file", 20).value("cleared_tool_results", 0L), 0);
     EXPECT_TRUE(chat.overCap.empty());
     EXPECT_TRUE(chat.warnings->keys.empty());
+}
+
+// Trimming older turns keeps a long chat inside the window and says so itself when it drops any.
+TEST(ContextEviction, ALongLocalChatWhoseOldTurnsAreTrimmedShowsNoOverCapWarning) {
+    for (const bool summaries : {false, true}) {
+        for (const bool counts : {false, true}) {
+            SCOPED_TRACE(std::string(summaries ? "summaries" : "dropped") + (counts ? ", counted" : ", guessed"));
+            CleanEvictionEnv clean;
+            LocalChat chat;
+            chat.mock.setResponder([counts](const std::string& body) {
+                json reply = json::parse(answerWith("noted"));
+                if (counts) reply["usage"] = {{"prompt_tokens", estimateTokens(body)}, {"completion_tokens", 5}};
+                return reply.dump();
+            });
+            chat.open(5, [summaries](AgentConfig& cfg) {
+                cfg.historyCompaction = summaries;
+                cfg.maxHistoryMessages = 0;
+            });
+            (void)chat.agent->processQuery("My locker code is 4719.");
+            for (int i = 1; i <= 30; ++i) {
+                (void)chat.agent->processQuery("Part " + std::to_string(i) + ": " + std::string(6000, 'n'));
+            }
+            EXPECT_LT(chat.agent->history().size(), 40u) << "older turns had to go, or this proves nothing";
+            EXPECT_TRUE(chat.overCap.empty()) << chat.overCap.front().dump();
+            EXPECT_TRUE(chat.warnings->keys.empty());
+
+            // A message the window can't hold is still called out, whatever came before it.
+            (void)chat.agent->processQuery(std::string(60000, 'q'));
+            EXPECT_EQ(chat.overCap.size(), 1u);
+            EXPECT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+        }
+    }
 }
 
 TEST(ContextEviction, OffStaysOffOnACappedCheapCacheModel) {
