@@ -850,6 +850,10 @@ TEST(GaiaAgentTest, CodeExplanationDistinguishesBareIdentifiersFromMixedInstruct
     EXPECT_TRUE(explanationOnly(R"(You are in C:\Work\Test Folder. What does parse_user do here?)"));
     EXPECT_FALSE(explanationOnly("Fix parser.py. What does parse_user do?"));
     EXPECT_FALSE(explanationOnly("You are in /src/code. Patch cli.py. How does parse_user work?"));
+    EXPECT_FALSE(explanationOnly("You are in /src/code, fix parser.py. What does parse_user do?"));
+    EXPECT_FALSE(explanationOnly("You are in /src/code, run tests. What does parse_user do?"));
+    EXPECT_FALSE(explanationOnly("You are in /src/code and edit cli.py. What does parse_user do?"));
+    EXPECT_FALSE(explanationOnly(R"(You are in C:\Work\Main and write output.md. How does store.py work?)"));
     EXPECT_FALSE(explanationOnly("Workspace: /src/code. Summarize cli.py into README.md."));
     EXPECT_FALSE(explanationOnly("What does that word mean?"));
     EXPECT_FALSE(explanationOnly("What does parse_header do? Now fix the bug."));
@@ -8982,6 +8986,20 @@ TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
     bench::MockLlmServer mock;
     AllowPrivateFetch allow;
     GaiaAgent::Options o = optionsFor(w);
+    // Both endpoints share a site, so the lite response is reached on
+    // the next retry. Use the test clock settings for both that success
+    // and the permanent challenge. Keep the production backoff unchanged.
+    struct RetryGap {
+        RetryGap() {
+            WebTools::setSearchRetryForTests(std::chrono::milliseconds(100));
+            WebTools::resetSearchCooldownsForTests();
+        }
+        ~RetryGap() {
+            WebTools::setSearchRetryForTests(std::chrono::milliseconds(-1));
+            WebTools::resetSearchCooldownsForTests();
+        }
+    } retryGap;
+    o.searchPatience = std::chrono::milliseconds(350);
     o.webTools = true;
     o.internetOff = std::make_shared<std::atomic<bool>>(false);
     GaiaAgent agent(cfgFor(mock), o);
@@ -9023,6 +9041,7 @@ TEST(GaiaAgentTest, WebSearchParsesResultsFailsLoudlyAndRespectsInternetOff) {
         json r = agent.toolRegistry().executeTool("web_search", json{{"query", "gaia"}});
         ASSERT_EQ(r["status"], "success") << r.dump();
         ASSERT_EQ(r["results"].size(), 1u);
+        EXPECT_GE(r.value("waited_seconds", 0), 1);
         EXPECT_EQ(r["results"][0]["url"], "https://example.org/lite");
     }
     {

@@ -520,9 +520,7 @@ bool explanationOnly(const std::string& request) {
     // Treat only a location as context, never discard a preceding action.
     static const std::regex location(
         R"(^(?:(?:you are|we are|i am) (?:working )?in |(?:the |your )?(?:work(?:ing )?(?:space|folder|directory)|)"
-        R"(project|repository|cwd)(?: is|:) )`?(?:[a-z]:[\\/]|/)[^;\n]{1,360}?`?(?:\.\s+|\n+))");
-    std::smatch prefix;
-    if (std::regex_search(text, prefix, location)) text.erase(0, prefix.length());
+        R"(project|repository|cwd)(?: is|:) )`?(?:[a-z]:[\\/]|/)([^,;\n]{1,360}?)`?(?:\.\s+|\n+))");
     // Imperatives can give a destination ("summarize x.py into notes.md").
     // Only take the read-only path for a single, unqualified subject.
     static const std::regex subject(
@@ -533,6 +531,14 @@ bool explanationOnly(const std::string& request) {
         R"(\b(?:and|then|also|after|before|try|show|demonstrate|run|execute|test|verify|reproduce|debug|build|make|)"
         R"(install|create|add|write|save|apply|implement|delete|remove|replace|improve|commit|push|send|open|put|)"
         R"(into|output|docstrings?|comments?|by\s+[a-z]+ing)\b|[;:\n]|[.?!]\s+\S)");
+    std::smatch prefix;
+    if (std::regex_search(text, prefix, location)) {
+        const auto folder = prefix[1].str();
+        if (requestsCodeEdit(folder)) return false;
+        static const std::regex clause(R"(\s(?:and|then|also|please|run|execute|create|write|save|apply|make|add|delete|remove|commit|push)\s)");
+        if (std::regex_search(folder, clause)) return false;
+        text.erase(0, prefix.length());
+    }
     if (!std::regex_match(text, subject) && !std::regex_search(text, question)) return false;
     return sourceQuestion(text) && !std::regex_search(text, action) && !requestsCodeEdit(text);
 }
