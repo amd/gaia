@@ -95,7 +95,9 @@ def test_a_new_install_on_a_large_pc_runs_everything(client):
     assert body["auto"] is True and body["auto_reason"] == "ram"
     assert body["recommended"] == "full" and body["ram_gb"] == 64.0
     assert body["embedder_mb"] == hm.EMBEDDER_MB
-    assert body["chat_model"] is None and body["image_reading_available"] is False
+    # No saved model: the agent runs the default one, and the page names it.
+    assert body["chat_model"] == "Gemma 4 E4B (Multimodal)"
+    assert body["image_reading_available"] is False
     assert body["overrides"] == {} and body["saved_mb"] == 0
     assert body["part_ids"] == list(hm.PARTS)
     assert body["harness"] == "gaiapy"
@@ -368,6 +370,28 @@ def test_image_reading_off_moves_chat_to_the_text_only_model(client, stopped):
     back = _mode(client, "full").json()
     assert GaiaConfig.load().default_model == "Qwen3.5-2B-GGUF"
     assert back["chat_model_changed"]["to"] == "Qwen3.5 2B (Multimodal)"
+
+
+def test_full_on_a_small_model_says_what_the_model_does_not_get(client, monkeypatch):
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    GaiaConfig.save_keys({"default_model": "Qwen3.5-2B-GGUF"})
+    body = client.get("/api/harness").json()
+    # A large PC runs Full, but the small model never gets pictures or helpers.
+    assert body["mode"] == "full" and all(body["parts"].values())
+    assert body["not_offered"] == {"media": "pictures"}
+    monkeypatch.setattr(router, "_harness_in_use", lambda: "gaiacpp")
+    assert client.get("/api/harness").json()["not_offered"] == {"helpers": "all"}
+    GaiaConfig.save_keys({"default_model": "Qwen4-35B-A3B-GGUF"})
+    assert client.get("/api/harness").json()["not_offered"] == {}
+
+
+def test_no_saved_model_names_the_small_model_agents_run(client, monkeypatch):
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.setattr(router, "_harness_in_use", lambda: "gaiacpp")
+    body = client.get("/api/harness").json()
+    assert body["mode"] == "full" and all(body["parts"].values())
+    assert body["chat_model"] == "Gemma 4 E4B (Multimodal)"
+    assert body["not_offered"] == {"helpers": "all"}
 
 
 def test_a_model_with_no_text_only_build_says_so(client):
