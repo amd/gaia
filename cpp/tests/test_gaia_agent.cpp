@@ -642,6 +642,12 @@ TEST(GaiaAgentTest, TestRepairPreservesBothReturnPathsAndPortableFiles) {
     const auto issue = pythonEditProblem(fix, before, moved, false);
     ASSERT_TRUE(issue);
     EXPECT_NE(issue->find("indentation"), std::string::npos);
+    EXPECT_NE(issue->find("`return status`"), std::string::npos);
+    const auto constant = pythonEditProblem(fix, "    return None", "        return new", false);
+    ASSERT_TRUE(constant);
+    EXPECT_EQ(constant->find("assignment"), std::string::npos);
+    EXPECT_FALSE(pythonEditProblem(fix + " Apply this exact patch.", before, moved, false));
+    EXPECT_FALSE(pythonEditProblem(fix, before, moved + "\n    else:\n        return other", false));
     EXPECT_FALSE(pythonEditProblem(fix, before, moved + "\n    return status", false));
     EXPECT_FALSE(pythonEditProblem(fix, before, "        status = work()\n    return status", false));
     EXPECT_TRUE(pythonEditProblem(fix, "    return old", "        return new", false));
@@ -1077,6 +1083,37 @@ TEST(GaiaAgentTest, PythonMultilineEditUsesThePreviousReadAndConfirmsOnlyTheCorr
     EXPECT_NE(bodies[2].find("inherits the spaces"), std::string::npos);
     EXPECT_EQ(approvals, 1);
     EXPECT_EQ(readText(file), "def start():\n    value = env()\n    configure(value)\n    run()\n");
+}
+
+TEST(GaiaAgentTest, TestRepairCannotDropTheOuterReturnByRepeatingAnEdit) {
+    Workdir w;
+    const auto file = w.path / "service.py";
+    const std::string start = "def request(result):\n    if result is None:\n";
+    const std::string before = "        save(fetch())\n    return result";
+    writeText(file, start + before + "\n");
+    const auto path = file.u8string();
+    bench::MockLlmServer mock;
+    const json bad{{"path", path}, {"old_string", before},
+                   {"new_string", "        data = fetch()\n        save(data)\n        return data"}};
+    mock.pushResponse(toolCallResponse("file_edit", bad, "first"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", path}}, "check"));
+    mock.pushResponse(toolCallResponse("file_edit", bad, "repeat"));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", path}, {"old_string", "        save(fetch())"},
+                                                    {"new_string", "        result = fetch()\n        save(result)"}}, "fixed"));
+    mock.pushResponse(answer("I updated the function. I could not verify it."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int approvals = 0;
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.processQuery("Fix the failing tests for request().");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 5u);
+    EXPECT_NE(bodies[1].find("`return result`"), std::string::npos);
+    EXPECT_NE(bodies[3].find("same edit still loses"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+    EXPECT_EQ(readText(file), start + "        result = fetch()\n        save(result)\n    return result\n");
 }
 
 TEST(GaiaAgentTest, RepeatingAnEscapedEditStillRequiresApproval) {

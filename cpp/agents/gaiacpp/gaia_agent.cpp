@@ -1606,21 +1606,17 @@ void GaiaAgent::registerTools() {
                         break;
                     }
                 }
+                const bool repeated = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
+                    return prior.name == tool.name && !prior.succeeded && prior.args == args &&
+                           prior.output.find("check_python_edit") != std::string::npos;
+                });
                 const auto issue = task_checks::pythonEditProblem(
                     turnRequest(), write ? "" : old->get_ref<const std::string&>(),
                     body->get_ref<const std::string&>(), write,
-                    scratchDir_.empty() ? "" : fs::u8path(scratchDir_).filename().u8string(), source);
+                    scratchDir_.empty() ? "" : fs::u8path(scratchDir_).filename().u8string(), source, repeated);
                 if (issue) {
-                    // Feedback is advisory. A deliberate repeat can still write
-                    // literal examples and passes through the usual approval gate.
-                    const bool warned = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
-                        return prior.name == tool.name && !prior.succeeded && prior.args == args &&
-                               prior.output.find("check_python_edit") != std::string::npos;
-                    });
-                    if (!warned) {
-                        return json{{"status", "error"}, {"executed", false}, {"reason", "check_python_edit"},
-                                    {"error", "Nothing was written. " + *issue}};
-                    }
+                    return json{{"status", "error"}, {"executed", false}, {"reason", "check_python_edit"},
+                                {"error", "Nothing was written. " + *issue}};
                 }
             }
         }

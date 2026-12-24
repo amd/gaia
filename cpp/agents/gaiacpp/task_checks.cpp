@@ -172,9 +172,9 @@ namespace {
 // following function-level return into that block. The match can be
 // only the return line itself. Require a dedent when the snippet does
 // include context and leave deliberate indentation repairs alone.
-bool movedReturnIntoBlock(const std::string& before, const std::string& change) {
+std::string displacedReturn(const std::string& before, const std::string& change) {
     if (before.size() > 16384 || before.find("return ") == std::string::npos ||
-        change.find("return ") == std::string::npos) return false;
+        change.find("return ") == std::string::npos) return {};
     std::string line, last;
     std::istringstream original(before);
     size_t previous = 0, depth = 0, lines = 0;
@@ -186,16 +186,16 @@ bool movedReturnIntoBlock(const std::string& before, const std::string& change) 
         depth = pos;
         last = line;
     }
-    if (!depth || (lines > 1 && previous <= depth) || last.compare(depth, 7, "return ") != 0) return false;
+    if (!depth || (lines > 1 && previous <= depth) || last.compare(depth, 7, "return ") != 0) return {};
     bool deeperReturn = false;
     std::istringstream proposed(change);
     while (std::getline(proposed, line)) {
         const auto pos = line.find_first_not_of(" \t\r");
         if (pos == std::string::npos || line[pos] == '#') continue;
-        if (pos <= depth) return false;
+        if (pos <= depth) return {};
         if (line.compare(pos, 7, "return ") == 0) deeperReturn = true;
     }
-    return deeperReturn;
+    return deeperReturn ? last : std::string{};
 }
 
 // A fix at the last return can accidentally append a second copy of
@@ -260,7 +260,7 @@ bool losesLineIndent(const std::string& source, const std::string& before, const
 
 std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
                                              const std::string& change, bool fileWrite, const std::string& scratchName,
-                                             const std::string& source) {
+                                             const std::string& source, bool repeated) {
     if (request.empty() || request.size() > 4096 || change.empty() || change.size() > 65536) return {};
     // Do not interpret Python string contents. These patterns occur at the
     // beginning of a module, or in place of an entire Python definition.
@@ -272,6 +272,24 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
     const auto first = change.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
     static const std::regex indentation(R"(\b(?:re-?)?indent(?:s|ed|ing|ation|ationerror)?\b)", std::regex::icase);
+    if (!fileWrite && !std::regex_search(request, indentation) && !std::regex_search(request, literal)) {
+        const auto displaced = displacedReturn(before, change);
+        if (!displaced.empty() && asksForTestRepair(request)) {
+            std::string hint = repeated ? "The same edit still loses the outer return. " : "";
+            hint += "The last return moved to a deeper indentation. Skipping the branch could now return None. "
+                    "Keep the return at the original indentation and check both paths.";
+            static const std::regex simple(R"([ \t]{1,64}return[ \t]{1,16}([a-zA-Z_]\w{0,63})[ \t\r]{0,16})");
+            std::smatch match;
+            if (std::regex_match(displaced, match, simple) && match[1] != "None" &&
+                match[1] != "True" && match[1] != "False") {
+                hint += " Leave `return " + match[1].str() + "` out of old_string and new_string. "
+                        "Edit just the assignment inside the branch so `" + match[1].str() +
+                        "` holds the computed value before it is used.";
+            }
+            return hint;
+        }
+    }
+    if (repeated) return {};
     if (!fileWrite && losesLineIndent(source, before, change) && !std::regex_search(request, literal) &&
         !std::regex_search(request, indentation)) {
         return "Only the first replacement line inherits the spaces before old_string. The last line would "
@@ -311,10 +329,6 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
             before.find(scratchName) == std::string::npos && request.find(scratchName) == std::string::npos) {
             return "This would hardcode the agent's temporary scratch directory into the program. It disappears "
                    "after this session. Preserve the project's portable paths and check the failing assertion.";
-        }
-        if (!fileWrite && movedReturnIntoBlock(before, change) && !std::regex_search(request, indentation)) {
-            return "The last return moved to a deeper indentation. When that branch is skipped the function may "
-                   "now return None. Keep a return at the original indentation and check both paths.";
         }
     }
     if (!fileWrite && before.size() <= 16384 && requestsNewTests(request)) {

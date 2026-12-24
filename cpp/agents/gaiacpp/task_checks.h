@@ -22,10 +22,11 @@ bool onlyPythonImports(const std::string& code);
 
 // Before a proposed model edit, catch a lost test or an extra layer of
 // escaping. Report the problem without rewriting text or running code.
+// On a repeat, suppress advisory hints but still check a lost return path.
 std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
                                              const std::string& change, bool fileWrite,
                                              const std::string& scratchName = {},
-                                             const std::string& source = {});
+                                             const std::string& source = {}, bool repeated = false);
 
 // Catch a comment hiding statements on the only line of a Python command.
 bool commentedPythonStatements(const std::string& request, const std::string& command);
