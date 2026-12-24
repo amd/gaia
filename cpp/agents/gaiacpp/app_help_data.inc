@@ -386,8 +386,8 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
      "**Compare the two** under the choice lists what changes on Fast and light:\n"
          "document search matches words and not meaning, it can't\n"
-         "transcribe audio, turn a document into speech, make music, read your mail or\n"
-         "use pages in the browser pane, and with a local model the context meter shows\n"
+         "transcribe audio, turn a document into speech, make music or read your mail,\n"
+         "and with a local model the context meter shows\n"
          "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
          "setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't\n"
          "on the PC, the **Download** step gets it first, with its own progress bar,\n"
@@ -1575,6 +1575,20 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Editing a document after you attach it",
+     "A document you added by its path or from the file browser is read from where it\n"
+         "is on your PC. Edit and save it, and GAIA reads it again before it answers your\n"
+         "next message, so you don't have to add it again.\n"
+         "\n"
+         "A file you dropped, attached in the message box, or picked with your PC's own\n"
+         "file window is a copy that GAIA keeps. Changes to your original don't reach the\n"
+         "copy: add the file again and remove the old one.\n"
+         "\n"
+         "If a document was moved, renamed or deleted, or another program has it locked,\n"
+         "GAIA says it can't read it instead of answering from its old text.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 Limits, indexing progress and links to pages",
      "A chat searches at most 100 documents, or 10,000 passages (about nine long\n"
          "books), at once. Attach more and the bar above the chat says so, naming the\n"
@@ -2223,7 +2237,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.\n"
          "\n"
-         "Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings \342\206\222 Abilities \342\206\222 Skills**); see Agent.",
+         "Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music or read your mail on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings \342\206\222 Abilities \342\206\222 Skills**); see Agent.",
      "",
      "settings.skills"},
     {"agent_ui",
@@ -3771,7 +3785,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
      "The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.\n"
          "\n"
-         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music or read your mail, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
      "settings.agent",
      "settings.agent"},
     {"agent_ui",
