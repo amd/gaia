@@ -274,6 +274,19 @@ def throwaway_env(home: Path) -> dict:
     return env
 
 
+def remove_program(path: Path, wait_s: float = 30.0) -> None:
+    """Delete a program that has just exited; Windows can hold its file a moment longer."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            path.unlink()
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.5)
+
+
 class Smoke:
     def __init__(self, exe: Path, home: Path):
         self.exe = exe
@@ -455,7 +468,7 @@ class Smoke:
                 check=False,
             )
         finally:
-            mcp.unlink()
+            remove_program(mcp)
         self.check(
             "runs as gaia-mcp under that name",
             result.returncode == 0 and "MCP Bridge" in result.stdout,
