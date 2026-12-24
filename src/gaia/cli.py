@@ -8676,6 +8676,7 @@ def _scanner_failure(source_key: str, exc: Exception) -> str:
 
 def _local_inference_model() -> str:
     """The local model profile inference runs on; RuntimeError says how to get one."""
+    from gaia.llm.lemonade_launcher import describe_start_hint
     from gaia.llm.local_model import (
         LocalModelError,
         LocalModelNotDownloadedError,
