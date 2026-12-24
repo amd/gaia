@@ -5,12 +5,14 @@
  * Rewrite the maths delimiters models write into the `$$` form remark-math
  * reads with single-dollar maths off. Single dollars stay off because "$5 and
  * $10" is money; a `$...$` span counts as maths only when it holds TeX
- * (a backslash, `^`, `_` or a brace). Code, fenced or inline, is left alone.
+ * (a backslash, `^`, `_` or a brace) or is a single letter, like `$n$`.
+ * Code, fenced or inline, is left alone.
  */
 
 const FENCE_RE = /^\s*(```|~~~)/;
 const CODE_SPAN_RE = /(`+)[\s\S]*?\1/g;
 const TEX_HINT_RE = /[\\^_{}]/;
+const ONE_LETTER_RE = /^[A-Za-z]$/;
 
 const dollars = (tex: string) => `$$${tex}$$`;
 
@@ -19,7 +21,7 @@ function convertProse(text: string): string {
         .replace(/\\\((.+?)\\\)/g, (_m, tex: string) => dollars(tex))
         .replace(/\\\[(.+?)\\\]/g, (_m, tex: string) => dollars(tex))
         .replace(/(^|[^\\$])\$(?![\s$])([^$\n]*?[^\s$\\])\$(?![\d$])/g, (m, lead: string, tex: string) =>
-            (TEX_HINT_RE.test(tex) ? lead + dollars(tex) : m));
+            (TEX_HINT_RE.test(tex) || ONE_LETTER_RE.test(tex) ? lead + dollars(tex) : m));
 }
 
 function convertLine(line: string): string {

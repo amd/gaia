@@ -3809,7 +3809,7 @@ export const enMessages = {
     'computerUse.level.apps.what': 'Also the buttons and fields inside apps you allow, one app at a time.',
     'computerUse.unavailable.unsupported': 'Computer use works on Windows only for now.',
     'computerUse.unavailable.locked': 'Locked off on this PC by {name}.',
-    'computerUse.unavailable.agent': 'Computer use needs the {agent} agent. Choose it under Settings › Agent.',
+    'computerUse.unavailable.agent': 'Computer use needs the {agent} agent. Choose it under Settings › Models.',
     'computerUse.unavailable.compactModel': '{model} is too small for computer use. Choose a larger chat model to use it.',
     'computerUse.unavailable.compactModelAny': 'The chat model is too small for computer use. Choose a larger one to use it.',
     'computerUse.desktopOnly': 'To turn it on or raise it, use the GAIA desktop app. You can turn it off or lower it here.',

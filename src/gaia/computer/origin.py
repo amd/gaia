@@ -65,7 +65,7 @@ AGENT_COMMAND_MARKERS = (
 )
 
 WHERE_INSTEAD = (
-    "Turn it on in the desktop app under Settings > Permissions > Computer use, "
+    "Turn it on in the desktop app under Settings > Safety and privacy > Computer use, "
     "or from your own terminal, outside GAIA."
 )
 

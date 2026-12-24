@@ -36,7 +36,7 @@ def lemonade(monkeypatch):
         def get_system_info(self, *args, **kwargs):
             return {"devices": state["devices"]}
 
-    monkeypatch.setattr(cli, "LemonadeClient", _Client)
+    monkeypatch.setattr("gaia.llm.lemonade_client.LemonadeClient", _Client)
     return state
 
 

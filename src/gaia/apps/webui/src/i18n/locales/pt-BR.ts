@@ -3753,7 +3753,7 @@ const messages: Messages = {
     'computerUse.level.apps.what': 'Também os botões e campos dentro dos apps que você permitir, um app por vez.',
     'computerUse.unavailable.unsupported': 'Por enquanto, o uso do computador só funciona no Windows.',
     'computerUse.unavailable.locked': 'Bloqueado neste PC por {name}.',
-    'computerUse.unavailable.agent': 'O uso do computador precisa do agente {agent}. Escolha-o em Configurações › Agente.',
+    'computerUse.unavailable.agent': 'O uso do computador precisa do agente {agent}. Escolha-o em Configurações › Modelos.',
     'computerUse.unavailable.compactModel': '{model} é pequeno demais para o uso do computador. Escolha um modelo de conversa maior para usá-lo.',
     'computerUse.unavailable.compactModelAny': 'O modelo de conversa é pequeno demais para o uso do computador. Escolha um maior para usá-lo.',
     'computerUse.desktopOnly': 'Para ativar ou ampliar, use o app de desktop do GAIA. Aqui você pode desativar ou reduzir.',

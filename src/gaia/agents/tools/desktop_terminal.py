@@ -56,7 +56,7 @@ _REFUSALS = {
     ),
     "person_only": (
         "Not typed: this command is about turning computer use on, and only the "
-        "user does that. Tell them to use Settings > Permissions > Computer use."
+        "user does that. Tell them to use Settings > Safety and privacy > Computer use."
     ),
     "secret_prompt": (
         "Not typed: the command is asking for a secret. GAIA does not type "

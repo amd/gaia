@@ -30,7 +30,7 @@ func TestTheAgentShellMarkerRefuses(t *testing.T) {
 	OwnTerminal(t)
 	AgentShell = func() bool { return true }
 	why := StartedInsideGAIA()
-	for _, want := range []string{AgentShellEnv, "Settings > Permissions > Computer use", "your own terminal, outside GAIA"} {
+	for _, want := range []string{AgentShellEnv, "Settings > Safety and privacy > Computer use", "your own terminal, outside GAIA"} {
 		if !strings.Contains(why, want) {
 			t.Errorf("refusal lacks %q: %s", want, why)
 		}

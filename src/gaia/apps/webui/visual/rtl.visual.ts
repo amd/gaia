@@ -14273,3 +14273,21 @@ test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) =
     await expect.poll(() => eyesOnScreen(page)).toEqual(['wait']);
     await shot(page, 'eyes-waiting');
 });
+
+// The footer once cut a gateway model to "DeepSeek-V4.1-Fla…" (#10188).
+for (const locale of ['en', 'ar']) {
+    test(`the sidebar footer shows a long model name whole (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'amd', model: 'amd.DeepSeek-V4.1-Flash', display_name: 'DeepSeek-V4.1-Flash',
+                label: 'DeepSeek-V4.1-Flash · AMD LLM Gateway', remote: true, is_default: false, restore: { status: 'none', message: null },
+            } })));
+        const name = page.locator('.sb-location-name');
+        await expect(name).toHaveText('DeepSeek-V4.1-Flash');
+        const cut = await name.evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+        expect(cut, 'the model name is cut off').toBe(false);
+        await expect(page.locator('.sb-location')).toHaveAttribute('title', /amd\.DeepSeek-V4\.1-Flash/);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `footer-long-model-${locale}`);
+    });
+}
