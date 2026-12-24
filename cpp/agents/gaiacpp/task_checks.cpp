@@ -516,15 +516,18 @@ bool explanationOnly(const std::string& request) {
     // a request to demonstrate the behaviour, keeps the normal tool policy.
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(detail::trimAllSpace(request));
-    static const std::regex question(
-        R"(^(?:(?:can|could|would) you )?(?:please )?(?:what does|how does|explain|describe|summarize) )");
+    // Imperatives can give a destination ("summarize x.py into notes.md").
+    // Only take the read-only path for a single, unqualified subject.
+    static const std::regex subject(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:explain|describe|summarize) )"
+        R"((?:the (?:function|file) )?`?[\w./-]+(?:\([\w, .]{0,80}\))?`?[.?!]?$)");
+    static const std::regex question(R"(^(?:what does|how does) )");
     static const std::regex action(
         R"(\b(?:and|then|also|after|before|try|show|demonstrate|run|execute|test|verify|reproduce|debug|build|make|)"
-        R"(by\s+[a-z]+ing|using|with an? (?:example|script|test)|)"
-        R"(install|create|add|write|save|apply|implement|delete|remove|replace|improve|commit|push|send|open)\b)"
-        R"(|[;:\n]|[.?!]\s+\S)");
-    return std::regex_search(text, question) && sourceQuestion(text) && !std::regex_search(text, action) &&
-           !requestsCodeEdit(text);
+        R"(install|create|add|write|save|apply|implement|delete|remove|replace|improve|commit|push|send|open|put|)"
+        R"(into|output|docstrings?|comments?|by\s+[a-z]+ing)\b|[;:\n]|[.?!]\s+\S)");
+    if (!std::regex_match(text, subject) && !std::regex_search(text, question)) return false;
+    return sourceQuestion(text) && !std::regex_search(text, action) && !requestsCodeEdit(text);
 }
 
 std::string reportedSourceChange(const std::string& request, const std::string& answer) {

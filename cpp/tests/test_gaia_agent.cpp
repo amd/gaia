@@ -854,6 +854,30 @@ TEST(GaiaAgentTest, CodeExplanationDistinguishesBareIdentifiersFromMixedInstruct
     EXPECT_FALSE(explanationOnly("Explain convert.py by running tests and fixing errors."));
     EXPECT_FALSE(explanationOnly("Explain util.py. Delete the old module."));
     EXPECT_FALSE(explanationOnly("Explain a.py by building a runnable example in example.py."));
+    EXPECT_FALSE(explanationOnly("Explain parse_header in a new docstring in parser.py."));
+    EXPECT_FALSE(explanationOnly("Summarize app.py into docs/overview.md."));
+    EXPECT_FALSE(explanationOnly("Describe parser.py in NOTES.txt."));
+}
+
+TEST(GaiaAgentTest, CodeExplanationWithAnOutputDestinationAsksForTheWrite) {
+    Workdir w;
+    const auto source = w.path / "app.py";
+    const auto target = w.path / "overview.md";
+    writeText(source, "print(3)\n");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", source.u8string()}}, "read"));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", target.u8string()}, {"content", "Prints three."}}, "save"));
+    mock.pushResponse(answer("Saved the summary to overview.md."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int approvals = 0;
+    agent.toolRegistry().setConfirmCallback([&](const auto& name, const auto&) {
+        EXPECT_EQ(name, "file_write");
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.processQuery("Summarize app.py into overview.md.");
+    EXPECT_EQ(approvals, 1);
+    EXPECT_EQ(readText(target), "Prints three.");
 }
 
 TEST(GaiaAgentTest, CodeExplanationKeepsVerificationFilesOutOfTheProject) {
