@@ -2561,6 +2561,7 @@ export const enMessages = {
     'chat.mcpUnavailable': "Your MCP servers are unavailable this session. {detail}",
     'chat.mcpOverLimit': "MCP servers not loaded: {servers}. Together they add {total} tools, over the limit of {limit}. Turn some of them off for this agent in Settings > Connectors so the rest fit.",
     'chat.mcpLoadFailed': "MCP servers not loaded{namesSuffix}. Loading them failed: {error}",
+    'chat.contextOverCap': "This request is about {size} tokens, more than the {room} a {window}-token context window leaves beside the reply, even after older tool results were cleared. It is sent anyway, so the model may refuse it or miss part of it. Raise the context cap in Settings › Models › Agent (max_context_tokens) if you set one, or start a new chat.",
     'chat.mcpUnavailableCorrupt': "Your MCP servers are unavailable this session: the MCP configuration could not be read. {detail}",
     'chat.mcpUnavailableMissing': "Your MCP servers are unavailable this session: a required component is not installed. {detail}",
     'chat.mcpFailedConnectors': "MCP servers that could not start: {reasons}. Check {connectors} in Settings > Connectors.",
