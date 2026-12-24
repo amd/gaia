@@ -4682,7 +4682,11 @@ bool deniesPath(const std::string& lead) {
         R"((?:(?:named|called)\s+)?(?:[`"'*(]*[^\s`"'*,;]+\.\w+[`"'*)]*\s*(?:,\s*(?:(?:or|nor|and)\s+)?|(?:or|nor|and)\s+))*)"
         R"(|(?:whether|if)\s+(?:(?:the|a|any)\s+)?(?:file\s+)?)[`"'*(]*$)",
         std::regex::icase);
-    return std::regex_search(lead, denial);
+    static const std::regex unconfirmed(
+        R"(\b(?:(?:cannot|can't|couldn't|could not|unable to|didn't|did not)\s+(?:confirm|verify|establish))"
+        R"(|(?:no|without)\s+(?:evidence|proof|confirmation))\s+(?:that\s+)?(?:the\s+)?(?:file\s+)?[`"'*(]*$)",
+        std::regex::icase);
+    return std::regex_search(lead, denial) || std::regex_search(lead, unconfirmed);
 }
 
 const std::string kNegatedOutput =
@@ -5089,7 +5093,7 @@ std::vector<std::string> GaiaAgent::claimedFiles(const std::string& answer) {
 
     // "`summary.md` has been created": find the passive verb first so scanning stays linear.
     static const std::regex passiveVerb(
-        R"(\s+(?:has been|have been|has now been|is now|was)\s+(?:successfully\s+)?)" + kWriteVerbs + R"(\b)",
+        R"(\s+(?:file\s+)?(?:has been|have been|has now been|is now|was)\s+(?:successfully\s+)?)" + kWriteVerbs + R"(\b)",
         std::regex::icase);
     for (auto it = std::sregex_iterator(prose.begin(), prose.end(), passiveVerb); it != std::sregex_iterator(); ++it) {
         const size_t vStart = static_cast<size_t>(it->position(0));
@@ -6259,10 +6263,10 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     // A prerequisite can be the last sentence after a partial edit. Require a concrete local
     // read and "first" so a general explanation of what would be needed stays conversational.
     static const std::regex prerequisite(
-        R"((?:^|[.!?\n]\s*)i (?:still )?need to (read|open|inspect|check) )"
-        R"((?:the |this )?(?:(?:existing|current|original|source|test|config|configuration) ){0,2}files? first[.!]?\s*$)",
-        std::regex::icase);
-    if (!calls.empty() && std::regex_search(tail, m, prerequisite)) {
+        R"((?:^|[.!?\n]\s*)(?:i (?:still )?need to|i will|i'll|let me) (?:read|open|inspect|check) )"
+        R"((?:the |this )?(?:(?:existing|current|original|source|test|config|configuration) ){0,2}files? first)"
+        R"((?: to [^.!?\n]{1,160})?[.!]?\s*$)", std::regex::icase);
+    if (!calls.empty() && std::regex_search(tail, m, prerequisite) && !std::regex_search(m.str(), later)) {
         return "You stopped before a local read you identified as necessary. If it is within the user's request "
                "and permitted, do that read and finish the requested work. If blocked, explain the blocker.";
     }
@@ -10521,6 +10525,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         const std::string effective = spaced ? spaced->filename().u8string() : f;
         static const std::regex textFile(R"(\.(md|txt|csv|tsv|json|html|yaml|yml|xml)$)", std::regex::icase);
         auto at = writtenThisTurn(effective);
+        const bool directlyWritten = at.has_value();
         const std::string leaf = fs::u8path(native(effective)).filename().u8string();
         const bool ranOnIt = std::any_of(calls.begin(), calls.end(), [&leaf](const auto& c) {
             return (c.name == "bash_execute" || c.name == "file_write") && c.args.dump().find(leaf) != std::string::npos;
@@ -10545,7 +10550,26 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         }
         const auto ext = detail::lowerAscii(at->extension().u8string());
         if (!wrongWeek && (ext == ".csv" || ext == ".tsv")) {
-            wrongWeek = task_checks::weekStartMismatch(turnRequest(), text);
+            // Reading an old report (for example, with cat) is not permission
+            // to fix it. Only send back an explicitly requested output we
+            // wrote or which changed during a write-capable shell command.
+            const auto outputs = requestedOutputs(turnRequest());
+            const auto target = (here / fs::u8path(native(effective))).lexically_normal();
+            if (std::any_of(outputs.begin(), outputs.end(), [&](const auto& name) {
+                    return (here / fs::u8path(native(name))).lexically_normal() == target;
+                })) {
+                const auto modified = fs::last_write_time(*at, ec);
+                const bool generated = !ec && std::any_of(calls.begin(), calls.end(), [&](const auto& c) {
+                    if (!c.succeeded || c.name != "bash_execute" || !c.args.is_object() ||
+                        c.started == fs::file_time_type::min()) return false;
+                    // Linux can timestamp a write on the preceding clock tick.
+                    // Keep that tolerance local to this output check.
+                    if (!writtenSince(modified, c.started - std::chrono::milliseconds(10))) return false;
+                    const auto cmd = c.args.value("command", "");
+                    return !cmd.empty() && !isReadOnlyShellCommand(cmd);
+                });
+                if (directlyWritten || generated) wrongWeek = task_checks::weekStartMismatch(turnRequest(), text);
+            }
         }
         savedText += text + '\n';
     }
@@ -10722,8 +10746,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             break;
         }
         if (wrongWeek) {
-            notes.push_back(*wrongWeek + " The saved table is what the user receives. "
-                            "Base your answer on the actual dates in the file.");
+            notes.push_back(*wrongWeek + " Correct the saved table before reporting success. "
+                            "Check the resulting dates in the file, or explain why the correction is blocked.");
         }
         if (task_checks::conditionalOption(turnRequest())) {
             bool removed = false, checked = false, imports = false, implementation = false;

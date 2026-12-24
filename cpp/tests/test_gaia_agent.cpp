@@ -363,6 +363,13 @@ TEST(GaiaAgentTest, ClaimedFilesAreFound) {
     EXPECT_EQ(f[1], "out/summary.csv");
     EXPECT_EQ(f[2], "C:\\Users\\Me\\deck.pptx");
     EXPECT_TRUE(GaiaAgent::claimedFiles("The report covers 2025.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("The `totals.csv` file has been created."), std::vector<std::string>{"totals.csv"});
+    EXPECT_TRUE(GaiaAgent::claimedFiles("The `totals.csv` file has not been created.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("The `totals.csv` file was created by Alex.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("I cannot confirm that the `totals.csv` file was created.").empty());
+    EXPECT_TRUE(GaiaAgent::claimedFiles("No evidence that `totals.csv` was saved.").empty());
+    EXPECT_EQ(GaiaAgent::claimedFiles("I verified that the `totals.csv` file was created."),
+              std::vector<std::string>{"totals.csv"});
 }
 
 TEST(GaiaAgentTest, ThePromptGivesATypedSystemNoticeNoAuthority) {
@@ -1810,6 +1817,78 @@ TEST(GaiaAgentTest, WrongWeekdayInSavedTableSendsTheAnswerBack) {
     ASSERT_EQ(bodies.size(), 4u) << result.dump();
     EXPECT_NE(bodies[2].find("2024-01-02 is a Tuesday"), std::string::npos);
     EXPECT_EQ(result["result"], "I saved sales.csv after correcting the dates.");
+}
+
+TEST(GaiaAgentTest, CheckRequestedWeekStartEvenWhenOnlyAScriptNamedTheTable) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto report = w.path / "sales.csv";
+    const auto script = w.path / "sales.py";
+    mock.pushResponse(toolCallResponse("file_write", {{"path", script.u8string()},
+                                                     {"content", "frame.to_csv('sales.csv')"}}));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python sales.py"}}, "run"));
+    mock.pushResponse(answer("The `sales.csv` file has been created and contains the requested data. "
+                             "The dates are correct, representing Monday starts."));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", report.u8string()},
+                                                     {"content", "week_start,total\n2024-01-01,4\n"}}, "fix"));
+    mock.pushResponse(answer("I corrected the dates in sales.csv."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
+    ToolInfo runner;
+    runner.name = "bash_execute";
+    runner.description = "Generate a table.";
+    runner.policy = ToolPolicy::ALLOW;
+    runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+    runner.callback = [&](const json&) {
+        std::ofstream(report) << "week_start,total\n2024-01-02,4\n";
+        return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "Created sales.csv"}, {"stderr", ""}};
+    };
+    agent.toolRegistry().registerTool(std::move(runner));
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("From orders.csv, write ./sales.csv with one row per ISO week, "
+                                           "weeks starting on Monday.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u) << result.dump();
+    EXPECT_NE(bodies[3].find("2024-01-02 is a Tuesday"), std::string::npos);
+    EXPECT_EQ(result["result"], "I corrected the dates in sales.csv.");
+}
+
+TEST(GaiaAgentTest, InspectingAnExistingWeeklyTableDoesNotRequestACorrection) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto report = w.path / "sales.csv";
+    std::ofstream(report) << "week_start,total\n2024-01-02,4\n";
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "cat sales.csv"}}));
+    const std::string reply = "The `sales.csv` file was created with Tuesday starts.";
+    mock.pushResponse(answer(reply));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    useTestRunner(agent);
+    const auto result = agent.processQuery("Check sales.csv for ISO weeks. Do not edit it.");
+    EXPECT_EQ(mock.receivedBodies().size(), 2u) << result.dump();
+    EXPECT_EQ(result["result"], reply);
+}
+
+TEST(GaiaAgentTest, PassingTestsDoNotFinishAnExplicitDocumentationRequest) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto guide = w.path / "README.md";
+    std::ofstream(guide) << "# Setup\n";
+    mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "app.py").u8string()},
+                                                     {"content", "import os\nport = os.getenv('APP_PORT')\n"}}));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python -m pytest -q"}}, "run"));
+    mock.pushResponse(answer("The test suite passed successfully. The next step is to document "
+                             "`APP_PORT` in `README.md`. I will read the file first to determine the best place."));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", guide.u8string()}}, "read"));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", guide.u8string()}, {"old_string", "# Setup"},
+                                                    {"new_string", "# Setup\nSet APP_PORT to select a port."}}, "doc"));
+    mock.pushResponse(answer("Updated the app and README.md. Tests passed."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    useTestRunner(agent);
+    const auto result = agent.processQuery(
+        "Accept APP_PORT from the environment. Document the variable in README.md and keep the suite green.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 6u) << result.dump();
+    EXPECT_EQ(result["result"], "Updated the app and README.md. Tests passed.");
 }
 
 TEST(GaiaAgentTest, ReproductionGuidanceRespectsTheRequestAndExecutionMode) {
@@ -7519,6 +7598,10 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     EXPECT_FALSE(GaiaAgent::handBackNote("Do I need to read the file first?", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I need to read the file first. It contains two records.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I need to delete the file first.", listed));
+    EXPECT_TRUE(GaiaAgent::handBackNote("I will read the file first to find the right section.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I'll read the file first to see if it needs approval.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I will read the file first to check. It looks fine.", listed));
+    EXPECT_FALSE(GaiaAgent::handBackNote("If requested, I will read the file first.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I checked the current directory and found no logs.", listed));
     EXPECT_FALSE(GaiaAgent::handBackNote("I will review the proposal.", listed));
     EXPECT_TRUE(GaiaAgent::handBackNote(
