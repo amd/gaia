@@ -171,8 +171,22 @@ PROMPT = (
     f"task best: {', '.join(ICONS)}."
 )
 
+#: How a model is asked, by ``ModelRequirement.title_style``: the rule after the
+#: title instruction, and the prompt's last lines.
+TITLE_STYLES: Dict[str, Tuple[str, str]] = {
+    "title_then_icon": (f"{PROMPT}\n", "Title:"),
+    "labelled_lines": (
+        "",
+        "Reply with exactly two lines:\nTitle: the title\n"
+        f"Icon: one word from this list: {', '.join(ICONS)}",
+    ),
+    "title_only": ("", "Title:"),
+}
+DEFAULT_TITLE_STYLE = "title_then_icon"
+
 _DECORATION = "\"'`*#-.,:;()[] \t"
 _LABEL = re.compile(r"^icon\s*:\s*", re.IGNORECASE)
+_TITLE_LABEL = re.compile(r"^\s*title\s*:\s*", re.IGNORECASE)
 
 
 def _named_icon(text: str) -> Optional[str]:
@@ -182,10 +196,14 @@ def _named_icon(text: str) -> Optional[str]:
 
 def split_reply(content: str) -> Tuple[str, Optional[str]]:
     """The reply's title line, and the icon it named (None unless on the list)."""
-    lines = [line for line in content[:2000].splitlines() if line.strip()][:2]
+    lines = [_TITLE_LABEL.sub("", line) for line in content[:2000].splitlines()]
+    lines = [line for line in lines if line.strip()][:2]
     if not lines:
         return "", None
     first = lines[0].strip()
+    if _LABEL.match(first) and _named_icon(first):
+        # The icon came first, or alone.
+        return (lines[1].strip() if len(lines) > 1 else ""), _named_icon(first)
     title, bar, tail = first.rpartition("|")
     if bar and title.strip() and _named_icon(tail):
         return title.strip(), _named_icon(tail)
