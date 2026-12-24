@@ -31,7 +31,7 @@ export function lazyPage<P extends object>(fetchPage: () => Promise<ComponentTyp
 
 const whenIdle = (): Promise<void> => new Promise((resolve) => {
     // Safari has no requestIdleCallback.
-    if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(() => resolve(), { timeout: 5000 });
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => resolve(), { timeout: 5000 });
     else setTimeout(resolve, 200);
 });
 

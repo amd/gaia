@@ -2148,15 +2148,17 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The bottom of the sidebar",
      "Here you see where answers are generated right now (the place, such as Local or\n"
-         "Fireworks AI, above the model's name; hover for the full text), then notifications,\n"
+         "Fireworks AI, above the model's name, which wraps onto a second line rather than\n"
+         "being cut off; hover for the full text and the model's exact ID), then notifications,\n"
          "mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`\342\214\230B` on macOS).",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Chat icons",
      "- When GAIA names a chat, it also gives it a small colored icon, such as a plane for\n"
-         "  a trip or a bug for a code problem. It comes with the title, in the same request, so nothing\n"
-         "  extra is sent. If the model names no icon, GAIA picks one from the words in the title. Older chats\n"
+         "  a trip or a bug for a code problem. No extra request is sent\n"
+         "  for it: most models name it along with the title. If the model names no icon, or is too small to be\n"
+         "  asked for one (Qwen3.5 2B), GAIA picks one from the words in the title. Older chats\n"
          "  get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.\n"
          "- While a chat works, waits for you or has failed, that status shows in the icon's place.\n"
          "- To change one, right-click the chat (on a phone, tap **\342\213\257**) and choose **Change icon**,\n"

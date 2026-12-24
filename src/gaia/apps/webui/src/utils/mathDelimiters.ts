@@ -5,21 +5,30 @@
  * Rewrite the maths delimiters models write into the `$$` form remark-math
  * reads with single-dollar maths off. Single dollars stay off because "$5 and
  * $10" is money; a `$...$` span counts as maths only when it holds TeX
- * (a backslash, `^`, `_` or a brace). Code, fenced or inline, is left alone.
+ * (a backslash, `^`, `_` or a brace) or is a single letter, like `$n$`.
+ * Code, fenced or inline, is left alone.
  */
 
 const FENCE_RE = /^\s*(```|~~~)/;
 const CODE_SPAN_RE = /(`+)[\s\S]*?\1/g;
+/** Pairing a run this long takes seconds, and no code span opens with one. */
+const ENDLESS_BACKTICKS = '`'.repeat(200);
 const TEX_HINT_RE = /[\\^_{}]/;
+const ONE_LETTER_RE = /^[A-Za-z]$/;
 
 const dollars = (tex: string) => `$$${tex}$$`;
 
+/** Looks no further than the last *close*: past it, each opening would search the whole line for nothing. */
+function convertPairs(text: string, close: string, pair: RegExp): string {
+    const end = text.lastIndexOf(close) + close.length;
+    return end < close.length ? text : text.slice(0, end).replace(pair, (_m, tex: string) => dollars(tex)) + text.slice(end);
+}
+
 function convertProse(text: string): string {
-    return text
-        .replace(/\\\((.+?)\\\)/g, (_m, tex: string) => dollars(tex))
-        .replace(/\\\[(.+?)\\\]/g, (_m, tex: string) => dollars(tex))
+    const parens = convertPairs(text, '\\)', /\\\((.+?)\\\)/g);
+    return convertPairs(parens, '\\]', /\\\[(.+?)\\\]/g)
         .replace(/(^|[^\\$])\$(?![\s$])([^$\n]*?[^\s$\\])\$(?![\d$])/g, (m, lead: string, tex: string) =>
-            (TEX_HINT_RE.test(tex) ? lead + dollars(tex) : m));
+            (TEX_HINT_RE.test(tex) || ONE_LETTER_RE.test(tex) ? lead + dollars(tex) : m));
 }
 
 function convertLine(line: string): string {
@@ -41,9 +50,6 @@ function convertLine(line: string): string {
     return out + convertProse(line.slice(at));
 }
 
-/** Prose has no longer line, and matching brackets costs time by the square of its length. */
-const LONGEST_LINE = 20_000;
-
 export function normalizeMathDelimiters(text: string): string {
     if (!text.includes('$') && !text.includes('\\')) return text;
     let inFence = false;
@@ -52,6 +58,6 @@ export function normalizeMathDelimiters(text: string): string {
             inFence = !inFence;
             return line;
         }
-        return inFence || line.length > LONGEST_LINE ? line : convertLine(line);
+        return inFence || line.includes(ENDLESS_BACKTICKS) ? line : convertLine(line);
     }).join('\n');
 }

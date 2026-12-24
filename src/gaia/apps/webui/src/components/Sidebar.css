@@ -778,12 +778,13 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--text-muted);
 }
 
+/* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
     overflow: hidden;
-    white-space: nowrap;
-    text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
+    overflow-wrap: anywhere;
 }
 
 .sb-location:hover {
