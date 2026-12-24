@@ -72,13 +72,28 @@ std::optional<int> weekday(const std::string& date) {
     return stamp.tm_wday;
 }
 
+const std::regex& noGitHubChanges() {
+    static const std::regex noChanges(
+        R"(\b(?:do not|don(?:'|\xE2\x80\x99)t|never)\s+(?:(?:change|modify|edit|update|post|write)\s+anything|make\s+(?:any\s+)?changes)\s+)"
+        R"((?:on|to)\s+github\b(?=[ \t]*(?:[.,;!?\n-]|$)))");
+    return noChanges;
+}
+
+bool readOnlyGitHub(const std::string& text) {
+    static const std::regex report(
+        R"(\b(?:(?:in|for) (?:the|your) (?:reply|answer|response|report)|(?:report|reply|read)[ -]only)\b)");
+    return std::regex_search(text, noGitHubChanges()) || std::regex_search(text, report);
+}
+
 bool networkRestricted(const std::string& text) {
     static const std::regex restrictedNetwork(
         R"(\b(?:offline|locally|local[ -]only|local (?:files?|tracker)|on disk|without (?:connecting|browsing))\b)"
         R"(|\b(?:no|never|skip|avoid|without|do not|don(?:'|\xE2\x80\x99)?t|must not|cannot|can(?:'|\xE2\x80\x99)?t)\b)"
         R"([^\n]{0,64}\b(?:github|gh|network|web|internet|online|remote|external|browsing|urls?|connect\w*)\b)"
         R"(|\b(?:internet|network|github|web)\b[ -](?:is )?(?:off|disabled|unavailable|forbidden)\b)");
-    return std::regex_search(text, restrictedNetwork);
+    // A ban on changing a GitHub repository still permits requested reads.
+    // Keep other clauses intact, including explicit network and tool restrictions.
+    return std::regex_search(std::regex_replace(text, noGitHubChanges(), ""), restrictedNetwork);
 }
 
 const std::regex& addTestsPattern() {
@@ -750,11 +765,13 @@ std::optional<std::string> cliRetryHint(const std::string& command, int exitCode
                    "def test_* functions, run python -m pytest -q from the project root. No runner script is needed.";
         }
     }
-    if (!canCheckGitHub || networkRestricted(detail::lowerAscii(request))) return {};
+    if (!canCheckGitHub) return {};
+    const auto text = detail::lowerAscii(request);
+    if (networkRestricted(text)) return {};
     static const std::regex labels(R"(^[ \t]{0,64}gh(?:\.exe)?[ \t]+label[ \t]+([^\s]+))", std::regex::icase);
     static const std::regex setup(R"(^[ \t]{0,64}(?:gh(?:\.exe)?[ \t]+(?:triage[ \t]+)?)?check_cli_setup\b)", std::regex::icase);
     std::smatch match;
-    if (std::regex_search(command, match, labels)) {
+    if (!readOnlyGitHub(text) && std::regex_search(command, match, labels)) {
         const auto subcommand = detail::lowerAscii(match[1].str());
         if (subcommand.front() == '-' || subcommand == "clone" || subcommand == "create" ||
             subcommand == "delete" || subcommand == "edit" || subcommand == "list" ||
@@ -771,7 +788,33 @@ std::optional<std::string> cliRetryHint(const std::string& command, int exitCode
 
 namespace {
 const std::string kSourceExtension = R"(\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh))";
+
+bool trimsCharacters(const std::string& request) {
+    if (request.size() > 4096 || request.find("strip(") == std::string::npos) return false;
+    static const std::regex python(R"(\.py\b|\bpython\b|\bdef\s+\w{1,80}\()", std::regex::icase);
+    static const std::regex chars(R"(\.[lr]?strip\([ \t]{0,16}['"][^'"\r\n]{1,64}['"][ \t]{0,16}\))");
+    return std::regex_search(request, python) && std::regex_search(request, chars);
+}
+
+const char* trimGuidance() {
+    return "\nPython string review: strip, lstrip and rstrip treat their argument as a set of characters. "
+           "They remove the entire matching run at the indicated ends. Trace a repeated or partial marker "
+           "through the original, the proposal and any checks that follow. Explain whether the resulting "
+           "behavior fits the intended input format.";
+}
 }  // namespace
+
+std::optional<std::string> approvalReview(const std::string& request, const std::string& answer) {
+    if (!trimsCharacters(request) || !reviewOnly(request) || answer.size() > 16000) return {};
+    const auto text = detail::lowerAscii(answer);
+    static const std::regex approval(R"(\b(?:approve[ds]?|lgtm|looks good|no (?:issues|problems|bugs))\b)");
+    static const std::regex qualified(
+        R"(\b(?:reject(?:ed)?|decline[ds]?|disapprove[ds]?|changes requested|request(?:ed)? changes)\b)"
+        R"(|\b(?:repeated|repeats?|multiple|arbitrary|any number|all trailing|all leading)\b)"
+        R"(|\b(?:not|never|cannot|wouldn't|don't|can't)\s+(?:\w{1,20} ){0,2}approve[ds]?\b)");
+    if (!std::regex_search(text, approval) || std::regex_search(text, qualified)) return {};
+    return std::string(trimGuidance()) + " Reconsider the approval using a concrete example. Keep the review read-only.";
+}
 
 bool reviewOnly(const std::string& request) {
     if (request.empty() || request.size() > 4096) return false;
@@ -1013,6 +1056,7 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
         note += "\nStay with the named source and directly related callers, tests or specifications. "
                 "Do not read unrelated files to finish the review or explanation.";
     }
+    if (feedbackOnly && trimsCharacters(request)) note += trimGuidance();
     if (feedbackOnly) {
         note += "\nReview only. Leave the files unchanged. Read the original, then report your findings. "
                 "Do not implement or apply the proposal. For each bug, trace one exact input to its actual result. "
@@ -1032,12 +1076,24 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
         R"((?:^|\b(?:in|on|for|repo|repository) )`?[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_][a-z0-9_-]{0,99}(?:`?[.,:!?]?(?:\s|$)))");
     const bool github = execute && canCheckGitHub && !networkRestricted(text);
     static const std::regex duplicates(R"(\b(?:duplicates?|dupes?|same (?:bug|issue|defect|problem|cause)|deduplicate)\b)");
+    static const std::regex listIssues(
+        R"(\b(?:list|classify|triage|summarize|categorize|show)\b[^\n.!?]{0,80}\bissues\b)");
+    constexpr auto stateFilter = " Match the requested status with --state (open, closed or all).";
+    if (github && text.find("github") != std::string::npos && std::regex_search(text, listIssues) &&
+        !std::regex_search(text, duplicates) && text.find("label") == std::string::npos) {
+        note += "\nFor GitHub issue triage, call the check_cli_setup tool with {\"binary\":\"gh\"}. "
+                "Use search_tools and call_tool if deferred. Only gh commands belong in the shell. "
+                "Read the issues with gh issue list --repo OWNER/REPO --json number,title,body,url. "
+                "Classifying issues in a reply gives no permission to change them.";
+        note += stateFilter;
+    }
     if (github && text.find("issue") != std::string::npos && std::regex_search(text, duplicates) &&
         (text.find("github") != std::string::npos || std::regex_search(text, repository))) {
         note += "\nFor duplicate GitHub issues, check_cli_setup for gh, then compare the reports, not just titles. "
-                "Use gh issue list --repo OWNER/REPO --state open --json number,title,body,createdAt or read "
+                "Use gh issue list --repo OWNER/REPO --json number,title,body,createdAt or read "
                 "candidates with gh issue view. Compare triggers, symptoms and evidence. Explain which report is "
                 "more useful to keep. A recommendation does not authorize a change.";
+        note += stateFilter;
     }
     if (github && std::regex_search(text, issueNumber) &&
         (text.find("github") != std::string::npos ||
@@ -1050,7 +1106,8 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
     if (github && text.find("label") != std::string::npos && text.find("issue") != std::string::npos &&
         (text.find("github") != std::string::npos || text.find("gh ") != std::string::npos)) {
         note += "\nGitHub labels: github-triage is a skill, not a tool. Use check_cli_setup for gh. "
-                "List issues with gh issue list --repo OWNER/REPO --state open --json number,title,createdAt,labels.";
+                "List issues with gh issue list --repo OWNER/REPO --json number,title,createdAt,labels.";
+        note += stateFilter;
         // A label may be the object of a question. Give a write example only
         // for an affirmative instruction to apply one.
         static const std::regex assign(
@@ -1058,7 +1115,7 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
             R"(|(?:^|[.,!\n][ \t]{0,16}|\bplease[ \t]{1,16})(?:add|apply)\s+[^.!?\n]{0,40}\blabels?\b)");
         static const std::regex restricted(
             R"(\b(?:remove|delete|replace|rename|unlabel|without|avoid|never|no|not|don(?:'|\xE2\x80\x99)?t)\b[^.!?\n]{0,50}\blabels?\b)");
-        if (std::regex_search(text, assign) && !std::regex_search(text, restricted)) {
+        if (std::regex_search(text, assign) && !readOnlyGitHub(text) && !std::regex_search(text, restricted)) {
             note += " Only for an authorized label change, run gh issue edit NUMBER --repo OWNER/REPO "
                     "--add-label LABEL once per issue. This changes labels only. Verify the labels afterwards.";
         }

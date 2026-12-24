@@ -54,6 +54,7 @@ std::optional<std::string> cliRetryHint(const std::string& command, int exitCode
 
 // A request for feedback on code does not by itself authorize a patch.
 bool reviewOnly(const std::string& request);
+std::optional<std::string> approvalReview(const std::string& request, const std::string& answer);
 bool explanationOnly(const std::string& request);
 // A claim about one source file does not require opening unrelated workspace documents.
 bool feedbackOnNamedSource(const std::string& request);

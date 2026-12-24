@@ -10621,6 +10621,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    if (const auto note = task_checks::approvalReview(turnRequest(), answer)) notes.push_back(*note);
     const auto [testClaim, requireRun, gap] = testReview(answer, seen);
     const auto pending = task_checks::requestsSuiteRun(turnRequest()) ? pendingTest(seen) : std::nullopt;
     if (gap && pending) {

@@ -1106,6 +1106,41 @@ TEST(GaiaAgentTest, ACodeReviewIsNotAMandateToImplementTheChange) {
     EXPECT_EQ(task_checks::guidance("Review app/api.ts", true).find("proposed code"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, ACodeReviewChecksCharacterTrimmingBeforeEndorsingAValidationChange) {
+    Workdir w;
+    writeText(w.path / "check.py", "def key(s):\n    return s.removeprefix('ID:')\n");
+    for (bool covered : {true, false}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "check.py").u8string()}}));
+        mock.pushResponse(answer(covered ? "I would approve if repeated markers are allowed by the contract."
+                                         : "I would approve this. It only removes a single prefix."));
+        if (!covered) mock.pushResponse(answer("This can remove repeated markers. Check whether this is intended."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto result = agent.processQuery(
+            "Review this proposed change to check.py and say whether you would approve it:\n\n"
+            "    def key(s):\n        return s.lstrip('ID:')\n\nList any problems.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), covered ? 2u : 3u) << result.dump();
+        if (!covered) {
+            const auto note = json::parse(bodies.back())["messages"].back().dump();
+            EXPECT_NE(note.find("set of characters"), std::string::npos) << note;
+        }
+        EXPECT_NE(result.dump().find("repeated markers"), std::string::npos);
+    }
+    using task_checks::guidance;
+    const std::string review = "Review check.py using s.lstrip('ID:').";
+    for (const auto* rejection : {"Not approved. This strips an incomplete marker.",
+                                  "Looks good at first, but changes requested.",
+                                  "I would not approve this.", "Changes requested before I can approve."}) {
+        EXPECT_FALSE(task_checks::approvalReview(review, rejection)) << rejection;
+    }
+    EXPECT_TRUE(task_checks::approvalReview(review, "Approved. This checks for a single prefix."));
+    EXPECT_EQ(guidance("Review x.py using text.strip() to clean whitespace.", true).find("set of characters"),
+              std::string::npos);
+    EXPECT_EQ(guidance("Implement a parser that uses s.rstrip('x').", true).find("set of characters"),
+              std::string::npos);
+}
+
 TEST(GaiaAgentTest, ACodeReviewPreservesReadCommandsForTheUsualShellPolicy) {
     using task_checks::reviewInspection;
     for (const auto* cmd : {"gh pr diff 123", "gh pr view 123 --repo example/tools", "git diff",
@@ -1477,6 +1512,42 @@ TEST(GaiaAgentTest, GitHubIssuesKeepSetupOutOfTheShellAndDraftsInTheReply) {
                                    "Draft a reply to GitHub issue #2 without browsing.",
                                    "Label GitHub issue #2. The internet is off."}) {
         EXPECT_EQ(guidance(restricted, true, true).find("gh issue"), std::string::npos) << restricted;
+    }
+}
+
+TEST(GaiaAgentTest, GitHubIssueTriageSeparatesReadingFromChangingTheTracker) {
+    using namespace task_checks;
+    const std::string list = "List open issues in the GitHub repository north/app and classify them. ";
+    const std::string request = list + "Do not change anything on GitHub - report only.";
+    const auto note = guidance(request, true, true);
+    EXPECT_NE(note.find("gh issue list"), std::string::npos);
+    EXPECT_NE(note.find(R"({"binary":"gh"})"), std::string::npos);
+    EXPECT_EQ(note.find("gh issue edit"), std::string::npos);
+    for (const auto* query : {"List closed GitHub issues.", "Summarize all GitHub issues.",
+                              "Show duplicate closed GitHub issues.", "List labels for closed GitHub issues."}) {
+        const auto hint = guidance(query, true, true);
+        EXPECT_NE(hint.find("gh issue list"), std::string::npos) << query;
+        EXPECT_EQ(hint.find("--state open"), std::string::npos) << query;
+        EXPECT_NE(hint.find("--state"), std::string::npos) << query;
+    }
+    for (const auto* clause : {"in your reply as bug or feature. Do not change anything on GitHub.",
+                               "in the answer.", "as bug or feature. Never make changes to GitHub!"}) {
+        const std::string query = std::string("List open GitHub issues. Label each ") + clause;
+        const auto hint = guidance(query, true, true);
+        EXPECT_NE(hint.find("gh issue list"), std::string::npos) << query;
+        EXPECT_EQ(hint.find("gh issue edit"), std::string::npos) << query;
+        EXPECT_FALSE(cliRetryHint("gh label bogus", 1, query, true)) << query;
+    }
+    const std::string invalid = R"cmd(gh check_cli_setup("gh"))cmd";
+    EXPECT_TRUE(cliRetryHint(invalid, 2, request, true));
+    EXPECT_FALSE(cliRetryHint(invalid, 2, request, false));
+    EXPECT_EQ(guidance(request, true, false).find("gh issue list"), std::string::npos);
+    EXPECT_EQ(guidance(request, false, true).find("gh issue list"), std::string::npos);
+    for (const auto* restriction : {"Do not contact GitHub.", "Do not change anything on GitHub. No network.",
+                                    "Do not change or access GitHub.", "Without browsing.", "Do not use tools.",
+                                    "Do not change anything on GitHub or use the internet."}) {
+        EXPECT_FALSE(cliRetryHint(invalid, 2, list + restriction, true)) << restriction;
+        EXPECT_EQ(guidance(list + restriction, true, true).find("gh issue list"), std::string::npos) << restriction;
     }
 }
 
@@ -3234,6 +3305,7 @@ TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
 TEST(GaiaAgentTest, AFileTheUserAllowsDoesNotChangeThePromptTheNextStepSends) {
     Workdir w;
     Workdir other;
+    CwdGuard cwd(w.path);  // A changing parallel build folder legitimately refreshes the note.
     const std::string launch = (other.path / "launch.txt").u8string();
     writeText(other.path / "launch.txt", "The launch code word is marigold.");
     bench::MockLlmServer mock;
