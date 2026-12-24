@@ -1931,6 +1931,16 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+std::vector<std::string> DocumentIndex::passages(const std::string& path) const {
+    const std::string file = fs::absolute(path).lexically_normal().string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    for (const auto& c : chunks_) {
+        if (c.file == file) out.push_back(c.text);
+    }
+    return out;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
