@@ -3099,7 +3099,7 @@ MODELS = {
     # 125B MoE (6B active) + 51B n-gram embedding; needs llama.cpp's qwen4exp
     # (llama.cpp #27742, in b10825), first bundled in Lemonade v2026.39.1.
     # UD-IQ3_XXS (82 GB, three shards in one repo folder) is the largest quant
-    # whose ~90 GB need fits a 96 GB GPU carve-out, so the OS keeps all of its
+    # whose ~89 GB need fits a 96 GB GPU carve-out, so the OS keeps all of its
     # own RAM. Its MTP head is not in llama.cpp yet. Not in
     # DEFAULT_MODEL_LADDER — choose it with `gaia config set default_model`.
     "qwen3.8-flash": ModelRequirement(

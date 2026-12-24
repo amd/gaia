@@ -478,16 +478,16 @@ it needs about 7.8 GB and only 6.0 GB is free.
 
 **Fix:** close apps that use a lot of memory, then send your message again.
 Web browsers, games, other AI apps and another Lemonade server with models loaded
-are the usual ones. On a 16 GB PC GAIA's default is Qwen3.5-2B, which loads in
-about 4 GB free; Gemma-4-E4B, if you chose it there, needs about 8 GB, and about
+are the usual ones. On a 16 GB PC GAIA's default is Qwen3.5-4B, which loads in
+about 6 GB free; Gemma-4-E4B, if you chose it there, needs about 8 GB, and about
 11 GB free when GAIA starts gets it the full window.
 
 What GAIA does on a small PC:
 
 - **Setup leaves room for your other apps.** Where the model shares the PC's
   RAM, GAIA keeps the larger of 10 GB and a quarter of the RAM for everything
-  else, so a PC with 16 GB or less gets Qwen3.5-2B. It reads images itself, so
-  Gemma is not downloaded beside it. A model that would leave other apps little
+  else, so a 16 GB PC gets Qwen3.5-4B and a smaller one Qwen3.5-2B. Both read
+  images themselves, so Gemma is not downloaded beside them. A model that would leave other apps little
   memory is marked in the pickers, and setup asks before using it.
 - **Setup picks a model that fits the memory free now.** Before it downloads
   a larger default, `gaia init` and the Agent UI's setup screen check free
