@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "bash_tools.h"
+#include "task_checks.h"
 #include "text_util.h"
 #include "tool_limits.h"
 
@@ -320,8 +321,16 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     }
     std::string note;
     if (result.timedOut) {
-        note = "The command was stopped at its time limit of " + durationText(timeoutMs) +
-               ". If it needs longer, run it again with a larger timeout_ms.";
+        note = "The command was stopped at its time limit of " + durationText(timeoutMs) + ".";
+        if (!result.cancelled && !result.outputCut()) {
+            const auto item = task_checks::pendingPytestItem(command, result.stdoutText());
+            if (item) {
+                note += " The last test shown by pytest without a result was `" + *item +
+                        "`. This alone does not prove the cause.";
+            } else {
+                note += " If it needs longer, run it again with a larger timeout_ms.";
+            }
+        }
     }
     if (result.exitCode == 0 && !result.cancelled && !result.timedOut &&
         command.find("unittest") != std::string::npos &&

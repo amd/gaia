@@ -3932,6 +3932,75 @@ TEST(GaiaAgentTest, GitRegressionGuidanceRequiresAnOriginQuestionAndCommandAcces
     EXPECT_EQ(advice("Fix this regression and commit it.").find("git log"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, OnlyAnUnfinishedPytestNodeIsTimeoutEvidence) {
+    using task_checks::pendingPytestItem;
+    const std::string cmd = "python -m pytest -vv";
+    const std::string start = "collecting ... collected 2 items\r\n\r\ntest_a.py::test_yes PASSED [ 50%]\r\n";
+    const std::string item = "tests/test_load.py::TestLoad::test_wait[slow-1]";
+    EXPECT_EQ(pendingPytestItem(cmd, start + item + " \r\n"), item);
+    EXPECT_EQ(pendingPytestItem("uv run pytest tests -v", start + item), item);
+    EXPECT_FALSE(pendingPytestItem("echo pytest", start + item));
+    EXPECT_FALSE(pendingPytestItem("pytest ; echo hello", start + item));
+    EXPECT_FALSE(pendingPytestItem(cmd, item));
+    EXPECT_FALSE(pendingPytestItem(cmd, start + item + " PASSED"));
+    EXPECT_FALSE(pendingPytestItem(cmd, start + item + " FAILED\n"));
+    EXPECT_FALSE(pendingPytestItem(cmd, start + item + "\ncollecting ..."));
+    EXPECT_FALSE(pendingPytestItem(cmd, start + "t.py::test_wait[run a command]"));
+    EXPECT_FALSE(pendingPytestItem(cmd, start + "t.py::test_wait " + std::string(10000, 'x')));
+}
+
+TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
+    const std::string prompt = "Run the project's test suite and report the result.";
+    const std::string summary = "The suite timed out.";
+    const std::string detailed = "The suite timed out. The last test shown was test_wait.";
+    const json stopped{{"exit_code", -1}, {"timed_out", true}, {"stdout",
+        "collected 2 items\n\ntest_a.py::test_yes PASSED [ 50%]\ntest_b.py::test_wait "}};
+    auto run = [&](const json& output, const std::string& request, const std::string& first,
+                   bool needsDetail, bool laterRun = false) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        auto cmd = toolCallResponse("bash_execute", {{"command", "python -m pytest -vv"}}, "first");
+        mock.pushResponse(cmd);
+        if (laterRun) mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}}, "second"));
+        mock.pushResponse(answer(first));
+        mock.pushResponse(answer(detailed));
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 6;
+        GaiaAgent agent(cfg, optionsFor(w));
+        ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
+        ToolInfo runner;
+        runner.name = "bash_execute";
+        runner.description = "Run tests.";
+        runner.policy = ToolPolicy::ALLOW;
+        runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+        unsigned attempts = 0;
+        runner.callback = [&](const json&) {
+            if (++attempts == 1) return output;
+            return json{{"exit_code", 0}, {"stdout", "2 passed in 0.01s\n"}};
+        };
+        agent.toolRegistry().registerTool(std::move(runner));
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        EXPECT_EQ(attempts, laterRun ? 2u : 1u);
+        EXPECT_EQ(bodies.size(), 2u + laterRun + needsDetail) << output.dump() << result.dump();
+        EXPECT_EQ(result["result"], needsDetail ? detailed : first);
+        if (needsDetail) {
+            EXPECT_NE(bodies.back().find("without a result: `test_b.py::test_wait`"), std::string::npos);
+            EXPECT_NE(bodies.back().find("Do not retry"), std::string::npos);
+        }
+    };
+    run(stopped, prompt, summary, true);
+    run(stopped, prompt, detailed, false);
+    run(stopped, prompt + " Return only the status.", summary, false);
+    run(stopped, prompt, "The second run completed.", false, true);
+    for (const auto* flag : {"cancelled", "executed", "output_truncated"}) {
+        json invalid = stopped;
+        invalid[flag] = std::string(flag) != "executed";
+        run(invalid, prompt, "The run was interrupted.", false);
+    }
+}
+
 TEST(GaiaAgentTest, TestClaimCanListOnlyObservedPassesBeforeATimeout) {
     auto interrupted = timedOutIn("/work/proj", "python -m pytest -vv");
     auto out = json::parse(interrupted.output);

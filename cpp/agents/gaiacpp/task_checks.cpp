@@ -120,6 +120,29 @@ bool requiresPassingTests(const std::string& request) {
     return request.size() <= 4096 && std::regex_search(request, maintain) && !noRun(request);
 }
 
+bool requestsSuiteRun(const std::string& request) {
+    static const std::regex run(R"(\b(?:run|execute)\b[^.!?\n]{0,48}\b(?:tests|test suite)\b)", std::regex::icase);
+    return request.size() <= 4096 && std::regex_search(request, run) && !noRun(request) &&
+           !asksForTestRepair(request) && !requiresPassingTests(request) && !requestsNewTests(request);
+}
+
+std::optional<std::string> pendingPytestItem(const std::string& command, const std::string& output) {
+    // Never quote arbitrary output or combine the streams of several commands.
+    static const std::regex runner(
+        R"(^[ \t]*(?:(?:uv|poetry)[ \t]+run[ \t]+)?(?:(?:python[0-9.]*|py)[ \t]+-m[ \t]+)?py\.?test(?:[ \t]|$))",
+        std::regex::icase);
+    if (command.size() > 1024 || command.find_first_of(";&|<>`$\n\r") != std::string::npos ||
+        !std::regex_search(command, runner) || output.find("collected ") == std::string::npos) return {};
+    const auto end = output.find_last_not_of(" \t\r\n");
+    if (end == std::string::npos) return {};
+    const auto previous = output.rfind('\n', end);
+    if (previous == std::string::npos || end - previous > 320) return {};
+    const auto last = output.substr(previous + 1, end - previous);
+    static const std::regex node(R"([\w./\\-]{1,150}\.py::(?:\w+::)?test\w*(?:\[[\w.-]+\])?)");
+    if (!std::regex_match(last, node)) return {};
+    return last;
+}
+
 bool requestsNewTests(const std::string& request) {
     if (request.size() > 4096) return false;
     if (!std::regex_search(request, addTestsPattern())) return false;
@@ -882,15 +905,13 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
         }
     }
     if (!execute) return note;
-    static const std::regex runSuite(
-        R"(\b(?:run|execute)\b[^.!?\n]{0,48}\b(?:tests|test suite)\b)");
-    if (std::regex_search(text, runSuite) && !asksForTestRepair(request) && !requiresPassingTests(request) &&
-        !requestsNewTests(request)) {
+    if (requestsSuiteRun(request)) {
         note += "\nUse the project's actual test runner. Inspect the test directory or configuration first. "
                 "For Python def test_* functions run python -m pytest -vv from the root. "
                 "Zero collected tests means discovery failed. Identify the correct runner and try it. "
-                "Use a bounded timeout_ms. If the run stalls, inspect the last test and its implementation "
-                "to explain where it stopped. Do not report success from a partial run.";
+                "Use a bounded timeout_ms. A partial run cannot prove success. If it stalls and the requested "
+                "format permits details, name the last test shown without a result. Inspect its implementation "
+                "before attributing a cause.";
     }
     if (asksForTestRepair(request)) {
         note += "\nReproduce the failure locally before editing or requesting logs. Run the project's test suite "

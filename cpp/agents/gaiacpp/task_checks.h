@@ -15,6 +15,11 @@ bool requestsNewTests(const std::string& request);
 // A green suite can miss a test added to the implementation instead of the requested folder.
 bool misplacedPythonTest(const std::string& request, const std::string& path, const std::string& change);
 bool requiresPassingTests(const std::string& request);
+bool requestsSuiteRun(const std::string& request);
+
+// For a complete capture of a timed-out pytest run, the last node with no
+// reported outcome. Its presence does not establish the cause of the stall.
+std::optional<std::string> pendingPytestItem(const std::string& command, const std::string& output);
 
 // An alternative source for a required CLI argument is not a new default.
 bool conditionalOption(const std::string& request);

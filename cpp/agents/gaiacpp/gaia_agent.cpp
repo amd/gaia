@@ -10170,6 +10170,38 @@ namespace {
 
 enum class PriorTests { NoRun, Ran, Interrupted };
 
+// Only the latest real test command can explain a current timeout.
+// Never turn a denial, cancellation, partial capture or an old run into a diagnosis.
+std::optional<std::string> missingTimeoutDetail(const std::string& request, const std::string& answer,
+                                                const std::vector<GaiaAgent::CallSeen>& calls) {
+    if (!task_checks::requestsSuiteRun(request)) return {};
+    static const std::regex constrained(
+        R"(\b(?:only|just|exactly|json|csv|xml|one word|yes or no|pass[/ ]fail|no details|no explanation|do not name)\b)",
+        std::regex::icase);
+    if (std::regex_search(request, constrained)) return {};
+    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+        if (it->name != "bash_execute" || !it->args.is_object()) continue;
+        const auto cmd = it->args.find("command");
+        if (cmd == it->args.end() || !cmd->is_string()) continue;
+        const auto& command = cmd->get_ref<const std::string&>();
+        if (!namesTestRunner(command) || onlyShowsText(command)) continue;
+        const auto result = parseBoundedJsonOrDiscarded(it->output);
+        if (!result.is_object() || !result.contains("timed_out") || result["timed_out"] != true ||
+            (result.contains("executed") && result["executed"] != true) ||
+            (result.contains("cancelled") && result["cancelled"] != false) ||
+            (result.contains("output_truncated") && result["output_truncated"] != false) ||
+            !result.contains("exit_code") || !result["exit_code"].is_number_integer() ||
+            !result.contains("stdout") || !result["stdout"].is_string()) return {};
+        const auto item = task_checks::pendingPytestItem(command, result["stdout"].get_ref<const std::string&>());
+        if (!item) return {};
+        const auto name = item->substr(item->rfind("::") + 2);
+        if (answer.find(name.substr(0, name.find('['))) != std::string::npos) return {};
+        return "The suite timed out. Report the last test pytest showed without a result: `" + *item +
+               "`. Do not retry the command or infer a cause from the timeout alone.";
+    }
+    return {};
+}
+
 // Called on the live tool log after an edit and on the review snapshot before
 // answering. A refusal or timeout takes priority over any earlier result.
 template <typename Calls>
@@ -10461,6 +10493,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                                       std::regex::icase);
         gap = testRunGap(seen, {}, {}, std::regex_search(turnRequest(), whole), scratchDir_);
     }
+    if (auto detail = missingTimeoutDetail(turnRequest(), answer, seen)) notes.push_back(*detail);
     if (gap && priorTests(seen) == PriorTests::Interrupted) {
         notes.push_back("A test command was refused or interrupted. Do not retry it. Report the limitation "
                         "and only the checks that actually completed.");
