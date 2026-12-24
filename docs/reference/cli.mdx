@@ -171,7 +171,7 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 
 | Flag | Description |
 |------|-------------|
-| `-p`, `--print [prompt]` | With no prompt, GAIA reads stdin. Empty input or an interactive terminal with no prompt is an error. With a prompt or `--prompt-file`, [piped text goes to the model with it](/cpp/gaia-agent#piping-text-in). GAIA waits up to three seconds on an open, empty pipe. |
+| `-p`, `--print [prompt]` | With no prompt, GAIA reads stdin. Empty input or an interactive terminal with no prompt is an error. With a prompt or `--prompt-file`, [piped text goes to the model with it](/cpp/gaia-agent#piping-text-in). GAIA waits up to three seconds on an open, empty pipe before warning on stderr. The Python launcher passes piped data to the same native reader. Hybrid routing uses the prompt alone to choose the model. With `--attempts`, every draft and the final turn receive the same input. |
 | `--model <id>` | Local or cloud model to run. Omit to use GAIA's saved model. |
 | `--yes`, `-y` | Download the run's model without asking when it is not downloaded yet. Needed where nobody can answer the question: a script, a piped prompt, redirected stderr |
 | `--output-format text\|json\|stream-json` | `text` (default) prints the answer alone; `json` prints one JSON object (below); `stream-json` prints one JSON line per step as the run happens, then that same object as the last line (below) |

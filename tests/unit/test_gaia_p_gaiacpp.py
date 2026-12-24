@@ -314,7 +314,7 @@ def test_routed_permissions_reach_every_native_turn(
     monkeypatch.setattr(print_mode, "_route", lambda *a, **kw: ("m1", None, None))
     monkeypatch.setattr(print_mode, "_model_on_disk", lambda *a, **kw: "m1")
 
-    def drafts(text, count, argv):
+    def drafts(text, count, argv, *, piped=b""):
         calls.append(argv)
         scratch = tmp_path / "drafts"
         scratch.mkdir()

@@ -42,8 +42,13 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/utils/__init__.py'
       - 'src/gaia/utils/document_formats.py'
+      - 'src/gaia/utils/process_tree.py'
       - 'src/gaia/rag/docx_utils.py'
+      - 'src/gaia/agents/base/agent.py'
+      - 'src/gaia/agents/base/console.py'
+      - 'src/gaia/agents/base/tool_grants.py'
       - 'src/gaia/agents/registry.py'
       - 'src/gaia/api/**'
       - 'hub/agents/gaia/python/gaiapy/**'
@@ -59,6 +64,8 @@ on:
       - 'src/gaia/ui/local_models.py'
       - 'tests/unit/test_gaiacpp_ci_coverage.py'
       - 'tests/unit/test_gaia_p_gaiacpp.py'
+      - 'tests/unit/test_print_mode.py'
+      - 'tests/unit/test_attempts.py'
       - 'tests/unit/test_gaia_chat_relay.py'
       - 'tests/unit/test_gaiacpp_client.py'
       - 'tests/unit/test_native_launch_settings.py'
@@ -89,6 +96,10 @@ on:
       - 'src/gaia/daemon/**'
       - 'src/gaia/cli.py'
       - 'src/gaia/llm/__init__.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/llm/providers/__init__.py'
+      - 'src/gaia/llm/providers/lemonade.py'
+      - 'src/gaia/llm/surface_hints.py'
       - 'src/gaia/llm/lemonade_client.py'
       - 'src/gaia/llm/lemonade_manager.py'
       - 'src/gaia/config.py'
@@ -98,6 +109,7 @@ on:
       - 'src/gaia/hub/installer.py'
       - 'src/gaia/media_service.py'
       - 'src/gaia/print_mode.py'
+      - 'src/gaia/attempts.py'
       - 'src/gaia/scratchpad/service.py'
       - 'src/gaia/skills/drift.py'
       - 'tests/fixtures/__init__.py'
@@ -379,6 +391,8 @@ jobs:
             tests/unit/test_gaiacpp_client.py \
             tests/unit/test_native_launch_settings.py \
             tests/unit/test_gaia_chat_relay.py \
+            tests/unit/test_print_mode.py \
+            tests/unit/test_attempts.py \
             tests/unit/test_gaia_p_gaiacpp.py -q --timeout=300
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \

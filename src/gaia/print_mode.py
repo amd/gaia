@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import os
+import select
+import stat
 import sys
 import time
 from fnmatch import fnmatchcase
@@ -79,6 +81,253 @@ SKILL_TOOL_PATTERNS = (
 # What `-p` holds when given no text. Not "": an empty $PROMPT in a script must
 # be refused, not wait on a stdin that may never close.
 READ_STDIN = "\0stdin"
+
+
+# Matches gaiacpp/piped_input.h limits for text piped beside a prompt.
+PIPED_INPUT_MAX_BYTES = 64 * 1024 * 1024
+PIPED_FIRST_BYTE_WAIT_S = 3.0
+
+# Windows values from gaiacpp/piped_input.h: GetFileType results, and the
+# PeekNamedPipe/ReadFile errors that mean the writing end is closed (EOF).
+_WIN_FILE_TYPE_DISK = 1
+_WIN_FILE_TYPE_PIPE = 3
+_WIN_ERROR_HANDLE_EOF = 38
+_WIN_ERROR_BROKEN_PIPE = 109
+_WIN_ERROR_PIPE_NOT_CONNECTED = 233
+_WIN_PEEK_EOF_ERRORS = frozenset(
+    {_WIN_ERROR_BROKEN_PIPE, _WIN_ERROR_PIPE_NOT_CONNECTED}
+)
+_WIN_READ_EOF_ERRORS = _WIN_PEEK_EOF_ERRORS | {_WIN_ERROR_HANDLE_EOF}
+
+_win32_kernel32_cache: Any = None
+
+
+def _win32_handle(fd: int) -> Any:
+    import msvcrt
+
+    return msvcrt.get_osfhandle(fd)
+
+
+def _win32_kernel32() -> Any:
+    """kernel32 with the prototypes the pipe helpers use, loaded once."""
+    global _win32_kernel32_cache
+    if _win32_kernel32_cache is None:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.PeekNamedPipe.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.c_void_p,
+        ]
+        kernel32.PeekNamedPipe.restype = ctypes.c_int
+        kernel32.GetFileType.argtypes = [ctypes.c_void_p]
+        kernel32.GetFileType.restype = ctypes.c_ulong
+        kernel32.GetFileInformationByHandleEx.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+        ]
+        kernel32.GetFileInformationByHandleEx.restype = ctypes.c_int
+        _win32_kernel32_cache = kernel32
+    return _win32_kernel32_cache
+
+
+def _win32_file_type(handle: Any) -> int:
+    return int(_win32_kernel32().GetFileType(handle))
+
+
+def _win32_pipe_name(handle: Any) -> str | None:
+    """The name of the pipe behind *handle*, or ``None`` when it has none."""
+    import ctypes
+
+    class _FileNameInfo(ctypes.Structure):
+        _fields_ = [
+            ("FileNameLength", ctypes.c_ulong),
+            ("FileName", ctypes.c_wchar * 260),
+        ]
+
+    info = _FileNameInfo()
+    if not _win32_kernel32().GetFileInformationByHandleEx(
+        handle,
+        2,
+        ctypes.byref(info),
+        ctypes.sizeof(info),  # FileNameInfo
+    ):
+        return None
+    chars = info.FileNameLength // ctypes.sizeof(ctypes.c_wchar)
+    return info.FileName[:chars]
+
+
+def _is_msys_terminal(handle: Any) -> bool:
+    """Whether *handle* is a Git Bash/msys terminal, not a real pipe.
+
+    Such a terminal arrives as a pipe named ``\\msys-<id>-pty...`` (or
+    ``cygwin-...``), as in gaiacpp/piped_input.h.
+    """
+    try:
+        name = _win32_pipe_name(handle)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    return bool(name) and ("msys-" in name or "cygwin-" in name) and "-pty" in name
+
+
+def _win32_pipe_ready(handle: Any) -> bool:
+    """Whether a read on the pipe behind *handle* returns at once.
+
+    ``PeekNamedPipe`` reports bytes waiting without consuming them. A broken
+    pipe means the writing end is closed, which gaiacpp counts as ready so
+    the read that follows returns the end of the input.
+    """
+    import ctypes
+
+    waiting = ctypes.c_ulong(0)
+    ctypes.set_last_error(0)  # type: ignore[attr-defined]
+    if not _win32_kernel32().PeekNamedPipe(
+        handle, None, 0, None, ctypes.byref(waiting), None
+    ):
+        error = ctypes.get_last_error()  # type: ignore[attr-defined]
+        if error in _WIN_PEEK_EOF_ERRORS:
+            return True
+        exc = OSError(error, "PeekNamedPipe failed on standard input")
+        exc.winerror = error  # type: ignore[attr-defined]
+        raise exc
+    return waiting.value > 0
+
+
+def _pipe_ready(fd: int, timeout_s: float) -> bool:
+    """Whether *fd* can be read within *timeout_s*, without blocking in a read.
+
+    ``select`` works only on sockets on Windows, so there the pipe is polled
+    with ``PeekNamedPipe`` every ~10ms, as gaiacpp polls it.
+    """
+    if sys.platform == "win32":
+        handle = _win32_handle(fd)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if _win32_pipe_ready(handle):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+    ready, _, _ = select.select([fd], [], [], timeout_s)
+    return bool(ready)
+
+
+def _stdin_kind(stream: Any) -> str | None:
+    """Return ``'file'``, ``'pipe'``, or ``None`` for *stream*."""
+    if stream is None:
+        return None
+    try:
+        if stream.isatty():
+            return None
+        fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+    if sys.platform == "win32":
+        # GetFileType, as gaiacpp: a disk is a redirect, a pipe is piped
+        # input unless it is really an msys/cygwin terminal, anything else
+        # (a console, NUL) is no input at all.
+        try:
+            handle = _win32_handle(fd)
+            file_type = _win32_file_type(handle)
+        except (AttributeError, OSError, ValueError):
+            return None
+        if file_type == _WIN_FILE_TYPE_DISK:
+            return "file"
+        if file_type == _WIN_FILE_TYPE_PIPE:
+            return None if _is_msys_terminal(handle) else "pipe"
+        return None
+    try:
+        mode = os.fstat(fd).st_mode
+    except (AttributeError, OSError, ValueError):
+        return None
+    if stat.S_ISREG(mode):
+        return "file"
+    if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode):
+        return "pipe"
+    return None
+
+
+def read_piped_input(
+    stream: Any = None, *, wait_s: float = PIPED_FIRST_BYTE_WAIT_S
+) -> bytes:
+    """Read beside a routed prompt once, before starting independent attempts.
+
+    All turns receive the same bytes on stdin. The native agent owns decoding,
+    binary rejection, context limits and separation of content from instructions.
+
+    Returns ``b""`` for terminals, ``/dev/null``, in-memory streams without a
+    file descriptor, or a pipe that receives no bytes
+    within *wait_s* seconds (with a warning to stderr).
+    """
+    target = sys.stdin if stream is None else stream
+    kind = _stdin_kind(target)
+    if kind is None:
+        return b""
+    fd = target.fileno()
+    chunks: list[bytes] = []
+    total = 0
+    deadline = time.monotonic() + wait_s
+    while True:
+        if kind == "pipe" and total == 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print(
+                    f"gaia -p: standard input is open but nothing arrived on it "
+                    f"within {wait_s:g} seconds, so the run goes on with the "
+                    "prompt alone. If you meant to pipe text in, save it to a "
+                    "file first and add `< FILE`.",
+                    file=sys.stderr,
+                )
+                return b""
+            try:
+                ready = _pipe_ready(fd, min(remaining, 0.05))
+            except OSError as exc:
+                print(
+                    f"gaia -p: standard input could not be read ({exc}), so the "
+                    "run goes on with the prompt alone.",
+                    file=sys.stderr,
+                )
+                return b""
+            if not ready:
+                continue
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            time.sleep(0.01)
+            continue
+        except OSError as exc:
+            # On Windows a closed writing end can surface as a broken-pipe
+            # error instead of an empty read; gaiacpp counts that as the end.
+            winerror = getattr(exc, "winerror", None)
+            if sys.platform == "win32" and winerror in _WIN_READ_EOF_ERRORS:
+                break
+            if total > 0:
+                raise ValueError(
+                    f"gaia -p: the piped text was cut short ({exc})."
+                ) from exc
+            print(
+                f"gaia -p: standard input could not be read ({exc}), so the "
+                "run goes on with the prompt alone.",
+                file=sys.stderr,
+            )
+            return b""
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > PIPED_INPUT_MAX_BYTES:
+            limit_mb = PIPED_INPUT_MAX_BYTES >> 20
+            raise ValueError(
+                f"gaia -p: the piped text is over {limit_mb} MB. Save it to a "
+                "file and name the file in the prompt instead."
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def read_prompt(prompt: Optional[str]) -> str:
@@ -319,6 +568,7 @@ def run(
     yes: bool = False,
     binary=None,
     quiet: bool = False,
+    other_server: bool = False,
 ) -> int:
     """Run one headless turn and print its result. Returns the exit code.
 
@@ -339,7 +589,13 @@ def run(
     route = settings = None
     try:
         text = read_prompt(prompt)
+        # As on a direct launch, the environment overrides a saved hybrid profile.
+        model = model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
         model, route, settings = _route(text, model, base_url, yes, quiet=quiet)
+        # Piped material must never participate in routing or become the prompt.
+        piped = (
+            read_piped_input() if prompt is not None and prompt != READ_STDIN else b""
+        )
         if route is not None:
             _model_on_disk(
                 model, base_url, setting=_routed_setting(settings, model), yes=yes
@@ -358,6 +614,8 @@ def run(
             yes=yes,
             quiet=quiet,
             stream_steps=output_format == "stream-json",
+            piped=piped,
+            other_server=other_server and route is None,
         )
         record = (
             _run_with_attempts(text, attempts, **turn)
@@ -428,13 +686,23 @@ def _routed_permission_flags(*, skip_permissions: bool, full_access: bool) -> Li
     return flags
 
 
+def _print_target(
+    model: Optional[str], base_url: Optional[str], yes: bool, other_server: bool
+):
+    """Leave a user-supplied server to the same native client on every attempt."""
+    if other_server:
+        return model, base_url or os.environ.get("GAIA_BASE_URL")
+    model = _model_on_disk(model, base_url, yes=yes)
+    return model, _start_server(model, base_url)
+
+
 def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
     """Independent attempts in copies of the folder, then the combining turn here."""
     from gaia.attempts import run_attempts, try_remove
 
-    model = _model_on_disk(turn["model"], turn["base_url"], yes=turn["yes"])
-    # Start the server once here, so parallel attempts don't race to start it.
-    reached = _start_server(model, turn["base_url"])
+    model, reached = _print_target(
+        turn["model"], turn["base_url"], turn["yes"], turn.get("other_server", False)
+    )
     turn["model"] = model
     turn["base_url"] = turn["base_url"] or reached
     flags: List[str] = []
@@ -455,7 +723,9 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
         flags.append("--no-skills")
     if not turn.get("quiet"):
         print(f"gaia -p: running {attempts} independent attempts…", file=sys.stderr)
-    final_prompt, records, scratch = run_attempts(text, attempts, flags)
+    final_prompt, records, scratch = run_attempts(
+        text, attempts, flags, piped=turn.get("piped", b"")
+    )
     try:
         record = _run_turn(final_prompt, extra_paths=[str(scratch)], **turn)
     finally:
@@ -837,15 +1107,18 @@ def _run_turn(
     yes: bool = False,
     quiet: bool = False,
     stream_steps: bool = False,
+    piped: bytes = b"",
+    other_server: bool = False,
 ) -> Dict[str, Any]:
     from gaia.gaiacpp_client import find_gaiacpp
-    from gaia.gaiacpp_client.oneshot import run_record
+    from gaia.gaiacpp_client.oneshot import print_inputs, run_record
 
     binary = find_gaiacpp(binary)
-    model = _model_on_disk(model, base_url, yes=yes)
-    reached = _start_server(model, base_url)
+    model, reached = _print_target(model, base_url, yes, other_server)
     fmt = "stream-json" if stream_steps else "json"
-    argv = [str(binary), "-p", "--output-format", fmt, "--model", model]
+    argv = [str(binary), "-p", "--output-format", fmt]
+    if model:
+        argv += ["--model", model]
     if base_url or reached:
         argv += ["--base-url", base_url or reached]
     if max_steps:
@@ -873,12 +1146,13 @@ def _run_turn(
     def write_step(event):
         print(json.dumps(event, ensure_ascii=False), flush=True)
 
-    result = run_record(
-        argv,
-        on_step=write_step if stream_steps else None,
-        prompt=text,
-        timeout=time_limit + HARD_STOP_GRACE_S if time_limit else None,
-    )
+    with print_inputs(argv, text, piped) as (command, data):
+        result = run_record(
+            command,
+            on_step=write_step if stream_steps else None,
+            prompt=data,
+            timeout=time_limit + HARD_STOP_GRACE_S if time_limit else None,
+        )
     record = result.record
     record.setdefault("is_error", result.exit_code != 0)
     record.setdefault("result", result.answer)

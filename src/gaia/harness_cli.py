@@ -546,6 +546,7 @@ def run_print(args, harness: str) -> int:
                 yes=args.print_yes,
                 quiet=args.print_quiet,
                 binary=binary,
+                other_server=getattr(args, "print_other_server", False),
             )
         # gaiacpp only reaches the model server; gaia -p starts GAIA's own.
         vision: List[str] = []

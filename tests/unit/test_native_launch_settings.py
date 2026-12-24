@@ -86,7 +86,7 @@ def saved(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "surface", ["cli", "session", "run", "stdio", "http", "exec", "api"]
+    "surface", ["cli", "session", "run", "draft", "stdio", "http", "exec", "api"]
 )
 def test_every_launch_uses_saved_settings_and_a_private_key(
     surface, monkeypatch, tmp_path
@@ -120,6 +120,13 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
     with pytest.raises(Captured):
         if surface == "cli":
             harness_cli.run_program([str(binary), "-p", "--", "--use-claude"])
+        elif surface == "draft":
+            from gaia import attempts
+
+            monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "outer-index"))
+            monkeypatch.setattr(attempts.gaiacpp_client, "find_gaiacpp", lambda: binary)
+            monkeypatch.setattr(attempts, "_run", capture)
+            attempts._run_attempt("Read the table", tmp_path, [], piped=b"row")
         elif surface == "session":
             Session(binary=binary).start()
         elif surface == "run":
@@ -146,6 +153,9 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
             entry.main(["--serve"] if surface == "http" else ["--json-events"])
 
     ((argv, env),) = launches
+    if surface == "draft":
+        assert "GIT_INDEX_FILE" not in env
+        assert "--prompt-file" in argv
     assert argv[argv.index("--feature-tier") + 1] == "compact"
     assert argv[argv.index("--max-helpers") + 1] == "0"
     assert "--no-web" in argv and "--no-vision" in argv

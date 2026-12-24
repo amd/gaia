@@ -7,8 +7,10 @@ import io
 import json
 import logging
 import os
+import subprocess
 import sys
 import types
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -253,6 +255,325 @@ class _FakeStdin(io.StringIO):
 def test_read_prompt_prefers_the_argument(monkeypatch):
     monkeypatch.setattr(sys, "stdin", _FakeStdin("from stdin"))
     assert print_mode.read_prompt("from flag") == "from flag"
+
+
+def test_read_piped_input_reads_pipe_and_file(tmp_path):
+    # Redirected regular file.
+    sample = tmp_path / "build.log"
+    sample.write_bytes("\ufefferror: boom\r\nline 2\r\n".encode("utf-8"))
+    with open(sample, "rb") as fh:
+        assert print_mode.read_piped_input(fh) == sample.read_bytes()
+
+    # Pipe with immediate data.
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"trace line\n")
+        os.close(w_fd)
+        w_fd = -1
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            assert print_mode.read_piped_input(fh) == b"trace line\n"
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+
+def test_read_piped_input_warns_on_silent_pipe(capsys):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == b""
+        err = capsys.readouterr().err
+        assert "nothing arrived" in err
+        assert "prompt alone" in err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+@pytest.mark.parametrize("content", [b"abc\x00def", b"\xff\xfeh\x00i\x00", b"\x80"])
+def test_read_piped_input_leaves_decoding_and_binary_rejection_to_native(
+    tmp_path, content
+):
+    path = tmp_path / "data"
+    path.write_bytes(content)
+    with path.open("rb") as fh:
+        assert print_mode.read_piped_input(fh) == content
+
+
+def test_read_piped_input_rejects_oversize_before_launching_a_child(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(print_mode, "PIPED_INPUT_MAX_BYTES", 1024 * 1024)
+    path = tmp_path / "large"
+    path.write_bytes(b"x" * (1024 * 1024 + 1))
+    with path.open("rb") as fh, pytest.raises(ValueError, match="over 1 MB"):
+        print_mode.read_piped_input(fh)
+
+
+def _mock_win32_pipe(monkeypatch, *, pipe_name=None):
+    """The win32 branch of the pipe helpers, over a real OS pipe's fd."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(print_mode, "_win32_handle", lambda fd: ("handle", fd))
+    monkeypatch.setattr(
+        print_mode,
+        "_win32_file_type",
+        lambda handle: print_mode._WIN_FILE_TYPE_PIPE,
+    )
+    monkeypatch.setattr(print_mode, "_win32_pipe_name", lambda handle: pipe_name)
+
+
+def _install_fake_win32_peek(monkeypatch, *, result=True, waiting=0, error=0):
+    import ctypes
+
+    state = {"error": 0}
+    monkeypatch.setattr(
+        ctypes,
+        "set_last_error",
+        lambda value: state.__setitem__("error", value),
+        raising=False,
+    )
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: state["error"], raising=False)
+
+    def peek_named_pipe(_handle, _buf, _n, _read, available, _remaining):
+        state["error"] = error
+        if available is not None:
+            cast = ctypes.cast(available, ctypes.POINTER(ctypes.c_ulong))
+            cast.contents.value = waiting
+        return result
+
+    fake = types.SimpleNamespace(PeekNamedPipe=peek_named_pipe)
+    monkeypatch.setattr(print_mode, "_win32_kernel32", lambda: fake)
+
+
+def _no_select(*_args, **_kwargs):
+    raise AssertionError("select.select must not be used for a Windows pipe")
+
+
+def test_read_piped_input_win32_peek_reads_ready_pipe(monkeypatch):
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"win pipe\n")
+        os.close(w_fd)
+        w_fd = -1
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: True)
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode._stdin_kind(fh) == "pipe"
+            assert print_mode.read_piped_input(fh) == b"win pipe\n"
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+
+def test_read_piped_input_win32_peek_times_out_on_empty_pipe(monkeypatch, capsys):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: False)
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == b""
+        err = capsys.readouterr().err
+        assert "nothing arrived" in err
+        assert "prompt alone" in err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [print_mode._WIN_ERROR_BROKEN_PIPE, print_mode._WIN_ERROR_PIPE_NOT_CONNECTED],
+)
+def test_win32_peek_treats_broken_pipe_as_ready(monkeypatch, error):
+    _install_fake_win32_peek(monkeypatch, result=False, error=error)
+    assert print_mode._win32_pipe_ready("handle") is True
+
+
+def test_win32_peek_ready_only_when_bytes_are_waiting(monkeypatch):
+    _install_fake_win32_peek(monkeypatch, result=True, waiting=3)
+    assert print_mode._win32_pipe_ready("handle") is True
+
+    _install_fake_win32_peek(monkeypatch, result=True, waiting=0)
+    assert print_mode._win32_pipe_ready("handle") is False
+
+    _install_fake_win32_peek(monkeypatch, result=False, error=5)
+    with pytest.raises(OSError) as excinfo:
+        print_mode._win32_pipe_ready("handle")
+    assert excinfo.value.winerror == 5
+
+
+def test_read_piped_input_win32_broken_pipe_is_eof(monkeypatch, capsys):
+    r_fd, w_fd = os.pipe()
+    os.close(w_fd)
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            _install_fake_win32_peek(
+                monkeypatch,
+                result=False,
+                error=print_mode._WIN_ERROR_BROKEN_PIPE,
+            )
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode.read_piped_input(fh, wait_s=1) == b""
+        assert "nothing arrived" not in capsys.readouterr().err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [r"\msys-1234-pty0-from-master", r"\cygwin-567-pty1"],
+)
+def test_win32_msys_pty_is_a_terminal_not_a_pipe(monkeypatch, name):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch, pipe_name=name)
+            assert print_mode._stdin_kind(fh) is None
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == b""
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_routing_sees_only_the_prompt(monkeypatch):
+    seen = {}
+
+    def route(text, model, *_args, **_kwargs):
+        seen["route"] = text
+        return model, None, None
+
+    monkeypatch.setattr(print_mode, "_route", route)
+    monkeypatch.setattr(print_mode, "read_piped_input", lambda: b"error: boom\n")
+
+    def fake_turn(text, **_kwargs):
+        seen["text"] = text
+        seen["piped"] = _kwargs["piped"]
+        return {
+            "type": "result",
+            "is_error": False,
+            "status": "success",
+            "result": "ok",
+            "model": "m",
+            "num_steps": 1,
+            "num_tool_calls": 0,
+            "input_tokens": 1,
+            "cached_tokens": 0,
+            "output_tokens": 1,
+            "duration_s": 0.1,
+            "error_count": 0,
+        }
+
+    monkeypatch.setattr(print_mode, "_run_turn", fake_turn)
+    assert print_mode.run("What went wrong?") == 0
+    assert seen["route"] == seen["text"] == "What went wrong?"
+    assert seen["piped"] == b"error: boom\n"
+
+
+def test_prompt_and_input_are_separate_and_temporary_even_on_error():
+    from gaia.gaiacpp_client.oneshot import print_inputs
+
+    prompt = "A sensitive question " * 2000
+    with pytest.raises(RuntimeError, match="stop"):
+        with print_inputs(["engine", "-p"], prompt, b"raw") as (argv, data):
+            assert argv[:3] == ["engine", "-p", "--prompt-file"]
+            path = Path(argv[3])
+            assert path.read_text(encoding="utf-8") == prompt
+            assert data == b"raw"
+            raise RuntimeError("stop")
+    assert not path.exists()
+
+
+# Exercise the routed launcher's stdin with a real OS pipe. Integration tests
+# verify the native child's handling of these bytes on the model request.
+_PIPED_CHILD = """
+import sys
+from gaia import print_mode
+
+def _turn(text, **_kwargs):
+    return {
+        "type": "result",
+        "is_error": False,
+        "status": "success",
+        "result": text + _kwargs["piped"].decode(),
+        "model": "m",
+        "num_steps": 1,
+        "num_tool_calls": 0,
+        "input_tokens": 1,
+        "cached_tokens": 0,
+        "output_tokens": 1,
+        "duration_s": 0.1,
+        "error_count": 0,
+    }
+
+print_mode._route = lambda text, model, base_url, yes=False, **kw: (model, None, None)
+print_mode._run_turn = _turn
+sys.exit(print_mode.run(sys.argv[1]))
+"""
+
+
+def _piped_child_env():
+    env = dict(os.environ)
+    src = str(Path(print_mode.__file__).resolve().parents[1])
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH")) if p)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def test_real_pipe_delivers_prompt_and_piped_text():
+    proc = subprocess.run(
+        [sys.executable, "-c", _PIPED_CHILD, "What went wrong?"],
+        input="error: boom\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_piped_child_env(),
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "What went wrong?error: boom"
+    assert "nothing arrived" not in proc.stderr
+
+
+def test_real_open_pipe_with_nothing_on_it_gives_up_with_a_warning():
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _PIPED_CHILD, "What went wrong?"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_piped_child_env(),
+    )
+    try:
+        # stdin stays open and silent until the child has exited.
+        proc.wait(timeout=120)
+        out = proc.stdout.read().decode("utf-8")
+        err = proc.stderr.read().decode("utf-8")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            stream.close()
+    assert proc.returncode == 0, err
+    assert out.strip() == "What went wrong?"
+    assert "nothing arrived" in err
+    assert "prompt alone" in err
 
 
 def test_read_prompt_reads_and_strips_stdin(monkeypatch):
@@ -1966,7 +2287,7 @@ def test_the_attempts_combining_turn_keeps_a_recovered_answer(
     scratch.mkdir()
     monkeypatch.setattr(print_mode, "_start_server", lambda m, b, preload=True: None)
 
-    def fake_attempts(text, count, flags):
+    def fake_attempts(text, count, flags, *, piped=b""):
         return text, [{"is_error": False, "status": "success"}] * count, scratch
 
     monkeypatch.setattr(attempts, "run_attempts", fake_attempts)
@@ -2231,7 +2552,7 @@ def _attempt_doubles(monkeypatch, tmp_path, final_raises=None):
     _Catalog.download_error = None
     monkeypatch.setattr("gaia.llm.lemonade_client.LemonadeClient", _Catalog)
 
-    def fake_attempts(text, count, flags):
+    def fake_attempts(text, count, flags, *, piped=b""):
         seen.update(text=text, count=count, flags=flags)
         records = [
             {

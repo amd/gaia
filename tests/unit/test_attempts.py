@@ -441,7 +441,7 @@ def _fake_runs(monkeypatch, behaviours):
     """Each attempt edits its workspace, then answers or fails, per *behaviours*."""
     calls = []
 
-    def fake(prompt, workdir, flags, stop=None):
+    def fake(prompt, workdir, flags, stop=None, piped=b""):
         k = len(calls)
         calls.append((prompt, workdir, list(flags)))
         _write(workdir / "pkg" / "a.py", f"x = {k + 10}\n")

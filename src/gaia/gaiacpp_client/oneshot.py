@@ -9,9 +9,12 @@ import json
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 from gaia.gaiacpp_client._binary import (
@@ -85,9 +88,25 @@ def run(
     return run_record(argv, env=env, timeout=timeout)
 
 
+@contextmanager
+def print_inputs(argv: Sequence[str], prompt: str, piped: bytes):
+    """Keep the user's prompt separate from untrusted stdin on every native turn.
+
+    A long or sensitive prompt should stay off the command line. Only use a
+    private temporary file when the child needs stdin for a second input.
+    """
+    if not piped:
+        yield argv, prompt
+        return
+    with tempfile.TemporaryDirectory(prefix="gaia-prompt-") as folder:
+        path = Path(folder) / "prompt.txt"
+        path.write_bytes(prompt.encode("utf-8"))
+        yield [*argv, "--prompt-file", str(path)], piped
+
+
 def run_record(argv, *, prompt=None, env=None, timeout=None, on_step=None) -> RunResult:
     """Read a native result. Forward stream-json steps as they arrive if requested."""
-    data = prompt.encode("utf-8") if prompt is not None else None
+    data = prompt.encode("utf-8") if isinstance(prompt, str) else prompt
     argv, env = native_command(argv, env)
     try:
         proc = subprocess.Popen(  # pylint: disable=consider-using-with

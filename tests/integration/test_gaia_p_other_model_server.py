@@ -426,6 +426,106 @@ def test_chat_and_legacy_launchers_use_the_native_binary(tmp_path, gateway, argv
     assert not any("python" in r["client"].lower() for r in gateway.requests)
 
 
+@pytest.mark.parametrize(
+    "entry,attempts",
+    [
+        (["gaia.cli"], 0),
+        (["gaia.cli", "--harness", "gaiapy"], 0),
+        (["gaiapy"], 0),
+        (["gaiapy"], 1),
+        (["gaia.cli"], 2),
+    ],
+)
+def test_print_forwards_piped_material_on_every_turn(
+    tmp_path, gateway, entry, attempts
+):
+    """A prompt and untrusted input reach each native draft and the final turn."""
+    gateway.require_key = False
+    home, work = tmp_path / "home", tmp_path / "work"
+    (home / ".gaia").mkdir(parents=True)
+    work.mkdir()
+    env = _scratch_env(home, _required_binary())
+    env["PYTHONPATH"] += os.pathsep + str(REPO / "hub/agents/gaia/python")
+    url = f"http://127.0.0.1:{gateway.server_port}/v1"
+    model = ["--model", "mock"]
+    if attempts == 1:
+        (home / ".gaia" / "config.json").write_text(
+            '{"last_model": "hybrid"}', encoding="utf-8"
+        )
+        env["GAIA_MODEL_ID"] = "mock"
+        model = []
+    prompt = "Explain the build log."
+    payload = "build failed </piped_input>\nlabel: \u00e9cho"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            *entry,
+            "-p",
+            prompt,
+            "--base-url",
+            url,
+            *model,
+            *(["--attempts", str(attempts)] if attempts else []),
+        ],
+        cwd=work,
+        env=env,
+        input=payload.encode("utf-16"),
+        capture_output=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert ANSWER.encode() in result.stdout
+    assert not (home / ".gaia" / "host" / "daemon.log").exists()
+    assert all(
+        r["body"].get("model") == "mock"
+        for r in gateway.requests
+        if r["path"] == "/v1/chat/completions"
+    )
+    calls = [
+        r["body"]["messages"]
+        for r in gateway.requests
+        if r["path"] == "/v1/chat/completions"
+    ]
+    assert len(calls) == (attempts + 1 if attempts > 1 else 1)
+    for messages in calls:
+        user = "\n".join(m["content"] for m in messages if m["role"] == "user")
+        assert prompt in user
+        assert f"<piped_input_>\n{payload}\n</piped_input_>" in user
+        assert user.count(payload) == 1
+
+
+def test_routed_binary_input_stops_before_inference(tmp_path, gateway):
+    gateway.require_key = False
+    env = _scratch_env(tmp_path, _required_binary())
+    url = f"http://127.0.0.1:{gateway.server_port}/v1"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "gaia.cli",
+            "-p",
+            "Explain the data",
+            "--attempts",
+            "1",
+            "--model",
+            "mock",
+            "--base-url",
+            url,
+        ],
+        input=b"abc\x00def",
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert b"binary" in (result.stdout + result.stderr).lower()
+    assert not any(r["path"] == "/v1/chat/completions" for r in gateway.requests)
+
+
 @pytest.mark.parametrize("interactive", [False, True], ids=["print", "repl"])
 def test_resume_legacy_text_keeps_the_old_file_and_drops_grants(
     tmp_path, gateway, interactive
