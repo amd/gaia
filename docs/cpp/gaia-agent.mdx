@@ -611,7 +611,7 @@ replaced or closed. The transcript omits these fields.
 
 ### Agent UI behavior
 
-- Undo restores files changed by tracked writes and edits when the files still match the recorded result. It cannot undo shell commands.
+- Undo restores tracked writes, edits, downloads and eligible shell changes when files still match the recorded result. The app lists commands that may have changed other files. [Review coverage and limits](/guides/agent-ui/documents#undo-a-turn) before restoring. Headless runs leave no UI snapshots.
 - The app continues to use the same memory database. Background goals (`Memory > Goals`) use the shared `goals.db` and run through `gaiacpp`'s `set_loop_state` tool. That tool only reports on a goal the background loop is running: it creates no goal, and in a chat it is refused, so the agent can't say it set up a goal it didn't.
 - Before each turn the sidecar checks the size and modification time of attached files. If either changes, it indexes the file again. When the text changes, it asks the model to read the updated file. When a file disappears or becomes unreadable, the sidecar removes the old passages and reports the problem. Reopening a chat compares the passages in previous searches with the current index. This check applies to chat attachments. Use `--watch` for a folder that should stay up to date.
 - Chat searches attached documents by keyword. When the saved GPU or NPU embedding model is installed on the local Lemonade server, it also ranks passages by meaning. The indexing step shows which search ran. Embeddings stay local. A cloud chat model can still receive passages returned by document tools.

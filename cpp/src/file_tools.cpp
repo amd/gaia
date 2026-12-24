@@ -30,6 +30,7 @@
 #include <string>
 #include <vector>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -192,10 +193,12 @@ std::string maskedSecretReason(const std::string& path, const std::string& curre
            "and the new text, or ask the user to change them.";
 }
 
-/// Replace the file at `path` with `content` through a temporary file beside
-/// it, so a write that fails leaves the original intact. "" on success, else
-/// what went wrong.
 std::string writeInPlace(const fs::path& target, const std::string& path, const std::string& content) {
+    // The recorder rolls back failed proposals. Opening a file with truncation
+    // can destroy the original even when writing the replacement later fails.
+    if (FileChangeScope::current()) {
+        return "Cannot replace " + path + " atomically while recording undo. The file is unchanged.";
+    }
     std::ofstream out(target, std::ios::binary | std::ios::trunc);
     if (!out.is_open()) return "Cannot open file for writing: " + path;
     out.write(content.data(), static_cast<std::streamsize>(content.size()));
@@ -653,43 +656,42 @@ json excerptAround(const std::string& content, int centerLine) {
 } // namespace
 
 namespace {
-thread_local FileChangeScope::Capture* t_capture = nullptr;
 thread_local std::function<void()>* t_folderRelease = nullptr;
 }  // namespace
 
-FileChangeScope::FileChangeScope(Capture capture) : capture_(std::move(capture)), previous_(t_capture) {
-    if (capture_) t_capture = &capture_;
-}
-
-FileChangeScope::~FileChangeScope() { t_capture = previous_; }
-
-void FileChangeScope::saveDownload(const std::string& path, const std::string& bytes) {
-    const auto target = fs::u8path(path);
-    fs::create_directories(target.parent_path());
-    const auto temp = target.parent_path() / (".gaia-download-" + secureRandomHex(32));
+void saveDownload(const std::string& path, const std::string& bytes) {
+    std::string leftover;
+    const auto error = recordedWrite(path, "download_file", bytes, [&]() -> std::string {
+        const auto target = fs::u8path(path);
+        fs::create_directories(target.parent_path());
+        const auto temp = target.parent_path() / (".gaia-download-" + secureRandomHex(32));
 #ifdef _WIN32
-    auto* out = _wfopen(temp.c_str(), L"wbx");
+        auto* out = _wfopen(temp.c_str(), L"wbx");
 #else
-    auto* out = std::fopen(temp.c_str(), "wbx");
+        auto* out = std::fopen(temp.c_str(), "wbx");
 #endif
-    if (!out) throw std::runtime_error("Cannot create a temporary download beside " + path);
-    const auto n = std::fwrite(bytes.data(), 1, bytes.size(), out);
-    const auto closed = std::fclose(out);
-    Rollback rollback;
-    try {
-        if (n != bytes.size() || closed != 0) throw std::runtime_error("Cannot finish writing the download");
-        if (t_capture) rollback = (*t_capture)(path, bytes, "download_file");
-        // A destination created while the transfer was running wins, including a dangling symlink.
-        fs::create_hard_link(temp, target);
-    } catch (...) {
+        if (!out) return "Cannot create a temporary download beside " + path;
+        const auto n = std::fwrite(bytes.data(), 1, bytes.size(), out);
+        const auto closed = std::fclose(out);
         std::error_code ec;
-        fs::remove(temp, ec);
-        if (rollback) rollback();
-        throw;
-    }
-    fs::remove(temp);
+        if (n != bytes.size() || closed != 0) {
+            fs::remove(temp, ec);
+            return "Cannot finish writing the download";
+        }
+        // A destination created while the transfer was running wins, including a dangling symlink.
+        fs::create_hard_link(temp, target, ec);
+        std::error_code cleanup;
+        fs::remove(temp, cleanup);
+        if (ec) return "Cannot publish " + path + ": " + ec.message();
+        if (cleanup) {
+            // The target exists now. Its undo record must survive a cleanup error.
+            leftover = temp.u8string();
+        }
+        return {};
+    });
+    if (!error.empty()) throw std::runtime_error(error);
+    if (!leftover.empty()) throw std::runtime_error("Download written but cannot remove temporary file: " + leftover);
 }
-
 
 WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
     : release_(std::move(release)), previous_(t_folderRelease) {
@@ -2118,22 +2120,15 @@ json FileIOTools::doFileWrite(const json& args) {
         const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
         whole += lineBreak;
         whole += content;
-        FileChangeScope::Rollback rollback;
-        if (t_capture) rollback = (*t_capture)(path, whole, "file_write");
-        if (filePath.has_parent_path()) {
-            std::error_code ec;
-            fs::create_directories(filePath.parent_path(), ec);
-            if (ec) {
-                if (rollback) rollback();
-                return json{{"error", "Failed to create parent directories: " + ec.message()}};
+        const auto writeError = recordedWrite(path, "file_write", whole, [&] {
+            if (filePath.has_parent_path()) {
+                std::error_code ec;
+                fs::create_directories(filePath.parent_path(), ec);
+                if (ec) return "Failed to create parent directories: " + ec.message();
             }
-        }
-
-        const std::string writeError = replaceFileContents(path, whole);
-        if (!writeError.empty()) {
-            if (rollback) rollback();
-            return json{{"error", writeError}};
-        }
+            return replaceFileContents(path, whole);
+        });
+        if (!writeError.empty()) return json{{"error", writeError}};
 
         tracker.recordWrite(path, whole);
 
@@ -2331,13 +2326,9 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
-        FileChangeScope::Rollback rollback;
-        if (t_capture) rollback = (*t_capture)(path, content, "file_edit");
-        const std::string writeError = replaceFileContents(path, content);
-        if (!writeError.empty()) {
-            if (rollback) rollback();
-            return json{{"error", writeError}};
-        }
+        const auto writeError =
+            recordedWrite(path, "file_edit", content, [&] { return replaceFileContents(path, content); });
+        if (!writeError.empty()) return json{{"error", writeError}};
 
         tracker.recordWrite(path, content);
 
@@ -2456,6 +2447,9 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
 
         const FileSearchScope scope = fileSearchScope(args.value("path", "."), pattern);
         if (!scope.error.empty()) return json{{"error", scope.error}};
+        if (isUndoStore(scope.target)) {
+            return json{{"error", scope.target + " holds GAIA's own copies for undo, which are never searched."}};
+        }
         const bool absolutePattern = scope.absolutePattern;
         const std::string searchPath = scope.singleFile ? std::string() : scope.target;
         pattern = scope.pattern;
@@ -2676,7 +2670,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 // .git is never interesting and is huge; it is pruned always
                 // and is not counted as an ignore-rule skip, or the counter
                 // would be non-zero on every repository and say nothing.
-                if (filename == ".git") {
+                if (filename == ".git" || (filename == "snapshots" && isUndoStore(entryPath.u8string()))) {
                     it.disable_recursion_pending();
                     continue;
                 }
@@ -2696,7 +2690,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             // A file's own folder was checked on the way in, so only a link can lead out.
             const bool fileLink = it->is_symlink(ec) || ec;
             ec.clear();
-            if (fileLink && !resolvesInsideRoot(entryPath)) continue;
+            if (fileLink && (!resolvesInsideRoot(entryPath) || isUndoStore(entryPath.u8string()))) continue;
 
             if (ignore.isIgnored(entryPath.u8string(), /*isDirectory=*/false)) {
                 ++ignoredSkipped;

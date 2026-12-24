@@ -2458,7 +2458,7 @@ ToolInfo WebTools::downloadFile(std::function<std::string(const std::string&)> c
             if (response.status != 200 || response.truncated || response.body.size() > limit)
                 throw std::runtime_error("Download needs a complete HTTP 200 response up to 100 MiB.");
             check();
-            FileChangeScope::saveDownload(path, response.body);
+            saveDownload(path, response.body);
             return {{"status", "success"}, {"path", path}, {"size", response.body.size()},
                     {"content_type", response.header("Content-Type")}, {"local_only", true}};
         } catch (const std::exception& e) {

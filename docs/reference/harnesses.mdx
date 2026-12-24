@@ -535,11 +535,11 @@ For a relayed chat, add skills in Agent UI.
 
 ### Undo in Agent UI
 
-Agent UI records native `file_write` and `file_edit` changes under the
-assistant message. Review the diff before restoring. If the file changed
-again, the UI reports a conflict. Shell commands and other tools that may
-change files can leave untracked changes. The standalone terminal and print
-commands do not create these UI snapshots.
+Agent UI records direct writes, edits, downloads and eligible shell changes
+under the assistant message. Review the diff before restoring. If a file
+changed after the recorded result, the UI reports a conflict. Review actions
+[that Undo cannot reverse](/guides/agent-ui/documents#undo-a-turn) separately.
+The standalone terminal and print commands do not create these UI snapshots.
 
 ## Developing the engine and client
 

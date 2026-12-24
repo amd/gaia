@@ -200,6 +200,14 @@ def test_a_cpp_change_triggers_both_workflows():
 # ── the harness contract suite ──
 
 
+def test_undo_fixture_changes_run_the_cpp_compatibility_check():
+    for event in ("push", "pull_request"):
+        assert (
+            "tests/fixtures/undo_record/**"
+            in _triggers("build_cpp.yml")[event]["paths"]
+        )
+
+
 def test_the_contract_suite_exists_and_covers_both_agents_on_every_surface():
     suite = (REPO_ROOT / CONTRACT_SUITE).read_text(encoding="utf-8")
     assert '"gaiapy,gaiacpp"' in suite, "both agents must run by default"
@@ -269,6 +277,7 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
         "tests/integration/test_messaging_bridge_gaiacpp.py",
         "tests/integration/test_gaia_p_other_model_server.py",
         "tests/integration/test_gaiacpp_memory_contract.py",
+        "tests/integration/test_gaiacpp_undo_contract.py",
     }
     assert suites <= set(step["run"].split())
     assert "python -m gaiapy.export_openapi --check" in step["run"]

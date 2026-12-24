@@ -4,7 +4,6 @@
 #include "sidecar.h"
 #include "document_history.h"
 #include "session_files.h"
-#include "turn_snapshots.h"
 
 #include "learning.h"
 
@@ -32,6 +31,7 @@
 #include <gaia/console.h>
 #include <gaia/context_load.h>
 #include <gaia/document_index.h>
+#include <gaia/file_changes.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
 #include <gaia/json_event_handler.h>
@@ -2238,16 +2238,18 @@ private:
         if (!memory.empty() && memory != "on" && memory != "private" && memory != "off") {
             throw BadRequest(422, "memory must be on, private or off");
         }
-        std::string changesId;
+        std::shared_ptr<TurnRecorder> changes;
         if (body.contains("changes_turn_id") && !body["changes_turn_id"].is_null()) {
-            static const std::regex safeSession("[A-Za-z0-9_.-]{1,128}");
-            static const std::regex safeTurn("[0-9]{14}-[a-f0-9]{8}");
-            if (!std::regex_match(sid, safeSession) || sid == "." || sid == ".." || sid.back() == '.')
+            if (!TurnRecorder::validId(sid) || sid.back() == '.')
                 throw BadRequest(422, "changes_turn_id needs a safe session_id");
             if (!body["changes_turn_id"].is_string() ||
-                !std::regex_match(body["changes_turn_id"].get<std::string>(), safeTurn))
+                !TurnRecorder::validTurnId(body["changes_turn_id"].get_ref<const std::string&>()))
                 throw BadRequest(422, "Invalid changes_turn_id");
-            changesId = body["changes_turn_id"].get<std::string>();
+            try {
+                changes = std::make_shared<TurnRecorder>(sid, body["changes_turn_id"].get<std::string>());
+            } catch (const FileChangeError& e) {
+                throw BadRequest(422, e.what());
+            }
         }
         if (turnsComplete && (!hasTurns || sid.empty())) {
             throw BadRequest(422, "turns_complete needs turns and session_id: the agent keeps a chat's summary "
@@ -2447,8 +2449,7 @@ private:
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
                      hasDocuments, attachedFiles,
-                     reasoning, hasTurns, turnsComplete, workdir, changesId]() mutable {
-            std::shared_ptr<TurnSnapshots> undo;
+                     reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2628,19 +2629,7 @@ private:
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
-                if (!changesId.empty()) undo = std::make_shared<TurnSnapshots>(paths::gaiaHome(), s->id, changesId);
-                liveAgent->setToolRunner([this, s, run, undo](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
-                    FileChangeScope::Capture before;
-                    if (undo) {
-                        before = [undo](const std::string& path, const std::string& content, const char* name) {
-                            try {
-                                return undo->capture(path, content, name);
-                            } catch (const std::exception& e) {
-                                throw std::runtime_error(std::string("Could not save undo history. File left unchanged: ") + e.what());
-                            }
-                        };
-                    }
-                    const FileChangeScope recording(std::move(before));
+                liveAgent->setToolRunner([this, s, run](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
                     if (!tool || !tool->enabled || !tool->usesWorkingFolder || holdingFolder) {
                         // Only the call that took the folder may give it back, not a tool it runs.
                         const WorkingFolderHandoff keep(nullptr);
@@ -2747,8 +2736,13 @@ private:
                         }
                     }
                 } clearFollowupHook{*run, liveAgent};
+                liveAgent->toolRegistry().setChangeRecorder(changes);
                 json r = s->agent->processQuery(text, maxSteps);
-                if (undo) undo->noteUntracked(s->agent->untrackedFileTools());
+                if (changes) {
+                    for (const auto& name : s->agent->untrackedFileTools()) {
+                        changes->noteUntracked(name, "Changes made by " + name + " are outside file undo.");
+                    }
+                }
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2856,9 +2850,11 @@ private:
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
-            if (undo) {
+            // Publish the final record before the host reads the terminal event.
+            if (changes) {
+                if (s->agent) s->agent->toolRegistry().setChangeRecorder(nullptr);
                 try {
-                    undo->finish();
+                    changes->finish();
                 } catch (const std::exception& e) {
                     terminal = {{"type", "error"}, {"status", 500},
                                 {"detail", std::string("Could not finish undo history: ") + e.what()}};

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_registry.h"
+#include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
@@ -503,7 +504,20 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
         if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
-            if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) return *executed;
+            if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
+                // The fenced executor never enters the ordinary shell callback.
+                // Its changes cannot be replayed through the normal Undo hooks.
+                if (changeRecorder_ && executed->is_object() && executed->value("sandboxed", false)) {
+                    try {
+                        changeRecorder_->noteUntracked("shell", effectiveArgs.value("command", ""));
+                    } catch (const std::exception& e) {
+                        return json{{"status", "error"}, {"executed", true}, {"sandboxed", true},
+                                    {"error", std::string("Sandboxed command ran but Undo could not record it: ") +
+                                                  e.what()}};
+                    }
+                }
+                return *executed;
+            }
         }
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
@@ -564,6 +578,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 4. Execute
     try {
         const ChildEnvScope marked(toolChildEnv_);
+        const FileChangeScope recorded(changeRecorder_);
         if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {

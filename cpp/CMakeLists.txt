@@ -320,6 +320,8 @@ add_library(gaia_core
     src/null_redirects.cpp
     src/process.cpp
     src/child_env.cpp
+    src/file_change_scope.cpp
+    src/file_changes.cpp
     src/file_tools.cpp
     src/ignore.cpp
     src/git_tools.cpp
@@ -813,6 +815,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_process_posix.cpp
+        tests/test_file_changes.cpp
         tests/test_file_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp

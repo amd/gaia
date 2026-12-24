@@ -26,7 +26,6 @@
 #include "../agents/gaiacpp/document_summary.h"
 #include "../agents/gaiacpp/context7.h"
 #include "support/mock_mcp_tools_server.h"
-#include "../agents/gaiacpp/turn_snapshots.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
 #include <gaia/media_tools.h>
@@ -2017,30 +2016,6 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
               std::string::npos);
     EXPECT_NE(system.find("never run a program or save a draft to count its words"), std::string::npos);
     EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
-}
-
-TEST(GaiaAgentTest, UndoKeepsTheFirstCopyAndDropsFailedEdits) {
-    Workdir w;
-    const std::string turn = "20261220120000-12345678";
-    const auto path = w.path / "note.txt";
-    const auto folder = w.path / "snapshots" / "chat" / turn;
-    std::ofstream(path) << "old";
-    gaia::TurnSnapshots undo(w.path.u8string(), "chat", turn);
-    undo.capture(path.u8string(), "middle", "file_write");
-    std::ofstream(path) << "middle";
-    auto rollback = undo.capture(path.u8string(), "never", "file_edit");
-    rollback();
-    undo.noteUntracked({"bash_execute"});
-    undo.finish();
-    std::ifstream in(folder / "manifest.json");
-    const auto manifest = json::parse(in);
-    ASSERT_EQ(manifest.at("files").size(), 1u);
-    const auto& entry = manifest.at("files").at(0);
-    EXPECT_EQ(entry.at("before_size"), 3);
-    EXPECT_EQ(entry.at("after_size"), 6);
-    EXPECT_EQ(manifest.at("untracked").at(0).at("kind"), "bash_execute");
-    gaia::TurnSnapshots reused(w.path.u8string(), "chat", turn);
-    EXPECT_THROW(reused.capture(path.u8string(), "other", "file_edit"), std::runtime_error);
 }
 
 TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) {

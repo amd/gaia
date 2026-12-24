@@ -259,10 +259,13 @@ With a session, `changes_turn_id` requests a version 1 undo manifest under
 `GAIA_HOME/snapshots/<session_id>/<changes_turn_id>`. Use a fresh ID of 14
 decimal digits, a hyphen and eight lowercase hex digits. Session names for
 undo allow letters, digits, underscores, dots and hyphens and cannot end in
-a dot. The sidecar records `file_write` and `file_edit` before mutation.
-A failed snapshot prevents the write. The UI checks the recorded content
-hash before restoring. Other tools that may have changed files are reported
-as untracked.
+a dot. One native recorder per turn keeps the first copy of each file.
+For `file_write`, `file_edit` and `download_file` the final hash describes
+the bytes GAIA wrote. A failed snapshot prevents the write. The recorder
+also captures eligible shell operations and checks their results at turn end.
+Actions with possible unrecorded effects appear in `untracked`. The sidecar
+finishes the manifest before the terminal event. The UI checks the recorded
+hash before restoring, including after a restart.
 
 **Stream.** Each event is a `data: <json>` line; a `: keepalive` comment comes after 10 idle seconds. A client that disconnects cancels the run.
 

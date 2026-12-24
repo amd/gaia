@@ -14,6 +14,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include <gaia/file_changes.h>
 #include <gaia/json_utils.h>
 
 #ifdef _WIN32
@@ -457,6 +458,7 @@ json installCli(const std::string& binary, const std::string& command, const Cli
             out["installed"] = false;
             return out;
         }
+        noteUntrackedWork("install_cli", expected);
         ProcessResult result;
         try {
             result = host.run(expected, kInstallTimeoutMs);

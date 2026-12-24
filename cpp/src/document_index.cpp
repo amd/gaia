@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string_view>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1409,6 +1410,7 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
     static const std::set<std::string> skipDirs = {
         ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "build", "dist",
         "target", ".tox", ".mypy_cache", ".pytest_cache", ".next", ".gradle", "out"};
+    if (isUndoStore(root)) throw std::runtime_error("GAIA's undo copies are never indexed.");
     const GitignoreMatcher ignore = GitignoreMatcher::forDirectory(root);
     std::error_code ec;
     std::vector<std::string> files;
@@ -1422,6 +1424,10 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
         const fs::path& p = it->path();
         const bool dir = it->is_directory(ec);
         if (dir && (!recursive || !walkInto(*it, rootReal))) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (dir && p.filename() == "snapshots" && isUndoStore(p.u8string())) {
             it.disable_recursion_pending();
             continue;
         }
@@ -1987,6 +1993,7 @@ size_t DocumentIndex::indexFile(const std::string& path) {
 
 size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string>& evicted) {
     const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
+    if (isUndoStore(file)) throw std::runtime_error("GAIA's undo copies are never indexed.");
     std::vector<DocumentChunk> fresh;
     std::string extracted;
     for (const auto& [page, text] : extractPages(file)) {
@@ -2352,6 +2359,7 @@ DocumentIndex::WatchChange DocumentIndex::watchDirectory(const std::string& dir,
     const fs::path asked = fs::u8path(paths::expandUser(dir));
     if (dir.empty() || !fs::is_directory(asked, ec)) throw std::runtime_error("Directory not found: " + dir);
     const std::string folder = fs::absolute(asked).lexically_normal().u8string();
+    if (isUndoStore(folder)) throw std::runtime_error("GAIA's undo copies cannot be watched.");
     if (check) {
         const std::string denied = check(folder);
         if (!denied.empty()) throw std::runtime_error(denied);
@@ -2455,6 +2463,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         std::error_code ec;
         std::vector<std::string> targets;
         SkippedFiles skipped;
+        if (isUndoStore(path)) {
+            return {{"status", "error"}, {"error", path + " holds GAIA's own copies for undo, which are never indexed."}};
+        }
         if (fs::is_directory(fs::u8path(path), ec)) {
             targets = indexableFiles(path, true, &skipped, args.value("recursive", true));
         } else {

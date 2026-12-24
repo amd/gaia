@@ -483,9 +483,10 @@ since, GAIA names it and changes nothing; you can then undo anyway and lose
 that later change. Undo the later turn first to keep it. To undo every turn at once, use
 **Undo all** in the session panel's Changes section.
 
-GAIA tracks writes and edits made with the agent's file tools. **Undo**
-doesn't reverse changes made by shell commands or another program. If a file
-changed again after the recorded edit, GAIA stops before overwriting it.
+GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares
+the current file with the bytes the agent wrote. Even an edit you made before
+the answer appeared can trigger a conflict. For shell commands, GAIA checks
+the state of the recorded files at the end of the turn.
 
 On macOS, undoing a change in Documents, Desktop or Downloads can need its own
 permission, separate from the one the agent got for making the change. If macOS
@@ -497,28 +498,20 @@ Folders**.
 
 <Accordion title="Commands and code Undo can't reverse">
 
-GAIA can't copy what a shell command, a Python snippet or a connected (MCP)
-tool is about to change. When a turn ran one that could have changed files,
-the answer says so — "GAIA ran 2 Python snippets. Undo only restores files
-GAIA edited itself, so anything they changed or installed stays." — and lists
-them, identical ones once. A snippet or script is left out only when GAIA can
-tell from its code that it just reads files, and no files changed in the folders
-it ran in. When in doubt — a library GAIA doesn't know, a file opened in a mode
-it can't read off the code — it is listed.
+Before running a simple shell command, GAIA can back up files it expects
+the command to delete, move, rename, copy over or write with `>`. This can
+include wildcards and folders. The limits are 64 MB per named file and up to
+1,000 files or 128 MB across folders per command. On Windows, shell tracking
+requires Git Bash.
 
-A plain shell delete of named files in your workspace, such as `del notes.txt`,
-`rm notes.txt` or `powershell Remove-Item notes.txt`, is the exception: GAIA copies those
-files first, so they show as deleted files with a diff and Undo puts them back.
-A delete with a wildcard, a variable, a folder or a file outside the workspace
-is still listed as a command Undo can't reverse.
+When a script names a folder by its full path, GAIA can save that folder’s
+files within the same limits. For example, if a script sorts your inbox into
+subfolders, Undo can return the recorded files to their old locations. A
+folder above the limit or with a file GAIA can’t copy may be left out.
 
-A Python snippet or script that may change files gets the same care for the
-folders its code names by full path, such as a "tidy my inbox folder" snippet
-that moves and renames files into subfolders: GAIA copies the files in those
-folders before it runs, so Undo puts each file back under its old name and
-removes the new files and folders. Up to 1,000 files and 128 MB are copied
-for one run; a folder past that, or with a file another app has locked, isn't. The snippet is still listed as one Undo can't reverse,
-because it could also have changed files somewhere else.
+Review the list of actions outside Undo before restoring files. A script
+can also write elsewhere. Installations, changes to connected services and
+other unrecorded effects remain after Undo.
 
 </Accordion>
 
