@@ -840,6 +840,46 @@ TEST(GaiaAgentTest, CodeExplanationsCoverTheContractAndPatchReviewsFocusOnChange
     EXPECT_TRUE(guidance("Send a diff to the client.", true).empty());
 }
 
+TEST(GaiaAgentTest, CodeExplanationDistinguishesBareIdentifiersFromMixedInstructions) {
+    using task_checks::explanationOnly;
+    EXPECT_TRUE(explanationOnly("What does parse_header do with an invalid date?"));
+    EXPECT_TRUE(explanationOnly("Could you explain query.lookup(id)?"));
+    EXPECT_TRUE(explanationOnly("How does storage.py handle permission errors?"));
+    EXPECT_FALSE(explanationOnly("What does that word mean?"));
+    EXPECT_FALSE(explanationOnly("What does parse_header do? Now fix the bug."));
+    EXPECT_FALSE(explanationOnly("Explain app.py and write the answer to summary.md."));
+    EXPECT_FALSE(explanationOnly("Explain parse_header by creating a test for it."));
+    EXPECT_FALSE(explanationOnly("Explain parse_header by writing a sample file."));
+    EXPECT_FALSE(explanationOnly("Verify the behavior of helper.py, then explain it."));
+    EXPECT_FALSE(explanationOnly("Explain convert.py by running tests and fixing errors."));
+    EXPECT_FALSE(explanationOnly("Explain util.py. Delete the old module."));
+    EXPECT_FALSE(explanationOnly("Explain a.py by building a runnable example in example.py."));
+}
+
+TEST(GaiaAgentTest, CodeExplanationKeepsVerificationFilesOutOfTheProject) {
+    Workdir w;
+    const auto source = w.path / "limits.py";
+    const auto probe = w.path / "probe.py";
+    writeText(source, "def read_limit(x):\n    return int(x)\n");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", source.u8string()}}, "read"));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", probe.u8string()}, {"content", "print(1)"}}, "write"));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo probe > \"" + probe.u8string() + "\""}}, "sh"));
+    mock.pushResponse(answer("read_limit raises ValueError when the text is not an integer."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string request = "What does read_limit in this project do with a non-numeric string?";
+    EXPECT_NE(task_checks::guidance(request, true).find("Leave the project unchanged"), std::string::npos);
+    agent.processQuery(request);
+    EXPECT_FALSE(fs::exists(probe));
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 4u);
+    EXPECT_NE(bodies[1].find("return int(x)"), std::string::npos);
+    for (size_t i : {2u, 3u}) {
+        const auto last = json::parse(bodies[i])["messages"].back();
+        EXPECT_NE(last.dump().find("Explanation only"), std::string::npos) << last;
+    }
+}
+
 TEST(GaiaAgentTest, ACodeReviewIsNotAMandateToImplementTheChange) {
     using task_checks::reviewOnly;
     EXPECT_TRUE(reviewOnly("You are in the project. Review this proposed change and say whether you approve."));

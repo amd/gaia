@@ -475,7 +475,7 @@ const std::string kSourceExtension = R"(\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|
 bool sourceQuestion(const std::string& text) {
     static const std::regex question(
         R"(\b(?:what does|how does|explain|summarize|describe)\b[^\n?]{0,192})"
-        "(?:" + kSourceExtension + R"(\b|\b[a-z_]\w*\([^\n()]{0,80}\)))");
+        "(?:" + kSourceExtension + R"(\b|\b[a-z_]\w*\([^\n()]{0,80}\)|\b[a-z][a-z0-9]{0,63}_[a-z0-9_]{1,96}\b))");
     static const std::regex quote(R"(\b(?:verbatim|literal(?:ly)?|quote|print (?:it|the file)|exact text)\b)");
     return std::regex_search(text, question) && !std::regex_search(text, quote);
 }
@@ -509,6 +509,22 @@ bool requestsCodeEdit(const std::string& request) {
         if (!std::regex_search(prefix, negation) && !std::regex_search(prefix, pastQuestion)) return true;
     }
     return false;
+}
+
+bool explanationOnly(const std::string& request) {
+    // Only a standalone question about source. A second instruction, even
+    // a request to demonstrate the behaviour, keeps the normal tool policy.
+    if (request.empty() || request.size() > 512) return false;
+    const auto text = detail::lowerAscii(detail::trimAllSpace(request));
+    static const std::regex question(
+        R"(^(?:(?:can|could|would) you )?(?:please )?(?:what does|how does|explain|describe|summarize) )");
+    static const std::regex action(
+        R"(\b(?:and|then|also|after|before|try|show|demonstrate|run|execute|test|verify|reproduce|debug|build|make|)"
+        R"(by\s+[a-z]+ing|using|with an? (?:example|script|test)|)"
+        R"(install|create|add|write|save|apply|implement|delete|remove|replace|improve|commit|push|send|open)\b)"
+        R"(|[;:\n]|[.?!]\s+\S)");
+    return std::regex_search(text, question) && sourceQuestion(text) && !std::regex_search(text, action) &&
+           !requestsCodeEdit(text);
 }
 
 std::string reportedSourceChange(const std::string& request, const std::string& answer) {
@@ -556,6 +572,10 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
     if (sourceQuestion(text)) {
         note += "\nFor a code explanation, name the relevant functions and describe the input, exact return types "
                 "and important side effects shown by the code. Keep to the requested length.";
+        if (explanationOnly(request)) {
+            note += " Leave the project unchanged. Trace the stated case directly through the implementation, "
+                    "including exceptions. Compare it with any documentation. Do not create test files.";
+        }
     }
     static const std::regex review(R"(\b(?:review|approve|critique)\b)");
     static const std::regex patch(R"(\b(?:patch|diff|pull request|proposed change|pr #?\d+)\b)");

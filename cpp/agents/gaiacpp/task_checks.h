@@ -36,6 +36,7 @@ std::optional<std::string> cliRetryHint(const std::string& command, int exitCode
 
 // A request for feedback on code does not by itself authorize a patch.
 bool reviewOnly(const std::string& request);
+bool explanationOnly(const std::string& request);
 bool reviewInspection(const std::string& command, bool posix, const std::string& folder);
 
 // A short explanation should connect the input to the value that the code returns.
