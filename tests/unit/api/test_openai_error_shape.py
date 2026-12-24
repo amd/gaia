@@ -76,17 +76,17 @@ def test_agent_failure_is_a_json_server_error(client, mocker):
     mocker.patch.object(
         openai_server.registry,
         "get_agent",
-        side_effect=RuntimeError("model unreachable"),
+        side_effect=RuntimeError("cannot read /home/me/.gaia/settings.json"),
     )
 
     response = _post(client, model="gaia", messages=_USER)
 
     assert response.status_code == 500
-    assert response.json()["error"] == {
-        "message": "model unreachable",
-        "type": "server_error",
-        "code": None,
-    }
+    error = response.json()["error"]
+    assert error["type"] == "server_error"
+    assert error["code"] is None
+    assert "server log" in error["message"]
+    assert "/home/me" not in response.text
 
 
 def test_openai_sdk_reads_the_error(monkeypatch):

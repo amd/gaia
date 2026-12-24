@@ -1392,6 +1392,22 @@ TEST(DocumentIndexTest, FolderIndexReadsDataAndMdxButNeverEnvironmentFiles) {
                                                "values.json", "view.tsx"}));
 }
 
+TEST(DocumentIndexTest, WordIncludesAMovedRunOnlyAtItsDestination) {
+    TempDir d;
+    const auto file = writeBinary(d.path / "moved.docx", buildStoredZip({{"word/document.xml", R"xml(
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:other="urn:other">
+          <w:body><w:p><w:r><w:t>Old</w:t></w:r>
+            <w:moveFrom w:id="1"><w:r><w:t> 100</w:t></w:r></w:moveFrom></w:p>
+            <w:p><w:r><w:t>New</w:t></w:r>
+              <w:moveTo w:id="2"><w:r><w:t> 100</w:t></w:r></w:moveTo>
+              <other:moveFrom><w:r><w:t> due</w:t></w:r></other:moveFrom>
+            </w:p></w:body>
+        </w:document>)xml"}}));
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "Old\nNew 100 due");
+}
+
 TEST(DocumentIndexTest, WordPreservesCharacterElementsAndVisibleRunsInOrder) {
     TempDir d;
     const auto file = writeBinary(d.path / "run.docx", buildStoredZip({{"word/document.xml", R"xml(

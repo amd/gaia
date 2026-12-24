@@ -1394,10 +1394,10 @@ public:
             if (document_ || !word || tag.local != "document") throw std::runtime_error("Invalid Word document root.");
             document_ = true;
         }
-        // Fallback shapes repeat textboxes. Formatting tabs are not text.
+        // Skip fallback shapes, old locations of tracked moves and formatting runs.
         const bool hidden = (!open_.empty() && open_.back().hidden) || tag.local == "Fallback" ||
                             (word && (tag.local == "pPr" || tag.local == "rPr" ||
-                                      tag.local == "sdtPr" || tag.local == "del"));
+                                      tag.local == "sdtPr" || tag.local == "del" || tag.local == "moveFrom"));
         if (tag.selfClosing) aliases_.resize(before);
         else open_.push_back({tag.fullName, before, word && !hidden, hidden});
         return word && !hidden;

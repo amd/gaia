@@ -281,11 +281,14 @@ async def _validation_error(request: Request, exc: RequestValidationError):
 
 
 @app.exception_handler(Exception)
-async def _unhandled_error(request: Request, exc: Exception):
+async def _unhandled_error(request: Request, _exc: Exception):
     # Starlette re-raises after this response, so the traceback is still logged.
     if request.url.path not in _OPENAI_PATHS:
         return PlainTextResponse("Internal Server Error", status_code=500)
-    message = str(exc) or type(exc).__name__
+    # The exception's own text can hold local paths or URLs, so it stays in the log.
+    message = (
+        "The agent failed before it replied. The gaia api server log has the cause."
+    )
     return _openai_error(500, message, message)
 
 

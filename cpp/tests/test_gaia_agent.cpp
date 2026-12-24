@@ -3230,6 +3230,52 @@ TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
     EXPECT_EQ(turnTwo[1], json::parse(mock.receivedBodies()[0])["messages"][1]);
 }
 
+// A model that can't rewind reads its whole prompt again when any of it changes (llama.cpp, hybrid models).
+TEST(GaiaAgentTest, AFileTheUserAllowsDoesNotChangeThePromptTheNextStepSends) {
+    Workdir w;
+    Workdir other;
+    const std::string launch = (other.path / "launch.txt").u8string();
+    writeText(other.path / "launch.txt", "The launch code word is marigold.");
+    bench::MockLlmServer mock;
+    const json read = {{"id", "c1"},
+                       {"type", "function"},
+                       {"function", {{"name", "file_read"}, {"arguments", json{{"path", launch}}.dump()}}}};
+    mock.pushResponse(json{{"choices",
+                            json::array({{{"message",
+                                           {{"role", "assistant"},
+                                            {"content", nullptr},
+                                            {"tool_calls", json::array({read})}}}}})}}
+                          .dump());
+    mock.pushResponse(answer("marigold"));
+    mock.pushResponse(answer("Yes."));
+    mock.pushResponse(answer("Still yes."));
+    int asked = 0;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setPathAccessPrompt([&asked](const std::string&) { return ++asked > 0; });
+    agent.processQuery("Read launch.txt");
+    agent.processQuery("Sure?");
+    agent.processQuery("Really?");
+
+    ASSERT_EQ(asked, 1);
+    std::vector<json> requests;
+    for (const auto& body : mock.receivedBodies()) requests.push_back(json::parse(body));
+    ASSERT_EQ(requests.size(), 4u);
+    ASSERT_NE(requests[1]["messages"].dump().find("marigold"), std::string::npos);
+    for (size_t next : {1u, 2u, 3u}) {
+        const json& earlier = requests[next - 1]["messages"];
+        const json& now = requests[next]["messages"];
+        EXPECT_EQ(now[0], earlier[0]) << "request " << next << " changed the system prompt";
+        EXPECT_EQ(now[1], earlier[1]) << "request " << next << " changed the first message";
+        EXPECT_EQ(requests[next]["tools"], requests[next - 1]["tools"]);
+    }
+    // A later message still says the file may be used, or the model calls it missing.
+    const std::string later = requests[2]["messages"].back()["content"];
+    EXPECT_NE(later.find("The user allowed these in this chat: " + launch), std::string::npos) << later;
+    // Once is enough while nothing changes.
+    const std::string last = requests[3]["messages"].back()["content"];
+    EXPECT_EQ(last.find("The user allowed these"), std::string::npos) << last;
+}
+
 TEST(GaiaAgentTest, AFolderThatDidNotChangeIsNotListedAgain) {
     Workdir w;
     std::ofstream(w.path / "old.txt") << "x";
@@ -12228,7 +12274,7 @@ TEST(GaiaAgentTest, ThePromptSaysToOpenANamedPathOnlyWhereTheUserCanBeAsked) {
     asking.setUnattendedCheck([&nobody] { return nobody; });
     asking.rebuildSystemPrompt();
     prompt = asking.systemPrompt();
-    EXPECT_TRUE(has(prompt, "(the user allowed it in this chat)")) << prompt;
+    EXPECT_FALSE(has(prompt, "menu.md")) << "the prompt must not change when the user allows a file: " << prompt;
     EXPECT_TRUE(has(prompt, openIt)) << prompt;
 
     // A turn nobody watches, a run nobody watches, and a host with no card.

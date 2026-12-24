@@ -55,6 +55,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no
   agent. They now go to `$GAIA_HOME/agents/gaia`, with a leading `~` and
   variables expanded. Without either variable nothing changes.
+- **A local model no longer reads the whole chat again after a tool opens a file.**
+  When a file or folder outside the chat's own was opened, `gaiacpp` added it to
+  its instructions, so the next step read everything from the start, and so did
+  the next new chat. It is now named beside your next message instead.
 - **A reply cut off part-way keeps its text.** When the model server stops while
   `gaiacpp` is answering, `final.answer` is what was already written plus a plain
   sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server

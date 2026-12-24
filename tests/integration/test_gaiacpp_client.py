@@ -1450,6 +1450,7 @@ def test_native_folder_scan_covers_the_library_text_formats(pc):
 def test_native_search_keeps_word_identifiers_and_table_rows(pc):
     from docx import Document
     from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
 
     from gaia.rag.docx_utils import extract_docx_text
 
@@ -1463,12 +1464,23 @@ def test_native_search_keeps_word_identifiers_and_table_rows(pc):
     run.add_text("Payment terms")
     run.add_break()
     run.add_text("Pay this quarter")
+    # A tracked move retains the old text in the zip. It must be searchable only once.
+    for prefix, tag in (("Previous: ", "moveFrom"), ("Now: ", "moveTo")):
+        paragraph = document.add_paragraph(prefix)
+        change = OxmlElement("w:" + tag)
+        change.set(qn("w:id"), "1" if tag == "moveFrom" else "2")
+        change.set(qn("w:author"), "Reviewer")
+        moved = paragraph.add_run("Payment arranged")
+        change.append(moved._r)
+        paragraph._p.append(change)
     table = document.add_table(rows=1, cols=2)
     table.cell(0, 0).text = "Region"
     table.cell(0, 1).text = "North"
     document.save(path)
     reference = extract_docx_text(str(path))
-    assert reference == "INV-487\tPayment terms\nPay this quarter\nRegion | North"
+    assert reference == (
+        "INV-487\tPayment terms\nPay this quarter\nPrevious:\nNow: Payment arranged\nRegion | North"
+    )
 
     common["args"].extend(["--index", str(path)])
     with Session(on_confirmation=lambda _: "allow", **common) as agent:
