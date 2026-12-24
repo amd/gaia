@@ -4656,7 +4656,7 @@ export const enMessages = {
     'settings.cap.label': 'Context cap',
     'settings.cap.none': "No cap (each model's full window)",
     'settings.cap.hint': 'The largest context window any model gets. A lower cap uses less memory.',
-    'settings.cap.saved': 'Saved. Local models use it the next time they load; cloud chats from the next message.',
+    'settings.cap.saved': 'Saved. Every chat keeps to it from the next message.',
     'settings.custom.title': 'Add a model from Hugging Face',
     'settings.custom.hint': 'Paste the link to a GGUF or FastFlowLM (NPU) model. GAIA checks that it is a chat model your model server can run and that it fits this PC before adding it. It downloads when you choose Download.',
     'settings.custom.check': 'Check',
