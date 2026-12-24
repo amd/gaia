@@ -7,7 +7,7 @@ import { log } from './logger';
 
 /**
  * Before adding a document: offer the search model's download, unless Document
- * search is off under Settings › Features. Then the add goes ahead and the
+ * search is off under Settings › Abilities. Then the add goes ahead and the
  * server's refusal (features_documents_off) tells the user where to turn it on,
  * rather than asking them to download a model nothing will use.
  */

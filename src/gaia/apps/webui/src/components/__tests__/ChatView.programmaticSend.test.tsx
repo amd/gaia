@@ -54,12 +54,6 @@ beforeEach(() => {
     mockedApi.getPermissions.mockResolvedValue({ session_id: SESSION.id, mode: 'ask', grants: [] });
     mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
     mockedApi.uploadFile.mockResolvedValue(UPLOADED as never);
-    mockedApi.deleteMessagesFrom.mockImplementation(async (_sid, id) => {
-        const at = server.findIndex((m) => m.id === id);
-        const count = server.length - at;
-        server = server.slice(0, at);
-        return { deleted: true, count };
-    });
     mockedApi.sendMessageStream.mockImplementation((_sid, text) => {
         sent.push(text as string);
         return new AbortController();

@@ -25,8 +25,8 @@ function windowKeyAction(input, { devTools }) {
   return null;
 }
 
-/** Wire the keys onto a window's webContents. */
-function installWindowKeys(webContents, { devTools }) {
+/** Wire the keys onto a window's webContents; `onZoom` runs after each zoom key. */
+function installWindowKeys(webContents, { devTools, onZoom = () => {} }) {
   webContents.on("before-input-event", (event, input) => {
     const action = windowKeyAction(input, { devTools });
     if (!action) return;
@@ -37,6 +37,7 @@ function installWindowKeys(webContents, { devTools }) {
     else if (action === "zoom-reset") webContents.setZoomLevel(0);
     else if (action === "reload") webContents.reload();
     else if (action === "devtools") webContents.toggleDevTools();
+    if (action.startsWith("zoom-")) onZoom();
   });
 }
 

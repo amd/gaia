@@ -46,6 +46,7 @@ from gaia.daemon.instance import (
 )
 from gaia.daemon.lock import StartLock
 from gaia.env import is_internal_secret
+from gaia.home import env_path
 from gaia.log_rotation import rotate_if_oversized
 from gaia.logger import get_logger
 from gaia.utils.terminal import background_popen_kwargs, popen_outliving_job
@@ -697,12 +698,10 @@ def _daemon_env(drop: tuple = ()) -> dict:
         and name not in drop
     }
     # The daemon runs from its host dir, so a relative path must not follow it.
-    for name in ("GAIA_HOME", "GAIA_CONFIG_DIR"):
-        raw = env.get(name, "").strip()
-        if raw:
-            env[name] = os.path.abspath(os.path.expandvars(os.path.expanduser(raw)))
-    if env.get(paths.HOME_ENV_VAR):
-        env[paths.HOME_ENV_VAR] = os.path.abspath(env[paths.HOME_ENV_VAR])
+    for name in ("GAIA_HOME", "GAIA_CONFIG_DIR", paths.HOME_ENV_VAR):
+        path = env_path(env.get(name))
+        if path:
+            env[name] = os.path.abspath(path)
     if env.get("PYTHONPATH"):
         env["PYTHONPATH"] = os.pathsep.join(
             os.path.abspath(entry) if entry else entry

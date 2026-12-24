@@ -15,7 +15,7 @@ import { confirmTool } from '../services/api';
 import { markDelivery, type AutomationDelivery } from '../services/automationsApi';
 import { log } from '../utils/logger';
 import { useChatStore } from './chatStore';
-import { requiresFreshConsent } from '../utils/permissionPrompts.core';
+import { offeredScope, requiresFreshConsent } from '../utils/permissionPrompts.core';
 import {
   ALERT_SETTINGS_KEY,
   DEFAULT_ALERT_SETTINGS,
@@ -58,7 +58,7 @@ export function purgeLegacyAlwaysAllow(): void {
             console.warn(
                 '[notificationStore] Discarded a persisted "always allow" tool list from an ' +
                 'earlier version. Grants now cover one call in one chat and are listed in ' +
-                'Settings → Permissions.'
+                'Settings → Safety and privacy.'
             );
         }
     } catch (err) {
@@ -67,8 +67,8 @@ export function purgeLegacyAlwaysAllow(): void {
 }
 
 /** How the user answered a permission prompt. */
-/** `always_everywhere` keeps the grant for every chat, across restarts. */
-export type PermissionDecision = 'allow' | 'always' | 'always_everywhere' | 'deny';
+/** `_everywhere` keeps the grant for every chat, across restarts; `_changes` is the wider grant a card also offers. */
+export type PermissionDecision = 'allow' | 'always' | 'always_everywhere' | 'always_changes' | 'always_changes_everywhere' | 'deny';
 
 
 // ── State Interface ──────────────────────────────────────────────────────
@@ -99,6 +99,13 @@ interface NotificationState {
   /** Drop chat `sessionId`'s unanswered prompts once its run has ended. */
   dismissSessionPrompts: (sessionId: string) => void;
 
+  /**
+   * Drop the prompts nobody can answer any more: raised before `askedAt`, when GAIA was asked
+   * which chats wait on the user, in a chat that no longer `waits`. A chat out of view has no
+   * stream to say its prompt timed out.
+   */
+  dropDeadPrompts: (waits: (sessionId: string) => boolean, askedAt: number) => void;
+
   /** Match the automation entries to the server's list, which outlives a restart. */
   syncAutomations: (rows: AutomationDelivery[]) => void;
 }
@@ -111,6 +118,10 @@ function markOnServer(entries: GaiaNotification[], mark: 'read' | 'dismiss'): vo
       .catch((err) => log.system.error(`Could not ${mark} the notification from "${automation.name}"; it comes back on the next check`, err));
   }
 }
+
+/** A chat's permission prompt still waiting for an answer. */
+const isOpenPrompt = (n: GaiaNotification): boolean =>
+  n.type === 'permission_request' && !!n.sessionId && !n.response && !n.dismissed;
 
 // ── Store Implementation ─────────────────────────────────────────────────
 
@@ -207,15 +218,23 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
       ),
     })),
 
+  dropDeadPrompts: (waits, askedAt) =>
+    set((state) => {
+      const isDead = (n: GaiaNotification) => isOpenPrompt(n) && n.timestamp < askedAt && !waits(n.sessionId!);
+      if (!state.notifications.some(isDead)) return state;
+      return { notifications: state.notifications.map((n) => (isDead(n) ? { ...n, dismissed: true } : n)) };
+    }),
+
   respondToPermission: async (id, decision) => {
     const notification = get().notifications.find((n) => n.id === id);
     if (!notification) throw new Error('That permission request is no longer pending.');
     const allow = decision !== 'deny';
-    const always = (decision === 'always' || decision === 'always_everywhere') && !requiresFreshConsent(notification.tool);
-    const everywhere = always && decision === 'always_everywhere';
+    const always = decision.startsWith('always') && (!requiresFreshConsent(notification.tool) || !!offeredScope(notification));
+    const everywhere = always && decision.endsWith('_everywhere');
+    const changes = always && decision.startsWith('always_changes');
     const electronApi = window.gaiaAPI;
     if (notification.sessionId) {
-      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}) });
+      await confirmTool(notification.sessionId, allow, { always, confirmId: notification.confirmId, ...(everywhere ? { everywhere } : {}), ...(changes ? { changes } : {}) });
     } else if (everywhere) {
       throw new Error("This prompt can't be allowed in every chat. Allow it for this chat or once.");
     } else if (electronApi?.notification?.respondPermission) {
@@ -269,7 +288,7 @@ export const selectSessionPermissionPrompt = (sessionId: string) =>
 export const selectPromptingSessionIds = (state: NotificationState): string[] =>
   [...new Set(
     state.notifications
-      .filter((n) => n.type === 'permission_request' && n.sessionId && !n.response && !n.dismissed)
+      .filter(isOpenPrompt)
       .map((n) => n.sessionId as string)
   )].sort();
 

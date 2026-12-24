@@ -32,6 +32,7 @@ from gaia.automations.timing import (
     day_allowed,
     in_quiet_hours,
     next_slot,
+    on_allowed_day,
     quiet_end,
 )
 from gaia.logger import get_logger
@@ -94,6 +95,16 @@ def path() -> Path:
     from gaia.home import gaia_home
 
     return gaia_home() / "automations" / "automations.json"
+
+
+def desktop_app_used() -> bool:
+    """Whether GAIA's desktop app has run on this data folder; keep in step with
+    ``AutomationStore::desktopAppUsed`` in ``cpp/src/automation_store.cpp``."""
+    home = path().parent.parent
+    return any(
+        (home / name).exists()
+        for name in ("chat/gaia_chat.db", "electron-install-state.json")
+    )
 
 
 def _locked():
@@ -226,7 +237,7 @@ def take_due(now: float) -> List[Automation]:
                 ready = False
             if ready and item.repeats and not day_allowed(item.days, local):
                 # Not one of its days: on to the next slot, without running.
-                item.next_at = _after(item.next_at, item.every_seconds, now)
+                item.next_at = _next_run(item, now)
                 changed = True
                 ready = False
             if not ready:
@@ -238,7 +249,7 @@ def take_due(now: float) -> List[Automation]:
             if not item.repeats:
                 continue
             # Skip missed slots: one run on return, not one per interval missed.
-            item.next_at = _after(item.next_at, item.every_seconds, now)
+            item.next_at = _next_run(item, now)
             kept.append(item)
         if changed:
             save(kept)
@@ -265,6 +276,11 @@ def _quiet(item: Automation, local: datetime) -> bool:
         # Only a hand edit gets here; the CLI checks quiet hours on the way in.
         log.error("Automation %r has unreadable quiet hours, ignored: %s", item.name, e)
         return False
+
+
+def _next_run(item: Automation, now: float) -> float:
+    slot = _after(item.next_at, item.every_seconds, now)
+    return on_allowed_day(slot, item.every_seconds, item.days)
 
 
 def _after(slot: float, every: int, now: float) -> float:

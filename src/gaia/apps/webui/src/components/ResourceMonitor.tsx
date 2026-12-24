@@ -437,7 +437,7 @@ export function ResourceMonitor({ onClose, sessionId, busy = false }: ResourceMo
             )}
             <section className="resource-strip" aria-label={t('resources.region')}>
                 {hw.length + md.length > 0 ? (
-                    <ul className={`resource-tiles${error ? ' is-stale' : ''}`}>
+                    <ul className={`resource-tiles${error ? ' is-stale' : ''}${hw.length + md.length > 6 ? ' is-many' : ''}`}>
                         {hw.map((tile, i) => renderTile(tile, i, hw, false))}
                         {hw.length >= 4 && md.length > 0 && <li className="resource-break" aria-hidden="true" />}
                         {md.map((tile, i) => renderTile(tile, i, md, true))}

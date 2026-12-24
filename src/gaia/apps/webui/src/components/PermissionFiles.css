@@ -1,0 +1,64 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.perm-files {
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.perm-file {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 28px;
+    color: var(--text-primary);
+    font-size: 13px;
+    text-align: start;
+    border-radius: var(--radius-sm);
+}
+
+.perm-file:hover {
+    background: var(--bg-hover);
+}
+
+.perm-file svg {
+    flex-shrink: 0;
+    color: var(--text-secondary);
+    transition: transform var(--duration-fast) var(--ease);
+}
+
+.perm-file svg.is-open {
+    transform: rotate(90deg);
+}
+
+.perm-file-note {
+    color: var(--text-secondary);
+    font-size: 12.5px;
+}
+
+.perm-files-covers {
+    margin-top: 0;
+    padding-inline-start: 26px;
+}
+
+/* The list scrolls; what an answer covers stays in view under it. */
+.perm-card:has(.perm-files) {
+    max-height: 60vh;
+}
+
+.perm-card-more {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .perm-file svg {
+        transition: none;
+    }
+}

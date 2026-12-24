@@ -81,6 +81,7 @@ from gaia.ui.event_narration import (
     unasked_notice,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
+from gaia.ui.sidecar.native_tools import changes_label
 from gaia.ui.turn_summary import TurnLedger, search_hits
 from gaia.upload_names import display_file_name, upload_original_name
 from gaia.utils.json_string import (
@@ -737,8 +738,14 @@ class SSEOutputHandler(OutputHandler):
     #: What "always" would grant on that prompt; ``None`` when not offered.
     _relay_always_scope: Optional[str] = None
 
-    #: The path that prompt asks to open, when it is a path-access prompt.
-    _relay_path_access: Optional[str] = None
+    #: The wider "changes to files in <folder>" that prompt also offers.
+    _relay_changes_scope: Optional[str] = None
+
+    #: Whether that prompt carries a risk note, which no saved grant answers.
+    _relay_warned: bool = False
+
+    #: The paths that prompt asks to open, when it is a path-access prompt.
+    _relay_path_access: Tuple[str, ...] = ()
 
     #: The sidecar's tool name on that prompt, and the wording of its "always".
     _relay_tool: Optional[str] = None
@@ -867,9 +874,11 @@ class SSEOutputHandler(OutputHandler):
         # Only this id may be answered, so a late click cannot approve a newer one.
         self._relay_confirm_id = None
         self._relay_always_scope = None
-        self._relay_path_access = None
+        self._relay_path_access = ()
         self._relay_tool = None
         self._relay_always_label = None
+        self._relay_changes_scope = None
+        self._relay_warned = False
         # A relayed needs_input question the sidecar run is parked on.
         self._relay_question_id: Optional[str] = None
         # What the sidecar measured fills its context, from its ``final`` event.
@@ -939,7 +948,8 @@ class SSEOutputHandler(OutputHandler):
                 event.get("content") or "", self._shown_fence, self._shown_line_start
             )
             self._text_since_tool += event.get("content") or ""
-        elif etype == "tool_start":
+        elif etype in ("tool_start", "plan"):
+            # gaiacpp sends its checklist call as the plan alone, with no tool_start.
             self._flush_commentary()
         elif etype == "answer":
             self._text_since_tool = ""
@@ -3192,23 +3202,29 @@ class SSEOutputHandler(OutputHandler):
         self,
         confirm_id: Optional[str],
         always_scope: Optional[str] = None,
-        path_access: Optional[str] = None,
+        path_access: Optional[List[str]] = None,
         tool: Optional[str] = None,
         always_label: Optional[str] = None,
+        changes_scope: Optional[str] = None,
+        warned: bool = False,
     ) -> None:
         """Record (or clear, with ``None``) the sidecar prompt now pending.
 
         *always_scope* is what an "always" answer grants, when one is offered,
         and *always_label* its wording. *tool* is the sidecar's own name for the
         call, which a grant saved for every chat is matched on.
-        *path_access* is the path a path-access prompt asks to open.
+        *path_access* is the paths a path-access prompt asks to open, and
+        *changes_scope* the wider "always" the same prompt offers, if any.
+        *warned* says it carries a risk note, so no saved grant answers it.
         """
         with self._confirm_lock:
             self._relay_confirm_id = confirm_id
             self._relay_always_scope = always_scope if confirm_id else None
-            self._relay_path_access = path_access if confirm_id else None
+            self._relay_path_access = tuple(path_access or ()) if confirm_id else ()
             self._relay_tool = tool if confirm_id else None
             self._relay_always_label = always_label if confirm_id else None
+            self._relay_changes_scope = changes_scope if confirm_id else None
+            self._relay_warned = warned if confirm_id else False
             if self._relay_confirm_timer is not None:
                 self._relay_confirm_timer.cancel()
                 self._relay_confirm_timer = None
@@ -3242,15 +3258,20 @@ class SSEOutputHandler(OutputHandler):
                 return confirm_id == self._relay_confirm_id
             return self._relay_confirm_id is not None
 
-    def relay_always_scope(self, confirm_id: Optional[str]) -> Optional[str]:
-        """What "always" grants on the pending prompt *confirm_id*, or None."""
+    def relay_always_scope(
+        self, confirm_id: Optional[str], changes: bool = False
+    ) -> Optional[str]:
+        """What "always" grants on the pending prompt *confirm_id*, or None.
+
+        *changes* asks for the wider answer the prompt also offers.
+        """
         with self._confirm_lock:
             if not confirm_id or confirm_id != self._relay_confirm_id:
                 return None
-            return self._relay_always_scope
+            return self._relay_changes_scope if changes else self._relay_always_scope
 
     def relay_saved_grant(
-        self, confirm_id: Optional[str]
+        self, confirm_id: Optional[str], changes: bool = False
     ) -> Optional[Tuple[str, str, str]]:
         """``(tool, scope, label)`` a grant for every chat would keep, or None.
 
@@ -3260,16 +3281,29 @@ class SSEOutputHandler(OutputHandler):
             if not confirm_id or confirm_id != self._relay_confirm_id:
                 return None
             tool, scope = self._relay_tool, self._relay_always_scope
+            if changes:
+                scope = self._relay_changes_scope
             if not tool or not scope:
                 return None
+            if changes:
+                return tool, scope, changes_label(scope)
             return tool, scope, self._relay_always_label or scope
 
-    def relay_path_access(self, confirm_id: Optional[str]) -> Optional[str]:
-        """The path the pending prompt *confirm_id* asks to open, or None."""
+    def relay_warned(self, confirm_id: Optional[str]) -> bool:
+        """Whether the pending prompt *confirm_id* carries a risk note."""
+        with self._confirm_lock:
+            return (
+                bool(confirm_id)
+                and confirm_id == self._relay_confirm_id
+                and self._relay_warned
+            )
+
+    def relay_path_access(self, confirm_id: Optional[str]) -> List[str]:
+        """The paths the pending prompt *confirm_id* asks to open."""
         with self._confirm_lock:
             if not confirm_id or confirm_id != self._relay_confirm_id:
-                return None
-            return self._relay_path_access
+                return []
+            return list(self._relay_path_access)
 
     def allow_relay_without_asking(self, confirm_id: str) -> bool:
         """Allow a sidecar prompt a grant saved for every chat covers; no card shows.
@@ -3292,6 +3326,7 @@ class SSEOutputHandler(OutputHandler):
         confirm_id: str,
         always: bool = False,
         timed_out: bool = False,
+        changes: bool = False,
     ) -> bool:
         """Hand the user's answer to the sidecar run parked on it.
 
@@ -3310,17 +3345,19 @@ class SSEOutputHandler(OutputHandler):
                 or proxy is None
                 or run_id is None
                 or (always and self._relay_always_scope is None)
+                or (always and changes and self._relay_changes_scope is None)
             ):
                 return False
             self._relay_confirm_id = None
             self._relay_always_scope = None
-            self._relay_path_access = None
+            self._relay_path_access = ()
             self._relay_tool = None
             self._relay_always_label = None
+            self._relay_changes_scope = None
         if timed_out:
             decision = "timeout"
         elif always:
-            decision = "always"
+            decision = "always_changes" if changes else "always"
         else:
             decision = "allow" if approved else "deny"
         proxy.tool_decision(run_id, decision, confirm_id)

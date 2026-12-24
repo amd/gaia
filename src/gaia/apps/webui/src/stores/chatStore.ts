@@ -4,9 +4,10 @@
 /** Zustand store for GAIA Agent UI state. */
 
 import { isResearchMessage } from '../utils/research';
+import { nextActivity } from '../utils/runActivity';
 import { create } from 'zustand';
 import * as api from '../services/api';
-import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
+import type { ActiveRuns, AwaitingUser, RunActivity, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
 import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
 import { log } from '../utils/logger';
@@ -46,6 +47,8 @@ export interface SettingsJump {
     target: string;
     /** The tab that sent the user here, offered as the way back; none from outside Settings. */
     from?: SettingsSection;
+    /** Name of the provider the add-provider form should start on. */
+    addProvider?: string;
 }
 
 /**
@@ -59,7 +62,19 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
     return a.length === b.length && a.every((id) => b.includes(id));
 }
 
-function readPref(key: string, fallback: string): string {
+/** `runs` without the chats whose turn is over; the same object when there are none. */
+function withoutEnded(runs: ActiveRuns, ended: (id: string) => boolean): ActiveRuns {
+    if (!runs.session_ids.some(ended)) return runs;
+    const keep = <T,>(map: Record<string, T>) => Object.fromEntries(Object.entries(map).filter(([id]) => !ended(id)));
+    return {
+        session_ids: runs.session_ids.filter((id) => !ended(id)),
+        queued: runs.queued.filter((id) => !ended(id)),
+        awaiting_user: keep(runs.awaiting_user),
+        activity: keep(runs.activity ?? {}),
+    };
+}
+
+export function readPref(key: string, fallback: string): string {
     if (typeof window === 'undefined') return fallback;
     try {
         return localStorage.getItem(key) || fallback;
@@ -118,7 +133,7 @@ export function readLocale(): string {
 }
 
 /** Persist a UI preference. Never throws: a zustand setter must still update state. */
-function writePref(key: string, value: string): boolean {
+export function writePref(key: string, value: string): boolean {
     try {
         localStorage.setItem(key, value);
         return true;
@@ -178,6 +193,8 @@ export interface QuestionOption {
 
 export interface LiveQuestion {
     sessionId: string;
+    /** When this window was told of it (ms). */
+    openedAt: number;
     expiresAt: number | null;
     /** Lets the message box answer it: the choices, and whether any text will do. */
     options?: QuestionOption[];
@@ -231,10 +248,16 @@ interface ChatState {
     queuedSessionIds: string[];
     /** Chats whose running turn is paused on a permission prompt or a question (#5221). */
     awaitingBySession: Record<string, AwaitingUser>;
+    /** What each running chat is doing (#5221's poll carries it). An entry keeps its identity until it changes. */
+    activityBySession: Record<string, RunActivity>;
     /** When the last applied GET /api/chat/active was sent (ms); 0 before the first, or while GAIA is unreachable. */
     activeRunsAt: number;
-    /** Apply one GET /api/chat/active poll, sent at `requestedAt`. */
-    setActiveRuns: (runs: ActiveRuns, requestedAt: number) => void;
+    /** Apply one GET /api/chat/active poll, sent at `requestedAt` and answered at `answeredAt`. */
+    setActiveRuns: (runs: ActiveRuns, requestedAt: number, answeredAt?: number) => void;
+    /** When this window saw each chat's last turn end; a poll sent before that can't bring the turn back. */
+    turnEnds: Record<string, number>;
+    /** The chat's turn ended: it stops counting as running now, not at the next poll. */
+    endRun: (sessionId: string) => void;
     /** GAIA is unreachable: show no chat running, and treat none as idle until a poll lands. */
     loseActiveRuns: () => void;
     /** Messages typed while a chat answered, by chat. Each goes out when that
@@ -341,6 +364,8 @@ interface ChatState {
     setBackendConnected: (connected: boolean) => void;
     /** A message got no start from GAIA in time; cleared once a status check answers. */
     backendStalled: boolean;
+    /** No status yet: the window just opened, or GAIA answered without one, so it may still be starting. */
+    awaitingStatus: boolean;
     setBackendStalled: (stalled: boolean) => void;
 
     // UI state
@@ -358,7 +383,7 @@ interface ChatState {
     /** Setup was asked to run again from Settings. */
     setupAgain: boolean;
     runSetupAgain: (on: boolean) => void;
-    /** Provider tab Settings > Model opens on; null follows the active model. */
+    /** Provider tab Settings > Models > Model provider opens on; null follows the active model. */
     settingsProvider: ProviderId | null;
     /** The connector Settings › Connectors opens at, if one was asked for. */
     settingsConnector: string | null;
@@ -509,15 +534,30 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
     queuedSessionIds: [],
     awaitingBySession: {},
+    activityBySession: {},
     activeRunsAt: 0,
-    setActiveRuns: (runs, requestedAt) =>
+    turnEnds: {},
+    endRun: (sessionId) =>
         set((state) => {
+            const left = withoutEnded({
+                session_ids: state.runningSessionIds, queued: state.queuedSessionIds, awaiting_user: state.awaitingBySession,
+            }, (id) => id === sessionId);
+            return {
+                turnEnds: { ...state.turnEnds, [sessionId]: Date.now() },
+                runningSessionIds: left.session_ids, queuedSessionIds: left.queued, awaitingBySession: left.awaiting_user,
+            };
+        }),
+    setActiveRuns: (polled, requestedAt, answeredAt) =>
+        set((state) => {
+            const runs = withoutEnded(polled, (id) => requestedAt <= (state.turnEnds[id] ?? -1));
             const next: Partial<ChatState> = { activeRunsAt: requestedAt };
             if (!sameIds(state.runningSessionIds, runs.session_ids)) next.runningSessionIds = runs.session_ids;
             if (state.queuedSessionIds.join() !== runs.queued.join()) next.queuedSessionIds = runs.queued;
             if (JSON.stringify(state.awaitingBySession) !== JSON.stringify(runs.awaiting_user)) {
                 next.awaitingBySession = runs.awaiting_user;
             }
+            const activity = nextActivity(state.activityBySession, runs.activity ?? {}, requestedAt, answeredAt);
+            if (activity !== state.activityBySession) next.activityBySession = activity;
             return next;
         }),
     loseActiveRuns: () =>
@@ -758,6 +798,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
                 ...state.liveQuestions,
                 [requestId]: {
                     sessionId,
+                    openedAt: Date.now(),
                     expiresAt: timeoutSeconds != null && timeoutSeconds > 0 ? Date.now() + timeoutSeconds * 1000 : null,
                     ...shape,
                 },
@@ -805,6 +846,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     },
     setBackendConnected: (connected) => set({ backendConnected: connected }),
     backendStalled: false,
+    awaitingStatus: false,
     setBackendStalled: (stalled) => set({ backendStalled: stalled }),
 
     // UI

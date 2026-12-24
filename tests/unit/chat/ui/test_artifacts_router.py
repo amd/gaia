@@ -115,6 +115,56 @@ def test_a_file_the_chat_did_not_write_is_not_served(client, session_id, home):
     assert other.read_text(encoding="utf-8") == "private notes"
 
 
+def _previews(client, session_id, *paths):
+    resp = client.get(
+        _url(session_id, "/previews"), params={"path": [str(p) for p in paths]}
+    )
+    assert resp.status_code == 200, resp.text
+    return {i["path"]: (i["status"], i["text"]) for i in resp.json()["items"]}
+
+
+def test_previews_read_only_the_start_of_each_document(client, session_id, home):
+    plan, long = home / "plan.md", home / "long.md"
+    _wrote(client, session_id, plan, "# Plan\r\n\r\nTwo.\r\n")
+    # Two-byte letters after one ASCII byte, so the cut falls inside a letter.
+    _wrote(client, session_id, long, "a" + "é" * artifacts.MAX_BYTES)
+
+    got = _previews(client, session_id, plan, long)
+
+    assert got[str(plan)] == ("ok", "# Plan\n\nTwo.\n")
+    status, text = got[str(long)]
+    assert status == "ok"
+    assert text == "a" + "é" * ((artifacts.PREVIEW_BYTES - 1) // 2)
+
+
+def test_previews_say_which_document_is_gone_and_leak_no_other_file(
+    client, session_id, home
+):
+    plan, lost, binary = home / "plan.md", home / "lost.md", home / "binary.md"
+    for path in (plan, lost):
+        _wrote(client, session_id, path)
+    _wrote(client, session_id, binary, raw=b"\x00\x01\x02\xff" * 8)
+    lost.unlink()
+    private, absent = home / "private.md", home / "absent.md"
+    private.write_text("private notes", encoding="utf-8")
+
+    got = _previews(client, session_id, plan, lost, binary, private, absent)
+
+    assert got[str(plan)][0] == "ok"
+    assert got[str(lost)] == ("gone", "")
+    assert got[str(binary)] == ("not_text", "")
+    # Whether a file the chat never wrote exists is not this endpoint's to tell.
+    assert got[str(private)] == got[str(absent)] == ("not_in_chat", "")
+
+
+def test_previews_refuse_an_unbounded_list(client, session_id):
+    resp = client.get(
+        _url(session_id, "/previews"),
+        params={"path": ["x.md"] * (artifacts.MAX_PREVIEWS + 1)},
+    )
+    assert resp.status_code == 400
+
+
 def test_another_chats_document_is_not_served(client, session_id, home):
     plan = home / "plan.md"
     _wrote(client, session_id, plan)

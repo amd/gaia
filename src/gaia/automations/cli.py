@@ -19,6 +19,7 @@ from gaia.automations import checks, files, store
 from gaia.automations.timing import (
     TimingError,
     format_interval,
+    on_allowed_day,
     parse_days,
     parse_interval,
     parse_quiet,
@@ -34,9 +35,17 @@ def _delivery_note() -> str:
     """Where the user will see what was just set up."""
     from gaia.automations.daemon_tick import discord_paired
 
-    where = "the GAIA desktop app" + (
-        " and in your Discord DM" if discord_paired() else ""
-    )
+    paired = discord_paired()
+    if not store.desktop_app_used():
+        return (
+            " It arrives in your Discord DM."
+            if paired
+            else " But nothing here can deliver it yet: the GAIA desktop app, which "
+            "shows these, has never been opened with this data folder, and Discord "
+            "isn't connected. It is saved, but it won't reach you until the GAIA "
+            "desktop app is opened."
+        )
+    where = "the GAIA desktop app" + (" and in your Discord DM" if paired else "")
     return (
         f" It arrives in {where}. If the app is closed when it is due, it shows "
         "the next time you open it."
@@ -153,6 +162,7 @@ def run_add(
             if not item.repeats:
                 raise store.AutomationError("--days is for a repeating automation.")
             item.days = parse_days(days)
+            item.next_at = on_allowed_day(item.next_at, item.every_seconds, item.days)
         baseline = None
         if item.check:
             # Tried now, so a check that cannot work fails here, not silently later.
@@ -315,6 +325,12 @@ def run_edit(
             changes["days"] = parse_days(days) if days.strip() else ""
         if not changes:
             raise store.AutomationError("Nothing to change; pass what should change.")
+        if item.repeats and changes.keys() & {"every_seconds", "next_at", "days"}:
+            changes["next_at"] = on_allowed_day(
+                changes.get("next_at", item.next_at),
+                changes.get("every_seconds", item.every_seconds),
+                changes.get("days", item.days),
+            )
         item = store.update(item.id, **changes)
     except (store.AutomationError, TimingError, checks.CheckError) as e:
         emit(f"❌ {e}")

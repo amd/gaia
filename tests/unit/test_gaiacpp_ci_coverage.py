@@ -238,7 +238,9 @@ def test_the_tui_tests_refuse_to_stand_the_mock_agent_in_for_gaiacpp():
     assert 'requireNativeEnv = "GAIA_TEST_REQUIRE_GAIACPP"' in native
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", switch)
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", native)
-    assert "func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(" in native
+    assert (
+        "func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(" in native
+    )
     # That test may not hand gaiacpp the server's address.
     assert 't.Setenv("LEMONADE_BASE_URL", lemonadeStub' not in native
 

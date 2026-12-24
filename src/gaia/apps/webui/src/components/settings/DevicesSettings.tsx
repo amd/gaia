@@ -114,7 +114,7 @@ function PairingQr({ offer }: { offer: DevicePairingOffer }) {
 
 type Confirm = { kind: 'remove'; device: PairedDevice } | { kind: 'reset' };
 
-/** Settings > Phones and tablets: let paired devices connect over the home network, pair, allow and remove them. */
+/** Settings > Connectors > Phones and tablets: let paired devices connect over the home network, pair, allow and remove them. */
 export function DevicesSettings() {
     const t = useT();
     const { status, devices, loadError, refresh, setStatus } = useDeviceStore();

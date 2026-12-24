@@ -89,14 +89,14 @@ DISCORD_REPLY_NOTE = (
     "user is likely on their phone: never tell them to run a command or paste "
     "one for them to run; name the GAIA app screen that does it, like Settings "
     "→ Connectors, or say what you could not do and leave it there. On the "
-    "PC, Settings → Automations lists their reminders, alerts and triggers "
+    "PC, Settings → Abilities → Automations lists their reminders, alerts and triggers "
     "and pauses, resumes or removes one; changing what one does, and GitHub "
     "watches, happen by asking you here.)"
 )
 
 PAIRING_PROMPT = (
     "That isn't the current pairing code. Send the code shown right now on the "
-    "PC that runs GAIA (Settings → Messaging → Discord in the app, or /discord "
+    "PC that runs GAIA (Settings → Connectors → Messaging → Discord in the app, or /discord "
     "in the terminal app) — it changes after an hour or a few wrong tries."
 )
 
@@ -119,7 +119,7 @@ OPEN_PLACEHOLDER = "placeholder"
 OPEN_PROMPT = "prompt"
 
 RESTART_HINT = (
-    "In the GAIA app, open Settings → Messaging and press Stop, then Start; or "
+    "In the GAIA app, open Settings → Connectors → Messaging and press Stop, then Start; or "
     "type /discord restart in the terminal app."
 )
 
@@ -636,7 +636,7 @@ class DiscordAdapter:
         if not config.connected:
             raise ValueError(
                 "The Discord adapter needs a connected bot (bridge.json has no "
-                "bot id). Connect Discord in Settings → Messaging first."
+                "bot id). Connect Discord in Settings → Connectors → Messaging first."
             )
         if not config.instance_id:
             config.instance_id = uuid.uuid4().hex[:16]

@@ -4,7 +4,7 @@
 // AutomationStore: scheduled reminders, summaries, alerts and triggers stored in
 // $GAIA_HOME/automations/automations.json. Shares the exact JSON store, locking
 // protocol and schema used by Python's gaia.automations.store, the daemon
-// scheduler and Settings > Automations.
+// scheduler and Settings > Abilities > Automations.
 
 #pragma once
 
@@ -47,6 +47,11 @@ struct GAIA_API Automation {
 /// The approval card's note on an automation asked for in a terminal while Discord isn't paired.
 inline constexpr const char* kDesktopAppOnlyNote =
     "This shows up in the GAIA desktop app, not in this terminal. If the app is closed, it shows the next time you open it.";
+
+/// The same card's note when nothing here can deliver it: no GAIA app has used this data folder.
+inline constexpr const char* kNothingDeliversNote =
+    "Nothing here can deliver this yet: the GAIA desktop app has never been opened with this data folder, and "
+    "Discord isn't connected. It is saved, and waits until the GAIA desktop app is opened.";
 
 class GAIA_API AutomationStore {
 public:
@@ -111,6 +116,9 @@ public:
     /// Parses "weekdays", "weekends", "mon-fri", "mon,wed,fri" into canonical "mon,tue,...".
     static std::string parseDays(const std::string& text);
 
+    /// The first slot from `slot` on that falls on one of `days` (canonical; empty means every day).
+    static double onAllowedDay(double slot, std::int64_t every, const std::string& days);
+
     /// Validates a trigger's read-only check command; throws std::invalid_argument on refusal.
     static void validateCheckCommand(const std::string& command);
 
@@ -155,9 +163,13 @@ public:
     /// Whether automations also reach the user's Discord DM: Discord is paired.
     bool reachesDiscord() const;
 
+    /// Whether GAIA's desktop app is installed for, or has ever used, this data folder.
+    bool reachesDesktopApp() const;
+
 private:
     std::string resolvePath() const;
     bool discordPaired(const std::string& storePath) const;
+    static bool desktopAppUsed(const std::string& storePath);
     CheckResult executeTrialCheck(const std::string& command) const;
     static void dropWaitingFor(const std::string& storePath, const std::string& automationId);
     static std::optional<Automation> dropWaitingById(const std::string& storePath, const std::string& deliveryId);

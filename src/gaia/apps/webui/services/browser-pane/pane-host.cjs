@@ -102,6 +102,8 @@ const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
 // After the user clicks or types in a tab, the agent yields this long so user input can finish.
 const USER_PAUSE_MS = 1500;
+/** Actions that press the mouse on the page. */
+const POINTER_ACTIONS = new Set(["click", "fill", "upload"]);
 const USER_YIELD_MAX_MS = 6000;
 // "GAIA is using this tab" stays up this long after an action, covering the model's think time between steps.
 const ACT_LINGER_MS = 10000;
@@ -543,6 +545,13 @@ class PaneHost {
     /** @type {Map<string, string>} */
     this.knownProfileNames = new Map();
     this.disposed = false;
+    /** A page missed a click while the window was hidden, and the window has not been opened since. */
+    this.missedWhileHidden = false;
+    this._onWindowOpened = () => {
+      this.missedWhileHidden = false;
+    };
+    this.window.on("show", this._onWindowOpened);
+    this.window.on("restore", this._onWindowOpened);
     /** Chats the user deleted, shared by every window this app run; their ids never come back. */
     /** @type {Set<string>} */
     this.gone = deps.goneChats;
@@ -1231,6 +1240,7 @@ class PaneHost {
         loginReason: state.loginReason,
       })),
       activeTabId: visible.some(({ state }) => state.id === active) ? active : null,
+      ...(this.missedWhileHidden ? { windowNeeded: true } : {}),
     };
   }
 
@@ -1253,6 +1263,22 @@ class PaneHost {
     // Another chat's tab and a private tab are invisible to the agent, so naming one gets the same answer as a closed tab.
     if (!tab || tab.chat !== sessionId || tab.state.control === "private") throw new BridgeError("no_such_tab", `No browser pane tab "${id}"; it may have been closed.`);
     return tab;
+  }
+
+  windowHidden() {
+    return !this.window.isVisible() || this.window.isMinimized();
+  }
+
+  /**
+   * Keep a tab's page drawing while the agent works in it, even with the pane
+   * out of sight. Chromium stops drawing a page in a covered window, and a page
+   * that has never been drawn silently loses every click sent to it.
+   */
+  setAwake(tab, awake) {
+    if (!awake && !tab.awake) return;
+    tab.awake = awake;
+    const wc = tab.view && tab.view.webContents;
+    if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(!awake);
   }
 
   /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
@@ -1330,6 +1356,7 @@ class PaneHost {
   async withAgent(tab, allowedOrigins, fn, { acting = false } = {}) {
     tab.busy = (tab.busy || 0) + 1;
     clearTimeout(tab.busyTimer);
+    this.setAwake(tab, !this.windowHidden());
     tab.state.agentBusy = true;
     if (acting) {
       clearTimeout(tab.actTimer);
@@ -1347,6 +1374,7 @@ class PaneHost {
       if (tab.busy === 0) {
         tab.busyTimer = setTimeout(() => {
           if (tab.busy !== 0 || !this.tabs.has(tab.state.id)) return;
+          this.setAwake(tab, false);
           tab.state.agentBusy = false;
           if (!tab.state.agentActing && tab.cursor) tab.cursor.hide().catch(() => {});
           this.publish();
@@ -1424,6 +1452,7 @@ class PaneHost {
     clearTimeout(tab.actTimer);
     tab.busyTimer = null;
     tab.actTimer = null;
+    this.setAwake(tab, false);
     tab.state.agentBusy = false;
     tab.state.agentActing = false;
     tab.state.control = "user";
@@ -1726,6 +1755,7 @@ class PaneHost {
   async agentAct(sessionId, id, action, target, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (this.missedWhileHidden && POINTER_ACTIONS.has(action.kind)) throw input.windowHiddenError();
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
     }
@@ -1769,6 +1799,7 @@ class PaneHost {
             focusedFrame: () => wc.focusedFrame || wc.mainFrame,
             allowed: allowedOrigins,
             mainFrame: wc.mainFrame,
+            windowHidden: () => this.windowHidden(),
             cursor: tab.cursor
               ? {
                   moveTo: (x, y, opts) => tab.cursor.moveTo(x, y, opts),
@@ -1790,7 +1821,10 @@ class PaneHost {
             }
           }
         } catch (err) {
-          if (err instanceof BridgeError) throw err;
+          if (err instanceof BridgeError) {
+            if (err.code === "window_hidden") this.missedWhileHidden = true;
+            throw err;
+          }
           throw new BridgeError("internal", `Could not act on the page: ${err.message}`);
         } finally {
           tab.dispatching = false;
@@ -2133,6 +2167,8 @@ class PaneHost {
   dispose() {
     this.stopPicking();
     this.disposed = true;
+    this.window.removeListener("show", this._onWindowOpened);
+    this.window.removeListener("restore", this._onWindowOpened);
     clearTimeout(this._cookieDebounceTimer);
     this._cookieDebounceTimer = null;
     const cookiesApi = this.deps.session && this.deps.session.cookies;
@@ -2330,6 +2366,12 @@ class PaneHost {
     tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
     tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
+    // Each navigation can swap the page's renderer, and the new one starts asleep.
+    const stayAwake = () => {
+      if (tab.awake && tab.view === view) this.setAwake(tab, true);
+    };
+    view.webContents.on("did-navigate", stayAwake);
+    stayAwake();
     this.window.contentView.addChildView(view);
     this.trimViews(tab.chat);
     this.syncViews();

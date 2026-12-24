@@ -401,8 +401,8 @@ TEST_F(LongInputCli, ACommandWithAVeryLongWordRuns) {
 TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
     bench::MockLlmServer mock;
     mock.pushResponse(finalAnswer("big-ok"));
-    const fs::path out = dir_ / "serve.stdout", err = dir_ / "serve.stderr";
-    testsupport::EnvOverrides env = {{"SERVE_KEY", std::string("test-key")}};
+    const fs::path out = dir_ / "serve.stdout", err = dir_ / "serve.stderr", steps = dir_ / "steps.jsonl";
+    testsupport::EnvOverrides env = {{"SERVE_KEY", std::string("test-key")}, {"GAIA_STEP_LOG", steps.string()}};
     for (const auto& [k, v] : isolated()) env[k] = v;
     testsupport::ChildProcess serve({GAIACPP_BIN, "serve", "--port", "0", "--server-key-env", "SERVE_KEY", "-m",
                                      "mock-model", "--base-url", mock.baseUrl(), "--no-memory", "--no-skills"},
@@ -447,6 +447,10 @@ TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
 
     ASSERT_TRUE(serve.terminate());
     EXPECT_TRUE(serve.waitExit(5000)) << "serve ignored SIGTERM";
+    std::ifstream log(steps);
+    std::string step;
+    ASSERT_TRUE(static_cast<bool>(std::getline(log, step))) << "serve wrote no step log";
+    EXPECT_EQ(json::parse(step)["kind"], "llm") << step;
 }
 #endif
 

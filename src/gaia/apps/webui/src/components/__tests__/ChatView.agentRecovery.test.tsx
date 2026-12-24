@@ -17,6 +17,8 @@ import * as api from '../../services/api';
 vi.mock('../../services/api');
 
 const mockedApi = vi.mocked(api);
+/** The question the last send asked the server to replace, if any. */
+const replacedFrom = () => (mockedApi.sendMessageStream.mock.lastCall?.[2] as api.SendExtras | undefined)?.replaceFrom;
 
 const SESSION: Session = {
     id: 'session-1',
@@ -78,12 +80,6 @@ beforeEach(() => {
     mockedApi.getStartScreen.mockResolvedValue(MISSING);
     mockedApi.getAgentPrograms.mockResolvedValue(PROGRAMS);
     mockedApi.updateSettings.mockResolvedValue({ flagship_agent: 'gaiapy' } as Settings);
-    mockedApi.deleteMessagesFrom.mockImplementation(async (_sid, id) => {
-        const at = server.findIndex((m) => m.id === id);
-        const count = server.length - at;
-        server = server.slice(0, at);
-        return { deleted: true, count };
-    });
     mockedApi.sendMessageStream.mockImplementation((_sid, text) => {
         sends.push(text as string);
         return new AbortController();
@@ -240,7 +236,7 @@ describe('an open chat whose agent could not start', () => {
 
         await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' }));
         await waitFor(() => expect(sends).toEqual([QUESTION]));
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 41);
+        expect(replacedFrom()).toBe(41);
     });
 
     it('sends the question again once gaiacpp is downloaded', async () => {
@@ -251,7 +247,7 @@ describe('an open chat whose agent could not start', () => {
 
         await waitFor(() => expect(sends).toEqual([QUESTION]));
         expect(api.updateSettings).not.toHaveBeenCalled();
-        expect(mockedApi.deleteMessagesFrom).toHaveBeenCalledWith(SESSION.id, 41);
+        expect(replacedFrom()).toBe(41);
     });
 
     it('keeps what the user is typing while it switches and sends again', async () => {

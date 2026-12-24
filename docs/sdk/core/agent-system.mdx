@@ -609,7 +609,7 @@ uncached once; the policy therefore fires rarely and in batches:
 - `context_eviction` — `off`, `on`, or `auto`. The base `Agent` defaults to `off`;
   the flagship defaults to `auto`. `auto` is on for a local model, whose window
   one turn of tool output can fill, and for a cloud model only when its
-  cached/uncached input price ratio, from the table in `gaia.llm.cache_pricing`,
+  cached/uncached input price ratio, from the rate card in `gaia.llm.pricing`,
   is at least 0.1: a cloud window is large and the overflow retry below still
   covers it, so there eviction is a cost choice. Simulated on real per-step
   counts, Kimi K2.7 (cached $0.19/M vs $0.95/M) saves 27%, GLM-5.3 Flash 11%,

@@ -3,7 +3,7 @@
 
 /** Types shared across the GAIA Agent UI frontend. */
 
-import type { AutomationOrigin, TurnSummaryResponse } from './api.gen';
+import type { ActiveRunActivity, ActiveRunAsk, ActiveRunStep, AutomationOrigin, TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
 import type { AgentStep } from './steps';
@@ -62,12 +62,27 @@ export type SessionKind = 'chat' | 'eval' | 'scheduled';
 /** What a chat's running turn is paused on. */
 export type AwaitingUser = 'permission' | 'question';
 
+/** The step a running turn is on, as the backend saw it last. */
+export type RunStep = ActiveRunStep;
+/** What a paused turn wants from the user. */
+export type RunAsk = ActiveRunAsk;
+
+/** What a running chat is doing, for its row in the list. */
+export interface RunActivity {
+    /** When the turn started, by this device's clock. */
+    startedAt: number;
+    step?: RunStep;
+    ask?: RunAsk;
+}
+
 /** GET /api/chat/active: chats with a turn in flight. */
 export interface ActiveRuns {
     session_ids: string[];
     /** Chats waiting for the model, first to run next first. */
     queued: string[];
     awaiting_user: Record<string, AwaitingUser>;
+    /** Chat id → how long its turn has run and what it is on. */
+    activity?: Record<string, ActiveRunActivity>;
 }
 
 /** Per-device configuration for an agent (CPU / GPU / NPU). */
@@ -347,9 +362,12 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+/**
+ * The exact count of the chat's latest request: Lemonade's (`x_lemonade_context`), or for an
+ * online model the usage its provider sent back.
+ */
 export interface ContextMeasured {
-    source: 'lemonade';
+    source: 'lemonade' | 'provider';
     model?: string | null;
     prompt_tokens: number;
     /** What the request wrote back, thinking included. */
@@ -552,6 +570,10 @@ export interface Message {
     agentProgram?: string;
     /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
     retryable?: boolean;
+    /** On a question asked again without getting an answer: the id of the earlier question, still above with its answer. */
+    retryOf?: number;
+    /** This reply holds only the reason its question got no answer. */
+    noAnswer?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -560,6 +582,8 @@ export interface Message {
     page_elements?: PageElementWire[] | null;
     /** Notices from adding indexed files to the document library. */
     libraryNotices?: string[];
+    /** Client-side: why the server couldn't save this reply (`done.not_saved`), so it is only on this screen. */
+    notSaved?: string;
     /** Set when an automation posted this message, rather than a turn. */
     automation?: AutomationOrigin | null;
 }
@@ -988,6 +1012,16 @@ export interface ProviderNetwork {
     detail: string | null;
 }
 
+/** Why a model is gone; the UI words it by `reason_code` (`utils/lostModel.ts`). */
+export interface LostModel {
+    reason_code: 'provider_gone' | 'provider_gone_local_only' | 'not_offered' | 'not_found';
+    /** The same sentence in English. */
+    message: string;
+    name: string;
+    /** Null when GAIA has no record of a provider. */
+    provider_name: string | null;
+}
+
 export interface ActiveModel {
     provider: ProviderId;
     /** Null only when an unreadable config hides the default; `config_error` says why. */
@@ -998,8 +1032,12 @@ export interface ActiveModel {
     /** Who answers a cloud model, including one GAIA has no provider tab for; null when local. */
     provider_name?: string | null;
     is_default: boolean;
-    /** Local model on disk; null for a cloud model or while the server starts. */
+    /** Local model on disk; null for a cloud model, one GAIA can't place, or while the server starts. */
     downloaded?: boolean | null;
+    /** Where the model runs; null when GAIA can't tell. */
+    place?: 'local' | 'cloud' | null;
+    /** Set while the model is gone: its provider was removed, stopped offering it, or GAIA can't find it. */
+    lost?: LostModel | null;
     config_error?: string | null;
     /** Where a new chat would be answered, as the backend resolves it; null when it can't tell. */
     inference_remote?: boolean | null;
@@ -1016,6 +1054,9 @@ export interface ActiveModel {
         model?: string;
         reason?: string;
         reason_code?: string | null;
+        /** Set once when GAIA moved a saved model its provider is retiring. */
+        moved_from?: string | null;
+        moved_to?: string | null;
     };
 }
 
@@ -1054,7 +1095,8 @@ export interface RunMode {
 }
 
 export interface RunModesView {
-    active: RunModeId;
+    /** Null when GAIA can't tell where the picked model runs. */
+    active: RunModeId | null;
     modes: RunMode[];
 }
 

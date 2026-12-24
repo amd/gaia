@@ -8,7 +8,7 @@
 }
 
 .harness-notice-title {
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .harness-notice-off {
