@@ -341,6 +341,21 @@ def test_each_payload_stages_gaiacpp_where_one_is_built(tui_jobs):
     assert "ships gaia-agent alone" not in run
 
 
+def test_local_rpm_installs_without_mirror_access_or_skipping_dependencies(tui_jobs):
+    smoke = tui_jobs["tui-installers-smoke"]
+    linux = _step(smoke, "Linux — install, verify, uninstall in clean containers")[
+        "run"
+    ]
+    install = next(
+        line.strip()
+        for line in linux.splitlines()
+        if "dnf " in line and "install -y" in line
+    )
+    assert install == "dnf --disablerepo='*' install -y \"${PKG}\""
+    assert "rpm -e gaia" in linux
+    assert "--nodeps" not in linux and "--nogpgcheck" not in linux
+
+
 def test_each_smoke_test_runs_the_installed_gaiacpp(tui_jobs):
     smoke = tui_jobs["tui-installers-smoke"]
     mac = _step(smoke, "macOS — install, verify, uninstall")["run"]
