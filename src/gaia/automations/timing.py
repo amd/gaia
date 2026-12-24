@@ -132,7 +132,8 @@ _STORED_CLOCK_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2})$")
 
 def parse_clock(clock: str) -> Tuple[int, int, int]:
     """A stored ``"02:30:00"`` -> hour, minute, second."""
-    match = _STORED_CLOCK_RE.match(clock)
+    # A hand edit can leave a number or null here.
+    match = _STORED_CLOCK_RE.match(clock) if isinstance(clock, str) else None
     if match:
         hour, minute, second = (int(part) for part in match.groups())
         if hour <= 23 and minute <= 59 and second <= 59:
