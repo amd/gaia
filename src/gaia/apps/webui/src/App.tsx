@@ -477,6 +477,8 @@ function App() {
     refreshStatus.current = checkSystemStatus;
 
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
+    // A window loaded hidden still has to learn GAIA is up, or its queued messages wait until someone looks.
+    useEffect(() => { void checkSystemStatus(); }, [checkSystemStatus]);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
     useEffect(() => followBackendLifecycle(() => {
         void checkSystemStatus();
