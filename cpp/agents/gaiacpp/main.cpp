@@ -2157,6 +2157,28 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
     return "task_failed";
 }
 
+// The library's errors carry the TUI's advice; a -p run says what a terminal user does (surface_hints.py "cli").
+std::string headlessWording(std::string text) {
+    static const std::pair<std::string, std::string> kSwaps[] = {
+        {"Pick another model with /model in the TUI.",
+         "Pick another model with --model, or change the default with "
+         "`gaia config set default_model <model-id>`."},
+        {"in the TUI provider settings",
+         "with /provider in the TUI or under Settings > Models > Model provider in the Agent UI"},
+    };
+    for (const auto& [tui, cli] : kSwaps) {
+        for (size_t at = text.find(tui); at != std::string::npos; at = text.find(tui, at + cli.size())) {
+            text.replace(at, tui.size(), cli);
+        }
+    }
+    return text;
+}
+
+class HeadlessConsole : public gaia::CleanConsole {
+public:
+    void printError(const std::string& message) override { CleanConsole::printError(headlessWording(message)); }
+};
+
 int runPrint(const Cli& cli) {
     // Another program reads this run's output: colour codes would only be noise in it.
     gaia::ansi::setColourOff(cli.outputFormat != "text" || !gaia::ReplRunner::isInteractiveTerminal());
@@ -2219,7 +2241,7 @@ int runPrint(const Cli& cli) {
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     if (!session.history.empty()) agent.setHistory(std::move(session.history));
-    agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
+    agent.setOutputHandler(std::make_unique<HeadlessConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
     // Capture the real directory once, just as stdio does. A Windows short
@@ -2280,6 +2302,9 @@ int runPrint(const Cli& cli) {
         throw;
     }
     std::cout.rdbuf(stdoutBuf);
+    if (result.contains("result") && result["result"].is_string()) {
+        result["result"] = headlessWording(result["result"].get<std::string>());
+    }
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;
