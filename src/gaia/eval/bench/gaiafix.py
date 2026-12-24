@@ -18,6 +18,7 @@ ones), are replaced before grading, never trusted.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -58,6 +59,10 @@ _GO_MODULE_FILES = frozenset({f"{_GO_MODULE}/go.mod", f"{_GO_MODULE}/go.sum"})
 
 class GaiaFixError(RuntimeError):
     """A task's tests could not be fetched or run as pinned."""
+
+
+class TestsDidNotRun(GaiaFixError):
+    """Every graded test was skipped, so this PC says nothing about the fix."""
 
 
 def import_roots(workdir: Path) -> Tuple[str, ...]:
@@ -166,6 +171,7 @@ def test_commands(tests: Sequence[str]) -> List[Tuple[List[str], str]]:
                     "pytest",
                     *python,
                     "-q",
+                    "-rs",
                     "-p",
                     "no:cacheprovider",
                 ],
@@ -216,6 +222,18 @@ def run_tests(workdir: Path, tests: Sequence[str]) -> Tuple[bool, str]:
             raise GaiaFixError(
                 f"cannot run {argv[0]}: {exc}. Install it and run the suite again."
             ) from exc
+        # pytest exits 5 for a skipped module and 0 for skipped tests.
+        if (
+            argv[1:3] == ["-m", "pytest"]
+            and proc.returncode in (0, 5)
+            and not re.search(r"\b\d+ passed\b", proc.stdout)
+        ):
+            skipped = re.search(r"^SKIPPED .*$", proc.stdout, re.M)
+            raise TestsDidNotRun(
+                "the fix's tests did not run on this PC: "
+                f"{skipped.group(0)[:300] if skipped else _last_line(proc)}. "
+                "Install what they need and run the task again."
+            )
         if proc.returncode != 0:
             return False, f"the fix's tests fail: {_last_line(proc)}"
     return True, "the fix's tests pass"

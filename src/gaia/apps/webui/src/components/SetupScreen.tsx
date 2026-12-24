@@ -311,6 +311,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     /** The user's own Lemonade the checks found, while they choose; then what they chose. */
     const [lemonadeFound, setLemonadeFound] = useState<LemonadeFound | null>(null);
     const [lemonadeChoice, setLemonadeChoice] = useState<'external' | 'gaia' | null>(null);
+    /** Continue saved which server to use: 'reading' its plan, then 'read'. */
+    const [afterChoice, setAfterChoice] = useState<'reading' | 'read' | null>(null);
     // A connect waiting on an OS prompt stops asking once setup is gone.
     const mounted = useRef(true);
     useEffect(() => {
@@ -802,6 +804,21 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         else if (inUseCloud) toCloud(inUseCloud);
         else stepTo('plan');
     }, [inUseCloud, gatewayCard, toCloud, stepTo]);
+
+    const chooseFoundServer = useCallback((mode: 'external' | 'gaia') => {
+        setUsersServer(mode === 'external');
+        setLemonadeChoice(mode);
+        setLemonadeSettled(true);
+        setAfterChoice('reading');
+        loadHardware();
+        void loadPlan().finally(() => setAfterChoice('read'));
+    }, [loadHardware, loadPlan]);
+    // That Continue also goes on, unless the server they chose has yet to be installed.
+    useEffect(() => {
+        if (afterChoice !== 'read' || !(hardware || hardwareError)) return;
+        setAfterChoice(null);
+        if (phase === 'check' && viewing == null && checksDone) continueFromChecks();
+    }, [afterChoice, hardware, hardwareError, phase, viewing, checksDone, continueFromChecks]);
 
     const showGpu = !!gpu?.applies;
     const backOne = useCallback(() => {
@@ -1373,7 +1390,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                             {checksDone && plan && <DetectedSummary plan={plan} hardware={hardware} onChangeMemory={showGpu && viewing == null ? () => openGpu('check') : undefined} />}
                             {checksDone && viewing == null && !choosingServer && (
                                 <SetupFooter>
-                                    <button type="button" className="btn-primary" onClick={continueFromChecks}>{t('setup.continue')}</button>
+                                    <button type="button" className="btn-primary" disabled={afterChoice != null} onClick={continueFromChecks}>
+                                        {afterChoice && <Loader2 size={13} className="spin" aria-hidden="true" />} {t('setup.continue')}
+                                    </button>
                                 </SetupFooter>
                             )}
                             {serverRun && runFailed && !leftOwnRun && (
@@ -1411,7 +1430,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     onNothingToOffer={lemonadeNothing}
                                     canInstallOwn={!plan.lemonade.reachable && !serverRun}
                                     onFound={setLemonadeFound}
-                                    onChosen={(mode) => { setUsersServer(mode === 'external'); setLemonadeChoice(mode); setLemonadeSettled(true); loadHardware(); void loadPlan(); }}
+                                    onChosen={chooseFoundServer}
                                 />
                             )}
                             {/* Also while no server answers: a PC with no Lemonade, or GAIA's own still installing or failed. */}

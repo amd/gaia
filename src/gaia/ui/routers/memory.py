@@ -1562,19 +1562,19 @@ def _no_local_model(exc: LocalModelError) -> str:
             "Profile inference runs only on a local model, and "
             f"GAIA couldn't check '{model}' on this PC: Lemonade's "
             "model list didn't load. Check that Lemonade is running "
-            f"in Settings > Setup, then try again (id={cid})."
+            f"in Settings > Models > Setup, then try again (id={cid})."
         )
     if isinstance(exc, LocalModelNotDownloadedError):
         return (
             "Profile inference runs only on a local model, and "
             f"'{model}' isn't downloaded on this PC. Download it "
-            "under Settings > Model provider > Manage downloads and disk "
+            "under Settings > Models > Model provider > Manage downloads and disk "
             "space, then try again."
         )
     return (
         f"Profile inference runs only on a local model, but "
         f"the chat model '{model}' isn't one this PC runs. "
-        "Open Settings > Setup, press Run setup again and "
+        "Open Settings > Models > Setup, press Run setup again and "
         "choose a local chat model, then try again."
     )
 

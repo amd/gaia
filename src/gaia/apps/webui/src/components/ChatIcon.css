@@ -48,7 +48,7 @@
     margin: 0 0 6px;
     color: var(--text-muted);
     font-size: var(--fs-caption);
-    font-weight: 600;
+    font-weight: var(--fw-title);
 }
 
 .icon-picker-grid {

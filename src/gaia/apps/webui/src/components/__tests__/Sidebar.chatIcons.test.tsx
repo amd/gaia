@@ -74,7 +74,7 @@ describe('a chat row', () => {
         useChatStore.setState(live);
         show(chat('Busy', { id: 'x', icon: 'travel', icon_hue: 'moss', ...fields } as Partial<Session>));
         expect(row('Busy')).toHaveAttribute('data-status', status);
-        expect(row('Busy').querySelector('.status-ring')).toBeInTheDocument();
+        expect(row('Busy').querySelector('.sb-row-lead > :is(.status-ring, .status-eyes)')).toBeInTheDocument();
         expect(icon('Busy')).toBeNull();
     });
 

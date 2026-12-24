@@ -248,6 +248,26 @@ const FRAME_BOX_JS = `([index, x, y]) => {
   return c;
 }`;
 
+// Notes whether a press reached the frame: CDP answers a mouse event without error even when no page sees it.
+const ARM_PRESS_JS = `(key) => {
+  let seen = false;
+  const on = () => { seen = true; };
+  window.addEventListener("pointerdown", on, true);
+  window.addEventListener("mousedown", on, true);
+  Object.defineProperty(window, key, {
+    configurable: true,
+    value: () => {
+      window.removeEventListener("pointerdown", on, true);
+      window.removeEventListener("mousedown", on, true);
+      delete window[key];
+      return seen;
+    },
+  });
+  return true;
+}`;
+
+const PRESS_SEEN_JS = `(key) => (typeof window[key] === "function" ? window[key]() : null)`;
+
 const call = (fn, arg) => `(${fn})(${JSON.stringify(arg)})`;
 
 
@@ -369,6 +389,9 @@ async function locate(ctx, frame, selector) {
     throw new BridgeError("element_not_found", "That element is not on the page any more. Call browser_snapshot() to get current refs, then retry.");
   }
   if (found.fail === "hidden") {
+    // A page opened while the window is hidden is never laid out, so it has no room for any element.
+    const roomless = ctx.windowHidden && ctx.windowHidden() && !(await ctx.exec(frame, "innerWidth * innerHeight > 0"));
+    if (roomless) throw windowHiddenError();
     throw new BridgeError("not_actionable", "That element is not visible on the page, so it can't be clicked. Call browser_snapshot() to see what is there now.");
   }
   if (found.fail === "disabled") {
@@ -393,6 +416,12 @@ async function elementBox(ctx, frame, selector) {
   const centre = await toMainFrame(ctx, frame, box.x + box.width / 2, box.y + box.height / 2);
   return { x: centre.x - box.width / 2, y: centre.y - box.height / 2, width: box.width, height: box.height };
 }
+
+const windowHiddenError = () =>
+  new BridgeError(
+    "window_hidden",
+    "Nothing was clicked or typed: the GAIA window is hidden or still in the tray, so the page never gets the input. Stop here, tell the user this step is not done, and ask them to open the GAIA window. Don't try again until they say it is open. The page and its buttons are not broken."
+  );
 
 async function clickAt(ctx, { x, y }) {
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
@@ -458,7 +487,23 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
     await ctx.cursor.moveTo(at.x, at.y, { label, eyes: "tool", mode: "click" });
     await ctx.cursor.pulse(at.x, at.y);
   }
+  const key = `__gaiaPress${Math.random().toString(36).slice(2)}`;
+  await ctx.exec(frame, call(ARM_PRESS_JS, key));
   await clickAt(ctx, at);
+  let seen;
+  try {
+    seen = await ctx.exec(frame, call(PRESS_SEEN_JS, key));
+  } catch {
+    // The press navigated the frame away or opened a box on the page, so it landed.
+    seen = null;
+  }
+  if (seen === false) {
+    if (ctx.windowHidden && ctx.windowHidden()) throw windowHiddenError();
+    throw new BridgeError(
+      "not_actionable",
+      "The click was sent but the page never registered it, so nothing on it changed. Something drawn over the element, like a banner or dialog, can take the click, or the page can ignore it: observe the page again, close anything covering the element, or try another way to reach the same thing. Don't conclude the button is broken."
+    );
+  }
 }
 
 /** Keys land in the focused frame: it must be the target's frame, or with no target, a frame on an approved site. */
@@ -663,4 +708,4 @@ async function perform({ ctx, action, frame, selector }) {
   else await fill(ctx, frame, selector, action.text, action.pressEnter, action.label || "Typing");
 }
 
-module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SCROLL_JS, SELECT_TEXT_JS, VIEWPORT_CENTER_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform };
+module.exports = { BOX_JS, FOCUS_JS, FRAME_BOX_JS, FRAME_INDEX_JS, KEYS, PROBE_JS, SCROLL_JS, SELECT_TEXT_JS, VIEWPORT_CENTER_JS, context, elementBox, frameFor, frameOrigin, keyFor, locate, perform, windowHiddenError };

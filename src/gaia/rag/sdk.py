@@ -85,6 +85,7 @@ from gaia.utils.file_lock import (
 )
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
+from gaia.utils.parsing import password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
@@ -2019,16 +2020,7 @@ class RAGSDK:
         # extracts as empty text (#451). Owner-password-only PDFs (permission
         # restrictions, common in SEC filings) open with the empty password.
         if getattr(reader, "is_encrypted", False) and not reader.decrypt(""):
-            msg = (
-                f"PDF is password-protected: {file_name}\n"
-                "GAIA cannot index PDFs that need a password to open.\n"
-                "Suggestions:\n"
-                "  1. Remove the password with qpdf:\n"
-                "     qpdf --decrypt --password=YOUR_PASSWORD input.pdf output.pdf\n"
-                "  2. Or with pdftk:\n"
-                "     pdftk input.pdf input_pw YOUR_PASSWORD output output.pdf\n"
-                "  3. Then re-index the decrypted file"
-            )
+            msg = password_protected_message(file_name)
             self.log.error(f"Encrypted PDF rejected: {pdf_path}")
             raise EncryptedPDFError(msg)
 

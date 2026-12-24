@@ -11,6 +11,9 @@ export interface ApiSchemas {
   ActivationRequest: ActivationRequest;
   ActivationSaved: ActivationSaved;
   ActiveModelResponse: ActiveModelResponse;
+  ActiveRunActivity: ActiveRunActivity;
+  ActiveRunAsk: ActiveRunAsk;
+  ActiveRunStep: ActiveRunStep;
   ActiveRunsResponse: ActiveRunsResponse;
   ActiveSkill: ActiveSkill;
   AddProviderRequest: AddProviderRequest;
@@ -28,11 +31,16 @@ export interface ApiSchemas {
   ArtifactContent: ArtifactContent;
   ArtifactItem: ArtifactItem;
   ArtifactList: ArtifactList;
+  ArtifactPreview: ArtifactPreview;
+  ArtifactPreviews: ArtifactPreviews;
   ArtifactSave: ArtifactSave;
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
+  AutomationDeliveryList: AutomationDeliveryList;
+  AutomationDeliveryRow: AutomationDeliveryRow;
   AutomationList: AutomationList;
+  AutomationOrigin: AutomationOrigin;
   AutomationRow: AutomationRow;
   BackendOption: BackendOption;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
@@ -87,6 +95,7 @@ export interface ApiSchemas {
   CustomModelRequest: CustomModelRequest;
   CustomModelVariant: CustomModelVariant;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
+  DeliveryMarked: DeliveryMarked;
   DeviceAccessStatus: DeviceAccessStatus;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
@@ -197,6 +206,7 @@ export interface ApiSchemas {
   LogReadResponse: LogReadResponse;
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
+  LostModel: LostModel;
   MCPServerStatus: MCPServerStatus;
   MCPStatusResponse: MCPStatusResponse;
   MarkdownExportResponse: MarkdownExportResponse;
@@ -464,7 +474,9 @@ export interface ActiveModelResponse {
   inference_remote?: boolean | null;
   is_default: boolean;
   label: string | null;
+  lost: LostModel | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;
@@ -472,18 +484,68 @@ export interface ActiveModelResponse {
   [k: string]: unknown | undefined;
 }
 /**
+ * Why the active model is gone, worded for the user; the UI translates by code.
+ */
+export interface LostModel {
+  message: string;
+  name: string;
+  provider_name: string | null;
+  reason_code: "provider_gone" | "provider_gone_local_only" | "not_offered" | "not_found";
+  [k: string]: unknown | undefined;
+}
+/**
  * Whether last run's model was restored; ``retry`` is set only on a failure.
  */
 export interface ProviderRestoreNotice {
   message: string | null;
+  moved_from?: string | null;
+  moved_to?: string | null;
   retry?: boolean | null;
   status: "failed" | "none" | "restored" | "pending";
+  [k: string]: unknown | undefined;
+}
+/**
+ * How long a turn has run, and its step when known.
+ */
+export interface ActiveRunActivity {
+  ask?: ActiveRunAsk | null;
+  elapsed_ms: number;
+  step?: ActiveRunStep | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * What a paused turn wants from the user.
+ */
+export interface ActiveRunAsk {
+  model_title?: boolean | null;
+  narration?: string | null;
+  path_kind?: string | null;
+  question?: string | null;
+  tool?: string | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * The step a turn is on, with what the chat's own live line needs to word it.
+ */
+export interface ActiveRunStep {
+  detail?: string | null;
+  kind: "thinking" | "writing" | "tool" | "status";
+  mcp_server?: string | null;
+  mcp_server_label?: string | null;
+  mcp_tool?: string | null;
+  model_title?: boolean | null;
+  narration?: string | null;
+  status?: string | null;
+  tool?: string | null;
   [k: string]: unknown | undefined;
 }
 /**
  * Chats with a turn in flight, those waiting in line, and those paused on the user.
  */
 export interface ActiveRunsResponse {
+  activity: {
+    [k: string]: ActiveRunActivity | undefined;
+  };
   awaiting_user: {
     [k: string]: "permission" | "question" | undefined;
   };
@@ -727,6 +789,20 @@ export interface ArtifactList {
   items: ArtifactItem[];
   session_id: string;
 }
+export interface ArtifactPreview {
+  path: string;
+  /**
+   * 'ok', or why there is no text.
+   */
+  status: string;
+  /**
+   * The file's first lines.
+   */
+  text?: string;
+}
+export interface ArtifactPreviews {
+  items: ArtifactPreview[];
+}
 export interface ArtifactSave {
   /**
    * The version the edit started from; a mismatch is a 409.
@@ -753,12 +829,29 @@ export interface AuthorizeRequest {
   grant_agents?: string[];
   scopes?: string[];
 }
+export interface AutomationDeliveryList {
+  deliveries: AutomationDeliveryRow[];
+  [k: string]: unknown | undefined;
+}
 /**
- * Every automation; ``delivers`` is null when Discord's state can't be read.
+ * One message an automation delivered in the app.
  */
+export interface AutomationDeliveryRow {
+  announced: boolean;
+  delivered_at: number;
+  due_at: number;
+  failed: boolean;
+  id: string;
+  kind: string;
+  late: boolean;
+  name: string;
+  read: boolean;
+  session_id: string | null;
+  text: string;
+  [k: string]: unknown | undefined;
+}
 export interface AutomationList {
   automations: AutomationRow[];
-  delivers: boolean | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -781,6 +874,15 @@ export interface AutomationRow {
   runs: number;
   say: string;
   [k: string]: unknown | undefined;
+}
+/**
+ * The automation a message came from, and when it was due (epoch seconds).
+ */
+export interface AutomationOrigin {
+  due_at: number;
+  kind: string;
+  late: boolean;
+  name: string;
 }
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
@@ -901,6 +1003,7 @@ export interface ChatRequest {
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | null;
+  replace_from?: number | null;
   session_id: string;
   stream?: boolean;
 }
@@ -1434,6 +1537,13 @@ export interface CustomModelRequest {
  */
 export interface DefaultPermissionModeResponse {
   default_mode: "ask" | "auto" | "workspace" | "full_access";
+  [k: string]: unknown | undefined;
+}
+/**
+ * ``first`` is false when it was marked before, e.g. by another window.
+ */
+export interface DeliveryMarked {
+  first: boolean;
   [k: string]: unknown | undefined;
 }
 /**
@@ -2907,14 +3017,17 @@ export interface MessageListResponse {
 export interface MessageResponse {
   agent_program?: string | null;
   agent_steps?: AgentStepResponse[] | null;
+  automation?: AutomationOrigin | null;
   content: string;
   created_at: string;
   failed?: boolean;
   failure?: string | null;
   id: number;
   library_notices?: string[] | null;
+  no_answer?: boolean;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retry_of?: number | null;
   retryable?: boolean | null;
   role: string;
   session_id: string;
@@ -3310,6 +3423,7 @@ export interface ProviderActiveView {
   is_default: boolean;
   label: string | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;
@@ -4652,12 +4766,14 @@ export interface ThinkingRequest {
  * ``always`` answers "allow" and grants this exact invocation for the rest of
  * the chat (see ``gaia.agents.base.tool_grants``); with ``everywhere`` the
  * grant is kept for every chat, across restarts, instead
- * (``gaia.ui.saved_grants``). ``confirm_id`` echoes the prompt being
- * answered, so a late click cannot approve a newer prompt.
+ * (``gaia.ui.saved_grants``). ``changes`` picks the wider "changes to files
+ * in the folder" where a prompt also offers it. ``confirm_id`` echoes the
+ * prompt being answered, so a late click cannot approve a newer prompt.
  */
 export interface ToolConfirmRequest {
   always?: boolean;
   approved: boolean;
+  changes?: boolean;
   confirm_id?: string | null;
   everywhere?: boolean;
   session_id: string;

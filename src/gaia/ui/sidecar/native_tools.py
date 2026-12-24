@@ -15,6 +15,37 @@ from typing import Any, Dict, Optional, Tuple
 
 _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 
+#: gaiacpp's one card for several new files in one folder: ``{folder, files: [{path, content}]}``.
+WRITE_FILES_PROMPT = "write_files"
+
+#: What an "always" answer covers when it also opens a place outside the chat's
+#: folders. It ends with the chat, so it is never kept for every chat.
+_CHAT_ONLY_SCOPES = ("new files in ", "reading files in ")
+
+
+_CHANGES_SCOPE = "changes to files in "
+
+
+def is_changes_scope(scope: Optional[str]) -> bool:
+    """Whether *scope* is gaiacpp's "changes to files in" a folder."""
+    return bool(scope) and scope.startswith(_CHANGES_SCOPE)
+
+
+def is_chat_only_scope(scope: str) -> bool:
+    """Whether *scope* may be allowed for this chat but never for every chat."""
+    return scope.startswith(_CHAT_ONLY_SCOPES)
+
+
+def changes_label(scope: str) -> str:
+    """The saved grant's wording for a card's wider "changes to files in" scope."""
+    return scope.replace(_CHANGES_SCOPE, "changing files in ", 1)
+
+
+def grant_tool(tool: str) -> str:
+    """The tool a saved grant is matched on: a list of writes shares one write's."""
+    return "file_write" if tool == WRITE_FILES_PROMPT else tool
+
+
 #: gaiacpp tool -> (flagship tool, {gaiacpp argument: flagship argument}).
 _TWINS: Dict[str, Tuple[str, Dict[str, str]]] = {
     "bash_execute": ("run_shell_command", {}),
@@ -59,6 +90,7 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_batch": "Running browser actions",
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
+    WRITE_FILES_PROMPT: "Writing files",
     # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
     # words when it can, so this only names the wrapper itself.
     "call_tool": "Running a found tool",
@@ -129,21 +161,33 @@ def _count(n: int, one: str, many: str) -> str:
     return f"{n:,} {one if n == 1 else many}"
 
 
-def is_native_denied(tool: str, data: Any) -> bool:
-    """Whether *data* is a user-declined result from a gaiacpp tool."""
+def is_native_denied(data: Any) -> bool:
+    """Whether *data* says the call was turned down before it ran."""
     if not isinstance(data, dict):
         return False
-    err = data.get("error")
-    if isinstance(err, str) and _DENIED_BY_USER_RE.match(err.strip()):
+    if data.get("status") == "denied" or data.get("already_declined") is True:
         return True
-    if tool not in NATIVE_TOOL_NAMES:
-        return False
-    return data.get("status") == "denied" or data.get("already_declined") is True
+    err = data.get("error")
+    return isinstance(err, str) and bool(_DENIED_BY_USER_RE.match(err.strip()))
 
 
-def normalize_native_result(tool: str, data: Any) -> Any:
-    """Ensure a gaiacpp user-declined tool result carries ``status: "denied"``."""
-    if not is_native_denied(tool, data) or data.get("status") == "denied":
+def _is_unanswered(data: Any) -> bool:
+    """Whether gaiacpp says a call never ran because nobody answered its prompt."""
+    return (
+        isinstance(data, dict)
+        and data.get("status") == "error"
+        and data.get("not_executed") is True
+    )
+
+
+def normalize_native_result(data: Any) -> Any:
+    """Ensure a gaiacpp call that was turned down carries ``status: "denied"``.
+
+    One nobody answered also carries ``timed_out``, as the Python agent sends it.
+    """
+    if _is_unanswered(data):
+        return {**data, "status": "denied", "timed_out": True}
+    if not is_native_denied(data) or data.get("status") == "denied":
         return data
     return {**data, "status": "denied"}
 
@@ -176,12 +220,20 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
     """
     if not isinstance(data, dict):
         return None
-    if is_native_denied(tool, data):
+    if is_native_denied(data):
+        # The Python agent's sidecar words its own refusals, not all of them the user's.
+        if tool not in NATIVE_TOOL_NAMES and isinstance(data.get("summary"), str):
+            return None
         # GAIA's own redirect (read the file first, a guarded file): nobody was asked.
         if data.get("declined_by") == "agent":
             return "Not run: GAIA took another route"
         if data.get("already_declined") is True:
             return "Not run (declined earlier)"
+        if data.get("timed_out") and data.get("not_executed") is True:
+            return "Timed out with no answer. Nothing ran."
+        # Nobody answered, or a policy refused it: the generic path gives that reason.
+        if data.get("timed_out") or data.get("denied_by") == "policy":
+            return None
         return "Declined by user"
     if tool in ("web_fetch", "web_search") and data.get("error"):
         err = str(data["error"]).strip()

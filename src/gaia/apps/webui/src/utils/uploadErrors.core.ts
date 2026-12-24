@@ -6,6 +6,7 @@
 import type { Translate } from '../i18n/translator';
 import type { MessageKey } from '../i18n/types';
 import { failureHint } from './documentLibrary.core';
+import { DISK_FULL, localizeDiskFull } from './diskFull.core';
 import { serverFailureText, serverNotAddedText } from './documentFailure';
 import { DOCUMENTS_OFF } from './requestErrors.core';
 import { AUDIO_EXTENSIONS, VIDEO_EXTENSIONS } from './mediaFiles';
@@ -209,6 +210,10 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     if (kind === 'folder_job_expired') {
         return { title: t('docs.job.expired', { name: filename }), detail: t('docs.job.expiredDetail'), icon: 'warning', report: null };
     }
+    // The file is in the library; only the chat doesn't have it, and the sentence says why.
+    if (kind === 'attach_failed') {
+        return { title: error, detail: '', icon: 'warning', report: null };
+    }
     // The detail already carries the reason; matching words in it must not retitle it.
     if (kind === 'folder_job_failed') {
         return { title: t('docs.uploadError.failed', { name: filename }), detail: error, icon: 'bug', report: { kind: 'bug', title: 'Folder indexing job failed' } };
@@ -221,6 +226,9 @@ export function describeUploadError(t: Translate, { filename, error, status, kin
     if (serverReason) {
         // The file is fine; the model server didn't answer.
         return { title: serverNotAddedText(kind, filename, t) ?? t('docs.notAddedServer', { name: filename }), detail: serverReason, icon: 'warning', report: null };
+    }
+    if (kind === DISK_FULL) {
+        return { title: t('docs.uploadError.failed', { name: filename }), detail: localizeDiskFull(t, error), icon: 'warning', report: null };
     }
     if (kind === 'too_large') {
         return { title: t('docs.tooLarge', { name: filename }), detail: error, icon: 'warning', report: null };

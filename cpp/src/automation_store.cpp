@@ -28,6 +28,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 #include <thread>
 #include <type_traits>
 
@@ -243,6 +244,7 @@ json automationToJson(const Automation& a) {
         {"checked", a.checked},
         {"failures", a.failures},
         {"last_alert", a.lastAlert},
+        {"session_id", a.sessionId},
     };
 }
 
@@ -284,6 +286,7 @@ Automation automationFromJson(const json& j, const fs::path& path) {
     a.checked = field("checked", false);
     a.failures = field("failures", static_cast<std::int64_t>(0));
     a.lastAlert = field("last_alert", std::string());
+    a.sessionId = field("session_id", std::string());
     return a;
 }
 
@@ -418,13 +421,19 @@ bool tokenizeCommand(const std::string& command, std::vector<std::string>& out) 
     return !out.empty();
 }
 
-std::string deliveryNote(bool paired) {
-    if (paired) return " It arrives in your Discord DM.";
-    return " Nothing delivers it yet: automations reach you through Discord, so connect it under "
-           "Settings > Messaging in the GAIA app.";
+std::string deliveryNote(const Automation& item, bool paired, bool app) {
+    if (!app) {
+        return paired ? " It arrives in your Discord DM."
+                      : " But nothing here can deliver it yet: the GAIA desktop app, which shows these, has never been "
+                        "opened with this data folder, and Discord isn't connected. Tell the user it is saved but "
+                        "won't reach them until the GAIA desktop app is opened.";
+    }
+    const std::string where = item.sessionId.empty() ? "in the GAIA desktop app" : "in this chat";
+    return " It arrives " + where + (paired ? " and in your Discord DM" : "") +
+           ". If the app is closed when it is due, it shows the next time you open it.";
 }
 
-std::string creationMessage(const Automation& item, double nowEpoch, bool paired) {
+std::string creationMessage(const Automation& item, double nowEpoch, bool paired, bool app) {
     const std::string quiet = item.quiet.empty() ? "" : ", quiet " + item.quiet;
     std::string msg;
     if (item.kind == kKindReminder) {
@@ -446,7 +455,8 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + " It also shows under Scheduled in the Agent UI." + deliveryNote(paired);
+    if (app) msg += " It also shows under Scheduled in the Agent UI.";
+    return msg + deliveryNote(item, paired, app);
 }
 
 }  // namespace
@@ -626,6 +636,34 @@ std::string AutomationStore::parseQuiet(const std::string& raw) {
         throw std::invalid_argument("'" + raw + "' is not quiet hours; write it like 22:00-07:00.");
     }
     return text;
+}
+
+double AutomationStore::onAllowedDay(double slot, std::int64_t every, const std::string& days) {
+    if (days.empty() || every <= 0) return slot;
+    constexpr std::int64_t kDay = 86400;
+    const auto allowed = [&](double at) {
+        static const char* const kNames[] = {"sun", "mon", "tue", "wed", "thu", "fri", "sat"};
+        const std::tm tm = toLocalTm(static_cast<std::time_t>(std::floor(at)));
+        return days.find(kNames[tm.tm_wday]) != std::string::npos;
+    };
+    // Whole days are counted on the local clock, so 8am stays 8am across a clock change.
+    const auto next = [&](double at, std::int64_t step) {
+        if (step % kDay != 0) return at + static_cast<double>(step);
+        const double whole = std::floor(at);
+        std::tm tm = toLocalTm(static_cast<std::time_t>(whole));
+        tm.tm_mday += static_cast<int>(step / kDay);
+        tm.tm_isdst = -1;
+        return static_cast<double>(std::mktime(&tm)) + (at - whole);
+    };
+    // A repeat that never lands on one of its days (weekly from a Saturday, mon-fri) moves day by day.
+    const std::int64_t tries = std::max<std::int64_t>(7, 7 * kDay / every + 1);
+    for (const auto& [step, limit] : {std::pair{every, tries}, std::pair{kDay, std::int64_t{7}}}) {
+        double at = slot;
+        for (std::int64_t i = 0; i < limit; ++i, at = next(at, step)) {
+            if (allowed(at)) return at;
+        }
+    }
+    return slot;
 }
 
 std::string AutomationStore::parseDays(const std::string& raw) {
@@ -1289,7 +1327,15 @@ std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const 
     return confirmSummary(tool, shown);
 }
 
-bool AutomationStore::delivers() const { return discordPaired(resolvePath()); }
+bool AutomationStore::reachesDiscord() const { return discordPaired(resolvePath()); }
+
+bool AutomationStore::reachesDesktopApp() const { return desktopAppUsed(resolvePath()); }
+
+bool AutomationStore::desktopAppUsed(const std::string& storePath) {
+    const fs::path home = fs::u8path(storePath).parent_path().parent_path();
+    std::error_code ec;
+    return fs::exists(home / "chat" / "gaia_chat.db", ec) || fs::exists(home / "electron-install-state.json", ec);
+}
 
 bool AutomationStore::discordPaired(const std::string& storePath) const {
     const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";
@@ -1469,6 +1515,7 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
     Automation item;
     item.name = name;
     item.createdAt = now;
+    item.sessionId = req.sessionId;
     if (!at.empty() && every.empty()) {
         if (!check.empty() || req.alert) {
             throw std::invalid_argument("A trigger or alert repeats; pass 'every'.");
@@ -1511,6 +1558,7 @@ Automation AutomationStore::create(const CreateRequest& req, double nowEpoch) co
         } else {
             item.nextAt = now + static_cast<double>(item.kind == kKindAlert ? 60 : seconds);
         }
+        item.nextAt = onAllowedDay(item.nextAt, seconds, item.days);
     }
 
     // Try the trigger check outside the file lock so broken checks fail on the spot and record a baseline.
@@ -1644,6 +1692,9 @@ Automation AutomationStore::edit(const EditRequest& req, double nowEpoch) const 
     if (!changed) {
         throw std::invalid_argument("Nothing to change; pass at least one field to update.");
     }
+    if (updated.repeats() && (req.every.has_value() || req.at.has_value() || req.days.has_value())) {
+        updated.nextAt = onAllowedDay(updated.nextAt, updated.everySeconds, updated.days);
+    }
 
     items[static_cast<size_t>(idx)] = updated;
     saveUnlocked(target, items);
@@ -1763,7 +1814,7 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
     createTool.name = "create_automation";
     createTool.description =
         "Create a scheduled reminder, summary, alert, or trigger that GAIA runs on its own and shows under "
-        "Scheduled in the Agent UI (delivered via Discord). For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
+        "Scheduled in the Agent UI. When due, it arrives in the GAIA desktop app, and in Discord if connected. For a one-time reminder (e.g. 'remind me at 5pm to call Sam'), "
         "pass 'name', 'at' (like '10m', '5pm', '17:30', 'tomorrow 9am', or ISO datetime), and 'say' (exact message) or "
         "'prompt'. For repeating automations, pass 'every' (min '5m', e.g. '30m', '6h', '1d') and 'prompt', plus "
         "optional 'at' (time of day), 'alert'=true (stay silent unless something needs attention), 'check' (read-only "
@@ -1800,14 +1851,17 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             req.check = a.value("check", std::string());
             req.quiet = a.value("quiet", std::string());
             req.days = a.value("days", std::string());
+            req.sessionId = this->chatSession_;
             const double now = nowSeconds();
             const Automation created = this->create(req, now);
             const bool paired = this->discordPaired(this->resolvePath());
+            const bool app = desktopAppUsed(this->resolvePath());
             return {
                 {"status", "success"},
                 {"automation", describe(created)},
-                {"message", creationMessage(created, now, paired)},
-                {"delivers", paired},
+                {"message", creationMessage(created, now, paired, app)},
+                {"discord", paired},
+                {"desktop_app", app},
             };
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};

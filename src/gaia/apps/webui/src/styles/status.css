@@ -91,6 +91,9 @@
     display: inline-flex;
     animation: spin var(--duration-ring) var(--ease-linear) infinite;
 }
+@media (prefers-reduced-motion: reduce) {
+    .status-ring.is-working .ring-arc { animation: none; }
+}
 
 /* Done long ago, or not started: the shape without the colour. */
 .flow-steps-done .status-ring,
@@ -100,52 +103,7 @@
 
 /* ── The status word ── */
 .status-word {
-    position: relative;
     flex-shrink: 0;
     color: var(--status);
-    font-weight: 500;
-}
-
-/* A brighter copy of the word shows through a narrow window that slides across.
-   Two opposite transforms, so it runs on the compositor and repaints nothing. */
-.status-word.is-working .status-sweep {
-    position: absolute;
-    inset-block: 0;
-    left: 0;
-    width: 40%;
-    /* The transforms assume the copy starts at the left edge, in every language. */
-    direction: ltr;
-    overflow: hidden;
-    pointer-events: none;
-    -webkit-mask-image: linear-gradient(90deg, transparent, black, transparent);
-    mask-image: linear-gradient(90deg, transparent, black, transparent);
-    animation: statusSweep var(--duration-shimmer) var(--ease-in-out) infinite;
-}
-.status-word.is-working .status-sweep::before {
-    content: attr(data-word);
-    display: block;
-    width: 250%;
-    white-space: nowrap;
-    color: var(--text-primary);
-    animation: statusSweepBack var(--duration-shimmer) var(--ease-in-out) infinite;
-}
-@keyframes statusSweep {
-    from { transform: translateX(-100%); }
-    to { transform: translateX(250%); }
-}
-@keyframes statusSweepBack {
-    from { transform: translateX(40%); }
-    to { transform: translateX(-100%); }
-}
-
-/* Scrolled out of view, a working row holds still. */
-.is-out-of-view .status-ring.is-working .ring-arc,
-.is-out-of-view .status-word.is-working .status-sweep,
-.is-out-of-view .status-word.is-working .status-sweep::before {
-    animation: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .status-ring.is-working .ring-arc { animation: none; }
-    .status-word.is-working .status-sweep { display: none; }
+    font-weight: var(--fw-text);
 }

@@ -82,6 +82,7 @@ enum class TransportFailure {
     ConnectFailed,  // no connection: refused, unresolved host, no route, or connect timeout
     Timeout,        // no complete response: a read/write timeout or a mid-request reset
     Dropped,        // a streamed reply whose connection closed before it was complete
+    EndedEarly,     // a streamed reply that ended cleanly, but before the model said it was finished
 };
 
 /// Thrown for every HTTP failure: connection refused, timeout, TLS

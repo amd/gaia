@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "gaia/clean_console.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "long_option.h"
 #include "text_util.h"
@@ -502,9 +503,14 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
 }
 
 // Throwing away output or merging stderr writes nothing. Each shell has its
-// own null device; the other shell's name would be a real file.
+// own null device; the other shell's name would be a real file, except that a
+// ShellSession sends nul to /dev/null before Git Bash runs the command.
 std::string dropQuietRedirects(const std::string& command, bool posixShell) {
+#ifdef _WIN32
+    std::string cmd = " " + (posixShell ? rewriteCmdNullRedirects(command) : command) + " ";
+#else
     std::string cmd = " " + command + " ";
+#endif
     if (!posixShell) {
         for (const char* q : {" 2>nul ", " >nul ", " 2>&1 "}) {
             for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
@@ -532,6 +538,35 @@ std::string dropQuietRedirects(const std::string& command, bool posixShell) {
             quote = c;
         }
         out += c;
+    }
+    return out;
+}
+
+std::string echoedExitStatusAsNumber(const std::string& command) {
+    std::string out, program;
+    char quote = 0;
+    bool inProgram = true;  // still reading the first word of this command
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char c = command[i];
+        if (c == '$' && quote != '\'' && !inProgram && program == "echo" && i + 1 < command.size() &&
+            command[i + 1] == '?' && command[i - 1] != '\\' && command[i - 1] != '$') {
+            out += '0';
+            ++i;
+            continue;
+        }
+        out += c;
+        if (quote) {
+            if (c == quote) quote = 0;
+        } else if (c == ';' || c == '|' || c == '&') {
+            program.clear();
+            inProgram = true;
+            continue;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        }
+        if (!inProgram) continue;
+        if (!quote && (c == ' ' || c == '\t')) inProgram = program.empty();
+        else program += c;
     }
     return out;
 }
@@ -642,7 +677,8 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell, const s
         cwd.empty() ? std::filesystem::path() : std::filesystem::u8path(paths::fromShellPath(cwd));
     // After a cd the shell no longer stands in `base`, so what a backslash name reaches is unknown.
     bool moved = false;
-    const std::string cmd = dropQuietRedirects(command, posixShell);
+    std::string cmd = dropQuietRedirects(command, posixShell);
+    if (posixShell) cmd = echoedExitStatusAsNumber(cmd);
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
     // bash expands an unquoted * ? or [ into folder entries, so a file named

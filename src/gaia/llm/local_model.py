@@ -93,7 +93,7 @@ def runs_on_this_pc(model_id: Optional[str]) -> bool:
             raise LemonadeClientError(
                 "Lemonade's model list came back in an unexpected shape, so GAIA "
                 f"can't confirm '{model_id}' runs on this PC. Restart Lemonade in "
-                "Settings > Setup and try again."
+                "Settings > Models > Setup and try again."
             )
         return catalog
 

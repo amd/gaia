@@ -77,6 +77,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.daemon.timeouts import agent_read_timeout
 from gaia.logger import get_logger
+from gaia.tls import client_ssl_context
 from gaia.utils.background_tasks import spawn_background
 
 logger = get_logger(__name__)
@@ -212,7 +213,9 @@ async def _sidecar_capabilities(agent_id: str, base_url: str, bearer: str) -> di
     answer, or answers oddly, lists nothing: the body goes unchanged, sending
     the turn then reports it, and a crashed one is restarted and asked again.
     """
-    client = httpx.AsyncClient(timeout=httpx.Timeout(CONNECT_TIMEOUT))
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(CONNECT_TIMEOUT), verify=await client_ssl_context()
+    )
     try:
         reply = await client.get(
             f"{base_url}/v1/{agent_id}/version",
@@ -501,7 +504,8 @@ def build_relay_router(token: str, registry, turns: Optional[RelayTurns] = None)
             upstream_headers["Accept-Encoding"] = "identity"
             url = f"{base_url}/v1/{agent_id}/{path}"
             client = httpx.AsyncClient(
-                timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT)
+                timeout=httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT),
+                verify=await client_ssl_context(),
             )
             try:
                 upstream = await client.send(
