@@ -88,10 +88,24 @@ def install_target() -> Path:
 _printed_versions: dict = {}
 
 
-def _is_own_build(binary: Path) -> bool:
+def is_own_build(binary: Path) -> bool:
     """True when *binary* is the build ``GAIA_GAIACPP_PATH`` names."""
     explicit = os.environ.get(fetch.NATIVE_FLAGSHIP_PATH_ENV, "").strip()
     return bool(explicit) and Path(explicit) == binary
+
+
+def ready_version() -> Optional[str]:
+    """The verified engine version for setup checks and reports.
+
+    Managed copies must match their checksum. Older installs without a
+    record and local builds have to answer the version probe.
+    """
+    try:
+        binary = fetch.verified_native_flagship()
+        return installed_version(binary) if binary is not None else None
+    except (IntegrityError, PlatformError, OSError) as exc:
+        logger.warning("The installed gaiacpp failed verification: %s", exc)
+        return None
 
 
 def installed_version(binary: Path) -> str:
@@ -174,7 +188,7 @@ def update_available(binary: Path) -> bool:
     neither is ever out of date.
     """
     expected = release_version()
-    if expected is None or _is_own_build(binary):
+    if expected is None or is_own_build(binary):
         return False
     try:
         return installed_version(binary) != expected

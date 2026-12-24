@@ -14,12 +14,11 @@ import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { expect, test as base, type Page } from '@playwright/test';
 
 import { translate, type MessageKey, type Params } from '../src/i18n/registry';
-import { HUB_URL } from './hub';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, '..', '..', '..', '..', '..');
@@ -256,7 +255,8 @@ export class Journey {
             PYTHONUTF8: '1',
             PYTHONIOENCODING: 'utf-8',
             ...(process.env.GAIA_E2E_PYTHONPATH ? { PYTHONPATH: process.env.GAIA_E2E_PYTHONPATH } : {}),
-            ...(HUB_URL ? { GAIA_HUB_URL: HUB_URL } : {}),
+            // Even a healthy Hub would hide a regression to requiring the Python wrapper.
+            GAIA_HUB_URL: pathToFileURL(join(this.root, 'absent-hub')).href,
             // Where GAIA looks first for gaiacpp, so the journey tests this build, not a download.
             ...(GAIACPP ? { GAIA_GAIACPP_PATH: resolve(GAIACPP) } : {}),
             ...extra,
@@ -275,7 +275,13 @@ export class Journey {
         this.listeners.push(server);
     }
 
-    /** Install the GAIA agent the way setup does, so the home counts as set up. */
+    hasCompatibilityLauncher(): boolean {
+        // The daemon also keeps native sidecar logs under agents/gaia/logs.
+        const dir = join(this.home, '.gaia', 'agents', 'gaia');
+        return ['.installed', 'gaia-agent', 'gaia-agent.exe', 'gaia-agent.yaml'].some((file) => existsSync(join(dir, file)));
+    }
+
+    /** Update the native agent in the empty home without a wrapper or a model install. */
     installAgent(): void {
         const run = spawnSync(PYTHON, ['-m', 'gaia.cli', 'init', '--agent-only'], {
             env: this.env(), cwd: this.root, encoding: 'utf-8', timeout: 5 * 60_000, windowsHide: true,

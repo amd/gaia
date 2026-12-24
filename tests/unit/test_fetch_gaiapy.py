@@ -469,6 +469,7 @@ def _installed_package(tmp_path, monkeypatch, write_lock, serve, *, on_path):
     )
     engine = agent_dir / fetch.native_flagship_executable_name()
     engine.write_bytes(b"native engine")
+    monkeypatch.setattr(fetch, "native_flagship_stamp", lambda _binary: "0.28.2")
     engine.chmod(0o755)
     monkeypatch.setenv("PATH", str(agent_dir if on_path else tmp_path / "empty"))
     monkeypatch.setattr(
@@ -514,18 +515,21 @@ def test_verification_refuses_a_packaged_launcher_changed_after_install(
         f.write(b"\0")
     with pytest.raises(IntegrityError, match="does not match the SHA-256"):
         fetch.installer_verified_binary("gaia")
-    assert _agent_ready_for_check("gaia") is False
+    assert _agent_ready_for_check("gaia") is True
 
 
-def test_init_check_no_longer_counts_a_packaged_agent_without_a_record(
+def test_a_missing_wrapper_record_does_not_block_a_verified_engine(
     tmp_path, monkeypatch, write_lock, serve
 ):
     """The launcher needs an install record even when the native engine is present."""
     from gaia.installer.init_command import _agent_ready_for_check
 
     agent = _installed_package(tmp_path, monkeypatch, write_lock, serve, on_path=True)
+    from gaia.daemon.sidecars import fetch
+
     (agent.parent / fetch_gaiapy.INSTALL_RECORD_NAME).unlink()
-    assert _agent_ready_for_check("gaia") is False
+    assert fetch.installer_verified_binary("gaia") is None
+    assert _agent_ready_for_check("gaia") is True
 
 
 def test_a_record_naming_another_build_is_refused(
@@ -534,5 +538,10 @@ def test_a_record_naming_another_build_is_refused(
     from gaia.installer.init_command import _agent_ready_for_check
 
     agent = _installed_package(tmp_path, monkeypatch, write_lock, serve, on_path=True)
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
+
     fetch_gaiapy.write_install_record(agent, VERSION, DECOY_SHA)
-    assert _agent_ready_for_check("gaia") is False
+    with pytest.raises(IntegrityError):
+        fetch.installer_verified_binary("gaia")
+    assert _agent_ready_for_check("gaia") is True

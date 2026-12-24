@@ -720,6 +720,7 @@ class TestResolveReleaseFixture:
         info = json.loads(out.read_text(encoding="utf-8"))
         assert info["tag"] == "v0.26.1-rc2"
         assert info["prev_tag"] == "v0.26.0"
+        assert info["requires_native"] is False
         assert info["missing"] == {}
         assert info["urls"]
         for name, url in info["urls"].items():
@@ -1449,3 +1450,90 @@ class TestLaunchWaitsForTheMainLog:
         launch = _posix_function("launch_agent_ui")
         assert "wait_for_main_log" in launch
         assert '[ -f "${GAIA_HOME}/electron-main.log" ] ||' not in launch
+
+
+def test_terminal_install_checks_preserve_the_historical_upgrade_payload():
+    assert not resolve.requires_native("v0.25.1-rc3", {})
+    assert not resolve.requires_native("v0.28.1", {})
+    assert resolve.requires_native("v0.28.2-rc1", {})
+    assert not resolve.requires_native("v0.28.2-rc15", {}, intel_mac=True)
+    assert resolve.requires_native(
+        "v0.28.2-rc16", {"gaiacpp-darwin-x64": "url"}, intel_mac=True
+    )
+    assert resolve.requires_native("v0.28.2", {}, intel_mac=True)
+    assert resolve.requires_native("v0.28.3-rc1", {}, intel_mac=True)
+    for platform, script in [("linux", "build-packages.sh"), ("macos", "build-pkg.sh")]:
+        text = (REPO / "installer" / "tui" / platform / script).read_text(
+            encoding="utf-8"
+        )
+        assert "SHIPPED_BINARIES=(gaia-cli gaia-agent gaiacpp)" in text
+        gate = text.index(
+            'if [ "$WITHOUT_CORE" -eq 1 ] && [ ! -f "${PAYLOAD_DIR}/gaiacpp" ]; then'
+        )
+        assert (
+            gate
+            < text.index("SHIPPED_BINARIES=(gaia-cli gaia-agent)")
+            < text.index('for binary in "${SHIPPED_BINARIES[@]}"')
+        )
+
+
+def test_headless_journeys_check_the_engine_on_install_upgrade_and_removal():
+    posix = (HEADLESS / "posix-journey.sh").read_text(encoding="utf-8")
+    assert "check_native /usr/local/bin/gaiacpp" in posix
+    assert posix.count("check_native /usr/bin/gaiacpp") == 2
+    assert "docker exec gaia-fedora /usr/bin/gaiacpp --version" in posix
+    assert 'check_native "${GAIA_HOME}/bin/gaiacpp"' in posix
+    assert "/usr/local/bin/gaia-agent /usr/local/bin/gaiacpp" in posix
+    assert "gaia-agent|gaiacpp|" in posix
+    windows = (HEADLESS / "windows-journey.ps1").read_text(encoding="utf-8")
+    assert "$rel.requires_native" in windows and "& $native --version" in windows
+    assert "'gaia-agent', 'gaiacpp'" in windows
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="macOS installer requires a POSIX shell and executable bits"
+)
+@pytest.mark.parametrize("legacy", [False, True])
+def test_mac_postinstall_checks_the_packaged_executables(tmp_path, legacy):
+    """Exercise the builder's script staging without requiring Apple signing tools."""
+    mac = REPO / "installer" / "tui" / "macos"
+    builder = (mac / "build-pkg.sh").read_text(encoding="utf-8")
+    start = builder.index('mkdir -p "$STAGED_SCRIPTS"')
+    stage = builder[start : builder.index("\ndone", start) + len("\ndone")]
+    shipped = ["gaia-cli", "gaia-agent"]
+    if not legacy:
+        shipped.append("gaiacpp")
+    destination = tmp_path / "scripts"
+    subprocess.run(
+        [
+            "bash",
+            "-eu",
+            "-c",
+            'PKG_SCRIPTS=(postinstall)\nSHIPPED_BINARIES=("$@")\n' + stage,
+            "stage",
+            *shipped,
+        ],
+        check=True,
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "SCRIPTS_DIR": str(mac / "scripts"),
+            "STAGED_SCRIPTS": str(destination),
+            "WITHOUT_CORE": "1" if legacy else "0",
+        },
+    )
+    volume = tmp_path / "volume"
+    target = volume / "usr/local/bin"
+    target.mkdir(parents=True)
+    expected = shipped if legacy else [*shipped, "gaia"]
+    for name in expected:
+        file = target / name
+        file.touch(mode=0o755)
+        file.chmod(0o755)
+    check = [str(destination / "postinstall"), "", "", str(volume)]
+    output = subprocess.run(check, check=True, capture_output=True, text=True).stdout
+    assert ("gaiacpp" in output) is (not legacy)
+    missing = target / ("gaia-agent" if legacy else "gaiacpp")
+    missing.unlink()
+    failed = subprocess.run(check, check=False, capture_output=True, text=True)
+    assert failed.returncode != 0 and str(missing) in failed.stderr

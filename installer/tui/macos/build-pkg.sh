@@ -122,6 +122,11 @@ esac
 [ -d "$PAYLOAD_DIR" ] || die "--payload directory does not exist: ${PAYLOAD_DIR}" \
     "Stage the inputs there first; the directory must contain gaia-cli, gaia-agent, gaiacpp and LICENSE.md."
 
+# Only the historical headless upgrade fixtures predate both the core and
+# gaiacpp. Rebuild their original payload without manufacturing an engine.
+if [ "$WITHOUT_CORE" -eq 1 ] && [ ! -f "${PAYLOAD_DIR}/gaiacpp" ]; then
+    SHIPPED_BINARIES=(gaia-cli gaia-agent)
+fi
 for binary in "${SHIPPED_BINARIES[@]}"; do
     [ -f "${PAYLOAD_DIR}/${binary}" ] || die \
         "payload is missing '${binary}': ${PAYLOAD_DIR}/${binary} not found." \
@@ -262,7 +267,15 @@ chmod 0644 "${DOC_ROOT}/${LICENSE_NAME}"
 # and pkgbuild silently ignores a non-executable script.
 mkdir -p "$STAGED_SCRIPTS"
 for script in "${PKG_SCRIPTS[@]}"; do
-    cp "${SCRIPTS_DIR}/${script}" "${STAGED_SCRIPTS}/${script}"
+    if [ "$script" = postinstall ] && [ "$WITHOUT_CORE" -eq 1 ]; then
+        # Only the historical rebuilds omit the core. Keep their checks and
+        # completion message in sync with the executables copied above.
+        sed "s/^BINARIES=.*/BINARIES=(${SHIPPED_BINARIES[*]})/" \
+            "${SCRIPTS_DIR}/${script}" > "${STAGED_SCRIPTS}/${script}"
+        grep -Fxq "BINARIES=(${SHIPPED_BINARIES[*]})" "${STAGED_SCRIPTS}/${script}"
+    else
+        cp "${SCRIPTS_DIR}/${script}" "${STAGED_SCRIPTS}/${script}"
+    fi
     chmod 0755 "${STAGED_SCRIPTS}/${script}"
 done
 

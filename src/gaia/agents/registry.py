@@ -813,9 +813,8 @@ class AgentRegistry:
     def refresh_installed(self) -> None:
         """Register agents installed since :meth:`discover` ran, without a restart.
 
-        Covers both install kinds: a hub wheel (entry points under its own
-        site-packages) and a hub binary sidecar such as the flagship, which
-        ``gaia init`` installs while the Agent UI is already running.
+        Includes the native flagship installed by ``gaia init`` while the UI
+        is running, plus Hub wheels and binary sidecars.
         Idempotent — already-registered ids are left alone.
         """
         from gaia.hub.installer import register_installed_sidecars

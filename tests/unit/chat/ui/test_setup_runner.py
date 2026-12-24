@@ -1562,7 +1562,10 @@ def test_the_init_child_never_inherits_the_daemons_broker_url(monkeypatch):
     seen = []
     proc = _FakeProc(io.BytesIO(b""))
     _popen(monkeypatch, proc, calls=seen)
-    sr.SetupRunner().start(skip_chat_model=False, chat_model_for=_local_chat)
+    monkeypatch.setattr(sr, "check", lambda *a, **k: {"ready": True})
+    runner = sr.SetupRunner()
+    runner.start(skip_chat_model=False, chat_model_for=_local_chat)
+    assert _wait_done(runner)["state"] == "ready"
     env = seen[0][1]["env"]
     assert BROKER_URL_ENV_VAR not in env
     assert env["NO_COLOR"] == "1" and env["GAIA_HARNESS_MARK"] == "kept"
@@ -2178,6 +2181,7 @@ def test_a_new_run_forgets_which_model_the_last_one_was_downloading(monkeypatch)
     runner._log_model = "a-GGUF"
     runner.start(False, chat_model_for=_local_chat)
     assert runner._log_model is None
+    assert _wait_done(runner)["state"] == "failed"
 
 
 def test_the_where_to_look_hint_stays_with_the_failed_download():

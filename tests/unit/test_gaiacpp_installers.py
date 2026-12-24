@@ -2,9 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Every terminal installer ships gaiacpp beside gaia-cli, final and RC alike.
 
-The terminal UI runs gaiacpp when it sits beside it and gaia-agent otherwise,
-so an installer that drops gaiacpp silently moves its users back to the Python
-agent. Two halves: installer/tui/fetch_gaiacpp.py refuses a gaiacpp that is
+Terminal chat requires gaiacpp. The compatibility launcher delegates to
+the same native engine. Two halves: installer/tui/fetch_gaiacpp.py refuses a gaiacpp that is
 not this release's, and the workflows and installer scripts stay wired so it
 reaches every payload. None of the release workflows can be dry-run here, so
 their wiring is asserted instead.
@@ -347,8 +346,8 @@ def test_each_smoke_test_runs_the_installed_gaiacpp(tui_jobs):
     mac = _step(smoke, "macOS — install, verify, uninstall")["run"]
     assert '[ "${got}" = "gaiacpp ${VERSION}" ]' in mac
     assert "command -v gaiacpp" in mac
-    assert 'lipo -verify_arch x86_64 "${x64_gaiacpp}"' in mac
-    assert "lipo -verify_arch arm64 /usr/local/bin/gaiacpp" in mac
+    assert 'lipo "${x64_gaiacpp}" -verify_arch x86_64' in mac
+    assert "lipo /usr/local/bin/gaiacpp -verify_arch arm64" in mac
     assert '"${x64_gaiacpp}" --version' in mac
     assert "/usr/local/bin/gaiacpp /usr/local/bin/gaia\n" in mac
     assert "gaiacpp survived removal" in mac

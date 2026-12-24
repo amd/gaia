@@ -364,11 +364,16 @@ def native_flagship() -> Optional[Path]:
 def native_install_record(binary: Path) -> Optional[dict]:
     """The record the download or installer wrote beside *binary*, else ``None``."""
     record = binary.parent / NATIVE_INSTALL_RECORD_NAME
-    if binary.name != native_flagship_executable_name() or not record.is_file():
+    # On Windows shutil.which can return gaiacpp.EXE from PATHEXT.
+    # Use the platform's path comparison so this still enforces the record.
+    if (
+        binary != binary.parent / native_flagship_executable_name()
+        or not record.is_file()
+    ):
         return None
     try:
         data = json.loads(record.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
+    except (OSError, UnicodeError, json.JSONDecodeError) as e:
         raise IntegrityError(
             f"the gaiacpp install record at {record} cannot be read: {e}. "
             "Download gaiacpp again in Settings."
@@ -376,6 +381,11 @@ def native_install_record(binary: Path) -> Optional[dict]:
     if not isinstance(data, dict) or not isinstance(data.get("sha256"), str):
         raise IntegrityError(
             f"the gaiacpp install record at {record} has no checksum. "
+            "Download gaiacpp again in Settings."
+        )
+    if not isinstance(data.get("version"), str) or not data["version"].strip():
+        raise IntegrityError(
+            f"the gaiacpp install record at {record} has no version. "
             "Download gaiacpp again in Settings."
         )
     return data
@@ -543,8 +553,8 @@ def installer_verified_binary(
     record that digest and the version beside the binary
     (``gaia-agent.install.json``). Returns ``None`` when there is no copy or
     no record; raises :class:`IntegrityError` when the copy no longer matches
-    its record. The daemon starts this copy and `gaia init --check` counts
-    it, so the two agree on it.
+    its record. This checks only the optional compatibility launcher.
+    Flagship chat and setup verify the native engine independently.
     """
     if agent_dir_name != FLAGSHIP_AGENT_ID:
         return None

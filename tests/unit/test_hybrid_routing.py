@@ -1352,16 +1352,40 @@ def test_every_agent_ui_build_names_its_agent():
 
     from gaia.ui import _chat_helpers, warmup
 
-    for module in (_chat_helpers, warmup):
-        source = inspect.getsource(module)
-        calls = [
-            m.start()
-            for m in re.finditer(r"\*\*(?:chat\.)?_build_create_kwargs\(", source)
-        ]
-        assert calls, module.__name__
-        for start in calls:
-            call = source[start : source.index(")", start)]
-            assert "agent_type=" in call, f"{module.__name__}: {call}"
+    source = inspect.getsource(_chat_helpers)
+    calls = [m.start() for m in re.finditer(r"\*\*_build_create_kwargs\(", source)]
+    assert calls
+    for start in calls:
+        call = source[start : source.index(")", start)]
+        assert "agent_type=" in call, call
+    # Warm-up now loads a model directly. It must never build another agent.
+    assert "_build_create_kwargs(" not in inspect.getsource(warmup)
+
+
+def test_native_warmup_resolves_hybrid_to_the_cheap_model(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from gaia.llm import lemonade_client
+    from gaia.ui import _chat_helpers, warmup
+
+    config = GaiaConfig(
+        hybrid_cheap_model="amd.Cheap", hybrid_strong_model="amd.Strong"
+    )
+    monkeypatch.setattr(GaiaConfig, "load", lambda: config)
+    registry = MagicMock()
+    monkeypatch.setattr(_chat_helpers, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(_chat_helpers, "_eval_provider_kwargs", lambda: {})
+    monkeypatch.setattr(_chat_helpers, "_ui_cloud_provider", lambda _model: False)
+    monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+    monkeypatch.setattr(warmup, "new_chat_model", lambda db, reg: ("hybrid", None))
+    client = MagicMock()
+    client.get_model_info.return_value = {"downloaded": False}
+    monkeypatch.setattr(lemonade_client, "LemonadeClient", lambda **kw: client)
+
+    assert warmup._warm_new_chat_prefix(None) is None
+    registry.get.assert_called_once_with("gaia")
+    client.get_model_info.assert_called_once_with("amd.Cheap")
+    client.load_model.assert_not_called()
 
 
 # --- the apps' wording names no command; the CLI's does ------------------------

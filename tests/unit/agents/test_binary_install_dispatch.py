@@ -177,6 +177,48 @@ def test_an_old_flagship_wheel_cannot_bypass_native_dispatch(tmp_path, monkeypat
     assert _should_relay_to_sidecar("gaia", registry) is True
 
 
+@pytest.mark.parametrize("during_setup", [False, True])
+def test_a_core_only_install_opens_a_native_chat(tmp_path, monkeypatch, during_setup):
+    import hashlib
+
+    from gaia.daemon.sidecars import fetch
+    from gaia.ui.routers import sessions
+
+    root = tmp_path / "agents"
+    monkeypatch.setattr("gaia.hub.installer.default_install_root", lambda: root)
+    binary = tmp_path / "bin" / fetch.native_flagship_executable_name()
+    monkeypatch.setattr(fetch, "native_flagship_candidates", lambda: [binary])
+    registry = AgentRegistry()
+    registry._agents.clear()
+    monkeypatch.setattr(registry, "_discover_installed_agents", lambda: None)
+    monkeypatch.setattr(sessions, "get_agent_registry", lambda: registry)
+    if during_setup:
+        register_installed_sidecars(registry)
+        assert registry.get("gaia") is None
+
+    binary.parent.mkdir()
+    binary.write_bytes(b"native")
+    binary.chmod(0o755)
+    record = binary.parent / fetch.NATIVE_INSTALL_RECORD_NAME
+    record.write_text(
+        json.dumps(
+            {"version": "0.28.2", "sha256": hashlib.sha256(b"native").hexdigest()}
+        ),
+        encoding="utf-8",
+    )
+    if not during_setup:
+        register_installed_sidecars(registry)
+    sessions._reject_unknown_agent_type("gaia")
+    assert registry.get("gaia").is_sidecar
+    assert _should_relay_to_sidecar("gaia", registry)
+    assert not (root / "gaia" / ".installed").exists()
+
+    registry._agents.clear()
+    binary.write_bytes(b"damaged")
+    register_installed_sidecars(registry)
+    assert registry.get("gaia") is None
+
+
 def test_a_flagship_installed_after_startup_opens_a_chat(tmp_path, monkeypatch):
     """The setup wizard installs the flagship after the UI built its registry;
     the first new chat must work without restarting the server."""
@@ -191,7 +233,10 @@ def test_a_flagship_installed_after_startup_opens_a_chat(tmp_path, monkeypatch):
     )
     registry = AgentRegistry()
     registry._agents.clear()
-    # Isolate the binary-install path from any wheel in the dev environment.
+    # Exercise the legacy Hub path without a checkout build or installed wheel.
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.fetch.native_flagship_candidates", lambda: []
+    )
     monkeypatch.setattr(registry, "_discover_installed_agents", lambda: None)
     register_installed_sidecars(registry)
     assert registry.get("gaia") is None  # the fresh-install startup state

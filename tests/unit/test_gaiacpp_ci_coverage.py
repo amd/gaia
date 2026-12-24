@@ -86,6 +86,24 @@ def fetch():
     return module
 
 
+# ── frozen core ──
+
+
+def test_frozen_core_installs_and_repairs_this_commits_engine():
+    job = _job("build_core.yml", "freeze")
+    step = job["steps"][_running(job, "installer.core.native_install_check")]
+    assert job["continue-on-error"] == "${{ !matrix.required }}"
+    assert "matrix.required" in step["if"]
+    assert not step.get("continue-on-error")
+    assert "set -euo pipefail" in step["run"]
+    run = step["run"]
+    assert "g.stamped_version(g.release_tag())" in run
+    assert run.index("--target gaiacpp") < run.index(
+        "installer.core.native_install_check"
+    )
+    assert 'installer/core/dist/gaia/${{ matrix.exe }}" "$bin"' in run
+
+
 # ── the chaos test ──
 
 
@@ -143,7 +161,8 @@ def test_both_mac_architectures_are_built_verified_and_exercised_before_packagin
         "darwin-x64": ("x86_64", "x64-osx-static", "x64"),
     }
     configure = _running(job, "CMAKE_OSX_ARCHITECTURES")
-    verify = _running(job, "lipo -verify_arch")
+    # lipo parses every argument after -verify_arch as an architecture.
+    verify = _running(job, 'lipo "$bin" -verify_arch "${{ matrix.mac_arch }}"')
     assert configure < _running(job, "cmake --build cpp/build") < verify
     assert verify < _running(job, "--mcp < init.json")
     assert "matrix.mac_arch" in job["steps"][configure]["run"]

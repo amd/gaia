@@ -125,6 +125,11 @@ fi
 [ -d "$PAYLOAD_DIR" ] || die "--payload directory does not exist: ${PAYLOAD_DIR}" \
     "Stage the built binaries there first; the directory must contain gaia-cli, gaia-agent and gaiacpp."
 
+# Only the historical headless upgrade fixtures predate both the core and
+# gaiacpp. Rebuild their original payload without manufacturing an engine.
+if [ "$WITHOUT_CORE" -eq 1 ] && [ ! -f "${PAYLOAD_DIR}/gaiacpp" ]; then
+    SHIPPED_BINARIES=(gaia-cli gaia-agent)
+fi
 for binary in "${SHIPPED_BINARIES[@]}"; do
     [ -f "${PAYLOAD_DIR}/${binary}" ] || die \
         "payload is missing '${binary}': ${PAYLOAD_DIR}/${binary} not found." \

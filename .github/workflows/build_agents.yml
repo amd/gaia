@@ -295,7 +295,7 @@ jobs:
           set -euo pipefail
           bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
           test -n "$bin"
-          lipo -verify_arch "${{ matrix.mac_arch }}" "$bin"
+          lipo "$bin" -verify_arch "${{ matrix.mac_arch }}"
           # Check the shipped Mach-O, not just CMake's requested target.
           minos="$(otool -l "$bin" | awk '$1 == "minos" {print $2}')"
           case "$minos" in

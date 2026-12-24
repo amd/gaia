@@ -182,7 +182,7 @@ def sidecar(monkeypatch):
         return proxy, acquired
 
     with (
-        patch("gaia.hub.installer.read_sentinel", return_value=object()),
+        patch("gaia.hub.installer.read_sentinel", return_value=None),
         patch("gaia.ui._chat_helpers._replay_cloud_key_for_relay"),
     ):
         yield run
@@ -431,13 +431,13 @@ def test_a_model_server_outage_on_gaiacpp_is_not_blamed_on_the_agent(monkeypatch
 
 
 def test_the_test_chat_marks_a_server_outage(monkeypatch):
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import fetch
     from gaia.ui import _chat_helpers as helpers
 
     def down(*_a, **_k):
         raise helpers.ModelServerDownError("GAIA's model server isn't running.")
 
-    monkeypatch.setattr(hub_installer, "read_sentinel", lambda _id: {"v": 1})
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: "verified")
     monkeypatch.setattr(helpers, "relay_one_prompt", down)
     why = sr._agent_turn_problem.real(QWEN)
     assert isinstance(why, sr.ModelServerDown)

@@ -716,7 +716,7 @@ jobs:
               fi
               x64_gaiacpp="$(find "${x64_tmp}/expanded" -path '*/Payload/gaiacpp' -print -quit)"
               test -n "${x64_gaiacpp}" || { echo "::error::the x64 package does not carry gaiacpp"; exit 1; }
-              lipo -verify_arch x86_64 "${x64_gaiacpp}"
+              lipo "${x64_gaiacpp}" -verify_arch x86_64
               if [ "${GAIACPP}" != "stub" ]; then
                 got="$("${x64_gaiacpp}" --version | tr -d '\r')"
                 [ "${got}" = "gaiacpp ${VERSION}" ] || { echo "::error::the packaged Intel engine printed '${got}'"; exit 1; }
@@ -779,7 +779,7 @@ jobs:
           case "${got}" in *"${VERSION}"*) ;; *) echo "::error::gaia-cli did not report ${VERSION}"; exit 1 ;; esac
           # gaia-cli runs the first gaiacpp on PATH, then one beside itself, so
           # the packaged copy must be both.
-          lipo -verify_arch arm64 /usr/local/bin/gaiacpp
+          lipo /usr/local/bin/gaiacpp -verify_arch arm64
           test -x /usr/local/bin/gaiacpp || { echo "::error::gaiacpp did not land in /usr/local/bin"; exit 1; }
           found="$(command -v gaiacpp)"
           [ "${found}" = /usr/local/bin/gaiacpp ] || { echo "::error::gaia-cli would not run the packaged gaiacpp: the first gaiacpp on PATH is '${found}'"; exit 1; }

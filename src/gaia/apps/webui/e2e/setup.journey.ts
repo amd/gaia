@@ -208,14 +208,21 @@ test('finishing setup without choosing a GPU size changes nothing', async ({ pag
     await shot('ready');
 });
 
-test('Settings runs setup again', async ({ page, journey, say, shot, open }) => {
-    await openSetUp(journey, open, page, say);
+// With both models and the native engine present, setup is intentionally
+// reached from Settings. No missing compatibility package is needed.
+async function runSetupAgain(page: Page, say: Say): Promise<void> {
+    await expect(newChat(page, say)).toBeVisible({ timeout: 2 * 60_000 });
     await page.getByRole('button', { name: say('sidebar.settings') }).first().click();
     const settings = page.getByRole('dialog', { name: say('sidebar.settings') });
     await settings.getByRole('button', { name: say('settings.group.models'), exact: true }).click();
     await settings.locator('[data-link="settings.group.setupLink"]').click();
     await page.getByTestId('setup-run-again').click();
     await page.getByRole('button', { name: say('settings.setup.confirmYes') }).click();
+}
+
+test('Settings runs setup again', async ({ page, journey, say, shot, open }) => {
+    await openSetUp(journey, open, page, say);
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await shot('run-again');
     await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
@@ -223,17 +230,15 @@ test('Settings runs setup again', async ({ page, journey, say, shot, open }) => 
     expect(journey.pulls(), 'everything was already on this PC').toEqual([]);
 });
 
-test('a server that already has the models still gets setup, which installs the agent', async ({ page, journey, say, shot, open }) => {
+test('a native engine and downloaded models open chat without the Python launcher', async ({ page, journey, say, shot, open }) => {
     await journey.startFake({ models: ALL_MODELS });
     await journey.startBackend();
     await open();
-    await expect(page.locator('main.setup')).toBeVisible({ timeout: 2 * 60_000 });
-    await pastChecks(page, say);
-    await shot('agent-missing');
-    await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
-    await testToReady(page, say, shot);
-    await expectTestsPassed(page, journey.url, ['chat', 'vision', 'embedding', 'agent']);
+    await expect(newChat(page, say)).toBeVisible({ timeout: 2 * 60_000 });
+    await expect(page.locator('main.setup')).toHaveCount(0);
+    expect(journey.hasCompatibilityLauncher()).toBe(false);
     expect(journey.pulls(), 'the models were already on the server').toEqual([]);
+    await shot('native-only');
 });
 
 // #10110: a user's own Lemonade with Gemma on disk that won't load, and two models on
@@ -245,6 +250,7 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM, TESTED_LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
     await journey.startBackend();
     await open();
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
@@ -283,6 +289,7 @@ test('Experimental backends offers a Loom model tagged Untested backend, and set
     await journey.startFake({ models: [...ALL_MODELS, LOOM] });
     await journey.startBackend();
     await open();
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
@@ -320,6 +327,7 @@ test('an image model already on the server can create images instead of download
     await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, NOISE] });
     await journey.startBackend();
     await open();
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
@@ -357,7 +365,7 @@ test('a Lemonade Server on another PC with two GPUs sets up and answers a first 
     // A runner's own RAM would pick Light mode, which swaps in a text-only twin of the chat model.
     await journey.startBackend({ GAIA_HARNESS_RAM_GB: '64' });
     await open();
-    await expect(page.locator('main.setup')).toBeVisible({ timeout: 2 * 60_000 });
+    await runSetupAgain(page, say);
     await pastChecks(page, say);
     await shot('remote-plan');
     // That PC isn't this one: no "on this PC", and no promise the chats stay here.
@@ -370,7 +378,7 @@ test('a Lemonade Server on another PC with two GPUs sets up and answers a first 
     await shot('remote-ready');
     await expectTestsPassed(page, journey.url, ['server', 'chat', 'embedding', 'agent']);
     expect(journey.pulls(), 'the models were already on that PC').toEqual([]);
-    // Setup's own chat load; the agent from the hub sends its own, from its bundled GAIA core.
+    // Setup checks the chat model before the native engine sends a test turn.
     const chatLoads = journey.requests().filter((r) => r.path.endsWith('/load') && r.model === 'Qwen3.5-4B-GGUF');
     expect(chatLoads.filter((r) => r.status >= 500).map((r) => r.llamacpp_args ?? ''), 'chat model loads the server refused').toEqual([]);
 
@@ -514,6 +522,7 @@ test.describe('setup with gaiacpp as the agent', () => {
         await newChat(page, say).getByRole('textbox').fill('Hello');
         await page.keyboard.press('Enter');
         await expect(page.getByText('Hello from the fake model server').first()).toBeVisible({ timeout: 2 * 60_000 });
+        expect(journey.hasCompatibilityLauncher()).toBe(false);
         await shot('first-chat-gaiacpp');
         expect(journey.agentExecutable()).toBe(realpathSync(GAIACPP));
         expect(journey.requests().slice(beforeChat)).toContainEqual(expect.objectContaining({

@@ -332,12 +332,16 @@ def _agent_turn_problem(model_id: str) -> Optional[str]:
 
     The turn goes through the assistant's own program, the way chat reaches it.
     """
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
     from gaia.ui._chat_helpers import ModelServerDownError, relay_one_prompt
     from gaia.ui.sse_handler import SSEOutputHandler
 
-    if hub_installer.read_sentinel(_AGENT_ID) is None:
-        return AGENT_MISSING
+    try:
+        if fetch.verified_native_flagship() is None:
+            return AGENT_MISSING
+    except IntegrityError as exc:
+        return str(exc)
     try:
         answer = relay_one_prompt(
             SSEOutputHandler(background_mode=True),

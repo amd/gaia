@@ -422,6 +422,30 @@ def test_a_gaiacpp_from_an_older_release_can_be_downloaded_again(
     assert target.read_bytes() == PAYLOAD
 
 
+@pytest.mark.parametrize("invalid_utf8", [True, False])
+def test_a_damaged_record_can_be_repaired_in_settings(
+    client, release, tmp_path, invalid_utf8
+):
+    target = _target(tmp_path)
+    target.parent.mkdir(parents=True)
+    _place(target, PAYLOAD)
+    record = target.parent / gaiacpp_fetch.INSTALL_RECORD_NAME
+    record.write_bytes(
+        b"\xff"
+        if invalid_utf8
+        else json.dumps(
+            {"version": " ", "sha256": hashlib.sha256(PAYLOAD).hexdigest()}
+        ).encode()
+    )
+    assert gaiacpp_fetch.ready_version() is None
+    listing = client.get("/api/agent-programs").json()
+    program = _program(listing, "gaiacpp")
+    assert program["can_download"] and program["version"] is None
+    assert client.post("/api/agent-programs/gaiacpp/download").status_code == 202
+    assert _wait(client, {"done", "failed"})["state"] == "done"
+    assert gaiacpp_fetch.ready_version() == "0.26.1"
+
+
 def test_a_download_cannot_be_started_from_another_computer(release):
     remote = TestClient(create_app(db_path=":memory:"), headers={"X-Gaia-UI": "1"})
     assert remote.post("/api/agent-programs/gaiacpp/download").status_code == 403

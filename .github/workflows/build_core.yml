@@ -298,7 +298,9 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             dnf install -y --setopt=install_weak_deps=False cmake make
           fi
-          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release \
+          PY=.venv-freeze/$([ "$RUNNER_OS" = "Windows" ] && echo Scripts || echo bin)/python
+          version="$("$PY" -c 'from gaia.daemon.sidecars import gaiacpp_fetch as g; print(g.stamped_version(g.release_tag()))')"
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release -DGAIACPP_VERSION="$version" \
             -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
             -DGAIA_BUILD_INTEGRATION_TESTS=OFF \
             -DVCPKG_MANIFEST_MODE=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
@@ -306,6 +308,7 @@ jobs:
           bin=cpp/build/gaiacpp
           if [ "$RUNNER_OS" = Windows ]; then bin=cpp/build/Release/gaiacpp.exe; fi
           "$bin" --version
+          "$PY" -m installer.core.native_install_check "installer/core/dist/gaia/${{ matrix.exe }}" "$bin"
           mkdir engine-check
           cp "$bin" engine-check/
 

@@ -70,6 +70,18 @@ asset_url() { local n; n="$(asset_name "$1")"; [ -n "$n" ] || die "the release c
 PEP440="$(rel "d['pep440']")"
 VERSION="$(rel "d['version']")"
 TUI_VERSION="$(rel "d['tui_version']")"
+if [ "${TUI_PLATFORM:-}" = darwin-x64 ] || { [ "${OS}" = Darwin ] && [ "$(uname -m)" = x86_64 ]; }; then
+  REQUIRES_NATIVE="$(rel "int(d['requires_native_intel'])")"
+else
+  REQUIRES_NATIVE="$(rel "int(d['requires_native'])")"
+fi
+
+check_native() {
+  if [ "${REQUIRES_NATIVE}" = 1 ]; then
+    [ -x "$1" ] || die "gaiacpp did not land at $1"
+    [ "$("$1" --version)" = "gaiacpp ${VERSION}" ] || die "wrong gaiacpp version at $1"
+  fi
+}
 
 fetch() {  # fetch <url> <dest>
   echo "GET $1"
@@ -160,7 +172,7 @@ check_tui_version() {  # check_tui_version <expected substring>...
   die "gaia-cli reports '${out}', expected one of: $*"
 }
 
-# One real non-interactive turn: gaia-cli spawns the installed gaia-agent, which
+# One real non-interactive turn: gaia-cli spawns the installed GAIA engine, which
 # talks to the fake model server. Exit 0 and the server's answer on stdout is a
 # pass; anything else fails with both streams and the request log printed.
 one_shot() {
@@ -400,7 +412,7 @@ assert_gone() { for p in "$@"; do [ ! -e "${p}" ] || die "left behind: ${p}"; do
 
 no_gaia_processes() {
   local left
-  left="$(pgrep -fl 'gaia-ui|gaia-desktop|gaia-cli|gaia-tui|gaia-agent|\.gaia/venv/bin/|\.gaia/core/|\.gaia/app-core/|resources/core/gaia|-m gaia\.daemon' || true)"
+  left="$(pgrep -fl 'gaia-ui|gaia-desktop|gaia-cli|gaia-tui|gaia-agent|gaiacpp|\.gaia/venv/bin/|\.gaia/core/|\.gaia/app-core/|resources/core/gaia|-m gaia\.daemon' || true)"
   [ -z "${left}" ] || die "still running after uninstall: ${left}"
 }
 
@@ -468,6 +480,7 @@ install)
       for b in gaia-cli gaia-tui; do test ! -e "/usr/local/bin/${b}" || die "${b} is already installed: the runner is not clean"; done
       sudo installer -pkg "$(package_file "tui-pkg-${TUI_PLATFORM}")" -target /
       for b in "$(tui_bin)" /usr/local/bin/gaia-agent; do [ -x "${b}" ] || die "${b} did not land"; done
+      check_native /usr/local/bin/gaiacpp
       ;;
     agent-ui-dmg)
       dmg="${WORK}/dl/$(asset_name agent-ui-dmg)"
@@ -524,6 +537,8 @@ install)
         mkdir -p "${GAIA_HOME}"
         date +%s%N >"${GAIA_HOME}/headless-upgrade-marker"
         cp "${GAIA_HOME}/headless-upgrade-marker" "${WORK}/marker.expected"
+      else
+        check_native /usr/bin/gaiacpp
       fi
       ;;
     tui-rpm)
@@ -533,6 +548,9 @@ install)
       for b in gaia-cli gaia-tui; do docker exec gaia-fedora test ! -e "/usr/bin/${b}" || die "${b} is already in the container"; done
       docker exec gaia-fedora dnf install -y "/work/dl/$(basename "${rpm}")"
       for b in "$(tui_bin)" /usr/bin/gaia-agent; do docker exec gaia-fedora test -x "${b}" || die "${b} did not land"; done
+      if [ "${REQUIRES_NATIVE}" = 1 ]; then
+        [ "$(docker exec gaia-fedora /usr/bin/gaiacpp --version)" = "gaiacpp ${VERSION}" ] || die "missing or wrong gaiacpp in the RPM"
+      fi
       ;;
     install-sh)
       [ ! -e "${GAIA_HOME}" ] || die "${GAIA_HOME} exists before install: the sandbox is not fresh"
@@ -544,9 +562,10 @@ install)
       fi
       # Exactly the documented `curl ... | sh`, with the script from this checkout.
       sh <"${REPO}/installer/scripts/install.sh"
-      for f in "${GAIA_HOME}/core/gaia" "${GAIA_HOME}/bin/gaia" "${GAIA_HOME}/bin/gaia-mcp" "${GAIA_HOME}/bin/gaia-cli" "${GAIA_HOME}/bin/gaia-agent"; do
+      for f in "${GAIA_HOME}/core/gaia" "${GAIA_HOME}/bin/gaia" "${GAIA_HOME}/bin/gaia-mcp" "${GAIA_HOME}/bin/gaia-cli"; do
         [ -x "${f}" ] || die "install.sh finished but ${f} is not there"
       done
+      check_native "${GAIA_HOME}/bin/gaiacpp"
       # It installs the frozen gaia: no venv, so no Python of GAIA's on any PATH.
       [ ! -e "${GAIA_HOME}/venv" ] || die "install.sh built ${GAIA_HOME}/venv; it installs the frozen gaia"
       ;;
@@ -562,6 +581,7 @@ upgrade)
     test ! -e /usr/bin/gaia-tui || die "the upgrade left the old /usr/bin/gaia-tui behind"
   fi
   check_tui_version "${TUI_VERSION}" "${VERSION}"
+  check_native /usr/bin/gaiacpp
   cmp -s "${WORK}/marker.expected" "${GAIA_HOME}/headless-upgrade-marker" \
     || die "the upgrade lost or changed ${GAIA_HOME}/headless-upgrade-marker"
   echo "marker survived the upgrade"
@@ -624,7 +644,7 @@ uninstall)
     tui-pkg)
       # A .pkg ships no uninstaller (macOS convention); this is the documented
       # removal from installer/tui/macos/README.md.
-      sudo rm -f /usr/local/bin/gaia-cli /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent
+      sudo rm -f /usr/local/bin/gaia-cli /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent /usr/local/bin/gaiacpp
       sudo rm -rf /usr/local/share/doc/gaia-cli /usr/local/share/doc/gaia-tui
       for id in $(pkgutil --pkgs | grep '^ai\.amd\.gaia\.' || true); do sudo pkgutil --forget "${id}"; done
       ;;
@@ -641,7 +661,7 @@ uninstall)
 leftovers)
   case "${KIND}" in
     tui-pkg)
-      assert_gone /usr/local/bin/gaia-cli /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent /usr/local/share/doc/gaia-cli /usr/local/share/doc/gaia-tui
+      assert_gone /usr/local/bin/gaia-cli /usr/local/bin/gaia-tui /usr/local/bin/gaia-agent /usr/local/bin/gaiacpp /usr/local/share/doc/gaia-cli /usr/local/share/doc/gaia-tui
       [ -z "$(pkgutil --pkgs | grep '^ai\.amd\.gaia\.' || true)" ] || die "package receipts remain: $(pkgutil --pkgs | grep '^ai\.amd\.gaia\.')"
       ;;
     agent-ui-dmg)
@@ -661,10 +681,10 @@ leftovers)
       [ -z "${entries}" ] || echo "::warning::the AppImage left desktop entries: ${entries}"
       ;;
     tui-deb|tui-deb-upgrade)
-      assert_gone /usr/bin/gaia-cli /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/share/applications/gaia-tui.desktop
+      assert_gone /usr/bin/gaia-cli /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/bin/gaiacpp /usr/share/applications/gaia-tui.desktop
       ;;
     tui-rpm)
-      for p in /usr/bin/gaia-cli /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/share/applications/gaia-tui.desktop; do
+      for p in /usr/bin/gaia-cli /usr/bin/gaia-tui /usr/bin/gaia-agent /usr/bin/gaiacpp /usr/share/applications/gaia-tui.desktop; do
         docker exec gaia-fedora test ! -e "${p}" || die "left behind in the container: ${p}"
       done
       ;;
