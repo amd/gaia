@@ -150,6 +150,38 @@ describe('a turn that failed because the memory file is damaged', () => {
     });
 });
 
+describe('a failure on a local model that its server log cannot explain', () => {
+    const DAMAGED = "GAIA's memory file is damaged: C:\\Users\\you\\.gaia\\memory.db. Nothing was changed. "
+        + 'Open Memory and press Repair memory to set it aside and keep the memories that can still be read.';
+    const FULL = "The disk is full (C:), so GAIA couldn't save this; free some space on it and you can carry on.";
+    const local = { model: { remote: false } } as Message['turnSummary'];
+    const buttons = (container: HTMLElement) => [...container.querySelectorAll('.msg-try-again')].map((b) => b.textContent);
+    const renderLocal = (content: string, failure?: string) => render(
+        <MessageBubble message={{ ...baseMessage, content, failed: true, failure, turnSummary: local }} onTryAgain={() => {}} />,
+    ).container;
+    afterEach(() => useChatStore.setState({ locale: 'en' }));
+
+    it('offers Try again alone when the disk is full, also in another language', () => {
+        const english = renderLocal(FULL, 'disk_full');
+        expect(buttons(english)).toEqual(['Try again']);
+        expect(english.textContent).toContain(FULL);
+        useChatStore.setState({ locale: 'de' });
+        const said = 'Der Datenträger ist voll (C:), daher konnte GAIA das nicht speichern.';
+        expect(buttons(renderLocal(said, 'disk_full'))).toEqual(['Erneut versuchen']);
+    });
+
+    it('offers Try again and Open Memory when the memory file is damaged', () => {
+        const container = renderLocal(DAMAGED);
+        expect(buttons(container)).toEqual(['Try again', 'Open Memory']);
+        expect(container.textContent).toContain("GAIA's memory file is damaged");
+        expect(container.textContent).not.toContain('The disk is full');
+    });
+
+    it('still offers the server log for a model failure', () => {
+        expect(buttons(renderLocal('Something odd happened.'))).toContain('Model server log');
+    });
+});
+
 describe('a turn that failed because the model server is down', () => {
     afterEach(() => useChatStore.setState({ locale: 'en' }));
 
@@ -209,6 +241,9 @@ describe('retryWontHelp', () => {
         expect(retryWontHelp("`fireworks.nope` isn't available on Fireworks AI (HTTP 404): it isn't deployed there. Trying again won't help.")).toBe(true);
         expect(retryWontHelp(WORDED)).toBe(true);
         expect(retryWontHelp('Model \'nope\' was not found.')).toBe(true);
+        expect(retryWontHelp("Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model from the model menu next to the Send button.")).toBe(true);
+        expect(retryWontHelp("Fireworks AI refused this request for flux-pro: your account may not have access to it, or its content filter blocked the message. Resending it is refused again; reword the message if it may have been filtered.")).toBe(true);
+        expect(describeFailedTurn("Fireworks AI doesn't offer gpt-oss-120b any more.").sections).toEqual(['model']);
     });
 
     it('keeps Try again for a fixable failure, whose fix is named in its text', () => {
@@ -219,6 +254,7 @@ describe('retryWontHelp', () => {
 
     it('keeps Try again for a transient failure, including after partial output', () => {
         expect(retryWontHelp('The model service is busy (HTTP 429). Send the message again once the service is back.')).toBe(false);
+        expect(retryWontHelp('Fireworks AI is over its rate limit for gpt-oss-120b, so try again shortly.')).toBe(false);
         expect(retryWontHelp('Here is a partial answer.\n\nThe model stopped responding at step 2, so this request is unfinished. Send the message again once the service is back.')).toBe(false);
         expect(retryWontHelp('Not enough free memory to load Gemma-4-E4B-it-GGUF with a 32,768-token window: needs about 7.8 GB and only 6.0 GB is free. Close apps that use a lot of memory, then try again.')).toBe(false);
     });

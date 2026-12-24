@@ -191,12 +191,13 @@ than ending on a question.
 gaia -p "Summarize README.md in three bullets"
 gaia -p "Reply with exactly: pong" --model amd.DeepSeek-V4.1-Flash
 echo "List the Python files here" | gaia -p --output-format json
+cat build.log | gaia -p "What went wrong?"
 gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 ```
 
 | Flag | Description |
 |------|-------------|
-| `-p`, `--print [prompt]` | The prompt. With no text after it, the prompt is read from stdin; an empty stdin or an interactive terminal is an error |
+| `-p`, `--print [prompt]` | The prompt. With no text after it, the prompt is read from stdin; an empty stdin or an interactive terminal is an error. On `gaiacpp`, text piped in beside a prompt or `--prompt-file` [goes to the model with it](/cpp/gaia-agent#piping-text-in); an open pipe with nothing on it is waited on for up to 3 seconds. The Python agent reads stdin only when there is no prompt |
 | `--model <id>` | Model to run (local or cloud, e.g. `amd.DeepSeek-V4.1-Flash`), or `hybrid` to pick a cheap or strong model for the turn ([Hybrid model](/guides/llm-gateway#hybrid-model)). Default: the model the Agent UI and TUI reopen on (`last_model`), else `default_model` from `gaia config`, else the agent's own default. A local model that is not downloaded is downloaded first, once you confirm it (see Model download above), including one added with `gaia model add` |
 | `--yes`, `-y` | Download the run's model without asking when it is not downloaded yet. Needed where nobody can answer the question: a script, a piped prompt, redirected stderr |
 | `--output-format text\|json\|stream-json` | `text` (default) prints the answer alone; `json` prints one JSON object (below); `stream-json` prints one JSON line per step as the run happens, then that same object as the last line (below) |
@@ -575,7 +576,7 @@ canonical choices list):
 A bare `gaia init` runs the `gaia` profile: Lemonade, the chat model, the RAG/memory
 embedder, and the flagship [GAIA agent](/guides/gaia) itself, installed from GAIA's download server if it is missing. When `gaiacpp` is the agent program (the default on Windows x64, Linux x64 and Apple-silicon macOS), it downloads `gaiacpp` from this GAIA release too, checked against the release's SHA-256 list. It does
 **not** install the terminal UI (`gaia-cli`) — get that with `npx @amd-gaia/gaia`, which
-fetches and verifies both binaries with no Python required.
+fetches and verifies the terminal UI and the agent GAIA starts on this PC.
 
 If the download server cannot be reached, `gaia init` still finishes the other steps, then
 reports the setup incomplete and exits `1`, naming the URL and the error. Fix the
@@ -2129,7 +2130,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `embedding_device` | (unset) | Where every chat embeds documents and memory: `gpu`, or unset for the GPU (`auto` unsets it). The NPU isn't accepted: its embedder's search isn't reliable yet. Set in the Agent UI under **Settings → Memory**. Changing it re-embeds stored memory |
 | `default_device` | `gpu` | Default inference device (`cpu` / `gpu` / `npu`) for commands that load without naming a model. A model always runs on the device it was built for |
 | `context_sizes` | _(empty)_ | Context window per local model, set in the Agent UI under **Settings → Models → Agent** (`gaia config set` refuses it). A model not listed gets GAIA's automatic size; `GAIA_CTX_SIZE` overrides it |
-| `max_context_tokens` | `0` | Largest window GAIA gives any model on its own: a local model's automatic size and the window a cloud chat's history and documents are fitted to. `0` is no cap, so each model gets its full window where memory allows; otherwise 8,192–16,777,216. Never takes a local model below its smallest window (`gaia config set` lists the models that keep theirs). A `context_sizes` entry and `GAIA_CTX_SIZE` win over it. Also in the Agent UI under **Settings → Models → Agent → Context cap** |
+| `max_context_tokens` | `0` | Largest window GAIA gives any model on its own: a local model's automatic size and the window a cloud chat's history and documents are fitted to. `0` is no cap, so each model gets its full window where memory allows; otherwise 8,192–16,777,216. Never takes a local model below its smallest window (`gaia config set` lists the models that keep theirs). `gaiacpp` also keeps to it on a model already loaded with a larger window. A `context_sizes` entry and `GAIA_CTX_SIZE` win over it. Also in the Agent UI under **Settings → Models → Agent → Context cap** |
 | `thinking_levels` | _(empty)_ | How hard a local model thinks before it answers, per model, set in the Agent UI under **Settings → Models → Agent** (`gaia config set` refuses it). Offered only for models that take a level; a model not listed thinks as it does by default |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
 | `developer_mode` | `false` | Let GAIA work on its own source: the flagship loads its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks, on `gaiapy`. Also the **Developer mode** switch in the Agent UI and `/developer` in the terminal UI. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it |
@@ -3796,8 +3797,11 @@ also sends them to your DM. What neither has delivered yet waits in
 `~/.gaia/automations/outbox.json` (shown by `list`; removing or pausing its automation
 drops it, as does `remove "waiting:<id>"`), and with no daemon running the app or the
 bridge runs them itself. Ask GAIA in plain words ("remind
-me at 5pm", "alert me if main breaks", "what are you watching?") and it uses
-these commands through the `automations` skill, asking before every change.
+me at 5pm", "alert me if main breaks", "what are you watching?") and it sets
+them up, asking before every change. One asked for in a chat arrives in that chat
+when the default agent (`gaiacpp`) makes it with its own tools. One made with these
+commands, as the Python agent does, belongs to no chat and arrives in
+**Notifications**.
 
 ```bash
 gaia automation add --name "Stretch" --at 10m --say "Time to stretch"
@@ -4927,7 +4931,7 @@ gaia engineering --developer-mode {setup,connect,share,fix,status,append,approve
 | `gaia engineering setup` | Prepare the cached source repository used for worktrees |
 | `gaia engineering connect <claude\|codex>` | Write a private MCP pairing configuration for the chosen coding app |
 | `gaia engineering share <claude\|codex> --summary <text> --context-file <path>` | Review and share an explicit, consent-gated context snapshot |
-| `gaia engineering fix "<problem>" [--coder gaia\|claude-code] [--model <id>] [--repo <path>] [--worktrees-dir <path>] [--time-limit <s>] [--json]` | Make a git worktree from the commit this GAIA runs (under `~/gaia-fixes`) and run a coding agent on the problem inside it: with no `--coder`, the coder chosen on the Developer screen (`developer_coder` in `~/.gaia/config.json`; GAIA on `fireworks.deepseek-v4p1-flash` unless changed), or `claude -p` with `--coder claude-code`. Prints the branch, the folder and the files changed, and applies nothing to the running GAIA. The coder runs with full access (your permissions, its own tool calls approved, test runners allowed) and is told to stay in that folder and not to commit or push, so review the branch before merging it. Needs a source checkout (or `--repo`) and developer mode, which the saved switch also satisfies |
+| `gaia engineering fix "<problem>" [--coder gaia\|claude-code] [--model <id>] [--repo <path>] [--worktrees-dir <path>] [--time-limit <s>] [--json]` | Make a git worktree from the commit this GAIA runs (under `~/gaia-fixes`) and run a coding agent on the problem inside it: with no `--coder`, the coder chosen on the Developer screen (`developer_coder` in `~/.gaia/config.json`; GAIA on `fireworks.deepseek-v4p1-flash-1214` unless changed), or `claude -p` with `--coder claude-code`. Prints the branch, the folder and the files changed, and applies nothing to the running GAIA. The coder runs with full access (your permissions, its own tool calls approved, test runners allowed) and is told to stay in that folder and not to commit or push, so review the branch before merging it. Needs a source checkout (or `--repo`) and developer mode, which the saved switch also satisfies |
 | `gaia engineering status <job_id>` | Show a shared job's diagnosis, approval and preview state |
 | `gaia engineering append <job_id> --context-file <path>` | Append follow-up feedback to an existing job |
 | `gaia engineering approve-code <job_id>` | Approve the code scope for the displayed diagnosis revision |

@@ -165,7 +165,7 @@ func (m ChatModel) runStartupModel() (tea.Model, tea.Cmd) {
 		detail = next.messages[n-1].Content
 		next.messages = next.messages[:n-1]
 	}
-	next.startup.reason = startupFailureReason(next.startup.provider, detail)
+	next.startup.reason = startupFailureReason(next.startup.provider, next.startup.model, detail)
 	return next.startupRefused()
 }
 
@@ -272,12 +272,15 @@ func startupFailureLine(s startupModel) string {
 }
 
 // startupFailureReason turns the agent's refusal into a clause a user can act on.
-func startupFailureReason(provider, detail string) string {
+func startupFailureReason(provider, model, detail string) string {
 	switch {
 	case strings.Contains(detail, "not reachable"):
 		return "the Lemonade server is not answering"
 	case strings.Contains(detail, "Unknown Lemonade model"):
 		if provider == "" || provider == "local" {
+			if lemonade.CouldBeCloudID(model) {
+				return lemonade.NotFoundReason
+			}
 			return "it is not downloaded"
 		}
 		return lemonade.Label(provider) + " does not list it — the key may be missing or the provider is not connected"

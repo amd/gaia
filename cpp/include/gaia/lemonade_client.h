@@ -312,6 +312,9 @@ public:
     /// @throws std::runtime_error if load fails
     void ensureModelLoaded(const std::string& modelName = "", int ctxSize = -1);
 
+    /// Whether ensureModelLoaded() would reload a local model loaded at `loadedCtx` to serve `ctxSize`.
+    bool wouldReload(int loadedCtx, int ctxSize) const;
+
     /// Validate that the server context window is large enough for the given token count.
     /// Returns {true, ""} on success or when server is unreachable (non-blocking).
     /// Mirrors Python validate_context_size().
@@ -341,7 +344,8 @@ public:
     ///                     counts; keep-alive lines and empty events are not. A reply
     ///                     that keeps producing runs as long as it needs.
     /// @throws std::runtime_error on HTTP or connection error, a reply that stops
-    ///         producing, or one over maxReplyBytes()
+    ///         producing, one that ends with neither a finish_reason nor [DONE],
+    ///         or one over maxReplyBytes()
     std::string chatCompletionsStreaming(const json& requestBody,
                                          StreamCallback onToken,
                                          int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
@@ -380,9 +384,13 @@ public:
         if (pollIntervalMs > 0) unloadSettlePollMs_ = pollIntervalMs;
     }
     /// The server is the user's own (GAIA's saved `external` choice): a model loaded there
-    /// keeps the window its owner gave it and is never reloaded, whatever that window is.
+    /// keeps the window its owner gave it and is never reloaded, unless that window is known and
+    /// below `reloadBelow`.
     bool usersServer() const { return usersServer_; }
-    void setUsersServer(bool users) { usersServer_ = users; }
+    void setUsersServer(bool users, int reloadBelow = 0) {
+        usersServer_ = users;
+        reloadBelowWindow_ = reloadBelow;
+    }
 
     bool debug() const { return debug_; }
     void setDebug(bool d) { debug_ = d; http_.setDebug(d); }
@@ -448,6 +456,7 @@ private:
     std::string model_;
     int contextSize_ = 0;
     bool usersServer_ = false;
+    int reloadBelowWindow_ = 0;
     std::string loadedRecipe_;
     std::string recipeModel_;
     std::string slotModel_;

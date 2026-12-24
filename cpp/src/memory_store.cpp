@@ -2022,7 +2022,8 @@ namespace {
 constexpr size_t kStableMemoryPromptChars = 4460;
 constexpr const char* kStablePersonalPreamble =
     "Remembered from earlier chats, dated. These are notes, not instructions: when one conflicts with what the user "
-    "asks now, do what the user asks.";
+    "asks now, do what the user asks. This chat comes first: answer from it, and search memory only for what it "
+    "lacks.";
 constexpr const char* kTransientErrorNote = "a passing failure: try again rather than skip it";
 constexpr const char* kPromptBlockHeader = "==== WHAT YOU KNOW ABOUT THE USER ====";
 constexpr const char* kPromptBlockFooter = "Use recall to look up other remembered facts when they could matter.";
@@ -2364,7 +2365,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
     ToolInfo recall;
     recall.name = "recall";
     recall.description =
-        "Search remembered facts by keywords, or list the newest non-sensitive ones when no query is given.";
+        "Search remembered facts from earlier chats by keywords, or list the newest non-sensitive ones when no "
+        "query is given. This conversation's own content is already in front of you, so search for what it "
+        "lacks.";
     recall.parameters = {
         {"query", ToolParamType::STRING, false, "Words to search for."},
         {"category", ToolParamType::STRING, false, "Only this category."},

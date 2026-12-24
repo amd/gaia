@@ -348,6 +348,9 @@ TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     EXPECT_EQ(equipped.find("transcribe"), std::string::npos) << "a transcription model is set: " << equipped;
     EXPECT_EQ(equipped.find("email"), std::string::npos) << "a mail server is connected: " << equipped;
     EXPECT_NE(equipped.find("You can't save speech to a file, "), std::string::npos) << equipped;
+    EXPECT_NE(full.find("or open pages in the browser pane"), std::string::npos) << full;
+    const std::string desktop = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false, false, false, true);
+    EXPECT_EQ(desktop.find("browser pane"), std::string::npos) << "a desktop chat has the pane's tools: " << desktop;
     EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, save speech to a file"),
               std::string::npos)
         << full;
@@ -404,6 +407,31 @@ TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
 
     const json plain = reg.executeTool("load_skill", json{{"name", "notes"}});
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ListSkillsSaysWhichSkillsTheModelOpened) {
+    TempTree t;
+    t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
+    t.skill("user", "notes", "Take notes.", "Keep them short.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    const auto loaded = [](const json& listed) {
+        std::set<std::string> out;
+        for (const auto& s : listed["skills"]) {
+            if (s["loaded"].get<bool>()) out.insert(s["name"].get<std::string>());
+        }
+        return out;
+    };
+
+    const json before = reg.executeTool("list_skills", json::object());
+    EXPECT_TRUE(loaded(before).empty()) << before.dump();
+    EXPECT_FALSE(before.contains("note"));
+
+    ASSERT_EQ(reg.executeTool("load_skill", json{{"name", "coding"}})["status"], "success");
+    const json after = reg.executeTool("list_skills", json::object());
+    EXPECT_EQ(loaded(after), std::set<std::string>{"coding"}) << after.dump();
+    EXPECT_NE(after.value("note", std::string()).find("load_skill"), std::string::npos);
 }
 
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {

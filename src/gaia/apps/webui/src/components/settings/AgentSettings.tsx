@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect, useState } from 'react';
-import * as api from '../../services/api';
+import { lastModels, readModels } from '../../services/modelReads';
 import { useT } from '../../i18n/useT';
 import { sameModelId, useModelStore } from '../../stores/modelStore';
 import { log } from '../../utils/logger';
@@ -22,8 +22,10 @@ export function AgentSettings() {
     useEffect(() => {
         if (!provider || !model) return;
         let live = true;
-        api.listProviderModels(provider)
-            .then((r) => { if (live) setRow(r.models.find((m) => sameModelId(model, m.id)) ?? null); })
+        const show = (models: ProviderModel[]) => setRow(models.find((m) => sameModelId(model, m.id)) ?? null);
+        show(lastModels(provider)?.models ?? []);
+        readModels(provider, true)
+            .then((r) => { if (live) show(r.models); })
             .catch((err) => log.ui.warn('Could not read the model in use from its provider list', err));
         return () => { live = false; };
     }, [provider, model]);

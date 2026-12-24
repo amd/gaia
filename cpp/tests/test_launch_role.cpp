@@ -153,6 +153,42 @@ TEST(LaunchRole, TheAlwaysOnSkillsAndTheNamedSetReachTheModelOnEveryTurn) {
     }
 }
 
+namespace {
+
+std::set<std::string> toolsSent(const std::vector<std::string>& flagAllowed,
+                                const std::vector<std::string>& flagDisallowed = {}) {
+    Home home;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, optionsFor(home));
+    agent.applyLaunchConfig(flagDisallowed, "", nullptr, flagAllowed);
+    agent.processQuery("Hello there.");
+    std::set<std::string> names;
+    const json sent = json::parse(mock.receivedBodies().at(0));
+    for (const json& tool : sent.value("tools", json::array())) {
+        names.insert(tool.at("function").at("name").get<std::string>());
+    }
+    return names;
+}
+
+}  // namespace
+
+// A tool found only through search_tools was hidden from an agent that had no search_tools.
+TEST(LaunchRole, EveryToolAnAllowListNamesIsOfferedToTheModel) {
+    using Names = std::set<std::string>;
+    EXPECT_EQ(toolsSent({"get_system_info", "file_read", "file_search"}),
+              (Names{"get_system_info", "file_read", "file_search"}));
+    EXPECT_EQ(toolsSent({"get_system_*"}), Names{"get_system_info"}) << "a glob, with no way to find the rest";
+    EXPECT_EQ(toolsSent({"get_system_info", "search_tools", "call_tool"}),
+              (Names{"get_system_info", "search_tools", "call_tool"}));
+    const Names all = toolsSent({"*"});
+    EXPECT_TRUE(all.count("search_tools"));
+    EXPECT_FALSE(all.count("get_system_info")) << "a glob over everything still keeps the prompt short";
+    EXPECT_TRUE(toolsSent({}, {"search_tools"}).count("get_system_info"));
+}
+
 TEST(LaunchRole, WithNoSetNamedTheManifestsDefaultLoads) {
     Home home;
     bench::MockLlmServer mock;

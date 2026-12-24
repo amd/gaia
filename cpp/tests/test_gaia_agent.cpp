@@ -566,13 +566,15 @@ TEST(GaiaAgentTest, AReadThatPrintsItsExitStatusRunsWithoutACard) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell";
     Workdir w;
     bench::MockLlmServer mock;
-    GaiaAgent agent(cfgFor(mock), optionsFor(w));
     int asked = 0;
-    agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
-        ++asked;
-        return ToolConfirmResult::DENY;
-    });
-    const auto run = [&agent](const char* command) {
+    // A new agent each time: after a no, one agent refuses related commands without asking again.
+    const auto run = [&](const char* command) {
+        asked = 0;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::DENY;
+        });
         return agent.toolRegistry().executeTool("bash_execute", json{{"command", command}});
     };
     for (const char* read : {"ls missing; echo \"exit=$?\"", "ls missing 2>/dev/null; echo \"exit=$?\""}) {
@@ -580,16 +582,15 @@ TEST(GaiaAgentTest, AReadThatPrintsItsExitStatusRunsWithoutACard) {
         EXPECT_EQ(asked, 0) << read;
         EXPECT_NE(r.value("stdout", "").find("exit="), std::string::npos) << read << ": " << r.dump();
     }
+    for (const char* write : {"ls missing; echo $? > status.txt", "mkdir made; echo $?"}) {
+        const json r = run(write);
+        EXPECT_EQ(asked, 1) << write << ": " << r.dump();
+        EXPECT_NE(r.value("status", ""), "success") << write << ": " << r.dump();
+    }
     // Asked about, or refused with no card: which one depends on the system's own folders.
     for (const char* other : {"ls missing; echo \"$HOME\"", "cat /etc/hosts; echo $?"}) {
         const json r = run(other);
         EXPECT_NE(r.value("status", ""), "success") << other << ": " << r.dump();
-    }
-    for (const char* write : {"ls missing; echo $? > status.txt", "mkdir made; echo $?"}) {
-        const int before = asked;
-        const json r = run(write);
-        EXPECT_EQ(asked, before + 1) << write << ": " << r.dump();
-        EXPECT_NE(r.value("status", ""), "success") << write << ": " << r.dump();
     }
     EXPECT_FALSE(fs::exists(w.path / "status.txt"));
     EXPECT_FALSE(fs::exists(w.path / "made"));
@@ -2302,6 +2303,41 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     }
     // A reminder the user didn't ask for this turn isn't checked.
     EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("What is on my list?", "Your reminder is set for 5pm.", {}));
+
+    // One made with the `gaia automation` command counts, once it worked.
+    const auto shell = [](const std::string& command, int exitCode, const std::string& printed) {
+        const json out = {{"exit_code", exitCode}, {"stdout", printed}, {"stderr", ""}, {"timed_out", false}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, out.dump(), exitCode == 0};
+    };
+    const std::string claim = "I've set a reminder for you to call Sam tomorrow at 5pm.";
+    const std::string add = R"(gaia automation add --name "Call Sam" --at "tomorrow 5pm" --say "Call Sam!")";
+    const std::string done = "Reminder 'Call Sam' (id 3f2a91bc) set for Wed 24 Dec 17:00. It arrives in the GAIA desktop app.\n";
+    for (const GaiaAgent::CallSeen& worked :
+         {shell(add, 0, done), shell("cd /work && " + add + " 2>&1", 0, "\r\n" + done),
+          shell(R"("C:\Program Files\GAIA\gaia.exe" automation add --name "Call Sam" --at 5pm --say "Call Sam")", 0, done),
+          shell(add + " && gaia automation list", 0, done + "[]\n"),
+          shell(R"(gaia automation add --name "Sam's call" --at 5pm --say x)", 0,
+                "Reminder \"Sam's call\" (id 3f2a91bc) set for 17:00.\n"),
+          shell(R"(gaia automation add --name "Call Sam" --every 1d --at 5pm --prompt "Reply with only: Call Sam")", 0,
+                "Summary 'Call Sam' (id 3f2a91bc): every 1d, first at 17:00.\n"),
+          shell(R"(gaia automation edit "Call Sam" --at "tomorrow 5pm")", 0, "Updated 'Call Sam': {\"id\": \"3f2a91bc\"}\n")}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {worked})) << worked.args.dump();
+    }
+    GaiaAgent::CallSeen timedOut = shell(add, 0, done);
+    timedOut.output = json{{"exit_code", 0}, {"stdout", done}, {"timed_out", true}}.dump();
+    GaiaAgent::CallSeen refused = shell(add, 0, "");
+    refused.output = R"({"error":"The user denied it.","executed":false})";
+    for (const GaiaAgent::CallSeen& notMade :
+         {shell(add, 2, "--say is for a one-time reminder (--at).\n"), shell(add + " || true", 0, "The name is taken.\n"),
+          shell(add, 1, done), timedOut, refused, shell("gaia automation add --help", 0, "usage: gaia automation add\n"),
+          shell("gaia automation list", 0, R"([{"id": "3f2a91bc", "name": "Call Sam"}])"),
+          shell("gaia automation remove \"Call Sam\"", 0, "Removed 'Call Sam'.\n"),
+          shell("echo '" + add + "'; echo \"" + "Reminder 'Call Sam' (id 1) set\"", 0, done),
+          shell("echo " + add, 0, done), shell("echo \"x; gaia automation add y\"", 0, done),
+          shell("grep -r 'gaia automation add' notes.md", 0, done), shell("cat log.txt # gaia automation add", 0, done),
+          shell("cat <<'EOF'\n" + add + "\n" + done + "EOF", 0, done), shell("cat log.txt", 0, done)}) {
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {notMade}).value_or(""), gap) << notMade.args.dump();
+    }
 
     // In a turn: the claim goes back once, and a second false claim is flagged in the answer.
     Workdir w;
@@ -4112,6 +4148,22 @@ TEST(GaiaAgentTest, AScriptOnASmallCsvNotYetReadIsNamed) {
               "sales.csv")
         << "a script still works on it";
     fs::remove_all(dir);
+}
+
+TEST(GaiaAgentTest, ATableTheUserSavedJustBeforeAskingIsStillSentToFileRead) {
+    Workdir w;
+    const fs::path table = w.path / "sales.csv";
+    std::ofstream(table) << "region,revenue\nNorth,5\n";
+    const auto second = std::chrono::floor<std::chrono::seconds>(fs::file_time_type::clock::now());
+    const fs::file_time_type saved = second + std::chrono::milliseconds(500);
+    fs::last_write_time(table, saved);
+    if (fs::last_write_time(table) != saved) GTEST_SKIP() << "this build or drive keeps no fractions of a second";
+    const std::string sum = "awk -F, '{s+=$2} END {print s}' sales.csv";
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved + std::chrono::milliseconds(20)), "sales.csv");
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "") << "written this turn";
+    // A whole second may be a coarse drive's rounding of a later write.
+    fs::last_write_time(table, second);
+    EXPECT_EQ(GaiaAgent::unreadTable(sum, {}, {w.path.u8string()}, saved), "");
 }
 
 TEST(GaiaAgentTest, ATableWrittenThisTurnIsNotSentToFileRead) {
@@ -6114,6 +6166,26 @@ TEST(GaiaAgentTest, ImageReadingOffLeavesOutAnalyzeImageAndRefusesACallWithWhere
     EXPECT_NE(why.find("Settings \xE2\x80\xBA Abilities"), std::string::npos) << why;
     EXPECT_NE(why.find("/features"), std::string::npos) << why;
     EXPECT_EQ(mock.receivedBodies().size(), 1u) << "a refused call never reaches a model";
+}
+
+TEST(GaiaAgentTest, WithHelpersOffTheModelIsToldSoItCanTellTheUser) {
+    for (const int helpers : {0, 2}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Done."));
+        GaiaAgent::Options o = optionsFor(w);
+        o.maxHelpers = helpers;
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "Qwen3-30B-A3B-GGUF";
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("Use two helpers to read both files.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 1u);
+        EXPECT_EQ(advertisedToolNames(bodies[0]).count("delegate_task"), helpers ? 1u : 0u);
+        const std::string system = systemMessageText(bodies[0]);
+        EXPECT_EQ(system.find("Helper agents are off for this run") != std::string::npos, helpers == 0) << system;
+    }
 }
 
 TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {

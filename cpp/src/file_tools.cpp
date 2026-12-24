@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1720,8 +1721,16 @@ fs::path homeFolder() {
     return home.empty() ? fs::path() : fs::u8path(home);
 }
 
+// GAIA's documents folder is where chats save by default, and sits in the hidden ~/.gaia: judged from there down.
 bool hiddenPart(const fs::path& p) {
-    for (const auto& part : p) {
+    fs::path judged = p;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome()}) {
+        bool same = false;
+        const std::string below =
+            home.empty() ? "" : partBelow(foldedKey(p), foldedKey(fs::u8path(home) / "documents"), same);
+        if (!below.empty()) judged = fs::u8path(below);
+    }
+    for (const auto& part : judged) {
         const std::string name = part.u8string();
         if (name.size() > 1 && name[0] == '.' && name != "..") return true;
     }
@@ -1961,6 +1970,7 @@ json FileIOTools::doFileWrite(const json& args) {
             tracker.forget(path);
         }
 
+        beforeFileChange(path, "file_write");
         // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
         if (filePath.has_parent_path()) {
@@ -2166,6 +2176,7 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        beforeFileChange(path, "file_edit");
         const std::string writeError = replaceFileContents(path, content);
         if (!writeError.empty()) return json{{"error", writeError}};
 
@@ -2411,6 +2422,9 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // Rules governing the root are resolved up front; each subdirectory's
         // own .gitignore is folded in as the walk reaches it. Rules are scoped
         // to their own directory, so a nested file cannot affect a sibling.
+        if (isUndoStore(walkDir.u8string())) {
+            return json{{"error", walkDir.u8string() + " holds GAIA's own copies for undo, which are never searched."}};
+        }
         GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
 
         std::error_code rootEc;
@@ -2460,7 +2474,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 // .git is never interesting and is huge; it is pruned always
                 // and is not counted as an ignore-rule skip, or the counter
                 // would be non-zero on every repository and say nothing.
-                if (filename == ".git") {
+                if (filename == ".git" || (filename == "snapshots" && isUndoStore(entryPath.u8string()))) {
                     it.disable_recursion_pending();
                     continue;
                 }
