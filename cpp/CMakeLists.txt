@@ -932,6 +932,10 @@ if(GAIA_BUILD_TESTS)
 
     include(GoogleTest)
     gtest_discover_tests(tests_mock)
+    if(WIN32)
+        set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/windows_shell_tests.cmake")
+    endif()
 
     # A build without the voice rules must stop, never ship a gaiacpp without them.
     add_test(NAME GaiaVoiceEmbed.AMissingFileStopsTheBuild

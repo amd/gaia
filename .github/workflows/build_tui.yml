@@ -276,6 +276,10 @@ jobs:
       # streaming, the loopback control API, daemon polling — so this is where
       # its real bugs are.
       - name: Run tests (race)
+        # An inherited override must not mask a test's simulated installation.
+        # Keep incidental state out of the build user's real home too.
+        env:
+          GAIA_HOME: ${{ runner.temp }}/tui-gaia-home
         run: go test ./... -v -count=1 -race -timeout=15m
 
       - name: Vet

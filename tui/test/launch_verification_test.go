@@ -138,6 +138,7 @@ func isolateGaiaHome(t *testing.T) {
 	t.Helper()
 	buildBinaries(t)
 	home := t.TempDir()
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	// GOMODCACHE/GOCACHE default to $HOME on Linux. Pin them to where they

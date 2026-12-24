@@ -14,6 +14,7 @@ import (
 func TestANamedAgentThatIsMissingStopsTheLaunch(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	home := t.TempDir()
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Chdir(t.TempDir())
@@ -38,6 +39,7 @@ func TestANamedAgentThatIsMissingStopsTheLaunch(t *testing.T) {
 func TestTheAgentProgramOverrideOnlyAppliesToTheFlagship(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	home := t.TempDir()
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Chdir(t.TempDir())

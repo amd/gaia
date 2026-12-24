@@ -28,7 +28,7 @@ func TestNonFlagshipTransportsRejectFullAccessBeforeReadiness(t *testing.T) {
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home)
+		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "GAIA_HOME=")
 		output, err := cmd.CombinedOutput()
 		cancel()
 		if err == nil || !strings.Contains(string(output), "--full-access is not supported") {
@@ -55,7 +55,7 @@ func TestTheRetiredBypassFlagNamesTheNewOne(t *testing.T) {
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		cmd := exec.CommandContext(ctx, bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home)
+		cmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "GAIA_HOME=")
 		output, err := cmd.CombinedOutput()
 		cancel()
 		if err == nil || !strings.Contains(string(output), "renamed to --full-access") {
