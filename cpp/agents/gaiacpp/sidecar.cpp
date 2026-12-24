@@ -635,7 +635,15 @@ struct ModelServer {
     std::string apiKey;
     ServerOrigin origin;
     std::string embeddingModel;
-    bool usersServer = false;  // the user's own Lemonade (isUsersServer): its models are never reloaded
+    bool usersServer = false;  // a saved external server is never resized
+    bool shared = false;       // a named server may belong to another application
+
+    void configure(AgentConfig& cfg, int requestedWindow) const {
+        cfg.baseUrl = baseUrl;
+        cfg.apiKey = apiKey;
+        cfg.usersServer = usersServer || shared;
+        cfg.reloadBelowWindow = shared ? (requestedWindow > 0 ? requestedWindow : kSmallestSharedWindow) : 0;
+    }
 };
 
 // Embedding sends every passage, even those never quoted in the chat. Only
@@ -1002,6 +1010,7 @@ private:
         }
         m.apiKey = keyForNamedServer(own, m.baseUrl, lemonadeKey_, m.origin);
         m.usersServer = isUsersServer(m.baseUrl);
+        m.shared = !named.empty() && !m.usersServer && isSharedLemonade(m.baseUrl, own);
         return m;
     }
 
@@ -1046,23 +1055,21 @@ private:
         }));
     }
 
-    void ensureAgent(Session& s, const ModelServer& server, bool questions) {
+    void ensureAgent(Session& s, const ModelServer& server, bool questions, int turnWindow) {
         const std::set<std::string> roots = s.effectiveRoots();
+        const int requestedWindow = turnWindow > 0 ? turnWindow : opts_.ctxSize;
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
         if (s.agent && s.questions == questions && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
             AgentConfig cfg = s.agent->config();
-            cfg.baseUrl = server.baseUrl;
-            cfg.usersServer = server.usersServer;
-            cfg.apiKey = server.apiKey;
+            server.configure(cfg, requestedWindow);
             s.agent->setConfig(cfg);
             return;
         }
         AgentConfig cfg;
-        cfg.baseUrl = server.baseUrl;
-        cfg.usersServer = server.usersServer;
+        server.configure(cfg, requestedWindow);
         cfg.modelId = defaultModel();
         cfg.contextSize = opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize;
         cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
@@ -1076,7 +1083,6 @@ private:
         cfg.resendReasoning = opts_.resendReasoning;
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
-        cfg.apiKey = server.apiKey;
         if (!opts_.featureTier.empty()) cfg.featureTier = opts_.featureTier;
         cfg.skillManifest = opts_.skillManifest;
         cfg.skillSet = opts_.skillSet;
@@ -2547,7 +2553,7 @@ private:
                         const std::string folder = chatFolder(*s, workdir);
                         if (!folder.empty()) fs::current_path(folder, moveEc);
                     }
-                    ensureAgent(*s, server, run->canAsk);
+                    ensureAgent(*s, server, run->canAsk, ctxSize);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
                         if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file", "search_documentation"});

@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -582,6 +583,16 @@ TEST(HistoryFolding, TurnsDroppedWithoutASummaryLeaveTheModelANote) {
     EXPECT_EQ(request.find("4719"), std::string::npos) << "the turn that held it is gone";
 }
 
+TEST(HistoryFolding, DisablingSummariesStillWarnsWhenTheNewQuestionAloneCannotFit) {
+    Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
+    rig.turn("First turn.");
+    rig.turn(filler(2, 64000));
+    EXPECT_TRUE(std::any_of(rig.warnings.begin(), rig.warnings.end(), [](const auto& warning) {
+        return warning.find("This request is about") != std::string::npos;
+    }));
+    EXPECT_EQ(summaryCalls(rig.mock), 0u);
+}
+
 TEST(HistoryFolding, NothingDroppedMeansNoNote) {
     Rig rig([](AgentConfig& cfg) { cfg.historyCompaction = false; });
     rig.turn("My locker code is 4719.");
@@ -685,10 +696,21 @@ TEST(HistoryFolding, AWindowTheInstructionsNearlyFillKeepsAnsweringShortMessages
     HostChat host{rig};
     for (int i = 1; i <= 12; ++i) {
         host.turn(filler(i, 600));
-        EXPECT_LE(lastTurnBytes(rig.mock) / 4, 16384u - 1024u) << "turn " << i << " leaves no reply room";
+        const auto request = json::parse(rig.mock.receivedBodies().back());
+        const auto reply = request.at("max_tokens").get<size_t>();
+        EXPECT_GE(reply, 1024u);
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4 + reply, 16384u) << "turn " << i << " overcommits the window";
     }
     EXPECT_EQ(summaryCalls(rig.mock), 0u);
-    EXPECT_EQ(rig.warnings.size(), 1u) << "the user is told once";
+    // Once for the dropped history, once per request for the tool schemas
+    // that do not fit even at the minimum reply size.
+    EXPECT_EQ(std::count_if(rig.warnings.begin(), rig.warnings.end(), [](const auto& warning) {
+        return warning.find("no longer sent to the model") != std::string::npos;
+    }), 1);
+    EXPECT_EQ(std::count_if(rig.warnings.begin(), rig.warnings.end(), [](const auto& warning) {
+        return warning.find("This request is about") != std::string::npos;
+    }), 12);
+    EXPECT_EQ(rig.warnings.size(), 13u);
 }
 
 TEST(HistoryFolding, ASummaryFromALargerWindowDoesNotFillASmallOne) {
@@ -707,7 +729,10 @@ TEST(HistoryFolding, ASummaryFromALargerWindowDoesNotFillASmallOne) {
     rig.agent->setHistory({question, reply});
     for (int i = 1; i <= 3; ++i) {
         rig.turn("ok");
-        EXPECT_LE(lastTurnBytes(rig.mock) / 4, 16384u - 1024u) << "turn " << i << " leaves no reply room";
+        const auto request = json::parse(rig.mock.receivedBodies().back());
+        const auto reply = request.at("max_tokens").get<size_t>();
+        EXPECT_GE(reply, 1024u);
+        EXPECT_LE(lastTurnBytes(rig.mock) / 4 + reply, 16384u) << "turn " << i << " overcommits the window";
         EXPECT_FALSE(firstUserOfLastTurn(rig.mock).empty());
     }
 }
@@ -790,6 +815,26 @@ TEST(HistoryFolding, ASummaryOutlivesTurnsDroppedAfterTheWindowShrinks) {
     }
     EXPECT_EQ(summaryCalls(rig.mock), 1u);
     EXPECT_FALSE(rig.warnings.empty()) << "turns had to go, or this proves nothing";
+}
+
+TEST(HistoryFolding, AnExplicitReplyLimitUsesTheLargerServedWindowFromTheFirstTurn) {
+    for (bool enabled : {false, true}) {
+        Rig rig([&](AgentConfig& cfg) {
+            cfg.contextSize = 8192;
+            cfg.maxTokens = 6144;
+            cfg.historyCompaction = enabled;
+            cfg.featureTier = "full";
+        });
+        loadedAt(rig, 32768);
+        const auto first = filler(1, 18000);
+        rig.turn(first);
+        rig.turn("Another question.");
+        const auto bodies = rig.mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        for (const auto& body : bodies) EXPECT_EQ(json::parse(body).at("max_tokens"), 6144);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), first);
+        EXPECT_TRUE(rig.warnings.empty()) << rig.warnings.front();
+    }
 }
 
 TEST(HistoryFolding, NothingIsDroppedWhileItFitsTheWindowTheModelIsLoadedWith) {

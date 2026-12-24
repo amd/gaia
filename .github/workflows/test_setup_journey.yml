@@ -104,7 +104,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
@@ -118,7 +118,6 @@ jobs:
       - name: Build the web UI
         working-directory: src/gaia/apps/webui
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
           npx -y npm@11 ci
           npm run build
           npx tsc --noEmit -p e2e/tsconfig.json

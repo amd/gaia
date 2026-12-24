@@ -35,7 +35,7 @@ import sqlite3
 import sys
 import tempfile
 import urllib.parse
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -951,6 +951,58 @@ def _guard_default_lemonade_port():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(socket.socket, "connect", guarded_connect)
         mp.setattr(socket.socket, "connect_ex", guarded_connect_ex)
+        yield
+
+
+def _changes_installed_software(args) -> bool:
+    """Whether *args* installs or removes a program on this machine."""
+    if isinstance(args, (str, bytes, os.PathLike)):
+        words = os.fsdecode(args).split()
+    else:
+        words = [os.fsdecode(a) for a in args]
+    # PureWindowsPath splits on both separators, on every platform.
+    names = [
+        PureWindowsPath(w.strip('"')).name.lower().removesuffix(".exe") for w in words
+    ]
+    if names and names[0] in ("sudo", "pkexec"):
+        names = names[1:]
+        while names and names[0].startswith("-"):
+            names = names[1:]
+    if not names:
+        return False
+    if names[0] == "msiexec":
+        return True
+    changes = {"install", "remove", "purge", "-i", "-r", "-p"}
+    changes |= {"--install", "--remove", "--purge"}
+    return (
+        names[0] in ("apt", "apt-get", "dpkg", "dnf")
+        and any("lemonade" in n for n in names)
+        and not changes.isdisjoint(names)
+    )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_software_changes():
+    """Fail a test that would install or remove a program on this machine."""
+    import subprocess
+
+    real_init = subprocess.Popen.__init__
+
+    @functools.wraps(real_init)
+    def guarded(self, args, *rest, **kwargs):
+        if _changes_installed_software(args):
+            self.returncode = 1  # __del__ reads it on the never-started object
+            self._child_created = False
+            pytest.fail(
+                f"This test would run {args!r} for real, which can install or "
+                "remove software on this machine. Mock the subprocess call where "
+                "the code under test looks it up.",
+                pytrace=False,
+            )
+        return real_init(self, args, *rest, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess.Popen, "__init__", guarded)
         yield
 
 

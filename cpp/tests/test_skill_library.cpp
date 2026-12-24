@@ -139,6 +139,58 @@ TEST(SkillLibraryTest, GaiaOwnedRootStillRefusesALongDescription) {
     ASSERT_EQ(lib.failures().size(), 1u);
 }
 
+#ifndef _WIN32
+TEST(SkillLibraryTest, ProjectSkillsPinTheTrustedFolderBeforeReturningTheRoots) {
+    TempTree t;
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE");
+    config.set((t.path() / "config.json").u8string());
+    const auto first = t.path() / "first", second = t.path() / "second", alias = t.path() / "alias";
+    t.skill("first/.claude/skills", "original-skill", "Approved.", "First.");
+    t.skill("second/.claude/skills", "other-skill", "Elsewhere.", "Second.");
+    std::ofstream(t.path() / "project_trust.json")
+        << json{{fs::canonical(first).u8string(), {{"decision", "trusted"}}}}.dump();
+    fs::create_directory_symlink(first, alias);
+    const auto roots = SkillLibrary::defaultRoots(alias.u8string());
+    fs::remove(alias);
+    fs::create_directory_symlink(second, alias);
+    SkillLibrary lib(roots);
+    EXPECT_EQ(lib.skills().count("original-skill"), 1u);
+    EXPECT_EQ(lib.skills().count("other-skill"), 0u);
+    // Replacing the trusted directory itself must not transfer its trust.
+    fs::rename(first, t.path() / "moved");
+    fs::create_directory_symlink(second, first);
+    lib.setRoots(roots);
+    EXPECT_EQ(lib.skills().count("other-skill"), 0u);
+    EXPECT_FALSE(lib.failures().empty());
+    EXPECT_FALSE(SkillLibrary::projectTrusted(first.u8string()));
+    EXPECT_FALSE(SkillLibrary::projectTrusted(second.u8string()));
+    SkillLibrary fresh(SkillLibrary::defaultRoots(first.u8string()));
+    EXPECT_EQ(fresh.skills().count("other-skill"), 0u);
+}
+
+TEST(SkillLibraryTest, ProjectSkillsPinTheProjectAcrossParentAliasesAndRecheckChildren) {
+    TempTree t;
+    t.skill("first/project/.claude/skills", "safe", "First project.", "Original.");
+    t.skill("second/project/.claude/skills", "safe", "Other project.", "Untrusted.");
+    const auto alias = t.path() / "alias";
+    fs::create_directory_symlink(t.path() / "first", alias);
+    SkillLibrary lib({t.root("claude-project", "alias/project/.claude/skills", false)});
+    ASSERT_EQ(lib.skills().count("safe"), 1u);
+    fs::remove(alias);
+    fs::create_directory_symlink(t.path() / "second", alias);
+    lib.refresh();
+    EXPECT_EQ(lib.skills().at("safe").description, "First project.");
+    const auto dir = t.path() / "first" / "project" / ".claude";
+    fs::rename(dir, dir.parent_path() / "original");
+    fs::create_directory_symlink(t.path() / "second" / "project" / ".claude", dir);
+    EXPECT_THROW(lib.loadFull("safe"), SkillError);
+    lib.refresh();
+    EXPECT_EQ(lib.skills().count("safe"), 0u);
+    EXPECT_FALSE(lib.failures().empty());
+}
+#endif
+
 TEST(SkillLibraryTest, FailureNamesTheSkillFolderNotTheFile) {
     TempTree t;
     t.raw("claude", "broken-skill", "no frontmatter here\n");
@@ -783,7 +835,12 @@ TEST(SkillLibraryTest, ProjectSettingsOverrideClaudePluginsAndBrokenJsonFailsSaf
     writeTextFile(project / ".claude" / "settings.json",
                   R"({"enabledPlugins": {"garden-kit@market": false, "old-tools@market": true}})");
 
-    SkillLibrary first(SkillLibrary::claudePluginSkillRoots(project.u8string()));
+    auto selectedProject = project;
+#ifndef _WIN32
+    selectedProject = t.path() / "alias";
+    fs::create_directory_symlink(project, selectedProject);
+#endif
+    SkillLibrary first(SkillLibrary::claudePluginSkillRoots(selectedProject.u8string()));
     EXPECT_EQ(first.skills().count("garden-kit:plant-care"), 0u);
     EXPECT_EQ(first.skills().count("old-tools:legacy"), 1u);
 

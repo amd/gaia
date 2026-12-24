@@ -46,6 +46,7 @@ struct GAIA_API SkillRoot {
     bool listed = true;     // shown in the catalog
     bool readOnly = false;  // imported from another host
     std::string plugin;     // Claude Code plugin name: skills are named "<plugin>:<skill>"
+    bool projectPinned = false;  // the project path was resolved before checking trust
 };
 
 /// A `/<name>` or `/<plugin>:<name>` skill invocation found in a user message.

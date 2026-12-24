@@ -22,6 +22,12 @@ def _shell(folder):
     return _TOOL_REGISTRY["run_shell_command"]["function"]
 
 
+def _assert_refused(result, problem):
+    assert (
+        result["status"] == "error" and result.get("executed") is False
+    ), f"{problem}: {result}"
+
+
 def test_shell_injection():
     print("\n--- Testing Shell Injection ---")
     run_shell = _shell(Path.cwd())
@@ -29,41 +35,37 @@ def test_shell_injection():
     # Test 1: Chaining runs, but every command on the line is still validated
     print("Test 1: Command Chaining (ls; gaia-unlisted-fixture)")
     result = run_shell("ls; gaia-unlisted-fixture", working_directory=os.getcwd())
-    if result["status"] == "error" and result.get("executed") is False:
-        print(f"PASS: whole line refused before anything ran - {result['error']}")
-    else:
-        raise AssertionError("FAIL: a command outside the allowlist ran in a chain!")
+    _assert_refused(result, "a command outside the allowlist ran in a chain")
+    print(f"PASS: whole line refused before anything ran - {result['error']}")
 
     print("\nTest 1b: Allowed chaining (ls && pwd)")
     result = run_shell("ls && pwd", working_directory=os.getcwd())
-    if result["status"] == "success" and len(result.get("steps", [])) == 2:
-        print(f"PASS: both commands ran - steps={result['steps']}")
-    else:
-        raise AssertionError(f"FAIL: chaining did not run - {result.get('error')}")
+    assert (
+        result["status"] == "success" and len(result.get("steps", [])) == 2
+    ), f"chaining did not run: {result}"
+    print(f"PASS: both commands ran - steps={result['steps']}")
 
     # Test 1c: An assignment sets one command's environment, and cannot be
     # used to redirect the loader at an allowed command.
     print("\nTest 1c: Loader variable (LD_PRELOAD=/tmp/x.so ls)")
     result = run_shell("LD_PRELOAD=/tmp/x.so ls", working_directory=os.getcwd())
-    if result["status"] == "error" and result.get("executed") is False:
-        print(f"PASS: refused before anything ran - {result['error']}")
-    else:
-        raise AssertionError("FAIL: a loader variable reached a command!")
+    _assert_refused(result, "a loader variable reached a command")
+    print(f"PASS: refused before anything ran - {result['error']}")
 
     print("\nTest 1d: Allowed assignment (TZ=UTC date +%z)")
     result = run_shell("TZ=UTC date +%z", working_directory=os.getcwd())
-    if result["status"] == "success" and result.get("stdout", "").strip() == "+0000":
-        print("PASS: the assignment reached that one command")
-    else:
-        raise AssertionError(f"FAIL: assignment did not apply - {result.get('error')}")
+    assert (
+        result["status"] == "success" and result.get("stdout", "").strip() == "+0000"
+    ), f"assignment did not apply: {result}"
+    print("PASS: the assignment reached that one command")
 
     # Test 2: Pipe
     print("\nTest 2: Pipe (ls | grep py)")
     result = run_shell("ls | grep py", working_directory=os.getcwd())
-    if result["status"] == "success" and ".py" in result.get("stdout", ""):
-        print("PASS: the pipeline ran as a pipeline")
-    else:
-        raise AssertionError(f"Pipeline did not return the checkout listing: {result}")
+    assert result["status"] == "success" and ".py" in result.get(
+        "stdout", ""
+    ), f"the pipeline did not run: {result}"
+    print("PASS: the pipeline ran as a pipeline")
 
 
 def test_argument_path_traversal():
@@ -79,8 +81,7 @@ def test_argument_path_traversal():
         inside = run_shell("cat inside.txt", working_directory=str(working))
         assert inside["status"] == "success" and "permitted" in inside["stdout"], inside
         result = run_shell("cat ../outside.txt", working_directory=str(working))
-        assert result["status"] == "error", result
-        assert result.get("executed") is False, result
+        _assert_refused(result, "a file outside the allowed folder was read")
         assert marker not in result.get("stdout", ""), result
         print("PASS: the parent file was refused before execution")
 
@@ -88,3 +89,4 @@ def test_argument_path_traversal():
 if __name__ == "__main__":
     test_shell_injection()
     test_argument_path_traversal()
+    print("\nAll tests passed!")

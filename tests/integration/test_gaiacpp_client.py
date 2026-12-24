@@ -702,7 +702,8 @@ def test_native_project_context_requires_trust_and_stays_in_the_project(pc, deci
         (project / "CLAUDE.md").symlink_to(outside)
     if decision:
         (Path(env["GAIA_HOME"]) / "project_trust.json").write_text(
-            json.dumps({str(project): {"decision": decision}}), encoding="utf-8"
+            json.dumps({str(project.resolve()): {"decision": decision}}),
+            encoding="utf-8",
         )
     result = subprocess.run(
         [

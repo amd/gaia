@@ -87,12 +87,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: hub/agents/gaia/npm/package-lock.json
 
       - name: Install dependencies
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
@@ -186,7 +185,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: hub/agents/gaia/npm/package-lock.json
 

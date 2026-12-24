@@ -1132,7 +1132,13 @@ void GaiaAgent::registerTools() {
     if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     installEgressGate(ws ? std::make_shared<const Workspace>(ws->roots()) : nullptr);
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+    if (options_.webTools) {
+        searchPatience_ = std::make_shared<SearchPatience>(options_.searchPatience, [this](const std::string& message) {
+            console().printToolProgress("web_search", message);
+        });
+        searchPatience_->eachSearch = options_.searchPatiencePerCall;
+        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); }, searchPatience_);
+    }
     if (options_.desktop && options_.webTools && !options_.webOff && !options_.unattended) {
         toolRegistry().registerTool(WebTools::downloadFile([this, ws](const std::string& path) -> std::string {
             if ((unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load()) ||
@@ -3344,6 +3350,7 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    if (searchPatience_) searchPatience_->refill();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();

@@ -479,7 +479,7 @@ jobs:
       # the editable launcher installed by the contract suite above.
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
       - name: Check npm against the native sidecar
         working-directory: hub/agents/gaia/npm
         env:

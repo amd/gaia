@@ -389,18 +389,25 @@ fs::path projectTrustStore() {
     return config.empty() ? config : config.parent_path() / "project_trust.json";
 }
 
-// A folder as the store compares it: absolute, links resolved, no trailing separator, and on
-// Windows lower case with backslashes (Python's normcase).
-std::string trustKey(const fs::path& folder) {
-    std::error_code ec;
-    fs::path p = fs::weakly_canonical(fs::absolute(folder, ec), ec);
-    if (ec) p = fs::absolute(folder, ec).lexically_normal();
-    std::string key = p.make_preferred().u8string();
-    while (key.size() > 1 && (key.back() == '/' || key.back() == '\\') && key[key.size() - 2] != ':') key.pop_back();
+// The store already contains the real path at approval time. Resolving
+// it again would transfer trust to a directory linked there later.
+std::string storedTrustKey(fs::path path) {
+    std::string key = path.make_preferred().u8string();
 #ifdef _WIN32
     key = gaia::detail::lowerAscii(std::move(key));
+    while (key.size() > 1 && key.back() == '\\' && key[key.size() - 2] != ':') key.pop_back();
+#else
+    while (key.size() > 1 && key.back() == '/') key.pop_back();
 #endif
     return key;
+}
+
+std::string trustKey(const fs::path& folder) {
+    std::error_code ec;
+    const auto absolute = fs::absolute(folder, ec);
+    if (ec) return {};
+    const auto resolved = fs::weakly_canonical(absolute, ec);
+    return ec ? std::string() : storedTrustKey(resolved);
 }
 
 bool isCodeRepository(const fs::path& dir) {
@@ -458,8 +465,9 @@ bool SkillLibrary::projectTrusted(const std::string& folder) {
         return false;
     }
     const std::string wanted = trustKey(fs::u8path(folder));
+    if (wanted.empty()) return false;
     for (auto it = doc.begin(); it != doc.end(); ++it) {
-        if (trustKey(fs::u8path(it.key())) != wanted || !it.value().is_object()) continue;
+        if (storedTrustKey(fs::u8path(it.key())) != wanted || !it.value().is_object()) continue;
         const auto decision = it.value().find("decision");
         return decision != it.value().end() && decision->is_string() && decision->get<std::string>() == "trusted";
     }
@@ -475,9 +483,13 @@ bool withinProject(const fs::path& root, const fs::path& target) {
     const auto relative = resolved.lexically_relative(root.lexically_normal());
     return !relative.empty() && *relative.begin() != "..";
 }
+fs::path projectForSkills(const fs::path& skills) {
+    const auto parent = skills.parent_path();
+    return parent.filename() == ".claude" ? parent.parent_path() : skills;
+}
+
 bool withinProjectSkills(const fs::path& skills, const fs::path& target) {
-    const fs::path parent = skills.parent_path();
-    return withinProject(parent.filename() == ".claude" ? parent.parent_path() : skills, target);
+    return withinProject(projectForSkills(skills), target);
 }
 }  // namespace
 
@@ -498,7 +510,12 @@ std::vector<SkillRoot> SkillLibrary::claudePluginSkillRoots(const std::string& p
     json enabled = json::object();
     std::vector<fs::path> settingsFiles = {claude / "settings.json"};
     if (!projectDir.empty()) {
-        const fs::path root = fs::u8path(projectDir);
+        std::error_code rootError;
+        const auto root = fs::weakly_canonical(fs::u8path(projectDir), rootError);
+        if (rootError) {
+            warnOnce("Not listing Claude Code plugin skills: " + projectDir, rootError.message());
+            return {};
+        }
         for (const char* name : {"settings.json", "settings.local.json"}) {
             const fs::path file = root / ".claude" / name;
             std::error_code ec;
@@ -604,11 +621,16 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots(std::optional<std::string> ses
     std::error_code ec;
     const fs::path cwd = fs::current_path(ec);
     // Resolve the same root for the skill catalog and the trust decision, even in a subdirectory.
-    const std::string project = sessionProject ? *sessionProject : (ec ? "" : projectRoot(cwd.u8string()));
+    std::string project = sessionProject ? *sessionProject : (ec ? "" : projectRoot(cwd.u8string()));
+    if (sessionProject && !project.empty()) {
+        const auto pinned = fs::weakly_canonical(fs::absolute(fs::u8path(project)), ec);
+        if (ec) throw SkillError("Cannot resolve project at " + project + ": " + ec.message());
+        project = pinned.u8string();
+    }
     const fs::path projectSkills = fs::u8path(project) / ".claude" / "skills";
     const bool trustedProject = !project.empty() && projectTrusted(project);
     if (trustedProject) {
-        roots.push_back({"claude-project", projectSkills.u8string(), false, true, ""});
+        roots.push_back({"claude-project", projectSkills.u8string(), false, true, "", true});
     } else if (!project.empty() && fs::is_directory(projectSkills, ec)) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) {
@@ -626,9 +648,22 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots(std::optional<std::string> ses
     return roots;
 }
 
-SkillLibrary::SkillLibrary(std::vector<SkillRoot> roots) : roots_(std::move(roots)) { refresh(); }
+SkillLibrary::SkillLibrary(std::vector<SkillRoot> roots) { setRoots(std::move(roots)); }
 
 void SkillLibrary::setRoots(std::vector<SkillRoot> roots) {
+    // Pin the project once, before discovery. Its parent may be an alias
+    // (macOS /var), but .claude and every child still need containment checks.
+    for (auto& root : roots) {
+        if (root.label != "claude-project" || root.projectPinned || root.path.empty()) continue;
+        auto skills = fs::absolute(fs::u8path(root.path));
+        if (!skills.has_filename()) skills = skills.parent_path();
+        const auto project = projectForSkills(skills);
+        std::error_code ec;
+        const auto pinned = fs::weakly_canonical(project, ec);
+        if (ec) throw SkillError("Cannot resolve project skills at " + root.path + ": " + ec.message());
+        root.path = (skills == project ? pinned : pinned / ".claude" / skills.filename()).u8string();
+        root.projectPinned = true;
+    }
     roots_ = std::move(roots);
     refresh();
 }

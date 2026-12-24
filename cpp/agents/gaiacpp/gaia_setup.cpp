@@ -862,6 +862,14 @@ bool isUsersServer(const std::string& url) {
     return path == (*mine)[3] || path.rfind((*mine)[3] + "/", 0) == 0;
 }
 
+bool isSharedLemonade(const std::string& url, const GaiaServer& running) {
+    // As the client reads it: an address with no path is Lemonade's too.
+    if (!isLemonadeUrl(LemonadeClient(LemonadeClientConfig{url}).baseUrl())) return false;
+    if (running.runningPort <= 0) return true;
+    const auto server = serverIdentity(url);
+    return !server || (*server)[1] != "localhost" || (*server)[2] != std::to_string(running.runningPort);
+}
+
 namespace {
 
 std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {

@@ -129,6 +129,13 @@ struct GaiaServerStartFailed : std::runtime_error {
 /// Throws when GAIA's config.json can't be read.
 bool isUsersServer(const std::string& url);
 
+/// True when `url` is a Lemonade Server other than `running`, GAIA's own: another app may be using
+/// the models loaded there, so a run of its own neither resizes them nor saves settings on it.
+bool isSharedLemonade(const std::string& url, const GaiaServer& running);
+
+/// The smallest window a run of its own accepts on a shared server before it reloads the model.
+constexpr int kSmallestSharedWindow = 8192;
+
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {
     LastPickFirst,      // a run of its own (-p, the REPL, serve): last_model, as gaia -p reopens on it

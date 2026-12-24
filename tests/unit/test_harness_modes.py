@@ -133,6 +133,62 @@ def test_light_is_barebones_but_keeps_the_core():
     assert not light.on("full_model_server")
 
 
+@pytest.mark.parametrize(
+    "model, harness, limits",
+    [
+        ("Qwen3.5-2B-GGUF", "gaiacpp", {"helpers": "all", "media": "pictures"}),
+        ("user.Qwen3.5-2B-Text-GGUF", "gaiapy", {"media": "pictures"}),
+        ("Gemma-4-E4B-it-GGUF", "gaiacpp", {"helpers": "all", "media": "pictures"}),
+        ("Qwen4-35B-A3B-GGUF", "gaiacpp", {}),
+        ("Qwen4-35B-A3B-GGUF", "gaiapy", {}),
+        # No saved model: agents run Gemma 4 E4B, a compact model.
+        (None, "gaiacpp", {"helpers": "all", "media": "pictures"}),
+    ],
+)
+def test_a_small_model_names_the_parts_it_never_gets(
+    monkeypatch, model, harness, limits
+):
+    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
+    monkeypatch.delenv("GAIA_MAX_HELPERS", raising=False)
+    assert hm.not_offered(model, harness) == limits
+
+
+@pytest.mark.parametrize("count", ["1", "64", "+2", "003", "0", "-1", "65", "1_0", ""])
+def test_compact_helper_limit_respects_the_native_override(monkeypatch, count):
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
+    monkeypatch.setenv("GAIA_MAX_HELPERS", count)
+    expected = {"media": "pictures"}
+    if count not in {"1", "64", "+2", "003"}:
+        expected["helpers"] = "all"
+    assert hm.not_offered("Gemma-4-E4B-it-GGUF", "gaiacpp") == expected
+    assert hm.MODEL_LIMITS["compact"]["helpers"] == "all"
+
+
+def test_a_forced_tier_decides_what_is_not_offered(monkeypatch):
+    monkeypatch.delenv("GAIA_MAX_HELPERS", raising=False)
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
+    assert hm.not_offered("Qwen3.5-2B-GGUF", "gaiacpp") == {}
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
+    assert hm.not_offered("Qwen4-35B-A3B-GGUF", "gaiacpp") == {
+        "helpers": "all",
+        "media": "pictures",
+    }
+
+
+def test_model_limits_match_what_each_tier_withholds():
+    from gaia.agents.base import model_features as mf
+
+    for tier, limits in hm.MODEL_LIMITS.items():
+        assert tier in mf.TIERS, tier
+        for part, kind in limits.items():
+            assert part in hm.PARTS and kind in ("all", "pictures"), (tier, part)
+    # "Pictures" is the image-generation feature, and the media part owns its tools.
+    for tier, features in mf.TIERS.items():
+        no_pictures = hm.MODEL_LIMITS.get(tier, {}).get("media") == "pictures"
+        assert no_pictures == (not features.image_generation), tier
+    assert mf.FEATURE_TOOLS["image_generation"] <= set(hm.GAIAPY_TOOL_PATTERNS["media"])
+
+
 def test_modes_only_add_parts_going_up():
     light, balanced, full = (hm.mode_parts(m) for m in ("light", "balanced", "full"))
     for part in hm.PARTS:

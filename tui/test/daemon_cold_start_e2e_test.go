@@ -38,8 +38,13 @@ func TestColdStartThroughTheRealGaiaDaemonStart(t *testing.T) {
 	// Keep the daemon and its managed server together. A daemon-only override
 	// makes "daemon stop" refuse to act on the user's default GAIA home.
 	home := t.TempDir()
-	t.Setenv("GAIA_HOME", home)
-	t.Setenv(daemon.EnvHome, filepath.Join(home, "host"))
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	profile := filepath.Join(home, ".gaia")
+	t.Setenv("GAIA_HOME", profile)
+	t.Setenv("GAIA_CONFIG_DIR", profile)
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(profile, "config.json"))
+	t.Setenv(daemon.EnvHome, filepath.Join(profile, "host"))
 	t.Setenv("PYTHONPATH", src)
 	env := os.Environ()
 

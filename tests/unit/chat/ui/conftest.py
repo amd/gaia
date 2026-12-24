@@ -1,10 +1,14 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 import logging
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 import gaia.logger
+from gaia.ui import _chat_helpers as helpers
+from gaia.ui.database import ChatDatabase
+from gaia.ui.run_manager import RunManager
 
 
 @pytest.fixture
@@ -50,3 +54,20 @@ def _isolate_gaia_logging(monkeypatch):
             handler.close()
     root.handlers[:] = saved_handlers
     root.setLevel(saved_level)
+
+
+@pytest.fixture
+def chat_runtime():
+    """An in-memory chat database wired to a run manager of its own."""
+    db = ChatDatabase(":memory:")
+    manager = RunManager()
+    helpers._agent_cache.clear()
+    with (
+        patch("gaia.ui.run_manager.run_manager", manager),
+        patch.object(helpers, "_agent_registry", None),
+        patch.object(helpers, "_maybe_load_expected_model"),
+        patch.object(helpers, "_maybe_update_session_title", AsyncMock()),
+    ):
+        yield db
+    helpers._agent_cache.clear()
+    db.close()

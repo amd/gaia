@@ -320,6 +320,8 @@ protected:
                 {"GAIA_CONFIG_FILE", std::nullopt},
                 {"GAIA_CONFIG_DIR", std::nullopt},
                 {"GAIA_CTX_SIZE", std::nullopt},
+                {"GAIA_CONTEXT_SIZE", std::nullopt},
+                {"GAIA_CPP_CTX_SIZE", std::nullopt},
                 {"GAIA_MEMORY_DISABLED", std::nullopt},
                 {"GAIA_SKILL_SUGGEST", std::nullopt},
                 {"GAIA_SKILL_AUTOLOAD", std::nullopt},
@@ -5420,6 +5422,7 @@ TEST_F(GaiacppSidecar, ABaseUrlFlagNamesTheModelServerAndBeatsGaiaBaseUrl) {
     mock().pushResponse(answerReply("From the flag's server."));
     auto env = daemonEnv();
     env["GAIA_BASE_URL"] = named.baseUrl() + "/api/v1";
+    env["GAIA_MODEL_ID"] = "mock-model";  // the model already loaded by the named server
     ASSERT_NO_FATAL_FAILURE(startSidecar(env, "", {"--base-url", mock().baseUrl() + "/api/v1"}));
 
     auto init = send("GET", "/v1/gaia/init", bearer());
@@ -5435,6 +5438,34 @@ TEST_F(GaiacppSidecar, ABaseUrlFlagNamesTheModelServerAndBeatsGaiaBaseUrl) {
     EXPECT_EQ(named.requestCount(), 0);
     ASSERT_EQ(mock().requestCount(), 2);
     EXPECT_EQ(mock().receivedAuthorization()[0], "") << "GAIA's own key went to another server";
+    EXPECT_EQ(mock().loadRequestCount(), 0) << "The named server already had a usable window";
+}
+
+TEST_F(GaiacppSidecar, SharedServerOnlyResizesForTheTurnThatAsksForALargerWindow) {
+    auto env = daemonEnv();
+    env["GAIA_BASE_URL"] = mock().baseUrl() + "/api/v1";
+    env["GAIA_MODEL_ID"] = "mock-model";
+    ASSERT_NO_FATAL_FAILURE(startSidecar(env));
+    for (int i = 0; i < 3; ++i) {
+        // The mock keeps reporting 16K even after a reload. The third turn
+        // must not inherit the second turn's explicit 32K threshold.
+        mock().pushResponse(answerReply("ok"));
+        json extra = {{"session_id", "chat-shared"}};
+        if (i == 1) extra["ctx_size"] = 32768;
+        Turn t(port_, queryBody("run-shared-" + std::to_string(i), "hi", extra));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        EXPECT_EQ(mock().loadRequestCount(), i == 0 ? 0 : 1) << t.describe();
+    }
+}
+
+TEST_F(GaiacppSidecar, SharedServerRespectsTheWindowRequestedAtLaunch) {
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--base-url", mock().baseUrl() + "/api/v1", "--ctx-size", "32768"}));
+    Turn t(port_, queryBody("run-shared-launch", "hi", {{"session_id", "chat-shared-launch"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    EXPECT_EQ(mock().loadRequestCount(), 1);
 }
 
 TEST_F(GaiacppSidecar, AFlagTheSidecarCannotHonourStopsItWithAReason) {
