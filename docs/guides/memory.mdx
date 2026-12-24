@@ -496,12 +496,9 @@ actual rows instead of asking the agent to summarize its own memory (which can
 omit or misremember what it stored). It only reads; editing, deleting, and
 adding are still Agent UI features.
 
-`/memory` works the same way regardless of how the flagship agent got onto your
-machine -- installed standalone, or hub-installed via `gaia init` and run as a
-daemon-supervised sidecar. The one thing that can still block it is an
-out-of-date sidecar: a peer built before this contract has no memory route at
-all, and `/memory` says so and names the command that updates the agent rather
-than failing silently.
+`/memory` works with the native agent both as a terminal child process
+and as a daemon-managed sidecar. If the installed engine predates the
+memory route, `/memory` shows the command to update it.
 
 ---
 

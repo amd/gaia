@@ -55,6 +55,8 @@ on:
       # installer/tui/wait_for_run_job.py imports it to retry gh calls.
       - 'util/gh_retry.py'
       - 'installer/tui/**'
+      - 'installer/nsis/**'
+      - 'installer/scripts/build-gaia-installer.ps1'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
       - '.github/workflows/windows_setup.yml'
@@ -123,6 +125,8 @@ on:
       # installer/tui/wait_for_run_job.py imports it to retry gh calls.
       - 'util/gh_retry.py'
       - 'installer/tui/**'
+      - 'installer/nsis/**'
+      - 'installer/scripts/build-gaia-installer.ps1'
       - '.github/workflows/build_tui.yml'
       - '.github/workflows/tui_installers.yml'
       - '.github/workflows/windows_setup.yml'
