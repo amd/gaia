@@ -109,6 +109,10 @@ a power cut would; a tray quit doesn't test that.
 - PRIV-2: search logs, traces, session files, the database and the `gaia diagnostics`
   bundle for the planted marker. Plant one fake key of every shape GAIA
   handles, bare in a log line, not only as `api_key=…`: the two are masked by different rules.
+- Search every log under the test home for words from the chats you ran, first messages above all:
+  naming a chat wrote its first message into `gaia.log`, where it outlived the chat.
+- Set the context cap and give a **cloud** model a job bigger than it, then read each step's
+  `input_tokens` in the agent's log. rc16 sent 58K tokens into a 32K cap and still answered right.
 - PRIV-3: after deleting, search the files on disk too. A row hidden in the window can
   still be in the database, the index, a log or a temp copy. Logs outlive the row: search
   every file under the test home for the planted word.
