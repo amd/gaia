@@ -1228,7 +1228,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
 std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                                                       StreamCallback onToken,
                                                       std::vector<ToolCall>& outToolCalls,
-                                                      int timeoutSec) {
+                                                      int timeoutSec, int silenceSec) {
     outToolCalls.clear();
     refuseCloudUnderLocalOnly(requestBody);
 
@@ -1276,7 +1276,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             }
             return more;
         },
-        timeoutSec
+        silenceSec > 0 ? (std::min)(silenceSec, effectiveTimeout(timeoutSec)) : timeoutSec
     );
 
     if (abortCheck_ && abortCheck_() && !parser.done()) {
@@ -1289,7 +1289,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                             "s (only keep-alive lines or empty events), so the reply was given up "
                             "on. Check that the model server is still running and not stuck, then "
                             "send the message again.",
-                        url);
+                        url, 0, "", false, "", TransportFailure::Timeout);
     }
     if (flooded) {
         throw ToolCallFlood("POST " + url + " streaming stopped: the reply began more than " +

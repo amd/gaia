@@ -1049,6 +1049,41 @@ TEST(HttpClientTest, AConnectionDroppedBeforeTheTimeoutSaysSoAndHowLongItWaited)
 }
 #endif
 
+// The silence is counted from the last byte: a long reply that is then dropped did not time out.
+TEST(HttpClientTest, AStreamDroppedAfterRunningPastTheReadTimeoutIsADropNotATimeout) {
+    for (const bool dropped : {true, false}) {
+        SCOPED_TRACE(dropped);
+        httplib::Server srv;
+        srv.Post("/stream", [dropped](const httplib::Request&, httplib::Response& res) {
+            auto step = std::make_shared<int>(0);
+            res.set_chunked_content_provider("text/event-stream", [step, dropped](size_t, httplib::DataSink& sink) {
+                if (*step == 8) {
+                    if (dropped) return false;  // the connection closes with the reply unfinished
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+                    sink.done();
+                    return true;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+                ++*step;
+                return sink.write(": x\n\n", 5);
+            });
+        });
+        const int port = srv.bind_to_any_port("127.0.0.1");
+        std::thread t([&srv] { srv.listen_after_bind(); });
+        srv.wait_until_ready();
+        HttpClient http("http://127.0.0.1:" + std::to_string(port));
+        try {
+            http.postStreaming("/stream", "{}", [](const char*, std::size_t) { return true; }, {}, /*timeoutSec=*/3);
+            ADD_FAILURE() << "expected HttpError";
+        } catch (const HttpError& e) {
+            EXPECT_EQ(e.transport(), dropped ? TransportFailure::Dropped : TransportFailure::Timeout) << e.what();
+            EXPECT_EQ(std::string(e.what()).find("the connection was closed") != std::string::npos, dropped) << e.what();
+        }
+        srv.stop();
+        t.join();
+    }
+}
+
 // ---------------------------------------------------------------------------
 // A user:password@ part in the address: sent as Basic authorization, never shown
 // ---------------------------------------------------------------------------

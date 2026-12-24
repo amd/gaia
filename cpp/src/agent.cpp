@@ -31,6 +31,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <thread>
 #include <deque>
@@ -832,6 +833,20 @@ std::string reasoningTail(const std::string& text, size_t keep) {
     return text.substr(from);
 }
 
+/// Seconds a hosted model's stream may send nothing: GAIA_LLM_STREAM_IDLE_TIMEOUT, as the Python agent reads it.
+int hostedSilenceSec() {
+    constexpr double kDefault = 120;
+    const std::string raw = detail::trim(getEnvVar("GAIA_LLM_STREAM_IDLE_TIMEOUT"));
+    if (raw.empty()) return static_cast<int>(kDefault);
+    char* end = nullptr;
+    const double seconds = std::strtod(raw.c_str(), &end);
+    if (*end != '\0' || !std::isfinite(seconds) || seconds <= 0) {
+        throw std::runtime_error("GAIA_LLM_STREAM_IDLE_TIMEOUT must be a number of seconds greater than 0, got \"" + raw +
+                                 "\". Unset it to use the default (120).");
+    }
+    return static_cast<int>(std::ceil((std::min)(seconds, static_cast<double>(LEMONADE_REQUEST_TIMEOUT))));
+}
+
 /// The model server lists no model by this name, so no load or download can start.
 struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -993,7 +1008,11 @@ const RelayedFault* relayedFault(const std::exception& e) {
         {"problem with the local ssl certificate", kReplyProviderInsecure, 0},
         {"failed writing received data", kReplyCutOff, 0},  // our own side hung up
         {"", kReplyProviderFailed, -1}};
-    const std::string text = detail::lowerAscii(relayedText(e));
+    std::string text = detail::lowerAscii(relayedText(e));
+    // GAIA's own wait for the stream ran out: the same fault, seen from this side.
+    if (const auto* http = dynamic_cast<const HttpError*>(&e); http && http->transport() == TransportFailure::Timeout) {
+        text = kCurlMark + "timeout was reached";
+    }
     const size_t at = text.find(kCurlMark);
     if (at == std::string::npos) return nullptr;
     for (const auto& fault : kFaults) {
@@ -1375,6 +1394,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
     }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
+    // Silence from a hosted model means it is stuck; a local one can be reading a long prompt.
+    const bool hosted = runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty() || !resolveCloudProvider(cfg).empty();
+    const int silenceSec = cfg.streaming && hosted ? hostedSilenceSec() : 0;
 
     // ---- Streaming path ----
     if (cfg.streaming) {
@@ -1486,7 +1508,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
-                timeoutSec
+                timeoutSec,
+                silenceSec
             );
         } catch (const std::exception& e) {
             if (pastCallCutoff() && !cancelRequested()) {
@@ -3357,37 +3380,39 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             if (!resolvedName.empty()) tool = tools_.findTool(resolvedName);
         }
     }
+    // Apply the same schema rules as the registry before computing the deadline and recording
+    // the call. In particular an omitted timeout still needs a cap, and a refusal must match
+    // the arguments the user saw. A custom validator runs only in the registry.
+    const auto normalize = [](const ToolInfo* spec, const json& args) {
+        if (spec && !spec->validateArgs && !spec->parameters.empty())
+            return ToolRegistry::coerceArgsToSchema(spec->parameters, args);
+        return args;
+    };
+    json limited;
+    if (!deepArgs) limited = normalize(tool, rawToolArgs);
+
     // A call through call_tool runs a held-back tool by name. Every name-keyed
     // check below (privacy recording, redaction, the host's tool runner) must
     // see that tool, not the wrapper, or a private read through call_tool would
     // never be noted and a folder-using tool would skip the folder lock.
-    std::string unwrappedName;
-    json unwrappedArgs;
+    std::string recordedName = resolvedName.empty() ? toolName : resolvedName;
     bool unwrapped = false;
-    if (resolvedName == "call_tool" && !deepArgs && rawToolArgs.is_object() &&
-        rawToolArgs.contains("name") && rawToolArgs["name"].is_string() && rawToolArgs.contains("arguments") &&
-        rawToolArgs["arguments"].is_object()) {
-        unwrappedName = tools_.resolveName(rawToolArgs["name"].get<std::string>());
-        if (unwrappedName.empty()) unwrappedName = rawToolArgs["name"].get<std::string>();
-        if (const ToolInfo* inner = tools_.findTool(unwrappedName)) {
+    if (resolvedName == "call_tool" && limited.is_object() && limited.contains("name") &&
+        limited["name"].is_string() && limited.contains("arguments") && limited["arguments"].is_object()) {
+        const auto& name = limited["name"].get_ref<const std::string&>();
+        auto innerName = tools_.resolveName(name);
+        if (innerName.empty()) innerName = name;
+        if (const ToolInfo* inner = tools_.findTool(innerName)) {
             unwrapped = true;
-            unwrappedArgs = rawToolArgs["arguments"];
+            recordedName = innerName;
+            limited["arguments"] = normalize(inner, limited["arguments"]);
             tool = inner;
         }
     }
-    const std::string recordedName =
-        unwrapped ? unwrappedName : (resolvedName.empty() ? toolName : resolvedName);
-    const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
-    json limited;
-    if (!deepArgs) {
-        if (unwrapped) {
-            limited = rawToolArgs;
-            limited["arguments"] = withinTimeLimit(unwrappedName, unwrappedArgs, turnDeadline_,
-                                                   closingReserveSec(limitSec) + 5.0, turnClock());
-        } else {
-            limited = withinTimeLimit(recordedName, rawToolArgs, turnDeadline_,
-                                      closingReserveSec(limitSec) + 5.0, turnClock());
-        }
+    if (!deepArgs && turnDeadline_) {
+        auto& target = unwrapped ? limited["arguments"] : limited;
+        target = withinTimeLimit(recordedName, target, turnDeadline_,
+                                 closingReserveSec(config().timeLimitSec) + 5.0, turnClock());
     }
     const json& toolArgs = deepArgs ? rawToolArgs : limited;
     const json& recordedArgs = unwrapped ? limited["arguments"] : toolArgs;
@@ -4370,11 +4395,13 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
     if (!who.empty()) {
         // The provider's own address: the connection that broke was the one to it.
         const auto* http = dynamic_cast<const HttpError*>(&e);
-        if (!http || (http->transport() != TransportFailure::Dropped &&
-                      http->transport() != TransportFailure::EndedEarly)) {
+        const TransportFailure failure = http ? http->transport() : TransportFailure::None;
+        if (failure != TransportFailure::Dropped && failure != TransportFailure::EndedEarly &&
+            failure != TransportFailure::Timeout) {
             return "";
         }
         if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
+        if (failure == TransportFailure::Timeout) return who + kReplyProviderSlow;
     } else {
         const RelayedFault* fault = relayedFault(e);
         if (!fault) return "";
