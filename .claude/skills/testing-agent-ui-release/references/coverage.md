@@ -171,6 +171,11 @@ a power cut would; a tray quit doesn't test that.
   file it. A total that didn't move can hide one task lost and one won.
 - Keep the scores out of public issues and PRs; say which behaviour broke.
 
+- **Open the scorecard of every green lane.** With no baseline for the agent and model, a lane
+  passes whatever it scores: gaiacpp's email lane was green at 0 of 10.
+- **Try a Python-side fix on gaiacpp too.** The default agent has its own file readers and tools.
+  Two Word fixes landed only in Python, and gaiacpp still read 555-0199 as 5550199.
+
 ## Features and models (FEAT, MODEL, TUI-3, CLI-4, CLI-5)
 
 - Each cell names the headings of `docs/guides/agent-ui/features.mdx` it covers. A new heading there
@@ -237,6 +242,12 @@ a power cut would; a tray quit doesn't test that.
   the first message online before calling the offline one slow.
 - Before blaming a repair for lost data, count how many of the rows were still in the damaged
   file. A database cut to 60% had lost 32 of 34 messages before the repair ran.
+
+- **Update from the last final release, not only the last RC**: on a new home, run that release,
+  make a chat, a memory and a file chat on a cloud model, close it, and open the RC on the same
+  home. Then ask for the memory, and ask a follow-up in the old chat.
+- **Read only new log lines when looking for chat text.** Logs append across builds, so an old
+  build's leak looks like a new one. Note each log's size first, then search what came after.
 
 ## Carrying a result over
 

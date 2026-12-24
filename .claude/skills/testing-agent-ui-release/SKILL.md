@@ -63,6 +63,11 @@ These come from earlier passes that went wrong:
 - **Mostly test on Qwen4 with Loom** (`Qwen4-35B-A3B-UD-Q4_K_XL-Loom` or the build GAIA offers),
   where this PC runs it: it is the fastest full-featured setup. Then repeat the core journey and
   `feature_matrix.py` on Qwen4 with Vulkan, Gemma 4 E4B, Qwen3.5 2B and a DeepSeek cloud model.
+- **Check that the PC itself didn't crash.** Heavy local-model runs can reset the graphics
+  driver and restart Windows, which ends every run without a word. Compare the boot time before
+  and after a long run, and look for blue-screen records
+  (`wevtutil qe System /q:"*[System[(EventID=1001)]]" /rd:true /c:5 /f:text`). After one crash,
+  tell the person, stop local-model runs on a PC they are using, and take those results from CI.
 - **A feature that fails on a small model gets switched off for that model, with a message.** The
   limits live in one table, `src/gaia/harness_modes.json`. Qwen4 is meant to have every feature:
   when one fails there, write it down and tell the person, and don't switch it off yourself.
