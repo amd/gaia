@@ -500,6 +500,135 @@ def test_a_half_hour_gap_day_does_not_move_a_daily_run_for_good(monkeypatch):
         time.tzset()
 
 
+posix_tz = pytest.mark.skipif(
+    sys.platform == "win32", reason="time.tzset is POSIX only"
+)
+
+
+@pytest.fixture
+def local_tz(monkeypatch):
+    def use(name):
+        monkeypatch.setenv("TZ", name)
+        time.tzset()
+
+    yield use
+    monkeypatch.undo()
+    time.tzset()
+
+
+def _cli_now(monkeypatch, *when):
+    fixed = datetime(*when)
+
+    class Fixed(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(cli, "datetime", Fixed)
+
+
+def _daily(start, days=""):
+    return store.Automation(
+        "demo",
+        "Brief",
+        store.KIND_SUMMARY,
+        prompt="News",
+        every_seconds=86400,
+        next_at=datetime(*start).timestamp(),
+        days=days,
+    )
+
+
+@posix_tz
+def test_a_repeat_set_up_the_day_before_the_gap_keeps_the_typed_time(
+    monkeypatch, local_tz
+):
+    # Set on the Saturday evening for 02:30: Sunday has no 02:30, so the first
+    # run is 03:30, but every later run keeps the 02:30 that was typed.
+    local_tz("America/New_York")
+    _cli_now(monkeypatch, 2027, 3, 13, 20, 0)
+    assert _add(name="Added", every="1d", at="02:30", prompt="News")[0] == 0
+    _add(name="Edited", every="1d", at="05:00", prompt="News")
+    assert cli.run_edit(ref="Edited", at="2:30am", emit=[].append) == 0
+    for item in store.load():
+        assert item.clock == "02:30:00", item.name
+        seen = []
+        for _ in range(3):
+            local = datetime.fromtimestamp(item.next_at)
+            seen.append((local.day, local.hour, local.minute))
+            item.next_at = store._next_run(item, item.next_at)
+        assert seen == [(14, 3, 30), (15, 2, 30), (16, 2, 30)], item.name
+
+
+@posix_tz
+def test_the_fall_back_day_runs_a_daily_repeat_once_at_its_time(local_tz):
+    # US DST ends Sun 7 Nov 2027, so 01:30 happens twice that day. A daily
+    # 01:30 runs once on it, and Monday's run is 25 hours later at 01:30.
+    local_tz("America/New_York")
+    for days, start, expected in [
+        ("", (2027, 11, 6, 1, 30), [(7, 1, 30), (8, 1, 30), (9, 1, 30)]),
+        ("mon,tue,wed,thu,fri", (2027, 11, 5, 1, 30), [(8, 1, 30), (9, 1, 30)]),
+    ]:
+        item = _daily(start, days)
+        runs = []
+        for _ in expected:
+            item.next_at = store._next_run(item, item.next_at)
+            runs.append(item.next_at)
+        seen = [
+            (local.day, local.hour, local.minute)
+            for local in map(datetime.fromtimestamp, runs)
+        ]
+        assert seen == expected
+        if not days:
+            assert runs[1] - runs[0] == 25 * 3600
+
+
+def test_an_edit_keeps_or_sets_again_the_time_a_daily_repeat_keeps():
+    _add(name="Brief", every="1d", at="08:00", prompt="News")
+    assert store.load()[0].clock == "08:00:00"
+    # Off its next run's time, as a spring-forward day leaves it.
+    store.update("Brief", clock="07:45:00")
+    out = []
+    assert cli.run_edit(ref="Brief", days="mon-fri", emit=out.append) == 0
+    item = store.load()[0]
+    assert item.clock == "07:45:00", "a --days edit keeps the time"
+    local = datetime.fromtimestamp(item.next_at)
+    assert (local.hour, local.minute) == (7, 45)
+    assert cli.run_edit(ref="Brief", at="9:15", emit=out.append) == 0
+    assert store.load()[0].clock == "09:15:00", "an --at edit sets it again"
+    assert cli.run_edit(ref="Brief", every="6h", emit=out.append) == 0
+    assert store.load()[0].clock == "", "a 6-hour repeat keeps no time of day"
+
+
+def test_a_record_from_before_the_clock_field_gets_one_on_its_first_run():
+    _add(name="Brief", every="1d", at="08:00", prompt="News")
+    store.update("Brief", clock="")
+    runner.run_due(Sink(), store.load()[0].next_at + 1)
+    assert store.load()[0].clock == "08:00:00"
+
+
+def test_a_bad_clock_stops_only_its_own_automation():
+    _add(name="Broken", every="1d", at="08:00", prompt="News")
+    _add(name="Fine", every="1d", at="08:00", prompt="Weather")
+    store.update("Broken", clock="8:00")
+    sink = Sink()
+    due = store.load()[0].next_at + 1
+    runner.run_due(sink, due)
+    assert len(sink.turns) == 1 and "Weather" in sink.turns[0]["prompt"]
+    (said,) = sink.posts
+    for part in ("**Broken**", "'8:00'", "automations.json", "automation edit"):
+        assert part in said
+    broken = store.find(store.load(), "Broken")
+    assert broken.paused and broken.clock == "8:00", "paused, never rewritten"
+    runner.run_due(sink, due + 86400)
+    assert [p for p in sink.posts if "Broken" in p] == [said], "said once"
+    out = []
+    assert cli.run_edit(ref="Broken", days="mon-fri", emit=out.append) == 2
+    assert "'8:00'" in out[-1]
+    assert cli.run_edit(ref="Broken", at="08:00", emit=out.append) == 0
+    assert store.find(store.load(), "Broken").clock == "08:00:00"
+
+
 def test_an_edit_while_a_check_runs_keeps_the_new_baseline():
     item = store.add(
         store.Automation(

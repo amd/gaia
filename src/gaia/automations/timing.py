@@ -70,14 +70,7 @@ def parse_when(text: str, now: datetime) -> datetime:
         return now + timedelta(seconds=seconds)
     clock = _CLOCK_RE.match(text)
     if clock:
-        hour, minute = int(clock.group("h")), int(clock.group("m") or 0)
-        ampm = (clock.group("ampm") or "").lower()
-        if ampm:
-            if not 1 <= hour <= 12:
-                raise TimingError(f"{text!r} is not a time; say it {examples}.")
-            hour = hour % 12 + (12 if ampm == "pm" else 0)
-        if hour > 23 or minute > 59:
-            raise TimingError(f"{text!r} is not a time; say it {examples}.")
+        hour, minute = _hour_minute(clock, text, examples)
         wall = now.replace(
             tzinfo=None, hour=hour, minute=minute, second=0, microsecond=0
         )
@@ -102,6 +95,49 @@ def parse_when(text: str, now: datetime) -> datetime:
     if (moment - now).total_seconds() > MAX_DELAY_SECONDS:
         raise TimingError(f"{text!r} is more than a year away.")
     return moment
+
+
+def _hour_minute(clock: re.Match, text: str, examples: str) -> Tuple[int, int]:
+    hour, minute = int(clock.group("h")), int(clock.group("m") or 0)
+    ampm = (clock.group("ampm") or "").lower()
+    if ampm:
+        if not 1 <= hour <= 12:
+            raise TimingError(f"{text!r} is not a time; say it {examples}.")
+        hour = hour % 12 + (12 if ampm == "pm" else 0)
+    if hour > 23 or minute > 59:
+        raise TimingError(f"{text!r} is not a time; say it {examples}.")
+    return hour, minute
+
+
+def typed_clock(text: str) -> str:
+    """The time of day *text* names, as ``"02:30:00"``; ``""`` when it names
+    none (``"10m"``, or an ISO time with its own offset).
+
+    Read from what was typed, not from :func:`parse_when`'s result: on a
+    spring-forward day 02:30 does not exist and that result says 03:30."""
+    text = text.strip()
+    clock = _CLOCK_RE.match(text)
+    if clock:
+        hour, minute = _hour_minute(clock, text, "like 17:30 or 5pm")
+        return f"{hour:02d}:{minute:02d}:00"
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return ""
+    return "" if moment.tzinfo else moment.strftime("%H:%M:%S")
+
+
+_STORED_CLOCK_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2})$")
+
+
+def parse_clock(clock: str) -> Tuple[int, int, int]:
+    """A stored ``"02:30:00"`` -> hour, minute, second."""
+    match = _STORED_CLOCK_RE.match(clock)
+    if match:
+        hour, minute, second = (int(part) for part in match.groups())
+        if hour <= 23 and minute <= 59 and second <= 59:
+            return hour, minute, second
+    raise TimingError(f"{clock!r} is not a time of day written like 02:30:00.")
 
 
 def _local(wall: datetime) -> datetime:
@@ -184,7 +220,7 @@ def _at_clock(wall: datetime, clock: str) -> datetime:
     """*wall* moved to *clock* ("02:30:00"), or *wall* itself when unset."""
     if not clock:
         return wall
-    hour, minute, second = (int(part) for part in clock.split(":"))
+    hour, minute, second = parse_clock(clock)
     return wall.replace(hour=hour, minute=minute, second=second, microsecond=0)
 
 

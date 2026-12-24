@@ -33,6 +33,7 @@ from gaia.automations.timing import (
     in_quiet_hours,
     next_slot,
     on_allowed_day,
+    parse_clock,
     quiet_end,
 )
 from gaia.logger import get_logger
@@ -238,6 +239,13 @@ def take_due(now: float) -> List[Automation]:
         kept: List[Automation] = []
         changed = False
         for item in items:
+            if not item.paused and (broken := _schedule_error(item)):
+                # Paused so it says so once, and returned so the runner says why.
+                log.error("%s", broken)
+                item.paused, changed = True, True
+                kept.append(item)
+                due.append(replace(item))
+                continue
             ready = not item.paused and item.next_at <= now
             if ready and item.repeats and _quiet(item, local):
                 ready = False
@@ -288,9 +296,35 @@ def _quiet(item: Automation, local: datetime) -> bool:
 def _clock(item: Automation) -> str:
     """The local time *item*'s whole-day repeat keeps, derived from
     ``next_at`` for a record written before the field existed."""
-    if item.clock or not item.repeats or item.every_seconds % 86400:
+    if item.clock:
+        try:
+            parse_clock(item.clock)
+        except TimingError as e:
+            raise AutomationError(
+                f"Automation {item.name!r} in {path()} has a clock of "
+                f"{item.clock!r}, which is not a time like 02:30:00, so it does "
+                "not run until its time is set again: `gaia automation edit "
+                f'"{item.name}" --at <time>`, then `gaia automation resume '
+                f'"{item.name}"`'
+            ) from e
         return item.clock
+    if not item.repeats or item.every_seconds % 86400:
+        return ""
     return datetime.fromtimestamp(item.next_at).strftime("%H:%M:%S")
+
+
+def check_schedule(item: Automation) -> None:
+    """Raise :class:`AutomationError` when *item* cannot be scheduled."""
+    if broken := _schedule_error(item):
+        raise broken
+
+
+def _schedule_error(item: Automation) -> Optional[AutomationError]:
+    try:
+        _clock(item)
+    except AutomationError as e:
+        return e
+    return None
 
 
 def _next_run(item: Automation, now: float) -> float:

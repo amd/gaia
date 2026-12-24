@@ -24,6 +24,7 @@ from gaia.automations.timing import (
     parse_interval,
     parse_quiet,
     parse_when,
+    typed_clock,
 )
 
 Emit = Callable[[str], None]
@@ -162,7 +163,9 @@ def run_add(
             if not item.repeats:
                 raise store.AutomationError("--days is for a repeating automation.")
             item.days = parse_days(days)
-            item.next_at = on_allowed_day(item.next_at, item.every_seconds, item.days)
+            item.next_at = on_allowed_day(
+                item.next_at, item.every_seconds, item.days, item.clock
+            )
         baseline = None
         if item.check:
             # Tried now, so a check that cannot work fails here, not silently later.
@@ -235,6 +238,7 @@ def _build(name, prompt, say, every, at, check, alert, quiet, now) -> store.Auto
         next_at=first,
         check=check,
         quiet=(quiet or "").strip(),
+        clock=typed_clock(at) if at and seconds % 86400 == 0 else "",
     )
 
 
@@ -326,22 +330,26 @@ def run_edit(
         if not changes:
             raise store.AutomationError("Nothing to change; pass what should change.")
         if item.repeats and changes.keys() & {"every_seconds", "next_at", "days"}:
-            # A new --at/--every sets the time of day again; a --days-only
-            # edit keeps the clock the repeat already keeps.
-            clock = "" if (at or every) else item.clock
+            every_seconds = changes.get("every_seconds", item.every_seconds)
+            if every_seconds % 86400:
+                clock = ""
+            elif at:
+                # The time typed, which a spring-forward day can't shift.
+                clock = typed_clock(at)
+            elif "next_at" in changes:
+                clock = ""
+            else:
+                store.check_schedule(item)
+                clock = item.clock
             changes["next_at"] = on_allowed_day(
                 changes.get("next_at", item.next_at),
-                changes.get("every_seconds", item.every_seconds),
+                every_seconds,
                 changes.get("days", item.days),
                 clock,
             )
-            if at or every:
-                every_seconds = changes.get("every_seconds", item.every_seconds)
-                changes["clock"] = (
-                    datetime.fromtimestamp(changes["next_at"]).strftime("%H:%M:%S")
-                    if every_seconds % 86400 == 0
-                    else ""
-                )
+            if every_seconds % 86400 == 0 and not clock:
+                clock = datetime.fromtimestamp(changes["next_at"]).strftime("%H:%M:%S")
+            changes["clock"] = clock
         item = store.update(item.id, **changes)
     except (store.AutomationError, TimingError, checks.CheckError) as e:
         emit(f"❌ {e}")
