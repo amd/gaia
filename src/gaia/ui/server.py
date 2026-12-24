@@ -32,13 +32,16 @@ from typing import Optional
 from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.convertors import PathConvertor, register_url_convertor
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
 from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
+from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
@@ -827,8 +830,39 @@ def create_app(
         logger.error("%s %s: %s", request.method, request.url.path, exc)
         return JSONResponse(status_code=500, content={"detail": str(exc)})
 
+    def _disk_full_response(request: Request, exc: Exception) -> JSONResponse:
+        drive = full_drive(exc)
+        logger.error(
+            "%s %s failed: the disk is full (%s): %s",
+            request.method,
+            request.url.path,
+            drive,
+            exc,
+            exc_info=exc,
+        )
+        return JSONResponse(
+            status_code=507,
+            content={
+                "detail": {
+                    "status": DISK_FULL,
+                    "message": disk_full_message(drive),
+                    "drive": drive,
+                }
+            },
+            media_type="application/json; charset=utf-8",
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exception_handler(request: Request, exc: StarletteHTTPException):
+        # A route may have wrapped the full disk in its own generic error.
+        if is_disk_full(exc):
+            return _disk_full_response(request, exc)
+        return await http_exception_handler(request, exc)
+
     @app.exception_handler(Exception)
     async def _global_exception_handler(request: Request, exc: Exception):
+        if is_disk_full(exc):
+            return _disk_full_response(request, exc)
         logger.error(
             "Unhandled exception on %s %s: %s\n%s",
             request.method,

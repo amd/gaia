@@ -9,6 +9,7 @@ LemonadeManager, the CLI model resolver, and the Agent UI.
 Stored at ``~/.gaia/config.json``.
 """
 
+import copy
 import json
 import logging
 import os
@@ -979,6 +980,10 @@ class GaiaConfig:
 
     @classmethod
     def _from_doc(cls, data: dict, config_file: Path) -> "GaiaConfig":
+        from gaia.llm import retired_models
+
+        data = copy.deepcopy(data)
+        retired_models.move_saved(data)
         known = set(cls.field_names())
         for key, value in data.items():
             # Strict, as the TUI's reader is: a string is never a true/false
@@ -1183,6 +1188,23 @@ class GaiaConfig:
             cls._write_doc(config_file, doc)
         log.info(f"Saved GAIA config to {config_file}")
         return config
+
+    @classmethod
+    def move_retired_models(cls) -> List[Tuple[str, str]]:
+        """Save each retired model choice as its replacement; returns what moved."""
+        from gaia.llm import retired_models
+
+        config_file = cls.config_path()
+        if not config_file.is_file():
+            return []
+        with cls._locked(config_file):
+            text = cls._read_text(config_file)
+        doc = {} if text is None else cls._parse_doc(text, config_file)
+        if not retired_models.move_saved(doc):
+            return []
+        moved: List[Tuple[str, str]] = []
+        cls.edit_doc(lambda fresh: moved.extend(retired_models.move_saved(fresh)))
+        return moved
 
     def save(self, path: Optional[Path] = None) -> None:
         """Write the fields changed since this config was loaded.

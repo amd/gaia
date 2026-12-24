@@ -13,6 +13,7 @@ import sys
 import textwrap
 import threading
 import time
+import timeit
 
 import pytest
 
@@ -1707,9 +1708,8 @@ def test_redaction_stays_linear_on_long_non_ascii_secrets():
     ]
     for secret, text in cases:
         t = StdioTransport(sys.executable, args=["--api-key", secret])
-        started = time.perf_counter()
-        t.redact(text)
-        took = time.perf_counter() - started
+        # Best of three: a busy runner slows one try, backtracking slows them all.
+        took = min(timeit.repeat(lambda: t.redact(text), number=1, repeat=3))
         assert took < 0.25, f"{took:.2f}s for a {len(secret)}-character secret"
 
 
