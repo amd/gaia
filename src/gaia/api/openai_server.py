@@ -25,8 +25,15 @@ from typing import AsyncGenerator, List, Set, Tuple
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from gaia.agents.base.api_agent import ApiAgent
 from gaia.gaiacpp_client import GaiacppError
@@ -234,6 +241,52 @@ app = FastAPI(
 # Cross-origin and caller-auth policy live in one place for every GAIA local
 # HTTP server -- see gaia/api/local_http.py.
 app.add_middleware(CORSMiddleware, **cors_config())
+
+#: Routes OpenAI clients call. The agent relay keeps FastAPI's error body.
+_OPENAI_PATHS = frozenset({"/v1/chat/completions", "/v1/models"})
+
+_ERROR_TYPES = {401: "authentication_error", 403: "permission_error"}
+_ERROR_CODES = {401: "invalid_api_key", 404: "model_not_found"}
+
+
+def _openai_error(status: int, message: str, detail, headers=None) -> JSONResponse:
+    """An OpenAI error body; ``detail`` stays for clients that already read it."""
+    error_type = _ERROR_TYPES.get(
+        status, "server_error" if status >= 500 else "invalid_request_error"
+    )
+    error = {"message": message, "type": error_type, "code": _ERROR_CODES.get(status)}
+    return JSONResponse(
+        status_code=status,
+        content={"error": error, "detail": jsonable_encoder(detail)},
+        headers=headers,
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if request.url.path not in _OPENAI_PATHS:
+        return await http_exception_handler(request, exc)
+    return _openai_error(exc.status_code, str(exc.detail), exc.detail, exc.headers)
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path not in _OPENAI_PATHS:
+        return await request_validation_exception_handler(request, exc)
+    message = "; ".join(
+        f"{'.'.join(str(part) for part in error['loc'][1:]) or 'body'}: {error['msg']}"
+        for error in exc.errors()
+    )
+    return _openai_error(422, message, exc.errors())
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error(request: Request, exc: Exception):
+    # Starlette re-raises after this response, so the traceback is still logged.
+    if request.url.path not in _OPENAI_PATHS:
+        return PlainTextResponse("Internal Server Error", status_code=500)
+    message = str(exc) or type(exc).__name__
+    return _openai_error(500, message, message)
 
 
 # Raw request logging middleware (debug mode only)
