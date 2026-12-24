@@ -1586,19 +1586,27 @@ void GaiaAgent::registerTools() {
             }
         }
         if (tool.name == "file_edit" && args.is_object() && args.contains("old_string") &&
-            args["old_string"].is_string() && args.contains("new_string") && args["new_string"].is_string() &&
-            task_checks::dropsConflictSide(turnRequest(), args["old_string"].get_ref<const std::string&>(),
-                                           args["new_string"].get_ref<const std::string&>())) {
-            const auto& calls = turnToolCalls();
-            const bool warned = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
-                return prior.name == tool.name && !prior.succeeded && prior.args == args &&
-                       prior.output.find("conflict_side_lost") != std::string::npos;
-            });
-            if (!warned) {
-                return json{{"status", "error"}, {"executed", false}, {"reason", "conflict_side_lost"},
-                            {"error", "Nothing was changed. This edit appears to drop one side of the conflict. "
-                                      "Combine both requested changes and retain their tests. Retry the same edit "
-                                      "only if you verified that it preserves the requested behavior."}};
+            args["old_string"].is_string() && args.contains("new_string") && args["new_string"].is_string()) {
+            const auto& before = args["old_string"].get_ref<const std::string&>();
+            const auto& after = args["new_string"].get_ref<const std::string&>();
+            const bool partial = task_checks::partialConflictEdit(turnRequest(), before, after);
+            if (partial || task_checks::dropsConflictSide(turnRequest(), before, after)) {
+                const char* reason = partial ? "partial_conflict_block" : "conflict_side_lost";
+                const auto& calls = turnToolCalls();
+                const bool warned = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
+                    return prior.name == tool.name && !prior.succeeded && prior.args == args &&
+                           prior.output.find(reason) != std::string::npos;
+                });
+                if (!warned) {
+                    const char* message = partial
+                        ? "Nothing was changed. Removing only the separator may leave conflict markers in the "
+                          "file. Read the current file and replace the whole block from the <<<<<<< line through "
+                          "the >>>>>>> line including both labels. Leave no markers in the resolved code."
+                        : "Nothing was changed. This edit appears to drop one side of the conflict. "
+                          "Combine both requested changes and retain their tests. Retry the same edit "
+                          "only if you verified that it preserves the requested behavior.";
+                    return json{{"status", "error"}, {"executed", false}, {"reason", reason}, {"error", message}};
+                }
             }
         }
         if (tool.name == "file_edit" && needsReproduction(true)) {
@@ -7827,49 +7835,9 @@ bool claimsBlanketPass(const std::string& answer) {
 // qualified list only if every listed pass appears in that interrupted run.
 bool reportsInterruptedProgress(const std::string& answer, const ShellRun& run) {
     if (!run.timedOut || !run.ran || answer.size() > 16384 || claimsBlanketPass(answer)) return false;
-    static const std::regex timeout(
-        R"(\b(?:timed out|hung|stalled|hangs|(?:is|was|keeps) hanging)\b)"
-        R"(|\b(?:hit|reached|encountered|exceeded|due to|because of|stopped by|interrupted by) (?:a |the |its )?timeout\b)"
-        R"(|\btimeout (?:occurred|stopped|interrupted|expired)\b)", std::regex::icase);
-    static const std::regex denied(
-        R"(\b(?:no|not|nothing|never|without|didn['’]?t|hasn['’]?t|wasn['’]?t)\s+(?:have |hit )?(?:a |any )?(?:time[ds]? out|timeout|hangs?|hung|stalled)\b)",
-        std::regex::icase);
-    static const std::regex subset(
-        R"(\b(?:following|these)\s+tests?\s+(?:completed successfully|pass(?:ed)?)\b)", std::regex::icase);
-    if (!std::regex_search(answer, timeout) || std::regex_search(answer, denied)) return false;
-    static const std::regex test(
-        R"((?:^|\n)[ \t*+>-]{0,16}`?([\w./\\-]{1,160}\.py::[\w.:\[\]-]{1,160})`?[ \t]+PASSED\b)",
-        std::regex::icase);
-    std::set<std::string> observed;
-    for (std::sregex_iterator it(run.text.begin(), run.text.end(), test), end; it != end; ++it)
-        observed.insert((*it)[1].str());
-    if (observed.empty()) return false;
-    static const std::regex counted(
-        R"(\b([1-9]\d{0,5}|one|two|three|four|five|six|seven|eight|nine|ten)\s+tests?)"
-        R"((?:\s+in\s+`?([\w./\\-]{1,160}\.py)`?)?\s+passed\b)", std::regex::icase);
-    std::string rest = std::regex_replace(answer, subset, "");
-    bool any = false;
-    std::smatch count;
-    if (std::regex_search(rest, count, counted)) {
-        const std::string file = count[2].str();
-        const auto n = static_cast<size_t>(std::count_if(observed.begin(), observed.end(), [&](const auto& id) {
-            return file.empty() || id.rfind(file + "::", 0) == 0;
-        }));
-        static const std::vector<std::string> words = {
-            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"};
-        const auto stated = detail::lowerAscii(count[1].str());
-        if (std::to_string(n) != stated && (n >= words.size() || words[n] != stated)) return false;
-        rest.erase(static_cast<size_t>(count.position()), static_cast<size_t>(count.length()));
-        any = true;
-    }
-    if (!any && !std::regex_search(answer, subset)) return false;
+    const auto rest = task_checks::verifiedPytestProgress(answer, run.text);
     std::vector<std::string> named;
-    if (!passingTestClaim(rest, true, named).empty()) return false;
-    for (std::sregex_iterator it(answer.begin(), answer.end(), test), end; it != end; ++it) {
-        if (!observed.count((*it)[1].str())) return false;
-        any = true;
-    }
-    return any;
+    return rest && passingTestClaim(*rest, true, named).empty();
 }
 
 // A partial pass is credible only when a focused run actually passed
@@ -10172,13 +10140,7 @@ enum class PriorTests { NoRun, Ran, Interrupted };
 
 // Only the latest real test command can explain a current timeout.
 // Never turn a denial, cancellation, partial capture or an old run into a diagnosis.
-std::optional<std::string> missingTimeoutDetail(const std::string& request, const std::string& answer,
-                                                const std::vector<GaiaAgent::CallSeen>& calls) {
-    if (!task_checks::requestsSuiteRun(request)) return {};
-    static const std::regex constrained(
-        R"(\b(?:only|just|exactly|json|csv|xml|one word|yes or no|pass[/ ]fail|no details|no explanation|do not name)\b)",
-        std::regex::icase);
-    if (std::regex_search(request, constrained)) return {};
+std::optional<std::string> pendingTest(const std::vector<GaiaAgent::CallSeen>& calls) {
     for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
         if (it->name != "bash_execute" || !it->args.is_object()) continue;
         const auto cmd = it->args.find("command");
@@ -10192,14 +10154,37 @@ std::optional<std::string> missingTimeoutDetail(const std::string& request, cons
             (result.contains("output_truncated") && result["output_truncated"] != false) ||
             !result.contains("exit_code") || !result["exit_code"].is_number_integer() ||
             !result.contains("stdout") || !result["stdout"].is_string()) return {};
-        const auto item = task_checks::pendingPytestItem(command, result["stdout"].get_ref<const std::string&>());
-        if (!item) return {};
-        const auto name = item->substr(item->rfind("::") + 2);
-        if (answer.find(name.substr(0, name.find('['))) != std::string::npos) return {};
-        return "The suite timed out. Report the last test pytest showed without a result: `" + *item +
-               "`. Do not retry the command or infer a cause from the timeout alone.";
+        return task_checks::pendingPytestItem(command, result["stdout"].get_ref<const std::string&>());
     }
     return {};
+}
+
+bool needsTimeoutDetail(const std::string& request, const std::string& answer,
+                        const std::string& item, bool replacingAnswer) {
+    static const std::regex constrained(
+        R"(\b(?:only|just|exactly|json|csv|xml|one word|yes or no|pass[/ ]fail|no details|no explanation|do not name)\b)",
+        std::regex::icase);
+    const auto name = item.substr(item.rfind("::") + 2);
+    return !std::regex_search(request, constrained) &&
+           (replacingAnswer || answer.find(name.substr(0, name.find('['))) == std::string::npos);
+}
+
+// Looking up pytest configuration or listing the suite before running it
+// does not make an unknown test outcome a question about folder contents.
+bool onlyTestEvidence(const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex config(
+        R"((?:^|[/\\])(?:\.?pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg|conftest\.py)$)",
+        std::regex::icase);
+    static const std::regex listing(
+        R"(^\s*(?:pwd|(?:ls|dir)(?:\s+-\w+)*(?:\s+(?:\./)?(?:tests?/?|\.))?)\s*$)", std::regex::icase);
+    return std::none_of(calls.begin(), calls.end(), [](const auto& call) {
+        if (call.name == "bash_execute") {
+            const auto command = strArg(call.args, "command");
+            return !namesTestRunner(command) && (command.size() > 1024 || !std::regex_match(command, listing));
+        }
+        if (call.name == "file_read") return !std::regex_search(strArg(call.args, "path"), config);
+        return readsContents(call.name) || call.name == "file_search";
+    });
 }
 
 // Called on the live tool log after an edit and on the review snapshot before
@@ -10493,8 +10478,11 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                                       std::regex::icase);
         gap = testRunGap(seen, {}, {}, std::regex_search(turnRequest(), whole), scratchDir_);
     }
-    if (auto detail = missingTimeoutDetail(turnRequest(), answer, seen)) notes.push_back(*detail);
-    if (gap && priorTests(seen) == PriorTests::Interrupted) {
+    const auto pending = task_checks::requestsSuiteRun(turnRequest()) ? pendingTest(seen) : std::nullopt;
+    if (gap && pending) {
+        notes.push_back("The suite timed out. Do not retry it. Remove the unsupported pass claim. "
+                        "Use the existing output and omit any uncertain counts or lists.");
+    } else if (gap && priorTests(seen) == PriorTests::Interrupted) {
         notes.push_back("A test command was refused or interrupted. Do not retry it. Report the limitation "
                         "and only the checks that actually completed.");
     } else if (gap && requireRun) {
@@ -10604,7 +10592,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             if ((namedFileMissing = !exists(named))) break;
         }
         const bool aboutSource = documents.empty() && task_checks::feedbackOnNamedSource(turnRequest());
-        if (!lookedNote && !namedFileMissing && !aboutSource) {
+        const bool testResultOnly = pending && documents.empty() && onlyTestEvidence(seen);
+        if (!lookedNote && !namedFileMissing && !aboutSource && !testResultOnly) {
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
         }
         // Only the most recent successful revision of each file matters. A
@@ -10675,6 +10664,12 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         if (auto note = injectionNote(answer, seen)) notes.push_back(*note);
     }
 
+    // A correction replaces the whole draft. Keep the observed stopping
+    // point even if the draft already named it and only a count was wrong.
+    if (pending && needsTimeoutDetail(turnRequest(), answer, *pending, !notes.empty())) {
+        notes.push_back("Report that the suite did not finish and name the last test pytest showed without a result: `" +
+                        *pending + "`. Do not retry the command or infer a cause from the timeout alone.");
+    }
     if (notes.empty()) return std::nullopt;
     std::string out;
     for (const auto& n : notes) out += (out.empty() ? "" : " ") + n;

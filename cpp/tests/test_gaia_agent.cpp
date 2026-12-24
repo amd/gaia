@@ -3816,6 +3816,48 @@ TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {
     EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(all, {changed, inProj("echo y | pytest", 0, "")}));
 }
 
+TEST(GaiaAgentTest, ResolvingAConflictWarnsBeforeStrandingTheOuterMarkers) {
+    using task_checks::partialConflictEdit;
+    const std::string task = "Resolve the merge conflicts and keep both changes.";
+    const std::string inner = "red\r\n=======\r\nblue";
+    const std::string block = "<<<<<<< HEAD\r\n" + inner + "\r\n>>>>>>> topic";
+    const std::string combined = "red\r\nblue";
+    EXPECT_TRUE(partialConflictEdit(task, inner, combined));
+    EXPECT_TRUE(partialConflictEdit(task, inner + "\r\n>>>>>>> topic", combined));
+    EXPECT_TRUE(partialConflictEdit(task, block, "<<<<<<< HEAD\r\nred\r\nblue\r\n>>>>>>> topic"));
+    EXPECT_FALSE(partialConflictEdit(task, block, combined));
+    EXPECT_FALSE(partialConflictEdit(task, block + "\n" + block, combined + "\n" + block));
+    EXPECT_FALSE(partialConflictEdit(task, "red\n=======\nblue", "red\n=======\ngreen"));
+    EXPECT_FALSE(partialConflictEdit("Remove the heading underline.", inner, combined));
+    EXPECT_FALSE(partialConflictEdit(task, "divider = '======='", "divider = '-'"));
+
+    Workdir w;
+    CwdGuard cwd(w.path);
+    const auto file = w.path / "colors.txt";
+    std::ofstream(file, std::ios::binary) << block;
+    bench::MockLlmServer mock;
+    auto config = cfgFor(mock);
+    config.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(config, optionsFor(w));
+    int approvals = 0;
+    agent.setToolConfirmCallback([&](const std::string& name, const json&) {
+        if (name == "file_edit") ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    mock.pushResponse(toolCallResponse("file_read", {{"path", file.u8string()}}, "read"));
+    mock.pushResponse(editResponse(file.u8string(), inner, combined));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", file.u8string()}, {"old_string", block},
+                                                    {"new_string", combined}}, "complete"));
+    mock.pushResponse(answer("The file contains both colors."));
+    agent.processQuery(task);
+    const auto requests = mock.receivedBodies();
+    ASSERT_GE(requests.size(), 4u);
+    EXPECT_NE(requests[2].find("partial_conflict_block"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+    std::ifstream updated(file, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(updated), {}), combined);
+}
+
 TEST(GaiaAgentTest, ResolvingAConflictMustPreserveBothSidesWhenRequested) {
     using task_checks::dropsConflictSide;
     const std::string ask = "Resolve conflicts so the work on both branches is kept.";
@@ -3956,9 +3998,15 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
     const json stopped{{"exit_code", -1}, {"timed_out", true}, {"stdout",
         "collected 2 items\n\ntest_a.py::test_yes PASSED [ 50%]\ntest_b.py::test_wait "}};
     auto run = [&](const json& output, const std::string& request, const std::string& first,
-                   bool needsDetail, bool laterRun = false) {
+                   bool needsDetail, bool laterRun = false, bool inspect = false) {
         Workdir w;
         bench::MockLlmServer mock;
+        std::ofstream(w.path / "unrelated.csv") << "month,cost";
+        if (inspect) {
+            std::ofstream(w.path / "pytest.ini") << "[pytest]";
+            mock.pushResponse(toolCallResponse("file_read", {{"path", "pytest.ini"}}, "config"));
+            mock.pushResponse(toolCallResponse("bash_execute", {{"command", "ls tests"}}, "listing"));
+        }
         auto cmd = toolCallResponse("bash_execute", {{"command", "python -m pytest -vv"}}, "first");
         mock.pushResponse(cmd);
         if (laterRun) mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}}, "second"));
@@ -3974,7 +4022,8 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
         runner.policy = ToolPolicy::ALLOW;
         runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
         unsigned attempts = 0;
-        runner.callback = [&](const json&) {
+        runner.callback = [&](const json& args) {
+            if (args.at("command") == "ls tests") return json{{"exit_code", 0}, {"stdout", "test_b.py\n"}};
             if (++attempts == 1) return output;
             return json{{"exit_code", 0}, {"stdout", "2 passed in 0.01s\n"}};
         };
@@ -3983,7 +4032,7 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
         const auto result = agent.processQuery(request);
         const auto bodies = mock.receivedBodies();
         EXPECT_EQ(attempts, laterRun ? 2u : 1u);
-        EXPECT_EQ(bodies.size(), 2u + laterRun + needsDetail) << output.dump() << result.dump();
+        EXPECT_EQ(bodies.size(), 2u + laterRun + needsDetail + 2u * inspect) << output.dump() << result.dump();
         EXPECT_EQ(result["result"], needsDetail ? detailed : first);
         if (needsDetail) {
             EXPECT_NE(bodies.back().find("without a result: `test_b.py::test_wait`"), std::string::npos);
@@ -3992,6 +4041,11 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
     };
     run(stopped, prompt, summary, true);
     run(stopped, prompt, detailed, false);
+    run(stopped, prompt, "Both tests passed. The suite timed out during test_wait.", true);
+    run(stopped, prompt,
+        "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
+        "I cannot confirm the result of `test_b.py::test_wait`.", false);
+    run(stopped, prompt, "The suite timed out. I cannot confirm the result of test_wait.", false, false, true);
     run(stopped, prompt + " Return only the status.", summary, false);
     run(stopped, prompt, "The second run completed.", false, true);
     for (const auto* flag : {"cancelled", "executed", "output_truncated"}) {
@@ -4022,6 +4076,76 @@ TEST(GaiaAgentTest, TestClaimCanListOnlyObservedPassesBeforeATimeout) {
     EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report + "\nAll tests pass.", {interrupted}));
     EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The tests completed successfully.", {interrupted}));
     EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {timedOutIn("/work/proj", "pytest")}));
+}
+
+TEST(GaiaAgentTest, TimeoutProgressChecksEveryBareTestUnderAPassHeading) {
+    auto interrupted = timedOutIn("/work/proj", "python -m pytest -vv");
+    auto out = json::parse(interrupted.output);
+    out["stdout"] = "collected 3 items\ntest_a.py::test_one PASSED [ 33%]\n"
+                    "test_b.py::test_two PASSED [ 66%]\ntest_c.py::test_wait ";
+    interrupted.output = out.dump();
+    auto gap = [&](const std::string& report) {
+        return GaiaAgent::unsupportedTestClaim(report, {interrupted}).has_value();
+    };
+    const std::string heading = "The test suite did not complete successfully due to a timeout.\n\n"
+                                "The following tests completed successfully:\n";
+    const std::string rows = "*   `test_a.py::test_one`\n*   `test_b.py::test_two`\n";
+    const std::string rest = "\nThe test `test_c.py::test_wait` was interrupted by the timeout.";
+    EXPECT_FALSE(gap(heading + rows + rest));
+    EXPECT_FALSE(gap("The suite timed out.\n**The following tests passed:**\n" + rows + rest));
+    EXPECT_FALSE(gap("The suite timed out.\n**The following tests passed**:\n" + rows + rest));
+    EXPECT_FALSE(gap(heading + "test_a.py::test_one PASSED\ntest_b.py::test_two\n" + rest));
+    EXPECT_FALSE(gap(heading + "- test_a.py::test_one\n`test_b.py::test_two`\n" + rest));
+    EXPECT_TRUE(gap(heading + rows + "test_c.py::test_wait\n" + rest));
+    EXPECT_TRUE(gap(heading + rows + "test_c.py::test_wait (claimed pass)\n" + rest));
+    EXPECT_FALSE(gap(heading + "1. test_a.py::test_one\n2. test_b.py::test_two PASSED\n" + rest));
+    EXPECT_TRUE(gap(heading + rows + "*   `test_c.py::test_wait`\n" + rest));
+    EXPECT_TRUE(gap(heading + rows + "\n- test_b.py::test_fiction\n" + rest));
+    EXPECT_TRUE(gap("Two tests passed. " + heading + "- invented\n"));
+    EXPECT_TRUE(gap(heading + rows + "All tests passed."));
+    EXPECT_TRUE(gap(heading + "No test names available."));
+    EXPECT_TRUE(gap(heading + rows + "These tests passed: test_c.py::test_wait"));
+    const std::string individual = "The suite was interrupted by a timeout. The following individual tests passed:\n";
+    EXPECT_FALSE(gap(individual + rows + rest));
+    EXPECT_TRUE(gap(individual + rows + "* `test_c.py::test_wait`\n"));
+}
+
+TEST(GaiaAgentTest, TimeoutFractionsNeedBothTheCollectionCountAndTheListedPasses) {
+    auto interrupted = timedOutIn("/work/proj", "python -m pytest -vv");
+    auto out = json::parse(interrupted.output);
+    const std::string results = "a.py::test_one PASSED [ 25%]\na.py::test_two PASSED [ 50%]\n"
+                                "b.py::test_three PASSED [ 75%]\nc.py::test_wait ";
+    out["stdout"] = "collecting ... collected 4 items\r\n\r\n" + results;
+    interrupted.output = out.dump();
+    auto gap = [&](const std::string& report) {
+        return GaiaAgent::unsupportedTestClaim("The suite timed out. " + report, {interrupted}).has_value();
+    };
+    const std::string count = "Three of the four tests completed successfully: ";
+    const std::string list = "`a.py::test_one`, `a.py::test_two`, and `b.py::test_three`.";
+    EXPECT_FALSE(gap(count + list + " The final test, `c.py::test_wait`, did not finish."));
+    EXPECT_FALSE(gap("3 of 4 tests passed."));
+    EXPECT_FALSE(gap("Three of the four collected tests passed:\n* `a.py::test_one`\n"
+                     "* `a.py::test_two`\n* `b.py::test_three`"));
+    EXPECT_TRUE(gap("Three of the five collected tests passed."));
+    EXPECT_FALSE(gap("3/4 tests passed."));
+    EXPECT_FALSE(gap("3 / 4 tests passed."));
+    EXPECT_TRUE(gap("2 / 3 tests passed."));
+    EXPECT_TRUE(gap("0 of 3 tests passed."));
+    EXPECT_TRUE(gap("Zero of the three tests passed."));
+    EXPECT_FALSE(gap("Two tests in `a.py` passed: `a.py::test_one`, `a.py::test_two`."));
+    EXPECT_TRUE(gap("Two tests in `a.py` passed: `a.py::test_one`, `b.py::test_three`."));
+    EXPECT_FALSE(gap("Two tests in `a.py` passed successfully:\n* `a.py::test_one`\n* `a.py::test_two`"));
+    EXPECT_TRUE(gap("Two tests in `a.py` passed successfully:\n* `a.py::test_one`\n* `c.py::test_wait`"));
+    EXPECT_TRUE(gap("**Two tests in `a.py` passed:**\n* `a.py::test_one`\n* `c.py::test_wait`"));
+    EXPECT_TRUE(gap("Three of five tests completed successfully: " + list));
+    EXPECT_TRUE(gap("2 of 4 tests passed."));
+    EXPECT_TRUE(gap(count + "`a.py::test_one`, `a.py::test_two`, and `c.py::test_wait`."));
+    EXPECT_TRUE(gap(count + "`a.py::test_one`, `a.py::test_two`, and `a.py::test_one`."));
+    EXPECT_TRUE(gap(count + list + " The suite passed."));
+    out["stdout"] = results;
+    interrupted.output = out.dump();
+    EXPECT_TRUE(gap(count + list));
+    EXPECT_FALSE(gap("3 tests passed."));
 }
 
 TEST(GaiaAgentTest, AFocusedPassCanReportAnOutstandingFailureInTheFullSuite) {

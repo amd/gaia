@@ -14,6 +14,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <vector>
 
 namespace gaia::task_checks {
 namespace {
@@ -141,6 +142,135 @@ std::optional<std::string> pendingPytestItem(const std::string& command, const s
     static const std::regex node(R"([\w./\\-]{1,150}\.py::(?:\w+::)?test\w*(?:\[[\w.-]+\])?)");
     if (!std::regex_match(last, node)) return {};
     return last;
+}
+
+std::optional<std::string> verifiedPytestProgress(const std::string& answer, const std::string& output) {
+    if (answer.size() > 16384) return {};
+    static const std::regex timeout(
+        R"(\b(?:timed out|hung|stalled|hangs|(?:is|was|keeps) hanging)\b)"
+        R"(|\b(?:hit|reached|encountered|exceeded|due to|because of|stopped by|interrupted by) (?:a |the |its )?timeout\b)"
+        R"(|\btimeout (?:occurred|stopped|interrupted|expired)\b)", std::regex::icase);
+    static const std::regex denied(
+        R"(\b(?:no|not|nothing|never|without|didn['’]?t|hasn['’]?t|wasn['’]?t)\s+(?:have |hit )?(?:a |any )?(?:time[ds]? out|timeout|hangs?|hung|stalled)\b)",
+        std::regex::icase);
+    static const std::regex subset(
+        R"(\b(?:following|these)\s+(?:individual\s+)?tests?\s+(?:completed successfully|pass(?:ed)?(?: successfully)?)\b)", std::regex::icase);
+    if (!std::regex_search(answer, timeout) || std::regex_search(answer, denied)) return {};
+    static const std::regex test(
+        R"((?:^|\n)[ \t*+>-]{0,16}`?([\w./\\-]{1,160}\.py::[\w.:\[\]-]{1,160})`?[ \t]+PASSED\b)",
+        std::regex::icase);
+    std::set<std::string> observed;
+    for (std::sregex_iterator it(output.begin(), output.end(), test), end; it != end; ++it)
+        observed.insert((*it)[1].str());
+    if (observed.empty()) return {};
+    static const std::regex counted(
+        R"(\b([1-9]\d{0,5}|one|two|three|four|five|six|seven|eight|nine|ten))"
+        R"((?:(?:[ \t]{1,6}(?:out )?of[ \t]{1,6}(?:the )?|[ \t]{0,6}/[ \t]{0,6}))"
+        R"(([1-9]\d{0,5}|one|two|three|four|five|six|seven|eight|nine|ten))?)"
+        R"(\s+(?:(?:collected|discovered|individual)\s+)?tests?(?:\s+in\s+`?([\w./\\-]{1,160}\.py)`?)?)"
+        R"(\s+(?:passed(?: successfully)?|completed successfully)\b)",
+        std::regex::icase);
+    std::string rest = answer;
+    bool any = false;
+    size_t listCount = 0;
+    std::string listedFile;
+    std::smatch count;
+    if (std::regex_search(rest, count, counted)) {
+        // A malformed or unsupported fraction must not match again as a
+        // plain count starting at its denominator ("zero of 3 tests passed").
+        static const std::regex fractionPrefix(R"((?:\bof(?:\s+the)?|/)\s*$)", std::regex::icase);
+        const auto prefix = detail::trim(count.prefix().str());
+        if (std::regex_search(prefix, fractionPrefix)) return {};
+        const std::string file = count[3].str();
+        const auto n = static_cast<size_t>(std::count_if(observed.begin(), observed.end(), [&](const auto& id) {
+            return file.empty() || id.rfind(file + "::", 0) == 0;
+        }));
+        const auto number = [](const std::string& value) {
+            static const std::vector<std::string> words = {
+                "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"};
+            const auto found = std::find(words.begin(), words.end(), detail::lowerAscii(value));
+            return found == words.end() ? value : std::to_string(found - words.begin());
+        };
+        if (!n || number(count[1].str()) != std::to_string(n)) return {};
+        if (count[2].matched) {
+            // Do not infer the suite size from a missing result. Require
+            // pytest's actual collection line, without a deselection suffix.
+            static const std::regex collected(
+                R"((?:^|\n)(?:collecting \.\.\. )?collected ([1-9]\d{0,5}) items?[ \t]*\r?\n)");
+            std::smatch total;
+            if (!file.empty() || !std::regex_search(output, total, collected) ||
+                number(count[2].str()) != total[1].str() || std::stoul(total[1].str()) < n) return {};
+        }
+        const auto end = rest.find_first_not_of(" \t*", static_cast<size_t>(count.position() + count.length()));
+        const bool list = end != std::string::npos && rest[end] == ':';
+        if (list) {
+            listCount = n;
+            listedFile = file;
+        }
+        rest.replace(static_cast<size_t>(count.position()), static_cast<size_t>(count.length()),
+                     list ? "following tests passed" : "");
+        any = true;
+    }
+    if (std::regex_search(rest, subset)) {
+        // A shared heading can carry the outcome for bare node IDs. Verify
+        // every name, whether comma-separated or on a line of its own.
+        static const std::regex row(
+            R"(^[ \t]{0,16}(?:(?:[-*+>]|[0-9]{1,4}[.)])[ \t]{1,12})?`?([\w./\\-]{1,160}\.py::[\w.:\[\]-]{1,160})`?)"
+            R"((?:[ \t]{1,12}PASSED)?[ \t]{0,12}\r?$)", std::regex::icase);
+        std::istringstream lines(rest);
+        std::string line;
+        bool listing = false, empty = false;
+        std::set<std::string> listed;
+        const auto verifiedRow = [&](const std::string& text) {
+            std::smatch match;
+            if (!std::regex_match(text, match, row)) return false;
+            const auto id = match[1].str();
+            return (listedFile.empty() || id.rfind(listedFile + "::", 0) == 0) &&
+                   observed.count(id) && listed.insert(id).second;
+        };
+        while (std::getline(lines, line)) {
+            std::smatch match;
+            if (std::regex_search(line, match, subset)) {
+                if (empty) return {};
+                listing = empty = true;
+                auto tail = detail::trim(match.suffix().str());
+                if (tail.rfind("**", 0) == 0) tail = detail::trim(tail.substr(2));
+                if (!tail.empty() && tail.front() == ':') tail = detail::trim(tail.substr(1));
+                if (tail.rfind("**", 0) == 0) tail = detail::trim(tail.substr(2));
+                if (tail.empty()) continue;
+                const auto stop = tail.find(". ");
+                if (stop != std::string::npos) tail.resize(stop);
+                if (!tail.empty() && tail.back() == '.') tail.pop_back();
+                if (tail.empty() || tail.back() == ',') return {};
+                std::istringstream fields(tail);
+                std::string field;
+                while (std::getline(fields, field, ',')) {
+                    field = detail::trim(field);
+                    if (field.rfind("and ", 0) == 0) field.erase(0, 4);
+                    if (!verifiedRow(field)) return {};
+                }
+            } else {
+                if (!listing) continue;
+                const auto start = line.find_first_not_of(" \t\r");
+                if (start == std::string::npos) continue;
+                if (!verifiedRow(line)) {
+                    if (empty || std::string("-*+>`0123456789").find(line[start]) != std::string::npos ||
+                        line.find(".py::", start) < line.find_first_of(" \t", start)) return {};
+                    listing = false;
+                    continue;
+                }
+            }
+            empty = false;
+            any = true;
+        }
+        if (empty || (listCount && listed.size() != listCount)) return {};
+        rest = std::regex_replace(rest, subset, "");
+    }
+    if (!any) return {};
+    for (std::sregex_iterator it(answer.begin(), answer.end(), test), end; it != end; ++it) {
+        if (!observed.count((*it)[1].str())) return {};
+    }
+    return rest;
 }
 
 bool requestsNewTests(const std::string& request) {
@@ -501,6 +631,33 @@ bool commentedPythonStatements(const std::string& request, const std::string& co
     return false;
 }
 
+bool partialConflictEdit(const std::string& request, const std::string& before, const std::string& after) {
+    if (request.size() > 4096 || before.size() > 65536 || after.size() > 65536 ||
+        before.find("=======") == std::string::npos) return false;
+    static const std::regex resolving(
+        R"(\b(?:resolve|fix|finish|complete|conclude)\b[^.!?\n]{0,48}\b(?:merge|conflicts?)\b)"
+        R"(|\b(?:merge|conflicts?)\b[^.!?\n]{0,48}\bresolve\b)", std::regex::icase);
+    if (!std::regex_search(request, resolving)) return false;
+    // Only inspect the supplied edit. Do not read a file before approval or
+    // infer a problem when an edit preserves the existing delimiters.
+    auto markers = [](const std::string& text) {
+        std::array<int, 3> counts{};
+        std::istringstream lines(text);
+        std::string line;
+        while (std::getline(lines, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("<<<<<<< ", 0) == 0) ++counts[0];
+            if (line == "=======") ++counts[1];
+            if (line.rfind(">>>>>>> ", 0) == 0) ++counts[2];
+        }
+        return counts;
+    };
+    const auto was = markers(before);
+    const auto now = markers(after);
+    const int removed = was[1] - now[1];
+    return removed > 0 && (was[0] - now[0] < removed || was[2] - now[2] < removed);
+}
+
 bool dropsConflictSide(const std::string& request, const std::string& before, const std::string& after) {
     if (request.size() > 4096 || before.size() > 65536 || before.find("<<<<<<< ") == std::string::npos)
         return false;
@@ -788,6 +945,7 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
         R"(\b(?:conclude|finish|complete|commit|finalize)\b[^.!?\n]{0,36}\bmerge\b|\bmerge\s+commit\b)");
     if (execute && std::regex_search(text, finishMerge)) {
         note += "\nCheck git status for a pending merge and unmerged paths. Read both sides of each conflict. "
+                "Replace each whole block from <<<<<<< through >>>>>>> including both labels. "
                 "When both sides are required, integrate both behaviors and retain the tests from both sides. "
                 "Check the staged diff against both parents. When the user explicitly asks for a merge commit, "
                 "resolve the conflicts, verify the result, "

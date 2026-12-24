@@ -17,6 +17,10 @@ bool misplacedPythonTest(const std::string& request, const std::string& path, co
 bool requiresPassingTests(const std::string& request);
 bool requestsSuiteRun(const std::string& request);
 
+// Remove verified partial-pass assertions, leaving any other claims for
+// normal review. An empty optional means the evidence was insufficient.
+std::optional<std::string> verifiedPytestProgress(const std::string& answer, const std::string& output);
+
 // For a complete capture of a timed-out pytest run, the last node with no
 // reported outcome. Its presence does not establish the cause of the stall.
 std::optional<std::string> pendingPytestItem(const std::string& command, const std::string& output);
@@ -34,6 +38,9 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
                                              const std::string& change, bool fileWrite,
                                              const std::string& scratchName = {},
                                              const std::string& source = {}, bool repeated = false);
+
+// Detect an edit that removes the separator but leaves the conflict labels.
+bool partialConflictEdit(const std::string& request, const std::string& before, const std::string& after);
 
 // Detect a conflict block replaced verbatim by just one side against the user's explicit direction.
 bool dropsConflictSide(const std::string& request, const std::string& before, const std::string& after);
