@@ -24,6 +24,9 @@ struct SkillMatchSettings {
     bool fast = false;
     bool discovery = true;
     bool enabled = true;
+    bool dynamic = true;
+    bool dynamicRequested = false;
+    double bodyFloor = 0.20;
     bool requested = false;
     bool autoload = false;
     double floor = 0.37;
@@ -52,10 +55,12 @@ public:
                                const std::set<std::string>& active, int window);
 
     /// Returns the optional note for the current turn. A missing or unhealthy
-    /// embedder leaves the ordinary catalogue intact, with a bounded retry.
+    /// embedder leaves the ordinary catalogue and loaded bodies intact, with a bounded retry.
+    /// Only roleBodies may be omitted. Prior user context never affects automatic loads.
     std::string match(const std::string& request, SkillLibrary& library, const AgentConfig& cfg,
                       const std::string& model, bool fullAccess, bool memoryAvailable,
-                      const std::function<bool()>& cancelled);
+                      const std::function<bool()>& cancelled,
+                      const std::set<std::string>& roleBodies = {}, const std::string& previous = {});
 
     void warnInactive(const std::string& why);
     const SkillMatchSettings settings = SkillMatchSettings::read();

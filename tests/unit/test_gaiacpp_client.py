@@ -484,6 +484,26 @@ def test_sdk_rejects_a_stream_without_a_terminal_event(monkeypatch, events):
         agent.process_query("hello")
 
 
+def test_loaded_skill_filter_is_configured_on_the_sidecar_only(monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.delenv("GAIA_DYNAMIC_SKILLS", raising=False)
+    monkeypatch.delenv("GAIA_DYNAMIC_SKILLS_TAU", raising=False)
+    cfg = GaiaAgentConfig(dynamic_skills=True, dynamic_skills_threshold=0.25)
+    assert cfg.session()._env == {
+        "GAIA_DYNAMIC_SKILLS": "1",
+        "GAIA_DYNAMIC_SKILLS_TAU": "0.25",
+    }
+    assert GaiaAgentConfig(dynamic_skills=False).session()._env == {
+        "GAIA_DYNAMIC_SKILLS": "0"
+    }
+    assert not GaiaAgentConfig().session()._env
+    monkeypatch.setenv("GAIA_DYNAMIC_SKILLS", "0")
+    assert cfg.session()._env == {"GAIA_DYNAMIC_SKILLS_TAU": "0.25"}
+    with pytest.raises(TypeError, match="dynamic_skills"):
+        GaiaAgentConfig(dynamic_skills="false").session()
+
+
 def test_native_skill_matching_switches_are_session_local(monkeypatch):
     from gaia.gaiacpp_client import GaiaAgentConfig
 
@@ -517,6 +537,9 @@ def test_config_rejects_invalid_skill_scores(monkeypatch, value):
     monkeypatch.delenv("GAIA_SKILL_AUTOLOAD_TAU", raising=False)
     with pytest.raises(ValueError, match="GAIA_SKILL_AUTOLOAD_TAU"):
         GaiaAgentConfig(skill_autoload_threshold=value).session()
+    monkeypatch.delenv("GAIA_DYNAMIC_SKILLS_TAU", raising=False)
+    with pytest.raises(ValueError, match="GAIA_DYNAMIC_SKILLS_TAU"):
+        GaiaAgentConfig(dynamic_skills_threshold=value).session()
 
 
 def test_context_eviction_settings_are_local_to_each_session(monkeypatch):

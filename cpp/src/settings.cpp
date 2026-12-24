@@ -38,6 +38,8 @@ constexpr SettingInfo kSettings[] = {
     {Setting::McpIdleSeconds, "GAIA_MCP_IDLE_SECONDS", "", false, "Idle seconds before a chat's MCP servers stop"},
     {Setting::Fast, "GAIA_FAST", "", false, "Short conversational prompt with shell, CLI setup and optional searches"},
     {Setting::SkillDiscovery, "GAIA_SKILL_DISCOVERY", "", false, "0 hides the skill catalogue and disables matching"},
+    {Setting::DynamicSkills, "GAIA_DYNAMIC_SKILLS", "", false, "0 keeps all loaded skill bodies in every prompt"},
+    {Setting::DynamicSkillsTau, "GAIA_DYNAMIC_SKILLS_TAU", "", false, "Similarity floor for skill-set bodies (default 0.20)"},
     {Setting::SkillSuggest, "GAIA_SKILL_SUGGEST", "", false, "1 enables local skill suggestions, 0 disables them"},
     {Setting::SkillSuggestTau, "GAIA_SKILL_SUGGEST_TAU", "", false, "Skill suggestion similarity floor (default 0.37)"},
     {Setting::SkillAutoload, "GAIA_SKILL_AUTOLOAD", "", false, "1 auto-loads strong trusted local skill matches"},

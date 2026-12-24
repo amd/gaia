@@ -49,6 +49,8 @@ enum class Setting : std::size_t {
     McpIdleSeconds,
     Fast,
     SkillDiscovery,
+    DynamicSkills,
+    DynamicSkillsTau,
     SkillSuggest,
     SkillSuggestTau,
     SkillAutoload,

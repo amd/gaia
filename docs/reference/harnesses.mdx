@@ -409,6 +409,22 @@ tools. It skips the skill catalogue, memory and document indexes. Start a
 new session to change modes. **Fast mode can run shell commands.** Use the
 normal workspace and tool restrictions when you need to limit access.
 
+### Instructions from a skill set
+
+With a local embedding model and memory enabled, GAIA checks which instructions
+from the selected `skill_set` fit each request. A follow-up can use the preceding
+user message for context. An unrelated skill stays loaded and listed. Its body
+leaves the prompt for that turn, and `skill_status` reports `active_this_turn` as
+`false`. Use `load_skill` to open it. The manifest's always-on `skills` list and
+skills you pin explicitly stay in the prompt.
+
+The default similarity threshold is 0.20. To adjust it, set
+`dynamic_skills_threshold` in `GaiaAgentConfig` or `GAIA_DYNAMIC_SKILLS_TAU` to a
+number from 0 to 1. To include every loaded body on every turn, set
+`dynamic_skills=False` or `GAIA_DYNAMIC_SKILLS=0`. Private sessions, disabled
+discovery and an unavailable embedding model also keep every loaded body.
+Only the current request can suggest or automatically load a new skill.
+
 ### Local skill suggestions
 
 The native agent can match the current request to installed skills. It uses

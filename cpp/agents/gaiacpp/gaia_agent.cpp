@@ -20,6 +20,8 @@
 #include <sstream>
 
 #include <gaia/approval_text.h>
+#include <gaia/agent_events.h>
+#include <gaia/context_eviction.h>
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
@@ -3416,14 +3418,33 @@ void GaiaAgent::onTurnStart() {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
     }
+    const auto priorTurns = fastMode() ? std::vector<Message>{} : history();
     skillMatchNote_.clear();
     if (skills_) {
         const bool full = skillFullAccess();
         skills_->beginSkillTurn(full);
         if (toolRegistry().isEnabled("load_skill") && !toolRegistry().isWithheld("load_skill")) {
+            const bool localMemory = memory_ && !memOff && !memPrivate;
+            std::set<std::string> roleBodies;
+            std::string previous;
+            if (localMemory && skillSuggester_->settings.dynamic) {
+                const auto loaded = skillSetLoaded();
+                roleBodies.insert(loaded.begin(), loaded.end());
+                if (!roleBodies.empty()) {
+                    for (const auto& ref : skillSets().always()) roleBodies.erase(ref.name);
+                }
+                if (!roleBodies.empty()) {
+                    for (auto it = priorTurns.rbegin(); it != priorTurns.rend(); ++it) {
+                        if (it->role != MessageRole::USER || isToolResultMessage(*it) ||
+                            EventInbox::isFramed(it->content)) continue;
+                        previous = textForChecks(it->content, 4096);
+                        break;
+                    }
+                }
+            }
             skillMatchNote_ = skillSuggester_->match(turnRequest(), *skills_, config(), options_.embeddingModel,
-                                                   full, memory_ && !memOff && !memPrivate,
-                                                   [this] { return isCancelled(); });
+                                                    full, localMemory, [this] { return isCancelled(); },
+                                                    roleBodies, previous);
         } else {
             skillSuggester_->warnInactive("no skills available or load_skill withheld.");
         }
@@ -3437,7 +3458,7 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(here)
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
-    const std::string stated = lastFolderNote(history());
+    const std::string stated = lastFolderNote(priorTurns);
     // A folder with nothing to list still has to take back the listing the chat last stated.
     if (listing.empty() && stated.find(kFolderHolds) != std::string::npos) listing = kNothingListed;
     std::string note;

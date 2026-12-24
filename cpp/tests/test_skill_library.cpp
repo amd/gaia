@@ -1442,6 +1442,7 @@ namespace {
 
 struct MatchingFixture : public testing::Test {
     testsupport::EnvGuard suggest{"GAIA_SKILL_SUGGEST"}, autoload{"GAIA_SKILL_AUTOLOAD"};
+    testsupport::EnvGuard dynamic{"GAIA_DYNAMIC_SKILLS"}, bodyFloor{"GAIA_DYNAMIC_SKILLS_TAU"};
     testsupport::EnvGuard floor{"GAIA_SKILL_SUGGEST_TAU"}, tau{"GAIA_SKILL_AUTOLOAD_TAU"};
     testsupport::EnvGuard margin{"GAIA_SKILL_AUTOLOAD_MARGIN"};
     testsupport::EnvGuard fast{"GAIA_FAST"}, discovery{"GAIA_SKILL_DISCOVERY"};
@@ -1459,6 +1460,8 @@ struct MatchingFixture : public testing::Test {
         margin.clear();
         suggest.set("1");
         autoload.set("0");
+        dynamic.clear();
+        bodyFloor.clear();
         tree.skill("pack", "slides", "Prepare a slide deck.", "Write titles.");
         cfg.baseUrl = mock.baseUrl();
         cfg.contextSize = 32768;
@@ -1511,6 +1514,126 @@ TEST_F(MatchingFixture, NativeAgentLoadsBeforeTheFirstReplyAndHonorsSessionUnloa
     ASSERT_EQ(later.size(), 2u);
     EXPECT_EQ(later[1].find("Body of notes."), std::string::npos);
     EXPECT_NE(later[1].find("consider notes"), std::string::npos);
+}
+
+TEST_F(MatchingFixture, DynamicBodiesAreIndependentOfSuggestionsAndUserPins) {
+    suggest.set("0");
+    dynamic.set("1");
+    bodyFloor.set("0.61");
+    SkillSuggester finder;
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    ASSERT_TRUE(lib.loadSkill("slides"));
+    const auto turn = [&](bool memory) {
+        lib.beginSkillTurn(false);
+        return finder.match("Turn the page", lib, cfg, model, false, memory, [] { return false; }, {"slides"});
+    };
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]},{"embedding":[3,4]}]})");
+    EXPECT_TRUE(turn(true).empty());
+    EXPECT_TRUE(lib.isLoaded("slides"));
+    EXPECT_EQ(lib.renderPrompt().find("Write titles."), std::string::npos);
+    EXPECT_NE(lib.renderPrompt().find("Prepare a slide deck."), std::string::npos);
+    EXPECT_TRUE(lib.loadedDirectories().empty());
+    const auto status = tools.executeTool("skill_status", json::object());
+    ASSERT_EQ(status.at("loaded_count"), 1);
+    EXPECT_EQ(status.at("loaded").at(0).at("active_this_turn"), false);
+    EXPECT_EQ(status.at("loaded").at(0).at("prompt_tokens_estimate"), 0);
+    EXPECT_TRUE(turn(false).empty());
+    EXPECT_EQ(mock.embeddingRequests().size(), 1u);
+    EXPECT_NE(lib.renderPrompt().find("Write titles."), std::string::npos);
+    lib.activateSkill("slides");
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[0,1]}]})");
+    EXPECT_TRUE(turn(true).empty());
+    EXPECT_NE(lib.renderPrompt().find("Write titles."), std::string::npos);
+    EXPECT_FALSE(lib.loadedDirectories().empty());
+}
+
+TEST_F(MatchingFixture, FailedOrDisabledBodySelectionRendersEveryLoadedSkill) {
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    ASSERT_TRUE(lib.loadSkill("slides"));
+    const auto check = [&](SkillSuggester& finder) {
+        lib.beginSkillTurn(false);
+        finder.match("Write notes", lib, cfg, model, false, true, [] { return false; }, {"slides"});
+        EXPECT_NE(lib.renderPrompt().find("Write titles."), std::string::npos);
+    };
+    dynamic.set("0");
+    SkillSuggester off;
+    check(off);
+    EXPECT_TRUE(mock.embeddingRequests().empty());
+    dynamic.set("1");
+    bodyFloor.set("oops");
+    EXPECT_THROW(SkillMatchSettings::read(), std::invalid_argument);
+    bodyFloor.clear();
+    SkillSuggester on;
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]},{"embedding":[0,0]}]})");
+    check(on);
+    check(on);
+    EXPECT_EQ(mock.embeddingRequests().size(), 1u);
+}
+
+TEST_F(MatchingFixture, PreviousTopicsHelpLoadedSkillsButCannotTriggerAnAutomaticLoad) {
+    tree.skill("pack", "mail", "Organize mail.", "Open mail.");
+    SkillLibrary lib({tree.root("agent-bundled", "pack")});
+    ASSERT_TRUE(lib.loadSkill("slides"));
+    autoload.set("1");
+    SkillSuggester finder;
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]},{"embedding":[1,0]},
+                                           {"embedding":[0,1]},{"embedding":[1,0]}]})");
+    const auto hint = finder.match("Another one", lib, cfg, model, false, true, [] { return false; },
+                                   {"slides"}, "Prepare slides from mail");
+    EXPECT_TRUE(hint.empty()) << hint;
+    EXPECT_FALSE(lib.isLoaded("mail"));
+    EXPECT_NE(lib.renderPrompt().find("Write titles."), std::string::npos);
+    ASSERT_EQ(mock.embeddingRequests().size(), 1u);
+    const auto query = json::parse(mock.embeddingRequests().front()).at("input");
+    EXPECT_EQ(query.at(2), "task: classification | query: Another one");
+    EXPECT_EQ(query.at(3), "task: classification | query: Another one\nPrepare slides from mail");
+}
+
+TEST_F(MatchingFixture, NativeRoleRetainsItsAlwaysOnSkillAndScoresOnlyTheRoleBodies) {
+    testsupport::EnvGuard home("GAIA_HOME"), memory("GAIA_MEMORY_DISABLED"), privacy("GAIA_MEMORY_INCOGNITO");
+    home.set(tree.path().u8string());
+    memory.clear();
+    privacy.clear();
+    suggest.set("0");
+    dynamic.set("1");
+    const auto root = tree.path() / "skills";
+    for (const std::string name : {"notes", "rules"}) {
+        tieredSkill(root, name, "community", {});
+        lockAsHubInstall(root, name, "community");
+    }
+    const auto manifest = tree.path() / "gaia-agent.yaml";
+    std::ofstream(manifest) << "skills: [rules]\nskill_sets:\n  work: [notes]\ndefault_skill_set: work\n";
+    cfg.skillManifest = manifest.u8string();
+    cfg.skillSet = "work";
+    cfg.modelId = "Gemma-4-E4B-it-GGUF";
+    cfg.streaming = false;
+    cfg.silentMode = true;
+    GaiaAgent::Options options;
+    options.memoryPath = ":memory:";
+    options.webTools = false;
+    options.workspaceRoots = {tree.path().u8string()};
+    GaiaAgent agent(cfg, options);
+    agent.applyLaunchConfig();
+    ASSERT_EQ(agent.skillSetLoaded().size(), 2u);
+    const std::string answer = R"({"choices":[{"message":{"role":"assistant","content":"Done."}}]})";
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]},{"embedding":[0,1]}]})");
+    mock.pushResponse(answer);
+    agent.processQuery("Estimate the distance.");
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    mock.pushResponse(answer);
+    agent.processQuery("Write notes about it.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    ASSERT_EQ(mock.embeddingRequests().size(), 2u);
+    const auto first = json::parse(bodies[0]).at("messages").front().dump();
+    const auto second = json::parse(bodies[1]).at("messages").front().dump();
+    EXPECT_NE(first.find("Body of rules."), std::string::npos);
+    EXPECT_NE(second.find("Body of rules."), std::string::npos);
+    EXPECT_EQ(first.find("Body of notes."), std::string::npos);
+    EXPECT_NE(second.find("Body of notes."), std::string::npos);
+    EXPECT_NE(mock.embeddingRequests().back().find("Estimate the distance"), std::string::npos);
 }
 
 TEST_F(MatchingFixture, EmbedsFirstLinesOnceAndRefreshesChangedDescriptions) {

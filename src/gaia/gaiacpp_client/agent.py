@@ -85,6 +85,8 @@ class GaiaAgentConfig:
     memory_incognito: bool = False
     chunk_overlap: Optional[int] = None
     dynamic_tools: Optional[bool] = None
+    dynamic_skills: Optional[bool] = None
+    dynamic_skills_threshold: Optional[float] = None
     skill_discovery: Optional[bool] = None
     skill_suggestions: Optional[bool] = None
     skill_autoload: Optional[bool] = None
@@ -134,6 +136,7 @@ class GaiaAgentConfig:
             "fast",
             "developer_mode",
             "dynamic_tools",
+            "dynamic_skills",
             "skill_discovery",
             "skill_suggestions",
             "skill_autoload",
@@ -143,6 +146,7 @@ class GaiaAgentConfig:
             if value is None and name in (
                 "developer_mode",
                 "dynamic_tools",
+                "dynamic_skills",
                 "skill_discovery",
                 "skill_suggestions",
                 "skill_autoload",
@@ -275,6 +279,8 @@ class GaiaAgentConfig:
         # inherited environment, and both override the configuration fields.
         for key, value in (
             ("GAIA_FAST", self.fast or None),
+            ("GAIA_DYNAMIC_SKILLS", self.dynamic_skills),
+            ("GAIA_DYNAMIC_SKILLS_TAU", self.dynamic_skills_threshold),
             ("GAIA_SKILL_DISCOVERY", self.skill_discovery),
             ("GAIA_SKILL_SUGGEST", self.skill_suggestions),
             ("GAIA_SKILL_AUTOLOAD", self.skill_autoload),
@@ -290,13 +296,14 @@ class GaiaAgentConfig:
                 continue
             if key in (
                 "GAIA_FAST",
+                "GAIA_DYNAMIC_SKILLS",
                 "GAIA_SKILL_DISCOVERY",
                 "GAIA_SKILL_SUGGEST",
                 "GAIA_SKILL_AUTOLOAD",
             ):
                 env[key] = "1" if value else "0"
                 continue
-            if key.startswith("GAIA_SKILL_"):
+            if key.startswith("GAIA_SKILL_") or key == "GAIA_DYNAMIC_SKILLS_TAU":
                 if (
                     isinstance(value, bool)
                     or not isinstance(value, (int, float))

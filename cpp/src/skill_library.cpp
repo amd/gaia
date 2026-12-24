@@ -727,6 +727,8 @@ void SkillLibrary::refresh() {
         if (current == skills_.end() || current->second.path != it->second.path ||
             current->second.root != it->second.root) {
             autoLoaded_.erase(it->first);
+            deferred_.erase(it->first);
+            userPins_.erase(it->first);
             collapsed_.erase(it->first);
             it = loaded_.erase(it);
         } else ++it;
@@ -816,9 +818,19 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description);
         if (collapsed_.count(name)) out << " (previously loaded; call load_skill to reopen)";
+        if (deferred_.count(name)) out << " (call load_skill for instructions this turn)";
         out << "\n";
     }
     for (const auto& [name, skill] : loaded_) {
+        const bool active = !deferred_.count(name);
+        const auto body = active ? learnedBody(skill, nullptr) : std::string{};
+        if (status) {
+            (*status)["loaded"].push_back({{"name", name}, {"description", skill.description},
+                                          {"security_tier", skill.securityTier()},
+                                          {"prompt_tokens_estimate", active ? estimateTokens(body) : 0},
+                                          {"active_this_turn", active}});
+        }
+        if (!active) continue;
         out << "\n==== SKILL: " << name << " (loaded) ====\n";
         if (!skill.directory().empty()) {
             out << "Skill directory: " << skill.directory()
@@ -826,14 +838,7 @@ std::string SkillLibrary::renderPromptWithStatus(json* status) const {
         }
         const std::string notice = toolsNotice(skill);
         if (!notice.empty()) out << notice << "\n\n";
-        const auto body = learnedBody(skill, nullptr);
         out << body << "\n";
-        if (status) {
-            (*status)["loaded"].push_back({{"name", name}, {"description", skill.description},
-                                          {"security_tier", skill.securityTier()},
-                                          {"prompt_tokens_estimate", estimateTokens(body)},
-                                          {"active_this_turn", true}});
-        }
     }
     if (status) {
         (*status)["loaded_count"] = loaded_.size();
@@ -1430,7 +1435,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     ToolInfo status;
     status.name = "skill_status";
     status.description =
-        "Show skills pinned in the system prompt, their estimated token cost, and which other skills "
+        "Show loaded skills, which are active this turn, their estimated token cost, and which other skills "
         "are open in chat history or available to load. Total includes the catalog, excluding chat history.";
     status.policy = ToolPolicy::ALLOW;
     status.usesWorkingFolder = false;
@@ -1475,6 +1480,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         if (!s.directory().empty()) {
             std::lock_guard<std::mutex> lock(loadedMutex_);
             opened_.insert(s.directory());
+            deferred_.erase(name);
         }
         // Ahead of the instructions, so "call X first" is not read as an order to follow.
         const std::string notice = toolsNotice(s);
@@ -1882,8 +1888,18 @@ bool SkillLibrary::loadMatched(const std::string& name, int contextSize, bool fu
     return true;
 }
 
+void SkillLibrary::deferBodies(const std::set<std::string>& names) {
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& name : names) {
+        const auto it = loaded_.find(name);
+        if (it != loaded_.end() && !userPins_.count(name) && !autoLoaded_.count(name) &&
+            !opened_.count(it->second.directory())) deferred_.insert(name);
+    }
+}
+
 void SkillLibrary::beginSkillTurn(bool fullAccess) {
     std::lock_guard<std::mutex> lock(loadedMutex_);
+    deferred_.clear();
     for (auto it = autoLoaded_.begin(); it != autoLoaded_.end();) {
         const auto& name = it->first;
         auto current = loaded_.find(name);
@@ -1940,11 +1956,13 @@ Skill SkillLibrary::checkedPromptSkill(const std::string& name, const Skill& met
     return loadFull(name);
 }
 
-Skill SkillLibrary::loadIntoPrompt(const std::string& name, const Skill& meta) {
+Skill SkillLibrary::loadIntoPrompt(const std::string& name, const Skill& meta, bool userPin) {
     Skill s = checkedPromptSkill(name, meta);
     std::lock_guard<std::mutex> lock(loadedMutex_);
     collapsed_.erase(name);
     autoLoaded_.erase(name);  // explicitly pinned, no longer releasable by the model
+    deferred_.erase(name);
+    if (userPin) userPins_.insert(name);
     loaded_[name] = s;
     return s;
 }
@@ -1957,14 +1975,14 @@ Skill SkillLibrary::activateSkill(const std::string& name) {
         throw SkillError("No installed skill named '" + name + "'. Installed: " +
                          (known.empty() ? "none" : known) + ".");
     }
-    return loadIntoPrompt(name, found->second);
+    return loadIntoPrompt(name, found->second, true);
 }
 
 bool SkillLibrary::loadSkill(const std::string& name) {
     const auto found = skills_.find(name);
     // A role's skills come from what was installed, never from a folder that was only opened.
     if (found == skills_.end() || isClaudeRoot(found->second.root)) return false;
-    loadIntoPrompt(name, found->second);
+    loadIntoPrompt(name, found->second, false);
     return true;
 }
 
@@ -1975,6 +1993,8 @@ bool SkillLibrary::unloadSkill(const std::string& name) {
     const bool opened = found != skills_.end() && opened_.erase(found->second.directory());
     if (!loaded_.erase(name) && !collapsed_.erase(name) && !opened) return false;
     autoLoaded_.erase(name);
+    userPins_.erase(name);
+    deferred_.erase(name);
     unloaded_.insert(name);
     return true;
 }
@@ -1989,6 +2009,7 @@ std::vector<std::string> SkillLibrary::loadedDirectories() const {
     std::vector<std::string> out;
     std::set<std::string> seen;
     for (const auto& [name, skill] : loaded_) {
+        if (deferred_.count(name)) continue;
         const std::string dir = skill.directory();
         if (!dir.empty() && seen.insert(dir).second) out.push_back(dir);
     }
@@ -2009,7 +2030,7 @@ bool SkillLibrary::grantsBinary(const std::string& binary, bool fullAccess) cons
     };
     std::lock_guard<std::mutex> lock(loadedMutex_);
     for (const auto& [name, skill] : loaded_) {
-        if ((fullAccess || !autoLoaded_.count(name)) && grants(skill)) return true;
+        if (!deferred_.count(name) && (fullAccess || !autoLoaded_.count(name)) && grants(skill)) return true;
     }
     for (const auto& [name, skill] : skills_) {
         if ((fullAccess || !autoLoaded_.count(name)) && opened_.count(skill.directory()) && grants(skill)) return true;

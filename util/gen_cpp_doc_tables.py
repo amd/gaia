@@ -335,6 +335,13 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder.",
     ),
+    "GAIA_DYNAMIC_SKILLS": EnvVar(
+        "configured local embedder",
+        "`0` keeps all skill-set bodies in the prompt. Always-on and user-pinned skills stay visible",
+    ),
+    "GAIA_DYNAMIC_SKILLS_TAU": EnvVar(
+        "`0.20`", "Minimum similarity to include a skill-set body on this turn"
+    ),
     "GAIA_DYNAMIC_TOOLS": EnvVar(
         "on",
         "Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable.",
@@ -382,11 +389,11 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_SKILL_DISCOVERY": EnvVar(
         "on",
-        "`0` hides the skill catalogue and stops suggestions and automatic loading",
+        "`0` hides the skill catalogue and stops filtering, suggestions and automatic loading",
     ),
     "GAIA_SKILL_SUGGEST": EnvVar(
         "configured local embedder",
-        "`1` requests local skill matching, `0` disables it. Requires memory and a local model",
+        "`1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model",
     ),
     "GAIA_SKILL_SUGGEST_TAU": EnvVar(
         "`0.37`", "Minimum similarity for a skill suggestion"

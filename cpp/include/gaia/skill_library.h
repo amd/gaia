@@ -170,6 +170,9 @@ public:
     /// A load still checks provenance, availability, size and shell grants.
     bool loadMatched(const std::string& name, int contextSize, bool fullAccess);
     void beginSkillTurn(bool fullAccess);
+    /// Hide unrelated skill-set bodies for this turn only. User pins, open
+    /// skills and automatic loads are never hidden. The catalogue stays visible.
+    void deferBodies(const std::set<std::string>& names);
     void inheritUnloads(const SkillLibrary& previous, bool fullAccess);
 
     /// For a compact model, leave out a skill that needs a tool its tier withholds or that can run
@@ -250,7 +253,7 @@ private:
     BodyResolver resolver_;
     AvailabilityCheck availability_;
     Skill checkedPromptSkill(const std::string& name, const Skill& meta) const;
-    Skill loadIntoPrompt(const std::string& name, const Skill& meta);
+    Skill loadIntoPrompt(const std::string& name, const Skill& meta, bool userPin);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
     std::string toolsNotice(const Skill& skill) const;
@@ -269,6 +272,8 @@ private:
     std::optional<Skill> checkedMatch(const std::string& name, bool fullAccess) const;
     bool catalogEnabled_ = true;
     std::map<std::string, int> autoLoaded_;  // turns left including the current turn
+    std::set<std::string> userPins_;  // explicit session or slash-command activations
+    std::set<std::string> deferred_;  // loaded but omitted from this turn's prompt
     std::set<std::string> collapsed_;
     std::set<std::string> unloaded_;  // no further automatic loads in this session
 };

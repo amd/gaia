@@ -90,6 +90,9 @@ SkillMatchSettings SkillMatchSettings::read() {
     cfg.fast = fastModeEnabled();
     cfg.discovery = !cfg.fast && flag(Setting::SkillDiscovery, true);
     cfg.enabled = cfg.discovery && flag(Setting::SkillSuggest, true);
+    cfg.dynamic = cfg.discovery && flag(Setting::DynamicSkills, true);
+    cfg.dynamicRequested = cfg.dynamic && !detail::trimAllSpace(setting(Setting::DynamicSkills)).empty();
+    cfg.bodyFloor = threshold(Setting::DynamicSkillsTau, cfg.bodyFloor);
     cfg.autoload = flag(Setting::SkillAutoload, false);
     cfg.requested = cfg.autoload || (cfg.enabled && !detail::trimAllSpace(setting(Setting::SkillSuggest)).empty());
     cfg.floor = threshold(Setting::SkillSuggestTau, cfg.floor);
@@ -213,8 +216,10 @@ void SkillSuggester::warnInactive(const std::string& why) {
 
 std::string SkillSuggester::match(const std::string& request, SkillLibrary& library, const AgentConfig& cfg,
                                   const std::string& model, bool fullAccess, bool memoryAvailable,
-                                  const std::function<bool()>& cancelled) {
-    if (!settings.enabled || !memoryAvailable || !isLoopbackUrl(cfg.baseUrl)) {
+                                  const std::function<bool()>& cancelled,
+                                  const std::set<std::string>& roleBodies, const std::string& previous) {
+    const bool filter = settings.dynamic && !roleBodies.empty();
+    if ((!settings.enabled && !filter) || !memoryAvailable || !isLoopbackUrl(cfg.baseUrl)) {
         warnInactive(!settings.discovery ? "skill discovery disabled or fast mode enabled." :
                  !settings.enabled ? "suggestions disabled." :
                  !memoryAvailable ? "memory disabled." : "requires a local embedding server.");
@@ -224,15 +229,17 @@ std::string SkillSuggester::match(const std::string& request, SkillLibrary& libr
     if (text.empty() || EventInbox::isFramed(text) || text[0] == '/' || namesASkill(text) || topicQuestion(text) ||
         cancelled() || std::chrono::steady_clock::now() < retryAfter_) return {};
     try {
-        if (model.empty() && !settings.requested && !readGaiaConfig().contains("embedding_device")) return {};
+        if (model.empty() && !settings.requested && !(filter && settings.dynamicRequested) &&
+            !readGaiaConfig().contains("embedding_device")) return {};
         std::map<std::string, std::string> catalog;
         for (const auto& [name, skill] : library.skills()) {
-            if (library.offered(skill)) catalog[name] = description(skill);
+            if ((settings.enabled || roleBodies.count(name)) && library.offered(skill)) catalog[name] = description(skill);
         }
         if (catalog.empty()) return {};
         const auto active = library.activeNames();
-        if (std::all_of(catalog.begin(), catalog.end(), [&](const auto& kv) { return active.count(kv.first); }))
-            return {};
+        const bool suggest = settings.enabled && std::any_of(catalog.begin(), catalog.end(),
+            [&](const auto& kv) { return !active.count(kv.first); });
+        if (!suggest && !filter) return {};
 
         LemonadeClient client;
         client.setAbortCheck(cancelled);
@@ -258,13 +265,27 @@ std::string SkillSuggester::match(const std::string& request, SkillLibrary& libr
             // A cancelled query must leave the previous catalogue intact.
             else at->second = old->second;
         }
-        inputs.push_back(queryText(text));
+        // For short follow-ups the preceding user request can identify the
+        // topic. Keep the suggestion and auto-load query strictly current.
+        const size_t documents = inputs.size();
+        const bool followUp = filter && !previous.empty() && !EventInbox::isFramed(previous);
+        if (suggest || !followUp) inputs.push_back(queryText(text));
+        if (followUp) inputs.push_back(queryText(text + "\n" + previous));
         auto vectors = client.embeddings(model_, inputs);
         if (cancelled()) return {};
-        for (size_t i = 0; i + 1 < inputs.size(); ++i) cache.at(inputs[i]) = std::move(vectors.at(i));
+        if (vectors.size() != inputs.size()) throw std::runtime_error("Unexpected skill embedding count.");
+        for (size_t i = 0; i < documents; ++i) cache.at(inputs[i]) = std::move(vectors.at(i));
         std::map<std::string, double> scores;
-        for (const auto& [name, doc] : catalog) scores[name] = cosine(cache.at(doc), vectors.back());
+        std::set<std::string> deferred;
+        for (const auto& [name, doc] : catalog) {
+            const auto& vector = cache.at(doc);
+            if (suggest) scores[name] = cosine(vector, vectors.at(documents));
+            if (filter && roleBodies.count(name) && cosine(vector, vectors.back()) < settings.bodyFloor)
+                deferred.insert(name);
+        }
         descriptions_.swap(cache);
+        library.deferBodies(deferred);
+        if (!suggest) return {};
         auto thresholds = settings;
         if (settings.autoload && !modelIdsMatch(selected, "user.embeddinggemma-300m-GGUF")) {
             warnInactive("thresholds are calibrated for embeddinggemma-300m-GGUF only.");
@@ -313,7 +334,8 @@ std::string SkillSuggester::match(const std::string& request, SkillLibrary& libr
         descriptions_.clear();
         if (!cancelled()) {
             retryAfter_ = std::chrono::steady_clock::now() + std::chrono::minutes(1);
-            std::cerr << "gaiacpp: skill suggestions paused for 60s. Catalogue still available: " << e.what() << '\n';
+            std::cerr << "gaiacpp: skill suggestions paused for 60s. Catalogue and loaded skills still available: "
+                      << e.what() << '\n';
         }
         return {};
     }

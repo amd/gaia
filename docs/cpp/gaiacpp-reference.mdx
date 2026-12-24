@@ -302,6 +302,8 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
 | `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
 | `GAIA_DEVELOPER_MODE` | gaiacpp | `0` | Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash 1214 through Fireworks |
+| `GAIA_DYNAMIC_SKILLS` | gaiacpp | configured local embedder | `0` keeps all skill-set bodies in the prompt. Always-on and user-pinned skills stay visible |
+| `GAIA_DYNAMIC_SKILLS_TAU` | gaiacpp | `0.20` | Minimum similarity to include a skill-set body on this turn |
 | `GAIA_DYNAMIC_TOOLS` | gaiacpp | on | Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable. |
 | `GAIA_ENGINEERING_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA engineering service for developer mode |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
@@ -350,9 +352,9 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads strong, trusted skill matches before the turn |
 | `GAIA_SKILL_AUTOLOAD_MARGIN` | gaiacpp | `0.03` | Minimum lead over unrelated skills for automatic loading |
 | `GAIA_SKILL_AUTOLOAD_TAU` | gaiacpp | `0.40` | Minimum similarity for automatic loading |
-| `GAIA_SKILL_DISCOVERY` | gaiacpp | on | `0` hides the skill catalogue and stops suggestions and automatic loading |
+| `GAIA_SKILL_DISCOVERY` | gaiacpp | on | `0` hides the skill catalogue and stops filtering, suggestions and automatic loading |
 | `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
-| `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests local skill matching, `0` disables it. Requires memory and a local model |
+| `GAIA_SKILL_SUGGEST` | gaiacpp | configured local embedder | `1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model |
 | `GAIA_SKILL_SUGGEST_TAU` | gaiacpp | `0.37` | Minimum similarity for a skill suggestion |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
