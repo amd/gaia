@@ -235,10 +235,28 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
     const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
                         !flagDisallowed.empty();
+    if (listed) {
+        std::vector<std::string> named = cfg.allowedTools;
+        named.insert(named.end(), flagAllowed.begin(), flagAllowed.end());
+        offerListedTools(named);
+    }
     if (listed && !unmatched && toolRegistry().size() == 0) {
         std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
     }
     return {withheld.begin(), withheld.end()};
+}
+
+void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
+    const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
+    // Without both, nothing could ever find or call a held-back tool.
+    const bool findable = usable("search_tools") && usable("call_tool");
+    const std::vector<std::string> heldBack = heldBackTools_;
+    for (const std::string& name : heldBack) {
+        if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
+        toolRegistry().setListed(name, true);
+        heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
+    }
+    rebuildSystemPrompt();
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillCommands() const {

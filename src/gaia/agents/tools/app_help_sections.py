@@ -908,7 +908,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats › The bottom of the sidebar",
-        "Here you see where answers are generated right now (the place, such as Local or\nFireworks AI, above the model's name; hover for the full text), then notifications,\nmobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS).",
+        "Here you see where answers are generated right now (the place, such as Local or\nFireworks AI, above the model's name, which wraps onto a second line rather than\nbeing cut off; hover for the full text and the model's exact ID), then notifications,\nmobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS).",
     ),
     (
         "agent_ui",

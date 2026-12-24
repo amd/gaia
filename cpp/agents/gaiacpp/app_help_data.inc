@@ -2035,7 +2035,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 The bottom of the sidebar",
      "Here you see where answers are generated right now (the place, such as Local or\n"
-         "Fireworks AI, above the model's name; hover for the full text), then notifications,\n"
+         "Fireworks AI, above the model's name, which wraps onto a second line rather than\n"
+         "being cut off; hover for the full text and the model's exact ID), then notifications,\n"
          "mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`\342\214\230B` on macOS).",
      "",
      ""},

@@ -855,6 +855,8 @@ the fix added or changed.
   the fix, answered `import gaia` and its tracebacks led the agent to the fix.
 - Work the agent committed counts: the diff is taken against the parent commit.
 - A run that changed nothing fails without running anything.
+- A task whose tests were all skipped, for example because a package they need is
+  missing, shows as `NOT MEASURED` with the reason, never as a pass or a fail.
 - A task fails as contaminated when a tool call named a path inside a GAIA
   checkout that already holds the fix: the one the harness runs from, or the
   local folder given as `--gaia-url`. Those hold the answer and the answer's

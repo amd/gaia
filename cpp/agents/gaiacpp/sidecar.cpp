@@ -2564,6 +2564,9 @@ private:
                                 if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
                             }
                         }
+                        if (!s->allowedTools.empty() || !s->disallowedTools.empty()) {
+                            s->agent->offerListedTools(s->allowedTools);
+                        }
                     }
                     const std::string folderProblem = enterWorkingDirectory(*s, workdir);
                     if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
