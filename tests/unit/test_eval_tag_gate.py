@@ -230,6 +230,11 @@ def test_tag_patterns_cover_releases_and_rcs_only(name):
     assert "workflow_dispatch" in _load(name)["on"]
 
 
+#: Runs on an RC tagged [skip eval] too: every v0.28.2 RC was, and 13-second
+#: follow-ups reached one unmeasured (#11257).
+SPEED_JOB = "gaiacpp-release-compare"
+
+
 @pytest.mark.parametrize("name", TAG_EVAL_WORKFLOWS)
 def test_every_self_hosted_job_waits_on_the_gate(name):
     jobs = _load(name)["jobs"]
@@ -242,7 +247,18 @@ def test_every_self_hosted_job_waits_on_the_gate(name):
         needs = job.get("needs", [])
         needs = needs if isinstance(needs, list) else [needs]
         assert "eval-gate" in needs, f"{name}:{job_id} does not need eval-gate"
+        if job_id == SPEED_JOB:
+            continue
         assert "needs.eval-gate.outputs.run == 'true'" in job.get("if", ""), job_id
+
+
+def test_the_speed_comparison_runs_on_every_tag_and_alone_when_asked():
+    jobs = _load("eval_flagship.yml")["jobs"]
+    condition = jobs[SPEED_JOB]["if"]
+    assert "github.event_name == 'push' && github.ref_type == 'tag'" in condition
+    assert "inputs.speed_sizes != ''" in condition
+    assert "outputs.run" not in condition and "lanes" not in condition
+    assert "inputs.speed_sizes == ''" in jobs["eval-gate"]["outputs"]["run"]
 
 
 def test_failing_tag_run_files_an_issue_but_a_skipped_one_does_not():

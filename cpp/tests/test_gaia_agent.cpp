@@ -801,8 +801,14 @@ TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
     } restore{prevHome};
 
     // Characters, about four to a token. Both tiers are measured as the apps run them.
-    const std::map<std::string, size_t> budget = {{"full", 44500}, {"compact", 34000}};
-    for (const auto& [tier, limit] : budget) {
+    std::ifstream table(fs::path(GAIA_REPO_FIXTURES_DIR) / ".." / ".." / "eval" / "ux_gates.json");
+    ASSERT_TRUE(table);
+    const json gates = json::parse(table);
+    const auto row = std::find_if(gates["metrics"].begin(), gates["metrics"].end(),
+                                  [](const json& r) { return r["id"] == "prompt_chars"; });
+    ASSERT_NE(row, gates["metrics"].end());
+    for (const std::string tier : {"full", "compact"}) {
+        const size_t limit = (*row)["limits"].at("cpp-test/" + tier).get<size_t>();
         bench::MockLlmServer mock;
         mock.pushResponse(answer("Hi."));
         AgentConfig cfg = cfgFor(mock);
@@ -826,7 +832,7 @@ TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
         std::cout << "[prompt budget] " << tier << ": system " << env << " + tools " << tools << " = " << sent
                   << " chars (budget " << limit << ")\n";
         EXPECT_LE(sent, limit) << "The " << tier << " prompt grew to " << sent << " characters, past its budget of "
-                               << limit << ". Make room by cutting text elsewhere, or raise the budget in this test "
+                               << limit << ". Make room by cutting text elsewhere, or raise prompt_chars in eval/ux_gates.json "
                                << "with a reason in the PR.";
     }
 }

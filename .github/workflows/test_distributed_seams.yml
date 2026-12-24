@@ -39,6 +39,10 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_ux_gates.py'
+      - 'eval/ux_gates.json'
+      - 'util/ux_gates.py'
+      - 'src/gaia/harness_modes.*'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -79,6 +83,10 @@ on:
       # The harness contract suite: both agents behind the real daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_ux_gates.py'
+      - 'eval/ux_gates.json'
+      - 'util/ux_gates.py'
+      - 'src/gaia/harness_modes.*'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       - 'installer/headless/fake_model_server.py'
@@ -193,3 +201,12 @@ jobs:
           uv pip install --system --quiet -e ".[ui]"
           python -m pytest tests/integration/test_harness_surface_contract.py \
             tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300
+
+      - name: Check speed and responsiveness limits
+        if: steps.gaiacpp.outputs.binary
+        timeout-minutes: 8
+        env:
+          GAIA_MEMORY_DISABLED: "1"
+          GAIA_TEST_GAIACPP: ${{ steps.gaiacpp.outputs.binary }}
+        run: |
+          python -m pytest tests/integration/test_ux_gates.py -q --timeout=300

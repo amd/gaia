@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -156,3 +157,19 @@ def test_any_other_unload_failure_stops_the_run(monkeypatch):
     monkeypatch.setattr(compare, "_request", broken)
     with pytest.raises(RuntimeError, match="refused to unload m: HTTP 500"):
         compare.unload("http://x/api/v1", "m")
+
+
+def test_gaiacpp_uses_the_lemonade_it_is_given(monkeypatch, tmp_path):
+    """The runner's marker would send gaiacpp to its home's own Lemonade, and it has none."""
+    seen = {}
+
+    def run(_argv, env, **_kwargs):
+        seen.update(env)
+        return SimpleNamespace(stdout='{"type": "result"}', returncode=0, stderr="")
+
+    monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:9999/api/v1")
+    monkeypatch.setattr(compare.subprocess, "run", run)
+    compare._run("gaiacpp", "m", "hi", str(tmp_path))
+    assert "GAIA_LEMONADE_EMBEDDED" not in seen
+    assert seen["LEMONADE_BASE_URL"] == "http://127.0.0.1:9999/api/v1"

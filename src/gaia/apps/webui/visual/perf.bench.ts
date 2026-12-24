@@ -10,13 +10,18 @@
  * - main-thread time (script, style, layout) from the DevTools Performance domain
  *
  * Run with `npm run perf`; config in perf.playwright.config.ts.
+ *
+ * The tests tagged @gate run on every pull request (`npm run perf:gate`). They do
+ * the same thing in a long chat and in a short one and compare the main-thread
+ * time, so a slow runner slows both sides alike. Limits: eval/ux_gates.json.
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { expect, test, type CDPSession, type Page, type Route } from '@playwright/test';
+import { expect, test, type Browser, type CDPSession, type Page, type Route } from '@playwright/test';
 
 import { ANSWER_SESSION, NOW, mockApi, useLocale, useTheme } from './fixtures';
+import { uxGate } from './ux-gate';
 
 const CPU_SLOWDOWN = Number(process.env.PERF_CPU ?? 4);
 const LABEL = process.env.PERF_LABEL ?? 'run';
@@ -27,6 +32,8 @@ const sid = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, '0'
 
 const HEAVY_A = sid(1);
 const HEAVY_B = sid(2);
+const SHORT = sid(3);
+const SHORT_TURNS = 2;
 const TURNS = 80;
 
 const TOPICS = ['kestrel trail crew', 'Q3 board deck', 'lease PDFs', 'flaky upload test', 'Rainier weather', 'volunteer schedule',
@@ -68,17 +75,17 @@ function answer(i: number, topic: string): string {
         `See [the trail map](https://example.org/map/${i}) for the full route.` + (i % 5 === 0 ? ` Math check: $x^2 + ${i} = y$.` : '');
 }
 
-function conversation(id: string, topic: string) {
+function conversation(id: string, topic: string, turns = TURNS) {
     const messages: unknown[] = [];
-    for (let i = 0; i < TURNS; i++) {
+    for (let i = 0; i < turns; i++) {
         messages.push({
             id: i * 2 + 1, session_id: id, role: 'user',
             content: `Turn ${i + 1}: what should we do next about the ${topic}? Keep it short and list owners.`,
-            created_at: iso((TURNS - i) * 10 + 1), rag_sources: null,
+            created_at: iso((turns - i) * 10 + 1), rag_sources: null,
         });
         messages.push({
             id: i * 2 + 2, session_id: id, role: 'assistant', content: answer(i, topic),
-            created_at: iso((TURNS - i) * 10), rag_sources: null,
+            created_at: iso((turns - i) * 10), rag_sources: null,
             agent_steps: [
                 { id: 1, type: 'tool', label: 'Using tool', tool: 'fetch_page', detail: `example.org/report/${i}`, result: 'Fetched page', active: false, success: true, latencyMs: 1400 },
                 { id: 2, type: 'tool', label: 'Using tool', tool: 'read_file', detail: `C:\\Users\\me\\Documents\\notes-${i}.md`, result: 'Read 14 KB', active: false, success: true, latencyMs: 300 },
@@ -93,6 +100,7 @@ function conversation(id: string, topic: string) {
 const CONVERSATIONS: Record<string, unknown> = {
     [HEAVY_A]: conversation(HEAVY_A, 'kestrel trail season'),
     [HEAVY_B]: conversation(HEAVY_B, 'Q3 board deck'),
+    [SHORT]: conversation(SHORT, 'bear lockers', SHORT_TURNS),
 };
 
 /** The fixtures' answers plus a heavy profile: any session's per-chat calls reuse the fixture chat's shape. */
@@ -218,16 +226,16 @@ const inputStats = (page: Page) => page.evaluate(() => {
     };
 });
 
-async function openApp(page: Page, sessionId: string): Promise<CDPSession> {
+async function openApp(page: Page, sessionId: string, turns = TURNS, slowdown = CPU_SLOWDOWN): Promise<CDPSession> {
     await page.addInitScript(instrument);
     await heavyApi(page);
     await useTheme(page, 'light');
     await useLocale(page, 'en');
     const cdp = await page.context().newCDPSession(page);
     await cdp.send('Performance.enable');
-    await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_SLOWDOWN });
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: slowdown });
     await page.goto(`/#${sessionId}`);
-    await expect(page.locator(`[data-message-id="${TURNS * 2}"]`)).toBeAttached({ timeout: 60_000 });
+    await expect(page.locator(`[data-message-id="${turns * 2}"]`)).toBeAttached({ timeout: 60_000 });
     await page.waitForTimeout(1500);
     return cdp;
 }
@@ -396,29 +404,32 @@ test('scrolling a long chat', async ({ page }) => {
     results.push({ name: 'Scroll chat', what: 'Wheel up through a long chat; latency is the longest gap between frames', samples });
 });
 
+/** Answer every sent message with a reply that streams ~65 chunks a second until the page closes. */
+const streamReplies = (page: Page) => page.addInitScript(() => {
+    const realFetch = window.fetch.bind(window);
+    const words = 'The trail crew met at dawn and walked the ridge to check every marker post. '.split(' ');
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.includes('/api/chat/send')) return realFetch(input, init);
+        const enc = new TextEncoder();
+        let timer: ReturnType<typeof setInterval>;
+        const body = new ReadableStream<Uint8Array>({
+            start(c) {
+                let n = 0;
+                timer = setInterval(() => {
+                    const word = words[n++ % words.length];
+                    const content = (n % 40 === 0 ? '\n\n' : ' ') + (n % 120 === 0 ? '**' + word + '**' : word);
+                    c.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'chunk', content })}\n\n`));
+                }, 15);
+            },
+            cancel() { clearInterval(timer); },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+});
+
 test('a reply streaming into a long chat', async ({ page }) => {
-    await page.addInitScript(() => {
-        const realFetch = window.fetch.bind(window);
-        const words = 'The trail crew met at dawn and walked the ridge to check every marker post. '.split(' ');
-        window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-            if (!url.includes('/api/chat/send')) return realFetch(input, init);
-            const enc = new TextEncoder();
-            let timer: ReturnType<typeof setInterval>;
-            const body = new ReadableStream<Uint8Array>({
-                start(c) {
-                    let n = 0;
-                    timer = setInterval(() => {
-                        const word = words[n++ % words.length];
-                        const content = (n % 40 === 0 ? '\n\n' : ' ') + (n % 120 === 0 ? '**' + word + '**' : word);
-                        c.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'chunk', content })}\n\n`));
-                    }, 15);
-                },
-                cancel() { clearInterval(timer); },
-            });
-            return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
-        };
-    });
+    await streamReplies(page);
     const cdp = await openApp(page, HEAVY_A);
     const box = page.getByRole('textbox').first();
     await box.fill('Write a long field report');
@@ -448,7 +459,86 @@ test('a reply streaming into a long chat', async ({ page }) => {
     results.push({ name: 'Streaming reply', what: 'A reply streams at ~65 chunks/s for 4 s; latency is the longest frame, busyPct the share of main-thread time used', samples });
 });
 
+/** Main-thread milliseconds `act` costs in a long chat, over what it costs in a short one. */
+async function longOverShort(browser: Browser, act: (page: Page, cdp: CDPSession) => Promise<number>): Promise<number> {
+    const cost = async (id: string, turns: number) => {
+        const page = await browser.newPage();
+        try {
+            await streamReplies(page);
+            return await act(page, await openApp(page, id, turns, 1));
+        } finally {
+            await page.close();
+        }
+    };
+    // The best of three each: a busy runner slows some runs, a regression slows all.
+    const long: number[] = [];
+    const short: number[] = [];
+    for (let run = 0; run < 3; run++) {
+        short.push(await cost(SHORT, SHORT_TURNS));
+        long.push(await cost(HEAVY_A, TURNS));
+    }
+    console.log(`main-thread ms: long ${long.map(Math.round)}, short ${short.map(Math.round)}`);
+    return Math.round((Math.min(...long) / Math.min(...short)) * 100) / 100;
+}
+
+/** Script, style and layout time since `before`. */
+const spent = async (cdp: CDPSession, before: Sample) => {
+    const used = diff(before, await metrics(cdp));
+    return used.script + used.style + used.layout;
+};
+
+test('typing costs the same in a long chat @gate', async ({ browser }) => {
+    uxGate('ui_typing_long_over_short', 'agent-ui', await longOverShort(browser, async (page, cdp) => {
+        await page.getByRole('textbox').first().click();
+        const before = await metrics(cdp);
+        for (const ch of 'Can you turn the action items into a checklist for Saturday?') {
+            await page.keyboard.type(ch);
+            await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+        }
+        return spent(cdp, before);
+    }));
+});
+
+test('a streaming reply costs the same in a long chat @gate', async ({ browser }) => {
+    uxGate('ui_streaming_long_over_short', 'agent-ui', await longOverShort(browser, async (page, cdp) => {
+        const box = page.getByRole('textbox').first();
+        await box.fill('Write a long field report');
+        await box.press('Enter');
+        await expect(page.locator('.streaming-bubble')).toBeAttached({ timeout: 30_000 });
+        await page.waitForTimeout(500);
+        const before = await metrics(cdp);
+        await page.waitForTimeout(3000);
+        return spent(cdp, before);
+    }));
+});
+
+test('a key press shows up at once in a long chat @gate', async ({ page }) => {
+    await openApp(page, HEAVY_A, TURNS, 1);
+    await page.getByRole('textbox').first().click();
+    const waits: number[] = [];
+    for (const ch of 'Can you turn this into a checklist?') {
+        await watchFor(page, 'textarea', null);
+        await page.keyboard.type(ch);
+        waits.push(await readHit(page));
+    }
+    waits.sort((a, b) => a - b);
+    uxGate('ui_key_press_ms', 'agent-ui', waits[Math.floor(waits.length / 2)]);
+});
+
+test('a long chat opens quickly from the sidebar @gate', async ({ page }) => {
+    await openApp(page, SHORT, SHORT_TURNS, 1);
+    const waits: number[] = [];
+    for (const [target, title] of [[HEAVY_B, 'Q3 board deck'], [HEAVY_A, 'kestrel trail season'], [HEAVY_B, 'Q3 board deck']]) {
+        await watchFor(page, `.messages-scroll ${lastRow()}`, `${title}: step ${TURNS}`);
+        await page.locator(`.sb-row-main[title="${SESSIONS.find((s) => s.id === target)!.title}"]`).click();
+        waits.push(await readHit(page));
+        await page.waitForTimeout(500);
+    }
+    uxGate('ui_open_long_chat_ms', 'agent-ui', Math.min(...waits));
+});
+
 test.afterAll(() => {
+    if (!results.length) return;
     fs.mkdirSync(OUT_DIR, { recursive: true });
     const median = (xs: number[]) => { const s = [...xs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
     const summary = results.map((r) => ({
