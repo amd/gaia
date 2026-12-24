@@ -35,6 +35,7 @@ from gaia.agents.base.memory_store import (
 )
 from gaia.ui.memory_settings import MEMORY_ENABLED_KEY, memory_enabled
 
+from .. import warmup
 from ..database import ChatDatabase
 from ..dependencies import get_db
 from ..models import WireModel
@@ -635,6 +636,7 @@ def repair_damaged_memory() -> Dict:
         close_store()
     if result.kept_at is None:
         raise HTTPException(409, "GAIA's memory file isn't damaged. Reload the page.")
+    warmup.request_warm_up(warmup.AGENT_RESTART, fresh=True)
     logger.warning("Repaired memory; the damaged file is kept at %s", result.kept_at)
     return {
         "kept_at": str(result.kept_at),

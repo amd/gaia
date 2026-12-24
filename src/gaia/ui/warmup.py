@@ -17,12 +17,21 @@ turn on any other model, cloud or local, stops the warm-up: the warm-up would
 only evict the model that turn loads. A local turn still waits out a model load
 already under way, which can't be interrupted and holds the memory its own
 load needs.
+
+When the flagship is gaiacpp, running in its daemon sidecar, the warm-up starts
+that agent, loads the model and has the agent send the prompt a new chat's first
+turn would (:func:`_warm_relayed_chat`). Any message stops that prompt at once
+and never waits for it: llama.cpp keeps what it has read so far. It also runs by
+itself when the app opens, a new chat is opened or the agent was restarted; those
+load a model only where that leaves other apps their memory and replaces none
+(:data:`BACKGROUND_REASONS`).
 """
 
 from __future__ import annotations
 
 import inspect
 import logging
+import os
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -39,6 +48,14 @@ NEW_CHAT_AGENT = "gaia"
 
 IDLE, WARMING, READY, FAILED, SKIPPED = "idle", "warming", "ready", "failed", "skipped"
 
+APP_START, NEW_CHAT, AGENT_RESTART = "app start", "new chat", "agent restart"
+WINDOW_SHOWN = "window shown"
+#: Warm-ups nobody asked for by picking a model.
+BACKGROUND_REASONS = frozenset({APP_START, NEW_CHAT, AGENT_RESTART, WINDOW_SHOWN})
+
+#: RAM a background load must leave free, on top of what other apps use now.
+BACKGROUND_LOAD_LEAVES_GB = 8.0
+
 #: What a turn waiting on the warm-up is told, by the step the warm-up is on.
 _PHASE_MESSAGES = {
     "building": "Finishing start-up: preparing the agent",
@@ -47,6 +64,10 @@ _PHASE_MESSAGES = {
     "priming": "Finishing start-up: reading GAIA's instructions into the model",
 }
 _DEFAULT_PHASE_MESSAGE = "Finishing start-up"
+
+#: Steps with no model load under way, and the state the UI shows for them, so it
+#: never says a loaded model, or none, is loading.
+_QUIET_PHASES = {"starting agent": IDLE, "reading prompt": READY}
 
 
 def new_chat_session() -> Dict[str, Any]:
@@ -88,6 +109,11 @@ class PrefixWarmer:
         self._target: Dict[str, Optional[str]] = {}
         self._busy: Callable[[], bool] = lambda: False
         self._turn_models: List[str] = []
+        #: Why the running warm-up was asked for.
+        self.reason = ""
+        #: The job stops for any turn, not only one on another model.
+        self._yields = False
+        self._turn_came = False
         #: A fresh request that came while one ran; it runs once that ends.
         self._again: Optional[str] = None
         #: A fresh request that came while a chat turn ran; it runs once no turn does.
@@ -112,8 +138,9 @@ class PrefixWarmer:
         """
         with self._lock:
             if self._state == WARMING:
-                if fresh:
-                    self._again = reason
+                # A start-up warm-up that found the window hidden loaded nothing.
+                if fresh or reason == WINDOW_SHOWN:
+                    self._again = self._sooner(self._again, reason)
                     if model:
                         self._turn_models.append(model)
                         self._stop_for_another_model()
@@ -129,7 +156,7 @@ class PrefixWarmer:
             if self._busy():
                 logger.info("Warm-up (%s) not started: a chat turn is running", reason)
                 if fresh:
-                    self._pending = reason
+                    self._pending = self._sooner(self._pending, reason)
                 return False
             self._pending = None
             self._state = WARMING
@@ -141,12 +168,28 @@ class PrefixWarmer:
             self._phase = None
             self._target = {}
             self._turn_models = []
+            self.reason = reason
+            self._yields = self._turn_came = False
             self.cancel.clear()
             self._done.clear()
         threading.Thread(
             target=self._run, args=(reason,), name="gaia-prefix-warmup", daemon=True
         ).start()
         return True
+
+    @staticmethod
+    def _sooner(held: Optional[str], reason: str) -> str:
+        """Which of two waiting requests to run: a pick's load is never dropped."""
+        if held is not None and reason in BACKGROUND_REASONS:
+            return held
+        return reason
+
+    def yield_to_turns(self) -> None:
+        """Stop the running job for any chat turn, one that already came included."""
+        with self._lock:
+            self._yields = True
+            if self._turn_came:
+                self.cancel.set()
 
     def _run(self, reason: str) -> None:
         self._run_job(reason)
@@ -186,8 +229,8 @@ class PrefixWarmer:
             return
         if result.get("primed") is False:
             logger.info(
-                "Warm-up (%s) done in %ss: the model is loaded; the agent's "
-                "sidecar reads its own prompt",
+                "Warm-up (%s) done in %ss: the model is loaded; the first message "
+                "reads the prompt",
                 reason,
                 result.get("seconds"),
             )
@@ -209,10 +252,13 @@ class PrefixWarmer:
 
     def note_turn(self, model: Optional[str]) -> None:
         """A turn starts on *model*; None is the default, the warm-up's own."""
-        if model is None:
-            return
         with self._lock:
             if self._state != WARMING:
+                return
+            self._turn_came = True
+            if self._yields:
+                self.cancel.set()
+            if model is None:
                 return
             self._turn_models.append(model)
             self._stop_for_another_model()
@@ -265,8 +311,11 @@ class PrefixWarmer:
             if self._started is not None:
                 end = self._finished if self._finished is not None else time.monotonic()
                 elapsed = round(end - self._started, 1)
+            state = self._state
+            if state == WARMING:
+                state = _QUIET_PHASES.get(self._phase, state)
             return {
-                "state": self._state,
+                "state": state,
                 "elapsed_seconds": elapsed,
                 "prompt_tokens": self._result.get("prompt_tokens"),
                 "cached_tokens": self._result.get("cached_tokens"),
@@ -342,6 +391,7 @@ def _warm_new_chat_prefix(
     db,
     note_target: Optional[Callable[[str, Optional[str]], None]] = None,
     cancel: Optional[threading.Event] = None,
+    reason: str = "",
 ) -> Optional[Dict[str, Any]]:
     """Build the flagship exactly as a new chat's first turn does, and warm it.
 
@@ -349,13 +399,18 @@ def _warm_new_chat_prefix(
     not downloaded yet (loading it would start a download nobody asked for),
     no flagship registered, or a PC small enough to load on demand. Also None
     once *cancel* is set: a turn on another model started, and loading this
-    one would evict it. A flagship that runs in its daemon sidecar gets its
-    model loaded and nothing primed (:func:`_load_for_relayed_chat`).
+    one would evict it. A flagship that runs in its daemon sidecar is warmed by
+    :func:`_warm_relayed_chat` (gaiacpp) or only gets its model loaded.
     """
     from gaia.chat.sdk import LLMCallCancelled
     from gaia.llm.lemonade_client import LemonadeClient
     from gaia.ui import _chat_helpers as chat
 
+    if _runs_gaiacpp(chat):
+        return _warm_relayed_chat(db, note_target, cancel, reason)
+    if reason in BACKGROUND_REASONS:
+        logger.info("Warm-up (%s) skipped: only gaiacpp warms up unasked", reason)
+        return None
     low_memory = preload_skip_reason()
     if low_memory:
         logger.info("Warm-up skipped: %s", low_memory)
@@ -459,6 +514,190 @@ def _warm_new_chat_prefix(
                 close()
 
 
+def _runs_gaiacpp(chat) -> bool:
+    """Whether a new chat's turns run on gaiacpp in its daemon sidecar."""
+    from gaia.daemon.sidecars import fetch
+
+    registry = chat.get_agent_registry()
+    return (
+        registry is not None
+        and registry.get(NEW_CHAT_AGENT) is not None
+        and chat._should_relay_to_sidecar(NEW_CHAT_AGENT, registry)
+        and chat._turn_program(NEW_CHAT_AGENT) == fetch.NATIVE_FLAGSHIP
+    )
+
+
+def _start_agent() -> threading.Thread:
+    """Start the flagship's sidecar in the background; a failure is only logged."""
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui.sidecar import daemon_client
+
+    def start() -> None:
+        started = time.monotonic()
+        try:
+            daemon_client.acquire_handle(NEW_CHAT_AGENT)
+        except SidecarError as e:
+            logger.warning(
+                "Could not start the agent ahead of the first message, which will "
+                "try again: %s",
+                e,
+            )
+            return
+        logger.info("Agent ready in %.1fs", time.monotonic() - started)
+
+    thread = threading.Thread(target=start, name="gaia-start-agent", daemon=True)
+    thread.start()
+    return thread
+
+
+def _local_model_problem(client, model_id: Optional[str]) -> Optional[str]:
+    """Why *model_id* must not be loaded or primed on this PC, or None."""
+    from gaia.llm.hybrid import start_model
+    from gaia.ui import _chat_helpers as chat
+
+    if not model_id:
+        return "the agent has no model"
+    local = start_model(model_id)
+    # The catalog read comes first: it teaches the cloud check about providers.
+    downloaded = client.get_model_info(local)["downloaded"]
+    if chat._ui_cloud_provider(local):
+        return f"{local} runs in the cloud"
+    return None if downloaded else f"{local} is not downloaded yet"
+
+
+def _background_load_problem(model_id: str) -> Optional[str]:
+    """Why loading *model_id* unasked would cost the user something, or None."""
+    from gaia.llm import lemonade_client as lemonade
+    from gaia.llm.lemonade_choice import is_users_server
+    from gaia.llm.lemonade_service import window_hidden
+    from gaia.llm.model_fit import SHARED_RAM_SOURCES, ModelFitError
+
+    if window_hidden():
+        return "GAIA's window is hidden"
+    url = lemonade.resolve_lemonade_base_url()
+    if is_users_server(url) or not lemonade._is_local_url(url):
+        return "the model server is not GAIA's own"
+    low_memory = preload_skip_reason()
+    if low_memory:
+        return low_memory
+    requirement = lemonade.find_model_requirement(model_id)
+    if requirement is None or not requirement.size_gb:
+        return f"GAIA doesn't know how much memory {model_id} needs"
+    try:
+        health = lemonade.LemonadeClient(base_url=url, verbose=False).health_check()
+        chat_models = [
+            str(entry.get("model_name") or entry.get("id"))
+            for entry in health.get("all_models_loaded") or []
+            if entry.get("type") in ("llm", "vlm") and entry.get("recipe") != "cloud"
+        ]
+        if chat_models:
+            return f"{', '.join(chat_models)} is loaded"
+        free, _ = lemonade._free_memory_for(url, model_id)
+        capacity = lemonade.machine_capacity(url)
+    except (lemonade.LemonadeClientError, ModelFitError) as e:
+        return f"free memory can't be read ({e})"
+    if free is None:
+        return "this PC doesn't report its free memory"
+    need = lemonade._footprint_gb(requirement, lemonade.resolve_ctx_size(model_id))
+    shared = lemonade.runs_on_npu(model_id) or (
+        capacity is None or capacity.memory_source in SHARED_RAM_SOURCES
+    )
+    spare = BACKGROUND_LOAD_LEAVES_GB if shared else 0.0
+    if need + spare > free.free_gb:
+        return (
+            f"{model_id} needs {need:.1f} GB, which would leave other apps under "
+            f"{spare:.0f} GB of the {free.free_gb:.1f} GB free"
+        )
+    return None
+
+
+def _warm_relayed_chat(
+    db,
+    note_target: Optional[Callable[[str, Optional[str]], None]],
+    cancel: Optional[threading.Event],
+    reason: str,
+) -> Optional[Dict[str, Any]]:
+    """Start gaiacpp, load a new chat's model and have it read the chat's prompt.
+
+    Only the agent is started, and None returned, where nothing may be loaded or
+    read: a cloud model (a request costs money), one not downloaded, and, unless
+    the user picked the model, one whose load :func:`_background_load_problem`
+    objects to. A model already loaded is primed whatever its size.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.llm.hybrid import is_hybrid_model, start_model
+    from gaia.llm.lemonade_client import LemonadeClient
+    from gaia.ui import _chat_helpers as chat
+
+    background = reason in BACKGROUND_REASONS
+    if chat._eval_provider_kwargs() or (
+        background and any(name.startswith("GAIA_EVAL_") for name in os.environ)
+    ):
+        logger.info("Warm-up (%s) skipped: this backend runs an eval", reason)
+        return None
+    _set_phase("starting agent" if background else "loading")
+    if _warmer is not None:
+        _warmer.yield_to_turns()
+    agent = _start_agent()
+    cancel = cancel if cancel is not None else threading.Event()
+    client = LemonadeClient(verbose=False)
+    model_id, _ = new_chat_model(db, chat.get_agent_registry())
+    problem = _local_model_problem(client, model_id)
+    if problem:
+        logger.info("Warm-up (%s) starts the agent only: %s", reason, problem)
+        agent.join()
+        return None
+    # Hybrid is routed per turn; a load outside one is its cheap model.
+    local = start_model(model_id)
+    status = client.get_status(include_catalog=False)
+    # pylint: disable=protected-access
+    resident = bool(status.running and client._find_loaded_entry(status, local))
+    problem = None
+    if not resident:
+        problem = (
+            _background_load_problem(local) if background else preload_skip_reason()
+        )
+    if problem:
+        logger.info("Warm-up (%s) starts the agent only: %s", reason, problem)
+        agent.join()
+        return None
+    result = _load_for_relayed_chat(client, local, note_target, cancel)
+    if result is None or cancel.is_set():
+        return result
+    _set_phase("reading prompt")
+    agent.join()
+    if is_hybrid_model(model_id) or cancel.is_set():
+        return result
+    started = time.monotonic()
+    try:
+        read = chat.warm_up_sidecar(
+            db,
+            new_chat_session(),
+            model_id,
+            cancel,
+            if_changed=resident and reason in (NEW_CHAT, WINDOW_SHOWN),
+        )
+    except SidecarError as e:
+        logger.warning(
+            "The model is loaded, but it could not read a new chat's prompt ahead "
+            "of time, so the first message will take longer: %s",
+            e,
+        )
+        return result
+    if not read:
+        logger.info(
+            "Prompt not read ahead: %s",
+            (
+                "stopped for a message"
+                if cancel.is_set()
+                else "the agent can't, or a chat runs"
+            ),
+        )
+        return result
+    result["seconds"] = round(result["seconds"] + time.monotonic() - started, 1)
+    return {**result, **read, "primed": True}
+
+
 def _load_for_relayed_chat(
     client,
     model_id: Optional[str],
@@ -467,10 +706,9 @@ def _load_for_relayed_chat(
 ) -> Optional[Dict[str, Any]]:
     """Load the model a new chat runs when the flagship runs in its daemon sidecar.
 
-    The sidecar can't be built here, so its prompt is not primed: its first
-    turn reads it. The load still has to happen, or a model picked in the app
-    stays unloaded, and the last one resident, until the next message. A model
-    already loaded is left alone at whatever window it has: that is the
+    The load has to happen here, or a model picked in the app stays unloaded,
+    and the last one resident, until the next message. A model already loaded is
+    left alone at whatever window it has: that is the
     sidecar's to choose, and reloading it here would cut its turn off.
     """
     from gaia.ui import _chat_helpers as chat
@@ -507,7 +745,9 @@ def configure(db) -> PrefixWarmer:
     from gaia.ui import _chat_helpers as chat
 
     _warmer = PrefixWarmer(
-        lambda: _warm_new_chat_prefix(db, _warmer.set_target, _warmer.cancel)
+        lambda: _warm_new_chat_prefix(
+            db, _warmer.set_target, _warmer.cancel, _warmer.reason
+        )
     )
     _warmer.set_busy_check(lambda: bool(chat._active_sse_handlers))
     return _warmer

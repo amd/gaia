@@ -131,6 +131,21 @@ public:
     /// image parts on store). Throws std::invalid_argument on empty input.
     json processQuery(const std::vector<Message>& messages, int maxSteps = 0);
 
+    /// Have the model read what a new chat's first request opens with (system prompt and tools), so
+    /// that request reads only its own text. Built as that request is, on a throwaway message, and
+    /// asks for one token. Runs no tool and keeps no history. A cancel ends it with an exception.
+    /// Returns {"prompt_tokens", "cached_tokens"} as the server counted them.
+    json primePrompt();
+
+    /// The model has already read this agent's prompt (primePrompt, or an earlier chat): nothing is
+    /// sent ahead of the first request that would push it out, nor changes how that request opens.
+    void setPromptInMemory(bool read) { promptInMemory_ = read; }
+
+    /// Sees each request of the chat's own turns, primePrompt()'s included, as it is sent.
+    void setPromptObserver(std::function<void(const json& request)> observer) {
+        promptObserver_ = std::move(observer);
+    }
+
     /// Connect to an MCP server and register its tools.
     /// Mirrors Python MCPClientMixin.connect_mcp_server().
     ///
@@ -712,6 +727,10 @@ protected:
     /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }
 
+    /// Whether the query in progress is primePrompt()'s, not a user's.
+    bool primingPrompt() const { return priming_; }
+    bool promptInMemory() const { return promptInMemory_; }
+
     /// Whether the query in progress came with setTurnMaterial() text.
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
 
@@ -1088,6 +1107,9 @@ private:
     std::string toolResultFolder_;  // where a very large tool result is saved; "" for none
     // callLlmResilient is sending the chat's own history: the one call that may take its slot.
     bool chatCall_ = false;
+    bool priming_ = false;
+    bool promptInMemory_ = false;
+    std::function<void(const json&)> promptObserver_;
 
     // Security: persistent allowed-tools store (shared with tools_)
     std::shared_ptr<AllowedToolsStore> allowedToolsStore_;

@@ -379,8 +379,12 @@ class SidecarProxy:
         *,
         read_timeout: float = 300.0,
         on_response: Optional[Callable[[Any], None]] = None,
+        route: str = "query",
     ) -> Iterator[Dict[str, Any]]:
         """Stream ``POST /v1/<agent>/query`` as parsed canonical SSE event dicts.
+
+        *route* ``"warm_up"`` takes the same body and reads its prompt into the
+        model ahead of the chat, for a sidecar that lists ``capabilities.warm_up``.
 
         One ``data: <json>\\n\\n`` frame per event (no multi-line data), so
         ``resp.iter_lines()`` is safe: blank keep-alive/separator lines are
@@ -402,7 +406,7 @@ class SidecarProxy:
         A malformed ``data:`` line (the sidecar emitting non-JSON) raises
         loudly — never silently dropped or swallowed into a placeholder event.
         """
-        path = f"{self.prefix}/query"
+        path = f"{self.prefix}/{route}"
         resp = self._session.post(
             f"{self.base_url}{path}",
             json=body,

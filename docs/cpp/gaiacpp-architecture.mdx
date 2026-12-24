@@ -100,7 +100,7 @@ Who answers depends on the mode: a person in the interactive session, the termin
 
 ## The system prompt
 
-The library builds the system prompt from three parts (`Agent::composeSystemPromptFor`): the agent's own text, a list of the tools, and, only when tools aren't sent natively, a description of the reply format. It is rebuilt on every step from the turn's settings. A compact-tier model sent tools natively gets no prose tool list, since the tool definitions already carry it; a full-tier model gets the tool names and parameters only. Tools outside the run's starting set are held back from those definitions and reached through `call_tool` instead, so the sent list stays fixed for the run.
+The library builds the system prompt from three parts (`Agent::composeSystemPromptFor`): the agent's own text, a list of the tools, and, only when tools aren't sent natively, a description of the reply format. It is rebuilt on every step from the turn's settings. A compact-tier model sent tools natively gets no prose tool list, since the tool definitions already carry it; a full-tier model gets the tool names and parameters only. Tools outside the run's starting set are held back from those definitions and reached through `call_tool` instead, so the sent list stays fixed for the run. The starting set normally adds tools the first message names; after a [warm-up](/spec/gaiacpp-wire-protocol) those stay held back too and their descriptions travel with the message instead.
 
 gaiacpp's own text (`GaiaAgent::getSystemPrompt`) is these parts, in order:
 

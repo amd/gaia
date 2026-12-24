@@ -211,19 +211,52 @@ def _run_startup(app, model="Gemma-4-E4B-it-GGUF"):
             while restore.status not in (JobStatus.DONE, JobStatus.FAILED):
                 assert time.monotonic() < deadline, "model restore never finished"
                 time.sleep(0.05)
+            while not warm_ups:
+                assert time.monotonic() < deadline, "no warm-up was asked for"
+                time.sleep(0.05)
     return lemonade, warm_ups
 
 
 @pytest.mark.parametrize(
     "model", ["Gemma-4-E4B-it-GGUF", "gemma4-it-e4b-FLM", "amd.DeepSeek-V4.1-Flash"]
 )
-def test_startup_loads_no_model(app, model):
-    """Opening the app holds no model memory: it loads when picked or asked."""
+def test_startup_leaves_loading_to_a_background_warm_up(app, model):
+    """Nothing loads outside the warm-up, which checks this PC has room first."""
+    from gaia.ui import warmup
+
     lemonade, warm_ups = _run_startup(app, model)
 
     lemonade.load_model.assert_not_called()
     lemonade.pull_model.assert_not_called()
-    assert warm_ups == []
+    assert warm_ups == [((warmup.APP_START,), {})]
+    assert warmup.APP_START in warmup.BACKGROUND_REASONS
+
+
+def test_the_first_message_imports_no_agent_code():
+    """Those imports take seconds and ran on the event loop, with the message."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, gaia.ui.server\n"
+        "from gaia.ui._chat_helpers import preload_turn_modules\n"
+        "preload_turn_modules()\n"
+        "before = set(sys.modules)\n"
+        "from gaia.ui import _chat_helpers as chat\n"
+        "chat._mask_title_secrets('a title', 'a question')\n"
+        "from gaia.agents.base.agent import TurnCancel\n"
+        "from gaia.ui.sidecar.relay import relay_query\n"
+        "late = sorted(m for m in set(sys.modules) - before if m.startswith('gaia'))\n"
+        "assert not late, late\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
 
 
 def test_startup_does_not_wait_on_saved_sign_in_check(monkeypatch):

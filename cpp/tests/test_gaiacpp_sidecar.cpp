@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <cctype>
 #include <fstream>
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <future>
@@ -101,15 +102,15 @@ json queryBody(const std::string& runId, const std::string& text, const json& ex
 
 class Turn {
 public:
-    Turn(int port, const json& body, const std::string& token = kToken)
+    Turn(int port, const json& body, const std::string& token = kToken, const std::string& path = "/v1/gaia/query")
         : cli_(std::make_unique<httplib::Client>("127.0.0.1", port)) {
         cli_->set_connection_timeout(10);
         cli_->set_read_timeout(90);
         const std::string payload = body.dump();
-        thread_ = std::thread([this, payload, token] {
+        thread_ = std::thread([this, payload, token, path] {
             httplib::Request req;
             req.method = "POST";
-            req.path = "/v1/gaia/query";
+            req.path = path;
             req.set_header("Authorization", "Bearer " + token);
             req.set_header("Content-Type", "application/json");
             req.body = payload;
@@ -440,6 +441,13 @@ protected:
         return out;
     }
 
+    std::vector<json> chatRequests() {
+        auto all = modelRequests();
+        all.erase(std::remove_if(all.begin(), all.end(), [](const json& r) { return !r.contains("messages"); }),
+                  all.end());
+        return all;
+    }
+
     fs::path root_, work_;
     int port_ = 0;
     std::unique_ptr<bench::MockLlmServer> mock_;
@@ -469,6 +477,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"DELETE", "/v1/gaia/memory/m1"},
         {"GET", "/v1/gaia/skills"},
         {"POST", "/v1/gaia/query"},
+        {"POST", "/v1/gaia/warm_up"},
         {"POST", "/v1/gaia/query/auth-run/cancel"},
         {"POST", "/v1/gaia/query/auth-run/tool_decision"},
         {"POST", "/v1/gaia/query/auth-run/respond"},
@@ -742,6 +751,122 @@ TEST_F(GaiacppSidecar, AnAgentUiChatSpeaksWithGaiasVoice) {
     const std::string system = requests[0]["messages"][0]["content"];
     EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
         << system.substr(0, 400);
+}
+
+/// What a request opens with: everything a chat template writes ahead of the user's message.
+json openingOf(const json& request) {
+    return {{"system", request["messages"][0]}, {"tools", request.value("tools", json())},
+            {"kwargs", request.value("chat_template_kwargs", json())}};
+}
+
+TEST_F(GaiacppSidecar, AWarmUpSendsExactlyWhatTheNextChatsFirstMessageOpensWith) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const bool bypass : {false, true}) {
+        const size_t before = chatRequests().size();
+        const std::string n = bypass ? "full" : "ask";
+        const json mode = {{"surface", "agent_ui"}, {"bypass", bypass}};
+        mock().pushResponse(reply("H"));
+        json warm = mode;
+        warm["session_id"] = "warm-" + n;
+        Turn prime(port_, queryBody("prime-" + n, "Hello", warm), kToken, "/v1/gaia/warm_up");
+        ASSERT_TRUE(prime.waitDone()) << prime.describe();
+    ASSERT_EQ(prime.status(), 200) << prime.describe();
+        ASSERT_EQ(prime.events().back().value("type", ""), "final") << prime.describe();
+        EXPECT_TRUE(prime.events().back().contains("warm_up")) << prime.describe();
+        EXPECT_EQ(prime.events().back().value("answer", "x"), "");
+
+        mock().pushResponse(answerReply("done"));
+        json chat = mode;
+        chat["session_id"] = "chat-" + n;
+        // Names tools that are held back, which must not change the list the model has read.
+        Turn first(port_, queryBody("first-" + n, "search the web for an image", chat));
+        ASSERT_TRUE(first.waitDone()) << first.describe();
+        const auto requests = chatRequests();
+        ASSERT_EQ(requests.size(), before + 2) << "nothing else may push the prompt out";
+        EXPECT_EQ(requests[before].value("max_tokens", 0), 1);
+        EXPECT_EQ(openingOf(requests[before]), openingOf(requests[before + 1]));
+    }
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_NE(log.find("the first message opens as the prompt the model last read"), std::string::npos) << log;
+    EXPECT_EQ(log.find("does not open as"), std::string::npos) << log;
+    // The warm-up leaves no chat behind.
+    auto gone = send("DELETE", "/v1/gaia/sessions/warm-ask", bearer());
+    ASSERT_TRUE(gone);
+    EXPECT_EQ(gone->status, 404) << gone->body;
+}
+
+TEST_F(GaiacppSidecar, AFirstMessageThatOpensDifferentlySaysWhereWithoutQuotingThePrompt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    mock().pushResponse(reply("H"));
+    Turn prime(port_, queryBody("p", "Hello", {{"session_id", "warm"}}), kToken, "/v1/gaia/warm_up");
+    ASSERT_TRUE(prime.waitDone()) << prime.describe();
+    ASSERT_EQ(prime.status(), 200) << prime.describe();
+    mock().pushResponse(answerReply("done"));
+    Turn first(port_, queryBody("q", "hello", {{"session_id", "chat"}, {"internet_off", true},
+                                               {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    const size_t at = log.find("does not open as the prompt the model last read");
+    ASSERT_NE(at, std::string::npos) << log;
+    const std::string line = log.substr(at, log.find('\n', at) - at);
+    EXPECT_NE(line.find("the system prompt differs from byte"), std::string::npos) << line;
+    EXPECT_EQ(line.find(work_.string()), std::string::npos) << line;
+}
+
+TEST_F(GaiacppSidecar, AMessageStopsAWarmUpInsteadOfWaitingForIt) {
+    Hold& prime = hold();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn warm(port_, queryBody("p", "Hello", {{"session_id", "warm"}}), kToken, "/v1/gaia/warm_up");
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(20)));
+    auto health = client().Get("/health");
+    ASSERT_TRUE(health);
+    EXPECT_EQ(json::parse(health->body)["active_runs"], 0) << "a warm-up never holds a restart back";
+
+    mock().pushResponse(answerReply("hello again"));
+    Turn first(port_, queryBody("q", "hello", {{"session_id", "chat"}}));
+    ASSERT_TRUE(first.waitDone(seconds(20))) << "the message waited for the warm-up: " << first.describe();
+    EXPECT_EQ(first.events().back().value("answer", ""), "hello again") << first.describe();
+    ASSERT_TRUE(warm.waitDone(seconds(10))) << warm.describe();
+    EXPECT_FALSE(warm.events().back().contains("warm_up")) << warm.describe();
+    prime.release();
+}
+
+TEST_F(GaiacppSidecar, AWarmUpIsRefusedWhileAChatIsAnswering) {
+    Hold& answer = hold();
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn chat(port_, queryBody("q", "hello", {{"session_id", "chat"}}));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(20)));
+    Turn warm(port_, queryBody("p", "Hello", {{"session_id", "warm"}}), kToken, "/v1/gaia/warm_up");
+    ASSERT_TRUE(warm.waitDone()) << warm.describe();
+    EXPECT_EQ(warm.status(), 409) << warm.describe();
+    answer.release();
+    ASSERT_TRUE(chat.waitDone()) << chat.describe();
+    EXPECT_EQ(chat.events().back().value("type", ""), "final") << chat.describe();
+    EXPECT_NE(chat.events().back().value("answer", ""), "") << "the chat it met was left alone";
+}
+
+TEST_F(GaiacppSidecar, AWarmUpForAnUnchangedPromptAsksTheModelNothing) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    mock().pushResponse(reply("H"));
+    Turn prime(port_, queryBody("p1", "Hello", {{"session_id", "w1"}}), kToken, "/v1/gaia/warm_up");
+    ASSERT_TRUE(prime.waitDone()) << prime.describe();
+    ASSERT_EQ(prime.status(), 200) << prime.describe();
+    const size_t asked = chatRequests().size();
+    Turn again(port_, queryBody("p2", "Hello", {{"session_id", "w2"}, {"if_changed", true}}), kToken, "/v1/gaia/warm_up");
+    ASSERT_TRUE(again.waitDone()) << again.describe();
+    ASSERT_EQ(again.status(), 200) << again.describe();
+    EXPECT_EQ(again.events().back()["warm_up"], json({{"already_read", true}})) << again.describe();
+    EXPECT_EQ(chatRequests().size(), asked);
+}
+
+TEST_F(GaiacppSidecar, AWarmUpNeverSendsAHostedModelARequest) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn prime(port_, queryBody("p", "Hello", {{"session_id", "w"}, {"model", "fireworks.deepseek-v4p1"}}), kToken,
+               "/v1/gaia/warm_up");
+    ASSERT_TRUE(prime.waitDone()) << prime.describe();
+    ASSERT_EQ(prime.status(), 200) << prime.describe();
+    EXPECT_EQ(prime.events().back().value("type", ""), "error") << prime.describe();
+    EXPECT_TRUE(chatRequests().empty());
 }
 
 TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
@@ -5184,6 +5309,8 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
         EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
+        EXPECT_EQ(v["capabilities"]["warm_up"], true) << path;
+        EXPECT_EQ(v["capabilities"]["bypass"], true) << path;
     }
 }
 

@@ -532,9 +532,10 @@ def test_a_change_reloads_the_chat_model_with_the_new_settings(client, monkeypat
     GaiaConfig.save_keys({"harness_mode": "full", "default_model": "Qwen3.5-2B-GGUF"})
     _mode(client, "light")
     assert asked == [(True, "user.Qwen3.5-2B-Text-GGUF")]
-    # Web off changes neither the model nor its server: nothing to reload.
+    # Web off changes neither the model nor its server: nothing to reload, but
+    # the restarted agent has a new prompt to read.
     _mode(client, "light", {"web": False})
-    assert len(asked) == 1
+    assert asked[1:] == [(True, None)]
 
 
 def test_a_cloud_chat_model_is_not_reloaded(client, monkeypatch):

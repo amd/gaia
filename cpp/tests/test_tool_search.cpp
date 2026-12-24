@@ -104,6 +104,15 @@ TEST(SearchToolsTest, StartingSetPicksLongNameMatchesFromTheFirstRequest) {
     EXPECT_TRUE(startingToolSet(quiet, "hello there").empty());
 }
 
+TEST(SearchToolsTest, StartingDocsNameTheSameToolsAndLeaveTheListAlone) {
+    ToolRegistry r = sampleRegistry();
+    ASSERT_TRUE(r.setListed("take_screenshot", false));
+    const std::string docs = startingToolDocs(r, "take screenshots of my screen");
+    EXPECT_NE(docs.find("take_screenshot"), std::string::npos) << docs;
+    EXPECT_FALSE(r.isListed("take_screenshot"));
+    EXPECT_EQ(startingToolDocs(r, "hello there"), "");
+}
+
 TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     bench::MockLlmServer mock;
     AgentConfig c;

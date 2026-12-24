@@ -1163,7 +1163,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
 async def request_warm_up(fresh: bool = False):
     """Prime the prompt a new chat's first turn sends; returns the warm-up state.
 
-    The UI calls it only with ``?fresh=true``. Debounced and single-flight, so
+    The UI calls it when a new chat opens. Debounced and single-flight, so
     a repeat call while one runs, or just after one finished, changes nothing.
     ``?fresh=true`` retries a picked model's load: it skips the debounce and
     runs after a warm-up already under way.
@@ -1171,7 +1171,7 @@ async def request_warm_up(fresh: bool = False):
     if fresh:
         warmup.request_warm_up("model pick retry", fresh=True)
     else:
-        warmup.request_warm_up("new chat")
+        warmup.request_warm_up(warmup.NEW_CHAT)
     return WarmUpStatus(**warmup.warm_up_status())
 
 
@@ -1374,6 +1374,7 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
             },
         ) from e
     _save_flagship_choice(choice)
+    warmup.request_warm_up(warmup.AGENT_RESTART, fresh=True)
 
 
 def _save_flagship_choice(choice: str) -> None:
@@ -1531,6 +1532,7 @@ def _stop_idle_flagship(saved: str) -> None:
                 ),
             },
         ) from e
+    warmup.request_warm_up(warmup.AGENT_RESTART, fresh=True)
 
 
 def _set_developer_mode(enabled: bool) -> None:
@@ -2177,9 +2179,12 @@ def window_visibility(body: WindowVisibility) -> WindowVisibility:
     the desktop app calls this: a browser tab never reports, so it always
     counts as showing.
     """
-    from gaia.llm.lemonade_service import set_window_hidden
+    from gaia.llm.lemonade_service import set_window_hidden, window_hidden
 
+    came_back = window_hidden() and not body.hidden
     set_window_hidden(body.hidden)
+    if came_back:
+        warmup.request_warm_up(warmup.WINDOW_SHOWN)
     return body
 
 

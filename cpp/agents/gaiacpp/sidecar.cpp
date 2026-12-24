@@ -52,6 +52,7 @@
 #include "gaia_setup.h"
 #include "model_turns.h"
 #include "path_utils.h"
+#include "prompt_prefix.h"
 #include "stdio_server.h"
 #include "wire_util.h"
 #include "text_util.h"
@@ -168,6 +169,7 @@ struct Run {
     std::atomic<bool> cancelled{false};
     std::map<std::string, std::string> decisions;  // confirm_id -> decision ("" while waiting)
     bool unattended = false;     // nobody can answer an approval on this turn
+    bool warmUp = false;         // reads a new chat's prompt ahead of it; any turn stops it
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
     std::string refusedBinary;   // the program, when that tool was an install
@@ -1439,7 +1441,9 @@ private:
             size_t active = 0;
             {
                 std::lock_guard<std::mutex> lock(runsMu_);
-                active = runs_.size();
+                // A warm-up answers nobody, so it never holds a restart back.
+                active = static_cast<size_t>(std::count_if(runs_.begin(), runs_.end(),
+                                                           [](const auto& r) { return !r.second->warmUp; }));
             }
             // active_runs lets the daemon refuse to restart this agent mid-answer.
             sendJson(res, 200, {{"status", "ok"}, {"service", kService}, {"active_runs", active}});
@@ -1518,6 +1522,15 @@ private:
             if (!admit(req, res, true)) return;
             try {
                 query(req, res);
+            } catch (const BadRequest& e) {
+                sendDetail(res, e.status, e.what());
+            }
+        });
+        // Takes the body a new chat's first turn would send, so both build the same prompt.
+        server_.Post("/v1/gaia/warm_up", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            try {
+                query(req, res, true);
             } catch (const BadRequest& e) {
                 sendDetail(res, e.status, e.what());
             }
@@ -1818,7 +1831,8 @@ private:
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
-                                         {"turns_complete", true}, {"end_session", true}}; }
+                                         {"turns_complete", true}, {"end_session", true},
+                                         {"warm_up", true}, {"bypass", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {
@@ -1987,7 +2001,7 @@ private:
         return out;
     }
 
-    void query(const httplib::Request& req, httplib::Response& res) {
+    void query(const httplib::Request& req, httplib::Response& res, bool warmUp = false) {
         json body = parseBoundedJsonOrDiscarded(req.body);
         if (!body.is_object()) throw BadRequest(422, "Body must be a JSON object");
         const std::string text = body.contains("query") && body["query"].is_string()
@@ -2098,6 +2112,13 @@ private:
         const bool noSkills = flagField(body, "no_skills");
         const bool skipPermissions = flagField(body, "skip_permissions");
         const bool fullAccess = flagField(body, "full_access");
+        // The chat's full access as this turn starts; null leaves it as /sessions/{id}/bypass set it.
+        const bool setsBypass = body.contains("bypass") && !body["bypass"].is_null();
+        const bool bypass = flagField(body, "bypass");
+        if (setsBypass && sid.empty()) throw BadRequest(422, "bypass needs a session_id; a one-shot takes full_access");
+        // Skip a warm-up that would only push a chat out of the model's memory for what it has read.
+        const bool ifChanged = warmUp && flagField(body, "if_changed");
+        if (warmUp && sid.empty()) throw BadRequest(422, "a warm-up needs a session_id no chat uses");
         {
             std::vector<std::string> sent;
             if (!disallowed.empty()) sent.push_back("disallowed_tools");
@@ -2149,6 +2170,8 @@ private:
         if (body.contains("surface") && body["surface"].is_string()) run->surface = body["surface"].get<std::string>();
         run->skipPermissions = skipPermissions || fullAccess;
         run->timeLimit = timeLimit;
+        run->warmUp = warmUp;
+        std::vector<std::shared_ptr<Run>> warmUps;
         {
             std::lock_guard<std::mutex> lock(runsMu_);
             if (runs_.count(runId)) throw BadRequest(409, "Duplicate run_id " + runId);
@@ -2156,9 +2179,15 @@ private:
                 throw BadRequest(503, "gaiacpp already has " + std::to_string(kMaxOpenTurns) +
                                           " turns running or waiting. Send this again when one of them finishes.");
             }
+            for (const auto& [id, open] : runs_) {
+                if (open->warmUp) warmUps.push_back(open);
+                else if (warmUp) throw BadRequest(409, "A chat is using the model, so there is nothing to warm up");
+            }
             runs_[runId] = run;
             if (earlyCancels_.erase(runId)) run->cancelled = true;
         }
+        // The message must not wait behind it; the model server keeps what it has read so far.
+        for (const auto& w : warmUps) w->cancel();
         // '~' is not a session id character, so a one-turn key can never name a real chat.
         auto s = session(sid.empty() ? "~" + runId : sid);
         if (!takeTurn(*s, run)) {
@@ -2183,6 +2212,7 @@ private:
                           << std::endl;
             }
         }
+        if (setsBypass) s->bypass = bypass;
         // Folders only grow within a chat; files follow the current lists so detaching one revokes access.
         const std::set<std::string> currentDocs(documents.begin(), documents.end());
         std::set<std::string> wasAttached = s->docRoots;
@@ -2215,7 +2245,7 @@ private:
         {
             json folders = json::array();
             for (const auto& r : s->effectiveRoots()) folders.push_back(r);
-            std::cerr << "turn " << runId << " session " << s->id << " folders=" << dumps(folders)
+            std::cerr << (warmUp ? "warm-up " : "turn ") << runId << " session " << s->id << " folders=" << dumps(folders)
                       << " cwd=" << dumps(workdir.empty() ? s->workingDirectory : workdir)
                       << " memory_off=" << s->memoryOff->load()
                       << " internet_off=" << s->internetOff->load()
@@ -2229,7 +2259,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, hasTurns, turnsComplete, workdir]() mutable {
+                     reasoning, hasTurns, turnsComplete, workdir, ifChanged]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2307,11 +2337,11 @@ private:
                     std::lock_guard<std::mutex> lock(s->currentMu);
                     s->current = run;
                 }
-                s->console->attach(run, reasoning);
+                if (!run->warmUp) s->console->attach(run, reasoning);
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 // As the turn begins: memory erased while it runs must not be refilled from it.
                 std::optional<std::int64_t> eraseAtStart;
-                if (opts_.learning && !run->unattended && s->agent->learningAllowed()) {
+                if (opts_.learning && !run->warmUp && !run->unattended && s->agent->learningAllowed()) {
                     announceSuggestions(*s);
                     try {
                         eraseAtStart = MemoryStore(MemoryStore::defaultPath()).eraseCount();
@@ -2403,6 +2433,23 @@ private:
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
+                {
+                    std::lock_guard<std::mutex> lock(promptReadMu_);
+                    liveAgent->setPromptInMemory(run->warmUp || promptRead_.count(cfg.modelId) > 0);
+                }
+                // Only a model on this PC: a hosted one isn't GAIA's to keep warm.
+                liveAgent->setPromptObserver([this, run, model = cfg.modelId, ifChanged, local = !hosted(),
+                                              first = s->agent->history().empty()](const json& request) mutable {
+                    if (ifChanged && prefixLog_.alreadyRead(request)) throw PromptAlreadyRead();
+                    if (local) {
+                        std::lock_guard<std::mutex> lock(promptReadMu_);
+                        promptRead_.insert(model);
+                    }
+                    if (run->warmUp) prefixLog_.warmedUp(request);
+                    else if (std::exchange(first, false)) {
+                        if (const std::string line = prefixLog_.firstRequest(request); !line.empty()) logLine(line);
+                    }
+                });
                 liveAgent->setToolRunner([this, s, run](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
                     if (!tool || !tool->enabled || !tool->usesWorkingFolder || holdingFolder) {
                         // Only the call that took the folder may give it back, not a tool it runs.
@@ -2449,6 +2496,7 @@ private:
                     ~ClearToolRunner() {
                         agent->setToolRunner(nullptr);
                         agent->setModelGate(nullptr);
+                        agent->setPromptObserver(nullptr);
                     }
                 } clearToolRunner{liveAgent};
                 liveAgent->setFollowupTakenCallback([run](const std::string& msg) {
@@ -2510,7 +2558,15 @@ private:
                         }
                     }
                 } clearFollowupHook{*run, liveAgent};
-                json r = s->agent->processQuery(text, maxSteps);
+                if (run->warmUp && hosted()) throw std::runtime_error("a hosted model charges for a warm-up");
+                const auto warm = [&]() -> json {
+                    try {
+                        return s->agent->primePrompt();
+                    } catch (const PromptAlreadyRead&) {
+                        return {{"already_read", true}};
+                    }
+                };
+                json r = run->warmUp ? warm() : s->agent->processQuery(text, maxSteps);
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2529,6 +2585,7 @@ private:
                     terminal = {{"type", "final"}, {"answer", ""}};
                 } else {
                     terminal = {{"type", "final"}, {"answer", r.value("result", "")}, {"usage", usage}};
+                    if (run->warmUp) terminal["warm_up"] = r;
                     withContext(*run, terminal);
                     if (r.contains("telemetry") && r["telemetry"].is_object()) {
                         terminal["performance"] = turnRecord(r["telemetry"]);
@@ -2567,7 +2624,7 @@ private:
                             terminal["failure_detail"] = redactCredentials(maskCredentials(detail));
                         }
                     }
-                    if (!s->temporary && !terminal.value("failed", false)) {
+                    if (!s->temporary && !run->warmUp && !terminal.value("failed", false)) {
                         try {
                             s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));
                         } catch (const std::exception& e) {
@@ -2576,7 +2633,7 @@ private:
                                       << std::endl;
                         }
                     }
-                    if (!s->temporary && !run->unattended && !terminal.value("failed", false)) {
+                    if (!s->temporary && !run->warmUp && !run->unattended && !terminal.value("failed", false)) {
                         queueForLearning(*s, text, cfg.modelId, eraseAtStart);
                     }
                     if (hasTurns) {
@@ -2665,7 +2722,7 @@ private:
                 std::lock_guard<std::mutex> lock(runsMu_);
                 runs_.erase(run->id);  // the stream keeps its own reference
             }
-            if (s->temporary) dropSession(s->id);
+            if (s->temporary || run->warmUp) dropSession(s->id);
             s->busy = false;
             run->finish(terminal);
         }).detach();
@@ -3077,6 +3134,9 @@ private:
     std::string lemonadeKey_;
     std::mutex runsMu_;
     std::map<std::string, std::shared_ptr<Run>> runs_;
+    PromptPrefixLog prefixLog_;
+    std::mutex promptReadMu_;
+    std::set<std::string> promptRead_;  // local models that have read the prompt a new chat opens with
     std::set<std::string> earlyCancels_;
     std::deque<std::string> earlyCancelOrder_;
     std::timed_mutex folderMu_;               // the process's working folder: see takeFolder()

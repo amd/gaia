@@ -10,6 +10,13 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Changed
 
+- **`gaiacpp` can read a chat's prompt before its first message.** `POST
+  /v1/gaia/warm_up` takes a query's body and has a local model read the system
+  prompt and tool list, so the first message reads only its own text. A cloud
+  model is sent nothing, and a query stops a warm-up in progress. `/version`
+  lists it as `capabilities.warm_up`. `gaiacpp`'s `/query` also takes `bypass`
+  (`capabilities.bypass`), the chat's full access from its first turn. The Python
+  agent has neither.
 - **A saved `fireworks.deepseek-v4p1-flash` moves to `fireworks.deepseek-v4p1-flash-1214`.**
   Fireworks removes the older model on January 19, 2027. The terminal UI and `gaiacpp`
   use its replacement and the terminal UI says so once. A host that passes the old id

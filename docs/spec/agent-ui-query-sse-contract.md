@@ -700,6 +700,19 @@ a peer at contract ≥ 2.30, or one whose `/version` lists
 `capabilities.end_session: true`** (`gaiacpp`, which reports 2.27); any other has
 no such route.
 
+### 5.5a Warming up a chat's first message (`gaiacpp` only, found by capability)
+
+**`POST /v1/gaia/warm_up`** takes a `/query` body and has a local model read the
+system prompt and tool list that chat's first message opens with, on a one-token
+budget. The reply is the same SSE stream; `final.warm_up` holds `prompt_tokens`
+and `cached_tokens`, or `already_read: true` when `if_changed` was sent and
+nothing changed. A cloud model ends in `error` with nothing sent. A `409` means a
+chat is answering, and a query that arrives stops the warm-up, so a host never
+has to wait for it. Call it only where `/version` lists `capabilities.warm_up:
+true`. `capabilities.bypass: true` says `/query` takes `bypass` beside a
+`session_id`: the chat's full access, set before its first turn. Details:
+[gaiacpp wire protocol](/spec/gaiacpp-wire-protocol).
+
 ### 5.6 The shared memory store (`gaiacpp` only, found by capability)
 
 `gaiacpp` and the Python flagship share one memory file (`memory.db`), so what

@@ -2441,9 +2441,12 @@ void GaiaAgent::onTurnStart() {
     // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
     // run finds mid-task is reached through call_tool, so the sent list (and
     // the prompt cache behind it) cannot change under a long task.
-    if (!startingSetPicked_) {
+    turnToolDocs_.clear();
+    if (!startingSetPicked_ && !primingPrompt()) {
         startingSetPicked_ = true;
-        const auto picked = startingToolSet(toolRegistry(), turnRequest());
+        if (promptInMemory()) turnToolDocs_ = startingToolDocs(toolRegistry(), turnRequest());
+        const auto picked = promptInMemory() ? std::vector<std::string>()
+                                             : startingToolSet(toolRegistry(), turnRequest());
         for (const auto& name : picked) {
             heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
                                  heldBackTools_.end());
@@ -2665,6 +2668,10 @@ std::string GaiaAgent::turnContext() const {
     if (!mcpNotice_.empty()) {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
                    mcpNotice_;
+    }
+    if (!turnToolDocs_.empty()) {
+        context += "\nTools that may fit this request but are not in your tool list. Run one with call_tool:\n" +
+                   turnToolDocs_;
     }
     if (browserPane_) {
         const std::string tab = browserPane_->activeTabSummary();

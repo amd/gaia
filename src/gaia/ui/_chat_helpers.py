@@ -1022,6 +1022,21 @@ def _capitalize_title(title: str) -> str:
     return title[:start] + title[start].upper() + title[start + 1 :]
 
 
+def preload_turn_modules() -> None:
+    """Import what a message needs and start-up doesn't: seconds, on a cold disk.
+
+    Left to the first message, they are imported on the server's event loop, so
+    that message waits and every other request with it.
+    """
+    # pylint: disable=unused-import
+    import gaia.agents.base.agent  # noqa: F401
+    import gaia.agents.base.history  # noqa: F401
+    import gaia.agents.base.memory  # noqa: F401
+    import gaia.llm.cloud_keys  # noqa: F401
+    import gaia.ui.sidecar.daemon_client  # noqa: F401
+    import gaia.ui.sidecar.relay  # noqa: F401
+
+
 def _mask_title_secrets(title: str, source: str) -> str:
     """*title* with every secret from *source* or the title itself masked."""
     from gaia.agents.base.memory import MemoryMixin
@@ -3692,6 +3707,7 @@ def _dispatch_sidecar_query(
     recording: TurnRecording | None = None,
     max_steps: int | None = None,
     turns: list | None = None,
+    warm_up: dict | None = None,
 ) -> None:
     """Relay one chat turn to *agent_type*'s daemon sidecar (#2109, #4161).
 
@@ -3725,6 +3741,11 @@ def _dispatch_sidecar_query(
     *recording* is the turn's undo recording. A sidecar that takes it records
     its own file changes under a turn of this chat, which is where Changes,
     Outputs and Undo read them.
+
+    *warm_up* makes this the warm-up of a new chat's first turn, built here so
+    the two can't drift apart: the model reads the prompt and nobody is answered
+    (``relay_query``). A sidecar without ``capabilities.warm_up`` is left alone,
+    and *warm_up* has no ``read`` afterwards.
 
     Self-contained: every path here either relays the sidecar's ``/query``
     loop to completion or emits a terminal SSE error and returns. The CALLER
@@ -4010,12 +4031,14 @@ def _dispatch_sidecar_query(
         )
         return
 
+    from gaia.daemon.sidecars import fetch
     from gaia.ui.sidecar import grants as relayed_grants
     from gaia.ui.sidecar.profiles import full_access_supported
 
     answers_confirmations = confirmations_supported(profile, handle.api_version)
     offers_always = bool(
         session_id
+        and warm_up is None
         and answers_confirmations
         and grants_supported(profile, handle.api_version)
     )
@@ -4116,6 +4139,27 @@ def _dispatch_sidecar_query(
             }
         )
 
+    try:
+        capabilities = (
+            proxy.capabilities()
+            if session_id and _turn_program(agent_type) == fetch.NATIVE_FLAGSHIP
+            else {}
+        )
+    except (SidecarError, requests.exceptions.RequestException) as exc:
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": (
+                    f"Couldn't ask the {profile.display_name} agent what it can do, so "
+                    f"this turn was stopped: {plain_error(exc)}. Send the message again; "
+                    "if it keeps failing, restart the agent from its card."
+                ),
+            }
+        )
+        return
+    if warm_up is not None and capabilities.get("warm_up") is not True:
+        return
+
     run_id = str(uuid.uuid4())
     inbox = None
     if (
@@ -4200,6 +4244,8 @@ def _dispatch_sidecar_query(
             turns=relayed_turns,
             turns_complete=turns_complete,
             on_followup_taken=inbox.mark_taken if inbox is not None else None,
+            sends_bypass=capabilities.get("bypass") is True,
+            warm_up=warm_up,
         )
     finally:
         sse_handler.relay_ignores_internet = False
@@ -4207,7 +4253,7 @@ def _dispatch_sidecar_query(
             untaken = followups.close_relay_inbox(session_id, inbox)
             if untaken:
                 sse_handler._emit({"type": "followup_returned", "texts": untaken})
-    if session_id and profile.min_context_api_version is not None:
+    if session_id and warm_up is None and profile.min_context_api_version is not None:
         record_relayed_context(
             session_id,
             getattr(sse_handler, "relay_context", None),
@@ -4215,6 +4261,54 @@ def _dispatch_sidecar_query(
             relayed_context_reason_code(profile, handle.api_version, sse_handler),
             relayed_context_reason_detail(profile, handle.api_version, sse_handler),
         )
+
+
+def warm_up_sidecar(
+    db, session: dict, model_id: str, cancelled: threading.Event, if_changed: bool
+) -> dict | None:
+    """Have the agent's model read what the first turn of *session* opens with.
+
+    *session* is a chat not saved yet, so it has no folders, documents or
+    history. Returns what was read: ``{}`` when stopped for a message, None when
+    this agent can't warm up. *if_changed* skips a prompt the model has read.
+
+    Raises:
+        SidecarError: the agent could not start, or refused or failed.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui.sse_handler import SSEOutputHandler
+
+    session_id = f"warm-up-{uuid.uuid4().hex}"
+    handler = SSEOutputHandler()
+    handler.cancelled = cancelled
+    warm_up: dict = {"if_changed": if_changed}
+    session_permissions.seed_new_session(session_id, session_permissions.default_mode())
+    try:
+        _dispatch_sidecar_query(
+            handler,
+            ChatRequest(session_id=session_id, message="Hello"),
+            [],
+            model_id,
+            session["agent_type"],
+            session_id=session_id,
+            documents=_relayed_documents([], []),
+            allowed_paths=_with_attachments(_compute_allowed_paths([]), []),
+            folders=[],
+            withheld=[],
+            working_directory=_session_working_directory([]),
+            memory=_memory_mode(session, db),
+            turns=[],
+            warm_up=warm_up,
+        )
+    finally:
+        session_permissions.forget_session(session_id)
+    while not handler.event_queue.empty():
+        event = handler.event_queue.get_nowait()
+        if event and event.get("type") == "agent_error":
+            raise SidecarError(event["content"])
+    if cancelled.is_set():
+        return {}
+    return warm_up.get("read")
 
 
 def _find_last_tool_step(steps: list) -> dict | None:

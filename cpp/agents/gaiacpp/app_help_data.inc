@@ -2296,8 +2296,7 @@ constexpr SectionEntry kSections[] = {
          "next message. On most PCs, a local\n"
          "model you pick starts loading right away, and a banner counts the seconds; you\n"
          "can type meanwhile, and a message waits for the load. On a PC with under 24 GB\n"
-         "of RAM, or when the GAIA agent runs as a Hub install, it loads with your first\n"
-         "message instead. If the model can't load, for\n"
+         "of RAM it loads with your first message instead. If the model can't load, for\n"
          "example because other apps hold the memory it needs, the banner says why and\n"
          "offers **Try again**. A message you sent that couldn't go out goes back into\n"
          "the message box, so you can send it again once the model loads. The model pill\n"
@@ -3936,9 +3935,14 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 The model server \342\200\272 When GAIA's model server runs \342\200\272 When GAIA's model server runs, in full",
-     "GAIA doesn't load a model when it opens. The model loads when you pick it, or\n"
-         "with your first message, and the chat says \"Loading \342\200\246 into memory\" while it\n"
-         "waits. Once loaded, GAIA keeps it loaded while its window is on screen, so every\n"
+     "When GAIA opens, it starts its agent and gets your local chat model ready, so\n"
+         "the first answer comes sooner. It loads the model then only when that leaves\n"
+         "plenty of memory for your other apps: the PC has at least 24 GB of RAM, about\n"
+         "8 GB stays free with the model loaded, no other chat model is in memory, and the\n"
+         "desktop app's window is on screen (not started in the tray).\n"
+         "Otherwise the model loads when you pick it, or with your first message, and the\n"
+         "chat says \"Loading \342\200\246 into memory\" while it waits. GAIA never sends a cloud model\n"
+         "anything before your first message, and never downloads a model for this. Once loaded, GAIA keeps it loaded while its window is on screen, so every\n"
          "message after that answers at once. A desktop app that sits in the tray or minimised gives that\n"
          "memory back after 15 minutes without a request. Your next message loads the\n"
          "model again, which takes about as long as the first message after a start.\n"
@@ -3951,9 +3955,12 @@ constexpr SectionEntry kSections[] = {
          "Only the desktop app does this. A window that is merely behind another\n"
          "window counts as on screen, and so does GAIA open in a browser tab or in\n"
          "`gaia-cli`: those keep their models for as long as they run. A scheduled run or\n"
-         "a phone on mobile access counts as a request, so it restarts the wait.\n"
-         "\n"
-         "The models that speak, transcribe, and make pictures or sounds are freed sooner:\n"
+         "a phone on mobile access counts as a request, so it restarts the wait.",
+     "",
+     ""},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 The model server \342\200\272 When GAIA's model server runs \342\200\272 When GAIA's model server runs, in full",
+     "The models that speak, transcribe, and make pictures or sounds are freed sooner:\n"
          "each one unloads after 5 minutes without use, even with the window open. The next\n"
          "time you use one, it takes a few seconds longer while it loads. No setting turns\n"
          "this off; the settings above are for the chat model and the server.\n"
