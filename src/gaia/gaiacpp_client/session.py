@@ -109,6 +109,7 @@ class Session:
         self._proc: Optional[subprocess.Popen] = None
         self._events: "queue.Queue[Any]" = queue.Queue()
         self._stderr = StderrTail()
+        self._stderr_reader: Optional[threading.Thread] = None
         self._write_lock = threading.Lock()
         self._in_turn = False
         self._broken: Optional[str] = None
@@ -160,9 +161,10 @@ class Session:
         threading.Thread(
             target=self._read_stdout, args=(self._proc.stdout,), daemon=True
         ).start()
-        threading.Thread(
+        self._stderr_reader = threading.Thread(
             target=self._stderr.drain, args=(self._proc.stderr,), daemon=True
-        ).start()
+        )
+        self._stderr_reader.start()
         try:
             first = self._next_event(time.monotonic() + self._start_timeout)
         except BaseException:
@@ -172,7 +174,7 @@ class Session:
         if first.get("type") == "error":
             detail = str(first.get("detail") or "gaiacpp could not start")
             self._kill(detail)
-            raise GaiacppExitedError(detail, stderr=self._stderr.text())
+            raise GaiacppExitedError(detail, stderr=self._exit_stderr())
         if first.get("type") != "status":
             self._kill("unexpected startup event")
             raise GaiacppProtocolError("expected a status event at startup")
@@ -545,7 +547,7 @@ class Session:
                 raise GaiacppExitedError(
                     self._broken,
                     returncode=proc.poll(),
-                    stderr=self._stderr.text(),
+                    stderr=self._exit_stderr(),
                 ) from e
 
     def _read_stdout(self, stream) -> None:
@@ -567,7 +569,7 @@ class Session:
             self._events.put(_EOF)
             code = self._exit_code()
             self._broken = f"gaiacpp ended (exit code {code})"
-            tail = self._stderr.text()
+            tail = self._exit_stderr()
             raise GaiacppExitedError(
                 f"{self._broken} before the turn finished. {tail[-2000:]}".strip(),
                 returncode=code,
@@ -587,6 +589,13 @@ class Session:
             )
         self._turn_ended_cleanly = event["type"] in _TERMINAL
         return event
+
+    def _exit_stderr(self) -> str:
+        # A process can exit before its stderr thread gets to run. Bound the
+        # wait in case a descendant inherited the write end of the pipe.
+        if self._stderr_reader is not None:
+            self._stderr_reader.join(timeout=1.0)
+        return self._stderr.text()
 
     def _exit_code(self) -> Optional[int]:
         """The child's exit code once its output has ended; None if it is not known."""
