@@ -2939,6 +2939,7 @@ TEST_F(GaiacppCli, MemoryDisabledInTheEnvironmentKeepsTheMemoryStoreClosedInEver
             mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true}]})");
             mock.pushResponses(withUsage(finalAnswer("ok"), 50, 0, 5), 3);
             auto env = isolated();
+            env["GAIA_MEMORY_DB"] = db.string();  // a developer's own setting would move the store
             env["GAIA_MEMORY_DISABLED"] = value;
             env["SERVE_KEY"] = "test-key";
             const auto r = gaia::ProcessRunner::run(
