@@ -1268,10 +1268,7 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
             reconciliation_max_tokens,
         )
         from gaia.llm import create_client
-        from gaia.llm.lemonade_client import (
-            no_thinking_kwargs,
-            resolve_local_chat_model,
-        )
+        from gaia.llm.lemonade_client import no_thinking_kwargs
 
         store = _get_store()
         llm: Dict[str, Any] = {}
@@ -1279,7 +1276,12 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
         def classify(prompt: str) -> str:
             # Created on first use: a run with no new pairs needs no LLM.
             if not llm:
-                llm["model"] = resolve_local_chat_model()
+                try:
+                    llm["model"] = local_chat_model()
+                except LocalModelError as e:
+                    raise HTTPException(
+                        409, _no_local_model(e, "Memory reconciliation")
+                    ) from e
                 llm["client"] = create_client()
             model = llm["model"]
             raw = llm["client"].chat(
@@ -1553,26 +1555,28 @@ def _scanner_failure(source_key: str, exc: Exception) -> str:
     return f"  {source_key} unavailable — see server logs (id={cid})"
 
 
-def _no_local_model(exc: LocalModelError) -> str:
-    """Why profile inference has no model to run on, and what to do in the app."""
+def _no_local_model(exc: LocalModelError, feature: str = "Profile inference") -> str:
+    """Why *feature* has no local model to run on, and what to do in the app."""
     model = exc.model
     if isinstance(exc, LocalModelUncheckedError):
-        cid = _log_server_error("inference locality check failed", exc.__cause__)
+        cid = _log_server_error(
+            f"{feature.lower()} locality check failed", exc.__cause__
+        )
         return (
-            "Profile inference runs only on a local model, and "
+            f"{feature} runs only on a local model, and "
             f"GAIA couldn't check '{model}' on this PC: Lemonade's "
             "model list didn't load. Check that Lemonade is running "
             f"in Settings > Models > Setup, then try again (id={cid})."
         )
     if isinstance(exc, LocalModelNotDownloadedError):
         return (
-            "Profile inference runs only on a local model, and "
+            f"{feature} runs only on a local model, and "
             f"'{model}' isn't downloaded on this PC. Download it "
             "under Settings > Models > Model provider > Manage downloads and disk "
             "space, then try again."
         )
     return (
-        f"Profile inference runs only on a local model, but "
+        f"{feature} runs only on a local model, but "
         f"the chat model '{model}' isn't one this PC runs. "
         "Open Settings > Models > Setup, press Run setup again and "
         "choose a local chat model, then try again."
