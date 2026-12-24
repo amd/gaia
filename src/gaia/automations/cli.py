@@ -35,9 +35,17 @@ def _delivery_note() -> str:
     """Where the user will see what was just set up."""
     from gaia.automations.daemon_tick import discord_paired
 
-    where = "the GAIA desktop app" + (
-        " and in your Discord DM" if discord_paired() else ""
-    )
+    paired = discord_paired()
+    if not store.desktop_app_used():
+        return (
+            " It arrives in your Discord DM."
+            if paired
+            else " But nothing here can deliver it yet: the GAIA desktop app, which "
+            "shows these, has never been opened with this data folder, and Discord "
+            "isn't connected. It is saved, but it won't reach you until the GAIA "
+            "desktop app is opened."
+        )
+    where = "the GAIA desktop app" + (" and in your Discord DM" if paired else "")
     return (
         f" It arrives in {where}. If the app is closed when it is due, it shows "
         "the next time you open it."
