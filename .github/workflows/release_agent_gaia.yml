@@ -220,7 +220,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install PyYAML
         run: python -m pip install --upgrade pyyaml
@@ -759,7 +759,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
@@ -785,7 +785,6 @@ jobs:
       - name: npm install + build + vitest
         working-directory: ${{ env.PKG_DIR }}
         run: |
-          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break
@@ -820,7 +819,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Download the linux-x64 sidecar
         uses: actions/download-artifact@v8
@@ -830,7 +829,6 @@ jobs:
 
       - name: Install dependencies + build
         run: |
-          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break
             [ "$attempt" -lt 3 ] || exit 1
@@ -895,7 +893,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Install deps (requests + PyYAML)
@@ -1327,7 +1325,6 @@ jobs:
       - name: Build npm package
         working-directory: ${{ env.PKG_DIR }}
         run: |
-          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
           # npm does not retry a download that stalls mid-response, so retry the install.
           # --ignore-scripts: `tsc` needs no install script, and this job can publish.
           for attempt in 1 2 3; do
