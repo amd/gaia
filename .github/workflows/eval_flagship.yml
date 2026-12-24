@@ -558,7 +558,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the judge)
         uses: ./.github/actions/install-claude-cli
@@ -1129,7 +1129,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the eval's scenario driver)
         uses: ./.github/actions/install-claude-cli

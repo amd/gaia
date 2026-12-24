@@ -25,6 +25,10 @@ POLLS = 5
 @pytest.fixture
 def ca_loads(monkeypatch):
     """Every load of a CA bundle into any TLS context, from any library."""
+    # aiohttp loads the CAs once, on import, and some openai versions import it.
+    import aiohttp  # noqa: F401
+    import openai  # noqa: F401
+
     tls._client_ssl_context.cache_clear()
     loads = []
     for name in ("load_verify_locations", "load_default_certs"):

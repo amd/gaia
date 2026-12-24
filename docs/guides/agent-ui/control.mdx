@@ -81,7 +81,7 @@ The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or
 
 Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.
 
-Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Abilities → Skills**); see [Agent](/guides/agent-ui/settings).
+Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music or read your mail on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Abilities → Skills**); see [Agent](/guides/agent-ui/settings).
 
 ### The model in use
 
@@ -112,7 +112,11 @@ chat's session panel, where a smaller size checks the chat's history first; see
 **Context cap** sets the largest window GAIA gives any model, local or cloud. It is
 off by default, so each model gets its full window where memory allows. A cap lowers
 a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
-so it uses less memory and resends less with each message. It never takes a local
+so it uses less memory and resends less with each message. A model that is already loaded with a larger
+window isn't reloaded, but chats on it keep to the cap from the next message. The cap holds between messages
+and during a long task on both agent programs: older file contents and tool results are cleared to stay under
+it, and GAIA can read them again. When clearing isn't enough the request is still sent; on gaiacpp, the default,
+the chat also shows a warning with its size. It never takes a local
 model below its smallest window: the card says so when your cap is below it, and the
 model keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
@@ -122,6 +126,22 @@ has **Thinking level**: a lower level answers sooner, a higher one takes longer
 and can help on hard problems, and **Automatic** is the model's own level. The
 choice is kept for that model and applies from your next message, in the
 terminal UI too. Only levels GAIA has tested on that model are listed.
+
+</Accordion>
+
+<Accordion title="When the model you picked is gone">
+
+If a cloud provider is no longer connected, its models can't run. A notice at the top
+says which provider it was, and the card is titled **Last model picked** instead of
+**Model in use**. Choose **Reconnect** to add the provider again: the form opens on
+that provider and asks for its key. If it isn't in the form's list, enter its address
+too; its name is already filled in. Or choose **Pick a model** to use another one. If
+the provider is still connected but dropped that model, the notice says so and offers
+only **Pick a model**.
+
+When GAIA has no record of who ran the model, it says it can't find it and calls it
+neither local nor cloud. GAIA never switches to another model by itself: messages you
+send stop with the same explanation until you choose.
 
 </Accordion>
 
@@ -195,6 +215,9 @@ Add a provider's key in **Settings → Models → Model provider** and its model
   Each recommendation includes the benchmark result behind the pick.
 - The model you choose is remembered across restarts (shared with the TUI). If
   it can't be restored, a one-line notice says why and asks you to pick one.
+- When a provider is about to remove the model you saved, GAIA moves you and your
+  chats to its replacement. A one-line notice names both models and stays until you
+  close it; **Pick a model** there opens the model settings if you'd rather use another.
 - Switching from a local model to a cloud one shows the privacy note first.
 
 </Accordion>

@@ -1225,6 +1225,34 @@ TEST(AgentStreaming, AReplyCutOffInItsReasoningIsAskedOnceMoreWithoutThinking) {
     EXPECT_NE(std::find(infos.begin(), infos.end(), "Trying again without extended reasoning"), infos.end());
 }
 
+// The provider bills a reply that thought to its limit, so the turn's total holds it.
+TEST(AgentStreaming, AReplyCutOffInItsReasoningCountsTowardTheTurnsTokens) {
+    const auto usage = [](int prompt, int completion) {
+        return json{{"choices", json::array()},
+                    {"usage", {{"prompt_tokens", prompt},
+                               {"completion_tokens", completion},
+                               {"total_tokens", prompt + completion}}}};
+    };
+    for (const bool headless : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(sse({delta({{"reasoning_content", "Let me count"}}),
+                                delta({{"reasoning_content", " one by one"}}, "length"), usage(1000, 4096)}));
+        mock.pushSseStream(sse({delta({{"content", "Done."}}, "stop"), usage(1100, 9)}));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.headless = headless;
+        cfg.maxTokens = 4096;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        json r = agent.processQuery("go");
+        EXPECT_EQ(r["status"], "success") << r.dump();
+        ASSERT_EQ(mock.requestCount(), 2);
+        EXPECT_EQ(r["usage"]["prompt_tokens"], 2100) << "headless " << headless;
+        EXPECT_EQ(r["usage"]["completion_tokens"], 4105) << "headless " << headless;
+    }
+}
+
 TEST(AgentStreaming, AShortRequestThatOnlyDrawsReasoningTwiceIsOneToRephrase) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
@@ -2503,6 +2531,66 @@ AgentConfig cloudCfg(const bench::MockLlmServer& mock, const std::string& model 
     return cfg;
 }
 }  // namespace
+
+namespace {
+// Lemonade 2026.51.5 answers a streamed request the provider refused with HTTP 200 and this one event.
+std::string providerRefusalEvent(int status) {
+    return "data: {\"error\":{\"message\":\"cloud (fireworks) request failed\",\"status_code\":" +
+           std::to_string(status) + ",\"type\":\"backend_error\"}}\n\n";
+}
+}  // namespace
+
+TEST(AgentStreaming, AProviderRefusalInsideTheStreamSaysWhyInsteadOfRequestFailed) {
+    const std::string pick = " Pick another model with /model in the TUI.";
+    const struct { int status; std::string result, kind; } cases[] = {
+        {404, "Fireworks AI doesn't offer gpt-oss-120b any more." + pick, "model_missing"},
+        {403,
+         "Fireworks AI refused this request for gpt-oss-120b: your account may not have access to it, or its "
+         "content filter blocked the message. Resending it is refused again; reword the message if it may have "
+         "been filtered." + pick,
+         "auth"},
+        {429, "Fireworks AI is over its rate limit for gpt-oss-120b, so try again shortly." + pick, "limit"}};
+    for (const auto& c : cases) {
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        mock.pushSseStream(providerRefusalEvent(c.status));
+        mock.pushSseStream(sse({delta({{"content", "81"}}, "stop")}));
+        ResilienceAgent agent(cloudCfg(mock, "fireworks.gpt-oss-120b"));
+        agent.initForTest();
+        const json r = agent.processQuery("Reply with only: pear");
+        EXPECT_EQ(r["status"], "error") << c.status;
+        EXPECT_EQ(r["result"], c.result) << r.dump();
+        EXPECT_EQ(r.value("error_kind", ""), c.kind) << r.dump();
+        EXPECT_FALSE(r.contains("reply_cut")) << r.dump();
+        EXPECT_EQ(mock.requestCount(), 1);
+        EXPECT_EQ(agent.processQuery("What is 9 * 9?")["result"], "81") << "the next message still works";
+    }
+}
+
+TEST(AgentStreaming, AProviderRefusalSentAsARealHttpStatusKeepsTheProvidersWords) {
+    // Adversarial: Lemonade's own HTTP error nests status_code under details; only the stream event is reworded.
+    for (const bool streaming : {false, true}) {
+        bench::MockLlmServer mock;
+        pushRefusals(mock, denialBody("Forbidden by provider"), 403);
+        const json r = runCloud(mock, "fireworks.gpt-oss-120b", streaming);
+        const std::string text = r["result"].get<std::string>();
+        EXPECT_NE(text.find("Forbidden by provider"), std::string::npos) << text;
+        EXPECT_EQ(text.find("refused this request"), std::string::npos) << text;
+    }
+}
+
+TEST(AgentStreaming, ALocalModelsStreamedRefusalKeepsTheServersWords) {
+    // Adversarial: no cloud provider stands behind a local model, so none is named.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(providerRefusalEvent(404));
+    ResilienceAgent agent(cloudCfg(mock, kModel));
+    agent.initForTest();
+    const json r = agent.processQuery("Reply with only: pear");
+    EXPECT_EQ(r["status"], "error");
+    EXPECT_NE(r["result"].get<std::string>().find("cloud (fireworks) request failed"), std::string::npos) << r.dump();
+    EXPECT_EQ(r["result"].get<std::string>().find("doesn't offer"), std::string::npos) << r.dump();
+}
 
 TEST(AgentStreaming, ACloudProviderThatDropsTheConnectionIsNamedAndTheNextMessageWorks) {
     const std::string closed = " closed the connection before it finished. ";
