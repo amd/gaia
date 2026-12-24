@@ -9880,7 +9880,7 @@ const PYTHON_PROMPT = [{
 }];
 
 for (const locale of ['en', 'ar']) {
-    test(`voice mode keeps its state word clear of the permission card at 1280x800 (${locale})`, async ({ page }) => {
+    test(`voice mode keeps its state word 12px clear of the permission card at 1280x800 (${locale})`, async ({ page }) => {
         await page.setViewportSize({ width: 1280, height: 800 });
         await page.addInitScript(streamThenWait, PYTHON_PROMPT);
         await page.addInitScript(() => {
@@ -9904,8 +9904,8 @@ for (const locale of ['en', 'ar']) {
         const state = page.locator('.voice-screen .vs-state');
         await expect(state).toHaveText(locale === 'ar' ? 'بانتظارك' : 'Waiting for you');
         const [a, b] = await Promise.all([state.boundingBox(), card.boundingBox()]);
-        const apart = a!.y + a!.height <= b!.y || b!.y + b!.height <= a!.y || a!.x + a!.width <= b!.x || b!.x + b!.width <= a!.x;
-        expect(apart, `state ${JSON.stringify(a)} overlaps card ${JSON.stringify(b)}`).toBe(true);
+        const gap = b!.y - (a!.y + a!.height);
+        expect(gap, `state ${JSON.stringify(a)} is ${gap}px above card ${JSON.stringify(b)}`).toBeGreaterThanOrEqual(12);
         await shot(page, `voice-permission-${locale}`);
     });
 }
