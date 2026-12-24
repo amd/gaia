@@ -874,6 +874,8 @@ TEST(GaiaAgentTest, CodeExplanationKeepsVerificationFilesOutOfTheProject) {
     const auto bodies = mock.receivedBodies();
     ASSERT_GE(bodies.size(), 4u);
     EXPECT_NE(bodies[1].find("return int(x)"), std::string::npos);
+    EXPECT_NE(bodies[1].find("read the relevant README"), std::string::npos);
+    EXPECT_NE(bodies[1].find("uncaught exception"), std::string::npos);
     for (size_t i : {2u, 3u}) {
         const auto last = json::parse(bodies[i])["messages"].back();
         EXPECT_NE(last.dump().find("Explanation only"), std::string::npos) << last;

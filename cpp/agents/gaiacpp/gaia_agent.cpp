@@ -3112,6 +3112,13 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         result["hint"] = "Trace the return expressions. In the first sentence, name the functions, what they "
                          "accept and the concrete type of value they return when evident. A purpose alone "
                          "can leave the output unclear. Respect the user's length and scope.";
+        if (task_checks::explanationOnly(turnRequest())) {
+            result["hint"] = "Trace the return expressions and any uncaught exception for the input asked about. "
+                             "Before answering a project behavior question, read the relevant README or other "
+                             "project documentation if available. If it disagrees with the implementation, name "
+                             "the discrepancy and say which behavior actually occurs. Give the answer directly. "
+                             "Omit completion or change summaries for read-only work.";
+        }
     }
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
