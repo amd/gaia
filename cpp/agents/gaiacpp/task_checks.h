@@ -12,6 +12,8 @@ namespace gaia::task_checks {
 bool asksForTestRepair(const std::string& request);
 
 bool requestsNewTests(const std::string& request);
+// A green suite can miss a test added to the implementation instead of the requested folder.
+bool misplacedPythonTest(const std::string& request, const std::string& path, const std::string& change);
 bool requiresPassingTests(const std::string& request);
 
 // An alternative source for a required CLI argument is not a new default.

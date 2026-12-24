@@ -703,6 +703,51 @@ TEST(GaiaAgentTest, PytestGuidanceDistinguishesMissingTestsFromARefusal) {
     EXPECT_TRUE(guidance("Explain pytest fixtures.", true).empty());
 }
 
+TEST(GaiaAgentTest, PytestLocationHonorsTheRequestedDirectoryBeforeApproval) {
+    using task_checks::misplacedPythonTest;
+    const std::string request = "Add pytest tests under `tests/` for the report module.";
+    const std::string test = "from report import total\n\ndef test_total():\n    assert total() == 0\n";
+    EXPECT_TRUE(misplacedPythonTest(request, "report.py", test));
+    EXPECT_TRUE(misplacedPythonTest(request, "contests/test_total.py", test));
+    EXPECT_TRUE(misplacedPythonTest(request, "tests/../report.py", test));
+    const std::string pin = "Add pytest tests under tests/ that pin its behaviour.";
+    EXPECT_TRUE(misplacedPythonTest(pin, "report.py", "    sys.exit(2)"));
+    EXPECT_FALSE(misplacedPythonTest(pin, "tests/test_report.py", "    assert main() == 2"));
+    EXPECT_FALSE(misplacedPythonTest("Refactor report.py. " + pin, "report.py", "    return result"));
+    EXPECT_FALSE(misplacedPythonTest("Add logging to report.py and " + pin, "report.py", "    log(result)"));
+    EXPECT_TRUE(misplacedPythonTest(pin + " Do not change report.py.", "report.py", "    sys.exit(2)"));
+    EXPECT_TRUE(misplacedPythonTest("Implement pytest tests under tests/ to pin the current behavior.",
+                                    "report.py", "    sys.exit(2)"));
+    EXPECT_FALSE(misplacedPythonTest(request, "tests/test_total.py", test));
+    EXPECT_FALSE(misplacedPythonTest(request, "C:\\code\\tests\\unit\\test_total.py", test));
+    EXPECT_FALSE(misplacedPythonTest(request, "report.py", "def total(): return 0"));
+    EXPECT_FALSE(misplacedPythonTest("Add tests alongside the implementation.", "report.py", test));
+    EXPECT_FALSE(misplacedPythonTest("Do not add tests in tests/.", "report.py", test));
+    Workdir w;
+    fs::create_directories(w.path / "tests");
+    const auto module = w.path / "report.py";
+    const auto tests = w.path / "tests" / "test_total.py";
+    const std::string original = "def total(): return 0\n";
+    writeText(module, original);
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_write", {{"path", module.u8string()}, {"content", test}, {"append", true}}));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", tests.u8string()}, {"content", test}}, "fixed"));
+    mock.pushResponse(answer("I saved the new test."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int approvals = 0;
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.processQuery(request);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u);
+    EXPECT_NE(bodies[1].find("check_test_path"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+    EXPECT_EQ(readText(module), original);
+    EXPECT_EQ(readText(tests), test);
+}
+
 TEST(GaiaAgentTest, PytestCliGuidanceFollowsTheParserAndRespectsExplicitInstructions) {
     using namespace task_checks;
     const std::string request = "Add pytest tests for this command.";

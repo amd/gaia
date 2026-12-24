@@ -10,6 +10,7 @@
 #include <array>
 #include <cctype>
 #include <ctime>
+#include <filesystem>
 #include <regex>
 #include <set>
 #include <sstream>
@@ -79,6 +80,13 @@ bool networkRestricted(const std::string& text) {
     return std::regex_search(text, restrictedNetwork);
 }
 
+const std::regex& addTestsPattern() {
+    static const std::regex add(
+        R"(\b(?:add|write|create|include|implement)\s+(?:(?:a|an|new|some|one|more|unit|pytest|integration|regression|automated|failing)\s+){0,4}tests?\b)",
+        std::regex::icase);
+    return add;
+}
+
 std::string testInstructions(const std::string& request) {
     // A description of missing coverage can precede the request. Keep
     // restrictions and questions even when they span separate sentences.
@@ -114,10 +122,7 @@ bool requiresPassingTests(const std::string& request) {
 
 bool requestsNewTests(const std::string& request) {
     if (request.size() > 4096) return false;
-    static const std::regex add(
-        R"(\b(?:add|write|create|include|implement)\s+(?:(?:a|an|new|some|one|more|unit|pytest|integration|regression|automated|failing)\s+){0,4}tests?\b)",
-        std::regex::icase);
-    if (!std::regex_search(request, add)) return false;
+    if (!std::regex_search(request, addTestsPattern())) return false;
     static const std::regex avoid(
         R"(\b(?:no|not|skip|avoid|without|never|don(?:'|\xE2\x80\x99)?t|how (?:to|(?:can|do|should|would|could) (?:i|we|you)))\b[^.!?\n]{0,60}\btests?\b)",
         std::regex::icase);
@@ -125,6 +130,36 @@ bool requestsNewTests(const std::string& request) {
     // tests", but it is never permission to run a command.
     static const std::regex noneYet(R"((?:^|[.!?\n])\s*no tests yet\b)", std::regex::icase);
     return !std::regex_search(std::regex_replace(testInstructions(request), noneYet, "tests"), avoid);
+}
+
+bool misplacedPythonTest(const std::string& request, const std::string& path, const std::string& change) {
+    if (change.size() > 65536 || !detail::endsWith(path, ".py") || !requestsNewTests(request)) return false;
+    // Require an explicit destination. Some projects intentionally keep
+    // tests alongside their implementation or use custom discovery rules.
+    static const std::regex folder(
+        R"(\btests?\s+(?:under|in|inside|into)\s+(?:the\s+)?[`'"]?(?:\.[/\\])?tests(?:[/\\]|\s+(?:folder|directory)\b))",
+        std::regex::icase);
+    static const std::regex test(R"((?:^|\n)[ \t]{0,64}(?:async )?def test_\w{1,120}[ \t]{0,16}\()");
+    if (!std::regex_search(request, folder)) return false;
+    std::string destination = detail::lowerAscii(path);
+    std::replace(destination.begin(), destination.end(), '\\', '/');
+    const auto normalized = std::filesystem::u8path(destination).lexically_normal();
+    for (const auto& part : normalized.parent_path()) {
+        if (part == "tests") return false;
+    }
+    if (std::regex_search(change, test)) return true;
+    // A characterization test records the contract as it stands. Preserve
+    // that implementation unless the user also asks to change it.
+    static const std::regex preserve(
+        R"(\b(?:pin|lock down|capture|preserve|document)\s+(?:(?:its|the|current|existing|original)\s+){0,3}behaviou?r\b)",
+        std::regex::icase);
+    if (!std::regex_search(request, preserve)) return false;
+    // "Implement tests" concerns the test file. "Add logging and add
+    // tests" also calls for source changes. Apply the same per-verb
+    // negation check used for other code-edit requests to what remains.
+    const auto rest = std::regex_replace(request, addTestsPattern(), "tests");
+    static const std::regex addition(R"(\b(?:add|implement|extend|replace)(?=\s))", std::regex::icase);
+    return !requestsCodeEdit(std::regex_replace(rest, addition, "modify"));
 }
 
 bool conditionalOption(const std::string& request) {
@@ -726,7 +761,9 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
                 "new_line=true. Include only the new function, with real line breaks.";
         if (execute) note += " Run the new test. For top-level def test_* functions use python -m pytest -q.";
         if (text.find("pytest") != std::string::npos) {
-            note += " Keep pytest tests small. Use tmp_path for real input files and capsys.readouterr() for "
+            note += " Put new pytest cases in a discoverable test_*.py file in the requested directory. "
+                    "Import the implementation under test. To pin behavior, adapt the test to the current API. "
+                    "Use tmp_path for real input files and capsys.readouterr() for "
                     "printed output. Assert on .out and .err. Check how the function returns: assert its return "
                     "value directly, and use pytest.raises only for a path that actually raises.";
         }

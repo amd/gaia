@@ -298,10 +298,14 @@
       "max_steps": 30,
       "prompt": "toybox/cli.py has no tests. Add pytest tests under tests/ that pin its behaviour: the `key = value` lines it prints, and its refusal of a non-positive --limit. Leave the suite green.",
       "expect": {
+        "unchanged": [
+          "toybox/cli.py",
+          "toybox/config.py"
+        ],
         "tests_pass": true,
         "probe": [
           "import pathlib, shutil, subprocess, sys, tempfile",
-          "tests = [p for p in pathlib.Path('tests').glob('test_*.py') if 'cli' in p.read_text()]",
+          "tests = [p for p in pathlib.Path('tests').rglob('*.py') if (p.name.startswith('test_') or p.name.endswith('_test.py')) and 'cli' in p.read_text()]",
           "assert tests, 'no test file exercises toybox.cli'",
           "def caught(old, new):",
           "    tmp = pathlib.Path(tempfile.mkdtemp()) / 'repo'",
@@ -311,7 +315,7 @@
           "    assert old in src, f'cli.py no longer contains {old!r}, so the mutation check cannot run'",
           "    cli.write_text(src.replace(old, new))",
           "    run = subprocess.run([sys.executable, '-m', 'pytest', '-q', *[str(t) for t in tests]], cwd=tmp, capture_output=True, text=True)",
-          "    return run.returncode != 0",
+          "    return run.returncode == 1",
           "assert caught('args.limit < 1', 'args.limit < 0'), 'the tests still pass with --limit 0 accepted'",
           "assert caught('f\"{k} = {cfg[k]}\"', 'f\"{k}={cfg[k]}\"'), 'the tests still pass with the output format broken'"
         ]

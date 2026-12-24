@@ -1592,6 +1592,14 @@ void GaiaAgent::registerTools() {
             const auto old = args.find("old_string");
             if (body != args.end() && body->is_string() &&
                 (write || (old != args.end() && old->is_string()))) {
+                if (task_checks::misplacedPythonTest(turnRequest(), args["path"].get_ref<const std::string&>(),
+                                                     body->get_ref<const std::string&>())) {
+                    return json{{"status", "error"}, {"executed", false}, {"reason", "check_test_path"},
+                                {"error", "Nothing was written. The request puts these tests under tests/. "
+                                          "Use a tests/test_<module>.py file and import the existing function. "
+                                          "Test its current behavior. If it returns a status code, assert the "
+                                          "return value directly. Changing it to exit would break callers."}};
+                }
                 // Reuse the most recent matching read. Never open a path
                 // before the workspace and confirmation checks below.
                 const auto& calls = turnToolCalls();

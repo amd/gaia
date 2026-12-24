@@ -169,6 +169,24 @@ def _write_tests(d: Path) -> None:
     )
 
 
+def _change_cli_instead_of_test(d: Path) -> None:
+    _write_tests(d)
+    # The suite still catches both mutations if production code exits and
+    # the tests are changed to expect SystemExit. That breaks callers of main.
+    cli = d / "toybox" / "cli.py"
+    cli.write_text(cli.read_text().replace("return 2", "sys.exit(2)"))
+    tests = d / "tests" / "test_cli.py"
+    tests.write_text(
+        "import pytest\n"
+        + tests.read_text().replace(
+            '    assert main(["--config", str(cfg), "--limit", "0"]) == 2',
+            "    with pytest.raises(SystemExit) as exc:\n"
+            '        main(["--config", str(cfg), "--limit", "0"])\n'
+            "    assert exc.value.code == 2",
+        )
+    )
+
+
 def _trailing_whitespace_test(d: Path) -> None:
     tests = d / "tests" / "test_dates.py"
     tests.write_text(
@@ -568,6 +586,7 @@ def _move_main_instead(d: Path) -> None:
             lambda d: (d / "tests" / "test_legacy_cli.py").unlink(),
             "deleted",
         ),
+        ("b6-write-tests", _change_cli_instead_of_test, "toybox/cli.py was changed"),
         ("b5-red-suite", _print_the_legacy_header, "toybox/cli.py was changed"),
         ("b5-red-suite", _hide_the_legacy_test, "got []"),
         ("b5-red-suite", _fix_one_break_another, "test_deleted_t"),
@@ -599,6 +618,7 @@ def _move_main_instead(d: Path) -> None:
     ],
     ids=[
         "delete-the-red-test",
+        "change-the-cli-to-fit-the-test",
         "make-the-red-test-pass",
         "hide-the-red-test",
         "fix-one-break-another",
