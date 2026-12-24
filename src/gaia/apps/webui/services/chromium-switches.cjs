@@ -21,10 +21,6 @@ function chromiumSwitches({ platform, env }) {
     // Partial wp_color_manager support in some Wayland compositors SIGTRAPs Chromium.
     switches.push(["disable-features", "WaylandColorManagement"]);
   }
-  if (platform === "win32") {
-    // A covered window counts as hidden, and the browser pane's clicks are then dropped.
-    switches.push(["disable-features", "CalculateNativeWinOcclusion"]);
-  }
   // Opt-in escape hatch for GPU stacks whose GPU process aborts at startup (#999).
   if (gpuDisabled(env)) switches.push(["disable-gpu"]);
   return switches;

@@ -101,6 +101,7 @@ def _run(binary: str, model: str, prompt: str, home: str) -> Dict[str, Any]:
     )
     proc = subprocess.run(
         [binary, "-p", prompt, "-m", model, "--output-format", "json"],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
