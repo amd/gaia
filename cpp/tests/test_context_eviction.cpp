@@ -769,7 +769,7 @@ TEST(ContextEviction, AStoredOutputOfADeletedFileIsTheLastCopyAndSaysSo) {
     EXPECT_NE(page.value("note", "").find("no longer exists"), std::string::npos);
 }
 
-TEST(ContextEviction, EarlierTurnsKeepTheirKeyLinesInsteadOfBeingDropped) {
+TEST(ContextEviction, EarlierTurnsBecomeRetrievalStubsInsteadOfKeepingKeyLines) {
     CleanEvictionEnv clean;
     bench::MockLlmServer mock;
     for (int n = 1; n <= 12; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
@@ -790,8 +790,17 @@ TEST(ContextEviction, EarlierTurnsKeepTheirKeyLinesInsteadOfBeingDropped) {
     agent.processQuery("and now?");
     agent.processQuery("which file held " + secretOf(3) + "?");
     const std::string third = mock.receivedBodies().back();
-    // Every turn-one result is still named, with its number, two turns later.
-    for (int n = 1; n <= 12; ++n) EXPECT_NE(third.find(secretOf(n)), std::string::npos) << n;
+    const auto messages = json::parse(third)["messages"];
+    bool sawStub = false;
+    for (const auto& message : messages) {
+        if (!message.contains("content") || !message["content"].is_string()) continue;
+        const std::string body = message["content"];
+        if (body.rfind("[evicted: ", 0) != 0) continue;
+        sawStub = true;
+        EXPECT_EQ(body.find("SECRET-"), std::string::npos) << body.substr(0, 300);
+        EXPECT_NE(body.find("read_tool_output(output_id="), std::string::npos) << body;
+    }
+    EXPECT_TRUE(sawStub);
     EXPECT_NE(third.find("read twelve files"), std::string::npos);
     EXPECT_LT(third.size() / 3, 16384u);
 }

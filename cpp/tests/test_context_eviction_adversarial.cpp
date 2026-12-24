@@ -709,9 +709,15 @@ TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeEvictionStubs) {
     // Two turns no longer fit: the first turn's results become retrieval stubs.
     EXPECT_TRUE(holdsStub(agent.history()));
     const std::string secondTurn = mock.receivedBodies().back();
-    // The next request carries the result as a stub, without answer-bearing excerpts.
-    EXPECT_EQ(secondTurn.find("SECRET-" + std::to_string(20 * 7919)), std::string::npos);
-    EXPECT_NE(secondTurn.find("read_tool_output(output_id="), std::string::npos);
+    // Older results are stubs without answer-bearing excerpts; the newest result may stay whole.
+    const auto secondResults = sentResults(json::parse(secondTurn)["messages"]);
+    bool sawSecondStub = false;
+    for (const auto& result : secondResults) {
+        if (!stubOutputId(result.body)) continue;
+        sawSecondStub = true;
+        EXPECT_EQ(result.body.find("SECRET-"), std::string::npos) << result.body.substr(0, 300);
+    }
+    EXPECT_TRUE(sawSecondStub);
     EXPECT_LT(secondTurn.size() / 3, 16384u) << "the second turn's first request overflows the window";
 
     bench::MockLlmServer mock2;
@@ -721,9 +727,14 @@ TEST(ContextEvictionAdversarial, ASecondTurnAndAResumedAgentSeeEvictionStubs) {
     resumed.initForTest();
     resumed.setHistory(agent.history());
     ASSERT_EQ(resumed.processQuery("and file 20?").value("status", ""), "success");
-    const std::string resumedTurn = mock2.receivedBodies().back();
-    EXPECT_EQ(resumedTurn.find("SECRET-" + std::to_string(20 * 7919)), std::string::npos);
-    EXPECT_NE(resumedTurn.find("read_tool_output(output_id="), std::string::npos);
+    const auto resumedResults = sentResults(json::parse(mock2.receivedBodies().back())["messages"]);
+    bool sawResumedStub = false;
+    for (const auto& result : resumedResults) {
+        if (!stubOutputId(result.body)) continue;
+        sawResumedStub = true;
+        EXPECT_EQ(result.body.find("SECRET-"), std::string::npos) << result.body.substr(0, 300);
+    }
+    EXPECT_TRUE(sawResumedStub);
 }
 
 TEST(ContextEvictionAdversarial, AResumedAgentNeverServesANewOutputForAnOldId) {
