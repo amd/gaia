@@ -4707,10 +4707,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // A small local window can reserve half its tokens for a default reply.
     // Let a large system prompt borrow that room, even with summaries off.
     // A user-specified limit still follows the history folding policy.
-    const long overhead = initialTokens(0, promptOverheadBytes);
+    const long baseCost = initialTokens(0, promptOverheadBytes);
     const bool borrowing = cfg.historyCompaction &&
-                           overhead + evictWindow / 8 > historyRoom(evictWindow, cfg.maxTokens);
-    const bool crowded = automaticReply && overhead + evictWindow / 8 > requestRoom(evictWindow, cfg.replyTokenLimit());
+                           baseCost + evictWindow / 8 > historyRoom(evictWindow, cfg.maxTokens);
+    const bool crowded = automaticReply && baseCost + evictWindow / 8 > requestRoom(evictWindow, cfg.replyTokenLimit());
     if (!hostedAtStart && (borrowing || crowded) && cfg.replyTokenLimit() > kMinReplyRoom) {
         const long left = evictWindow - initialTokens(historyBytes(messages), promptOverheadBytes);
         if (left < cfg.replyTokenLimit()) cfg.maxTokens = static_cast<int>((std::max)(kMinReplyRoom, left));
@@ -4757,8 +4757,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             stepLogger_(line);
         }
     };
-    const auto clearResults = [&](const std::vector<size_t>& stale) -> long {
-        if (stale.empty()) return 0L;
+    const auto clearResults = [&](const std::vector<size_t>& stale) {
+        if (stale.empty()) return;
         const long freed = evictToolOutputs(messages, stale, evictedOriginals);
         clearedResults += stale.size();
         clearedTokens += freed;
@@ -4769,43 +4769,64 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                          {"evicted_tokens_est", freed},
                          {"window", evictWindow}});
         }
-        return freed;
     };
     // The last request as counted plus what was added since, so new results count before they are sent.
-    const auto requestEstimate = [&](const std::string& systemPrompt) {
+    const auto requestEstimate = [&](size_t prompt) {
         const size_t chat = historyBytes(messages);
-        const size_t prompt = promptBytes(systemPrompt);
         const long counted = llmCallLog.empty() ? 0L : llmCallLog.back().value("input_tokens", 0L);
         if (counted <= 0 || measuredBytes == 0) return initialTokens(chat, prompt);
         return std::lround(counted + (static_cast<double>(chat + prompt) - measuredBytes) * kGuessedTokensPerByte);
     };
     bool overCapWarned = false;
-    // What clearing can't bring under the room is still sent, with a warning.
-    const auto warnIfOverCap = [&](int step, long left) {
-        const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
-        if (left <= room) return;
+    // What clearing and history trimming can't bring under the window is still sent, with a warning.
+    const auto warnIfOverCap = [&](int step, size_t prompt) {
+        const long left = requestEstimate(prompt);
+        const long older = std::lround(static_cast<double>(bytesBetween(messages, 0, turnStart)) * perByte);
+        int window = evictWindow;
+        long room = 0;
+        const auto isOver = [&] {
+            // Reply room already accounts for any loan to a large prompt. Don't lend it
+            // twice or treat an explicit reply limit as if it had been reduced too.
+            room = requestRoom(window, cfg.replyTokenLimit());
+            if (left - older > room) return true;
+            // Older turns can still be trimmed. Allow the same minimum reply as historyBudget.
+            if (older > 0) room = (std::max)(room, window - kMinReplyRoom);
+            return left > room;
+        };
+        if (!isOver()) return;
+        if (!hostedAtStart) {
+            // Another program may have loaded the model with a larger window than the configured one.
+            const LemonadeHealth h = lemonade_.healthCheck();
+            const int loaded = h.running && h.modelId == cfg.modelId ? cappedLoadedWindow(cfg, h.contextSize) : 0;
+            if (loaded > window) {
+                window = loaded;
+                if (!isOver()) return;
+            }
+        }
         if (stepLogger_) {
             stepLogger_({{"kind", "context_over_cap"},
                          {"step", step},
                          {"request_tokens_est", left},
                          {"room", room},
-                         {"window", evictWindow}});
+                         {"window", window}});
         }
         // Said once a turn; the step log has each one.
         if (std::exchange(overCapWarned, true)) return;
         console_->printKeyedWarning(
             "This request is about " + std::to_string(left) + " tokens, more than the " + std::to_string(room) +
-                " a " + std::to_string(evictWindow) +
+                " a " + std::to_string(window) +
                 "-token context window leaves beside the reply, even after older tool results were "
                 "cleared. It is sent anyway, so the model may refuse it or miss part of it. Raise the context "
                 "cap in Settings › Models › Agent (max_context_tokens) if you set one, or start a new chat.",
             "chat.contextOverCap",
-            {{"size", std::to_string(left)}, {"room", std::to_string(room)}, {"window", std::to_string(evictWindow)}});
+            {{"size", std::to_string(left)}, {"room", std::to_string(room)}, {"window", std::to_string(window)}});
     };
     const auto clearToFit = [&](const std::string& systemPrompt, int step) {
-        const long estimate = requestEstimate(systemPrompt);
+        const size_t prompt = promptBytes(systemPrompt);
+        const long estimate = requestEstimate(prompt);
         const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
-        warnIfOverCap(step, estimate - clearResults(evictor->selectToFit(messages, step, estimate, room)));
+        clearResults(evictor->selectToFit(messages, step, estimate, room));
+        warnIfOverCap(step, prompt);
     };
     std::string lastError;
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
@@ -5447,7 +5468,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // A server that reports no usage is measured from the text, leaning high.
             if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
             clearResults(evictor->select(messages, stepsTaken, live, evictWindow));
-            warnIfOverCap(stepsTaken, requestEstimate(turnSystemPrompt));
+            warnIfOverCap(stepsTaken, promptBytes(turnSystemPrompt));
         } else if (evictsToFit) {
             clearToFit(turnSystemPrompt, stepsTaken);
         }
@@ -6302,7 +6323,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
                 const std::string closingPrompt = composeSystemPromptFor(cfg);
                 if (evictsToFit) clearToFit(closingPrompt, stepsTaken + 1);
-                if (evictsEarly) warnIfOverCap(stepsTaken + 1, requestEstimate(closingPrompt));
+                if (evictsEarly) warnIfOverCap(stepsTaken + 1, promptBytes(closingPrompt));
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
