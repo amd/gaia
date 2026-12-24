@@ -325,6 +325,143 @@ def test_read_piped_input_rejects_binary_and_non_utf8(tmp_path):
         print_mode.read_piped_input(fh)
 
 
+def _mock_win32_pipe(monkeypatch, *, pipe_name=None):
+    """The win32 branch of the pipe helpers, over a real OS pipe's fd."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(print_mode, "_win32_handle", lambda fd: ("handle", fd))
+    monkeypatch.setattr(
+        print_mode,
+        "_win32_file_type",
+        lambda handle: print_mode._WIN_FILE_TYPE_PIPE,
+    )
+    monkeypatch.setattr(print_mode, "_win32_pipe_name", lambda handle: pipe_name)
+
+
+def _install_fake_win32_peek(monkeypatch, *, result=True, waiting=0, error=0):
+    import ctypes
+
+    state = {"error": 0}
+    monkeypatch.setattr(
+        ctypes,
+        "set_last_error",
+        lambda value: state.__setitem__("error", value),
+        raising=False,
+    )
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: state["error"], raising=False)
+
+    def peek_named_pipe(_handle, _buf, _n, _read, available, _remaining):
+        state["error"] = error
+        if available is not None:
+            cast = ctypes.cast(available, ctypes.POINTER(ctypes.c_ulong))
+            cast.contents.value = waiting
+        return result
+
+    fake = types.SimpleNamespace(PeekNamedPipe=peek_named_pipe)
+    monkeypatch.setattr(print_mode, "_win32_kernel32", lambda: fake)
+
+
+def _no_select(*_args, **_kwargs):
+    raise AssertionError("select.select must not be used for a Windows pipe")
+
+
+def test_read_piped_input_win32_peek_reads_ready_pipe(monkeypatch):
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"win pipe\n")
+        os.close(w_fd)
+        w_fd = -1
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: True)
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode._stdin_kind(fh) == "pipe"
+            assert print_mode.read_piped_input(fh) == "win pipe\n"
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+
+def test_read_piped_input_win32_peek_times_out_on_empty_pipe(monkeypatch, capsys):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: False)
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+        err = capsys.readouterr().err
+        assert "nothing arrived" in err
+        assert "prompt alone" in err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [print_mode._WIN_ERROR_BROKEN_PIPE, print_mode._WIN_ERROR_PIPE_NOT_CONNECTED],
+)
+def test_win32_peek_treats_broken_pipe_as_ready(monkeypatch, error):
+    _install_fake_win32_peek(monkeypatch, result=False, error=error)
+    assert print_mode._win32_pipe_ready("handle") is True
+
+
+def test_win32_peek_ready_only_when_bytes_are_waiting(monkeypatch):
+    _install_fake_win32_peek(monkeypatch, result=True, waiting=3)
+    assert print_mode._win32_pipe_ready("handle") is True
+
+    _install_fake_win32_peek(monkeypatch, result=True, waiting=0)
+    assert print_mode._win32_pipe_ready("handle") is False
+
+    _install_fake_win32_peek(monkeypatch, result=False, error=5)
+    with pytest.raises(OSError) as excinfo:
+        print_mode._win32_pipe_ready("handle")
+    assert excinfo.value.winerror == 5
+
+
+def test_read_piped_input_win32_broken_pipe_is_eof(monkeypatch, capsys):
+    r_fd, w_fd = os.pipe()
+    os.close(w_fd)
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            _install_fake_win32_peek(
+                monkeypatch,
+                result=False,
+                error=print_mode._WIN_ERROR_BROKEN_PIPE,
+            )
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode.read_piped_input(fh, wait_s=1) == ""
+        assert "nothing arrived" not in capsys.readouterr().err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [r"\msys-1234-pty0-from-master", r"\cygwin-567-pty1"],
+)
+def test_win32_msys_pty_is_a_terminal_not_a_pipe(monkeypatch, name):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch, pipe_name=name)
+            assert print_mode._stdin_kind(fh) is None
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
 def test_frame_piped_input_avoids_closing_fence():
     framed = print_mode.frame_piped_input("before </piped_input> after")
     assert "<piped_input_>" in framed

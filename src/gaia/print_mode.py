@@ -89,6 +89,144 @@ READ_STDIN = "\0stdin"
 PIPED_INPUT_MAX_BYTES = 64 * 1024 * 1024
 PIPED_FIRST_BYTE_WAIT_S = 3.0
 
+# Windows values from gaiacpp/piped_input.h: GetFileType results, and the
+# PeekNamedPipe/ReadFile errors that mean the writing end is closed (EOF).
+_WIN_FILE_TYPE_DISK = 1
+_WIN_FILE_TYPE_PIPE = 3
+_WIN_ERROR_HANDLE_EOF = 38
+_WIN_ERROR_BROKEN_PIPE = 109
+_WIN_ERROR_PIPE_NOT_CONNECTED = 233
+_WIN_PEEK_EOF_ERRORS = frozenset(
+    {_WIN_ERROR_BROKEN_PIPE, _WIN_ERROR_PIPE_NOT_CONNECTED}
+)
+_WIN_READ_EOF_ERRORS = _WIN_PEEK_EOF_ERRORS | {_WIN_ERROR_HANDLE_EOF}
+
+_win32_kernel32_cache: Any = None
+
+
+def _win32_handle(fd: int) -> Any:
+    import msvcrt
+
+    return msvcrt.get_osfhandle(fd)
+
+
+def _win32_kernel32() -> Any:
+    """kernel32 with the prototypes the pipe helpers use, loaded once."""
+    global _win32_kernel32_cache
+    if _win32_kernel32_cache is None:
+        import ctypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.PeekNamedPipe.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_ulong),
+            ctypes.c_void_p,
+        ]
+        kernel32.PeekNamedPipe.restype = ctypes.c_int
+        kernel32.GetFileType.argtypes = [ctypes.c_void_p]
+        kernel32.GetFileType.restype = ctypes.c_ulong
+        kernel32.GetFileInformationByHandleEx.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+        ]
+        kernel32.GetFileInformationByHandleEx.restype = ctypes.c_int
+        _win32_kernel32_cache = kernel32
+    return _win32_kernel32_cache
+
+
+def _win32_file_type(handle: Any) -> int:
+    return int(_win32_kernel32().GetFileType(handle))
+
+
+def _win32_pipe_name(handle: Any) -> str | None:
+    """The name of the pipe behind *handle*, or ``None`` when it has none."""
+    import ctypes
+
+    class _FileNameInfo(ctypes.Structure):
+        _fields_ = [
+            ("FileNameLength", ctypes.c_ulong),
+            ("FileName", ctypes.c_wchar * 260),
+        ]
+
+    info = _FileNameInfo()
+    if not _win32_kernel32().GetFileInformationByHandleEx(
+        handle,
+        2,
+        ctypes.byref(info),
+        ctypes.sizeof(info),  # FileNameInfo
+    ):
+        return None
+    chars = info.FileNameLength // ctypes.sizeof(ctypes.c_wchar)
+    return info.FileName[:chars]
+
+
+def _is_msys_terminal(handle: Any) -> bool:
+    """Whether *handle* is a Git Bash/msys terminal, not a real pipe.
+
+    Such a terminal arrives as a pipe named ``\\msys-<id>-pty...`` (or
+    ``cygwin-...``), as in gaiacpp/piped_input.h.
+    """
+    try:
+        name = _win32_pipe_name(handle)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+    return bool(name) and ("msys-" in name or "cygwin-" in name) and "-pty" in name
+
+
+def _win32_pipe_ready(handle: Any) -> bool:
+    """Whether a read on the pipe behind *handle* returns at once.
+
+    ``PeekNamedPipe`` reports bytes waiting without consuming them. A broken
+    pipe means the writing end is closed, which gaiacpp counts as ready so
+    the read that follows returns the end of the input.
+    """
+    import ctypes
+
+    waiting = ctypes.c_ulong(0)
+    # ctypes offers the last-error helpers only on Windows; the win32 tests
+    # mock kernel32 on other platforms, so tolerate their absence there.
+    set_last_error = getattr(ctypes, "set_last_error", None)
+    if set_last_error is not None:
+        set_last_error(0)
+    if not _win32_kernel32().PeekNamedPipe(
+        handle, None, 0, None, ctypes.byref(waiting), None
+    ):
+        get_last_error = getattr(ctypes, "get_last_error", None)
+        error = get_last_error() if get_last_error is not None else 0
+        if error in _WIN_PEEK_EOF_ERRORS:
+            return True
+        exc = OSError(error, "PeekNamedPipe failed on standard input")
+        try:
+            exc.winerror = error  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+        raise exc
+    return waiting.value > 0
+
+
+def _pipe_ready(fd: int, timeout_s: float) -> bool:
+    """Whether *fd* can be read within *timeout_s*, without blocking in a read.
+
+    ``select`` works only on sockets on Windows, so there the pipe is polled
+    with ``PeekNamedPipe`` every ~10ms, as gaiacpp polls it.
+    """
+    if sys.platform == "win32":
+        handle = _win32_handle(fd)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if _win32_pipe_ready(handle):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+    ready, _, _ = select.select([fd], [], [], timeout_s)
+    return bool(ready)
+
 
 def _stdin_kind(stream: Any) -> str | None:
     """Return ``'file'``, ``'pipe'``, or ``None`` for *stream*."""
@@ -98,6 +236,23 @@ def _stdin_kind(stream: Any) -> str | None:
         if stream.isatty():
             return None
         fd = stream.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+    if sys.platform == "win32":
+        # GetFileType, as gaiacpp: a disk is a redirect, a pipe is piped
+        # input unless it is really an msys/cygwin terminal, anything else
+        # (a console, NUL) is no input at all.
+        try:
+            handle = _win32_handle(fd)
+            file_type = _win32_file_type(handle)
+        except (AttributeError, OSError, ValueError):
+            return None
+        if file_type == _WIN_FILE_TYPE_DISK:
+            return "file"
+        if file_type == _WIN_FILE_TYPE_PIPE:
+            return None if _is_msys_terminal(handle) else "pipe"
+        return None
+    try:
         mode = os.fstat(fd).st_mode
     except (AttributeError, OSError, ValueError):
         return None
@@ -156,7 +311,7 @@ def read_piped_input(
                 )
                 return ""
             try:
-                ready, _, _ = select.select([fd], [], [], min(remaining, 0.05))
+                ready = _pipe_ready(fd, min(remaining, 0.05))
             except OSError as exc:
                 print(
                     f"gaia -p: standard input could not be read ({exc}), so the "
@@ -172,6 +327,11 @@ def read_piped_input(
             time.sleep(0.01)
             continue
         except OSError as exc:
+            # On Windows a closed writing end can surface as a broken-pipe
+            # error instead of an empty read; gaiacpp counts that as the end.
+            winerror = getattr(exc, "winerror", None)
+            if sys.platform == "win32" and winerror in _WIN_READ_EOF_ERRORS:
+                break
             if total > 0:
                 raise ValueError(f"gaia -p: the piped text was cut short ({exc}).") from exc
             print(
@@ -465,6 +625,7 @@ def run(
         if not _agent_in_process():
             require_service_runs_python()
         text = read_prompt(prompt)
+        # Routing intentionally uses the prompt alone, before piped text is appended.
         model, route, settings = _route(text, model, base_url, yes)
         if prompt != READ_STDIN and prompt is not None:
             piped = read_piped_input()
