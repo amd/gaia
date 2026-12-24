@@ -12,6 +12,8 @@
 
 import * as api from './api';
 import { useChatStore } from '../stores/chatStore';
+import { selectPromptingSessionIds, useNotificationStore } from '../stores/notificationStore';
+import type { ActiveRuns } from '../types';
 import { log } from '../utils/logger';
 import { isNetworkError } from '../utils/requestErrors';
 
@@ -33,8 +35,12 @@ let stopCurrent: (() => void) | null = null;
  * in the chat itself.
  */
 async function readOutcomes(running: readonly string[]): Promise<void> {
-    const { runningSessionIds, currentSessionId, updateSessionInList } = useChatStore.getState();
-    const ended = runningSessionIds.filter((id) => id !== currentSessionId && !running.includes(id));
+    const { runningSessionIds, awaitingBySession, currentSessionId, updateSessionInList } = useChatStore.getState();
+    // A chat shown as waiting on the user had a turn too, even when a lost connection cleared the running ones.
+    const known = new Set([
+        ...runningSessionIds, ...Object.keys(awaitingBySession), ...selectPromptingSessionIds(useNotificationStore.getState()),
+    ]);
+    const ended = [...known].filter((id) => id !== currentSessionId && !running.includes(id));
     if (ended.length === 0) return;
     const reads = Promise.all(ended.map(async (id) => {
         try {
@@ -48,6 +54,22 @@ async function readOutcomes(running: readonly string[]): Promise<void> {
     clearTimeout(timer);
 }
 
+/**
+ * Close the prompts and questions GAIA no longer waits on. Their closing events reach only
+ * the chat in view, and none come from a backend that died, so GAIA's own list settles the rest.
+ */
+function closeDeadWaits(runs: ActiveRuns, requestedAt: number): void {
+    const { liveQuestions, closeSessionQuestions, isStreaming, currentSessionId } = useChatStore.getState();
+    // The chat being followed live hears of its own prompts first.
+    const followed = isStreaming ? currentSessionId : null;
+    useNotificationStore.getState().dropDeadPrompts(
+        (id) => id === followed || runs.awaiting_user[id] === 'permission', requestedAt);
+    for (const { sessionId, openedAt } of Object.values(liveQuestions)) {
+        // A turn paused on both a permission and a question reports the permission, so either keeps it.
+        if (openedAt < requestedAt && sessionId !== followed && !runs.awaiting_user[sessionId]) closeSessionQuestions(sessionId);
+    }
+}
+
 /** Fetch once now; concurrent callers share the request in flight. */
 export function refreshActiveRuns(): Promise<void> {
     if (inFlight) return inFlight;
@@ -57,6 +79,7 @@ export function refreshActiveRuns(): Promise<void> {
             const answeredAt = Date.now();
             await readOutcomes(runs.session_ids);
             useChatStore.getState().setActiveRuns(runs, requestedAt, answeredAt);
+            closeDeadWaits(runs, requestedAt);
         })
         .catch((err) => {
             log.api.warn('Could not read which chats are running', err);

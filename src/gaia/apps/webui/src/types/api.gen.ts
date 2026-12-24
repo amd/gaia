@@ -206,6 +206,7 @@ export interface ApiSchemas {
   LogReadResponse: LogReadResponse;
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
+  LostModel: LostModel;
   MCPServerStatus: MCPServerStatus;
   MCPStatusResponse: MCPStatusResponse;
   MarkdownExportResponse: MarkdownExportResponse;
@@ -473,7 +474,9 @@ export interface ActiveModelResponse {
   inference_remote?: boolean | null;
   is_default: boolean;
   label: string | null;
+  lost: LostModel | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;
@@ -481,10 +484,22 @@ export interface ActiveModelResponse {
   [k: string]: unknown | undefined;
 }
 /**
+ * Why the active model is gone, worded for the user; the UI translates by code.
+ */
+export interface LostModel {
+  message: string;
+  name: string;
+  provider_name: string | null;
+  reason_code: "provider_gone" | "provider_gone_local_only" | "not_offered" | "not_found";
+  [k: string]: unknown | undefined;
+}
+/**
  * Whether last run's model was restored; ``retry`` is set only on a failure.
  */
 export interface ProviderRestoreNotice {
   message: string | null;
+  moved_from?: string | null;
+  moved_to?: string | null;
   retry?: boolean | null;
   status: "failed" | "none" | "restored" | "pending";
   [k: string]: unknown | undefined;
@@ -988,6 +1003,7 @@ export interface ChatRequest {
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | [PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement, PageElement]
     | null;
+  replace_from?: number | null;
   session_id: string;
   stream?: boolean;
 }
@@ -3008,8 +3024,10 @@ export interface MessageResponse {
   failure?: string | null;
   id: number;
   library_notices?: string[] | null;
+  no_answer?: boolean;
   page_elements?: PageElement[] | null;
   rag_sources?: SourceInfo[] | null;
+  retry_of?: number | null;
   retryable?: boolean | null;
   role: string;
   session_id: string;
@@ -3405,6 +3423,7 @@ export interface ProviderActiveView {
   is_default: boolean;
   label: string | null;
   model: string | null;
+  place?: ("local" | "cloud") | null;
   provider: string;
   provider_name: string | null;
   remote: boolean;

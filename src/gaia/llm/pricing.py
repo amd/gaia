@@ -20,8 +20,11 @@ PRICES_AS_OF = "2026-12-22"
 #: against PRICES_SOURCE on PRICES_AS_OF. A model with no
 #: published card is left out on purpose: its cost reads "n/a". Every
 #: undated name here is also offered while Fireworks' model list is down
-#: (``fireworks_known_models``), so add only models GAIA has validated.
+#: (``fireworks_known_models``) unless ``retired_models`` names it, so add only
+#: models GAIA has validated.
 RATES: Dict[str, Tuple[float, float, float]] = {
+    "deepseek-v4p1-flash-1214": (0.15, 0.003, 0.60),
+    # Leaves Fireworks on 2027-01-19; priced so older chats still show a cost.
     "deepseek-v4p1-flash": (0.30, 0.006, 1.20),
     # A dated snapshot no longer on the list, priced at its successor's card so
     # a comparison never flatters it.

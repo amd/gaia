@@ -68,6 +68,7 @@ by the CI reviewer. You run locally (via `/finalize`), so it lives here too:
 - Unsafe deserialization — `pickle`, `yaml.load` without `SafeLoader`, `eval`
 - Secrets reaching logs or error strings
 - Resource leaks — temp files, handles, connections without a context manager
+- Self-granted trust — an agent, tool call, or process it started approving, persisting, or widening its own permissions, grants, allowlists, or trust records without an unforgeable human action (UI click, interactive TTY, or signed token)
 
 Performance worth flagging: N+1 queries, sync I/O on an async path, and new `setup.py`
 dependencies where stdlib or an already-pinned package would do.

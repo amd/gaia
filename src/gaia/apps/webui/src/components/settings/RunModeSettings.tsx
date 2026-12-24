@@ -65,6 +65,7 @@ export function RunModeSettings() {
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const turnRunning = useChatStore((s) => s.isStreaming);
     const activeModel = useModelStore((s) => s.active?.model);
+    const lost = useModelStore((s) => !!s.active?.lost);
     useModelStore((s) => s.names); // re-render when friendly names arrive
     const [view, setView] = useState<RunModesView | null>(() => knownModes(activeModel));
     const [providers, setProviders] = useState<ProviderInfo[] | null>(() => lastProviders()?.providers ?? null);
@@ -133,7 +134,7 @@ export function RunModeSettings() {
 
     if (loadError) {
         return (
-            <section className="run-mode-settings" aria-label={t('runMode.settings.title')}>
+            <section className="run-mode-settings" aria-label={t('runMode.settings.title')} data-settings-target="run-mode">
                 <p className="settings-error" role="alert">{t('runMode.settings.loadFailed', { reason: loadError })}</p>
                 <button type="button" className="btn-secondary" onClick={() => void load(false)}>{t('runMode.settings.retry')}</button>
             </section>
@@ -187,7 +188,7 @@ export function RunModeSettings() {
         return (
             <section
                 key={mode.id}
-                className={`settings-card run-mode-card${mode.active ? ' is-active' : ''}`}
+                className={`settings-card run-mode-card${mode.active && !lost ? ' is-active' : ''}`}
                 aria-labelledby={`run-mode-${mode.id}`}
                 data-run-mode={mode.id}
                 aria-busy={waiting || undefined}
@@ -195,7 +196,7 @@ export function RunModeSettings() {
                 <div className="run-mode-card-head">
                     <h3 className="run-mode-card-title" id={`run-mode-${mode.id}`}>
                         <Icon size={15} aria-hidden="true" /> {modeName}
-                        {mode.active && <span className="run-mode-badge">{t('runMode.settings.inUse')}</span>}
+                        {mode.active && !lost && <span className="run-mode-badge">{t('runMode.settings.inUse')}</span>}
                     </h3>
                     <div className="run-mode-card-actions">
                         {!mode.active && (
@@ -345,7 +346,7 @@ export function RunModeSettings() {
     };
 
     return (
-        <section className="run-mode-settings" aria-label={t('runMode.settings.title')}>
+        <section className="run-mode-settings" aria-label={t('runMode.settings.title')} data-settings-target="run-mode">
             <p className="settings-pane-lede">{t('runMode.settings.lede')}</p>
             {turnRunning && <p className="settings-hint" role="status">{t('runMode.settings.turnRunning')}</p>}
             {view.modes.map(card)}

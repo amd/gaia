@@ -44,7 +44,7 @@ const EXPECTED_EXECUTABLE: Record<string, string> = {
 };
 
 describe("shipped binaries.lock.json", () => {
-  it("parses with the two-lane schema", () => {
+  it("parses with a lane for every component", () => {
     expect(lock.schemaVersion).toMatch(/^3\./);
     expect(Object.keys(lock.components).sort()).toEqual([...COMPONENTS].sort());
   });
@@ -72,6 +72,18 @@ describe("shipped binaries.lock.json", () => {
       `https://hub.amd-gaia.ai/agents/terminal-hub/${tui.componentVersion}`,
     );
     expect(componentBaseUrl(lock, "tui")).not.toContain("/agents/gaia/");
+  });
+
+  it("takes gaiacpp from the core GAIA release its version names", () => {
+    const gaiacpp = lock.components["gaiacpp"]!;
+    expect(gaiacpp.componentVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(componentBaseUrl(lock, "gaiacpp")).toBe(
+      `https://github.com/amd/gaia/releases/download/v${gaiacpp.componentVersion}`,
+    );
+    for (const [platformKey, entry] of Object.entries(gaiacpp.platforms)) {
+      expect(entry.executable).toBe(platformKey.startsWith("win32") ? "gaiacpp.exe" : "gaiacpp");
+      expect(entry.sha256).toMatch(/^[0-9a-f]{64}$/);
+    }
   });
 
   it("pins a real semver for the terminal-hub component", () => {

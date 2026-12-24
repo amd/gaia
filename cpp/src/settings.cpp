@@ -24,6 +24,8 @@ constexpr SettingInfo kSettings[] = {
     {Setting::AgentMaxSteps, "GAIA_AGENT_MAX_STEPS", "", false, "gaiacpp's step limit; GAIA_MAX_STEPS wins"},
     {Setting::MaxTokens, "GAIA_MAX_TOKENS", "", false, "Most tokens in one reply"},
     {Setting::MaxHelpers, "GAIA_MAX_HELPERS", "", false, "Most helpers a turn may start, 0 to 64"},
+    {Setting::GaiaCtxSize, "GAIA_CTX_SIZE", "", false, "Context window for local models; GAIA_CONTEXT_SIZE wins"},
+    {Setting::MemoryDisabled, "GAIA_MEMORY_DISABLED", "", false, "1 turns memory off"},
     {Setting::TurnLog, "GAIA_TURN_LOG", "", false, "File gaiacpp appends one line per turn to"},
     {Setting::StepLog, "GAIA_STEP_LOG", "", false, "File gaiacpp appends one line per step to"},
     {Setting::Learning, "GAIA_LEARNING", "", false, "1 turns skill learning on"},

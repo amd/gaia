@@ -134,7 +134,7 @@ class StructuredVLMExtractor:
         """
         from pathlib import Path
 
-        from gaia.utils import PdfRenderError, pdf_page_to_image
+        from gaia.utils import PdfRenderError, pdf_open_error, pdf_page_to_image
         from gaia.utils.parsing import PDFIUM_LOCK
 
         doc_path = Path(document_path)
@@ -152,11 +152,7 @@ class StructuredVLMExtractor:
                 try:
                     doc = pdfium.PdfDocument(str(doc_path))
                 except pdfium.PdfiumError as e:
-                    raise PdfRenderError(
-                        f"could not open {doc_path}: {str(e).rstrip('.')}. The "
-                        "file may be damaged or password-protected; re-save it "
-                        "from a PDF viewer and try again."
-                    ) from e
+                    raise PdfRenderError(pdf_open_error(doc_path, e)) from e
                 try:
                     total_pages = len(doc)
                 finally:

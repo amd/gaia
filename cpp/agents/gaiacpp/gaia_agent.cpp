@@ -47,6 +47,7 @@
 #include "text_regex.h"
 #include "text_util.h"
 #include "settings.h"
+#include "shell_words.h"
 
 namespace gaia {
 
@@ -217,10 +218,28 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
     const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
                         !flagDisallowed.empty();
+    if (listed) {
+        std::vector<std::string> named = cfg.allowedTools;
+        named.insert(named.end(), flagAllowed.begin(), flagAllowed.end());
+        offerListedTools(named);
+    }
     if (listed && !unmatched && toolRegistry().size() == 0) {
         std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
     }
     return {withheld.begin(), withheld.end()};
+}
+
+void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
+    const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
+    // Without both, nothing could ever find or call a held-back tool.
+    const bool findable = usable("search_tools") && usable("call_tool");
+    const std::vector<std::string> heldBack = heldBackTools_;
+    for (const std::string& name : heldBack) {
+        if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
+        toolRegistry().setListed(name, true);
+        heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
+    }
+    rebuildSystemPrompt();
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillCommands() const {
@@ -776,7 +795,13 @@ void GaiaAgent::registerTools() {
     if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+    if (options_.webTools) {
+        searchPatience_ = std::make_shared<SearchPatience>(options_.searchPatience, [this](const std::string& message) {
+            console().printToolProgress("web_search", message);
+        });
+        searchPatience_->eachSearch = options_.searchPatiencePerCall;
+        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); }, searchPatience_);
+    }
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
@@ -872,6 +897,13 @@ void GaiaAgent::registerTools() {
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        if (browserPane_ &&
+            (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
+            // Checked before the card: a yes could not make it work.
+            if (const std::string why = browserPane_->windowRefusal(); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+        }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
             // A card from an earlier ask is not this ask's card.
@@ -1826,7 +1858,7 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
     if (automations_->reachesDiscord()) return "";
-    return kDesktopAppOnlyNote;
+    return automations_->reachesDesktopApp() ? kDesktopAppOnlyNote : kNothingDeliversNote;
 }
 
 namespace {
@@ -2451,6 +2483,7 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    if (searchPatience_) searchPatience_->refill();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
@@ -2753,6 +2786,11 @@ std::string GaiaAgent::systemContext() const {
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
+    }
+    if (options_.maxHelpers == 0) {
+        out << "- Helper agents are off for this run. If the user asks for helpers, do the work yourself and tell "
+               "them helpers are turned off, and that Settings > Abilities in the app or /features in the "
+               "terminal UI turns them back on.\n";
     }
     if (!memory_ || memoryOff()) {
         out << "- Memory is off for this " << (memory_ ? "chat" : "run")
@@ -8209,6 +8247,37 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
 
+// A shell call whose own `gaia automation add` or `edit` worked: the command ran it (quoted or echoed, it
+// is only a word), it exited 0, and GAIA's confirmation line was printed, which no refusal or --help does.
+bool shellMadeAutomation(const GaiaAgent::CallSeen& c) {
+    if (c.name != "bash_execute" || !c.args.is_object()) return false;
+    const std::string command = strArg(c.args, "command");
+    if (command.find("<<") != std::string::npos) return false;  // a here-document's lines would read as commands
+    bool added = false, edited = false;
+    for (const auto& words : detail::shellWords(command).segments) {
+        const size_t at = detail::programIndex(words);
+        if (at + 2 >= words.size() || detail::programName(words[at]) != "gaia" || words[at + 1] != "automation") continue;
+        added = added || words[at + 2] == "add";
+        edited = edited || words[at + 2] == "edit";
+    }
+    if (!added && !edited) return false;
+    const ShellRun run = readShellRun(c.output);
+    if (!run.ran || run.timedOut || run.exitCode != 0) return false;
+    // The name is printed as Python quotes it: '...', or "..." around an apostrophe.
+    const auto opens = [](const std::string& line, const std::string& word) {
+        return line.rfind(word + " '", 0) == 0 || line.rfind(word + " \"", 0) == 0;
+    };
+    std::istringstream lines(run.text);
+    for (std::string line; std::getline(lines, line);) {
+        if (edited && opens(line, "Updated")) return true;
+        if (!added || line.find(" (id ") == std::string::npos) continue;
+        for (const char* kind : {"Reminder", "Summary", "Alert", "Trigger"}) {
+            if (opens(line, kind)) return true;
+        }
+    }
+    return false;
+}
+
 // Asking for memory to come back on ("turn memory on", "once memory is back on", "after enabling memory"),
 // never saying it already is ("memory is on", "you turned memory on").
 const std::regex& memoryBackOn() {
@@ -8263,7 +8332,8 @@ std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& r
                                  std::regex::icase);
     if (!std::regex_search(request, asks) || !claimsReminderSet(answer)) return std::nullopt;
     const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
-        return (c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c);
+        return ((c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c)) ||
+               shellMadeAutomation(c);
     });
     if (made) return std::nullopt;
     return std::string("the answer says a reminder is set, but no automation was created, so nothing will remind you");
@@ -8440,10 +8510,11 @@ std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& ans
         return "The answer says memory was erased, but nothing was erased" + why(result) +
                " Say plainly that nothing was erased; never say it was.";
     }
-    // The same for a save claimed without the tool. A reminder made with create_automation is the
-    // right answer to "remind me", not a memory.
+    // The same for a save claimed without the tool. A reminder made as an automation is the right
+    // answer to "remind me", not a memory.
     if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) &&
-        !ran({"remember", "update_memory", "create_automation"}) && offered("remember") &&
+        !ran({"remember", "update_memory", "create_automation"}) &&
+        std::none_of(seen.begin(), seen.end(), shellMadeAutomation) && offered("remember") &&
         !savedAFileNotAMemory(answer, seen)) {
         const std::string fact = factToKeep(request);
         if (fact.empty()) {
@@ -8479,6 +8550,8 @@ std::vector<fs::path> GaiaAgent::checkRoots() const {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::string& answer,
                                                                    const std::vector<CallSeen>& calls) const {
+    // With nothing run, "12 tests passed" reports the log the user piped in.
+    if (hasTurnMaterial() && calls.empty()) return std::nullopt;
     auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest());
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
@@ -8805,7 +8878,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     }
 
     bool lookedNote = false;
-    if (auto note = unlookedAbsentNote(turnRequest(), answer, seen)) {
+    // "Not found" about piped text needs no look at the disk.
+    if (auto note = hasTurnMaterial() ? std::nullopt : unlookedAbsentNote(turnRequest(), answer, seen)) {
         lookedNote = true;
         notes.push_back(*note);
     }
@@ -9701,6 +9775,24 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
 
         appendUserInteractedNote();
         emitBrowseTrace(actionSucceeded, lastFeedback);
+
+        if (!actionSucceeded && !actionRef.empty()) {
+            if (const std::string why = browserPane_->windowRefusal(); !why.empty()) {
+                return {
+                    {"status", "ok"},
+                    {"done", false},
+                    {"window_needed", true},
+                    {"browsing_stopped", true},
+                    {"note", why},
+                    {"steps_taken", stepsTaken},
+                    {"summary", why},
+                    {"urls", collectedUrls},
+                    {"notes", notes},
+                    {"final_url", lastUrl},
+                    {"final_title", lastTitle},
+                };
+            }
+        }
 
         if (approvalNeeded) {
             return {
