@@ -7,7 +7,7 @@ import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, P
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
-import ReactMarkdown from 'react-markdown';
+import { drawMarkdown } from './render/drawMarkdown';
 import { flushSync } from 'react-dom';
 import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { getApiBase } from '../utils/apiBase';
@@ -62,6 +62,7 @@ import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
+import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
 import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
 import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
@@ -719,6 +720,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     {endedBy && (
                         <p className="msg-cut-off" role="note" dir="auto">{replyCut ? localizeReplyCut(t, endedBy) : serverMessageText(t, endedBy)}</p>
                     )}
+                    {message.notSaved && !isError && (
+                        <p className="msg-cut-off" role="alert" dir="auto">{serverMessageText(t, message.notSaved)}</p>
+                    )}
                     {onContinue && !isStreaming && (stopState
                         ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
                         // Cut off after it ran tools: picking up beats running them all again.
@@ -761,7 +765,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
@@ -1066,7 +1070,13 @@ function Linkified({ children }: { children?: React.ReactNode }) {
  */
 function MathFormula({ tex, display }: { tex: string; display: boolean }) {
     const html = useMemo(
-        () => temml.renderToString(tex, { displayMode: display, throwOnError: false, errorColor: 'var(--danger)' }),
+        () => {
+            try {
+                return temml.renderToString(tex, { displayMode: display, throwOnError: false, errorColor: 'var(--danger)' });
+            } catch {
+                return null; // Some malformed TeX throws whatever throwOnError says: show it as written.
+            }
+        },
         [tex, display],
     );
     const ref = useRef<HTMLElement | null>(null);
@@ -1101,6 +1111,7 @@ function MathFormula({ tex, display }: { tex: string; display: boolean }) {
     }, [html, display]);
     const Tag = display ? 'div' : 'span';
     const className = display ? 'md-math md-math-display' : wide ? 'md-math md-math-wide' : 'md-math';
+    if (html === null) return <code className="inline-code" dir="ltr">{tex}</code>;
     return <Tag ref={ref as React.Ref<never>} className={className} dir="ltr" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
@@ -1278,7 +1289,7 @@ function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React
         parsedMarkdown.set(cacheKey!, hit);
         return hit;
     }
-    const tree = ReactMarkdown(options) as React.ReactElement;
+    const tree = drawMarkdown(options);
     if (cacheKey !== null) {
         parsedMarkdown.set(cacheKey, tree);
         if (parsedMarkdown.size > PARSED_MARKDOWN_LIMIT) parsedMarkdown.delete(parsedMarkdown.keys().next().value!);

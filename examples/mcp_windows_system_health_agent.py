@@ -6,15 +6,15 @@ Agent-Driven Windows MCP System Health Check with Notepad Output
 
 This demonstrates GAIA's agentic MCP client flow:
 - ALL operations go through the Windows MCP server (not direct commands)
-- LLM reasons about what data to collect using mcp_windows_Shell
+- LLM reasons about what data to collect using mcp_windows_PowerShell
 - Outputs the health report to Notepad using MCP GUI automation tools
 - Shows thoughts, goals, and plans as the agent works
 
 Workflow:
-1. mcp_windows_Shell - Execute PowerShell to get system metrics
+1. mcp_windows_PowerShell - Execute PowerShell to get system metrics
 2. LLM analyzes results and creates a nicely formatted plain text report
-3. mcp_windows_Shell - Copy report to clipboard (Set-Clipboard)
-4. mcp_windows_Shell - Open Notepad on a new empty temp file (Start-Process notepad)
+3. mcp_windows_PowerShell - Copy report to clipboard (Set-Clipboard)
+4. mcp_windows_PowerShell - Open Notepad on a new empty temp file (Start-Process notepad)
 5. mcp_windows_Wait - Wait for Notepad to open
 6. mcp_windows_Shortcut - Paste with Ctrl+V
 
@@ -41,7 +41,7 @@ class WindowsSystemHealthAgent(Agent, MCPClientMixin):
 
     This agent demonstrates GAIA's MCP client architecture where ALL
     operations go through the Windows MCP server:
-    - Uses mcp_windows_Shell for PowerShell command execution
+    - Uses mcp_windows_PowerShell for PowerShell command execution
     - Uses mcp_windows_App/Click/Type for GUI automation (Notepad output)
     - LLM decides what data to collect and how to present it
     - Shows thoughts, plans, and reasoning as it works
@@ -89,18 +89,18 @@ DO NOT give a final answer until you have completed ALL of these steps:
 
 ## MANDATORY STEPS (must complete all 6):
 
-[ ] Step 1: Get memory info with mcp_windows_Shell
-[ ] Step 2: Get disk info with mcp_windows_Shell
-[ ] Step 3: Get CPU info with mcp_windows_Shell
-[ ] Step 4: Copy formatted report to clipboard with mcp_windows_Shell (Set-Clipboard)
-[ ] Step 5: Open a NEW empty Notepad file with mcp_windows_Shell (New-Item + Start-Process notepad)
+[ ] Step 1: Get memory info with mcp_windows_PowerShell
+[ ] Step 2: Get disk info with mcp_windows_PowerShell
+[ ] Step 3: Get CPU info with mcp_windows_PowerShell
+[ ] Step 4: Copy formatted report to clipboard with mcp_windows_PowerShell (Set-Clipboard)
+[ ] Step 5: Open a NEW empty Notepad file with mcp_windows_PowerShell (New-Item + Start-Process notepad)
 [ ] Step 6: Paste with mcp_windows_Shortcut (ctrl+v)
 
 ---
 
 ## Step 1-3: Gather Health Metrics
 
-Use mcp_windows_Shell to execute these PowerShell commands:
+Use mcp_windows_PowerShell to execute these PowerShell commands:
 
 Memory: Get-CimInstance Win32_OperatingSystem | Select-Object @{N='TotalGB';E={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}}, @{N='FreeGB';E={[math]::Round($_.FreePhysicalMemory/1MB,2)}} | ConvertTo-Json
 
@@ -112,7 +112,7 @@ CPU: Get-WmiObject Win32_Processor | Select-Object Name, LoadPercentage, NumberO
 
 After gathering all metrics, create a formatted report and copy it to clipboard:
 
-mcp_windows_Shell with command:
+mcp_windows_PowerShell with command:
 Set-Clipboard -Value "========================================`n     WINDOWS SYSTEM HEALTH REPORT`n========================================`n`nMEMORY`n  Total: XX GB`n  Free: XX GB`n`nDISK (C:)`n  Used: XX GB`n  Free: XX GB`n`nCPU`n  Model: XX`n  Load: XX%`n`n----------------------------------------`nASSESSMENT: Good/Fair/Needs Attention`n========================================"
 
 Use `n for newlines in the PowerShell string. Replace XX with actual values.
@@ -130,7 +130,7 @@ Add 2-3 bullet points recommending what size models the system can handle for GA
 Never paste into a Notepad window or file that was already open. Create a fresh
 temp file and open it, so the report cannot be appended to an old document:
 
-mcp_windows_Shell with command:
+mcp_windows_PowerShell with command:
 $f = Join-Path $env:TEMP ("gaia-health-" + (Get-Date -Format yyyyMMdd-HHmmss) + ".txt"); New-Item -ItemType File -Path $f | Out-Null; Start-Process notepad -ArgumentList $f
 
 Then use mcp_windows_Wait with duration: 2

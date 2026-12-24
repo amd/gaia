@@ -598,6 +598,33 @@ TEST(ExactHistory, SwitchingAwayFromLoomLeavesTheReasoningBehind) {
     EXPECT_FALSE(has(text(server.bodies().back()), "a long thought"));
 }
 
+// Unsent reasoning counted against the window would clear results, or warn, for a request that fits.
+TEST(ExactHistory, ReasoningLeftBehindIsNotCountedAgainstTheNextModelsWindow) {
+    Workdir w;
+    const std::string longThought(400 * 1024, 'x');
+    RoutedServer server([&](const json& body) {
+        return RoutedServer::Reply{body.value("model", "") == "mock-model" ? thoughtful("hi", longThought)
+                                                                           : answer("hi")};
+    });
+    server.setHealth(healthFor("loom"));
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    std::vector<json> overCap;
+    agent.setStepLogger([&](const json& line) {
+        if (line.value("kind", "") == "context_over_cap") overCap.push_back(line);
+    });
+    agent.processQuery("Hello", 4);
+    ASSERT_FALSE(agent.history().empty());
+    ASSERT_TRUE(agent.history().back().reasoning.has_value());
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"other-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536}}]})");
+    AgentConfig cfg = agent.config();
+    cfg.modelId = "other-model";
+    agent.setConfig(cfg);
+    agent.processQuery("Again", 4);
+    EXPECT_TRUE(overCap.empty()) << overCap.front().dump();
+    for (const auto& m : agent.history()) EXPECT_FALSE(m.reasoning.has_value());
+}
+
 TEST(HelperRoom, ASharedWindowIsSplitAmongTheHelpersAndTheAgent) {
     ModelCapacity cap;
     cap.recipe = "llamacpp";

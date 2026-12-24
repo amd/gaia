@@ -57,6 +57,12 @@ from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
+from gaia.llm.lemonade_defaults import (
+    DEFAULT_HOST,
+    DEFAULT_LEMONADE_URL,
+    DEFAULT_PORT,
+    LEMONADE_API_VERSION,
+)
 from gaia.llm.lemonade_launcher import (
     build_start_command,
     describe_start_hint,
@@ -98,7 +104,6 @@ from gaia.llm.retry import (
 from gaia.llm.stream_watchdog import (
     STREAM_READ_BACKSTOP,
     ByteActivity,
-    activity_http_client,
     stall_limits,
     watch_stream,
 )
@@ -126,19 +131,6 @@ log = get_logger(__name__)
 
 # Load environment variables from .env file
 load_env()
-
-# =========================================================================
-# Server Configuration Defaults
-# =========================================================================
-# Default server host and port (can be overridden via LEMONADE_BASE_URL env var)
-DEFAULT_HOST = "localhost"
-DEFAULT_PORT = 13305
-# API version supported by this client
-LEMONADE_API_VERSION = "v1"
-# Default URL includes /api/v1 to match documentation and other clients
-DEFAULT_LEMONADE_URL = (
-    f"http://{DEFAULT_HOST}:{DEFAULT_PORT}/api/{LEMONADE_API_VERSION}"
-)
 
 #: How long a request waits for GAIA's own server to answer again once it has
 #: stopped answering, before it fails.
@@ -1007,7 +999,9 @@ def cloud_model_provider(
 
     Lemonade uses ``<provider>.<upstream-id>`` (cloud.md in lemonade-sdk/lemonade).
     Known GAIA providers work before discovery; other providers require catalog
-    metadata, since ``user.*`` and local model version numbers also contain dots.
+    metadata or a record that the provider served a model here
+    (:mod:`gaia.llm.model_origin`), since ``user.*`` and local model version
+    numbers also contain dots.
     """
     if not model_id:
         return None
@@ -1020,9 +1014,15 @@ def cloud_model_provider(
         return provider
     from gaia.config import GaiaConfigError
     from gaia.llm.cloud_providers import is_added
+    from gaia.llm.model_origin import recorded_cloud_provider
 
     try:
-        return provider if is_added(provider) else None
+        if is_added(provider):
+            return provider
+        # Listed under a local recipe, it runs here whatever the name suggests.
+        if metadata is not None and metadata.get("recipe"):
+            return None
+        return recorded_cloud_provider(model_id)
     except GaiaConfigError as e:
         # Reported where config.json is read; an error path must keep its own message.
         log.warning("Classifying %s without added providers: %s", model_id, e)
@@ -2865,6 +2865,9 @@ class ModelRequirement:
     # With thinking off, still think on a turn's first reply, where the model
     # decides which call the request needs.
     think_first_reply: bool = False
+    # How the model is asked for a chat's title and icon: a key of
+    # ``gaia.ui.chat_icons.TITLE_STYLES``.
+    title_style: str = "title_then_icon"
     # Sent as ``chat_template_kwargs.reasoning_effort`` (``low``/``medium``/
     # ``high``) for templates that grade reasoning instead of switching it.
     reasoning_effort: Optional[str] = None
@@ -2991,6 +2994,7 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
+        title_style="labelled_lines",
         # Weights 2.91 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=3.58,
         # 8 of 32 layers: 4 KV heads x 256 dims x K+V x f16 = 32 KiB/token,
@@ -3008,6 +3012,8 @@ MODELS = {
         thinking=False,
         # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
         think_first_reply=True,
+        # Asked for an icon too, it named none in 50 and cut titles to a word.
+        title_style="title_only",
         # Weights 1.34 + vision projector 0.67 GB: the size Lemonade lists.
         size_gb=2.01,
         # 6 of 24 layers: 2 KV heads x 256 dims x K+V x f16 = 12 KiB/token,
@@ -3024,6 +3030,7 @@ MODELS = {
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
+        title_style="labelled_lines",
         checkpoint="unsloth/Qwen3.5-4B-GGUF:Qwen3.5-4B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=2.91,
@@ -3040,6 +3047,8 @@ MODELS = {
         thinking=False,
         # Saves memories on 74% of asks thinking, 10% not (small_models_2026-11.md).
         think_first_reply=True,
+        # Asked for an icon too, it named none in 50 and cut titles to a word.
+        title_style="title_only",
         checkpoint="unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-UD-Q4_K_XL.gguf",
         recipe="llamacpp",
         size_gb=1.34,
@@ -4360,6 +4369,9 @@ _CLOUD_MODELS: Dict[str, Dict[str, Any]] = {}
 # unknown id be attributed to a registered gateway instead of guessing from
 # punctuation alone.
 _CLOUD_PROVIDERS: frozenset = frozenset()
+# Lowercased ids any catalog listed under a local recipe. Only grows: a model
+# deleted since is still one that ran on this PC.
+_LISTED_LOCAL: frozenset = frozenset()
 _CLOUD_LOCK = threading.Lock()
 
 # Gateway models observed to answer a streaming request with no tokens at all.
@@ -4949,11 +4961,16 @@ def record_cloud_models(models_payload: Optional[Dict[str, Any]]) -> None:
     if not isinstance(entries, list):
         return
     discovered: Dict[str, Dict[str, Any]] = {}
+    local = set()
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("recipe") != CLOUD_RECIPE:
+        if not isinstance(entry, dict):
             continue
         model_id = entry.get("id")
         if not model_id:
+            continue
+        if entry.get("recipe") != CLOUD_RECIPE:
+            if entry.get("recipe"):
+                local.add(str(model_id).lower())
             continue
         labels = entry.get("labels") or []
         discovered[model_id] = {
@@ -4965,9 +4982,10 @@ def record_cloud_models(models_payload: Optional[Dict[str, Any]]) -> None:
     # from several threads, and a reader landing between the two saw an empty
     # map and routed a gateway model down the local download path. Rebinding is
     # atomic, so a reader sees either the old map or the new one.
-    global _CLOUD_MODELS, _CLOUD_PROVIDERS
+    global _CLOUD_MODELS, _CLOUD_PROVIDERS, _LISTED_LOCAL
     with _CLOUD_LOCK:
         _CLOUD_MODELS = discovered
+        _LISTED_LOCAL = _LISTED_LOCAL | local
         _CLOUD_PROVIDERS = frozenset(
             mid.split(".", 1)[0] for mid in discovered if "." in mid
         )
@@ -4980,6 +4998,11 @@ def is_cloud_model(model_id: Optional[str]) -> bool:
     that must be correct on a cold cache should list models first.
     """
     return bool(model_id) and model_id in _CLOUD_MODELS
+
+
+def is_listed_local_model(model_id: Optional[str]) -> bool:
+    """True when a catalog this process read listed *model_id* as a local model."""
+    return bool(model_id) and model_id.lower() in _LISTED_LOCAL
 
 
 class UnknownUserModelError(ValueError):
@@ -8927,6 +8950,8 @@ class LemonadeClient:
         def _open_stream() -> Iterator[Dict[str, Any]]:
             """One attempt: open the stream and convert its chunks, ending it
             once it has been silent longer than *limits* allow."""
+            from gaia.llm.stream_http import activity_http_client
+
             activity = ByteActivity()
             http_client = activity_http_client(activity, self.base_url)
             # ``api_key`` is required by the OpenAI SDK (rejects None/""); the

@@ -339,8 +339,8 @@ export function sumAssetDownloads(assets: { download_count: number }[]): number 
 
 // Files that are not GAIA itself: the desktop app's update feeds (fetched on
 // every start), differential-update data, checksums and signatures. Installer
-// files an app downloads to update itself (the macOS .zip) still count. Kept in
-// step with META_PATTERNS in workers/admin/src/classify.ts.
+// files an app downloads to update itself (the macOS .zip) still count. The same
+// list as META_PATTERNS in workers/admin/src/classify.ts, whose tests compare them.
 const NOT_INSTALL_FILES: RegExp[] = [
   /^latest(-[a-z]+)?\.yml$/i,
   /\.blockmap$/i,
@@ -348,6 +348,8 @@ const NOT_INSTALL_FILES: RegExp[] = [
   /sha256sums/i,
   /^gaia-agent-release\.json$/i,
   /^gaia-agent\.yaml$/i,
+  /^agent_versions\.gaia\.json$/i,
+  /^gaiacpp-mcp-server\.json$/i,
 ];
 
 export function sumInstallDownloads(assets: { name: string; download_count: number }[]): number {

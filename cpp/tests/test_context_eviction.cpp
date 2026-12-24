@@ -10,10 +10,12 @@
 #include <gaia/context_eviction.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <chrono>
 #include <stdexcept>
 #include <string>
@@ -21,6 +23,7 @@
 
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/unique_temp.h"
 
 using namespace gaia;
 
@@ -367,6 +370,99 @@ TEST(ContextEviction, ASmallModelLoadAt16KClearsSeveralWindowsOfReadsWithoutOver
     }
 }
 
+namespace {
+
+// GAIA's config.json with only the user's context cap in it.
+struct SavedCap {
+    testsupport::EnvGuard file{"GAIA_CONFIG_FILE"};
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() / (testsupport::perProcess("gaia_saved_cap") + ".json");
+    explicit SavedCap(const json& cap) {
+        std::ofstream(path) << json{{"max_context_tokens", cap}}.dump();
+        file.set(path.u8string());
+    }
+    ~SavedCap() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+};
+
+const char* const kLoomEntry = R"({"model_name":"big-model","recipe":"loom","max_context_window":1048576})";
+const char* const kLlamaEntry =
+    R"({"model_name":"big-model","recipe":"llamacpp","recipe_options":{"ctx_size":262144}})";
+
+struct LoadedTurn {
+    long cleared = 0;
+    int window = 0;  // the window clearing was measured against; 0 when nothing was cleared
+    size_t largestRequest = 0;
+};
+
+// Fifteen 6,000-character reads on a model already loaded at the window `entry` reports.
+LoadedTurn readsOnALoadedModel(const std::string& entry, int contextSize, bool usersServer = false) {
+    constexpr int kReads = 15;
+    bench::MockLlmServer mock;
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[)" + entry + "]}");
+    for (int n = 1; n <= kReads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "big-model";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.contextSize = contextSize;
+    cfg.usersServer = usersServer;
+    cfg.maxTokensFromWindow = true;
+    cfg.maxSteps = kReads + 5;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    LoadedTurn out;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "context_evict") out.window = step.value("window", 0);
+    });
+    const json r = agent.processQuery("read every file");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump().substr(0, 500);
+    out.cleared = r.value("cleared_tool_results", 0L);
+    for (const std::string& body : mock.receivedBodies()) out.largestRequest = (std::max)(out.largestRequest, body.size());
+    return out;
+}
+
+}  // namespace
+
+TEST(ContextEviction, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    for (const char* entry : {kLoomEntry, kLlamaEntry}) {
+        for (const bool usersServer : {false, true}) {
+            const LoadedTurn t = readsOnALoadedModel(entry, 16384, usersServer);
+            EXPECT_GT(t.cleared, 0) << entry << " usersServer=" << usersServer;
+            EXPECT_EQ(t.window, 16384) << entry << " usersServer=" << usersServer;
+            EXPECT_LT(t.largestRequest / 3, 16384u) << entry << " usersServer=" << usersServer;
+        }
+    }
+}
+
+TEST(ContextEviction, ALargerWindowChosenForTheRunWinsOverTheSavedCap) {
+    CleanEvictionEnv clean;
+    SavedCap cap(8192);
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 32768).window, 32768);
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 32768, /*usersServer=*/true).window, 32768);
+}
+
+TEST(ContextEviction, WithNoCapTheLoadedWindowIsUsedInFull) {
+    CleanEvictionEnv clean;
+    SavedCap none(0);
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 16384).cleared, 0);
+    EXPECT_EQ(readsOnALoadedModel(kLlamaEntry, 16384, /*usersServer=*/true).cleared, 0);
+}
+
+TEST(ContextEviction, ACapThatCannotBeReadDoesNotStopTheTurn) {
+    CleanEvictionEnv clean;
+    SavedCap bad("lots");
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 16384).cleared, 0) << "a run that named its model and server still runs";
+}
+
 TEST(ContextEviction, OffSendsEveryResultWhole) {
     CleanEvictionEnv clean;
     testsupport::setEnv("GAIA_CONTEXT_EVICTION", "off");
@@ -389,6 +485,276 @@ TEST(ContextEviction, OffSendsEveryResultWhole) {
     const auto last = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
     ASSERT_EQ(last.size(), 6u);
     for (const auto& t : last) EXPECT_EQ(t.rfind("[evicted:", 0), std::string::npos);
+}
+
+// ---- A hosted model whose cached input is too cheap to clear early ----
+
+TEST(ContextEviction, ResultsStayUntilTheRequestNoLongerFitsThenLeaveInOneBatch) {
+    ContextEvictor evictor(3, 0, 0);
+    // About 1,000 tokens each, the last from the newest step.
+    std::vector<Message> messages = agedResults(evictor, 10, 3600);
+    EXPECT_TRUE(evictor.selectToFit(messages, 11, 24000, 24000).empty());
+    // Down to half the room, 800 tokens freed at a time, the oldest first.
+    EXPECT_EQ(evictor.selectToFit(messages, 11, 14001, 14000), (std::vector<size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
+    EXPECT_EQ(evictor.selectToFit(messages, 11, 10001, 10000).size(), 7u);
+}
+
+TEST(ContextEviction, ANewestStepTooLargeByItselfKeepsItsLastResults) {
+    ContextEvictor evictor(3, 0, 0);
+    std::vector<Message> messages;
+    for (int i = 0; i < 5; ++i) messages.push_back(result("c" + std::to_string(i), std::string(7200, 'z')));
+    // One step's five results: only as many leave as it takes to fit.
+    EXPECT_EQ(evictor.selectToFit(messages, 2, 14000, 11000), (std::vector<size_t>{0, 1}));
+    // The last one stays even when that is not enough, or the step would have shown nothing.
+    EXPECT_EQ(evictor.selectToFit(messages, 2, 90000, 11000), (std::vector<size_t>{0, 1, 2, 3}));
+}
+
+TEST(ContextEviction, TheRoomKeepsTheReplyButNeverLessThanHalfTheWindow) {
+    EXPECT_EQ(requestRoom(32768, 8192), 24576);
+    EXPECT_EQ(requestRoom(32768, 131072), 16384);
+    EXPECT_EQ(requestRoom(32768, 0), 32768);
+}
+
+namespace {
+
+constexpr const char* kCheapCacheModel = "fireworks.deepseek-v4p1-flash";
+
+struct WarningCapture : SilentConsole {
+    std::vector<std::string> keys;
+    std::vector<json> params;
+    void printKeyedWarning(const std::string&, const std::string& key, const json& p) override {
+        keys.push_back(key);
+        params.push_back(p);
+    }
+};
+
+struct HostedChat {
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    std::vector<int> batches;  // how many results left at each clearing
+    std::vector<json> meter;   // what the context meter was told
+    std::vector<json> overCap;  // steps whose request was still over the room after clearing
+    WarningCapture* warnings = nullptr;
+    std::shared_ptr<int> asked = std::make_shared<int>(0);
+    std::unique_ptr<FileAgent> agent;
+
+    // Each reply asks for `perStep` files until `reads` were asked for; usage is counted from the request.
+    HostedChat(int reads, int perStep = 1) {
+        mock.setResponder([asked = asked, reads, perStep](const std::string& body) {
+            json calls = json::array();
+            // After the first request, only the ask for a closing answer ends in a user message.
+            const bool closing = *asked > 0 && json::parse(body)["messages"].back().value("role", "") == "user";
+            for (int i = 0; i < perStep && *asked < reads && !closing; ++i) {
+                const int n = ++*asked;
+                calls.push_back({{"id", "r" + std::to_string(n)},
+                                 {"type", "function"},
+                                 {"function", {{"name", "read_file"}, {"arguments", json{{"n", n}}.dump()}}}});
+            }
+            json message = {{"role", "assistant"}, {"content", calls.empty() ? json("done") : json(nullptr)}};
+            if (!calls.empty()) message["tool_calls"] = calls;
+            return json{{"choices", json::array({{{"message", message}}})},
+                        {"usage", {{"prompt_tokens", estimateTokens(body)}, {"completion_tokens", 20}}}}
+                .dump();
+        });
+        cfg.baseUrl = mock.baseUrl();
+        cfg.modelId = kCheapCacheModel;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.contextSize = 16384;
+        cfg.maxSteps = 60;
+        cfg.silentMode = true;
+        cfg.streaming = false;
+        cfg.llmRetries = 0;
+        cfg.maxToolResultChars = 20000;
+    }
+    json ask(const std::string& text) {
+        if (!agent) {
+            agent = std::make_unique<FileAgent>(cfg);
+            agent->initForTest();
+            agent->setContextCallback([this](const json& usage) { meter.push_back(usage); });
+            auto capture = std::make_unique<WarningCapture>();
+            warnings = capture.get();
+            agent->setOutputHandler(std::move(capture));
+            agent->setStepLogger([this](const json& step) {
+                if (step.value("kind", "") == "context_evict") batches.push_back(step.value("evicted_results", 0));
+                if (step.value("kind", "") == "context_over_cap") overCap.push_back(step);
+            });
+        }
+        *asked = 0;
+        const json r = agent->processQuery(text);
+        EXPECT_NE(r.value("status", ""), "error") << r.dump().substr(0, 1000);
+        return r;
+    }
+    void expectEveryRequestFits(int window) {
+        const auto bodies = mock.receivedBodies();
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            EXPECT_LE(estimateTokens(bodies[i]) + cfg.replyTokenLimit(), window) << "request " << i + 1;
+        }
+    }
+};
+
+}  // namespace
+
+TEST(ContextEviction, ACappedCheapCacheModelClearsLateAndNeverPassesTheCap) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(20);
+    const json r = chat.ask("read every file");
+    chat.expectEveryRequestFits(16384);
+    EXPECT_GT(r.value("cleared_tool_results", 0L), 0);
+    // Late: past the half window where early clearing starts. In batches: not a cache break a step.
+    long largest = 0;
+    for (const std::string& body : chat.mock.receivedBodies()) largest = (std::max)(largest, estimateTokens(body));
+    EXPECT_GT(largest, 16384 / 2);
+    ASSERT_FALSE(chat.batches.empty());
+    EXPECT_LE(chat.batches.size(), 6u);
+    for (const int n : chat.batches) EXPECT_GE(n, 2);
+    ASSERT_FALSE(chat.meter.empty());
+    for (const json& m : chat.meter) {
+        EXPECT_EQ(m.value("window", 0), 16384);
+        EXPECT_LT(m.value("used", 1 << 30), 16384);
+    }
+    for (const Message& m : chat.agent->history()) EXPECT_EQ(m.content.find("[evicted: "), std::string::npos);
+}
+
+TEST(ContextEviction, AnUncappedCheapCacheModelSendsEveryResultWholeWhateverTheEarlyLimits) {
+    CleanEvictionEnv clean;
+    SavedCap none(0);
+    testsupport::setEnv("GAIA_EVICT_THRESHOLD", "100");
+    testsupport::setEnv("GAIA_EVICT_MIN_BATCH", "1");
+    HostedChat chat(20);
+    EXPECT_EQ(chat.ask("read every file").value("cleared_tool_results", -1L), 0);
+    // Each request only adds to the one before, so the whole prefix stays cached.
+    const auto bodies = chat.mock.receivedBodies();
+    for (size_t i = 1; i < bodies.size(); ++i) {
+        const json before = json::parse(bodies[i - 1])["messages"], after = json::parse(bodies[i])["messages"];
+        ASSERT_GT(after.size(), before.size());
+        for (size_t m = 0; m < before.size(); ++m) ASSERT_EQ(before[m], after[m]) << "request " << i + 1;
+    }
+}
+
+TEST(ContextEviction, ACappedStepOfManyLargeResultsStillFits) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(10, 10);
+    (void)chat.ask("read every file at once");
+    chat.expectEveryRequestFits(16384);
+    const auto texts = toolTexts(json::parse(chat.mock.receivedBodies().at(1))["messages"]);
+    ASSERT_EQ(texts.size(), 10u);
+    EXPECT_EQ(texts.front().rfind("[evicted: read_file", 0), 0u) << texts.front().substr(0, 200);
+    EXPECT_NE(texts.back().find(fileText(10)), std::string::npos);
+}
+
+TEST(ContextEviction, ACappedChatWhoseHistoryPassesTheWindowFitsFromItsFirstRequest) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(12);
+    (void)chat.ask("read every file");
+    (void)chat.ask("read them again");
+    chat.expectEveryRequestFits(16384);
+}
+
+TEST(ContextEviction, TheClosingAnswerOfACappedTurnFitsToo) {
+    for (int steps = 4; steps <= 7; ++steps) {
+        CleanEvictionEnv clean;
+        SavedCap cap(16384);
+        HostedChat chat(20);
+        chat.cfg.maxSteps = steps;
+        EXPECT_EQ(chat.ask("read every file").value("stop_reason", ""), "step_limit");
+        chat.expectEveryRequestFits(16384);
+    }
+}
+
+TEST(ContextEviction, ARequestClearingCannotFitIsSentWithOneWarningNamingTheCap) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(3);
+    // About 11K tokens of question alone, past the 8K room beside the reply; nothing in it can be cleared.
+    (void)chat.ask(std::string(40000, 'q'));
+    EXPECT_EQ(chat.mock.receivedBodies().size(), 4u);
+    ASSERT_EQ(chat.overCap.size(), 4u);
+    for (const json& step : chat.overCap) {
+        EXPECT_GT(step.value("request_tokens_est", 0L), step.value("room", 1L << 30));
+        EXPECT_EQ(step.value("window", 0), 16384);
+    }
+    ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+    const json& p = chat.warnings->params.front();
+    EXPECT_EQ(p.value("window", ""), "16384");
+    EXPECT_EQ(p.value("room", ""), std::to_string(chat.overCap.front().value("room", 0L)));
+    EXPECT_EQ(p.value("size", ""), std::to_string(chat.overCap.front().value("request_tokens_est", 0L)));
+}
+
+TEST(ContextEviction, NoOverCapWarningWhenClearingFitsTheRequest) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(20);
+    EXPECT_GT(chat.ask("read every file").value("cleared_tool_results", 0L), 0);
+    EXPECT_TRUE(chat.overCap.empty());
+    EXPECT_TRUE(chat.warnings->keys.empty());
+}
+
+namespace {
+
+// A local model at 16K clears early; `reads` file reads, then an answer.
+struct LocalChat {
+    bench::MockLlmServer mock;
+    std::vector<json> overCap;
+    WarningCapture* warnings = nullptr;
+    std::unique_ptr<FileAgent> agent;
+    json ask(const std::string& text, int reads) {
+        for (int n = 1; n <= reads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+        mock.pushResponse(answerWith("done"));
+        AgentConfig cfg;
+        cfg.baseUrl = mock.baseUrl();
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";
+        cfg.contextSize = 16384;
+        cfg.maxSteps = reads + 5;
+        cfg.silentMode = true;
+        cfg.streaming = false;
+        cfg.llmRetries = 0;
+        cfg.maxToolResultChars = 20000;
+        agent = std::make_unique<FileAgent>(cfg);
+        agent->initForTest();
+        auto capture = std::make_unique<WarningCapture>();
+        warnings = capture.get();
+        agent->setOutputHandler(std::move(capture));
+        agent->setStepLogger([this](const json& step) {
+            if (step.value("kind", "") == "context_over_cap") overCap.push_back(step);
+        });
+        return agent->processQuery(text);
+    }
+};
+
+}  // namespace
+
+TEST(ContextEviction, AnEarlyClearingRequestStillOverTheRoomWarnsOnce) {
+    CleanEvictionEnv clean;
+    LocalChat chat;
+    // About 11K tokens of question alone, past the 8K room beside the reply; nothing in it can be cleared.
+    (void)chat.ask(std::string(40000, 'q'), 3);
+    EXPECT_EQ(chat.mock.receivedBodies().size(), 4u);
+    ASSERT_EQ(chat.overCap.size(), 4u);
+    for (const json& step : chat.overCap) {
+        EXPECT_GT(step.value("request_tokens_est", 0L), step.value("room", 1L << 30));
+        EXPECT_EQ(step.value("window", 0), 16384);
+    }
+    ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+    EXPECT_EQ(chat.warnings->params.front().value("window", ""), "16384");
+}
+
+TEST(ContextEviction, AnEarlyClearingTurnThatFitsDoesNotWarn) {
+    CleanEvictionEnv clean;
+    LocalChat chat;
+    EXPECT_GT(chat.ask("read every file", 20).value("cleared_tool_results", 0L), 0);
+    EXPECT_TRUE(chat.overCap.empty());
+    EXPECT_TRUE(chat.warnings->keys.empty());
+}
+
+TEST(ContextEviction, OffStaysOffOnACappedCheapCacheModel) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    testsupport::setEnv("GAIA_CONTEXT_EVICTION", "off");
+    HostedChat chat(12);
+    EXPECT_EQ(chat.ask("read every file").value("cleared_tool_results", -1L), 0);
 }
 
 // ---- What a stub keeps, and when its stored text stops being true ----

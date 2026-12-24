@@ -43,6 +43,9 @@ class GaiaAgent : public Agent {
 public:
     struct Options {
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
+        // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
+        std::chrono::milliseconds searchPatience = SearchPatience::kDefault;
+        bool searchPatiencePerCall = false;  // --mcp: calls come one by one, with no turn around them
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
@@ -281,6 +284,10 @@ public:
                                                const std::string& settingsFile = "",
                                                std::vector<std::string>* unmatched = nullptr,
                                                const std::vector<std::string>& flagAllowed = {});
+
+    /// Once the tool lists are applied, send the model what they left: each tool in `named` (exact
+    /// names, not globs), and every tool when the lists took away the ones that find held-back tools.
+    void offerListedTools(const std::vector<std::string>& named);
 
     /// The warning for tool lists that leave the agent no tool; `where` names the settings file.
     static std::string noToolsLeftWarning(const std::string& where);
@@ -745,6 +752,7 @@ private:
     json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
+    std::shared_ptr<SearchPatience> searchPatience_;  // refilled each turn
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool(const std::string& path)> openGrantedPath_;

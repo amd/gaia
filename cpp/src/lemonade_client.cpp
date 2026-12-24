@@ -1123,6 +1123,15 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     return result;
 }
 
+bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {
+    // Only Lemonade's own API can load a model.
+    if (baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    // A larger loaded window serves the request; reloading would evict another client's model.
+    if (ctxSize == 0 || loadedCtx >= ctxSize) return false;
+    // The user's own server keeps whatever window its owner loaded the model at.
+    return !usersServer_ || (loadedCtx > 0 && loadedCtx < reloadBelowWindow_);
+}
+
 void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize) {
     std::string effectiveModel = modelName.empty() ? model_ : modelName;
     int effectiveCtx = (ctxSize < 0) ? contextSize_ : ctxSize;
@@ -1160,9 +1169,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         recipeModel_ = effectiveModel;
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
-        // A larger loaded window serves the request; reloading would evict another client's model.
-        // The user's own server keeps whatever window its owner loaded the model at.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
+        if (cloud || !wouldReload(loadedCtx, effectiveCtx)) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
@@ -1338,7 +1345,16 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     parser.finish();
 
     if (parser.hasError()) {
-        throw std::runtime_error(describeServerError(parser.errorEvent()));
+        const json& event = parser.errorEvent();
+        // A provider's refusal comes as HTTP 200 with its status inside the event: keep it.
+        if (const json* err = findObject(event, "error")) {
+            const auto field = err->find("status_code");
+            const long long status = field != err->end() && field->is_number_integer() ? field->get<long long>() : 0;
+            if (status >= 400 && status < 500) {
+                throw HttpError(describeServerError(event), url, static_cast<int>(status), event.dump());
+            }
+        }
+        throw std::runtime_error(describeServerError(event));
     }
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(

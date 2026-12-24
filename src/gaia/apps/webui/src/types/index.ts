@@ -582,6 +582,8 @@ export interface Message {
     page_elements?: PageElementWire[] | null;
     /** Notices from adding indexed files to the document library. */
     libraryNotices?: string[];
+    /** Client-side: why the server couldn't save this reply (`done.not_saved`), so it is only on this screen. */
+    notSaved?: string;
     /** Set when an automation posted this message, rather than a turn. */
     automation?: AutomationOrigin | null;
 }
@@ -1010,6 +1012,16 @@ export interface ProviderNetwork {
     detail: string | null;
 }
 
+/** Why a model is gone; the UI words it by `reason_code` (`utils/lostModel.ts`). */
+export interface LostModel {
+    reason_code: 'provider_gone' | 'provider_gone_local_only' | 'not_offered' | 'not_found';
+    /** The same sentence in English. */
+    message: string;
+    name: string;
+    /** Null when GAIA has no record of a provider. */
+    provider_name: string | null;
+}
+
 export interface ActiveModel {
     provider: ProviderId;
     /** Null only when an unreadable config hides the default; `config_error` says why. */
@@ -1020,8 +1032,12 @@ export interface ActiveModel {
     /** Who answers a cloud model, including one GAIA has no provider tab for; null when local. */
     provider_name?: string | null;
     is_default: boolean;
-    /** Local model on disk; null for a cloud model or while the server starts. */
+    /** Local model on disk; null for a cloud model, one GAIA can't place, or while the server starts. */
     downloaded?: boolean | null;
+    /** Where the model runs; null when GAIA can't tell. */
+    place?: 'local' | 'cloud' | null;
+    /** Set while the model is gone: its provider was removed, stopped offering it, or GAIA can't find it. */
+    lost?: LostModel | null;
     config_error?: string | null;
     /** Where a new chat would be answered, as the backend resolves it; null when it can't tell. */
     inference_remote?: boolean | null;
@@ -1038,6 +1054,9 @@ export interface ActiveModel {
         model?: string;
         reason?: string;
         reason_code?: string | null;
+        /** Set once when GAIA moved a saved model its provider is retiring. */
+        moved_from?: string | null;
+        moved_to?: string | null;
     };
 }
 
@@ -1076,7 +1095,8 @@ export interface RunMode {
 }
 
 export interface RunModesView {
-    active: RunModeId;
+    /** Null when GAIA can't tell where the picked model runs. */
+    active: RunModeId | null;
     modes: RunMode[];
 }
 

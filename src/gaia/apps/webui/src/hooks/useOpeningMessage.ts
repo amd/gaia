@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useChatStore, type PendingPrompt } from '../stores/chatStore';
 import type { Message } from '../types';
 import { log } from '../utils/logger';
+import { enqueueFirst } from '../utils/messageQueue';
 import { chatDraftKey, readSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 
 /** A new chat's first message, drawn before it is sent; the sent copy keeps its key, so nothing redraws. */
@@ -49,8 +50,14 @@ export function useOpeningMessage({
     const [openingText, setOpeningText] = useState<string | null>(null);
     useEffect(() => {
         const pending = pendingPrompt?.text;
-        // Wait for the history load, or it would replace the message just sent;
-        // and for GAIA to start, or the send would refuse a message already taken.
+        if (pending && initializing && !pendingPrompt.sending) {
+            // The chat's queue is saved, so the message outlives a reload, and can be edited or removed.
+            const store = useChatStore.getState();
+            store.setPendingPrompt(null);
+            store.updateQueue(pendingPrompt.sessionId, (q) => enqueueFirst(q, pending));
+            return;
+        }
+        // Wait for the history load, or it would replace the message just sent.
         if (!pending || pendingPrompt.sending || useChatStore.getState().isLoadingMessages || initializing) return;
         // Marked, not cleared, so New chat in the tick before the send can still take it back.
         const handed = { ...pendingPrompt, sending: true };
