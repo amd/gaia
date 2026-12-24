@@ -913,6 +913,40 @@ TEST(GaiaAgentTest, CodeExplanationKeepsVerificationFilesOutOfTheProject) {
     }
 }
 
+TEST(GaiaAgentTest, CodeExplanationChecksProjectDocumentationOnceAndRespectsScope) {
+    for (const std::string scope : {"project", "source only", "already read", "no guide"}) {
+        SCOPED_TRACE(scope);
+        Workdir w;
+        const auto source = w.path / "limits.py";
+        const auto guide = w.path / "README.md";
+        writeText(source, "def read_limit(x):\n    return int(x)\n");
+        if (scope != "no guide") writeText(guide, "read_limit returns zero on non-numeric input.");
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", source.u8string()}}, "read"));
+        if (scope == "already read") mock.pushResponse(toolCallResponse("file_read", {{"path", guide.u8string()}}, "guide"));
+        mock.pushResponse(answer("read_limit raises ValueError."));
+        if (scope == "project") {
+            mock.pushResponse(toolCallResponse("file_read", {{"path", guide.u8string()}}, "guide"));
+            mock.pushResponse(answer("read_limit raises ValueError despite the README's promise of zero."));
+        }
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setWorkingFolder(w.path.u8string());
+        const std::string request = scope == "source only"
+            ? "What does read_limit in this project do based only on limits.py?"
+            : "What does read_limit in this project do with a non-numeric string?";
+        agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        if (scope == "project") {
+            ASSERT_EQ(bodies.size(), 4u);
+            EXPECT_NE(bodies[2].find("Use file_read on README.md"), std::string::npos);
+            EXPECT_EQ(bodies[2].find("returns zero on non-numeric input"), std::string::npos);
+            EXPECT_NE(bodies[3].find("returns zero on non-numeric input"), std::string::npos);
+        } else {
+            EXPECT_EQ(bodies.size(), scope == "already read" ? 3u : 2u);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, ACodeReviewIsNotAMandateToImplementTheChange) {
     using task_checks::reviewOnly;
     EXPECT_TRUE(reviewOnly("You are in the project. Review this proposed change and say whether you approve."));
