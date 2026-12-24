@@ -2282,6 +2282,21 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 When the model you picked is gone",
+     "If a cloud provider is no longer connected, its models can't run. A notice at the top\n"
+         "says which provider it was, and the card is titled **Last model picked** instead of\n"
+         "**Model in use**. Choose **Reconnect** to add the provider again: the form opens on\n"
+         "that provider and asks for its key. If it isn't in the form's list, enter its address\n"
+         "too; its name is already filled in. Or choose **Pick a model** to use another one. If\n"
+         "the provider is still connected but dropped that model, the notice says so and offers\n"
+         "only **Pick a model**.\n"
+         "\n"
+         "When GAIA has no record of who ran the model, it says it can't find it and calls it\n"
+         "neither local nor cloud. GAIA never switches to another model by itself: messages you\n"
+         "send stop with the same explanation until you choose.",
+     "",
+     ""},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models",
      "Pick another model from the run-mode chip or **Settings \342\206\222 Models \342\206\222 Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.",
      "",
@@ -3314,9 +3329,10 @@ constexpr SectionEntry kSections[] = {
          "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
          "  own name for the button, so check the site after them. If GAIA can't tell\n"
          "  what it would press, or the page has changed since it looked, the prompt says so.\n"
-         "- **The GAIA window has to be open for clicks.** If GAIA started in the tray and\n"
-         "  you never opened its window, pages don't get its clicks or typing. GAIA stops\n"
-         "  after the first one and asks you to open the window.\n"
+         "- **The GAIA window has to be open for clicks.** It can sit behind your other\n"
+         "  windows while GAIA works. If it is minimized or in the tray, a page may not\n"
+         "  get GAIA's clicks or typing; GAIA then stops after the first one and asks you\n"
+         "  to open the window.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"

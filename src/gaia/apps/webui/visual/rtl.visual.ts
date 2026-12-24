@@ -12956,6 +12956,47 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `restore-warning-dismissed-${locale}`);
     });
 
+    // A cloud model whose provider was removed once read "Local" everywhere, and "Not downloaded" in Settings.
+    for (const known of [true, false]) test(`a cloud model that is gone is never called local (${known ? 'provider known' : 'not found'}, ${locale})`, async ({ page }) => {
+        const id = 'venice.deepseek-v4-1-flash';
+        const name = known ? 'deepseek-v4-1-flash' : id;
+        const lost = known
+            ? { reason_code: 'provider_gone', message: 'Venice is gone.', name, provider_name: 'Venice' }
+            : { reason_code: 'not_found', message: 'Not found.', name, provider_name: null };
+        await open(page, '', locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: id, display_name: name, label: name, remote: known, is_default: false, downloaded: null,
+                provider_name: known ? 'Venice' : null, place: known ? 'cloud' : null, inference_remote: known || null, lost,
+                restore: { status: 'none', message: null },
+            } }));
+            await p.route('**/api/run-modes', (route) => {
+                const view = runModes('cloud', id) as { active: string | null; modes: Array<{ active: boolean }> };
+                if (!known) { view.active = null; for (const mode of view.modes) mode.active = false; }
+                return route.fulfill({ json: view });
+            });
+        });
+        const local = translateBare(locale, 'modelStatus.local', {});
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice).toContainText(name);
+        await expect(notice.locator('.link-btn')).toHaveCount(2);
+        await expect(modeChip(page)).not.toContainText(local);
+        await expect(page.locator('.sb-location')).not.toContainText(local);
+        await shot(page, `lost-model-${known ? 'known' : 'unknown'}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await notice.locator('.link-btn').last().click();
+        await expect(page.locator('.run-mode-card').first()).toBeVisible();
+        await expect(page.locator('.run-mode-badge')).toHaveCount(0);
+        await shot(page, `lost-model-providers-${known ? 'known' : 'unknown'}-${locale}`);
+        await openSection(page.getByRole('dialog'), 'agent');
+        const card = page.locator('.model-in-use');
+        await expect(card).toContainText(name);
+        await expect(card.locator('.model-badge')).toHaveCount(0);
+        await expect(card.locator('.model-in-use-actions button')).toHaveCount(2);
+        await shot(page, `lost-model-settings-${known ? 'known' : 'unknown'}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.model-in-use', 'bdi')).toEqual([]);
+    });
+
     // A config error has no model to blame; the framing translates, the detail stays (#9189).
     test(`a config-error restore warning renders in the UI language (${locale})`, async ({ page }) => {
         await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>

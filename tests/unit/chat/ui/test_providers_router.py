@@ -803,8 +803,8 @@ def test_active_names_a_cloud_model_only_lemonade_lists_as_cloud(
     assert body["remote"] is True
     assert body["inference_remote"] is True
     assert body["downloaded"] is None
-    assert body["provider_name"] == "opencode"
-    assert body["label"] == "big-model · opencode"
+    assert body["provider_name"] == "Opencode"
+    assert body["label"] == "big-model · Opencode"
     assert body["display_name"] == "big-model"
 
 
@@ -853,7 +853,7 @@ def test_active_reads_the_catalog_to_name_a_cloud_model_on_a_cold_start(
 
     assert body["remote"] is True
     assert body["downloaded"] is None
-    assert body["provider_name"] == "opencode"
+    assert body["provider_name"] == "Opencode"
 
 
 def test_active_makes_no_claim_when_the_catalog_is_unreadable(
@@ -1005,8 +1005,9 @@ def test_active_never_switches_model_when_the_saved_one_cannot_run(
     lemonade.models = _cloud_models()
     body = client.get("/api/providers/active").json()
     assert body["restore"]["status"] == "failed"
-    assert "no longer listed" in body["restore"]["message"]
-    assert "Pick a model" in body["restore"]["message"]
+    assert body["restore"]["message"] == (
+        "Fireworks AI no longer offers gone-model. Pick another model."
+    )
     assert db.get_setting("custom_model") == "Qwen3-4B-GGUF"
     assert body["model"] == "Qwen3-4B-GGUF"
 
@@ -3266,7 +3267,9 @@ def test_restore_still_fails_for_an_unlisted_dotted_id(
     lemonade.models = [_OTHER_CLOUD_LISTED]
     restore = client.get("/api/providers/active").json()["restore"]
     assert restore["status"] == "failed"
-    assert "no longer listed" in restore["message"]
+    assert restore["message"] == (
+        "Othercloud no longer offers gone-model. Pick another model."
+    )
 
 
 def test_restore_keeps_a_listed_cloud_model_off_under_local_only(
@@ -3288,7 +3291,7 @@ def test_selecting_a_listed_cloud_model_is_refused_under_local_only(
     assert resp.status_code == 409
     detail = resp.json()["detail"]
     assert (
-        "Can't switch to big-model · othercloud: Local only is on, so it was blocked: it is a cloud model."
+        "Can't switch to big-model · Othercloud: Local only is on, so it was blocked: it is a cloud model."
         in detail
     )
     assert "Settings > Safety and privacy" in detail and "gaia config" not in detail

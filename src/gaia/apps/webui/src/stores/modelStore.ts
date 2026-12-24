@@ -12,7 +12,7 @@ import { log } from '../utils/logger';
 import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { GATEWAY_PROVIDER } from '../utils/providerText';
-import type { ActiveModel, Session, WarmUpStatus } from '../types';
+import type { ActiveModel, LostModel, Session, WarmUpStatus } from '../types';
 import type { RestoreFailure } from '../utils/restoreNotice';
 
 /** Why a pick's load failed: the backend's own reason, or a translated one when GAIA lost track. */
@@ -32,7 +32,7 @@ interface ModelState {
     active: ActiveModel | null;
     error: string | null;
     /** One-line notice about restoring the last model, shown once per launch. */
-    restoreNotice: ({ ok: boolean } & RestoreFailure) | null;
+    restoreNotice: ({ ok: boolean; lost?: LostModel } & RestoreFailure) | null;
     /** A model picked while a reply was running; applied when that reply ends. */
     queued: string | null;
     /** Why applying the queued model failed, shown on the chip. */
@@ -159,13 +159,16 @@ export const useModelStore = create<ModelState>((set, get) => ({
                 restoreRetries += 1;
                 restoreTimer = setTimeout(() => { restoreTimer = null; void get().refresh(); }, RESTORE_RETRY_MS);
             }
-            const recovered = (r?.status === 'restored' || r?.status === 'none') && !r.message
+            // Says more than a failed restore, and shows even when there was nothing to restore.
+            const lost = active.lost ?? undefined;
+            const recovered = !lost && (r?.status === 'restored' || r?.status === 'none') && !r.message
                 && get().restoreNotice?.ok === false;
             const dismissed = r?.status !== 'restored' && !!r?.message && r.message === dismissedRestore;
             set({
                 active,
                 error: null,
-                ...(r && r.status !== 'none' && r.message && !dismissed
+                ...(lost ? (lost.message === dismissedRestore ? {} : { restoreNotice: { ok: false, message: lost.message, lost } })
+                    : r && r.status !== 'none' && r.message && !dismissed
                     ? { restoreNotice: { ok: r.status === 'restored', message: r.message, model: r.model, reason: r.reason, reasonCode: r.reason_code } }
                     : recovered ? { restoreNotice: null } : {}),
             });

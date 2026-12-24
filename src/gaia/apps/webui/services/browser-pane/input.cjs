@@ -389,6 +389,9 @@ async function locate(ctx, frame, selector) {
     throw new BridgeError("element_not_found", "That element is not on the page any more. Call browser_snapshot() to get current refs, then retry.");
   }
   if (found.fail === "hidden") {
+    // A page opened while the window is hidden is never laid out, so it has no room for any element.
+    const roomless = ctx.windowHidden && ctx.windowHidden() && !(await ctx.exec(frame, "innerWidth * innerHeight > 0"));
+    if (roomless) throw windowHiddenError();
     throw new BridgeError("not_actionable", "That element is not visible on the page, so it can't be clicked. Call browser_snapshot() to see what is there now.");
   }
   if (found.fail === "disabled") {

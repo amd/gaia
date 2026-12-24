@@ -193,6 +193,20 @@ describe("trusted input", () => {
     expect(inputSent(cdp)).toHaveLength(3);
   });
 
+  test.each([
+    ["never laid out", false, "window_hidden"],
+    ["laid out", true, "not_actionable"],
+  ])("with the window minimized, an unseen element on a page %s", async (_page, hasRoom, code) => {
+    const { host, wc, cdp } = makeHost();
+    host.window.minimize();
+    wc.mainFrame.executeJavaScript.mockImplementation((js) =>
+      Promise.resolve(js.includes("scrollIntoView") ? { fail: "hidden" } : js.includes("innerWidth * innerHeight") ? hasRoom : true)
+    );
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({ code });
+    expect(Boolean(host.listTabs("chat-1").windowNeeded)).toBe(code === "window_hidden");
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
   test("a hidden window alone doesn't stop a click the page does get", async () => {
     const { host, wc } = makeHost();
     host.window.hide();
@@ -324,6 +338,70 @@ describe("trusted input", () => {
       deltaX: 0,
       deltaY: -300,
     });
+  });
+});
+
+describe("a page nobody can see is kept drawing while the agent works in it", () => {
+  const throttling = (wc) => wc.setBackgroundThrottling.mock.calls.map(([on]) => on);
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ["nextTick", "queueMicrotask"] }));
+  afterEach(() => jest.useRealTimers());
+
+  async function click(host) {
+    const done = host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    await jest.advanceTimersByTimeAsync(1000);
+    return done;
+  }
+
+  test("it is woken before any input is sent, and rests once the agent is done", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    await click(host);
+    expect(throttling(wc)).toEqual([false]);
+    const firstInput = cdp.send.mock.calls.findIndex(([m]) => m.startsWith("Input."));
+    expect(wc.setBackgroundThrottling.mock.invocationCallOrder[0]).toBeLessThan(cdp.send.mock.invocationCallOrder[firstInput]);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(throttling(wc)).toEqual([false, true]);
+  });
+
+  test("a navigation during the work wakes the new page too, and one after it doesn't", async () => {
+    const { host, wc } = makeHost();
+    pageSays(wc, POINT);
+    await click(host);
+    wc.emit("did-navigate", {}, "http://127.0.0.1:5000/next.html");
+    expect(throttling(wc)).toEqual([false, false]);
+    await jest.advanceTimersByTimeAsync(5000);
+    wc.emit("did-navigate", {}, "http://127.0.0.1:5000/later.html");
+    expect(throttling(wc)).toEqual([false, false, true]);
+  });
+
+  test("a tab the agent opens is awake before its page loads", async () => {
+    const { host } = makeHost();
+    const opening = host.agentOpen("chat-1", "http://127.0.0.1:5000/new.html", APP);
+    await jest.advanceTimersByTimeAsync(1000);
+    await opening;
+    const { webContents } = host.tabs.get(host.activeByChat.get("chat-1")).view;
+    expect(throttling(webContents)[0]).toBe(false);
+    expect(webContents.setBackgroundThrottling.mock.invocationCallOrder[0]).toBeLessThan(webContents.loadURL.mock.invocationCallOrder[0]);
+  });
+
+  test("handing the tab over for sign-in lets it rest at once", async () => {
+    const { host, wc } = makeHost();
+    pageSays(wc, POINT);
+    await click(host);
+    host.agentPauseForLogin("chat-1", null);
+    expect(throttling(wc)).toEqual([false, true]);
+  });
+
+  test.each([
+    ["in the tray", (win) => win.hide()],
+    ["minimized", (win) => win.minimize()],
+  ])("a window %s is left alone, so it still asks the user to open it", async (_where, hide) => {
+    const { host, wc } = makeHost();
+    hide(host.window);
+    pageSays(wc, POINT);
+    await click(host);
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(throttling(wc)).toEqual([]);
   });
 });
 

@@ -713,6 +713,13 @@ func checkLocalModelDownloaded(ctx context.Context, base, picked string, row Row
 	}
 	row.State = StateFailed
 	row.Disposition = status.DispositionHalt
+	if lemonade.CouldBeCloudID(picked) {
+		row.Line = picked + " can't be found"
+		row.Detail = "Its cloud provider may not be connected any more, or the model was removed from this PC."
+		row.Fix = FixNone
+		row.Remedy = Remedy{Action: "Press p to connect its provider or pick another model."}
+		return row
+	}
 	row.Line = picked + " is not downloaded"
 	row.Detail = "Setup leaves a model you picked to you, so it will not fetch this one."
 	row.Fix = FixNone
