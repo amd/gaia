@@ -427,6 +427,9 @@ def _gaiacpp_run(tmp_path, monkeypatch, events, timed_out=False, code=0):
 
 
 def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+    monkeypatch.setenv("GAIA_BASE_URL", "http://127.0.0.1:1111/v1")
+    monkeypatch.setenv("LEMONADE_API_KEY", "server-only")
     run, seen = _gaiacpp_run(tmp_path, monkeypatch, GAIACPP_EVENTS)
     assert seen["cmd"][1:3] == ["--stdio", "--full-access"]
     assert seen["cmd"][seen["cmd"].index("--model") + 1] == (
@@ -434,6 +437,9 @@ def test_gaiacpp_is_run_through_its_event_stream_and_the_gateway(tmp_path, monke
     )
     assert json.loads(seen["stdin"]) == {"gaia_query": "fix it"}
     assert seen["env"]["LEMONADE_BASE_URL"] == "http://127.0.0.1:9/api/v1"
+    assert seen["env"]["GAIA_BASE_URL"] == seen["env"]["LEMONADE_BASE_URL"]
+    assert "GAIA_LEMONADE_EMBEDDED" not in seen["env"]
+    assert "LEMONADE_API_KEY" not in seen["env"]
     assert (run.answer, run.steps, run.tool_calls) == ("Fixed.", 3, 2)
     assert (run.input_tokens, run.cached_tokens, run.output_tokens) == (900, 600, 40)
     assert not run.error
@@ -520,7 +526,37 @@ def test_a_gaiacpp_run_with_no_answer_is_an_error_not_an_empty_pass(
     assert "timed out after 60s" in timed.error
 
 
+@pytest.mark.parametrize(
+    "terminal,code,reason",
+    [
+        ({"type": "error", "detail": "connection refused"}, 1, "connection refused"),
+        (
+            {"type": "final", "status": "error", "answer": "failed load"},
+            0,
+            "failed load",
+        ),
+        (
+            {"type": "final", "status": "incomplete", "stop_reason": "step_limit"},
+            0,
+            "step_limit",
+        ),
+        ({"type": "final", "status": "cancelled", "answer": ""}, 0, "cancelled"),
+        ({"type": "final", "status": "success", "answer": "done"}, 1, "exited 1"),
+    ],
+)
+def test_failed_native_turns_cannot_pass_on_partial_work(
+    tmp_path, monkeypatch, terminal, code, reason
+):
+    events = GAIACPP_EVENTS[:3] + [terminal]
+    run, _seen = _gaiacpp_run(tmp_path, monkeypatch, events, code=code)
+    assert run.error_kind == "failed" and reason in run.error
+    assert run.tool_calls == 1
+
+
 def test_a_missing_gaiacpp_binary_says_how_to_get_one(tmp_path, monkeypatch):
+    installed = tmp_path / "installed"
+    installed.touch()
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(installed))
     monkeypatch.setenv(harness.GAIACPP_ENV, str(tmp_path / "nope"))
     with pytest.raises(FileNotFoundError, match="is not a file"):
         harness.gaiacpp_binary()

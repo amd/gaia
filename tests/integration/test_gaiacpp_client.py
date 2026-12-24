@@ -41,6 +41,21 @@ _CALL_TIP = {
 
 _SCRIPT = [
     {
+        "when": "change the meeting in notes.txt",
+        "tool_sequence": [
+            {"name": "file_read", "arguments": {"path": "notes.txt"}},
+            {
+                "name": "file_edit",
+                "arguments": {
+                    "path": "notes.txt",
+                    "old_string": "Tuesday",
+                    "new_string": "Wednesday",
+                },
+            },
+        ],
+        "then": "The meeting is now on Wednesday.",
+    },
+    {
         "when": "read the two context samples",
         "tool_sequence": [
             {"name": "file_read", "arguments": {"path": "older.txt"}},
@@ -2017,6 +2032,75 @@ def test_sdk_dynamic_tools_uses_saved_setting_unless_overridden(
         assert tools["file_read"]["listed"]
         assert tools["search_tools"]["listed"]
         assert any(not tool["listed"] for tool in tools.values()) is dynamic
+
+
+@pytest.mark.parametrize("prefix", ["/api/v1", "/v1"])
+def test_native_benchmark_reaches_the_metered_gateway_from_an_embedded_home(
+    pc, monkeypatch, prefix
+):
+    from gaia.eval.bench import harness
+    from gaia.eval.bench.gateway import Gateway
+
+    work, common = pc
+    monkeypatch.setenv(harness.GAIACPP_ENV, str(common["binary"]))
+    monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
+    monkeypatch.setenv("GAIA_BASE_URL", "http://127.0.0.1:1/v1")
+    server = common["env"]["LEMONADE_BASE_URL"].split("/api/v1")[0]
+    with Gateway(server + prefix, None) as gateway:
+        run = harness.run_gaiacpp(
+            prompt="please say hello",
+            model=MODEL,
+            max_steps=3,
+            workdir=work,
+            harness_dir=work.parent,
+            conditions=harness.Conditions(
+                time_limit_s=60,
+                path_prefix=(),
+                extra_env=common["env"],
+                gateway_url=gateway.url,
+                openai_prefix=gateway.openai_prefix,
+            ),
+        )
+        assert not run.error, run.error
+        assert "scripted model" in run.answer
+        usage = gateway.take_usage()
+        # Lemonade can also receive a /load request before the first turn.
+        calls = [r for r in usage.records if r["path"].endswith("/chat/completions")]
+        assert len(calls) == 1
+        assert calls[0]["status"] == 200 and usage.input == 12
+        assert calls[0]["path"] == prefix + "/chat/completions"
+        if prefix == "/v1":
+            assert usage.calls == 1
+
+
+def test_first_turn_gate_measures_native_calls_and_checks_the_edit(pc, monkeypatch):
+    from util import measure_first_turn as measure
+
+    work, common = pc
+    for name, value in common["env"].items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(common["binary"]))
+    monkeypatch.setenv("GAIA_STEP_LOG", str(work / "steps.jsonl"))
+    monkeypatch.setattr(measure, "_evict_prompt_cache", lambda model: None)
+    monkeypatch.setattr(
+        measure,
+        "TASKS",
+        [
+            # The scripted server matches the first rule in the whole history.
+            ("hello", "Greetings.", "fake model"),
+            ("edit", "Change the meeting day.", None),
+            ("edit", "change the meeting in notes.txt to Wednesday", None),
+            ("followup", "Which day?", "Wednesday"),
+        ],
+    )
+    output = work / "counts.json"
+    measure._run_session(MODEL, output)
+    turns = json.loads(output.read_text(encoding="utf-8"))
+    assert [turn["ok"] for turn in turns] == [True, False, True, True]
+    assert [turn["steps"] for turn in turns] == [1, 1, 3, 1]
+    for turn in turns:
+        assert turn["reads"] == [12] * turn["steps"]
+        assert turn["cached"] == [0] * turn["steps"]
 
 
 def test_sdk_tool_filters_apply_to_native_calls_even_when_approved(pc):

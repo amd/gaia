@@ -1,0 +1,114 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+# The lab has the models. Build the checked-out native agent once on a
+# hosted runner, before the matrix takes any lab slots.
+name: Build evaluation engine
+
+on:
+  workflow_call:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    paths:
+      - '.github/workflows/build_eval_gaiacpp.yml'
+      - '.github/actions/load-eval-gaiacpp/**'
+      - '.github/workflows/eval_flagship.yml'
+      - '.github/workflows/eval_flagship_gemma_stx.yml'
+      - '.github/workflows/eval_scenario_lane.yml'
+      - '.github/workflows/eval_swebench.yml'
+      - '.github/workflows/test_gaia_agent_eval.yml'
+      - 'util/build_eval_gaiacpp.py'
+      - 'util/measure_first_turn.py'
+      # The smoke tests import the native client and the benchmark gateway,
+      # share a scripted model server and install both Python packages.
+      - 'conftest.py'
+      - 'pyproject.toml'
+      - 'setup.py'
+      - 'hub/agents/gaia/python/gaiapy/**'
+      - 'hub/agents/gaia/python/pyproject.toml'
+      - 'installer/headless/fake_model_server.py'
+      - 'src/gaia/api/openai_server.py'
+      - 'src/gaia/cli.py'
+      - 'src/gaia/config.py'
+      - 'src/gaia/developer_mode.py'
+      - 'src/gaia/eval/bench/**'
+      - 'src/gaia/filesystem/index.py'
+      - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/media_service.py'
+      - 'src/gaia/print_mode.py'
+      - 'src/gaia/scratchpad/service.py'
+      - 'src/gaia/skills/drift.py'
+      - 'src/gaia/ui/_chat_helpers.py'
+      - 'src/gaia/version.py'
+      - 'tests/conftest.py'
+      - 'tests/fixtures/__init__.py'
+      - 'tests/fixtures/toy_mcp_server.py'
+      - 'tests/integration/conftest.py'
+      - 'tests/integration/harness_contract/**'
+      - 'tests/integration/test_gaiacpp_client.py'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: >-
+      github.event_name != 'pull_request' || !github.event.pull_request.draft ||
+      contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install static OpenSSL
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT/vcpkg.exe" install openssl:x64-windows-static "--overlay-triplets=$env:GITHUB_WORKSPACE/cpp/triplets"
+      - name: Build the Windows evaluation binary
+        run: python util/build_eval_gaiacpp.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-eval-windows-${{ github.sha }}
+          path: ${{ env.GAIA_BENCH_GAIACPP }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Neither the lab nor the Fireworks key is available on a fork PR.
+  # Exercise both build paths and the actual artifact handoff here.
+  smoke:
+    if: success() && github.event_name == 'pull_request'
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Load the Windows evaluation binary
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/load-eval-gaiacpp
+      - name: Build the SWE-bench binary
+        if: runner.os == 'Linux'
+        run: python util/build_eval_gaiacpp.py
+      - name: Probe the gateway and first-turn measurement
+        shell: bash
+        env:
+          GAIA_TEST_REQUIRE_GAIACPP: '1'
+          GAIA_MEMORY_DISABLED: '1'
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet uv pytest pytest-timeout pytest-asyncio
+          uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
+          export GAIA_TEST_GAIACPP="$GAIA_BENCH_GAIACPP"
+          python -m pytest tests/integration/test_gaiacpp_client.py -q --timeout=180 -k 'native_benchmark or first_turn_gate'

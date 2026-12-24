@@ -180,6 +180,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Load this run's native agent
+        id: native
+        uses: ./.github/actions/load-eval-gaiacpp
+
       # Before anything touches the pool: a baseline captured on another model
       # cannot judge this one, so a mismatch here is a wiring error.
       - name: Check the baseline directory is for this model

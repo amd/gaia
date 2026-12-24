@@ -72,7 +72,7 @@ from gaia.eval.bench import (
     transcripts,
 )
 from gaia.eval.bench.config import BenchConfig
-from gaia.eval.bench.gateway import Gateway
+from gaia.eval.bench.gateway import Gateway, openai_prefix, upstream_root
 from gaia.eval.bench.leaks import Scrubber
 from gaia.eval.claude_credential import announce, resolve_claude_credential
 from gaia.eval.task_setups import SETUPS, remove_leftovers
@@ -1300,6 +1300,7 @@ class RunContext:
     gateway: Optional[Gateway] = None
     #: Paths no agent may read under the fence: answer keys and other runs.
     fenced: Tuple[Path, ...] = ()
+    openai_prefix: str = "/api/v1"
 
 
 def _conditions(
@@ -1323,6 +1324,7 @@ def _conditions(
         path_prefix=(str(gh.bin_dir), toolchain),
         extra_env=gh.env,
         gateway_url=ctx.gateway_url,
+        openai_prefix=ctx.openai_prefix,
         fence=(fenced, (root,), read_only) if ctx.config.fence else None,
         full_access=ctx.config.full_access,
         tool_python=tool_python,
@@ -1636,14 +1638,17 @@ class _started:  # pylint: disable=invalid-name
 
     def __enter__(self) -> RunContext:
         if self.config.gateway_url:
-            url = self.config.gateway_url.rstrip("/")
+            url = upstream_root(self.config.gateway_url)
+            prefix = openai_prefix(self.config.gateway_url)
         else:
             upstream = resolve_lemonade_base_url(None)
             self.gateway = Gateway(
                 upstream, resolve_lemonade_api_key(base_url=upstream)
             ).start()
             url = self.gateway.url
+            prefix = self.gateway.openai_prefix
         return RunContext(
+            openai_prefix=prefix,
             config=self.config,
             gateway_url=url,
             scrubber=self.scrubber,

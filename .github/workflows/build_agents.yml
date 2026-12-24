@@ -37,6 +37,7 @@ on:
       - 'src/gaia/version.py'
       - 'util/check_glibc_floor.py'
       - 'util/openssl_prebuilt.py'
+      - 'util/measure_first_turn.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
@@ -72,6 +73,7 @@ on:
       - 'src/gaia/engineering/**'
       - 'src/gaia/agents/tools/rag_tools.py'
       - 'src/gaia/eval/retrieval/**'
+      - 'src/gaia/eval/bench/**'
       - 'src/gaia/ui/sidecar/**'
       - 'setup.py'
       - 'hub/agents/gaia/python/pyproject.toml'

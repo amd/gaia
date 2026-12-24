@@ -43,7 +43,7 @@ GAIA = "gaia"
 CLAUDE_CODE = "claude-code"
 #: The native C++ agent, run through the event stream the terminal UI reads.
 GAIACPP = "gaiacpp"
-#: Names a gaiacpp binary other than the one on PATH, e.g. a fresh build.
+#: Names a gaiacpp build to use instead of the verified app binary.
 GAIACPP_ENV = "GAIA_BENCH_GAIACPP"
 
 #: What Claude Code sends as its key to the gateway, which drops it. Not a secret.
@@ -69,6 +69,8 @@ class Conditions:
     tool_python: Optional[Path] = None
     #: ``PYTHONPATH`` for the agent's own commands, so ``import gaia`` is the task's.
     tool_pythonpath: Tuple[str, ...] = ()
+    #: Native clients also use the API path to identify Lemonade.
+    openai_prefix: str = "/api/v1"
 
 
 @dataclass
@@ -123,7 +125,7 @@ def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str
     """The agent's environment. Both harnesses build it here, and only here."""
     extra = dict(conditions.extra_env)
     if harness in (GAIA, GAIACPP):
-        extra["LEMONADE_BASE_URL"] = f"{conditions.gateway_url}/api/v1"
+        extra["LEMONADE_BASE_URL"] = conditions.gateway_url + conditions.openai_prefix
     elif not is_anthropic_model(model):
         extra.update(
             {
@@ -138,6 +140,11 @@ def conditions_env(conditions: Conditions, harness: str, model: str) -> Dict[str
             }
         )
     env = agent_env(path_prefix=conditions.path_prefix, extra=extra)
+    if harness in (GAIA, GAIACPP):
+        # The parent can be running embedded Lemonade. Its state file,
+        # credentials and any direct server override belong to the gateway.
+        env.pop("GAIA_LEMONADE_EMBEDDED", None)
+        env["GAIA_BASE_URL"] = env["LEMONADE_BASE_URL"]
     if conditions.tool_python is not None:
         isolate_python(env, conditions.tool_python)
     if conditions.tool_pythonpath:
@@ -307,7 +314,7 @@ def gaiacpp_binary() -> str:
         if not Path(named).is_file():
             raise FileNotFoundError(
                 f"{GAIACPP_ENV} names {named}, which is not a file. Point it at a "
-                "gaiacpp binary, or unset it to use the one on PATH."
+                "gaiacpp binary, or unset it to use the verified app binary."
             )
         return named
     from gaia.daemon.sidecars.fetch import verified_native_flagship
@@ -492,11 +499,22 @@ def run_gaiacpp(
         run.error = f"timed out after {conditions.time_limit_s}s"
         run.error_kind = "failed"
     elif not final:
-        said = str((failed or {}).get("message") or "")[:300]
+        said = str((failed or {}).get("detail") or (failed or {}).get("message") or "")[
+            :300
+        ]
         run.error = (
             f"gaiacpp exited {code} without an answer: "
             f"{said or _tail(harness_dir / 'gaiacpp-stderr.log')}"
         )
+        run.error_kind = "failed"
+    elif final.get("status", "success") != "success":
+        reason = final.get("stop_reason") or run.answer
+        run.error = f"gaiacpp ended with status {final['status']}"
+        if reason:
+            run.error += f": {str(reason)[:300]}"
+        run.error_kind = "failed"
+    elif code:
+        run.error = f"gaiacpp exited {code} after its final answer"
         run.error_kind = "failed"
     else:
         unanswered = unanswered_approvals(events)

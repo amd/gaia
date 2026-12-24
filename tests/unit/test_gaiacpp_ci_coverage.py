@@ -18,7 +18,10 @@ goes back to a stand-in for the binary:
 
 import importlib.util
 import re
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -864,3 +867,131 @@ def test_npm_launchers_exercise_the_matching_engine():
         "cpp/agents/gaiacpp/sidecar.cpp"
         in _triggers("test_agent_gaia_npm.yml")["pull_request"]["paths"]
     )
+
+
+EVAL_BUILD = "build_eval_gaiacpp.yml"
+LOAD_NATIVE = "./.github/actions/load-eval-gaiacpp"
+
+
+def test_swebench_checks_the_model_and_builds_the_agent_before_evaluating():
+    workflow = "eval_swebench.yml"
+    job = _job(workflow, "swebench")
+    build = _running(job, "util/build_eval_gaiacpp.py")
+    run = _running(job, "eval tasks run --harness gaiacpp")
+    assert _running(job, "util/swebench_model_preflight.py") < build < run
+    for index in (build, run):
+        _loud(job, job["steps"][index])
+        assert job["steps"][index]["if"] == "steps.model.outputs.ready == 'true'"
+    assert job["steps"][build]["env"]["LEMONADE_FIREWORKS_API_KEY"] == ""
+    assert {"util/build_eval_gaiacpp.py", "cpp/src/**", "cpp/agents/gaiacpp/**"} <= set(
+        _triggers(workflow)["pull_request"]["paths"]
+    )
+
+
+@pytest.mark.parametrize(
+    "workflow,lane,consumer",
+    [
+        ("eval_flagship.yml", "flagship-tasks", "eval tasks run --harness gaiacpp"),
+        (
+            "eval_flagship.yml",
+            "gaiacpp-release-compare",
+            "util/compare_gaiacpp_release.py --new $env:GAIA_GAIACPP_PATH",
+        ),
+        ("eval_flagship.yml", "agent-eval", "util/eval_gaia_home.py pin-harness"),
+        (
+            "eval_flagship_gemma_stx.yml",
+            "agent-eval",
+            "util/eval_gaia_home.py pin-model",
+        ),
+        ("test_gaia_agent_eval.yml", "gaia-eval", "gaia.ui.server"),
+    ],
+)
+def test_windows_evals_use_the_build_from_this_run(workflow, lane, consumer):
+    assert _job(workflow, "native")["uses"] == "./.github/workflows/" + EVAL_BUILD
+    job = _job(workflow, lane)
+    assert "native" in job["needs"]
+    if "!cancelled()" in job.get("if", ""):
+        assert "needs.native.result == 'success'" in job["if"]
+    if "uses" in job:
+        assert job["uses"] == "./.github/workflows/eval_scenario_lane.yml"
+        job = _job("eval_scenario_lane.yml", "lane")
+    run = _running(job, consumer)
+    [load] = [
+        i for i, step in enumerate(job["steps"]) if step.get("uses") == LOAD_NATIVE
+    ]
+    assert load < run
+    _loud(job, job["steps"][load])
+    if lane == "flagship-tasks":
+        gate = _running(job, "util/measure_first_turn.py")
+        assert run < gate and job["steps"][load]["id"] == "native"
+        assert "steps.native.outcome == 'success'" in job["steps"][gate]["if"]
+        _loud(job, job["steps"][gate])
+
+
+def test_hosted_eval_build_and_native_smoke_cover_both_apis():
+    job = _job(EVAL_BUILD, "build")
+    assert job["runs-on"] == "windows-latest"
+    build = _running(job, "util/build_eval_gaiacpp.py")
+    _loud(job, job["steps"][build])
+    upload = job["steps"][-1]["with"]
+    action = yaml.safe_load(
+        (REPO_ROOT / LOAD_NATIVE / "action.yml").read_text(encoding="utf-8")
+    )
+    download, probe = action["runs"]["steps"]
+    assert upload["name"] == download["with"]["name"] and "github.sha" in upload["name"]
+    assert upload["if-no-files-found"] == "error"
+    assert "GAIA_BENCH_GAIACPP" in upload["path"]
+    for key in ("GAIA_BENCH_GAIACPP", "GAIA_GAIACPP_PATH"):
+        assert probe["run"].index("--version") < probe["run"].index(f"{key}=$exe")
+    smoke = _job(EVAL_BUILD, "smoke")
+    assert _matrix_values(smoke, "os") == {"windows-latest", "ubuntu-latest"}
+    for command in ("native_benchmark", "first_turn_gate"):
+        _loud(smoke, smoke["steps"][_running(smoke, command)])
+    for name in ("build_agents.yml", EVAL_BUILD):
+        assert "util/measure_first_turn.py" in _triggers(name)["pull_request"]["paths"]
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_eval_build_only_exports_a_fresh_working_binary(tmp_path, monkeypatch, broken):
+    from util import build_eval_gaiacpp as builder
+
+    runner = tmp_path / "runner temp"
+    runner.mkdir()
+    env = tmp_path / "github.env"
+    env.write_text("PREVIOUS=1\n", encoding="utf-8")
+    monkeypatch.setenv("RUNNER_TEMP", str(runner))
+    monkeypatch.setenv("GITHUB_ENV", str(env))
+    monkeypatch.setenv("VCPKG_INSTALLATION_ROOT", str(tmp_path / "vcpkg"))
+    calls = []
+
+    def run(cmd, *, check):
+        assert check
+        calls.append(cmd)
+        if broken and "--version" in cmd:
+            raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(builder, "subprocess", SimpleNamespace(run=run))
+    if broken:
+        with pytest.raises(subprocess.CalledProcessError):
+            builder.main()
+    else:
+        builder.main()
+    configure, build, probe = calls
+    assert configure[:3] == ["cmake", "-S", str(REPO_ROOT / "cpp")]
+    build_dir = Path(configure[configure.index("-B") + 1])
+    assert build_dir.parent == runner.resolve()
+    assert build[:3] == ["cmake", "--build", str(build_dir)]
+    assert build[build.index("--target") + 1] == "gaiacpp"
+    binary = (
+        build_dir / "bin" / ("gaiacpp.exe" if sys.platform == "win32" else "gaiacpp")
+    )
+    assert (
+        f"-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE={binary.parent.as_posix()}"
+        in configure
+    )
+    assert probe == [str(binary), "--version"]
+    if sys.platform == "win32":
+        assert "-DVCPKG_TARGET_TRIPLET=x64-windows-static" in configure
+        assert "-DGAIA_STATIC_CXX_RUNTIME=ON" in configure
+    expected = [] if broken else [f"GAIA_BENCH_GAIACPP={binary}"]
+    assert env.read_text(encoding="utf-8").splitlines() == ["PREVIOUS=1", *expected]

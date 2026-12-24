@@ -2200,3 +2200,19 @@ def test_model_calls_keep_only_calls_that_reached_the_model():
             "timings": {"prompt_n": 9},
         }
     ]
+
+
+@pytest.mark.parametrize(
+    "provided,expected", [("", "/api/v1"), ("/api/v1/", "/api/v1"), ("/v1", "/v1")]
+)
+def test_external_gateway_normalizes_the_api_path_once(
+    tmp_path, monkeypatch, provided, expected
+):
+    base = "http://127.0.0.1:9876"
+    monkeypatch.setattr(ft, "_secret_extras", lambda: [])
+    config = bench_config.BenchConfig(gateway_url=base + provided)
+    with ft._started(config) as ctx:
+        conditions = ft._conditions(ctx, tmp_path, tmp_path / "project")
+        assert conditions.gateway_url == base
+        env = harness.conditions_env(conditions, harness.GAIACPP, "local-model")
+        assert env["GAIA_BASE_URL"] == env["LEMONADE_BASE_URL"] == base + expected
