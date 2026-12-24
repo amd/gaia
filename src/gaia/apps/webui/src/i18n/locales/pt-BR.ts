@@ -4359,6 +4359,7 @@ const messages: Messages = {
     'banner.download.progress': 'Progresso do download',
     'banner.download.starting': 'Iniciando o download…',
     'banner.download.downloading': 'Baixando…',
+    'model.retired.moved': "O Fireworks vai desativar {from}, então o GAIA agora usa o substituto, {to}.",
     'model.lost.provider_gone': "{provider} não está mais conectado, então {name} não pode rodar. Reconecte {provider} ou escolha outro modelo.",
     'model.lost.provider_gone_local_only': "{provider} não está mais conectado, então {name} não pode rodar, e o Somente local está ativado. Escolha um modelo deste PC.",
     'model.lost.not_offered': "{provider} não oferece mais {name}. Escolha outro modelo.",

@@ -1234,12 +1234,58 @@ def _check_model_available(model_id: str) -> Optional[str]:
         return str(e)
 
 
+#: ``moved_from``/``moved_to`` names once this run moved a retired choice.
+_retired_move: Dict[str, str] = {}
+
+
+def _move_retired_choice(db: ChatDatabase) -> None:
+    """Move saved choices off a model its provider is removing."""
+    from gaia.config import GaiaConfig
+    from gaia.llm.retired_models import FIREWORKS_PATH, RETIRED_MODELS, replacement
+
+    try:
+        moved = GaiaConfig.move_retired_models()
+    except OSError as e:
+        # Every load of the config already reads the replacement.
+        logger.warning("Could not save the replacement for a retired model: %s", e)
+        moved = []
+    for key in ("custom_model", PICKED_MODEL_SETTING):
+        old = db.get_setting(key) or ""
+        if replacement(old) != old:
+            db.set_setting(key, replacement(old))
+            moved.append((old, replacement(old)))
+    for old, new in RETIRED_MODELS.items():
+        db.replace_session_model(old, new)
+        db.replace_session_model(old.replace("fireworks.", FIREWORKS_PATH, 1), new)
+    if moved:
+        old, new = moved[0]
+        logger.info("Moved the saved model from %s to %s, which replaces it", old, new)
+        _retired_move.update(moved_from=_bare(old), moved_to=_bare(new))
+
+
+def _bare(model_id: str) -> str:
+    return model_id.partition(".")[2].rsplit("/", 1)[-1]
+
+
+#: The model itself is gone, so chat stops on it until the user picks another.
+_GONE = (_PROVIDER_GONE, _NOT_OFFERED, _NOT_FOUND, _NOT_LISTED, _NOT_DOWNLOADED)
+
+
+def _use_last_model(db: ChatDatabase, last: str) -> None:
+    """Make *last*, the user's newest pick, the model the app names and runs."""
+    if custom_model_override(db) is None:
+        # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
+        db.set_setting(PICKED_MODEL_SETTING, last)
+    db.set_setting("custom_model", last)
+
+
 def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
     """Apply ``last_model`` from config.json once per backend run.
 
-    Never runs a different model quietly: when the saved one cannot run, the
-    result says why and the UI asks the user to pick. A restore that changes
-    the model loads it, unless *load* is False (start-up loads it itself).
+    Never runs a different model quietly: when the saved one is gone it still
+    becomes the active one, so messages are refused until the user picks. The
+    result says why. A restore that changes the model loads it, unless *load*
+    is False (start-up loads it itself).
     """
     global _restore_result
     with _restore_lock:
@@ -1252,6 +1298,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
         try:
             from . import harness as features
 
+            _move_retired_choice(db)
             # The model server may only now be up: the text-only build can register.
             features.settle(free_models=False, db=db)
             _adopt_cloud_answers(db)
@@ -1294,10 +1341,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
 
             current = (db.get_setting("custom_model") or "").strip()
             unchanged = _model_ids_match(last, current or resolve_default_chat_model())
-            if custom_model_override(db) is None:
-                # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
-                db.set_setting(PICKED_MODEL_SETTING, last)
-            db.set_setting("custom_model", last)
+            _use_last_model(db, last)
             if load and not unchanged and provider_of(last) == LOCAL:
                 from gaia.ui import warmup
 
@@ -1309,6 +1353,11 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
                 "message": None if unchanged else "Restored your last model.",
             }
         else:
+            if reason in _GONE:
+                if (GaiaConfig.load().last_model or "").strip() != last:
+                    # Another model was picked during the check; look at that one.
+                    return {"status": "pending", "message": None}
+                _use_last_model(db, last)
             label = model_label(last)
             _restore_result = {
                 "status": "failed",
@@ -1330,6 +1379,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
 def reset_restore_state() -> None:
     """Forget the once-per-run restore result. Tests only."""
     global _restore_result
+    _retired_move.clear()
     with _restore_lock:
         _restore_result = None
         _key_settle_started.clear()
@@ -1403,6 +1453,9 @@ class ProviderRestoreNotice(WireModel):
     status: Literal["failed", "none", "restored", "pending"]
     message: Optional[str]
     retry: Optional[bool] = None
+    #: Set when the saved model is being retired and GAIA moved to another.
+    moved_from: Optional[str] = None
+    moved_to: Optional[str] = None
 
 
 class LostModel(WireModel):
@@ -1886,7 +1939,7 @@ def active_model(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
         **view,
         "downloaded": _local_downloaded(view),
         "lost": lost_model(view["model"]),
-        "restore": restore,
+        "restore": {**restore, **_retired_move},
     }
 
 
