@@ -165,7 +165,7 @@ describe("a paired PC's addresses", () => {
             { kind: 'home', origin: 'https://192.168.1.31:4243' },
             { kind: 'tailnet', origin: 'https://100.100.1.2:4243' },
             { kind: 'tailnet', origin: 'https://8.8.8.8:4243' },
-            { kind: 'relay', origin: 'https://abcdefghijklmnopqrst234567.relay.example.net' },
+            { kind: 'vpn', origin: 'https://100.100.1.3:4243' },
         ];
         mockRoutes = { status: 200, body: JSON.stringify({ origins }) };
         const kept = [origins[0], origins[1]];

@@ -4,9 +4,6 @@
 package ai.amd.gaia.transport
 
 import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
-import android.os.Build
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -51,8 +48,6 @@ class GaiaTransportModule : Module() {
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
 
   private val vault: DeviceVault by lazy { deviceVault(context) }
-
-  private val relayDomain: String? by lazy { builtInRelayDomain(context) }
 
   override fun definition() = ModuleDefinition {
     Name("GaiaTransport")
@@ -129,7 +124,7 @@ class GaiaTransportModule : Module() {
         if (vault.load(pcId) == null) {
           throw transportError("not_paired", "This phone isn't paired with that PC. Pair it again from the PC.")
         }
-        vault.replaceOrigins(pcId, checkedRoutes(json, relayDomain))
+        vault.replaceOrigins(pcId, checkedRoutes(json))
       }
     }
   }
@@ -197,7 +192,7 @@ class GaiaTransportModule : Module() {
 internal fun deviceVault(context: Context) =
   DeviceVault(File(context.noBackupFilesDir, VAULT_DIR), AesGcmCipher(KeystoreKey::get))
 
-/** `route` is the kind of the paired PC's address the request goes to: home, tailnet or relay. */
+/** `route` is the kind of the paired PC's address the request goes to: home or tailnet. */
 internal class Authorized(val url: HttpUrl, val headers: Headers, val pin: ByteArray, val route: String)
 
 /** `url` on the paired PC with `headers` and the device token as a bearer; JavaScript's own Authorization is dropped. */
@@ -239,22 +234,6 @@ private fun requestHeaders(headers: Map<String, String>): Headers.Builder {
 private fun sameOrigin(url: HttpUrl, origin: String): Boolean {
   val expected = origin.toHttpUrlOrNull() ?: return false
   return url.isHttps && expected.isHttps && url.host == expected.host && url.port == expected.port
-}
-
-/** The relay domain app.config built in, from the manifest meta-data; null when this build has none. */
-private fun builtInRelayDomain(context: Context): String? {
-  val value = applicationInfo(context).metaData?.getString(RELAY_DOMAIN_KEY)
-  return if (value.isNullOrEmpty()) null else value
-}
-
-@Suppress("DEPRECATION")
-private fun applicationInfo(context: Context): ApplicationInfo {
-  val manager = context.packageManager
-  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-    manager.getApplicationInfo(context.packageName, PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
-  } else {
-    manager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
-  }
 }
 
 private class OpenRequests {
