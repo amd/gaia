@@ -205,7 +205,8 @@ public:
     static std::string validateArgsAgainstSchema(const std::vector<ToolParameter>& params,
                                                  const json& args);
 
-    /// Turn whole-string numbers and "true"/"false" into the declared type.
+    /// Turn whole-string numbers and "true"/"false" into the declared type, and leave out an
+    /// optional argument sent as null, or an optional number or flag sent as "", "none" or "null".
     /// Anything else is returned unchanged for validation to judge.
     static json coerceArgsToSchema(const std::vector<ToolParameter>& params, const json& args);
 

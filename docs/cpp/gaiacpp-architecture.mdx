@@ -90,7 +90,7 @@ Every tool call passes the registry's checks in this order. The first that fails
 2. Is it withheld (`withholdTools`, `--disallowed-tools`)? A withheld name is treated as unknown.
 3. Does it exist, is it enabled, and does it have a callback?
 4. Is its policy `DENY`?
-5. Are the arguments valid? Whole-number strings and `"true"`/`"false"` are converted to the declared type.
+5. Are the arguments valid? Whole-number strings and `"true"`/`"false"` are converted to the declared type. An optional argument sent as `null`, or an optional number or true/false value sent as `""`, `"none"` or `"null"`, counts as left out.
 6. The agent's own pre-check: in gaiacpp, folder confinement and the shell command check.
 7. If its policy is `CONFIRM` (it asks): pre-approved (`preApprove`, an MCP server's `alwaysAllow`) or covered by a saved "always" answer runs; with no approval callback it is refused; a call the user already declined in this turn is refused; otherwise the callback is asked, and answers `ALLOW_ONCE`, `ALWAYS_ALLOW` (saved), `DENY` or `UNATTENDED` (nobody to ask).
 

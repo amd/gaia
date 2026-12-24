@@ -149,6 +149,13 @@ def local_chat_model() -> str:
             and downloaded_on_this_pc(picked)
         ):
             return picked
+        if picked != model:
+            logger.info(
+                "Using %s for on-PC work: the chat model %s isn't a downloaded "
+                "local model",
+                model,
+                picked,
+            )
         if not runs_on_this_pc(model):
             raise NotALocalModelError(model)
         if not downloaded_on_this_pc(model):
