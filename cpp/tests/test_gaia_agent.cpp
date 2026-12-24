@@ -4757,6 +4757,64 @@ TEST(GaiaAgentTest, DynamicToolsAreReadForEachNewSessionAndKeepFeatureGates) {
     EXPECT_TRUE(explicitOn.toolRegistry().isEnabled("generate_image"));
 }
 
+TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hello."), 2);
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.featureTier = "full";
+    auto options = optionsFor(w);
+    options.shell = std::make_shared<ShellSession>(w.path.string());
+    GaiaAgent agent(cfg, options);
+    agent.applyLaunchConfig({"reset_shell_session"});
+    agent.processQuery("Hello.");
+    const auto first = json::parse(mock.receivedBodies().back());
+    const auto tools = toolNamesIn(first);
+    for (const auto* name : {"search_tools", "call_tool", "query_documents", "file_read", "bash_execute"}) {
+        EXPECT_TRUE(has(tools, name)) << name;
+    }
+    for (const auto* name : {"get_shell_state", "reset_shell_session", "list_indexed_documents", "index_document"}) {
+        EXPECT_FALSE(has(tools, name)) << name;
+    }
+    EXPECT_NE(first["messages"][0]["content"].get<std::string>().find("call_tool"), std::string::npos);
+    auto call = [&](const std::string& name) {
+        return agent.toolRegistry().executeTool("call_tool", {{"name", name}, {"arguments", json::object()}});
+    };
+    EXPECT_EQ(call("get_shell_state").value("status", ""), "success");
+    EXPECT_TRUE(call("reset_shell_session").contains("error"));
+    agent.processQuery("List indexed documents.");
+    EXPECT_EQ(json::parse(mock.receivedBodies().back())["tools"], first["tools"]);
+}
+
+TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("It is about bicycles."), 2);
+    testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
+    mode.set("1");
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    const auto file = w.path / "book.txt";
+    std::ofstream(file) << "This book is about bicycles.";
+    for (bool attached : {false, true}) {
+        GaiaAgent agent(cfg, optionsFor(w));
+        if (attached) {
+            ASSERT_NE(agent.documents(), nullptr);
+            ASSERT_GT(agent.documents()->indexFile(file.string()), 0u);
+        }
+        agent.applyLaunchConfig({"summarize_document"});
+        agent.processQuery(attached ? "What is it about?" : "What is the book.pdf about?");
+        const auto tools = toolNamesIn(json::parse(mock.receivedBodies().back()));
+        EXPECT_TRUE(has(tools, "index_document"));
+        EXPECT_TRUE(has(tools, "query_documents"));
+        EXPECT_TRUE(has(tools, "list_indexed_documents"));
+        EXPECT_FALSE(has(tools, "summarize_document"));
+    }
+}
+
 TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     Workdir w;
     bench::MockLlmServer mock;

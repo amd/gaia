@@ -1959,17 +1959,13 @@ void GaiaAgent::registerTools() {
     if (!fastMode() && dynamicToolsEnabled()) {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
-            "search_skill_hub", "install_skill", "capture_skill", "remove_skill", "run_skill_tool",
-            "search_tools", "call_tool", "list_skills", "skill_status", "load_skill", "unload_skill",
+            "search_tools", "call_tool", "list_skills", "load_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
-            "get_current_time", "web_search", "web_fetch", "download_file",
-            "index_document", "query_documents", "summarize_document", "list_indexed_documents",
-            "index_codebase", "search_code", "get_index_status", "clear_code_index", "analyze_image",
-            "env_inspect", "get_shell_state", "reset_shell_session", "wait_for_condition",
+            "get_current_time", "web_search", "web_fetch", "analyze_image",
+            "query_documents", "index_codebase", "search_code", "env_inspect",
             "git_status", "git_diff", "git_log", "git_show",
             "recall", "remember", "search_past_conversations",
             "update_memory", "forget", "forget_everything",
-            "list_automations",
             // Only registered when a pane or a standalone browser is available.
             "browser_open", "browser_browse", "browser_snapshot",
         };
@@ -2396,6 +2392,10 @@ Answer any question about your provider, model, or whether you are local or clou
                        ? " For a request to save a direct file link, use download_file instead of web_fetch."
                        : "")
                 : std::string()) +
+           (!heldBackTools_.empty() && featureAvailable("search_tools") && featureAvailable("call_tool")
+                ? " If a tool you need is absent, find it with search_tools. Use call_tool(name, arguments) for "
+                  "a found tool outside the list. The same permissions apply."
+                : "") +
            R"(
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
@@ -3255,7 +3255,18 @@ void GaiaAgent::onTurnStart() {
             heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
                                  heldBackTools_.end());
         }
-        if (!picked.empty()) rebuildSystemPrompt();
+        // A document can be attached before the first question. In that case
+        // "summarize it" should work without spending a turn discovering the
+        // document tools. Keep the same list for subsequent turns.
+        static const std::regex documents(
+            R"(\b(?:documents?|pdf|docx?|pptx?|xlsx?|spreadsheets?|workbooks?|slides?|powerpoint)\b)",
+            std::regex::icase);
+        if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
+            (!docs_->files().empty() || std::regex_search(turnRequest(), documents))) {
+            offerListedTools({"index_document", "summarize_document", "list_indexed_documents"});
+        } else if (!picked.empty()) {
+            rebuildSystemPrompt();
+        }
     }
     {
         std::lock_guard<std::mutex> lock(egressMu_);
