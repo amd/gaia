@@ -2567,6 +2567,76 @@ TEST(AgentStreaming, AProviderRefusalInsideTheStreamSaysWhyInsteadOfRequestFaile
     }
 }
 
+TEST(AgentStreaming, ARejectedCloudKeyOrAnUnpaidAccountSaysWhatToDo) {
+    const std::string key = "Fireworks AI rejected the API key (HTTP 401): it may be wrong, expired or revoked. Run "
+                            "/provider in the TUI to reconnect the provider, and check your account's model access. If "
+                            "Lemonade itself requires authentication, verify LEMONADE_API_KEY.";
+    const auto account = [](int status) {
+        return "Fireworks AI refused the request (HTTP " + std::to_string(status) +
+               "): the account may be suspended, out of credit, or over its spending limit. Retrying will not help. "
+               "Add funds or raise the limit at https://fireworks.ai/account/billing, then send your message again, or "
+               "switch to a local model in the TUI provider settings to keep working now.";
+    };
+    const struct { int status; std::string result, kind; } cases[] = {
+        {401, key, "auth"}, {402, account(402), "limit"}, {412, account(412), "limit"}};
+    for (const auto& c : cases) {
+        for (const bool relayed : {true, false}) {  // inside the stream, or as Lemonade's own HTTP status
+            SCOPED_TRACE(std::to_string(c.status) + (relayed ? " relayed" : " direct"));
+            bench::MockLlmServer mock;
+            mock.enableSseStreaming(true);
+            if (relayed) mock.pushSseStream(providerRefusalEvent(c.status));
+            else mock.pushSseError(denialBody("Incorrect API key provided: fw_dummy_1234"), c.status);
+            AgentConfig cfg = cloudCfg(mock, "fireworks.gpt-oss-120b");
+            cfg.llmRetries = 3;
+            ResilienceAgent agent(cfg);
+            agent.initForTest();
+            const json r = agent.processQuery("Reply with only: pear");
+            EXPECT_EQ(r["status"], "error");
+            EXPECT_EQ(r["result"], c.result) << r.dump();
+            EXPECT_EQ(r.value("error_kind", ""), c.kind) << r.dump();
+            EXPECT_EQ(r.dump().find("fw_dummy"), std::string::npos) << "a key is never shown: " << r.dump();
+            EXPECT_EQ(mock.requestCount(), 1) << "asking again is refused again";
+        }
+    }
+}
+
+TEST(AgentStreaming, AnotherProvidersUnpaidAccountNamesNoFireworksPage) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(providerRefusalEvent(402));
+    ResilienceAgent agent(cloudCfg(mock, "amd.some-model"));
+    agent.initForTest();
+    const std::string said = agent.processQuery("hi")["result"];
+    EXPECT_EQ(said.rfind("The AMD LLM Gateway refused the request (HTTP 402)", 0), 0u) << said;
+    EXPECT_NE(said.find("in your provider's billing console"), std::string::npos) << said;
+    EXPECT_EQ(said.find("fireworks"), std::string::npos) << said;
+}
+
+TEST(AgentStreaming, AServerThatHoldsNoKeyForTheProviderSaysToReconnectIt) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream("data: " + json{{"error", {{"message", "No API key for cloud provider 'fireworks'. Set "
+                                                             "LEMONADE_FIREWORKS_API_KEY or POST /v1/cloud/auth."}}}}.dump() + "\n\n");
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    const std::string said = agent.processQuery("hi")["result"];
+    EXPECT_EQ(said, "GAIA's AI engine lost its connection to Fireworks AI (it may have restarted), so "
+                    "`fireworks.some-model` isn't available. Reconnect Fireworks AI in the TUI provider settings, then "
+                    "send your message again.");
+}
+
+TEST(AgentStreaming, AModelServersOwnKeyCheckIsNotBlamedOnTheProvider) {
+    // Lemonade's own refusal is a bare string; one it forwards from a provider is an object.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseError(R"({"error":"Invalid or missing API key"})", 401);
+    ResilienceAgent agent(cloudCfg(mock));
+    agent.initForTest();
+    const std::string said = agent.processQuery("hi")["result"];
+    EXPECT_EQ(said.find("Fireworks AI rejected"), std::string::npos) << said;
+    EXPECT_NE(said.find("Invalid or missing API key"), std::string::npos) << said;
+}
+
 TEST(AgentStreaming, AProviderRefusalSentAsARealHttpStatusKeepsTheProvidersWords) {
     // Adversarial: Lemonade's own HTTP error nests status_code under details; only the stream event is reworded.
     for (const bool streaming : {false, true}) {

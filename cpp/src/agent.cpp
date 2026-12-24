@@ -829,10 +829,61 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
-/// A cloud provider's refusal relayed inside the stream (HTTP 403 or 429), already worded for the user.
+/// A cloud provider's refusal (HTTP 401, 402, 403, 412 or 429), already worded for the user.
 struct ProviderRefusal : HttpError {
     using HttpError::HttpError;
 };
+
+std::string errorFieldsText(const std::string& raw);
+
+/// Throws what to do about a cloud key the provider rejected (HTTP 401), an account it won't serve until
+/// it is paid (402, or Fireworks' 412), or a provider the model server holds no key for; returns otherwise.
+/// The provider's own words are left out: they can quote the key.
+void throwCloudAccountRefusal(const std::exception& e, const std::string& provider, const AgentConfig& cfg) {
+    const std::string server = cloudServerName(cfg.baseUrl);  // the provider's own address, with no Lemonade between
+    if (provider.empty() && server.empty()) return;
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    std::string who = !server.empty()        ? (server == "Fireworks" ? cloudProviderPhrase("fireworks") : server)
+                      : provider == "cloud" ? "the cloud provider"
+                                            : cloudProviderPhrase(provider);
+    const std::string said = detail::lowerAscii(http ? errorFieldsText(http->body()) : e.what());
+    if (server.empty() && said.find("no api key for cloud provider") != std::string::npos) {
+        throw ModelNotListed("GAIA's AI engine lost its connection to " + who + " (it may have restarted), so `" +
+                             cfg.modelId + "` isn't available. Reconnect " + who +
+                             " in the TUI provider settings, then send your message again.");
+    }
+    if (!http) return;
+    const int status = http->status();
+    const std::string code = " (HTTP " + std::to_string(status) + "): ";
+    if (who.rfind("the ", 0) == 0) who[0] = 'T';
+    if (status == 401) {
+        // Lemonade's own key check answers with a bare string; a provider's refusal it forwards is an object.
+        const json body = json::parse(http->body(), nullptr, false);
+        if (server.empty() && body.is_object() && body.contains("error") && body["error"].is_string()) return;
+        // The hint is TUI_PROVIDER_AUTH_HINT, which the Agent UI and the CLI swap for their own (surface_hints.py).
+        throw ProviderRefusal(who + " rejected the API key" + code + "it may be wrong, expired or revoked. " +
+                                  (server.empty()
+                                       ? std::string("Run /provider in the TUI to reconnect the provider, and check your "
+                                                     "account's model access. If Lemonade itself requires authentication, "
+                                                     "verify LEMONADE_API_KEY.")
+                                       : "Check the key this run sends (" +
+                                             (cfg.apiKeyEnv.empty() ? std::string("GAIA_API_KEY") : cfg.apiKeyEnv) +
+                                             "), then try again."),
+                              http->url(), status);
+    }
+    if (status == 402 || status == 412) {
+        // The Python agent's words (_cloud_request_error), which the Agent UI also recognises.
+        const bool fireworks = provider == "fireworks" || server == "Fireworks";
+        throw ProviderRefusal(who + " refused the request" + code +
+                                  "the account may be suspended, out of credit, or over its spending limit. Retrying "
+                                  "will not help. Add funds or raise the limit " +
+                                  (fireworks ? "at https://fireworks.ai/account/billing"
+                                             : "in your provider's billing console") +
+                                  ", then send your message again, or switch to a local model in the TUI provider "
+                                  "settings to keep working now.",
+                              http->url(), status);
+    }
+}
 
 /// When the cloud provider behind `modelId` refused it inside the stream with a 404, 403 or 429, throws
 /// that in plain words for the user (ModelNotListed for the 404, else ProviderRefusal); returns otherwise.
@@ -1141,7 +1192,7 @@ std::string errorKindOf(const std::exception& e) {
     if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
         if (http->status() == 0) return "model_unreachable";
         if (http->status() == 401 || http->status() == 403) return "auth";
-        if (http->status() == 429) return "limit";
+        if (http->status() == 402 || http->status() == 412 || http->status() == 429) return "limit";
     }
     return "";
 }
@@ -2277,6 +2328,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
             const bool transient = isTransientLlmFailure(e) || (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
+                throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
@@ -2285,6 +2337,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
             if (attempt >= allowed) {
+                throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
