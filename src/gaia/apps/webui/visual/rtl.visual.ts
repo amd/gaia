@@ -13219,6 +13219,45 @@ for (const locale of ['en', 'ar']) {
         if (locale === 'ar') expect(await untranslated(page, '.model-in-use', 'bdi')).toEqual([]);
     });
 
+    // Beside a side panel, "Pick a model" and the X once dropped to a second row, away from "Reconnect".
+    for (const theme of ['light', 'dark'] as const) test(`the lost-model notice keeps its actions together and its X in the corner (${locale}, ${theme})`, async ({ page }) => {
+        const provider_name = 'Openrouter';
+        const name = 'qwen-test-model';
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withPanelOpen(p);
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: `openrouter.${name}`, display_name: name, label: name, remote: true, is_default: false, downloaded: null,
+                provider_name, place: 'cloud', inference_remote: true,
+                lost: { reason_code: 'provider_gone', message: 'Openrouter is gone.', name, provider_name },
+                restore: { status: 'none', message: null },
+            } }));
+        }, theme);
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice.getByRole('button')).toHaveCount(3);
+        for (const width of [1400, 1200, 1000, 900, 800, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await nextFrames(page);
+            await shot(page, `lost-model-notice-${width}-${locale}-${theme}`);
+            const m = await notice.evaluate((el) => {
+                const rtl = getComputedStyle(el).direction === 'rtl';
+                const box = el.getBoundingClientRect();
+                const [first, second, close] = [...el.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+                return {
+                    together: Math.abs(first.top - second.top) < 2
+                        || Math.abs(rtl ? first.right - second.right : first.left - second.left) < 2,
+                    closeFromTop: close.top - box.top,
+                    closeFromEnd: rtl ? close.left - box.left : box.right - close.right,
+                    clear: [first, second].every((b) => (rtl ? b.left >= close.right : b.right <= close.left)),
+                };
+            });
+            expect.soft(m.together, `the two actions share a row, or a column when too wide, at ${width}px`).toBe(true);
+            expect.soft(m.closeFromTop, `the X is at the top at ${width}px`).toBeLessThan(14);
+            expect.soft(m.closeFromEnd, `the X is at the end at ${width}px`).toBeLessThan(16);
+            expect.soft(m.clear, `the X is clear of the actions at ${width}px`).toBe(true);
+        }
+    });
+
     // A config error has no model to blame; the framing translates, the detail stays (#9189).
     test(`a config-error restore warning renders in the UI language (${locale})`, async ({ page }) => {
         await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>

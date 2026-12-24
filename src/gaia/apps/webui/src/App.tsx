@@ -1101,15 +1101,19 @@ function App() {
                     <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
                 )}
                 {restoreNotice && !restoreNotice.ok && (
-                    <div className="app-notice is-warning" role="status">
-                        <span>{restoreNotice.lost ? lostModelText(t, restoreNotice.lost) : restoreFailedText(t, restoreNotice)}</span>
-                        {restoreNotice.lost ? (
-                            <LostModelActions lost={restoreNotice.lost} className="link-btn" onUse={dismissRestoreNotice} onPick={() => openSettings('model')} />
-                        ) : (
-                            <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
-                                {t('model.restore.pick')}
-                            </button>
-                        )}
+                    <div className="app-notice is-warning is-dismissible" role="status">
+                        <div className="app-notice-body">
+                            <span>{restoreNotice.lost ? lostModelText(t, restoreNotice.lost) : restoreFailedText(t, restoreNotice)}</span>
+                            <div className="app-notice-actions">
+                                {restoreNotice.lost ? (
+                                    <LostModelActions lost={restoreNotice.lost} className="link-btn" onUse={dismissRestoreNotice} onPick={() => openSettings('model')} />
+                                ) : (
+                                    <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
+                                        {t('model.restore.pick')}
+                                    </button>
+                                )}
+                            </div>
+                        </div>
                         <button type="button" className="app-notice-close" onClick={dismissRestoreNotice} aria-label={t('banner.dismiss')}>
                             <X size={14} />
                         </button>

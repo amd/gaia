@@ -872,10 +872,34 @@ textarea:focus-visible {
 }
 
 /* Too narrow for the words beside the buttons, the buttons wrap under the words. */
-.app-notice > span {
+.app-notice > span,
+.app-notice-body > span {
     flex: 1 1 240px;
     min-width: 0;
 }
+
+/* The X keeps the top end corner; only the words and the actions wrap. */
+.app-notice.is-dismissible {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+}
+.app-notice.is-dismissible::before { margin-block-start: 2px; }
+.app-notice-body {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    min-width: 0;
+}
+.app-notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    max-width: 100%;
+}
+.app-notice-actions > .link-btn { text-align: start; }
+.is-dismissible > .app-notice-close { margin-block-start: -1px; }
 
 .app-notice-close {
     display: inline-flex;
