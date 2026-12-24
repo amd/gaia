@@ -1682,6 +1682,29 @@ TEST_F(GaiacppSidecar, TheReplyLimitFollowsTheWindowTheModelIsLoadedWith) {
     EXPECT_EQ(sent[1].value("max_tokens", 0), 16384) << "a quarter of a 64K window";
 }
 
+TEST_F(GaiacppSidecar, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
+    const fs::path config = root_ / "capped-config.json";
+    std::ofstream(config) << R"({"max_context_tokens":32768})";
+    mock().setHealth(R"({"status":"ok","all_models_loaded":[
+        {"model_name":"mock-model","recipe":"loom","max_context_window":1048576}]})");
+    mock().pushResponse(answerReply("one"));
+    mock().pushResponse(answerReply("two"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIG_FILE", config.string()}}));
+    {
+        Turn t(port_, queryBody("run-cap-1", "hi", {{"session_id", "chat-cap"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    {
+        // The app sends the size the user picked for this model, which wins over the cap.
+        Turn t(port_, queryBody("run-cap-2", "hi", {{"session_id", "chat-cap"}, {"ctx_size", 65536}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    EXPECT_EQ(sent[0].value("max_tokens", 0), 8192) << "a quarter of the 32K cap";
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 16384) << "a quarter of the 64K size sent with the turn";
+}
+
 TEST_F(GaiacppSidecar, GaiaMaxTokensStillSetsTheReplyLimit) {
     mock().setHealth(
         R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe_options":{"ctx_size":131072}}]})");

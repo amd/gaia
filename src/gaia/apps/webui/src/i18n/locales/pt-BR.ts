@@ -4774,7 +4774,7 @@ const messages: Messages = {
     'settings.cap.label': 'Limite de contexto',
     'settings.cap.none': 'Sem limite (a janela completa de cada modelo)',
     'settings.cap.hint': 'A maior janela de contexto que um modelo recebe. Um limite menor usa menos memória.',
-    'settings.cap.saved': 'Salvo. Modelos locais usam na próxima vez que carregarem; chats na nuvem, a partir da próxima mensagem.',
+    'settings.cap.saved': 'Salvo. Todos os chats o respeitam a partir da próxima mensagem.',
     'settings.custom.title': 'Adicionar um modelo do Hugging Face',
     'settings.custom.hint': 'Cole o link de um modelo GGUF ou FastFlowLM (NPU). O GAIA verifica se é um modelo de conversa que seu servidor de modelos consegue rodar e se ele cabe neste PC antes de adicioná-lo. Ele é baixado quando você escolher Baixar.',
     'settings.custom.check': 'Verificar',

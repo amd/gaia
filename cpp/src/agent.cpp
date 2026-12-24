@@ -1171,6 +1171,19 @@ std::optional<std::string> shellCommandFailure(const std::string& tool, const js
 }
 
 namespace {
+// The window a model is loaded with, limited to the user's max_context_tokens but never below
+// contextSize: a window chosen for the run or the model wins over the cap. `warn` hears a bad cap.
+int cappedLoadedWindow(const AgentConfig& cfg, int loaded, OutputHandler* warn = nullptr) {
+    if (loaded <= cfg.contextSize) return loaded;
+    try {
+        const int cap = savedContextCap();
+        return cap > 0 ? (std::min)(loaded, (std::max)(cap, cfg.contextSize)) : loaded;
+    } catch (const std::runtime_error& e) {
+        if (warn) warn->printWarning(std::string("Your context cap is not applied: ") + e.what());
+        return loaded;
+    }
+}
+
 bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     if (recipe == "flm") return true;
     constexpr const char kSuffix[] = "-flm";
@@ -1185,8 +1198,10 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
                           const std::string& systemPrompt, const AgentConfig& cfg) {
     if (!contextCallback_) return;
     if (call.serverPromptTokens > 0) {
+        UsageStats counted = call;
+        counted.serverWindow = cappedLoadedWindow(cfg, call.serverWindow);
         contextCallback_(
-            measuredContextUsage(call, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId,
+            measuredContextUsage(counted, messages, systemPrompt, cfg.contextSize, cfg.maxTokens, cfg.modelId,
                                  ContextCount::Lemonade, lastToolSchemaBytes_));
         return;
     }
@@ -2567,8 +2582,9 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     if (used > budget * kFoldFraction && !cfg.maxTokensFromWindow) {
         // Another program may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
-        if (h.running && h.modelId == cfg.modelId && h.contextSize > window) {
-            window = h.contextSize;
+        const int loaded = h.running && h.modelId == cfg.modelId ? cappedLoadedWindow(cfg, h.contextSize) : 0;
+        if (loaded > window) {
+            window = loaded;
             budget = historyBudget(cfg, window, overheadBytes);
         }
     }
@@ -4570,11 +4586,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const bool loaded = h.running && h.modelId == cfg.modelId;
         if (cfg.usersServer) {
             // GAIA never reloads the user's model, so its window is the budget, larger or smaller.
-            cfg.loadedContextSize = loaded ? h.contextSize : 0;
+            cfg.loadedContextSize = loaded ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
             std::lock_guard<std::mutex> lock(configMutex_);
             config_.loadedContextSize = cfg.loadedContextSize;  // helpers this turn starts size to it too
         } else if (loaded && h.contextSize > cfg.contextSize) {
-            cfg.loadedContextSize = h.contextSize;
+            cfg.loadedContextSize = cappedLoadedWindow(cfg, h.contextSize, console_.get());
         }
         if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.servedWindow());
     }
@@ -6546,7 +6562,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!foldsHistory && window > 0 && bytes > 0 && tokens > historyRoom(window, cfg.maxTokens)) {
             // Another program may have loaded the model with a larger window than the configured one.
             const LemonadeHealth h = lemonade_.healthCheck();
-            if (h.running && h.modelId == cfg.modelId && h.contextSize > window) window = h.contextSize;
+            if (h.running && h.modelId == cfg.modelId) window = (std::max)(window, cappedLoadedWindow(cfg, h.contextSize));
             const long room = historyRoom(window, cfg.maxTokens);
             if (tokens > room && evictor) {
                 // Earlier turns keep their key lines; the whole text stays readable by id.
