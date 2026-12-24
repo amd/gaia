@@ -478,6 +478,54 @@ bool commentedPythonStatements(const std::string& request, const std::string& co
     return false;
 }
 
+bool dropsConflictSide(const std::string& request, const std::string& before, const std::string& after) {
+    if (request.size() > 4096 || before.size() > 65536 || before.find("<<<<<<< ") == std::string::npos)
+        return false;
+    static const std::regex both(
+        R"(\b(?:keep|preserve|retain|combine|include)\b[^.!?\n]{0,48}\bboth\b)"
+        R"(|\bboth\b[^.!?\n]{0,48}\b(?:kept|preserved|retained|included|combined)\b)", std::regex::icase);
+    static const std::regex contrary(
+        R"(\b(?:avoid|never|do not|don['’]?t|instead of)\s+(?:keep|preserv|retain|combin|includ))"
+        R"(|\b(?:use|take|choose|prefer|accept|keep|pick)\b[^.!?\n]{0,30}\b(?:ours|theirs)\b)", std::regex::icase);
+    if (!std::regex_search(request, both) || std::regex_search(request, contrary)) return false;
+
+    auto lf = [](std::string text) {
+        text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+        return text;
+    };
+    const auto source = lf(before);
+    const auto marker = source.find("<<<<<<< ");
+    if (marker && source[marker - 1] != '\n') return false;
+    const auto start = source.find('\n', marker);
+    const auto divide = source.find("\n=======\n", start);
+    const auto end = source.find("\n>>>>>>> ", divide);
+    if (end == std::string::npos || source.find("<<<<<<< ", marker + 1) != std::string::npos) return false;
+    const auto base = source.find("\n||||||| ", start);  // diff3 may include a common ancestor
+    if ((std::min)(base, divide) <= start + 1 || end <= divide + 9) return false;
+    const auto left = source.substr(start + 1, (std::min)(base, divide) - start - 1);
+    const auto right = source.substr(divide + 9, end - divide - 9);
+    if (left.empty() || right.empty() || left == right) return false;
+    const auto suffix = source.find('\n', end + 1);
+    const auto tail = suffix == std::string::npos ? "" : source.substr(suffix);
+    const auto replacement = detail::trim(lf(after));
+    const auto prefix = source.substr(0, marker);
+    // One side can already include the other, with additional lines.
+    // Warn only if keeping it would actually drop a non-empty line.
+    const auto losesLines = [](const std::string& kept, const std::string& other) {
+        std::istringstream have(kept), need(other);
+        std::string line, wanted;
+        while (std::getline(need, wanted)) {
+            wanted = detail::trim(wanted);
+            if (wanted.empty()) continue;
+            while (std::getline(have, line) && detail::trim(line) != wanted) {}
+            if (!have) return true;
+        }
+        return false;
+    };
+    return (replacement == detail::trim(prefix + left + tail) && losesLines(left, right)) ||
+           (replacement == detail::trim(prefix + right + tail) && losesLines(right, left));
+}
+
 std::optional<std::string> cliRetryHint(const std::string& command, int exitCode, const std::string& request,
                                         bool canCheckGitHub) {
     if (command.size() > 4096 || !exitCode || request.empty() || request.size() > 4096 || noRun(request)) return {};
@@ -690,7 +738,7 @@ std::string reportedSourceChange(const std::string& request, const std::string& 
     return path;
 }
 
-std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub) {
+std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub, bool canRead) {
     if (request.size() > 4096) return {};
     std::string note;
     const bool execute = canRun && !noRun(request);
@@ -703,6 +751,38 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
         }
     }
     const auto text = detail::lowerAscii(request);
+    static const std::regex logSource(R"(\b(?:logs?|logfile|logfiles)\b|\.\w*log\b)");
+    static const std::regex aggregate(R"(\b(?:how many|counts?|total|most (?:common|frequent)|frequenc(?:y|ies))\b)");
+    if (execute && canRead && std::regex_search(text, logSource) && std::regex_search(text, aggregate)) {
+        note += "\nFor log counts, first call file_read with metadata=true on the .log file. "
+                "Use log_summary.levels for the entire file when all lines and requested fields were parsed. "
+                "If absent or incomplete, use the preview to identify the severity and component fields. "
+                "Skip the timestamp. Use Python collections.Counter over the entire file and print counts by "
+                "the requested field. Never infer totals from a clipped preview or a failed command. "
+                "Keep the user's files unchanged. Use a direct command or the private scratch folder.";
+    }
+    static const std::regex finishMerge(
+        R"(\b(?:conclude|finish|complete|commit|finalize)\b[^.!?\n]{0,36}\bmerge\b|\bmerge\s+commit\b)");
+    if (execute && std::regex_search(text, finishMerge)) {
+        note += "\nCheck git status for a pending merge and unmerged paths. Read both sides of each conflict. "
+                "When both sides are required, integrate both behaviors and retain the tests from both sides. "
+                "Check the staged diff against both parents. When the user explicitly asks for a merge commit, "
+                "resolve the conflicts, verify the result, "
+                "stage only the resolutions, then use git commit to conclude the existing merge. "
+                "Staging alone leaves the merge pending. Confirm success with git status and git log -1. "
+                "Respect approvals. Never change the user's Git identity.";
+    }
+    static const std::regex origin(
+        R"(\b(?:which|what|find|identify|locate|trace|pinpoint|determine)\b[^\n.!?]{0,70}\b(?:commit|revision)\b)");
+    static const std::regex regression(
+        R"(\b(?:regressions?|regressed|introduced|broke|breakage|first bad|started failing)\b)");
+    if (execute && std::regex_search(text, origin) && std::regex_search(text, regression)) {
+        note += "\nTrace the failing behavior to the implementation first. Inspect local history with "
+                "git log -p <known-good>..HEAD -- <implementation path> (omit the range if unknown). "
+                "Find the diff that first changes that behavior. A commit touching only a test may just "
+                "expose an older bug. Verify the candidate against its parent before reporting or saving "
+                "the hash. Use git rev-parse to get the full ID. Keep the working tree at the requested revision.";
+    }
     // A short explanation still needs to describe the contract of the
     // code. Compare proposals with the original before judging a patch.
     if (sourceQuestion(text)) {
@@ -731,12 +811,21 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
                 "Trace boundary cases (empty, single, repeated or malformed input) through both versions. "
                 "Check the exact semantics of any changed library call. Give a concrete example of each regression "
                 "and separate it from pre-existing limitations. If validation changes, identify any newly accepted "
-                "invalid input and explain whether it violates the contract before recommending approval.";
+                "invalid input and explain whether it violates the contract before recommending approval. "
+                "Trace the resulting value through later checks too. A branch passing is not proof the input is accepted.";
     }
     static const std::regex issueNumber(R"(\bissue[ \t]{0,8}#\d+\b)");
     static const std::regex repository(
         R"((?:^|\b(?:in|on|for|repo|repository) )`?[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_][a-z0-9_-]{0,99}(?:`?[.,:!?]?(?:\s|$)))");
     const bool github = execute && canCheckGitHub && !networkRestricted(text);
+    static const std::regex duplicates(R"(\b(?:duplicates?|dupes?|same (?:bug|issue|defect|problem|cause)|deduplicate)\b)");
+    if (github && text.find("issue") != std::string::npos && std::regex_search(text, duplicates) &&
+        (text.find("github") != std::string::npos || std::regex_search(text, repository))) {
+        note += "\nFor duplicate GitHub issues, check_cli_setup for gh, then compare the reports, not just titles. "
+                "Use gh issue list --repo OWNER/REPO --state open --json number,title,body,createdAt or read "
+                "candidates with gh issue view. Compare triggers, symptoms and evidence. Explain which report is "
+                "more useful to keep. A recommendation does not authorize a change.";
+    }
     if (github && std::regex_search(text, issueNumber) &&
         (text.find("github") != std::string::npos ||
          (text.find("draft") != std::string::npos && std::regex_search(text, repository)))) {
@@ -793,6 +882,16 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
         }
     }
     if (!execute) return note;
+    static const std::regex runSuite(
+        R"(\b(?:run|execute)\b[^.!?\n]{0,48}\b(?:tests|test suite)\b)");
+    if (std::regex_search(text, runSuite) && !asksForTestRepair(request) && !requiresPassingTests(request) &&
+        !requestsNewTests(request)) {
+        note += "\nUse the project's actual test runner. Inspect the test directory or configuration first. "
+                "For Python def test_* functions run python -m pytest -vv from the root. "
+                "Zero collected tests means discovery failed. Identify the correct runner and try it. "
+                "Use a bounded timeout_ms. If the run stalls, inspect the last test and its implementation "
+                "to explain where it stopped. Do not report success from a partial run.";
+    }
     if (asksForTestRepair(request)) {
         note += "\nReproduce the failure locally before editing or requesting logs. Run the project's test suite "
                 "from the project root now. For Python tests with def test_* use python -m pytest -q. Read the "

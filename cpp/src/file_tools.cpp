@@ -737,7 +737,7 @@ ToolInfo FileIOTools::fileRead() {
         {"end_line", ToolParamType::INTEGER, /*required=*/false,
          "Last line to read (1-based, inclusive). Omit to read to the end."},
         {"metadata", ToolParamType::BOOLEAN, false,
-         "Instead of a full read, return size, timestamps, type, text preview and available table, image or PDF details."},
+         "Instead of a full read, return size, timestamps, type, text preview and available table, log, image or PDF details."},
     };
     info.callback = doFileRead;
     return info;

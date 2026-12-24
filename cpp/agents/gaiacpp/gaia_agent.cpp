@@ -1585,6 +1585,22 @@ void GaiaAgent::registerTools() {
                                       "Check the actual output."}};
             }
         }
+        if (tool.name == "file_edit" && args.is_object() && args.contains("old_string") &&
+            args["old_string"].is_string() && args.contains("new_string") && args["new_string"].is_string() &&
+            task_checks::dropsConflictSide(turnRequest(), args["old_string"].get_ref<const std::string&>(),
+                                           args["new_string"].get_ref<const std::string&>())) {
+            const auto& calls = turnToolCalls();
+            const bool warned = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
+                return prior.name == tool.name && !prior.succeeded && prior.args == args &&
+                       prior.output.find("conflict_side_lost") != std::string::npos;
+            });
+            if (!warned) {
+                return json{{"status", "error"}, {"executed", false}, {"reason", "conflict_side_lost"},
+                            {"error", "Nothing was changed. This edit appears to drop one side of the conflict. "
+                                      "Combine both requested changes and retain their tests. Retry the same edit "
+                                      "only if you verified that it preserves the requested behavior."}};
+            }
+        }
         if (tool.name == "file_edit" && needsReproduction(true)) {
             return json{{"status", "denied"}, {"declined_by", "agent"}, {"executed", false},
                         {"error", "No edit was made. Reproduce the failing test before changing code. Run "
@@ -3725,7 +3741,8 @@ std::string GaiaAgent::turnContext() const {
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     if (turnRequest().size() <= 4096 && !asksForNoAction(turnRequest())) {
-        context += task_checks::guidance(turnRequest(), suggestTestRun(), canCheckGitHub());
+        context += task_checks::guidance(turnRequest(), suggestTestRun(), canCheckGitHub(),
+                                         featureAvailable("file_read"));
     }
     // So the model doesn't tell the user a server they set up doesn't exist.
     if (!mcpNotice_.empty()) {
@@ -6441,6 +6458,7 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand, std
         R"(\b(?:\d+\s+pass(?:ed|ing)\b|everything\s+(?:is\s+)?(?:green\b|)" GAIA_PASS R"()|all\s+green\b)"
         R"(|(?:they|both)\s+(?:all\s+)?(?:now\s+pass|pass(?:\s+all)?\s+now)\b))",
         std::regex::icase);
+    static const std::regex pytestPath(R"((?:^|[/\\])(?:test_[\w-]+|[\w-]+_test)\.py$)", std::regex::icase);
     static const std::regex quotedPass(R"(`([^`\r\n]{3,200})`\s+(?:now\s+)?)" GAIA_PASS, std::regex::icase);
 #undef GAIA_PASS
     static const std::regex negation = detail::longTextRegex(
@@ -6499,7 +6517,8 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand, std
             }
             const bool matched = std::regex_search(clause, m, explicitClaim) ||
                                  (allowShorthand && std::regex_search(clause, m, shorthandClaim)) ||
-                                 (std::regex_search(clause, m, quotedPass) && namesTestRunner(m[1].str()));
+                                 (std::regex_search(clause, m, quotedPass) &&
+                                  (namesTestRunner(m[1].str()) || std::regex_search(m[1].str(), pytestPath)));
             if (!matched) continue;
             // "..., confirming the change did not break anything" says what the pass shows, not that it failed.
             std::string judged = clause;
@@ -7087,13 +7106,8 @@ bool namesTestRunner(const std::string& command) { return runnerAt(command).has_
 // Whether the runner's own result can be lost on the way back: `!` before it, or after it a pipe,
 // `||`, `;`, a newline or a background `&` (another command decides the exit status), or its
 // output sent to a file or /dev/null (its summary isn't in what came back). `&&` and `2>&1` keep it.
-bool runnerResultMasked(const std::string& original) {
-    const std::optional<RunnerAt> runner = runnerAt(original);
-    // Same length, with comments, printed text and heredoc delimiters blanked.
-    const std::string command = withoutInertText(original);
-    if (!runner) return false;
-    const size_t at = runner->at;
-    const std::string matched = command.substr(runner->at, runner->length);
+bool commandResultMasked(const std::string& command, size_t at, size_t length) {
+    const std::string matched = command.substr(at, length);
     std::string before = command.substr(0, at);
     if (!matched.empty() && !std::isalnum(static_cast<unsigned char>(matched[0]))) before += matched[0];
     const size_t last = before.find_last_not_of(" \t");
@@ -7141,6 +7155,11 @@ bool runnerResultMasked(const std::string& original) {
         }
     }
     return false;
+}
+
+bool runnerResultMasked(const std::string& original) {
+    const auto runner = runnerAt(original);
+    return runner && commandResultMasked(withoutInertText(original), runner->at, runner->length);
 }
 
 enum class RunVerdict { Passed, Failed, Ignored };
@@ -7796,6 +7815,86 @@ RunScope runScope(const std::string& command) {
     return scope;
 }
 
+bool claimsBlanketPass(const std::string& answer) {
+    static const std::regex blanket(
+        R"(\b(?:all|every)\s+(?:the\s+)?(?:\d+\s+)?tests?\s+(?:(?:are|now|have)\s+)*(?:pass\w*|green|succeed\w*)\b)"
+        R"(|\b(?:full|whole|entire)\s+(?:test\s+)?suite\s+(?:(?:is|now|has)\s+)*(?:pass\w*|green|succeed\w*)\b)"
+        R"(|\bpass(?:ed|es)?\s+all\s+(?:the\s+)?tests\b)", std::regex::icase);
+    return std::regex_search(answer, blanket);
+}
+
+// A verbose run can report individual successes before it hangs. Accept a
+// qualified list only if every listed pass appears in that interrupted run.
+bool reportsInterruptedProgress(const std::string& answer, const ShellRun& run) {
+    if (!run.timedOut || !run.ran || answer.size() > 16384 || claimsBlanketPass(answer)) return false;
+    static const std::regex timeout(
+        R"(\b(?:timed out|hung|stalled|hangs|(?:is|was|keeps) hanging)\b)"
+        R"(|\b(?:hit|reached|encountered|exceeded|due to|because of|stopped by|interrupted by) (?:a |the |its )?timeout\b)"
+        R"(|\btimeout (?:occurred|stopped|interrupted|expired)\b)", std::regex::icase);
+    static const std::regex denied(
+        R"(\b(?:no|not|nothing|never|without|didn['’]?t|hasn['’]?t|wasn['’]?t)\s+(?:have |hit )?(?:a |any )?(?:time[ds]? out|timeout|hangs?|hung|stalled)\b)",
+        std::regex::icase);
+    static const std::regex subset(
+        R"(\b(?:following|these)\s+tests?\s+(?:completed successfully|pass(?:ed)?)\b)", std::regex::icase);
+    if (!std::regex_search(answer, timeout) || std::regex_search(answer, denied)) return false;
+    static const std::regex test(
+        R"((?:^|\n)[ \t*+>-]{0,16}`?([\w./\\-]{1,160}\.py::[\w.:\[\]-]{1,160})`?[ \t]+PASSED\b)",
+        std::regex::icase);
+    std::set<std::string> observed;
+    for (std::sregex_iterator it(run.text.begin(), run.text.end(), test), end; it != end; ++it)
+        observed.insert((*it)[1].str());
+    if (observed.empty()) return false;
+    static const std::regex counted(
+        R"(\b([1-9]\d{0,5}|one|two|three|four|five|six|seven|eight|nine|ten)\s+tests?)"
+        R"((?:\s+in\s+`?([\w./\\-]{1,160}\.py)`?)?\s+passed\b)", std::regex::icase);
+    std::string rest = std::regex_replace(answer, subset, "");
+    bool any = false;
+    std::smatch count;
+    if (std::regex_search(rest, count, counted)) {
+        const std::string file = count[2].str();
+        const auto n = static_cast<size_t>(std::count_if(observed.begin(), observed.end(), [&](const auto& id) {
+            return file.empty() || id.rfind(file + "::", 0) == 0;
+        }));
+        static const std::vector<std::string> words = {
+            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"};
+        const auto stated = detail::lowerAscii(count[1].str());
+        if (std::to_string(n) != stated && (n >= words.size() || words[n] != stated)) return false;
+        rest.erase(static_cast<size_t>(count.position()), static_cast<size_t>(count.length()));
+        any = true;
+    }
+    if (!any && !std::regex_search(answer, subset)) return false;
+    std::vector<std::string> named;
+    if (!passingTestClaim(rest, true, named).empty()) return false;
+    for (std::sregex_iterator it(answer.begin(), answer.end(), test), end; it != end; ++it) {
+        if (!observed.count((*it)[1].str())) return false;
+        any = true;
+    }
+    return any;
+}
+
+// A partial pass is credible only when a focused run actually passed
+// after the edit and the answer explicitly discloses the other failure.
+bool reportsPartialPass(const std::string& answer, const RunScope& passed) {
+    const bool byPath = !passed.paths.empty() && passed.paths.front() != "." && passed.paths.front() != "tests";
+    if (!passed.isPytest || (!passed.narrowed && !byPath)) return false;
+    static const std::regex wider(
+        R"((?:^|[.:;!?\n])\s*(?:the\s+)?(?:(?:full|whole|entire|wider)\s+)?(?:test\s+)?suite\s+)"
+        R"((?:still\s+)?(?:has|shows|reports)\s+(?:a|an)\s+)"
+        R"((?:(?:unrelated|known|existing|pre-?existing|separate|other|different)\s+){0,3}failure\b)"
+        R"((?=\s*(?:[.,:;!\n]|$|—|–|\b(?:in|from|on|for)\b)))", std::regex::icase);
+    if (claimsBlanketPass(answer) || !std::regex_search(answer, wider)) return false;
+    // A path in the failure disclosure alone does not scope a passing claim.
+    static const std::regex focused(
+        R"(\b(?:(?:focused|targeted|specific|selected|relevant)\s+tests?|([\w./\\-]+\.py)(?:`)?))"
+        R"(\s+(?:(?:are|now|have)\s+)*(?:pass(?:es|ed|ing)?|green|succeed(?:s|ed)?)\b)", std::regex::icase);
+    std::smatch match;
+    if (!std::regex_search(answer, match, focused)) return false;
+    if (!match[1].matched) return true;
+    std::string path = match[1].str();
+    std::replace(path.begin(), path.end(), '\\', '/');
+    return std::find(passed.paths.begin(), passed.paths.end(), path) != passed.paths.end();
+}
+
 // A comparison can run the same case on two revisions. A broader suite
 // can settle that case, but it cannot settle a different runner alongside it.
 bool hasOtherCheck(const std::string& command, const RunnerAt& first) {
@@ -7955,7 +8054,7 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
     // "52 tests pass. 3 fail." after a failed run is the run reported honestly.
     const bool failureReported = !claim.empty() && reportsFailureBesideClaim(answer, claim);
     bool anyPassed = false, anyCounted = false, passedAfterChange = false, passedElsewhere = false;
-    bool subsetOnly = false;
+    bool subsetOnly = false, partialPass = false;
     const Run* hiddenFailure = nullptr;
     for (const auto& [key, run] : latest) {
         if (run.ignored) continue;
@@ -7990,9 +8089,14 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
             }
         }
         passedAfterChange = true;
+        if (!requireSuite && !failureReported && !answer.empty() && !partialPass) {
+            partialPass = reportsPartialPass(answer, runScope(run.command));
+        }
     }
     if (!anyPassed) {
         if (failureReported) return std::nullopt;
+        if (!requireSuite && hiddenFailure && !claim.empty() &&
+            reportsInterruptedProgress(answer, readShellRun(calls[hiddenFailure->at].output))) return std::nullopt;
         if (!anyCounted) {
             return TestClaimGap{claim,
                                 "the test command hid the runner's exit status and its output has no summary, so it "
@@ -8001,7 +8105,7 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
         }
         return TestClaimGap{claim, "the tests run this turn didn't pass", Kind::Contradicted};
     }
-    if (hiddenFailure && !failureReported) {
+    if (hiddenFailure && !failureReported && !partialPass) {
         // A long `cd "…" &&` prefix would fill the quote and hide what failed.
         static const std::regex leadingCd(R"(^\s*(?:cd\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*)+)");
         std::string shown = std::regex_replace(hiddenFailure->command.substr(0, 400), leadingCd, "",
@@ -9611,6 +9715,49 @@ bool promisesSaveOnceMemoryIsOn(const std::string& sentence, bool answerTurnsMem
 }
 }  // namespace
 
+std::optional<std::string> GaiaAgent::unbackedMergeClaim(const std::string& request, const std::string& answer,
+                                                         const std::vector<CallSeen>& calls) {
+    static const std::regex merge(R"(\b(?:merge|merging|conflicts?)\b)", std::regex::icase);
+    static const std::regex claimed(
+        R"(\b(?:i|we)(?:'ve|\s+have)?\s+(?:successfully\s+)?committed\b)"
+        R"(|\bmerge\s+(?:(?:is|was|has been|now|successfully)\s+)+(?:committed|completed?|concluded|finished)\b)"
+        R"(|\bmerge commit\s+(?:(?:was|has been|successfully)\s+)*created\b)", std::regex::icase);
+    if (!std::regex_search(request, merge) || !claimsInSentence(answer, claimed)) return {};
+    static const std::regex action(
+        R"((?:^|[;&|\n])\s*git(?:\.exe)?\s+(?:(?:-C|-c)\s+\S+\s+)*(add|commit|merge\s+--continue)\b)",
+        std::regex::icase);
+    enum class Evidence { None, Staged, Attempted, Committed };
+    auto evidence = Evidence::None;
+    static const std::regex dryRun(R"((?:^|\s)--dry-run(?:\s|$))");
+    for (const auto& call : calls) {
+        if (call.name != "bash_execute" || !call.args.is_object() || !call.args.contains("command") ||
+            !call.args["command"].is_string()) continue;
+        const auto command = withoutInertText(call.args["command"].get<std::string>());
+        const auto run = readShellRun(call.output);
+        for (std::sregex_iterator it(command.begin(), command.end(), action), end; it != end; ++it) {
+            if (detail::lowerAscii((*it)[1].str()) == "add") {
+                if (evidence == Evidence::None && run.ran && !run.timedOut && run.exitCode == 0)
+                    evidence = Evidence::Staged;
+                continue;
+            }
+            // A shell reports one exit code for the entire command. A later
+            // status check can mask an error, and an OR can skip the commit.
+            const size_t pos = static_cast<size_t>(it->position(1));
+            const auto args = command.substr(pos, command.find_first_of(";&|\n", pos) - pos);
+            const bool reliable = command.substr(0, pos).find("||") == std::string::npos &&
+                                  !commandResultMasked(command, pos, static_cast<size_t>(it->length(1)));
+            const bool confirmed = run.ran && !run.timedOut && run.exitCode == 0 && reliable &&
+                                   !std::regex_search(args, dryRun);
+            evidence = confirmed ? Evidence::Committed : Evidence::Attempted;
+        }
+    }
+    if (evidence == Evidence::Attempted)
+        return "the merge commit was not confirmed. Check the result and report any failure without retrying";
+    if (evidence == Evidence::Staged)
+        return "git add staged the resolutions, but no successful commit concluded the merge";
+    return {};
+}
+
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
     const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
     for (const std::string& sentence : claimSentences(answer)) {
@@ -9945,6 +10092,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         gaps.push_back(*run);
     }
     if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    if (auto merge = unbackedMergeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*merge);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
     if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
     if (appSurface_ == "agent_ui") {
@@ -10364,6 +10512,11 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                 break;
             }
         }
+    }
+    if (auto merge = unbackedMergeClaim(turnRequest(), answer, seen)) {
+        notes.push_back(*merge + ". Correct the claim. Only if the user explicitly requested a commit, "
+                        "it has not been attempted, and approval permits, finish the merge and verify it. "
+                        "Otherwise say what remains.");
     }
     if (unbackedChangeClaim(turnRequest(), answer, seen)) {
         // Without a claim about a requested edit, only the matched read

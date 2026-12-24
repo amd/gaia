@@ -30,6 +30,9 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
                                              const std::string& scratchName = {},
                                              const std::string& source = {}, bool repeated = false);
 
+// Detect a conflict block replaced verbatim by just one side against the user's explicit direction.
+bool dropsConflictSide(const std::string& request, const std::string& before, const std::string& after);
+
 // Catch a comment hiding statements on the only line of a Python command.
 bool commentedPythonStatements(const std::string& request, const std::string& command);
 
@@ -57,7 +60,7 @@ bool requestsCodeEdit(const std::string& request);
 std::string reportedSourceChange(const std::string& request, const std::string& answer);
 
 // Short guidance beside the request. This never starts a command or changes permissions.
-std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub = false);
+std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub = false, bool canRead = false);
 
 // Give targeted feedback before the model runs or copies a changed script.
 // Only the proposed text is inspected, never loaded or run.

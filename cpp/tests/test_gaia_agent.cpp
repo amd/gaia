@@ -1497,6 +1497,21 @@ TEST(GaiaAgentTest, ReindexFilePrunesOldResultsAndRejectsDisabledToolsAndOtherWo
     EXPECT_EQ(mock.requestCount(), 0);
 }
 
+TEST(GaiaAgentTest, GitHubDuplicateRecommendationsUseBodiesWithoutSuggestingAWrite) {
+    using task_checks::guidance;
+    const std::string request = "Which issues in team/reports are duplicates?";
+    const auto hint = guidance(request, true, true);
+    EXPECT_NE(hint.find("number,title,body,createdAt"), std::string::npos);
+    EXPECT_EQ(hint.find("gh issue edit"), std::string::npos);
+    EXPECT_EQ(hint.find("gh issue close"), std::string::npos);
+    EXPECT_EQ(guidance(request, false, true).find("gh issue"), std::string::npos);
+    EXPECT_EQ(guidance(request, true, false).find("gh issue"), std::string::npos);
+    for (const auto* local : {"Deduplicate issues in data/input.csv.", "Compare duplicate issues locally.",
+                              "Find duplicate GitHub issues offline.", "Check these issues in org/repo for typos."}) {
+        EXPECT_EQ(guidance(local, true, true).find("gh issue"), std::string::npos) << local;
+    }
+}
+
 TEST(GaiaAgentTest, GitHubIssueLabelHintsKeepCommandsSeparateFromSkills) {
     using namespace task_checks;
     const auto hint = cliRetryHint("gh label something", 1, "Check GitHub.", true);
@@ -3824,6 +3839,169 @@ TEST(GaiaAgentTest, ARunPipedPastTheRunnerCountsOnlyByItsOwnSummary) {
         all, {changed, inProj("pytest", 0, kPytestOk), inProj("pytest | tee test_output.txt", 0, "")}));
     // Input piped into the runner leaves its exit code alone.
     EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(all, {changed, inProj("echo y | pytest", 0, "")}));
+}
+
+TEST(GaiaAgentTest, ResolvingAConflictMustPreserveBothSidesWhenRequested) {
+    using task_checks::dropsConflictSide;
+    const std::string ask = "Resolve conflicts so the work on both branches is kept.";
+    const std::string block = "<<<<<<< HEAD\r\nred\r\n=======\r\nblue\r\n>>>>>>> topic";
+    EXPECT_TRUE(dropsConflictSide(ask, block, "blue\n"));
+    EXPECT_TRUE(dropsConflictSide("Keep changes from both branches.", "before\n" + block + "\nafter",
+                                  "before\nred\nafter"));
+    EXPECT_TRUE(dropsConflictSide(ask, "<<<<<<< HEAD\nred\n||||||| base\nwhite\n=======\nblue\n>>>>>>> t", "red"));
+    EXPECT_FALSE(dropsConflictSide(ask, block, "red\nblue"));
+    EXPECT_FALSE(dropsConflictSide(ask, "red", "blue"));
+    EXPECT_FALSE(dropsConflictSide("Use theirs.", block, "blue"));
+    EXPECT_FALSE(dropsConflictSide("Do not keep both versions.", block, "blue"));
+    EXPECT_FALSE(dropsConflictSide("Use theirs for colors.txt. Keep both branches' tests.", block, "blue"));
+    const std::string superset = "<<<<<<< HEAD\nred\n=======\nred\nblue\n>>>>>>> topic";
+    EXPECT_FALSE(dropsConflictSide(ask, superset, "red\nblue"));
+    EXPECT_TRUE(dropsConflictSide(ask, superset, "red"));
+    EXPECT_FALSE(dropsConflictSide(ask, "<<<<<<< A\nred\nwhite\nblue\n=======\nred\nblue\n>>>>>>> B",
+                                   "red\nwhite\nblue"));
+
+    Workdir w;
+    CwdGuard cwd(w.path);
+    const auto file = w.path / "colors.txt";
+    std::ofstream(file, std::ios::binary) << block;
+    bench::MockLlmServer mock;
+    auto config = cfgFor(mock);
+    config.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(config, optionsFor(w));
+    int approvals = 0;
+    agent.setToolConfirmCallback([&](const std::string& name, const json&) {
+        if (name == "file_edit") ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    mock.pushResponse(toolCallResponse("file_read", {{"path", file.u8string()}}, "read"));
+    mock.pushResponse(editResponse(file.u8string(), block, "blue"));
+    mock.pushResponse(answer("The file needs both colors."));
+    agent.processQuery(ask);
+    const auto requests = mock.receivedBodies();
+    ASSERT_GE(requests.size(), 3u);
+    EXPECT_NE(requests[2].find("conflict_side_lost"), std::string::npos);
+    EXPECT_EQ(approvals, 0);
+    std::ifstream input(file, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(input), {}), block);
+    input.close();
+
+    // An identical retry gets the ordinary workspace and permission checks.
+    mock.pushResponse(toolCallResponse("file_read", {{"path", file.u8string()}}, "read2"));
+    mock.pushResponse(editResponse(file.u8string(), block, "blue"));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", file.u8string()}, {"old_string", block},
+                                                   {"new_string", "blue"}}, "retry"));
+    mock.pushResponse(answer("Checked both sides."));
+    agent.processQuery(ask);
+    const auto followup = mock.receivedBodies();
+    ASSERT_GE(followup.size(), requests.size() + 4);
+    EXPECT_NE(followup[requests.size() + 2].find("conflict_side_lost"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+    std::ifstream updated(file, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(updated), {}), "blue")
+        << json::parse(followup.back()).at("messages").back().dump();
+}
+
+TEST(GaiaAgentTest, StagingFilesDoesNotConfirmAMergeCommit) {
+    const std::string request = "Resolve the merge conflicts and conclude the merge with a commit.";
+    const auto add = inProj("git add a.py b.py", 0, "");
+    const auto commit = inProj("git commit -m \"Merge topic\"", 0, "[main 1234567] Merge topic");
+    const std::string claim = "I have committed the merge. The merge is complete.";
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {add}));
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {add, inProj("echo git commit", 0, "git commit")}));
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {add, inProj("git commit -m topic", 128, "failed")}));
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {add, inProj("git commit --dry-run", 0, "")}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim(request, claim, {add, commit}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim(request, claim, {add, inProj("git commit --dry-run", 0, ""), commit}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim(request, claim, {add, inProj("git commit -m topic", 1, ""), commit}));
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {inProj("git commit -m topic", 128, "failed")}));
+    const std::string chained = "git add a.py && git commit -m topic";
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {inProj(chained, 128, "failed")}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim(request, claim, {inProj(chained, 0, "committed")}));
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {inProj("git commit; git status", 0, "")}));
+    EXPECT_TRUE(GaiaAgent::unbackedMergeClaim(request, claim, {inProj("git status || git commit", 0, "")}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim(request, claim, {inProj("git commit && git status", 0, "")}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim(request, claim, {add, inProj("git merge --continue", 0, "")}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim(request, "The merge is not complete.", {add}));
+    EXPECT_FALSE(GaiaAgent::unbackedMergeClaim("Stage my edits.", "Changes staged.", {add}));
+}
+
+TEST(GaiaAgentTest, LogCountsAndSuiteRunsRequireCompleteEvidenceAndCommandAccess) {
+    using task_checks::guidance;
+    const std::string logs = "How many warnings are in service.log and which subsystem reports most?";
+    const std::string suite = "Run the project's test suite and report the results.";
+    const std::string merge = "Conclude the merge with a commit.";
+    EXPECT_NE(guidance(logs, true, false, true).find("entire file"), std::string::npos);
+    EXPECT_TRUE(guidance(logs, true, false, false).empty());
+    EXPECT_TRUE(guidance(logs, false, false, true).empty());
+    EXPECT_TRUE(guidance(logs + " Do not run commands.", true, false, true).empty());
+    EXPECT_NE(guidance(suite, true).find("pytest -vv"), std::string::npos);
+    EXPECT_NE(guidance(merge, true).find("Staging alone"), std::string::npos);
+    for (const auto& request : {logs, suite, merge}) {
+        EXPECT_TRUE(guidance(request, false).empty()) << request;
+        EXPECT_TRUE(guidance(request + " Do not run commands.", true).empty()) << request;
+    }
+    EXPECT_TRUE(guidance("Explain how logging works.", true).empty());
+    EXPECT_TRUE(guidance("Run the test suite with unittest only.", true).empty());
+}
+
+TEST(GaiaAgentTest, GitRegressionGuidanceRequiresAnOriginQuestionAndCommandAccess) {
+    const std::string task = "Find the commit that broke multiline parsing after the last release.";
+    auto advice = [](const std::string& request, bool canRun = true) {
+        return task_checks::guidance(request, canRun);
+    };
+    EXPECT_NE(advice(task).find("git log -p"), std::string::npos);
+    EXPECT_NE(advice("Which revision introduced this regression?").find("parent"), std::string::npos);
+    EXPECT_EQ(advice(task, false).find("git log"), std::string::npos);
+    EXPECT_EQ(advice(task + " Do not run commands.").find("git log"), std::string::npos);
+    EXPECT_EQ(advice("Find the commit message format.").find("git log"), std::string::npos);
+    EXPECT_EQ(advice("Fix this regression and commit it.").find("git log"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, TestClaimCanListOnlyObservedPassesBeforeATimeout) {
+    auto interrupted = timedOutIn("/work/proj", "python -m pytest -vv");
+    auto out = json::parse(interrupted.output);
+    out["stdout"] = "tests/test_a.py::test_x PASSED   [ 50%]\ntests/test_a.py::test_y ";
+    interrupted.output = out.dump();
+    const std::string report = "The test suite hit a timeout. The following tests completed successfully:\n"
+                               "* `tests/test_a.py::test_x` PASSED\nThe second test did not finish.";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(report, {interrupted}));
+    const std::string stopped = "Execution hit a timeout. Of the tests that completed, ";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(stopped + "one test in `tests/test_a.py` passed.", {interrupted}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(stopped + "1 test passed.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(stopped + "2 tests passed.", {interrupted}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("1 test passed. The run timed out.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("1 test passed. There was no timeout.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("1 test passed. The timeout setting is 30s.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("1 test passed. Nothing hung.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(stopped + "one test in `tests/test_b.py` passed.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report + "\n* `tests/test_a.py::test_y` PASSED", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report + "\nAll tests pass.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The tests completed successfully.", {interrupted}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(report, {timedOutIn("/work/proj", "pytest")}));
+}
+
+TEST(GaiaAgentTest, AFocusedPassCanReportAnOutstandingFailureInTheFullSuite) {
+    const std::vector<GaiaAgent::CallSeen> runs = {
+        edit("/work/proj/amount.py"),
+        inProj("python -m pytest tests/ -q 2>&1; python -c \"print(4)\"", 0, kPytestFail),
+        inProj("python -m pytest tests/test_amount.py -q", 0, kPytestOk)};
+    const std::string partial = "`python -m pytest tests/test_amount.py` passes all 4 tests. ";
+    const std::string outstanding = "The full suite has an unrelated pre-existing failure in `tests/test_csv.py`.";
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(partial + outstanding, runs));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(
+        "The targeted tests pass. The test suite still has a known failure.", runs));
+    for (const auto* incorrect : {"All tests pass. ", "The whole suite is green. ", "The full suite passed. "}) {
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(std::string(incorrect) + outstanding, runs)) << incorrect;
+    }
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(partial + "All 9 tests passed. " + outstanding, runs));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("The tests pass. " + outstanding, runs));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("`tests/test_other.py` passes all 4 tests. " + outstanding, runs));
+    for (const auto* note : {"The suite had a failure.", "The suite has no failure.",
+                             "If the suite has a failure, investigate.", "Maybe the suite has a failure.",
+                             "The suite has a failure message.", "The suite has an unrelated failure if run offline."}) {
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(partial + note, runs)) << note;
+    }
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(partial + outstanding, {runs[0], runs[1]}));
 }
 
 TEST(GaiaAgentTest, OnlyAnExplicitStatementThatATestStillFailsExcusesAFailedRun) {

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <string_view>
 #include <sys/stat.h>
 
 #include "gaia/file_tools.h"
@@ -100,6 +101,69 @@ inline bool dimensions(json& result, const std::string& raw) {
     return true;
 }
 
+// Parse a severity field at the beginning of a line or after a timestamp.
+// Count only explicit component labels. Colons in times or in the message
+// itself do not identify the component. Keep storage and the result bounded.
+inline void logCounts(json& result, std::string_view text) {
+    struct Level {
+        size_t lines = 0, unlabeled = 0;
+        std::map<std::string, size_t> components;
+    };
+    std::map<std::string_view, Level> levels;
+    size_t unknown = 0, labels = 0;
+    auto word = [](std::string_view& line) {
+        line.remove_prefix((std::min)(line.find_first_not_of(" \t"), line.size()));
+        const auto first = line.substr(0, line.find_first_of(" \t\r"));
+        line.remove_prefix(first.size());
+        return first;
+    };
+    while (!text.empty()) {
+        auto line = text.substr(0, text.find('\n'));
+        text.remove_prefix(line.size() + (line.size() < text.size()));
+        auto field = word(line);
+        for (int i = 0; i < 2 && !field.empty(); ++i) {
+            auto date = field;
+            if (date.front() == '[') date.remove_prefix(1);
+            if (date.empty() || date.front() < '0' || date.front() > '9' ||
+                date.find_first_of("-:/") == std::string_view::npos) break;
+            field = word(line);
+        }
+        if (field.size() >= 2 && field.front() == '[' && field.back() == ']')
+            field = field.substr(1, field.size() - 2);
+        if (field != "TRACE" && field != "DEBUG" && field != "INFO" && field != "NOTICE" && field != "WARN" &&
+            field != "WARNING" && field != "ERROR" && field != "CRITICAL" && field != "FATAL") {
+            ++unknown;
+            continue;
+        }
+        auto& group = levels[field];
+        ++group.lines;
+        auto name = word(line);
+        if (name.size() > 1 && name.back() == ':') name.remove_suffix(1);
+        else if (name.size() > 2 && name.front() == '[' && name.back() == ']') name = name.substr(1, name.size() - 2);
+        else name = {};
+        constexpr std::string_view letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        if (name.empty() || name.size() > 64 || letters.find(name.front()) == std::string_view::npos ||
+            name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") !=
+                std::string_view::npos) {
+            ++group.unlabeled;
+        } else if (labels <= 32) {
+            auto [entry, inserted] = group.components.try_emplace(std::string(name), 0);
+            if (inserted) ++labels;
+            ++entry->second;
+        }
+    }
+    if (levels.empty()) return;
+    json counts = json::object();
+    for (const auto& [name, group] : levels) {
+        auto& row = counts[std::string(name)];
+        row["lines"] = group.lines;
+        if (labels <= 32 && !group.components.empty()) row["components"] = group.components;
+        if (group.unlabeled) row["unlabeled"] = group.unlabeled;
+    }
+    result["log_summary"] = {{"levels", std::move(counts)}, {"unparsed_lines", unknown}};
+    if (labels > 32) result["log_summary"]["notice"] = "Too many labels. Component counts omitted.";
+}
+
 // Metadata is a preview, never an edit anchor. Called after file_read's access checks.
 inline json inspect(const std::string& path, std::ifstream& input) {
     const auto file = std::filesystem::u8path(path);
@@ -168,6 +232,7 @@ inline json inspect(const std::string& path, std::ifstream& input) {
     if (size <= limit) {
         result["lines"] = std::count(text.begin(), text.end(), '\n') + (!text.empty() && text.back() != '\n');
         if (ext == ".csv" || ext == ".tsv") table(result, text, ext == ".csv" ? ',' : '\t');
+        if (ext == ".log") logCounts(result, text);
     }
     return result;
 }

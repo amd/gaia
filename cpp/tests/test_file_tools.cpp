@@ -67,6 +67,44 @@ protected:
 // file_read tests
 // ---------------------------------------------------------------------------
 
+TEST_F(FileToolsTest, FileRead_LogMetadataCountsTheWholeFileAndKeepsTimestampOutOfComponents) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    std::string text;
+    for (int i = 0; i < 1250; ++i) text += "2026-06-02 04:11:32 INFO  api: no ERROR here\r\n";
+    text += "2026-06-02 04:11:33 ERROR queue: timeout\r\n";
+    text += "2026-06-02T04:11:34Z [ERROR] [queue] timeout\n";
+    text += "at worker.py:42\nERROR no label\nWARN api: overload\nERROR mail: failure";
+    const auto file = writeFile("service.LOG", text);
+    const auto result = inspect({{"path", file}, {"metadata", true}});
+    ASSERT_TRUE(result.contains("log_summary")) << result;
+    EXPECT_EQ(result.at("preview_truncated"), true);
+    const auto summary = result.at("log_summary");
+    EXPECT_EQ(summary.at("unparsed_lines"), 1);
+    const auto& levels = summary.at("levels");
+    EXPECT_EQ(levels.at("INFO").at("lines"), 1250);
+    EXPECT_EQ(levels.at("ERROR").at("lines"), 4);
+    EXPECT_EQ(levels.at("ERROR").at("components"), (json{{"queue", 2}, {"mail", 1}}));
+    EXPECT_EQ(levels.at("ERROR").at("unlabeled"), 1);
+    EXPECT_EQ(levels.at("WARN").at("components").at("api"), 1);
+    EXPECT_FALSE(inspect({{"path", file}, {"end_line", 3}}).contains("log_summary"));
+}
+
+TEST_F(FileToolsTest, FileRead_LogMetadataOmitsPartialAndUnboundedComponentCounts) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "WARN task-" + std::to_string(i) + ": slow\n";
+    auto report = inspect({{"path", writeFile("many.log", text)}, {"metadata", true}}).at("log_summary");
+    EXPECT_EQ(report.at("levels").at("WARN").at("lines"), 100);
+    EXPECT_FALSE(report.at("levels").at("WARN").contains("components"));
+    EXPECT_TRUE(report.contains("notice"));
+    const auto huge = writeFile("huge.log", text + std::string(8 * 1024 * 1024, 'a'));
+    const auto result = inspect({{"path", huge}, {"metadata", true}});
+    EXPECT_TRUE(result.contains("notice"));
+    EXPECT_FALSE(result.contains("log_summary"));
+    EXPECT_FALSE(inspect({{"path", writeFile("plain.log", "no ERROR field")}, {"metadata", true}})
+                     .contains("log_summary"));
+}
+
 TEST_F(FileToolsTest, FileRead_MetadataCountsQuotedRecordsAndRespectsAccess) {
     const auto inspect = FileIOTools::fileRead().callback;
     const std::string csv = "\"Name, full\",Qty\r\n\"one\r\nline\",3\r\nX,4\r\n";

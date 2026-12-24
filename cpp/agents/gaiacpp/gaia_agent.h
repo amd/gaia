@@ -529,6 +529,10 @@ public:
     static std::optional<std::string> unbackedChangeClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls);
 
+    /// A merge reported as committed needs more evidence than a successful git add.
+    static std::optional<std::string> unbackedMergeClaim(const std::string& request, const std::string& answer,
+                                                          const std::vector<CallSeen>& calls);
+
     /// The answer tells the user something was kept in memory ("I have remembered that…",
     /// "Noted."), with no denial in the same sentence.
     static bool claimsMemorySave(const std::string& answer);
