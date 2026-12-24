@@ -92,7 +92,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         // Read per call: the model, and with it the feature tier, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
             const AgentConfig now = this->config();
-            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
+            std::vector<std::string> needs = skill.gaia.toolsRequired;
+            if (hasBrowserPane()) needs.erase(std::remove(needs.begin(), needs.end(), "browser_open"), needs.end());
+            return skillUnavailableReason(skill.name, needs, now.modelId,
                                           now.compactFeatures(), !options_.imageModel.empty());
         });
     }
@@ -1643,6 +1645,8 @@ bool GaiaAgent::hasMailTool() const {
     return false;
 }
 
+bool GaiaAgent::hasBrowserPane() const { return tools().hasTool("browser_open") && tools().isEnabled("browser_open"); }
+
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
     if (!options_.stepList) return "";
@@ -1778,7 +1782,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 : std::string()) +
            unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
-                                     hasMailTool()) +
+                                     hasMailTool(), hasBrowserPane()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
