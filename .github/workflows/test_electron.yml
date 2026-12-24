@@ -316,6 +316,14 @@ jobs:
             node --test tests/electron/sigterm-electron.test.mjs
           fi
 
+      - name: A hidden agent cursor lets the page rest
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/cursor-idle-electron.test.mjs
+          else
+            node --test tests/electron/cursor-idle-electron.test.mjs
+          fi
+
       - name: The zoom outlives a restart on another port
         run: |
           if [ "${RUNNER_OS}" = Linux ]; then
