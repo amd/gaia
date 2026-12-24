@@ -10735,6 +10735,9 @@ for (const locale of ['ar', 'en']) {
         await expect(page.locator('.perm-card-title')).toBeVisible();
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
+        // Even reduced motion renders the first, translated frame of notifSlideIn.
+        // Wait for the panel itself, not the scroll timelines on its descendants.
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
