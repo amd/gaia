@@ -8687,64 +8687,41 @@ def _bootstrap_chat():
 
 # ---- Bootstrap: LLM-assisted profile inference ----
 
-_INFER_PROMPT = """\
-You are analyzing a user's computing environment to generate personalized profile insights.
-
-Based on the data below, generate 5-10 concise profile facts about this user. Focus on:
-- Professional role or domain (e.g. software developer, data scientist, designer)
-- Key technologies, languages, and tools they regularly use
-- Technical interests and areas of focus
-- Non-technical interests or hobbies (if clearly evident)
-
-Raw data:
-{sections}
-
-Respond with a JSON array of insight objects. Each object must have:
-  "content"    - A clear, specific fact about the user (1 sentence, ≤120 chars)
-  "confidence" - Float 0.0–1.0 (how confident you are, given the evidence)
-  "domain"     - One of: "work", "technical", "personal", "general"
-
-Rules:
-- Only state what the data clearly supports — do not guess.
-- Skip generic facts that apply to almost everyone.
-- Return ONLY the JSON array, no other text, no markdown fences.
-
-Example output:
-[
-  {{"content": "Primarily a Python developer with strong AI/ML focus", "confidence": 0.9, "domain": "work"}},
-  {{"content": "Regularly contributes to open-source projects on GitHub", "confidence": 0.8, "domain": "technical"}}
-]"""
-
 _INFER_REFRESH_DAYS = 30  # Re-run LLM inference after this many days
 
 
-def _collect_signal(source_key: str, scanner):
-    """Run `scanner` unless this platform has no branch for `source_key`.
+def _scanner_failure(source_key: str, exc: Exception) -> str:
+    return f"  '{source_key}' scan failed, continuing without it: {exc}"
 
-    Applies the same platform gate as ``scan_all``, which a direct scanner call
-    bypasses — otherwise an unsupported source is indistinguishable from a user
-    who genuinely has nothing to find.
 
-    Args:
-        source_key: A discovery source name as used by ``scan_all``.
-        scanner: Zero-argument callable returning the scanner's fact dicts.
+def _local_inference_model() -> str:
+    """The local model profile inference runs on; RuntimeError says how to get one."""
+    from gaia.llm.lemonade_launcher import describe_start_hint
+    from gaia.llm.local_model import (
+        LocalModelError,
+        LocalModelNotDownloadedError,
+        LocalModelUncheckedError,
+        local_chat_model,
+    )
 
-    Returns:
-        The scanner's fact dicts, or [] after printing why there are none.
-    """
-    from gaia.agents.base.discovery import covered_by_twin, unsupported_reason
-
-    if covered_by_twin(source_key):
-        return []
-    reason = unsupported_reason(source_key)
-    if reason:
-        print(f"\n  Skipped: {reason}")
-        return []
     try:
-        return scanner()
-    except Exception as e:
-        print(f"\n  '{source_key}' scan failed, continuing without it: {e}")
-        return []
+        return local_chat_model()
+    except LocalModelUncheckedError as e:
+        raise RuntimeError(
+            f"Profile inference runs only on a local model, and {e} ({e.__cause__}).\n"
+            f"  Make sure Lemonade Server is running. {describe_start_hint().instruction}"
+        ) from e
+    except LocalModelNotDownloadedError as e:
+        raise RuntimeError(
+            f"Profile inference runs only on a local model, and {e}.\n"
+            "  Run `gaia init` to download a chat model, then try again."
+        ) from e
+    except LocalModelError as e:
+        raise RuntimeError(
+            f"Profile inference runs only on a local model, and {e}.\n"
+            "  Choose a local one with `gaia config set default_model <model>`, "
+            "then try again."
+        ) from e
 
 
 def _bootstrap_infer():
@@ -8762,6 +8739,7 @@ def _bootstrap_infer():
         parse_inferred_insights,
     )
     from gaia.agents.base.memory_store import MemoryStore
+    from gaia.agents.base.profile_inference import build_prompt, collect_sections
 
     print("\n=== GAIA Memory — AI Profile Inference ===")
     print(
@@ -8810,6 +8788,9 @@ def _bootstrap_infer():
         # did not, or a broken store looks like "no facts yet".
         print(f"  Could not check for existing inferred facts: {e}")
 
+    # Before anything is read: a missing model would be downloaded on first use.
+    model = _local_inference_model()
+
     # Explicit consent for browser history access
     try:
         consent = input("  Read browser history for inference? [Y/n]: ").strip().lower()
@@ -8818,100 +8799,37 @@ def _bootstrap_infer():
         return
     use_browser = consent != "n"
 
-    print("\n  Collecting data...", end="", flush=True)
+    print("\n  Collecting data...")
     try:
         discovery = SystemDiscovery()
     except Exception as e:
         raise RuntimeError(f"Error initializing system discovery: {e}") from e
 
-    # --- Collect raw signals ---
     sections: list[str] = []
-
-    # 1. Browser history (top domains, visit counts)
-    if use_browser:
-        browser_results = _collect_signal(
-            "browser_history", lambda: discovery.scan_browser_history(days=30)
-        )
-        if browser_results:
-            # content is "Frequently visited: domain.com (N visits)"
-            lines = [f"  {item['content']}" for item in browser_results[:40]]
-            sections.append(
-                "BROWSER HISTORY (top domains, last 30 days):\n" + "\n".join(lines)
-            )
-
-    # 2. Installed applications
-    app_results = _collect_signal("installed_apps", discovery.scan_installed_apps)
-    apps = [
-        item["content"][len("Installed app: ") :].strip()
-        for item in app_results
-        if item.get("content", "").startswith("Installed app: ")
-    ]
-    if apps:
-        sections.append("INSTALLED APPS:\n  " + ", ".join(apps))
-
-    # 3. Git identity (name / employer domain — not raw email)
-    git_results = _collect_signal("git_identity", discovery.scan_git_identity)
-    git_lines = [
-        f"  {item['content']}"
-        for item in git_results
-        if not item.get("sensitive") and item.get("content")
-    ]
-    if git_lines:
-        sections.append("GIT IDENTITY:\n" + "\n".join(git_lines))
-
-    # 4. Project languages / manifests (non-sensitive)
-    manifest_results = _collect_signal(
-        "project_manifests", discovery.scan_project_manifests
-    )
-    manifest_lines = [
-        f"  {item['content']}"
-        for item in manifest_results[:10]
-        if not item.get("sensitive") and item.get("content")
-    ]
-    if manifest_lines:
-        sections.append("PROJECT MANIFESTS (sample):\n" + "\n".join(manifest_lines))
-
-    # 5. App launch frequency — covers consumer apps like Spotify and Outlook
-    usage_results = _collect_signal(
-        "windows_userassist", discovery.scan_windows_userassist
-    ) + _collect_signal("macos_app_usage", discovery.scan_macos_app_usage)
-    if usage_results:
-        lines = [f"  {item['content']}" for item in usage_results[:20]]
-        sections.append(
-            "FREQUENTLY LAUNCHED APPS (actual usage frequency):\n" + "\n".join(lines)
-        )
-
-    # 6. Recent file type patterns
-    filetype_results = _collect_signal(
-        "recent_file_types", discovery.scan_recent_file_types
-    )
-    if filetype_results:
-        lines = [f"  {item['content']}" for item in filetype_results]
-        sections.append("RECENT FILE TYPES (work patterns):\n" + "\n".join(lines))
-
-    # 7. Gaming and media
-    gaming_results = _collect_signal(
-        "gaming_and_media", discovery.scan_gaming_and_media
-    )
-    if gaming_results:
-        lines = [f"  {item['content']}" for item in gaming_results]
-        sections.append("GAMING AND MEDIA:\n" + "\n".join(lines))
-
-    print(" done.")
+    # Personal files stay out: nothing here asks before reading them.
+    for line in collect_sections(
+        discovery,
+        sections,
+        include_browser=use_browser,
+        include_personal_files=False,
+        on_failure=_scanner_failure,
+    ):
+        print(f"  {line}")
 
     if not sections:
         print("\n  No data collected for inference.  Nothing to process.")
         return
 
     # --- Build and send LLM prompt ---
-    prompt_sections = "\n\n".join(sections)
-    prompt = _INFER_PROMPT.format(sections=prompt_sections)
+    prompt = build_prompt(sections)
 
     print(
-        "  Calling local LLM for insights (this may take ~30s)...", end="", flush=True
+        f"  Calling local LLM ({model}) for insights (this may take ~30s)...",
+        end="",
+        flush=True,
     )
     try:
-        llm = create_client()
+        llm = create_client(model=model)
         raw_response = llm.chat(
             [{"role": "user", "content": prompt}],
             temperature=0.2,
