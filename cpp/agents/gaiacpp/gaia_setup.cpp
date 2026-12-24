@@ -101,6 +101,21 @@ std::string stringSetting(const json& cfg, const char* key, const fs::path& path
     return gaia::detail::trim(cfg[key].get<std::string>());
 }
 
+// Cloud models their provider is removing, and what takes over: RETIRED_MODELS in
+// src/gaia/llm/retired_models.py, pinned by tests/unit/test_retired_models.py.
+constexpr std::pair<const char*, const char*> kRetiredModels[] = {
+    {"fireworks.deepseek-v4p1-flash", "fireworks.deepseek-v4p1-flash-1214"},
+};
+
+std::string replacementModel(const std::string& model) {
+    const std::string path = "fireworks.accounts/fireworks/models/";
+    const std::string key = model.rfind(path, 0) == 0 ? "fireworks." + model.substr(path.size()) : model;
+    for (const auto& [old, next] : kRetiredModels) {
+        if (key == old) return next;
+    }
+    return model;
+}
+
 // A bare origin gains /api/v1; an explicit path is kept (normalize_external_url).
 std::string withApiPath(std::string url) {
     url = gaia::detail::trim(url);
@@ -111,6 +126,67 @@ std::string withApiPath(std::string url) {
 }
 
 std::string portUrl(int port) { return "http://localhost:" + std::to_string(port) + "/api/v1"; }
+
+// The smallest window GAIA offers for a model it has no entry for (context_choice.UNREGISTERED_MIN_CTX).
+constexpr int kUnlistedMinWindow = 32768;
+
+// `value` as a positive int, or 0.
+int positiveInt(const json& j, const char* key) {
+    const auto it = j.find(key);
+    if (it == j.end() || !it->is_number_integer()) return 0;
+    const long long n = it->get<long long>();
+    return n > 0 && n <= (std::numeric_limits<int>::max)() ? static_cast<int>(n) : 0;
+}
+
+// GAIA_CTX_SIZE, or 0 when unset.
+int pinnedWindow() {
+    const std::string text = gaia::detail::trim(gaia::setting(Setting::GaiaCtxSize));
+    if (text.empty()) return 0;
+    size_t used = 0;
+    int n = 0;
+    try {
+        n = std::stoi(text, &used);
+    } catch (const std::exception&) {
+        used = 0;  // not a number, or one too large
+    }
+    if (used != text.size() || n <= 0) {
+        throw std::invalid_argument("GAIA_CTX_SIZE must be a positive whole number of tokens, got '" + text +
+                                    "'. Fix or unset it.");
+    }
+    return n;
+}
+
+// The size saved for `modelId` in config.json's context_sizes, or 0.
+int savedWindow(const std::string& modelId) {
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto sizes = cfg.find("context_sizes");
+    if (sizes == cfg.end()) return 0;
+    if (sizes->is_object()) {
+        for (const auto& [name, size] : sizes->items()) {
+            if (!modelIdsMatch(name, modelId)) continue;
+            if (const int n = positiveInt(*sizes, name.c_str())) return n;
+            throw std::invalid_argument("GAIA's settings at " + path.u8string() + ": the size for " + name +
+                                        " in \"context_sizes\" must be a positive whole number of tokens, got " +
+                                        size.dump() + ". Choose a size for it under Settings > Models.");
+        }
+        return 0;
+    }
+    throw std::invalid_argument("GAIA's settings at " + path.u8string() + ": \"context_sizes\" must map model ids to "
+                                "a number of tokens. Fix it by hand, or delete the key to go back to automatic sizes.");
+}
+
+// What GAIA's probes learned about hosted models, where gaia.llm.gateway keeps it.
+fs::path gatewayFile() {
+    const std::string file = paths::normalize(paths::envValue("GAIA_GATEWAY_FILE"));
+    if (!file.empty()) return fs::u8path(file);
+    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
+        const std::string dir = paths::normalize(paths::envValue(var));
+        if (!dir.empty()) return fs::u8path(dir) / "gateway.json";
+    }
+    const fs::path user = userHome();
+    return user.empty() ? fs::path() : user / ".gaia" / "gateway.json";
+}
 
 int portSetting(const json& j) {
     if (!j.is_object() || !j.contains("port") || !j["port"].is_number_integer()) return 0;
@@ -157,8 +233,13 @@ std::string unreachable(const std::string& url, const ServerOrigin& origin, std:
         case ServerSource::Default:
             return "No model server answered at " + url + " (" + why +
                    "), and GAIA's own model server isn't set up for this user (nothing in " + origin.label +
-                   "). Run `gaia init` to set GAIA up, or pass --base-url (or set LEMONADE_BASE_URL) to a "
-                   "model server that is running.";
+                   (origin.envUrlOverridden
+                        ? "). LEMONADE_BASE_URL was not used: GAIA_LEMONADE_EMBEDDED=1 marks it as GAIA's own "
+                          "export, which follows the server recorded under GAIA_HOME. Unset "
+                          "GAIA_LEMONADE_EMBEDDED to use LEMONADE_BASE_URL, or set GAIA_HOME to the one that "
+                          "started that server."
+                        : "). Run `gaia init` to set GAIA up, or pass --base-url (or set LEMONADE_BASE_URL) to a "
+                          "model server that is running.");
         default:
             return "The model server at " + url + ", set by " + origin.label + ", did not answer (" + why +
                    "). Check that it is running and that the address is right.";
@@ -418,16 +499,7 @@ fs::path gaiaLemonadeDir() {
     return user.empty() ? fs::path() : user / ".gaia" / "lemonade";
 }
 
-fs::path gaiaConfigFile() {
-    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return fs::u8path(file);
-    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(paths::envValue(var));
-        if (!dir.empty()) return fs::u8path(dir) / "config.json";
-    }
-    const fs::path user = userHome();
-    return user.empty() ? fs::path() : user / ".gaia" / "config.json";
-}
+fs::path gaiaConfigFile() { return paths::configFile(); }
 
 bool historyCompactionEnabled() {
     if (const std::optional<bool> forced = history_summary::envOverride()) return *forced;
@@ -454,7 +526,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
     const json cfg = readJsonObject(path);
     const auto levels = cfg.find("thinking_levels");
     if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
-    const std::string fix = " Choose a thinking level under Settings > Agent, or remove \"thinking_levels\" "
+    const std::string fix = " Choose a thinking level under Settings > Models, or remove \"thinking_levels\" "
                             "from the file.";
     if (!levels->is_object()) {
         throw std::runtime_error("GAIA's settings at " + path.u8string() +
@@ -474,11 +546,74 @@ std::string savedThinkingLevel(const std::string& modelId) {
             for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
             throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
                                      "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
-                                     "). Reset it, or choose another level, in Settings > Agent.");
+                                     "). Reset it, or choose another level, in Settings > Models.");
         }
         return chosen;
     }
     return "";
+}
+
+std::string savedCloudEffort(const std::string& modelId) {
+    const fs::path path = gaiaConfigFile();
+    const json cfg = readJsonObject(path);
+    const auto value = cfg.find("cloud_reasoning_effort");
+    if (value == cfg.end()) return "";
+    const std::string effort =
+        value->is_string() ? gaia::detail::lowerAscii(gaia::detail::trim(value->get<std::string>())) : "";
+    if (effort == "off") return "";
+    if (effort != "low" && effort != "medium" && effort != "high") {
+        throw std::invalid_argument("GAIA's settings at " + path.u8string() +
+                                    ": \"cloud_reasoning_effort\" must be one of off, low, medium, high, got " +
+                                    value->dump() + ". Run `gaia config set cloud_reasoning_effort off` to restore "
+                                    "the default.");
+    }
+    const json gateway = readJsonObject(gatewayFile());
+    const auto plain = gateway.find("no_reasoning_models");
+    if (plain != gateway.end() && plain->is_array() &&
+        std::find(plain->begin(), plain->end(), json(modelId)) != plain->end()) {
+        return "";
+    }
+    return effort;
+}
+
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted) {
+    cfg.reasoningEffort = savedThinkingLevel(cfg.modelId);
+    cfg.reasoningEffortOptional = false;
+    if (!cfg.reasoningEffort.empty()) return;
+    const std::string effort = savedCloudEffort(cfg.modelId);
+    if (effort.empty() || !hosted()) return;
+    cfg.reasoningEffort = effort;
+    cfg.reasoningEffortOptional = true;
+}
+
+int localWindowFor(LemonadeClient& client, const std::string& modelId, int automatic) {
+    const int listedFloor = knownMinContext(modelId);
+    const int floor = listedFloor > 0 ? listedFloor : kUnlistedMinWindow;
+    int chosen = pinnedWindow();
+    const bool pinned = chosen > 0;
+    if (!pinned) {
+        chosen = savedWindow(modelId);
+        if (chosen == 0) {
+            const int cap = savedContextCap();
+            return cap > 0 ? (std::min)(automatic, (std::max)(cap, floor)) : automatic;
+        }
+    }
+    const std::optional<json> entry = catalogEntry(client, modelId);
+    const bool listed = entry && entry->is_object();
+    if (listed && entry->value("recipe", "") == "cloud") return automatic;
+    if (!pinned && chosen < floor) {
+        throw std::invalid_argument("The context size chosen for " + modelId + " (" + std::to_string(chosen) +
+                                    " tokens) is below its " + std::to_string(floor) +
+                                    "-token minimum. Choose another size, or Automatic, in Settings > Models.");
+    }
+    const int trained = listed ? positiveInt(*entry, "max_context_window") : 0;
+    if (trained > 0 && chosen > trained) {
+        std::cerr << "gaiacpp: " << modelId << " was trained for a window of " << trained << " tokens, so it runs at "
+                  << "that instead of the " << chosen << (pinned ? " GAIA_CTX_SIZE asks for" : " chosen in Settings")
+                  << ".\n";
+        return trained;
+    }
+    return chosen;
 }
 
 GaiaServer runningGaiaServer() {
@@ -587,6 +722,7 @@ bool daemonStartedServer() {
 
 GaiaServer resolveGaiaServer() {
     GaiaServer s = runningGaiaServer();
+    const bool exported = s.envKeyForeign;
     s.configFile = gaiaConfigFile();
     const json cfg = readJsonObject(s.configFile);
 
@@ -634,6 +770,8 @@ GaiaServer resolveGaiaServer() {
 
     s.baseUrl = kStandardUrl;
     s.origin = {ServerSource::Default, s.lemonadeDir.empty() ? std::string("~/.gaia/lemonade") : s.lemonadeDir.u8string()};
+    s.origin.envUrlOverridden =
+        exported && !gaia::detail::trim(gaia::setting(gaia::Setting::LemonadeBaseUrl)).empty();
     return s;
 }
 
@@ -715,6 +853,14 @@ bool isUsersServer(const std::string& url) {
     return path == (*mine)[3] || path.rfind((*mine)[3] + "/", 0) == 0;
 }
 
+bool isSharedLemonade(const std::string& url, const GaiaServer& running) {
+    // As the client reads it: an address with no path is Lemonade's too.
+    if (!isLemonadeUrl(LemonadeClient(LemonadeClientConfig{url}).baseUrl())) return false;
+    if (running.runningPort <= 0) return true;
+    const auto server = serverIdentity(url);
+    return !server || (*server)[1] != "localhost" || (*server)[2] != std::to_string(running.runningPort);
+}
+
 namespace {
 
 std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
@@ -724,7 +870,7 @@ std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
                                  ": \"hybrid_cheap_model\" is 'hybrid', which would route to itself. "
                                  "Set it to another model id.");
     }
-    return cheap.empty() ? std::string(kHybridCheapModel) : cheap;
+    return cheap.empty() ? std::string(kHybridCheapModel) : replacementModel(cheap);
 }
 
 }  // namespace
@@ -746,7 +892,7 @@ std::string resolveGaiaModel(ModelOrder order) {
         if (isHybridModel(model)) model = resolveHybridInConfig(cfg, path);
         // Lemonade can't run a Claude id (resolve_local_chat_model skips it too).
         if (model.empty() || model.rfind("claude-", 0) == 0) continue;
-        return model;
+        return replacementModel(model);
     }
     return kGaiaFallbackModel;
 }

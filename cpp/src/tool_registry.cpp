@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_registry.h"
+#include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
@@ -511,12 +512,16 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
+            const auto put = [&](const json& shown) {
+                return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
+                                     : confirmCallback_(resolvedName, shown);
+            };
             if (!preApproved && riskNote.empty()) {
-                decision = confirmCallback_(resolvedName, effectiveArgs);
+                decision = put(effectiveArgs);
             } else if (!preApproved) {
                 json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
                 shown["_risk_note"] = riskNote;
-                decision = confirmCallback_(resolvedName, shown);
+                decision = put(shown);
                 // A grant can't cover what a later call will carry.
                 if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
             }
@@ -548,6 +553,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 4. Execute
     try {
         const ChildEnvScope marked(toolChildEnv_);
+        const FileChangeScope recorded(changeRecorder_);
         if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {

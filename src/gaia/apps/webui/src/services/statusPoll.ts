@@ -41,6 +41,11 @@ export function isStarting(status: SystemStatus | null | undefined): boolean {
     return status.init_tasks.some((t) => t.status === 'pending' || t.status === 'running');
 }
 
+/** GAIA is starting, or this window has yet to hear whether it is: hold messages until it is up. */
+export function mayBeStarting(s: { awaitingStatus: boolean; systemStatus: SystemStatus | null }): boolean {
+    return s.awaitingStatus || isStarting(s.systemStatus);
+}
+
 export function modelServerHealth(status: SystemStatus): ModelServerHealth {
     if (status.lemonade_running) return 'up';
     return status.lemonade_error ? 'unresponsive' : 'down';

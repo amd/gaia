@@ -210,6 +210,21 @@ def test_ensure_ready_reports_a_stalled_server_as_busy(isolated_home, stalled):
     assert not LemonadeManager.is_initialized()
 
 
+def test_ensure_ready_keeps_the_busy_notice_until_the_next_check(
+    isolated_home, stalled, fake
+):
+    """`gaia -p` reads the notice to skip the vision checks on a busy server."""
+    LemonadeManager.ensure_ready(
+        base_url=stalled.base_url, model=MODEL, min_context_size=32768, preload=False
+    )
+    assert "is busy" in LemonadeManager.busy_notice()
+    with patch("gaia.llm.lemonade_manager.check_lemonade_version"):
+        LemonadeManager.ensure_ready(
+            base_url=fake.base_url, model=MODEL, min_context_size=32768, preload=False
+        )
+    assert LemonadeManager.busy_notice() is None
+
+
 def test_get_status_flags_busy_not_down(isolated_home, stalled):
     client = lc.LemonadeClient(base_url=stalled.base_url, verbose=False)
     started = time.monotonic()

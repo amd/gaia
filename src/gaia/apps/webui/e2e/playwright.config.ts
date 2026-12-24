@@ -62,6 +62,8 @@ export default defineConfig<JourneyOptions>({
                   command: `"${python}" -m http.server ${HUB_MIRROR_PORT} --bind 127.0.0.1 --directory "${HUB_MIRROR}"`,
                   url: `http://127.0.0.1:${HUB_MIRROR_PORT}/index.json`,
                   reuseExistingServer: false,
+                  // A busy macOS runner has taken over a minute to start it.
+                  timeout: 240_000,
                   stdout: 'ignore',
               }
             : undefined,

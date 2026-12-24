@@ -135,7 +135,19 @@ export function AdvancedSettings() {
             <h2 className="settings-pane-title">{t('settings.section.advanced')}</h2>
             <section className="settings-card" aria-label={t('settings.advanced.status')}>
                 {loading ? (
-                    <p className="loading-text">{t('settings.advanced.checking')}</p>
+                    <>
+                        <p className="visually-hidden" role="status">{t('settings.advanced.checking')}</p>
+                        {/* The rows the answer fills, so nothing below moves when it comes. */}
+                        <div className="status-grid" aria-hidden="true">
+                            {(['settings.advanced.modelServer', 'settings.section.model', 'settings.advanced.disk'] as const).map((label) => (
+                                <div key={label} className="status-row">
+                                    <span className="status-label">{t(label)}</span>
+                                    <span className="status-value is-pending">…</span>
+                                </div>
+                            ))}
+                        </div>
+                        <details className="settings-more is-pending" aria-hidden="true"><summary tabIndex={-1}>{t('settings.advanced.details')}</summary></details>
+                    </>
                 ) : status ? (
                     <>
                         <div className="status-grid">
@@ -146,6 +158,7 @@ export function AdvancedSettings() {
                                     : needsLocalSetup(status) ? t('settings.advanced.notInstalled')
                                     : status.lemonade_error ? t('settings.advanced.unavailable') : t('settings.advanced.notRunning')}
                                 ok={status.lemonade_running}
+                                live
                                 hint={!status.lemonade_running
                                     ? (needsLocalSetup(status) ? t('settings.advanced.notInstalledHint')
                                         : status.lemonade_error ? t('settings.advanced.queryFailed', { reason: status.lemonade_error })
@@ -378,12 +391,13 @@ function capabilitiesText(t: Translate, labels: string[]): string {
     return t.compose((say) => labels.map((l) => (CAPABILITIES[l] ? say(CAPABILITIES[l]) : l)).join(say('mem.listSeparator')));
 }
 
-function StatusRow({ label, value, ok, hint }: { label: string; value: ReactNode; ok: boolean; hint?: string }) {
+/** *live* marks a state, which is green when good; a plain fact takes a colour only when it needs a look. */
+function StatusRow({ label, value, ok, hint, live = false }: { label: string; value: ReactNode; ok: boolean; hint?: string; live?: boolean }) {
     return (
         <div className={`status-row${hint ? ' status-row--has-hint' : ''}`}>
             <span className="status-label">{label}</span>
             <div className="status-value-wrap">
-                <span className={`status-value ${ok ? 'ok' : 'warn'}`}>{value}</span>
+                <span className={`status-value${ok ? (live ? ' ok' : '') : ' warn'}`}>{value}</span>
                 {hint && <span className="status-hint">{hint}</span>}
             </div>
         </div>

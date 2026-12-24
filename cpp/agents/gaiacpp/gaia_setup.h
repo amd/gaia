@@ -8,6 +8,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <stdexcept>
@@ -47,6 +48,7 @@ struct ServerOrigin {
     std::string label;  // e.g. "--base-url", "Settings file /x/config.json"
     std::string keyVar;  // the variable whose key requests carry, "" when none; never the key
     bool gaiaKey = false;  // requests carry GAIA's own server's key
+    bool envUrlOverridden = false;  // GAIA_LEMONADE_EMBEDDED=1 set LEMONADE_BASE_URL aside
 };
 
 /// GAIA's server for this user, and the key its running instance requires.
@@ -78,6 +80,22 @@ bool historyCompactionEnabled();
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);
 
+/// The effort to send the hosted model `modelId` when nothing else names one: `cloud_reasoning_effort`
+/// in GAIA's config.json, or "" when it is off or gateway.json's no_reasoning_models lists the model.
+/// Throws std::invalid_argument on any other value, naming the accepted ones.
+std::string savedCloudEffort(const std::string& modelId);
+
+/// Sets `cfg`'s reasoning effort to the one GAIA saved for its model: the thinking level, else, when
+/// `hosted()`, savedCloudEffort(). For a session with no effort of its own. Throws as those do.
+void applySavedEffort(AgentConfig& cfg, const std::function<bool()>& hosted);
+
+/// The window for the local model `modelId` when no flag, settings file or GAIA_CONTEXT_SIZE set one,
+/// in the Python agent's order: GAIA_CTX_SIZE, the size chosen for it in Settings (`context_sizes`),
+/// then `automatic`, which `max_context_tokens` lowers to the model's floor at most. A chosen size is
+/// held to the window `client`'s catalogue says the model was trained for; a model the catalogue says
+/// is hosted keeps `automatic`. Throws std::invalid_argument on a size that can't be used, saying why.
+int localWindowFor(LemonadeClient& client, const std::string& modelId, int automatic);
+
 /// GAIA's running server alone (<GAIA_HOME>/lemonade/state.json, its process
 /// alive): runningPort and runningKey, or 0 and "" when none runs.
 GaiaServer runningGaiaServer();
@@ -107,6 +125,13 @@ struct GaiaServerStartFailed : std::runtime_error {
 /// Python's is_users_server compares them. GAIA never reloads a model there.
 /// Throws when GAIA's config.json can't be read.
 bool isUsersServer(const std::string& url);
+
+/// True when `url` is a Lemonade Server other than `running`, GAIA's own: another app may be using
+/// the models loaded there, so a run of its own neither resizes them nor saves settings on it.
+bool isSharedLemonade(const std::string& url, const GaiaServer& running);
+
+/// The smallest window a run of its own accepts on a shared server before it reloads the model.
+constexpr int kSmallestSharedWindow = 8192;
 
 /// Which of config.json's two models a run starts on.
 enum class ModelOrder {

@@ -54,7 +54,9 @@ def _record(component: str, platform: str, filename: str) -> dict:
         "component": component,
         "platform": platform,
         "filename": filename,
-        "executable": ("gaia-agent" if component == "sidecar" else "gaia-cli")
+        "executable": {"sidecar": "gaia-agent", "tui": "gaia-cli"}.get(
+            component, component
+        )
         + (".exe" if filename.endswith(".exe") else ""),
         "sha256": _sha(body),
         "size": len(body),
@@ -87,6 +89,9 @@ def _run(lock: Path, metas: list[Path], **overrides) -> int:
         "--lock",
         str(lock),
     ]
+    if "gaiacpp_version" in overrides:
+        argv += ["--gaiacpp-version", overrides["gaiacpp_version"]]
+        argv += ["--gaiacpp-base-url", overrides["gaiacpp_base_url"]]
     for m in metas:
         argv += ["--meta", str(m)]
     return gen.main(argv)
@@ -322,3 +327,42 @@ def test_generated_lock_matches_the_npm_clients_expectations(tmp_path):
             assert entry["executable"].endswith(".exe") is is_win
             assert len(entry["sha256"]) == 64
             assert entry["size"] > 0
+
+
+GAIACPP = {
+    "gaiacpp_version": "0.28.1",
+    "gaiacpp_base_url": "https://github.com/amd/gaia/releases/download/v0.28.1",
+}
+
+
+def _gaiacpp_metas(tmp_path: Path) -> list[Path]:
+    return [
+        _write_meta(tmp_path, _record("gaiacpp", p, f))
+        for p, f in gen.GAIACPP_ARTIFACT_NAMES.items()
+    ]
+
+
+def test_gaiacpp_is_pinned_to_the_release_that_attaches_it(tmp_path):
+    lock = _seed_lock(tmp_path)
+    metas = _all_metas(tmp_path) + _gaiacpp_metas(tmp_path)
+    assert _run(lock, metas, **GAIACPP) == 0
+    lane = json.loads(lock.read_text(encoding="utf-8"))["components"]["gaiacpp"]
+    assert lane["componentVersion"] == "0.28.1"
+    assert lane["baseUrl"] == GAIACPP["gaiacpp_base_url"]
+    assert lane["platforms"]["linux-x64"]["sha256"] == _sha("gaiacpp-linux-x64")
+
+
+def test_gaiacpp_hashes_never_move_without_their_version(tmp_path):
+    lock = _seed_lock(tmp_path)
+    before = lock.read_text(encoding="utf-8")
+    with pytest.raises(SystemExit, match="go together"):
+        _run(lock, _all_metas(tmp_path) + _gaiacpp_metas(tmp_path))
+    with pytest.raises(SystemExit, match="go together"):
+        _run(lock, _all_metas(tmp_path), **GAIACPP)
+    assert lock.read_text(encoding="utf-8") == before
+
+
+def test_gaiacpp_names_match_what_the_daemon_downloads():
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    assert gen.GAIACPP_ARTIFACT_NAMES == gaiacpp_fetch.ASSETS

@@ -450,6 +450,7 @@ jobs:
             --max-turns 100
             --model claude-opus-5-5
             --allowedTools Edit,Read,Write,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # Later jobs use only this diff, the summary and the proposals, never the agent's
       # branch or work tree.

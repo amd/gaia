@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string_view>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1274,6 +1275,13 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
     return pages;
 }
 
+// A reader's error text for a locked PDF: pdftotext says "Incorrect password",
+// PDFKit "password-protected", others "Encrypted". All mean the same thing.
+bool looksPasswordProtected(const std::string& readerError) {
+    const std::string text = detail::lowerAscii(readerError);
+    return text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos;
+}
+
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
 std::string builtinPdfText(const std::string& path) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -1286,7 +1294,9 @@ std::string builtinPdfText(const std::string& path) {
         throw std::runtime_error("PDF " + path + " has more than " + std::to_string(kMaxExtractBytes >> 20) +
                                  " MB of text; split it before indexing.");
     } catch (const std::runtime_error& e) {
-        throw std::runtime_error("Can't read PDF " + path + ": " + e.what() + ".");
+        std::string why = e.what();
+        if (!why.empty() && why.back() == '.') why.pop_back();
+        throw std::runtime_error("Can't read PDF " + path + ": " + why + ".");
     }
 }
 
@@ -1411,6 +1421,10 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
             it.disable_recursion_pending();
             continue;
         }
+        if (dir && p.filename() == "snapshots" && isUndoStore(p.u8string())) {
+            it.disable_recursion_pending();
+            continue;
+        }
         const bool skipDir = dir && skipDirs.count(p.filename().string()) != 0;
         if (skipDir || (dir && ignore.isIgnored(p.u8string(), true))) {
             it.disable_recursion_pending();
@@ -1464,7 +1478,7 @@ std::string MissingDocumentReader::remedy(const std::string& file, const std::st
 #else
            "; on Debian or Ubuntu: sudo apt install poppler-utils) and attach the file again, or switch to "
 #endif
-           "Full-featured (gaiapy), which reads PDFs itself (Settings > Agent in the GAIA app, "
+           "Full-featured (gaiapy), which reads PDFs itself (Settings > Models in the GAIA app, "
            "--agent-program gaiapy in the terminal).";
 }
 
@@ -1531,8 +1545,13 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
                                      " MB of text; split it before indexing.");
         }
         if (r.exitCode != 0) {
+            const std::string readerError = r.stderr_output.substr(0, 300);
+            if (looksPasswordProtected(readerError)) {
+                throw std::runtime_error("Can't read PDF " + path + ": " +
+                                         detail::pdfPasswordProtectedMessage());
+            }
             throw std::runtime_error("Can't read PDF " + path + ": " + reader +
-                                     " failed: " + r.stderr_output.substr(0, 300));
+                                     " failed: " + readerError);
         }
         size_t start = 0;
         int page = 1;
@@ -1917,6 +1936,16 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+std::vector<std::string> DocumentIndex::passages(const std::string& path) const {
+    const std::string file = fs::absolute(path).lexically_normal().string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    for (const auto& c : chunks_) {
+        if (c.file == file) out.push_back(c.text);
+    }
+    return out;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
@@ -1939,6 +1968,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         std::error_code ec;
         std::vector<std::string> targets;
         SkippedFiles skipped;
+        if (isUndoStore(path)) {
+            return {{"status", "error"}, {"error", path + " holds GAIA's own copies for undo, which are never indexed."}};
+        }
         if (fs::is_directory(path, ec)) {
             targets = indexableFiles(path, true, &skipped);
         } else {

@@ -231,9 +231,8 @@ describe('ModelSettings provider keys', () => {
             active: LOCAL_ACTIVE,
             lemonade_error: null,
         };
-        // The run-mode cards at the top read the providers first, then the provider tabs.
+        // The run-mode cards and the provider tabs share the one read.
         mockedApi.listProviders
-            .mockResolvedValueOnce(waiting)
             .mockResolvedValueOnce(waiting)
             .mockResolvedValue({ providers: [LOCAL, fireworks({ key_source: 'stored' })], active: LOCAL_ACTIVE, lemonade_error: null });
         const card = await openFireworks();

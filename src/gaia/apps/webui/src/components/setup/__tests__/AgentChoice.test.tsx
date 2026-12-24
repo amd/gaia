@@ -47,13 +47,13 @@ describe('AgentChoice', () => {
         const more = screen.getByRole('button', { name: 'Compare the two' });
         expect(more).toHaveAttribute('aria-expanded', 'false');
         expect(screen.queryByText(/most tested/)).not.toBeVisible();
-        expect(screen.queryByText('You can switch later in Settings › Agent.')).not.toBeVisible();
+        expect(screen.queryByText('You can switch later in Settings › Models › Agent.')).not.toBeVisible();
 
         fireEvent.click(more);
         expect(more).toHaveAttribute('aria-expanded', 'true');
         expect(screen.getByText(/Full-featured \(gaiapy\) has every tool and feature, and is the most tested/)).toBeVisible();
         expect(screen.getByText(/Fast and light \(gaiacpp\) starts in a fraction of a second/)).toBeVisible();
-        expect(screen.getByText('You can switch later in Settings › Agent.')).toBeVisible();
+        expect(screen.getByText('You can switch later in Settings › Models › Agent.')).toBeVisible();
     });
 
     it('lists gaiacpp first as the recommended agent, never as Beta', async () => {
@@ -81,10 +81,9 @@ describe('AgentChoice', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
         const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
         expect(differences).toEqual([
-            "File changes it makes can't be undone from the chat.",
             'Document search matches words, not meaning.',
-            "It can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane.",
-            'The context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
+            "It can't transcribe audio, turn a document into speech, make music or read your mail.",
+            'With a local model, the context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
         ]);
         expect(screen.queryByText(/fewer tools and features/)).not.toBeInTheDocument();
     });

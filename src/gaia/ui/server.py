@@ -32,13 +32,16 @@ from typing import Optional
 from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.convertors import PathConvertor, register_url_convertor
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from gaia.agents.install_hints import agent_wheel_failed_message
 from gaia.client_hangups import quiet_client_hangups
 from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
+from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.ports import AGENT_UI_PORT
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
@@ -221,7 +224,7 @@ def _flagship_missing_message(registry) -> str:
     return (
         "The GAIA agent is not installed, so the scheduled task could not run"
         + (f" (it failed to load: {reason})" if reason else "")
-        + ". Open Settings > Setup and press Run setup again, then re-run the "
+        + ". Open Settings > Models > Setup and press Run setup again, then re-run the "
         "scheduled task."
     )
 
@@ -486,8 +489,8 @@ def create_app(
         try:
             harness_router_mod.settle(free_models=False)
         except (GaiaConfigError, ValueError) as e:
-            # Settings › Features reports the same error where it can be fixed.
-            logger.error("Could not apply Settings › Features at startup: %s", e)
+            # Settings › Abilities reports the same error where it can be fixed.
+            logger.error("Could not apply Settings › Abilities at startup: %s", e)
 
         # ── Boot-time initialization via DispatchQueue ──────────────────
         # Replaces the previous fire-and-forget asyncio.create_task() calls
@@ -595,6 +598,14 @@ def create_app(
         _sched_timeout = float(os.environ.get("GAIA_SCHEDULE_TIMEOUT", "300"))
         scheduled_runs = _ScheduledRuns(db, _sched_timeout)
 
+        def _tunnel_blocks_runs() -> bool:
+            """Whether a public tunnel is up, which holds back runs nobody watches."""
+            tunnel = getattr(app.state, "tunnel", None)
+            allow_tunnel = os.environ.get(
+                "GAIA_AUTONOMOUS_ALLOW_TUNNEL", ""
+            ).lower() in ("1", "true", "yes")
+            return bool(tunnel and tunnel.active and not allow_tunnel)
+
         async def _schedule_executor(prompt: str) -> str:
             """Execute a scheduled prompt through a fresh GAIA (flagship) agent.
 
@@ -603,11 +614,7 @@ def create_app(
             interactive sessions (SSE/doc plumbing); background runs are
             fresh-context by design.
             """
-            tunnel = getattr(app.state, "tunnel", None)
-            allow_tunnel = os.environ.get(
-                "GAIA_AUTONOMOUS_ALLOW_TUNNEL", ""
-            ).lower() in ("1", "true", "yes")
-            if tunnel and tunnel.active and not allow_tunnel:
+            if _tunnel_blocks_runs():
                 raise RuntimeError(
                     "Scheduled run suspended: public tunnel is active. "
                     "Stop the tunnel or set GAIA_AUTONOMOUS_ALLOW_TUNNEL=1."
@@ -619,6 +626,15 @@ def create_app(
         app.state.scheduler = scheduler
         await scheduler.start()
         logger.info("Task scheduler started (timeout=%ss)", _sched_timeout)
+
+        # What automations have to say reaches the user in the app, with or
+        # without Discord; their prompts run the way scheduled tasks do.
+        from gaia.ui.automation_delivery import AutomationDelivery
+
+        automation_delivery = AutomationDelivery(
+            db, scheduled_runs.run, turns_held=_tunnel_blocks_runs
+        )
+        automation_delivery.start()
 
         # Start document file monitor for auto re-indexing
         monitor = DocumentMonitor(
@@ -697,6 +713,7 @@ def create_app(
         # ngrok is its own process: left running, it keeps the public URL open.
         await tunnel.stop()
         logger.info("Mobile access tunnel stopped")
+        await automation_delivery.stop()
         await scheduler.shutdown()
         logger.info("Task scheduler stopped")
         await agent_loop.stop()
@@ -813,8 +830,39 @@ def create_app(
         logger.error("%s %s: %s", request.method, request.url.path, exc)
         return JSONResponse(status_code=500, content={"detail": str(exc)})
 
+    def _disk_full_response(request: Request, exc: Exception) -> JSONResponse:
+        drive = full_drive(exc)
+        logger.error(
+            "%s %s failed: the disk is full (%s): %s",
+            request.method,
+            request.url.path,
+            drive,
+            exc,
+            exc_info=exc,
+        )
+        return JSONResponse(
+            status_code=507,
+            content={
+                "detail": {
+                    "status": DISK_FULL,
+                    "message": disk_full_message(drive),
+                    "drive": drive,
+                }
+            },
+            media_type="application/json; charset=utf-8",
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exception_handler(request: Request, exc: StarletteHTTPException):
+        # A route may have wrapped the full disk in its own generic error.
+        if is_disk_full(exc):
+            return _disk_full_response(request, exc)
+        return await http_exception_handler(request, exc)
+
     @app.exception_handler(Exception)
     async def _global_exception_handler(request: Request, exc: Exception):
+        if is_disk_full(exc):
+            return _disk_full_response(request, exc)
         logger.error(
             "Unhandled exception on %s %s: %s\n%s",
             request.method,

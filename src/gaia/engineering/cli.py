@@ -45,7 +45,7 @@ def add_parser(subparsers) -> None:
     )
     fix.add_argument(
         "--model",
-        help="The coder's model (default: fireworks.deepseek-v4p1-flash for gaia, "
+        help="The coder's model (default: fireworks.deepseek-v4p1-flash-1214 for gaia, "
         "claude-opus-5-5 for claude-code)",
     )
     fix.add_argument(
@@ -86,7 +86,7 @@ def _fix(args) -> None:
     if not (args.developer_mode or developer_mode.is_requested()):
         raise PermissionError(
             "Fixing GAIA's own code needs developer mode. Turn it on in Settings › "
-            "Developer (or /developer in the terminal UI), or pass --developer-mode."
+            "Advanced (or /developer in the terminal UI), or pass --developer-mode."
         )
     result = coder.start_fix(
         args.problem,

@@ -785,8 +785,7 @@ def _saved_server_key() -> str:
     if key is None:
         raise LemonadeChoiceError(
             "GAIA is not set to use your own Lemonade Server, so there is no "
-            "server to save a yes for. Choose yours under Settings > Agent & "
-            "model, or run `gaia lemonade connect <address>`."
+            "server to save a yes for. Choose yours under Settings > Models, or run `gaia lemonade connect <address>`."
         )
     return key
 

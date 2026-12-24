@@ -13,13 +13,13 @@
 
 import { defineConfig } from '@playwright/test';
 
-const PORT = 5316;
+const PORT = Number(process.env.GAIA_VISUAL_PORT ?? 5316);
 // Bench a build kept elsewhere (say, main's) against this one without rebuilding.
 const outDir = process.env.PERF_DIST ? ` --outDir "${process.env.PERF_DIST}"` : '';
 
 export default defineConfig({
     testDir: '.',
-    testMatch: 'perf.bench.ts',
+    testMatch: '*.bench.ts',
     outputDir: 'test-results',
     workers: 1,
     fullyParallel: false,

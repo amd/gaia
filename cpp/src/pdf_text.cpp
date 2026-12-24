@@ -19,6 +19,10 @@
 
 namespace gaia::detail {
 
+const char* pdfPasswordProtectedMessage() {
+    return "it is password-protected. Open it in your PDF viewer and save an unlocked copy, then share that. Never guess or try passwords.";
+}
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -606,7 +610,7 @@ public:
             if (!rootOk()) throw std::runtime_error("its structure is damaged (no catalog)");
         }
         if (trailer_.get("Encrypt")) {
-            throw std::runtime_error("it is encrypted or password-protected");
+            throw std::runtime_error(pdfPasswordProtectedMessage());
         }
     }
 

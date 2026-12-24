@@ -71,14 +71,14 @@ describe('a stopped turn with stages', () => {
         expect(document.querySelector('.flow-stages')).toBeNull();
         expect(document.querySelectorAll('.flow-steps-summary')).toHaveLength(1);
         // A calm stop mark, not a check that claims the work finished.
-        expect(document.querySelector('.flow-steps-summary .lucide-circle-stop')).not.toBeNull();
-        expect(document.querySelector('.flow-steps-summary .lucide-circle-check')).toBeNull();
+        expect(document.querySelector('.flow-steps-summary .status-ring.is-stopped')).not.toBeNull();
+        expect(document.querySelector('.flow-steps-summary .status-ring.is-ready')).toBeNull();
     });
 
     it('marks a stopped turn without stages the same way', () => {
         render(<AgentActivity steps={stopped.slice(1)} isActive={false} running={false} keepOpen />);
         expect(document.querySelectorAll('.flow-steps-summary')).toHaveLength(1);
-        expect(document.querySelector('.flow-steps-summary .lucide-circle-stop')).not.toBeNull();
+        expect(document.querySelector('.flow-steps-summary .status-ring.is-stopped')).not.toBeNull();
         expect(document.querySelector('.activity-filter-input')).toBeNull();
     });
 
@@ -86,8 +86,8 @@ describe('a stopped turn with stages', () => {
         render(<AgentActivity steps={stopped} isActive={false} running={false} keepOpen />);
         fireEvent.click(document.querySelector('.flow-steps-summary')!);
         const stage = document.querySelector('.flow-stage.stopped')!;
-        expect(stage.querySelector('.lucide-circle-alert')).toBeNull();
-        expect(stage.querySelector('.plan-icon-stopped')).not.toBeNull();
+        expect(stage.querySelector('.status-ring.is-failed')).toBeNull();
+        expect(stage.querySelector('.status-ring.is-stopped')).not.toBeNull();
         expect(stage.querySelector('button.flow-stage-head')).toHaveAttribute('aria-expanded', 'true');
         expect(stage.querySelectorAll('.flow-tool')).toHaveLength(8);
         expect(document.querySelector('.activity-filter-input')).toBeNull();
@@ -112,6 +112,26 @@ describe('the folded line', () => {
         const searches = [1, 2, 3].map((id) => tool(id, 'search_web', `Searching web: q${id}`, { success: false }));
         expect(stepsSummary(searches, tEn, true)).toBe('Tried searching web 3 times');
         expect(stripIsolates(stepsSummary(searches, translator('ar'), true))).not.toMatch(/فشل/);
+    });
+
+    it('counts only the files that were really written', () => {
+        const write = (id: number, opts: Partial<AgentStep> = {}) => tool(id, 'write_file', `Writing file: f${id}.py`, opts);
+        const cutOff = { success: undefined, result: undefined };
+        const failed = [1, 2, 3, 4].map((id) => write(id, { success: false }));
+        expect(stepsSummary([...failed, write(5)])).toBe('Wrote 1 file, 4 failed');
+        // The prompt it waited on died with the backend: it has no outcome, and no file.
+        expect(stepsSummary([...failed, write(5, cutOff)])).toBe("Writing file failed 4 times, writing file didn't finish");
+        expect(stepsSummary([write(1), write(2, { success: false, timedOut: true }), write(3, { success: false, declined: true })]))
+            .toBe('Wrote 1 file, a step timed out, you declined a step');
+        // One file, refused once and then saved twice.
+        const again = { narration: 'Writing file: a.py' };
+        expect(stepsSummary([write(1, { ...again, success: false }), write(2, again), write(3, again)])).toBe('Wrote file 2 times, 1 failed');
+    });
+
+    it('says a save that was cut off did not finish', () => {
+        const row = tool(1, 'write_file', 'Writing file: a.py', { success: undefined, result: undefined });
+        expect(toolRowText(row)).toBe("Writing file: a.py didn't finish");
+        expect(toolRowText({ ...row, active: true })).toBe('Writing file: a.py');
     });
 
     it('wears a check when its steps went fine', () => {

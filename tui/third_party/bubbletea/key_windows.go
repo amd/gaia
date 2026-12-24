@@ -30,8 +30,8 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 		if err != nil {
 			return err
 		}
+		var msgs []Msg // GAIA patch: gathered for the whole read, so a paste can be joined
 		for _, event := range events {
-			var msgs []Msg
 			switch e := event.Unwrap().(type) {
 			case coninput.KeyEventRecord:
 				if !e.KeyDown || e.VirtualKeyCode == coninput.VK_SHIFT {
@@ -74,18 +74,18 @@ func readConInputs(ctx context.Context, msgsch chan<- Msg, con *conInputReader) 
 			default: // unknown event
 				continue
 			}
+		}
 
-			// Send all messages to the channel
-			for _, msg := range msgs {
-				select {
-				case msgsch <- msg:
-				case <-ctx.Done():
-					err := ctx.Err()
-					if err != nil {
-						return fmt.Errorf("coninput context error: %w", err)
-					}
-					return nil
+		// Send all messages to the channel
+		for _, msg := range JoinTypedRuns(msgs) { // GAIA patch
+			select {
+			case msgsch <- msg:
+			case <-ctx.Done():
+				err := ctx.Err()
+				if err != nil {
+					return fmt.Errorf("coninput context error: %w", err)
 				}
+				return nil
 			}
 		}
 	}
@@ -121,6 +121,10 @@ func intToUint32OrDie(i int) uint32 {
 func peekConsInput(con *conInputReader) ([]coninput.InputRecord, error) {
 	for {
 		events, err := coninput.PeekNConsoleInputs(con.conin, 16)
+		if err == nil && len(events) == 16 {
+			// GAIA patch: more is waiting, most likely a paste. Take it in one read.
+			events, err = coninput.PeekNConsoleInputs(con.conin, 2048)
+		}
 		if con.isCanceled() {
 			return events, cancelreader.ErrCanceled
 		}

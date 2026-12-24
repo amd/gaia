@@ -19,7 +19,6 @@ export const RUNTIMES: Array<[recipe: string, name: string]> = [
     ['kokoro', 'Kokoro'],
     ['sd-cpp', 'stable-diffusion.cpp'],
 ];
-export const CHAT_RUNTIMES = new Set(['llamacpp', 'flm']);
 
 export type Backend = NonNullable<SetupPlan['backends']>[number];
 

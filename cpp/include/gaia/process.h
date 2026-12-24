@@ -302,6 +302,11 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+/// `command` with each unquoted redirection to cmd.exe's null device (`2>nul`, `>NUL:`, `<\\.\NUL`)
+/// pointed at /dev/null instead. A ShellSession on Windows applies it before a POSIX shell runs a
+/// command, since to bash `nul` is a file name. Quoted text and heredoc bodies are left alone.
+GAIA_API std::string rewriteCmdNullRedirects(const std::string& command);
+
 /// Windows: the home folder a ShellSession gives a POSIX shell when HOME is not set, chosen as
 /// Git Bash chooses it: HOMEDRIVE and HOMEPATH when that folder exists, else USERPROFILE. Forward
 /// slashes. "" when HOME is set or neither folder exists, and always "" off Windows.
@@ -314,6 +319,14 @@ GAIA_API std::string findProgramOnPath(const std::string& program);
 
 /// Every match findProgramOnPath would consider, in PATH order (one per folder). Empty off Windows.
 GAIA_API std::vector<std::string> findProgramsOnPath(const std::string& program);
+
+/// Whether `path` is one of macOS's /usr/bin placeholders (git, python3, clang…) on a Mac
+/// without the developer tools, where running it opens Apple's "install the tools" dialog
+/// instead. Pure, so every platform tests it; appleToolStub() asks the running Mac.
+GAIA_API bool isAppleToolStub(const std::string& path, bool developerToolsPresent);
+
+/// isAppleToolStub for this Mac, asking `xcode-select -p` once. Always false off macOS.
+GAIA_API bool appleToolStub(const std::string& path);
 
 /// Windows: `relative` under the system folder (System32), as UTF-8, e.g. "tar.exe". Throws when
 /// Windows won't report that folder. Always "" off Windows.

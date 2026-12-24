@@ -3,6 +3,7 @@
 
 #include "gaia/workspace.h"
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
 #include "long_option.h"
@@ -12,9 +13,11 @@
 #include "text_util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -29,6 +32,8 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -450,13 +455,22 @@ std::string canonicalOrRaw(const fs::path& p) {
     return (ec ? p : real).u8string();
 }
 
+#ifdef _WIN32
+constexpr const char* kScratchFix = "free some disk space or point TEMP at a folder you can write to.\n";
+#else
+constexpr const char* kScratchFix = "free some disk space or point TMPDIR at a folder you can write to.\n";
+#endif
 }  // namespace
 
 std::string stableScratchDir(const std::string& anchor) {
     constexpr const char* kScratchPrefix = "gaia-scratch-";
     std::error_code ec;
     const fs::path tempRoot = fs::temp_directory_path(ec);
-    if (ec || tempRoot.empty()) return "";
+    if (ec || tempRoot.empty()) {
+        std::cerr << "gaiacpp: no scratch folder, because the system temp folder can't be used ("
+                  << (ec ? ec.message() : "it has no path") << "). Large tool results will be shown clipped; " << kScratchFix;
+        return "";
+    }
 
 #ifdef _WIN32
     const std::string owner = getEnvVar("USERNAME");
@@ -511,13 +525,17 @@ std::string stableScratchDir(const std::string& anchor) {
     }
 #endif
     std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
-              << ") and no fallback scratch directory could be created\n";
+              << ") and no fallback scratch directory could be created. Large tool results will be shown clipped; "
+              << kScratchFix;
     return "";
 }
 
 namespace {
 
 constexpr const char* kScratchDirPrefix = "gaia-scratch-";
+constexpr std::chrono::hours kScratchStaleAfter{24};
+// Well under kScratchStaleAfter, so a folder in use never looks stale.
+constexpr std::chrono::hours kScratchHeartbeat{1};
 
 std::mutex& scratchMu() {
     static std::mutex mu;
@@ -536,9 +554,40 @@ bool isScratchFolderName(const fs::path& dir) {
     return dir.filename().u8string().rfind(kScratchDirPrefix, 0) == 0;
 }
 
+// A folder itself, never a link to one.
+bool isRealFolder(const fs::path& path) {
+#ifdef _WIN32
+    // Asked of Windows: not every C++ library tells a junction from a folder.
+    const DWORD attrs = ::GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+           (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+    std::error_code ec;
+    return fs::symlink_status(path, ec).type() == fs::file_type::directory;
+#endif
+}
+
+void setChangedNow(const fs::path& dir, std::error_code& ec) {
+#ifdef _WIN32
+    // MinGW's last_write_time() can't change a folder.
+    const HANDLE h = ::CreateFileW(dir.c_str(), FILE_WRITE_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                   FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    FILETIME now;
+    ::GetSystemTimeAsFileTime(&now);
+    const bool ok = h != INVALID_HANDLE_VALUE && ::SetFileTime(h, nullptr, nullptr, &now);
+    ec = ok ? std::error_code() : std::error_code(static_cast<int>(::GetLastError()), std::system_category());
+    if (h != INVALID_HANDLE_VALUE) ::CloseHandle(h);
+#else
+    fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
+#endif
+}
+
 void touchFolder(const fs::path& dir) {
     std::error_code ec;
-    fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
+    const fs::file_time_type changed = fs::last_write_time(dir, ec);
+    if (!ec && fs::file_time_type::clock::now() - changed < std::chrono::hours(1)) return;  // new, or in use already
+    setChangedNow(dir, ec);
     if (ec) std::cerr << "gaiacpp: could not mark scratch folder " << dir.u8string() << " in use: " << ec.message() << "\n";
 }
 
@@ -554,61 +603,223 @@ fs::file_time_type lastActivity(const fs::path& dir, std::error_code& ec) {
     return newest;
 }
 
-}  // namespace
-
-int sweepStaleScratchDirs(std::chrono::seconds staleAfter) {
-    std::error_code ec;
-    const fs::path tempRoot = fs::temp_directory_path(ec);
-    if (ec || tempRoot.empty()) return 0;
-    const fs::file_time_type cutoff = fs::file_time_type::clock::now() - staleAfter;
-    std::vector<fs::path> candidates;
-    for (fs::directory_iterator it(tempRoot, ec), end; !ec && it != end; it.increment(ec)) {
-        std::error_code stEc;
-        const fs::file_status st = it->symlink_status(stEc);
-        if (!stEc && st.type() == fs::file_type::directory && isScratchFolderName(it->path())) {
-            candidates.push_back(it->path());
+// Deletes @p dir one entry at a time, so @p stop is obeyed within one file. A link goes, never what it names.
+void removeFolder(const fs::path& dir, const std::atomic<bool>& stop, std::error_code& ec) {
+    std::vector<fs::path> entries;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) entries.push_back(it->path());
+    for (const fs::path& entry : entries) {
+        if (ec || stop) return;
+        if (isRealFolder(entry)) {
+            removeFolder(entry, stop, ec);
+        } else {
+            fs::remove(entry, ec);
         }
     }
-    int removed = 0;
+    if (!ec && !stop) fs::remove(dir, ec);
+}
+
+// Renames @p dir, when it is stale and not held here, so nobody can take it up while it is deleted.
+// Returns the new path, or an empty one when the folder stays.
+fs::path claimStaleFolder(const fs::path& dir, fs::file_time_type cutoff, std::error_code& ec) {
+    std::lock_guard<std::mutex> lock(scratchMu());
+    if (scratchHolders().count(spelled(dir))) return {};
+    std::error_code ageEc;
+    const fs::file_time_type last = lastActivity(dir, ageEc);
+    if (ageEc || last > cutoff) return {};
+    std::ostringstream name;
+    name << kScratchDirPrefix << "old-" << std::hex << std::random_device{}() << std::random_device{}();
+    const fs::path claimed = dir.parent_path() / name.str();
+    fs::rename(dir, claimed, ec);
+    if (ec == std::errc::no_such_file_or_directory) ec.clear();  // another process swept it first
+    else if (!ec) return claimed;
+    return {};
+}
+
+ScratchSweep sweepScratchDirs(const fs::path& tempRoot, std::chrono::seconds staleAfter, const std::atomic<bool>& stop) {
+    ScratchSweep sweep;
+    sweep.thread = std::this_thread::get_id();
+    const fs::file_time_type cutoff = fs::file_time_type::clock::now() - staleAfter;
+    std::vector<fs::path> candidates;
+    std::error_code ec;
+    for (fs::directory_iterator it(tempRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        if (stop) return sweep;
+        if (!isScratchFolderName(it->path()) || !isRealFolder(it->path())) continue;
+        // Its own time is one of the times lastActivity() looks at: when that is recent, so is the folder.
+        std::error_code timeEc;
+        const fs::file_time_type changed = it->last_write_time(timeEc);
+        if (!timeEc && changed <= cutoff) candidates.push_back(it->path());
+    }
+    int failed = 0;
+    std::string firstFailure;
     for (const fs::path& dir : candidates) {
-        {
-            std::lock_guard<std::mutex> lock(scratchMu());
-            if (scratchHolders().count(spelled(dir)) || scratchHolders().count(spelled(fs::u8path(canonicalOrRaw(dir))))) {
-                continue;
-            }
-        }
+        if (stop) break;
 #ifndef _WIN32
         struct stat st {};
         if (::lstat(dir.c_str(), &st) != 0 || st.st_uid != ::getuid()) continue;
 #endif
-        std::error_code ageEc;
-        const fs::file_time_type last = lastActivity(dir, ageEc);
-        if (ageEc || last > cutoff) continue;
+        ++sweep.opened;
         std::error_code rmEc;
-        fs::remove_all(dir, rmEc);
+        const fs::path claimed = claimStaleFolder(dir, cutoff, rmEc);
+        if (!claimed.empty()) removeFolder(claimed, stop, rmEc);
         if (rmEc) {
-            std::cerr << "gaiacpp: could not remove stale scratch folder " << dir.u8string() << ": " << rmEc.message()
-                      << "\n";
-        } else {
-            ++removed;
+            if (failed++ == 0) firstFailure = (claimed.empty() ? dir : claimed).u8string() + ": " + rmEc.message();
+        } else if (!claimed.empty() && !stop) {
+            ++sweep.removed;
         }
     }
-    return removed;
+    if (failed > 0) {
+        std::cerr << "gaiacpp: could not remove " + std::to_string(failed) + " stale scratch folder(s), first: " +
+                         firstFailure + "\n";
+    }
+    return sweep;
+}
+
+fs::path scratchTempRoot() {
+    std::error_code ec;
+    const fs::path tempRoot = fs::temp_directory_path(ec);
+    return ec || tempRoot.empty() ? fs::path() : fs::u8path(canonicalOrRaw(tempRoot));
+}
+
+}  // namespace
+
+void touchHeldScratchDirs() {
+    std::vector<fs::path> held;
+    {
+        std::lock_guard<std::mutex> lock(scratchMu());
+        for (const auto& holder : scratchHolders()) held.push_back(fs::u8path(holder.first));
+    }
+    for (const fs::path& dir : held) {
+        if (isRealFolder(dir)) touchFolder(dir);
+    }
+}
+
+namespace {
+
+// The thread that clears stale scratch folders, then keeps the held ones marked in use.
+// Stopped and joined when the process exits.
+class ScratchKeeper {
+public:
+    static ScratchKeeper& instance() {
+        static ScratchKeeper keeper;
+        return keeper;
+    }
+
+    void start(const fs::path& tempRoot) {
+        std::lock_guard<std::mutex> starting(startMu_);
+        stop();
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stop_ = false;
+            swept_ = false;
+        }
+        try {
+            thread_ = std::thread([this, tempRoot] { run(tempRoot); });
+        } catch (const std::system_error& e) {
+            std::lock_guard<std::mutex> lock(mu_);
+            swept_ = true;
+            std::cerr << "gaiacpp: stale scratch folders were not cleared, because no thread could be started: "
+                      << e.what() << "\n";
+        }
+    }
+
+    ScratchSweep wait() {
+        std::unique_lock<std::mutex> lock(mu_);
+        changed_.wait(lock, [this] { return swept_; });
+        return sweep_;
+    }
+
+private:
+    // Built after what the thread uses, so destroyed (and the thread joined) before it.
+    ScratchKeeper() {
+        scratchMu();
+        scratchHolders();
+    }
+    ~ScratchKeeper() { stop(); }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stop_ = true;
+        }
+        changed_.notify_all();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    void run(const fs::path& tempRoot) {
+        ScratchSweep sweep;
+        try {
+            sweep = sweepScratchDirs(tempRoot, kScratchStaleAfter, stop_);
+        } catch (const std::exception& e) {
+            std::cerr << std::string("gaiacpp: clearing stale scratch folders failed: ") + e.what() + "\n";
+        }
+        std::unique_lock<std::mutex> lock(mu_);
+        sweep_ = sweep;
+        swept_ = true;
+        changed_.notify_all();
+        while (!changed_.wait_for(lock, kScratchHeartbeat, [this] { return stop_.load(); })) {
+            lock.unlock();
+            try {
+                touchHeldScratchDirs();
+            } catch (const std::exception& e) {
+                std::cerr << std::string("gaiacpp: could not mark scratch folders in use: ") + e.what() + "\n";
+            }
+            lock.lock();
+        }
+    }
+
+    std::mutex startMu_;
+    std::mutex mu_;
+    std::condition_variable changed_;
+    std::atomic<bool> stop_{false};
+    bool swept_ = true;
+    ScratchSweep sweep_;
+    std::thread thread_;
+};
+
+bool removeScratchDir(const fs::path& path) {
+    // Only ever a folder this code made in temp, whatever the caller passed.
+    if (!isScratchFolderName(path)) return false;
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (ec) {
+        std::cerr << "gaiacpp: could not remove scratch folder " << path.u8string() << ": " << ec.message() << "\n";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+ScratchSweep sweepStaleScratchDirs(std::chrono::seconds staleAfter) {
+    const fs::path tempRoot = scratchTempRoot();
+    if (tempRoot.empty()) return {};
+    return sweepScratchDirs(tempRoot, staleAfter, std::atomic<bool>{false});
+}
+
+ScratchSweep waitForScratchSweep() {
+    const ScratchSweep sweep = ScratchKeeper::instance().wait();
+    std::lock_guard<std::mutex> lock(scratchMu());
+    scratchSwept = false;
+    return sweep;
 }
 
 std::string acquireScratchDir(const std::string& anchor) {
-    const std::string dir = stableScratchDir(anchor);
-    if (dir.empty()) return dir;
-    // A folder in use must not look stale to another process's sweep.
-    touchFolder(fs::u8path(dir));
+    std::string dir;
     bool sweep = false;
     {
+        // Held throughout: the sweep must not take a folder between it being found here and counted as held.
         std::lock_guard<std::mutex> lock(scratchMu());
+        dir = stableScratchDir(anchor);
+        if (dir.empty()) return dir;
+        // A folder in use must not look stale to another process's sweep.
+        touchFolder(fs::u8path(dir));
         ++scratchHolders()[spelled(fs::u8path(dir))];
         sweep = !scratchSwept;
         scratchSwept = true;
     }
-    if (sweep) sweepStaleScratchDirs(std::chrono::hours(24));
+    if (sweep) {
+        if (const fs::path tempRoot = scratchTempRoot(); !tempRoot.empty()) ScratchKeeper::instance().start(tempRoot);
+    }
     return dir;
 }
 
@@ -625,15 +836,16 @@ bool releaseScratchDir(const std::string& dir) {
         }
         if (it != holders.end()) holders.erase(it);
     }
-    // Only ever a folder this code made in temp, whatever the caller passed.
-    if (!isScratchFolderName(path)) return false;
-    std::error_code ec;
-    fs::remove_all(path, ec);
-    if (ec) {
-        std::cerr << "gaiacpp: could not remove scratch folder " << dir << ": " << ec.message() << "\n";
-        return false;
+    return removeScratchDir(path);
+}
+
+void releaseAllScratchDirs() {
+    std::map<std::string, int> held;
+    {
+        std::lock_guard<std::mutex> lock(scratchMu());
+        held.swap(scratchHolders());
     }
-    return true;
+    for (const auto& holder : held) removeScratchDir(fs::u8path(holder.first));
 }
 
 bool ensureScratchDir(const std::string& dir) {
@@ -1027,8 +1239,8 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
     };
     if (written.size() > kMaxCommandBytes) return tooLong(written.size());
 #ifdef _WIN32
-    // cmd.exe expands %NAME% before any program sees the line.
-    const std::string command = posixShell ? written : expandCmdVariables(written);
+    // cmd.exe expands %NAME% before any program sees the line; bash is given nul as /dev/null.
+    const std::string command = posixShell ? rewriteCmdNullRedirects(written) : expandCmdVariables(written);
     if (command.size() > kMaxCommandBytes) return tooLong(command.size());
 #else
     const std::string& command = written;

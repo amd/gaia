@@ -1133,7 +1133,7 @@ def image_box(flm_box, monkeypatch):
 
 
 def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
-    """Settings > Image creation offers them, so Manage downloads must list them."""
+    """Settings > Models > Image creation offers them, so Manage downloads must list them."""
     catalog = sp.build_plan()["catalog"]
     for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
         row = next(e for e in catalog if e["id"] == model_id)
@@ -2114,3 +2114,36 @@ def test_an_undownloaded_large_model_still_needs_free_disk(running):
     assert plan["recommended_model"] != LARGE_DEFAULT_MODEL_NAME
     options = {o["id"]: o for o in plan["options"]}
     assert "disk" in options[LARGE_DEFAULT_MODEL_NAME]["reason"]
+
+
+class _CountedLemonade(_FakeLemonade):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.asked = []
+
+    def health_check(self):
+        self.asked.append("health")
+        return super().health_check()
+
+    def get_system_info(self, timeout=None):
+        self.asked.append("system-info")
+        return super().get_system_info(timeout)
+
+    def list_models(self, show_all=False):
+        self.asked.append(f"models {show_all}")
+        return super().list_models(show_all)
+
+
+def test_a_plan_asks_the_server_for_each_thing_once(monkeypatch):
+    """A busy server takes seconds per answer, and every read delays the page."""
+    fake = _CountedLemonade(BIG_GPU, downloaded=[LARGE_DEFAULT_MODEL_NAME])
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+
+    plan = sp.build_plan(skip_chat_model=False)
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    assert sorted(fake.asked) == ["health", "models True", "system-info"]
+
+    # The next plan reads again: a download may have finished in between.
+    fake.downloaded.add(DEFAULT_MODEL_NAME)
+    again = {m["id"]: m["downloaded"] for m in sp.build_plan()["catalog"]}
+    assert again[DEFAULT_MODEL_NAME] is True

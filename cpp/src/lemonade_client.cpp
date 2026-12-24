@@ -20,13 +20,18 @@
 #include "gaia/local_only.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "hardware_facts.h"
 #include "path_utils.h"
+#include "server_url.h"
 #include "settings.h"
 #include "text_util.h"
 
 namespace gaia {
 
 namespace {
+
+// A load goes ahead without the hardware facts after this long, when none are kept.
+constexpr double kLoadHardwareWaitSec = 4.0;
 
 const json* findObject(const json& parent, const char* key) {
     if (!parent.is_object()) return nullptr;
@@ -203,19 +208,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     return detail::trim(raw->get<std::string>());
 }
 
-std::filesystem::path gaiaConfigPath() {
-    const std::string file = paths::normalize(paths::envValue("GAIA_CONFIG_FILE"));
-    if (!file.empty()) return std::filesystem::u8path(file);
-    for (const char* var : {"GAIA_CONFIG_DIR", "GAIA_HOME"}) {
-        const std::string dir = paths::normalize(paths::envValue(var));
-        if (!dir.empty()) return std::filesystem::u8path(dir) / "config.json";
-    }
-    const std::string def = paths::defaultGaiaHome();
-    return def.empty() ? std::filesystem::path() : std::filesystem::u8path(def) / "config.json";
-}
-
 json readGaiaConfig() {
-    const std::filesystem::path path = gaiaConfigPath();
+    const std::filesystem::path path = paths::configFile();
     std::error_code ec;
     if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
     std::ifstream in(path, std::ios::binary);
@@ -256,50 +250,6 @@ bool fullModelServerOn(const json& cfg) {
         if (word == "light" || word == "balanced") return false;
     }
     return true;
-}
-
-struct ServerIdentity {
-    std::string scheme;
-    std::string host;
-    int         port = 0;
-    std::string path;
-    bool        valid = false;
-};
-
-ServerIdentity parseServerIdentity(const std::string& rawUrl) {
-    ServerIdentity id;
-    std::string s = detail::trim(rawUrl);
-    const auto sep = s.find("://");
-    if (sep == std::string::npos) return id;
-    id.scheme = detail::lowerAscii(s.substr(0, sep));
-    if (id.scheme != "http" && id.scheme != "https") return id;
-    std::string rest = s.substr(sep + 3);
-    const auto slash = rest.find('/');
-    std::string authority = slash == std::string::npos ? rest : rest.substr(0, slash);
-    id.path = slash == std::string::npos ? "" : rest.substr(slash);
-    while (!id.path.empty() && id.path.back() == '/') id.path.pop_back();
-    if (const auto at = authority.rfind('@'); at != std::string::npos) authority = authority.substr(at + 1);
-    const auto bracketEnd = authority.rfind(']');
-    const auto colon = authority.find(':', bracketEnd == std::string::npos ? 0 : bracketEnd);
-    id.port = id.scheme == "https" ? 443 : 80;
-    if (colon != std::string::npos) {
-        id.host = authority.substr(0, colon);
-        try {
-            id.port = std::stoi(authority.substr(colon + 1));
-        } catch (...) {
-            return id;
-        }
-    } else {
-        id.host = authority;
-    }
-    if (id.host.size() >= 2 && id.host.front() == '[' && id.host.back() == ']') {
-        id.host = id.host.substr(1, id.host.size() - 2);
-    }
-    id.host = detail::lowerAscii(id.host);
-    if (id.host.empty()) return id;
-    if (id.host == "127.0.0.1" || id.host == "::1") id.host = "localhost";
-    id.valid = true;
-    return id;
 }
 
 bool isUsersServerUrl(const std::string& baseUrl, const json& cfg) {
@@ -349,12 +299,6 @@ int gpuCountInDevices(const json& devices) {
         }
     }
     return count;
-}
-
-// Mirrors Python _is_local_url(): a Lemonade on this machine.
-bool isLocalServerUrl(const std::string& baseUrl) {
-    const ServerIdentity id = parseServerIdentity(baseUrl);
-    return id.valid && (id.host == "localhost" || id.host == "0.0.0.0" || id.host.rfind("127.", 0) == 0);
 }
 
 const json* findCatalogEntry(const json& catalog, const std::string& modelName) {
@@ -445,12 +389,15 @@ void LemonadeClient::setApiKey(const std::string& key, const std::string& header
     if (!apiKeyHeaderName_.empty()) http_.removeDefaultHeader(apiKeyHeaderName_);
     http_.removeDefaultHeader("Authorization");
     apiKeyHeaderName_.clear();
+    apiKeyHeaderValue_.clear();
     hasApiKey_ = false;
-    http_.setUrlSignIn(key.empty() || header.empty());
+    urlSignIn_ = key.empty() || header.empty();
+    http_.setUrlSignIn(urlSignIn_);
     if (key.empty()) return;
     auto [name, value] = apiKeyHeaderFor(key, header);
     http_.setDefaultHeader(name, value);
     apiKeyHeaderName_ = name;
+    apiKeyHeaderValue_ = value;
     hasApiKey_ = true;
 }
 
@@ -557,7 +504,7 @@ int savedContextCap() {
     const long long v = it->is_number_integer() ? it->get<long long>() : -1;
     if (v == 0) return 0;
     if (v < kMin || v > kMax) {
-        throw std::runtime_error("max_context_tokens in " + gaiaConfigPath().u8string() +
+        throw std::runtime_error("max_context_tokens in " + paths::configFile().u8string() +
                                  " must be 0 (no cap) or a whole number of tokens from 8,192 to 16,777,216, "
                                  "but it is " + it->dump() +
                                  ". Run `gaia config set max_context_tokens 0` to use each model's full window.");
@@ -721,8 +668,17 @@ int LemonadeClient::conversationSlot(const std::string& modelId) {
     // The server did not say: ask again next turn rather than leave the whole chat unpinned.
     if (cap.recipe.empty()) return -1;
     slotModel_ = modelId;
-    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? 0 : -1;
+    slotForModel_ = cap.recipe == "llamacpp" && cap.slots > 1 ? kConversationSlot : -1;
     return slotForModel_;
+}
+
+int LemonadeClient::sideSlot(const std::string& modelId) {
+    if (conversationSlot(modelId) != kConversationSlot) return -1;
+    // Read fresh: llama.cpp holds a request pinned to a slot it lacks forever, and a reload can drop it.
+    const ModelCapacity cap = modelCapacity(modelId);
+    if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
+    slotModel_.clear();
+    return -1;
 }
 
 LemonadeStatus LemonadeClient::getStatus() {
@@ -732,7 +688,6 @@ LemonadeStatus LemonadeClient::getStatus() {
     try {
         LemonadeHealth health = healthCheck();
         status.running     = health.running;
-        status.healthData  = health.raw;
 
         if (health.running) {
             status.contextSize = health.contextSize;
@@ -852,11 +807,6 @@ bool LemonadeClient::checkModelLoaded(const std::string& modelId) {
     return false;
 }
 
-json LemonadeClient::getStats() {
-    std::string body = httpGet("/stats", 10);
-    return parseBoundedJson(body);
-}
-
 json LemonadeClient::getSystemInfo(bool verbose) {
     std::string path = "/system-info";
     if (verbose) path += "?verbose=true";
@@ -864,9 +814,19 @@ json LemonadeClient::getSystemInfo(bool verbose) {
     return parseBoundedJson(body);
 }
 
-json LemonadeClient::setParams(const json& params) {
-    std::string body = httpPost("/params", params.dump(), 30);
-    return parseBoundedJson(body);
+json LemonadeClient::getHardwareInfo(std::optional<double> firstWaitSec) {
+    // The request can outlive this client, so it gets an HTTP client of its own.
+    HttpClientConfig config;
+    config.baseUrl = baseUrl_;
+    config.connectTimeoutSec = 4;
+    config.urlSignIn = urlSignIn_;
+    config.debug = debug_;
+    if (!apiKeyHeaderName_.empty()) config.defaultHeaders[apiKeyHeaderName_] = apiKeyHeaderValue_;
+    const hardware_facts::Fetch fetch = [config](int timeoutSec) {
+        HttpClient http(config);
+        return parseBoundedJson(http.get("/system-info", {}, timeoutSec).body);
+    };
+    return hardware_facts::read(baseUrl_, fetch, firstWaitSec).info;
 }
 
 json LemonadeClient::pullModel(const std::string& modelName, const std::string& checkpoint,
@@ -1090,7 +1050,8 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
         (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
         !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
-            const json info = getSystemInfo();
+            // Offline, Lemonade takes a minute to answer; the model loads fine without the facts.
+            const json info = getHardwareInfo(kLoadHardwareWaitSec);
             std::string effectiveBackend = configuredBackend;
             if (effectiveBackend.empty()) {
                 if (const json* recipes = findObject(info, "recipes")) {
@@ -1110,15 +1071,11 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
             }
         } catch (const HttpError& e) {
             if (e.status() == 401 || e.status() == 403) throw;
-            if (debug_) {
-                std::cerr << "[Lemonade] Could not read /system-info for Vulkan check: "
-                          << e.what() << std::endl;
-            }
+            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+                      << e.what() << std::endl;
         } catch (const std::exception& e) {
-            if (debug_) {
-                std::cerr << "[Lemonade] Could not read /system-info for Vulkan check: "
-                          << e.what() << std::endl;
-            }
+            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+                      << e.what() << std::endl;
         }
     }
 
@@ -1145,6 +1102,15 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     json result = parseBoundedJson(body);
     model_ = modelName; // store on success
     return result;
+}
+
+bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {
+    // Only Lemonade's own API can load a model.
+    if (baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    // A larger loaded window serves the request; reloading would evict another client's model.
+    if (ctxSize == 0 || loadedCtx >= ctxSize) return false;
+    // The user's own server keeps whatever window its owner loaded the model at.
+    return !usersServer_ || (loadedCtx > 0 && loadedCtx < reloadBelowWindow_);
 }
 
 void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize) {
@@ -1184,9 +1150,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         recipeModel_ = effectiveModel;
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
-        // A larger loaded window serves the request; reloading would evict another client's model.
-        // The user's own server keeps whatever window its owner loaded the model at.
-        if (cloud || effectiveCtx == 0 || loadedCtx >= effectiveCtx || usersServer_) {
+        if (cloud || !wouldReload(loadedCtx, effectiveCtx)) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
@@ -1362,7 +1326,16 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     parser.finish();
 
     if (parser.hasError()) {
-        throw std::runtime_error(describeServerError(parser.errorEvent()));
+        const json& event = parser.errorEvent();
+        // A provider's refusal comes as HTTP 200 with its status inside the event: keep it.
+        if (const json* err = findObject(event, "error")) {
+            const auto field = err->find("status_code");
+            const long long status = field != err->end() && field->is_number_integer() ? field->get<long long>() : 0;
+            if (status >= 400 && status < 500) {
+                throw HttpError(describeServerError(event), url, static_cast<int>(status), event.dump());
+            }
+        }
+        throw std::runtime_error(describeServerError(event));
     }
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(
@@ -1389,6 +1362,13 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             "Stream ended before [DONE] while assembling tool_calls — the "
             "arguments are incomplete and must not be executed. Check the "
             "server connection and retry.");
+    }
+    // A proxy whose upstream died can still end the response cleanly.
+    if ((parser.hasTokens() || parser.hasReasoning()) && !parser.finished()) {
+        throw HttpError("POST " + url + " streaming failed: the reply ended with no finish_reason and no [DONE], "
+                            "so the rest of it never arrived. Check the log of the model server, or of any "
+                            "proxy in front of it, then send the message again.",
+                        url, 0, "", false, "", TransportFailure::EndedEarly);
     }
     outToolCalls = parser.toolCalls();
     return rawBytes;

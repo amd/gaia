@@ -57,6 +57,8 @@ describe('buildChatSections', () => {
         const sessions = [
             session('read', { last_run_status: 'done' }),
             session('news', { last_run_status: 'done', unread: true }),
+            session('halted', { last_run_status: 'stopped', unread: true }),
+            session('haltedRead', { last_run_status: 'stopped' }),
             session('bad', { last_run_status: 'failed' }),
             session('open', { last_run_status: 'done', unread: true }),
         ];
@@ -67,6 +69,9 @@ describe('buildChatSections', () => {
         );
         expect(rows.read.dot).toBeNull();
         expect(rows.news).toMatchObject({ dot: 'done', unread: true });
+        // A turn the user stopped is not a finished answer.
+        expect(rows.halted.dot).toBe('stopped');
+        expect(rows.haltedRead.dot).toBeNull();
         expect(rows.bad.dot).toBe('failed');
         expect(rows.open).toMatchObject({ unread: false, active: true, dot: null });
     });

@@ -77,6 +77,24 @@ _DAEMON_SECRET = (
     "from the environment the shells it starts inherit"
 )
 
+class TableError(RuntimeError):
+    """The code and the catalog in this script disagree."""
+
+
+def headless_reasoning_budget(root: Path = REPO_ROOT) -> int:
+    """The reasoning budget gaiacpp gives a ``-p`` run, read from its code."""
+    main = root / "cpp" / "agents" / "gaiacpp" / "main.cpp"
+    set_to = re.findall(
+        r'merged\["reasoningBudget"\] = (\d+);', main.read_text(encoding="utf-8")
+    )
+    if len(set_to) != 1:
+        raise TableError(
+            f"Cannot tell the -p reasoning budget from {main}: update "
+            "headless_reasoning_budget in util/gen_cpp_doc_tables.py to match it."
+        )
+    return int(set_to[0])
+
+
 # One entry per variable the code names. Defaults are the ones the code states;
 # "-" means unset, and what happens then is in the description.
 ENV_VARS: dict[str, EnvVar] = {
@@ -148,7 +166,8 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_CONTEXT_EVICTION": EnvVar(
         "`auto`",
         "Evict old tool results from a request past half the loaded window: `off`, `on`, "
-        "or `auto` (on for a local model). Read at each turn's start",
+        "or `auto` (on for a local model; an online model with very cheap cached input "
+        "waits until the window is full). Read at each turn's start",
     ),
     "GAIA_CONTEXT_SIZE": EnvVar(
         "gaiacpp `32768`, library `16384`", "Context window in tokens, as `--ctx-size`"
@@ -157,6 +176,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "", replaced_by="GAIA_BASE_URL", note="Prints a warning"
     ),
     "GAIA_CPP_CTX_SIZE": EnvVar("-", "", replaced_by="GAIA_CONTEXT_SIZE"),
+    "GAIA_CTX_SIZE": EnvVar(
+        "-",
+        "Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` "
+        "sets one, as the Python agent reads it. Wins over the size saved in Settings",
+    ),
     "GAIA_DAEMON_HOME": EnvVar(
         "`$GAIA_HOME/host`",
         "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
@@ -187,6 +211,10 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_GAIA_SIDECAR_TOKEN_FILE": EnvVar(
         "-", "Set by the GAIA daemon: a file holding the sidecar token"
+    ),
+    "GAIA_GATEWAY_FILE": EnvVar(
+        "`$GAIA_HOME/gateway.json`",
+        "Where GAIA records which hosted models reason",
     ),
     "GAIA_HOME": EnvVar(
         "`~/.gaia`", "GAIA's data folder: memory, sessions, skills, automations"
@@ -237,6 +265,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "Reply limit in tokens, as `--max-tokens`",
     ),
     "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),
+    "GAIA_MEMORY_DISABLED": EnvVar("-", "`1` turns memory off, as `--no-memory`"),
     "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_ID": EnvVar(
@@ -249,7 +278,7 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_HOME/policy.json`", "The network policy file that holds Local only"
     ),
     "GAIA_REASONING_BUDGET": EnvVar(
-        "gaiacpp `-p` `16384`, otherwise `0` (none)",
+        f"gaiacpp `-p` `{headless_reasoning_budget()}`, otherwise `0` (none)",
         "Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget`",
     ),
     "GAIA_REASONING_EFFORT": EnvVar(
@@ -257,7 +286,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_RESEND_REASONING": EnvVar(
         "`1` under `-p`",
-        "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+        "`1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off",
     ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",
@@ -278,6 +307,12 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_TIME_LIMIT": EnvVar(
         "`0` (none)",
         "The whole task's time limit in seconds, as `--time-limit`",
+    ),
+    "GAIA_TOOL_RESULT_SUMMARIES": EnvVar(
+        "`on`",
+        "`off` keeps every large tool result clipped instead of summarizing it (over a quarter "
+        "of the loaded window, hosted models only) or saving it to a file (over half, or over a "
+        "quarter on a local model). Read at each turn's start",
     ),
     "GAIA_TURN_LOG": EnvVar("-", "File that `-p` appends one JSON line per run to"),
     "GAIA_VAULT_FILE": EnvVar(
@@ -330,10 +365,6 @@ BLOCKS = {
         "docs/cpp/integration.mdx",
     ),
 }
-
-
-class TableError(RuntimeError):
-    """The code and the catalog in this script disagree."""
 
 
 def scan_env_vars(root: Path = REPO_ROOT) -> dict[str, list[str]]:

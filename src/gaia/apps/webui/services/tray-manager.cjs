@@ -26,6 +26,7 @@ const { drawStateIcon, drawOverlayIcon, STATES } = require("./tray-icons.cjs");
 const { validateActivity, deriveTrayView, buildMenuTemplate } = require("./tray-state.cjs");
 const { backendJson, fetchWorkInProgress } = require("./quit-guard.cjs");
 const { desktopExecArg } = require("./appimage-launcher.cjs");
+const { usableZoomLevel } = require("./window-zoom.cjs");
 
 /** Why the model can't be freed right now, from the backend's work list; null when it can. */
 function describeBusy(work) {
@@ -63,6 +64,9 @@ const DEFAULT_CONFIG = {
   // Whether the user has set the sign-in switch; until then the OS decides it.
   choices: {
     startOnLogin: false,
+  },
+  window: {
+    zoomLevel: 0,
   },
 };
 
@@ -303,6 +307,11 @@ class TrayManager {
     this._render();
   }
 
+  /** @returns {boolean} Whether the window last reported an answer being written. */
+  get answerRunning() {
+    return Boolean(this._activity && this._activity.running.length);
+  }
+
   /** Mark the GAIA service process as running or exited. */
   setBackendAlive(alive) {
     this._backendAlive = Boolean(alive);
@@ -367,6 +376,17 @@ class TrayManager {
   /** The saved config plus the tray host, which Settings needs and nothing saves. */
   _configReply() {
     return { ...this.config, host: this.trayHost };
+  }
+
+  /** @returns {number} The window's last used zoom, as an Electron zoom level. */
+  get zoomLevel() {
+    return this.config.window.zoomLevel;
+  }
+
+  /** Kept for this run even when saving throws, so a restarted backend doesn't undo it. */
+  setZoomLevel(zoomLevel) {
+    this.config = { ...this.config, window: { ...this.config.window, zoomLevel } };
+    this._saveConfig(this.config);
   }
 
   /** @returns {boolean} Whether app should start on login. */
@@ -699,6 +719,7 @@ class TrayManager {
         agents: {},
         notices: { ...DEFAULT_CONFIG.notices },
         choices: { ...DEFAULT_CONFIG.choices },
+        window: { ...DEFAULT_CONFIG.window },
       };
     }
 
@@ -747,7 +768,24 @@ class TrayManager {
       agents,
       notices,
       choices,
+      window: this._loadWindow(loaded.window),
     };
+  }
+
+  _loadWindow(stored) {
+    if (stored === undefined) return { ...DEFAULT_CONFIG.window };
+    if (!isPlainObject(stored)) {
+      console.warn(`[tray] Ignoring invalid window section in ${CONFIG_PATH}; using defaults`);
+      return { ...DEFAULT_CONFIG.window };
+    }
+    if (!("zoomLevel" in stored)) return { ...DEFAULT_CONFIG.window, ...stored };
+    const zoomLevel = usableZoomLevel(stored.zoomLevel);
+    if (zoomLevel !== stored.zoomLevel) {
+      console.warn(
+        `[tray] Unusable window.zoomLevel in ${CONFIG_PATH}; using ${zoomLevel ?? DEFAULT_CONFIG.window.zoomLevel}`
+      );
+    }
+    return { ...stored, zoomLevel: zoomLevel ?? DEFAULT_CONFIG.window.zoomLevel };
   }
 
   _saveConfig(config) {

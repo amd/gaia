@@ -175,7 +175,7 @@ RAG (Retrieval-Augmented Generation) enables chatting with documents — includi
   ```
   Or download it in the Lemonade Model Manager (`http://localhost:13305`).
 
-  To choose the model that reads images (with **Experimental backends** on, this includes downloaded models Lemonade labels `vision`, marked Untested), or to go back to the chat model after picking another, use **Reading images** in the Agent UI's **Settings → Image creation**.
+  To choose the model that reads images (with **Experimental backends** on, this includes downloaded models Lemonade labels `vision`, marked Untested), or to go back to the chat model after picking another, use **Reading images** in the Agent UI's **Settings → Models → Image creation**.
 
   - **Image files** (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.gif`, `.tif`, `.tiff`) are indexed only through the VLM. Without it, indexing the image fails and says how to get the VLM. Index images one at a time: folder indexing skips them.
   - **PDF and PPTX files** still index without the VLM, but only their text layer. Text inside their images is not indexed.
@@ -298,7 +298,7 @@ print(result)
 
   <Accordion title="PDF Issues">
     - Ensure PDF has extractable text (not scanned images)
-    - Check the PDF does not need a password to open — remove it with `qpdf --decrypt --password=YOUR_PASSWORD in.pdf out.pdf` (PDFs with only permission restrictions index fine)
+    - Check the PDF does not need a password to open: open it in your PDF viewer and save an unlocked copy, then index that (PDFs with only permission restrictions index fine)
     - Verify file is not corrupted
   </Accordion>
 
@@ -325,7 +325,7 @@ print(result)
 ## Dynamic Tool Loading
 
 <Note>
-**On by default.** Turn it off under **Settings → Developer → Dynamic tools**, or with
+**On by default.** Turn it off under **Settings → Advanced → Developer → Dynamic tools**, or with
 `gaia config set dynamic_tools false`. Either applies to new chats.
 </Note>
 
