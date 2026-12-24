@@ -137,8 +137,9 @@ void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCal
     } else {
         cfg.nativeToolCalls = launchMode;
     }
-    // A prompt-JSON model streams its tool calls as text, which is not an answer.
-    cfg.streaming = cfg.useNativeToolCalls();
+    // Under Auto only the turn knows: it asks the server about a model GAIA doesn't list.
+    cfg.streaming = cfg.nativeToolCalls != NativeToolCalls::Never;
+    cfg.streamNativeOnly = true;
 }
 
 std::string workingFolderUtf8() {

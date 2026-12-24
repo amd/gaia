@@ -954,6 +954,7 @@ private:
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;
         cfg.streaming = true;
+        cfg.resendReasoning = opts_.resendReasoning;
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
@@ -1275,10 +1276,8 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
-        } else if (tool == "browser_click") {
-            browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
-        } else if (tool == "browser_type") {
-            browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
+            browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {
             std::string names;
             if (args.contains("paths") && args["paths"].is_array()) {
@@ -2297,6 +2296,9 @@ private:
                                 if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
                             }
                         }
+                        if (!s->allowedTools.empty() || !s->disallowedTools.empty()) {
+                            s->agent->offerListedTools(s->allowedTools);
+                        }
                     }
                     const std::string folderProblem = enterWorkingDirectory(*s, workdir);
                     if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
@@ -2366,8 +2368,12 @@ private:
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.
-                cfg.nativeToolCalls =
-                    cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
+                if (opts_.nativeToolCalls.has_value()) {
+                    cfg.nativeToolCalls = *opts_.nativeToolCalls;
+                } else {
+                    cfg.nativeToolCalls =
+                        cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
+                }
                 // gaia -p --time-limit: the agent's run budget, which also ends a model call or command in flight.
                 cfg.maxTurnSeconds = run->timeLimit;
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.
