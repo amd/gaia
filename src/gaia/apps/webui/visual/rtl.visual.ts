@@ -10853,7 +10853,6 @@ for (const locale of ['ar', 'en']) {
         await page.addStyleTag({ content: '.notification-center { animation-play-state: paused; }' });
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
-        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
