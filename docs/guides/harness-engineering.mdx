@@ -29,7 +29,7 @@ The engineering MCP server also refuses startup without its own explicit
 
 ## Start GAIA in developer mode
 
-The native agent runs developer mode with `fireworks.deepseek-v4p1-flash`. Engineering calls require that model and web access.
+The native agent runs developer mode with `fireworks.deepseek-v4p1-flash-1214`. Engineering calls require that model and web access.
 A chat that switches away from that model mid-way keeps the tools listed, but
 each one refuses until the chat is back on it.
 
@@ -73,7 +73,7 @@ gaia engineering fix "The schedule card says Runs: 1 while the first run is stil
 ```
 
 GAIA cuts a git worktree from the commit you are running, under `~/gaia-fixes`,
-and runs the flagship headless in it on `fireworks.deepseek-v4p1-flash`. When it
+and runs the flagship headless in it on `fireworks.deepseek-v4p1-flash-1214`. When it
 ends, GAIA prints the branch, the folder and the files it changed, and applies
 nothing to the GAIA you are running. The coder runs with full access, as
 `gaia -p --full-access` does: your permissions, its own tool calls approved,

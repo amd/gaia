@@ -50,7 +50,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ## Flags
 
-"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config` and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
 
 ### Model and endpoint
 
@@ -61,7 +61,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--provider NAME` | `lemonade` (default), `fireworks` | All | `fireworks` sets Fireworks' endpoint, its key (`FIREWORKS_API_KEY`, else the one saved in GAIA, sent only to Fireworks), native tool calls and `nomic-ai/nomic-embed-text-v1.5` for document search |
 | `--api-key-env VAR` | A variable name (`GAIA_API_KEY`, then `LEMONADE_API_KEY`) | All | The variable holding the endpoint's key. A named variable that is unset stops the run |
 | `--api-key-header NAME` | An HTTP header name (`Authorization: Bearer <key>`) | All but daemon | Sends the key as `NAME: <key>`, for a gateway that checks a named header such as `api-key`. `""` goes back to Bearer when a settings file names one |
-| `--native-tools MODE` | `auto` (default), `always`, `never` | All | Whether tools go to the model as OpenAI tool definitions. `auto` asks GAIA's model table, then the server |
+| `--native-tools MODE` | `auto` (default), `always`, `never` | All, daemon | Whether tools go to the model as OpenAI tool definitions. `auto` asks GAIA's model table, then the server. In the daemon it applies to every chat and turn; unset, `fireworks.*` uses `always` and other models `auto` |
 | `--feature-tier TIER` | `auto` (default), `full`, `compact` | All | `compact` offers fewer tools for a shorter prompt. Env `GAIA_FEATURE_TIER` |
 | `--ctx-size N` | Whole number above 0 ([the size chosen in GAIA](/cpp/gaia-agent#context-size-chosen-in-gaia), else 32768 or the model's own minimum; for a hosted model, such as a `fireworks.` or `amd.` one, the window its catalogue lists, else 131072, capped by `max_context_tokens`) | All | Context window. gaiacpp loads the model at this size only through Lemonade's `/api/v1`. A model already loaded with a larger window keeps it, and gaiacpp uses it up to `max_context_tokens`. Env `GAIA_CONTEXT_SIZE` |
 | `--max-tokens N` | Whole number above 0 (sized from the window) | All | Most tokens in one reply. Unset, it is a quarter of the window, at least 8192 or half the window if that is smaller, at most 32768: 8192 at 32K, 16384 at 64K. A reply never gets more than half the window. Env `GAIA_MAX_TOKENS` |
@@ -114,6 +114,12 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | Flag | Modes | What it does |
 |---|---|---|
 | `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
+| `--no-browser` | All, daemon | Removes interactive browser tools. Web search and fetch remain available unless disabled separately. |
+| `--no-file-tools` | All, daemon | Removes file reads, edits, writes, directory listings, search and bookmarks. Shell commands and document tools have separate controls. |
+| `--no-scratchpad` | All, daemon | Removes scratchpad table tools. |
+| `--no-step-list` | All, daemon | Removes `update_plan` from the tools available to the model. |
+| `--no-image-generation` | All, daemon | Disables image generation and its model and history tools. Image analysis has a separate setting. |
+| `--no-audio-generation` | All, daemon | Disables speech synthesis, document narration, music and sound effects. Configured transcription stays available. |
 | `--no-skills` | All, daemon | Leaves out the skills the model picks for itself (the catalog, `list_skills`, `skill_status`, `load_skill`, `unload_skill`). A skill set named by `--skill-manifest` or `--skill-set` still loads |
 | `--no-memory` | All, daemon | No memory tools, nothing remembered or recalled. Env `GAIA_MEMORY_DISABLED=1` |
 | `--no-documents` | All, daemon | No document or code search tools, and the embedding model is never loaded |
@@ -285,7 +291,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
 | `GAIA_CONFIG_FILE` | library | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
-| `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model). Read at each turn's start |
+| `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model; an online model with very cheap cached input waits until the window is full). Read at each turn's start |
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
 | `GAIA_COPY_TEXT` | gaiacpp | - | Internal to the clipboard writer on Linux and macOS. The agent sets it only for the approved copy command. Setting it in your shell has no effect |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
@@ -294,7 +300,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
 | `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
-| `GAIA_DEVELOPER_MODE` | gaiacpp | `0` | Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash through Fireworks |
+| `GAIA_DEVELOPER_MODE` | gaiacpp | `0` | Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash 1214 through Fireworks |
 | `GAIA_DYNAMIC_TOOLS` | gaiacpp | on | Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable. |
 | `GAIA_ENGINEERING_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA engineering service for developer mode |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
@@ -337,7 +343,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_PROJECT_ROOT` | library | - | Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder. |
 | `GAIA_REASONING_BUDGET` | library, gaiacpp | gaiacpp `-p` `32768`, otherwise `0` (none) | Stop a reply that reasons past about this many tokens before acting, as `--reasoning-budget` |
 | `GAIA_REASONING_EFFORT` | library, gaiacpp | - | Sent as `reasoning_effort` with every request, as `--effort` |
-| `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
+| `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off |
 | `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
 | `GAIA_SKILL_AUTOLOAD` | gaiacpp | off | `1` loads strong, trusted skill matches before the turn |

@@ -33,7 +33,7 @@ the running app a moment later. Using GAIA and improving GAIA become one loop.
 | Piece | What it does |
 |---|---|
 | `developer_mode` in `~/.gaia/config.json` | One saved setting both apps write. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it for a launch and locks the switch. |
-| Model gate | The current native chat requires DeepSeek V4.1 Flash on Fireworks. The terminal UI, core service and native engine check the same two model ID spellings. See [developer mode setup](/reference/harnesses#developer-mode) for the interpreter requirement. |
+| Model gate | The current native chat requires DeepSeek V4.1 Flash 1214 on Fireworks. The terminal UI, core service and native engine check the same two model ID spellings. See [developer mode setup](/reference/harnesses#developer-mode) for the interpreter requirement. |
 | Agent UI | **Settings → Developer**: the switch, an info bubble that says what it does, and what holds it back (the chat model, or Fast and light) with a button to the fix. Saving stops the idle agent, so the next message picks it up. |
 | Terminal UI | `/developer`: the same switch and explanation, and this launch's diagnostics, trace and control API. A change applies when GAIA is restarted. |
 | `gaia engineering fix` | The fix loop's core, from the command line: a worktree cut from the running commit and one headless coding run in it, by GAIA on DeepSeek or by `claude -p` (`--coder claude-code`). Nothing is applied to the running GAIA; the coder is told, not forced, to stay in the worktree. |
@@ -125,7 +125,7 @@ because no agent could guess it.
 Same tasks, same time cap, three repeats each:
 
 ```bash
-gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash --repeats 3 --meter fireworks --out runs/fixes-gaia-deepseek
+gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash-1214 --repeats 3 --meter fireworks --out runs/fixes-gaia-deepseek
 gaia eval tasks run --suite gaia-fixes --harness claude-code --model claude-opus-5-5 --repeats 3 --out runs/fixes-cc-opus
 gaia eval tasks report runs/fixes-cc-opus runs/fixes-gaia-deepseek --out runs/fixes-report
 ```
@@ -140,7 +140,7 @@ the same way.
 
 ### The decision
 
-GAIA on DeepSeek V4.1 Flash is the default developer-mode coder in every tier:
+GAIA on DeepSeek V4.1 Flash 1214 is the default developer-mode coder in every tier:
 over three full repeats of `gaia-fixes` it cleared the bar above against Claude
 Code (Opus 5.5) in each tier, and a blind judge rated the two level on work
 quality. A GAIA run that reached the real fix, in a checkout on the same

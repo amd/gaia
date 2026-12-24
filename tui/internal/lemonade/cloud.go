@@ -59,11 +59,7 @@ type Recommendation struct {
 // fails when a figure here drifts from it.
 var RecommendedModels = []Recommendation{
 	{ID: "fireworks.hy4-flash", Note: "best quality, cheapest"},
-	{
-		ID:       "fireworks.deepseek-v4p1-flash",
-		Note:     "fastest",
-		Evidence: "14/14 tasks · quality 4.92/5 · $0.10 per 14-task run",
-	},
+	{ID: "fireworks.deepseek-v4p1-flash-1214", Note: "fastest"},
 	{
 		ID:       "fireworks.glm-5p3-flash",
 		Note:     "fast and low-cost",
@@ -80,8 +76,6 @@ var EvidenceSource = map[string]struct {
 	// from amd/gaia#4335, "What it measures today (14 everyday tasks, harness × model)",
 	// row "GLM-5.3 Flash · glm-5p3-flash | GAIA | 3 | 14/14 | 4.89 | … | 7:04 | $0.09"
 	"fireworks.glm-5p3-flash": {"14/14", "4.89", "$0.09"},
-	// same table, row "DeepSeek V4.1 Flash · deepseek-v4p1-flash | GAIA | 3 | 14/14 | 4.92 | … | 5:39 | $0.10"
-	"fireworks.deepseek-v4p1-flash": {"14/14", "4.92", "$0.10"},
 }
 
 func TopRecommendation() Recommendation { return RecommendedModels[0] }

@@ -638,7 +638,11 @@ func withLastModel(m root.FlagshipModel) root.FlagshipModel {
 	})
 	// Before the saved model is read: with image reading off, the launch
 	// starts on the model's text-only build.
-	if notice := syncChatModel(); notice != "" {
+	moved, err := preflight.MoveRetiredModels()
+	if err != nil {
+		moved = "[!] A model Fireworks is retiring is still saved as your choice: " + err.Error() + "."
+	}
+	if notice := joinNotices(moved, syncChatModel()); notice != "" {
 		m = m.WithLaunchNotice(notice)
 	}
 	saved, err := preflight.ReadLastModel()

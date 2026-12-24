@@ -13,7 +13,7 @@ from gaia.engineering import coder
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 
-DEEPSEEK = "fireworks.deepseek-v4p1-flash"
+DEEPSEEK = "fireworks.deepseek-v4p1-flash-1214"
 
 
 def _git(repo: Path, *args: str) -> str:

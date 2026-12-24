@@ -19,9 +19,11 @@ TEST(MailTools, ReadOnlyActionsAlwaysNeedAPerson) {
 }
 
 TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
-    EXPECT_TRUE(developerModel(" FIREWORKS.accounts/fireworks/models/deepseek-v4p1-flash "));
-    EXPECT_FALSE(developerModel("fireworks.accounts/elsewhere/models/deepseek-v4p1-flash"));
-    EXPECT_FALSE(developerModel("deepseek-v4p1-flash"));
+    EXPECT_TRUE(developerModel(" FIREWORKS.accounts/fireworks/models/deepseek-v4p1-flash-1214 "));
+    EXPECT_FALSE(developerModel("fireworks.accounts/elsewhere/models/deepseek-v4p1-flash-1214"));
+    EXPECT_FALSE(developerModel("deepseek-v4p1-flash-1214"));
+    EXPECT_FALSE(developerModel("fireworks.deepseek-v4p1-flash"));
+    EXPECT_FALSE(developerModel("fireworks.accounts/fireworks/models/deepseek-v4p1-flash"));
     ToolRegistry tools;
     int invoked = 0;
     std::string model = "local";
@@ -32,7 +34,7 @@ TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
     };
     registerEngineeringTools(tools, current, service);
     EXPECT_TRUE(tools.buildOpenAiToolSchemas().empty());
-    model = "fireworks.deepseek-v4p1-flash";
+    model = "fireworks.deepseek-v4p1-flash-1214";
     ASSERT_TRUE(updateEngineeringTools(tools, developerModel(model)));
     EXPECT_EQ(tools.buildOpenAiToolSchemas().size(), 8u);
     EXPECT_EQ(tools.executeTool("engineering_status", json::object())["status"], "ok");
@@ -47,7 +49,7 @@ TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
 
 TEST(EngineeringTools, ApprovalCoversThePreparedJobOnceAndRechecksTheModel) {
     ToolRegistry tools;
-    std::string model = "fireworks.deepseek-v4p1-flash";
+    std::string model = "fireworks.deepseek-v4p1-flash-1214";
     int asked = 0, executed = 0;
     registerEngineeringTools(tools, [&] { return model; }, [&](const std::string& method, const json& params) {
         if (method == "prepare") return json{{"job_id", "job"}, {"revision", 7}};

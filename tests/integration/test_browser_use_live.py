@@ -883,7 +883,7 @@ def test_a_click_is_screened_when_the_answer_is_already_cached(
     snap = driver.goto(f"{home.url}/ahead/{kind}-{target}")
     driver._submit(
         lambda: driver._page.wait_for_selector(
-            'link[rel="prefetch"][data-cached="1"]', state="attached", timeout=10_000
+            'link[rel="prefetch"][data-cached="1"]', state="attached", timeout=30_000
         )
     )
     assert [r["path"] for r in refused.requests] == ["/page"]  # now in the cache

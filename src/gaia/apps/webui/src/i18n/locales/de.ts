@@ -3984,6 +3984,7 @@ const messages: Messages = {
     'banner.download.progress': 'Download-Fortschritt',
     'banner.download.starting': 'Download wird gestartet…',
     'banner.download.downloading': 'Wird heruntergeladen…',
+    'model.retired.moved': "Fireworks stellt {from} ein. GAIA verwendet jetzt den Nachfolger {to}.",
     'model.lost.provider_gone': "{provider} ist nicht mehr verbunden, daher kann {name} nicht laufen. Verbinde {provider} erneut oder wähle ein anderes Modell.",
     'model.lost.provider_gone_local_only': "{provider} ist nicht mehr verbunden, daher kann {name} nicht laufen, und „Nur lokal“ ist an. Wähle ein Modell auf diesem PC.",
     'model.lost.not_offered': "{provider} bietet {name} nicht mehr an. Wähle ein anderes Modell.",

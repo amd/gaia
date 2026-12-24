@@ -36,9 +36,9 @@ _FIREWORKS_PATH = "accounts/fireworks/models/"
 #: The models developer mode runs on, by Fireworks name. A model joins this
 #: list when it passes the ``gaia-fixes`` eval; the terminal UI's gate.go
 #: carries the same names.
-DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash"})
+DEVELOPER_MODELS = frozenset({"deepseek-v4p1-flash-1214"})
 #: What the apps offer to switch to for developer mode, not the Cloud default.
-RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash"
+RECOMMENDED_MODEL = "fireworks.deepseek-v4p1-flash-1214"
 REQUIRED_MODEL_LABEL = "DeepSeek on Fireworks"
 
 #: Why developer mode is not running, for the apps to word.
@@ -55,14 +55,14 @@ DEFAULT_CODER = CODER_GAIA
 CODER_MODEL_CONFIG_KEY = "developer_coder_model"
 #: Models offered for it: only those with a ``gaia-fixes`` result that clears
 #: the bar in ``docs/plans/developer-mode.mdx``. Full Lemonade ids.
-CODER_MODELS = ("fireworks.deepseek-v4p1-flash",)
+CODER_MODELS = ("fireworks.deepseek-v4p1-flash-1214",)
 
 
 def is_developer_model(model_id: Optional[str]) -> bool:
     """True for a model in ``DEVELOPER_MODELS``, in either id spelling.
 
-    Lemonade lists ``fireworks.deepseek-v4p1-flash`` and also accepts
-    ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash``. Another
+    Lemonade lists ``fireworks.deepseek-v4p1-flash-1214`` and also accepts
+    ``fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214``. Another
     account's deployment of the same name is a different model.
     """
     name = (model_id or "").strip().lower()

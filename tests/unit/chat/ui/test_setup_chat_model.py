@@ -21,7 +21,7 @@ from gaia.ui.database import ChatDatabase
 from gaia.ui.routers import providers
 from gaia.ui.sidecar import daemon_client
 
-CLOUD = "fireworks.deepseek-v4p1-flash"
+CLOUD = "fireworks.deepseek-v4p1-flash-1214"
 QWEN = "Qwen4-35B-A3B-GGUF"
 
 

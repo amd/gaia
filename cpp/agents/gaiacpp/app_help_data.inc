@@ -2230,7 +2230,8 @@ constexpr SectionEntry kSections[] = {
          "off by default, so each model gets its full window where memory allows. A cap lowers\n"
          "a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,\n"
          "so it uses less memory and resends less with each message. A model that is already loaded with a larger\n"
-         "window isn't reloaded, but chats on it keep to the cap from the next message. It never takes a local\n"
+         "window isn't reloaded, but chats on it keep to the cap from the next message. During a long task, older file contents\n"
+         "and tool results are cleared to stay under the cap, and GAIA can read them again. It never takes a local\n"
          "model below its smallest window: the card says so when your cap is below it, and the\n"
          "model keeps that smallest window. A **Context size** you pick for one model wins over\n"
          "the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.\n"
@@ -2333,6 +2334,9 @@ constexpr SectionEntry kSections[] = {
          "  Each recommendation includes the benchmark result behind the pick.\n"
          "- The model you choose is remembered across restarts (shared with the TUI). If\n"
          "  it can't be restored, a one-line notice says why and asks you to pick one.\n"
+         "- When a provider is about to remove the model you saved, GAIA moves you and your\n"
+         "  chats to its replacement. A one-line notice names both models and stays until you\n"
+         "  close it; **Pick a model** there opens the model settings if you'd rather use another.\n"
          "- Switching from a local model to a cloud one shows the privacy note first.",
      "",
      "settings.model"},
@@ -3836,7 +3840,7 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Developer",
      "**Developer mode** lets GAIA work on its own code in a separate worktree.\n"
-         "It requires DeepSeek V4.1 Flash on Fireworks and the GAIA engineering service.\n"
+         "It requires DeepSeek V4.1 Flash 1214 on Fireworks and the GAIA engineering service.\n"
          "The pane explains what is missing. Review the problem statement, coder and\n"
          "model before approving a fix. The coder runs with your permissions and can\n"
          "approve its own tool calls. Review the resulting branch before merging.\n"

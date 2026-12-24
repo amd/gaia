@@ -1053,6 +1053,9 @@ export interface ActiveModel {
         model?: string;
         reason?: string;
         reason_code?: string | null;
+        /** Set once when GAIA moved a saved model its provider is retiring. */
+        moved_from?: string | null;
+        moved_to?: string | null;
     };
 }
 

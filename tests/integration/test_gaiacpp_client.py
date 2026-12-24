@@ -575,7 +575,7 @@ def model_server(tmp_path_factory, export_source, download_server):
                 "--model",
                 "Whisper-Large-v3-Turbo",
                 "--model",
-                "fireworks.deepseek-v4p1-flash",
+                "fireworks.deepseek-v4p1-flash-1214",
                 "--model",
                 MODEL,
             ],

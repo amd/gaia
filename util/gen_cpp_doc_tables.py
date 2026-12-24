@@ -178,7 +178,7 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_NOTIFY_MS": EnvVar("-", "Duration requested from notify-send on Linux"),
     "GAIA_DEVELOPER_MODE": EnvVar(
         "`0`",
-        "Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash through Fireworks",
+        "Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash 1214 through Fireworks",
     ),
     "GAIA_BROWSER_PYTHON": EnvVar(
         "-",
@@ -220,7 +220,8 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_CONTEXT_EVICTION": EnvVar(
         "`auto`",
         "Evict old tool results from a request past half the loaded window: `off`, `on`, "
-        "or `auto` (on for a local model). Read at each turn's start",
+        "or `auto` (on for a local model; an online model with very cheap cached input "
+        "waits until the window is full). Read at each turn's start",
     ),
     "GAIA_CONTEXT_SIZE": EnvVar(
         "gaiacpp `32768`, library `16384`", "Context window in tokens, as `--ctx-size`"
@@ -359,7 +360,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_RESEND_REASONING": EnvVar(
         "`1` under `-p`",
-        "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+        "`1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off",
     ),
     "GAIA_SESSION_KIND": EnvVar(
         "unset",

@@ -14,8 +14,8 @@ namespace gaia {
 
 bool developerModel(std::string model) {
     model = detail::lowerAscii(detail::trim(model));
-    return model == "fireworks.deepseek-v4p1-flash" ||
-           model == "fireworks.accounts/fireworks/models/deepseek-v4p1-flash";
+    return model == "fireworks.deepseek-v4p1-flash-1214" ||
+           model == "fireworks.accounts/fireworks/models/deepseek-v4p1-flash-1214";
 }
 
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled) {
