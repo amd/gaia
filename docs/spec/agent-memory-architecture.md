@@ -1231,7 +1231,7 @@ The dynamic suffix (per-turn injection) surfaces upcoming/overdue items. The LLM
 The wake-up mechanism requires zero memory schema changes. Three integration paths:
 
 1. **Electron tray:** polls `GET /api/memory/upcoming?days=0` every 60 seconds
-2. **cron job:** `gaia memory reminders --check --notify`
+2. **Automation:** a reminder set with `gaia automation add --name <name> --at <time>`, fired by the automations runner
 3. **FastAPI background task:** asyncio loop in `ui/server.py` lifespan
 
 On due items found:
