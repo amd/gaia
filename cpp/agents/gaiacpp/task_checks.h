@@ -17,6 +17,15 @@ bool requestsNewTests(const std::string& request);
 bool conditionalOption(const std::string& request);
 bool removedRequirement(const std::string& before, const std::string& after);
 bool validatesMissingInput(const std::string& code);
+bool onlyPythonImports(const std::string& code);
+
+// Before a proposed model edit, catch a lost test or an extra layer of
+// escaping. Report the problem without rewriting text or running code.
+std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
+                                             const std::string& change, bool wholeFile);
+
+// Explain CLI syntax on a failed attempt. No command is executed by a hint.
+std::optional<std::string> cliRetryHint(const std::string& command);
 
 // Short guidance beside the request. This never starts a command or changes permissions.
 std::string guidance(const std::string& request, bool canRun);

@@ -8,6 +8,7 @@
 #include <array>
 #include <ctime>
 #include <regex>
+#include <set>
 #include <sstream>
 
 namespace gaia::task_checks {
@@ -120,6 +121,85 @@ bool validatesMissingInput(const std::string& code) {
     return code.size() > 16384 || std::regex_search(code, check);
 }
 
+bool onlyPythonImports(const std::string& code) {
+    if (code.empty() || code.size() > 4096) return false;
+    std::istringstream lines(code);
+    std::string line;
+    bool found = false;
+    while (std::getline(lines, line)) {
+        const auto p = line.find_first_not_of(" \t\r");
+        if (p == std::string::npos || line[p] == '#') continue;
+        if (line.find(';') != std::string::npos ||
+            (line.compare(p, 7, "import ") != 0 && line.compare(p, 5, "from ") != 0)) return false;
+        found = true;
+    }
+    return found;
+}
+
+std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
+                                             const std::string& change, bool wholeFile) {
+    if (request.empty() || request.size() > 4096 || change.empty() || change.size() > 65536) return {};
+    // Do not interpret Python string contents. These patterns occur at the
+    // beginning of a module, or in place of an entire Python definition.
+    static const std::regex definition(R"(^\s{0,64}(?:async\s+)?(?:def|class)\s+)");
+    static const std::regex escapedDefinition(R"(^[ \t\r\n]{0,64}(?:\\[nr]){1,8}[ \t]*(?:async )?(?:def|class) )");
+    static const std::regex literal(
+        R"(\b(?:verbatim|literal(?:ly)?|exact(?:ly)?|invalid (?:source|syntax)|syntax error|malformed|broken example)\b)",
+        std::regex::icase);
+    const auto first = change.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    if (!wholeFile && before.size() <= 16384 && requestsNewTests(request)) {
+        static const std::regex replace(R"(\b(?:replace|remove|delete|rename|rewrite|refactor)\b.{0,36}\btest)",
+                                        std::regex::icase);
+        const auto testNames = [](const std::string& source) {
+            static const std::regex test(
+                R"((?:^|\n)[ \t]{0,64}(?:async[ \t]{1,8})?def[ \t]{1,8}(test_\w{1,120})[ \t]{0,16}\()");
+            std::set<std::string> names;
+            for (std::sregex_iterator it(source.begin(), source.end(), test), end; it != end; ++it) {
+                names.insert((*it)[1].str());
+            }
+            return names;
+        };
+        const auto after = testNames(change);
+        if (!after.empty() && !std::regex_search(request, replace)) {
+            for (const auto& name : testNames(before)) {
+                if (!after.count(name)) {
+                    return "This replacement would remove the existing test " + name +
+                           ". Keep it. To add a separate test, use file_write with append=true, new_line=true and "
+                           "only the new function in content. Use real line breaks, not literal backslash-n text.";
+                }
+            }
+        }
+    }
+    const bool escapedDocstring = wholeFile && change.compare(first, 6, "\\\"\\\"\\\"") == 0;
+    if ((escapedDocstring || ((wholeFile || std::regex_search(before.substr(0, 128), definition)) &&
+                              std::regex_search(change.substr(0, 128), escapedDefinition))) &&
+        !std::regex_search(request, literal)) {
+        return "The proposed Python starts with a literal backslash outside a string. The text is double-escaped. "
+               "Retry with real line breaks and Python quotes, escaping only once for the tool arguments.";
+    }
+    return {};
+}
+
+std::optional<std::string> cliRetryHint(const std::string& command) {
+    if (command.size() > 4096) return {};
+    static const std::regex labels(R"(^[ \t]{0,64}gh(?:\.exe)?[ \t]+label[ \t]+([^\s]+))", std::regex::icase);
+    static const std::regex setup(R"(^[ \t]{0,64}(?:gh[ \t]+)?check_cli_setup\b)", std::regex::icase);
+    std::smatch match;
+    if (std::regex_search(command, match, labels)) {
+        const auto subcommand = detail::lowerAscii(match[1].str());
+        if (subcommand.front() == '-' || subcommand == "clone" || subcommand == "create" ||
+            subcommand == "delete" || subcommand == "edit" || subcommand == "list" ||
+            subcommand == "ls" || subcommand == "help" || subcommand == "view") return {};
+        return "gh label manages label definitions. See gh issue edit --help for assigning or removing labels. "
+               "Only change labels the user requested.";
+    }
+    if (std::regex_search(command, setup)) {
+        return "check_cli_setup is a GAIA tool. Call it directly with the CLI name, not as a shell command.";
+    }
+    return {};
+}
+
 std::string guidance(const std::string& request, bool canRun) {
     if (request.size() > 4096) return {};
     std::string note;
@@ -129,6 +209,23 @@ std::string guidance(const std::string& request, bool canRun) {
         if (execute) {
             note += " Verify the weekday of the saved dates. If the dates are wrong, "
                     "correct the same script, rerun it and read the saved table.";
+        }
+    }
+    const auto text = detail::lowerAscii(request);
+    if (execute && text.find("label") != std::string::npos && text.find("issue") != std::string::npos &&
+        (text.find("github") != std::string::npos || text.find("gh ") != std::string::npos)) {
+        note += "\nGitHub labels: github-triage is a skill, not a tool. Use check_cli_setup for gh. "
+                "List issues with gh issue list --repo OWNER/REPO --state open --json number,title,createdAt,labels.";
+        // A label may be the object of a question. Give a write example only
+        // for an affirmative instruction to apply one.
+        static const std::regex assign(
+            R"((?:^|[.,!\n][ \t]{0,16}|\bplease[ \t]{1,16})label\s+(?:the|issue|#|both|all|each|these|those)\b)"
+            R"(|(?:^|[.,!\n][ \t]{0,16}|\bplease[ \t]{1,16})(?:add|apply)\s+[^.!?\n]{0,40}\blabels?\b)");
+        static const std::regex restricted(
+            R"(\b(?:remove|delete|replace|rename|unlabel|without|avoid|never|no|not|don(?:'|\xE2\x80\x99)?t)\b[^.!?\n]{0,50}\blabels?\b)");
+        if (std::regex_search(text, assign) && !std::regex_search(text, restricted)) {
+            note += " Only for an authorized label change, run gh issue edit NUMBER --repo OWNER/REPO "
+                    "--add-label LABEL once per issue. This changes labels only. Verify the labels afterwards.";
         }
     }
     if (conditionalOption(request)) {
@@ -141,7 +238,9 @@ std::string guidance(const std::string& request, bool canRun) {
     }
     if (requestsNewTests(request)) {
         note += "\nThe request includes adding tests. Save a test that exercises the new behavior. Reading an "
-                "existing test or changing only the implementation does not add coverage.";
+                "existing test or changing only the implementation does not add coverage. Keep every existing "
+                "test. To add a top-level test to a Python file, use file_write with append=true and "
+                "new_line=true. Include only the new function, with real line breaks.";
     }
     if (!execute) return note;
     static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
@@ -166,6 +265,10 @@ std::optional<std::string> pythonEditNote(const std::string& request, const std:
     const auto start = requestedStart(request);
     const bool checkOption = conditionalOption(request);
     if (!start && !checkOption) return {};
+    if (checkOption && onlyPythonImports(change)) {
+        return "Only imports changed. Wire the environment value into the option itself. In argparse set "
+               "default=env_value and required=not env_value on add_argument. Inspect how the parser handles an omitted flag.";
+    }
     // Limit matches to a single executable line. A date adjusted after extracting
     // the period start may already account for the desired day.
     static const std::regex period(

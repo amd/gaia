@@ -1464,6 +1464,32 @@ void GaiaAgent::registerTools() {
                                   "its implementation, then fix that cause. If the runner is unavailable, "
                                   "explain the limitation."}};
         }
+        if ((tool.name == "file_edit" || tool.name == "file_write") && args.is_object() &&
+            args.contains("path") && args["path"].is_string() &&
+            detail::endsWith(args["path"].get_ref<const std::string&>(), ".py")) {
+            const bool write = tool.name == "file_write";
+            const auto body = args.find(write ? "content" : "new_string");
+            const auto old = args.find("old_string");
+            if (body != args.end() && body->is_string() &&
+                (write ? !args.contains("append") || args["append"] == false : old != args.end() && old->is_string())) {
+                const auto issue = task_checks::pythonEditProblem(
+                    turnRequest(), write ? "" : old->get_ref<const std::string&>(),
+                    body->get_ref<const std::string&>(), write);
+                if (issue) {
+                    // Feedback is advisory. A deliberate repeat can still write
+                    // literal examples and passes through the usual approval gate.
+                    const auto& calls = turnToolCalls();
+                    const bool warned = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
+                        return prior.name == tool.name && !prior.succeeded && prior.args == args &&
+                               prior.output.find("check_python_edit") != std::string::npos;
+                    });
+                    if (!warned) {
+                        return json{{"status", "error"}, {"executed", false}, {"reason", "check_python_edit"},
+                                    {"error", "Nothing was written. " + *issue}};
+                    }
+                }
+            }
+        }
         if (!ws) return std::nullopt;
         const auto isSameOrUnder = [](const std::string& path, const std::string& refused) -> bool {
             if (path.empty() || refused.empty()) return false;
@@ -2924,6 +2950,13 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
+        result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
+        args.is_object() && args.contains("command") && args["command"].is_string()) {
+        if (auto hint = task_checks::cliRetryHint(args["command"].get_ref<const std::string&>())) {
+            result["hint"] = *hint;
+        }
+    }
     // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,
     // and the tool result says so, so the reply's claim about it is backed by the removal.
     if ((name == "file_write" || name == "file_edit") && args.is_object() && args.contains("path") &&
@@ -9731,13 +9764,21 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                             "Base your answer on the actual dates in the file.");
         }
         if (task_checks::conditionalOption(turnRequest())) {
-            bool removed = false, checked = false;
+            bool removed = false, checked = false, imports = false, implementation = false;
             for (const auto& call : seen) {
                 if (!call.succeeded || (call.name != "file_edit" && call.name != "file_write") ||
                     !call.args.is_object() || !detail::endsWith(call.args.value("path", ""), ".py")) continue;
                 const auto code = call.args.value(call.name == "file_edit" ? "new_string" : "content", "");
                 if (task_checks::removedRequirement(call.args.value("old_string", ""), code)) removed = true;
                 if (task_checks::validatesMissingInput(code)) checked = true;
+                if (task_checks::onlyPythonImports(code)) imports = true;
+                else implementation = true;
+            }
+            if (imports && !implementation) {
+                notes.push_back("Your Python edits only changed imports. Check the CLI implementation before claiming "
+                                "the option works. Read the environment value and use it in the argument parser. "
+                                "For argparse, set default=env_value and required=not env_value. Inspect the path "
+                                "where the flag is absent and the environment is set, even if existing tests passed.");
             }
             if (removed && !checked) {
                 notes.push_back("The edit removed a required argument without showing an error for missing input. "

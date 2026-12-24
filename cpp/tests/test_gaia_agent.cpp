@@ -567,6 +567,140 @@ TEST(GaiaAgentTest, ADeclinedOrUnansweredWriteIsNotRetriedByTheAnswerCheck) {
     }
 }
 
+TEST(GaiaAgentTest, PythonPreflightDistinguishesEscapedSourceFromStringLiterals) {
+    using task_checks::pythonEditProblem;
+    const std::string req = "Refactor the Python module.";
+    const std::string escaped = R"(\"\"\"module\"\"\")";
+    EXPECT_TRUE(pythonEditProblem(req, "", escaped, true));
+    EXPECT_TRUE(pythonEditProblem(req, "def f(): pass", "\\n\\ndef f(): return 1", false));
+    EXPECT_FALSE(pythonEditProblem(req, "def f(): pass", "\n\ndef f(): return 1", false));
+    EXPECT_FALSE(pythonEditProblem(req, "", "x = '\\n\\ndef f(): pass'", true));
+    EXPECT_FALSE(pythonEditProblem(req, "", "\"\"\"module\"\"\"\n", true));
+    EXPECT_FALSE(pythonEditProblem(req, "text", escaped, false));
+    EXPECT_FALSE(pythonEditProblem("Save this text verbatim.", "", escaped, true));
+    EXPECT_FALSE(pythonEditProblem(req, "", "", true));
+}
+
+TEST(GaiaAgentTest, RejectsTheExtraEscapingBeforeWritingAndAcceptsTheCorrection) {
+    Workdir w;
+    const auto file = w.path / "format.py";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_write", {{"path", file.u8string()}, {"content", R"(\"\"\"Hello\"\"\")"}}));
+    mock.pushResponse(toolCallResponse("file_write", {{"path", file.u8string()}, {"content", "\"\"\"Hello\"\"\""}}, "c2"));
+    mock.pushResponse(answer("Saved the module."));
+    int approvals = 0;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto result = agent.processQuery("Write a Python module containing a docstring.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u) << result.dump();
+    EXPECT_NE(bodies[1].find("Nothing was written"), std::string::npos);
+    EXPECT_NE(bodies[1].find("double-escaped"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+    std::ifstream in(file);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), "\"\"\"Hello\"\"\"");
+}
+
+TEST(GaiaAgentTest, RepeatingAnEscapedEditStillRequiresApproval) {
+    for (auto decision : {ToolConfirmResult::DENY, ToolConfirmResult::ALLOW_ONCE}) {
+        Workdir w;
+        const auto file = w.path / "example.py";
+        const json edit = {{"path", file.u8string()}, {"content", R"(\"\"\"Hello\"\"\")"}};
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_write", edit));
+        mock.pushResponse(toolCallResponse("file_write", edit, "c2"));
+        mock.pushResponse(answer("Done."));
+        int approvals = 0;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+            ++approvals;
+            return decision;
+        });
+        agent.processQuery("Write a Python module with a docstring.");
+        EXPECT_EQ(approvals, 1);
+        EXPECT_EQ(fs::exists(file), decision == ToolConfirmResult::ALLOW_ONCE);
+    }
+}
+
+TEST(GaiaAgentTest, AdditiveTestEditsPreserveExistingDefinitions) {
+    using task_checks::pythonEditProblem;
+    const std::string before = "def test_empty():\n    assert nothing()\n";
+    const std::string extra = "def test_full():\n    assert everything()\n";
+    const auto problem = pythonEditProblem("Add a regression test.", before, extra, false);
+    ASSERT_TRUE(problem);
+    EXPECT_NE(problem->find("test_empty"), std::string::npos);
+    EXPECT_NE(problem->find("append=true"), std::string::npos);
+    EXPECT_FALSE(pythonEditProblem("Add a test.", before, before + extra, false));
+    EXPECT_FALSE(pythonEditProblem("Add a test.", before, "async def test_empty\t(): pass\n" + extra, false));
+    EXPECT_TRUE(pythonEditProblem("Add a test.", before, "# def test_empty():\n" + extra, false));
+    EXPECT_FALSE(pythonEditProblem("Add a test.", before, std::string(64000, ' '), false));
+    EXPECT_FALSE(pythonEditProblem("Replace test_empty and add a test.", before, extra, false));
+    EXPECT_FALSE(pythonEditProblem("Explain this function.", before, extra, false));
+    EXPECT_FALSE(pythonEditProblem("Add a regression test.", "def start(): pass", extra, false));
+}
+
+TEST(GaiaAgentTest, GitHubIssueLabelHintsKeepCommandsSeparateFromSkills) {
+    using namespace task_checks;
+    const auto hint = cliRetryHint("gh label something");
+    ASSERT_TRUE(hint);
+    EXPECT_NE(hint->find("gh issue edit --help"), std::string::npos);
+    EXPECT_EQ(hint->find("--add-label"), std::string::npos);
+    EXPECT_FALSE(cliRetryHint("gh label list"));
+    EXPECT_FALSE(cliRetryHint("gh label create bug"));
+    EXPECT_FALSE(cliRetryHint("gh label --help"));
+    EXPECT_TRUE(cliRetryHint("gh check_cli_setup"));
+    EXPECT_FALSE(cliRetryHint("echo gh label something"));
+    EXPECT_FALSE(cliRetryHint("gh issue list"));
+    const auto note = guidance("In a GitHub repo, label the two issues.", true);
+    EXPECT_NE(note.find("authorized label change"), std::string::npos);
+    EXPECT_NE(note.find("--add-label"), std::string::npos);
+    for (const auto* request : {"List GitHub issue labels.", "Remove the stale label from the GitHub issue.",
+                                "Please do not label the GitHub issue.", "Which label applies to GitHub issue #4?"}) {
+        EXPECT_EQ(guidance(request, true).find("--add-label"), std::string::npos) << request;
+    }
+    EXPECT_TRUE(guidance("In a GitHub repo, label the two issues.", false).empty());
+    EXPECT_TRUE(guidance("Label the data on this chart.", true).empty());
+    EXPECT_TRUE(guidance("List GitHub issue labels. Do not use tools.", true).empty());
+}
+
+TEST(GaiaAgentTest, ImportsAloneDoNotImplementAnEnvironmentOption) {
+    using namespace task_checks;
+    const std::string request = "Read the HOST environment variable so --host is optional when set.";
+    EXPECT_TRUE(onlyPythonImports("import os\nfrom sys import argv\n# explanation\n"));
+    EXPECT_FALSE(onlyPythonImports("import os\nhost = os.environ.get('HOST')"));
+    EXPECT_FALSE(onlyPythonImports("import os; host = os.getenv('HOST')"));
+    EXPECT_FALSE(onlyPythonImports("# import os"));
+    EXPECT_TRUE(pythonEditNote(request, "import os"));
+    EXPECT_FALSE(pythonEditNote("Use pathlib instead of os.", "import pathlib"));
+    Workdir w;
+    const auto file = w.path / "args.py";
+    std::ofstream(file) << "import sys\n";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", file.u8string()}}));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", file.u8string()}, {"old_string", "import sys"},
+                                                     {"new_string", "import sys\nimport os"}}, "c2"));
+    mock.pushResponse(answer("I implemented the environment option."));
+    mock.pushResponse(answer("I have only added the import."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto result = agent.processQuery(request + " Do not run commands.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u) << result.dump();
+    ASSERT_NE(bodies[2].find("Only imports changed"), std::string::npos)
+        << json::parse(bodies[2])["messages"].back().dump();
+    ASSERT_GE(bodies.size(), 4u) << result.dump();
+    EXPECT_NE(bodies[3].find("only changed imports"), std::string::npos);
+    EXPECT_NE(bodies[2].find("Inspect how the parser"), std::string::npos);
+    EXPECT_NE(bodies[3].find("Inspect the path"), std::string::npos);
+    EXPECT_EQ(bodies[2].find("Check the actual CLI"), std::string::npos);
+    EXPECT_EQ(bodies[3].find("Verify the command without the flag"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, ConditionalOptionsPreserveTheMissingInputError) {
     using namespace task_checks;
     const std::string request = "Make --host optional when the environment variable is set.";

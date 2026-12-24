@@ -660,11 +660,29 @@ def test_a_gaiacpp_that_fails_its_checksum_never_runs(
 ):
     record = gaiacpp.parent / fetch.NATIVE_INSTALL_RECORD_NAME
     record.write_text(
-        json.dumps({"sha256": hashlib.sha256(b"something else").hexdigest()}),
+        json.dumps(
+            {
+                "version": "0.28.2",
+                "sha256": hashlib.sha256(b"something else").hexdigest(),
+            }
+        ),
         encoding="utf-8",
     )
     assert _main(monkeypatch, ["-p", "hi"]) == 1
     assert "Refusing to run it" in capsys.readouterr().err
+    assert started == []
+
+
+def test_a_gaiacpp_with_a_versionless_record_never_runs(
+    monkeypatch, gaiacpp, started, capsys
+):
+    record = gaiacpp.parent / fetch.NATIVE_INSTALL_RECORD_NAME
+    record.write_text(
+        json.dumps({"sha256": hashlib.sha256(gaiacpp.read_bytes()).hexdigest()}),
+        encoding="utf-8",
+    )
+    assert _main(monkeypatch, ["-p", "hi"]) == 1
+    assert "has no version" in capsys.readouterr().err
     assert started == []
 
 
