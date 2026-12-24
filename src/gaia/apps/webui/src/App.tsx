@@ -20,6 +20,7 @@ import { ConnectionBanner } from './components/ConnectionBanner';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
+import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
@@ -1121,9 +1122,9 @@ function App() {
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={startChatOrHold} /></Suspense>}
             {showNotificationPanel && (
-                <div className="notification-center-popover">
+                <NotificationPopover>
                     <NotificationCenter onClose={() => setShowNotificationPanel(false)} onOpenChat={openChatFromNotification} />
-                </div>
+                </NotificationPopover>
             )}
             {showMobileAccess && (
                 <Suspense fallback={null}>
