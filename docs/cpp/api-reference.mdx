@@ -242,7 +242,7 @@ Only tools registered via `registerTool()` or discovered from a connected MCP se
 
 ### Tool Callback Responsibility
 
-For tools with declared parameters, `ToolRegistry::executeTool()` converts unambiguous string values to the declared types and checks required fields and types before calling the tool. Invalid arguments return an `Invalid arguments for '<tool>': …` error to the model; the callback does not run. Without declared parameters, the registry performs no schema check. A custom `validateArgs` callback replaces the built-in conversion and validation entirely; it must check the fields it needs, and a rejected call returns `Argument validation failed: …`. See [Argument Validation](/cpp/security#argument-validation).
+For tools with declared parameters, `ToolRegistry::executeTool()` converts unambiguous string values to the declared types and checks required fields and types before calling the tool. An optional argument sent as `null`, or an optional number or true/false value sent as `""`, `"none"` or `"null"`, counts as left out. An empty string sent for text is passed on as it is. Invalid arguments return an `Invalid arguments for '<tool>': …` error to the model; the callback does not run. Without declared parameters, the registry performs no schema check. A custom `validateArgs` callback replaces the built-in conversion and validation entirely; it must check the fields it needs, and a rejected call returns `Argument validation failed: …`. See [Argument Validation](/cpp/security#argument-validation).
 
 The tool callback remains responsible for semantic checks the schema cannot express, including ranges, formats, path containment, shell argument safety, and consistency between fields. Reject unexpected or dangerous inputs before using them.
 
@@ -957,6 +957,7 @@ uses it with its `timeoutSec` and `maxReplyBytes()` (64 MB unless
 limit, and takes its `timeoutSec` as the longest wait for new output: answer or
 reasoning text, a piece of a tool call, or a token count higher than any before it. Keep-alive
 comments, empty events and token counts that repeat or go back don't count, and a stream that keeps producing is never cut off.
+Its `silenceSec` (0: `timeoutSec`) is the longest wait for any byte at all, keep-alives included.
 A reply that stops with neither a `finish_reason` nor `[DONE]` throws `HttpError`
 with `TransportFailure::EndedEarly`: it was cut off, not finished.
 
