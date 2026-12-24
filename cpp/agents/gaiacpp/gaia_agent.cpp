@@ -30,6 +30,7 @@
 #include <gaia/model_registry.h>
 #include <gaia/planted_instructions.h>
 #include <gaia/process.h>
+#include <gaia/secrets.h>
 #include <gaia/security.h>
 #include <gaia/bookmark_tool.h>
 #include <gaia/scratchpad_tools.h>
@@ -5649,11 +5650,17 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
         fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
         for (int budget = 2000; it != end && !ec && budget-- > 0; it.increment(ec)) {
             const std::string name = it->path().filename().u8string();
-            if (it->is_directory(ec)) {
-                if (name.empty() || name[0] == '.' || it.depth() >= 2) it.disable_recursion_pending();
+            const auto status = it->symlink_status(ec);
+            if (ec || fs::is_symlink(status) || name.empty() || name[0] == '.') {
+                it.disable_recursion_pending();
                 continue;
             }
-            if (!it->is_regular_file(ec) || !readable.count(detail::lowerAscii(it->path().extension().u8string()))) continue;
+            if (fs::is_directory(status)) {
+                if (it.depth() >= 2) it.disable_recursion_pending();
+                continue;
+            }
+            if (!fs::is_regular_file(status) || !readable.count(detail::lowerAscii(it->path().extension().u8string())) ||
+                !credentialFileReason(it->path().u8string()).empty()) continue;
             ++candidates;
             const std::string key = detail::lowerAscii(name);
             if (std::none_of(touched.begin(), touched.end(),
@@ -10230,10 +10237,12 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (!asksForNoAction(turnRequest())) {
         // A named file that isn't there is the missing thing, not a fact other files might hold.
         bool namedFileMissing = false;
-        for (const auto& named : namedFiles(turnRequest())) {
+        const auto documents = namedFiles(turnRequest());
+        for (const auto& named : documents) {
             if ((namedFileMissing = !exists(named))) break;
         }
-        if (!lookedNote && !namedFileMissing) {
+        const bool aboutSource = documents.empty() && task_checks::feedbackOnNamedSource(turnRequest());
+        if (!lookedNote && !namedFileMissing && !aboutSource) {
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
         }
         // Only the most recent successful revision of each file matters. A

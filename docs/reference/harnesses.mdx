@@ -782,7 +782,8 @@ the target session. A tool can have a different schema or need a host service.
 - Connected mail is read-only. Browser sign-in requires an interactive surface.
   Private chats cannot read or write saved scratchpad tables.
 - Legacy options without a native counterpart fail before a turn starts.
-  Only the current user turn can reuse model reasoning across tool calls.
+  By default, the engine discards reasoning fields between turns. A trusted
+  [stateful SDK](#stateful-sdk) session can opt into reuse while it stays open.
 
 [Issue #9727](https://github.com/amd/gaia/issues/9727) tracks the model-quality,
 platform and installation checks required for release.

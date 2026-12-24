@@ -1079,6 +1079,9 @@ TEST(GaiaAgentTest, ACodeReviewIsNotAMandateToImplementTheChange) {
     using task_checks::reviewOnly;
     EXPECT_TRUE(reviewOnly("You are in the project. Review this proposed change and say whether you approve."));
     EXPECT_TRUE(reviewOnly("Please review app/api.ts and list the issues you would fix."));
+    EXPECT_TRUE(reviewOnly("Review lib/parse.py, lib/format.py and tests/test_format.py."));
+    EXPECT_FALSE(reviewOnly("Review lib/parse.py and run tests/test_format.py."));
+    EXPECT_FALSE(reviewOnly("Review a.py and b.py then update c.py."));
     EXPECT_TRUE(reviewOnly("Could you review this pull request?"));
     EXPECT_TRUE(reviewOnly("Review foo.py and list the concrete problems you would fix, most important first."));
     EXPECT_TRUE(reviewOnly("Review the patch. Would you approve it?"));
@@ -6092,6 +6095,8 @@ TEST(GaiaAgentTest, NotFoundWithUnopenedFilesNamesThem) {
     std::ofstream(w.path / "policy_v2.md") << "new";
     std::ofstream(w.path / "out" / "price_list.csv") << "a,b";
     std::ofstream(w.path / "script.exe") << "MZ";
+    std::ofstream(w.path / "credentials.json") << "{}";
+    std::ofstream(w.path / ".private.txt") << "private";
     const std::vector<GaiaAgent::CallSeen> read1 = {{"file_read", {{"path", "policy_v1.md"}}}};
     const auto note = GaiaAgent::unopenedFilesNote("The refund window is not mentioned in the documents.",
                                                    {w.path}, read1);
@@ -6100,6 +6105,8 @@ TEST(GaiaAgentTest, NotFoundWithUnopenedFilesNamesThem) {
     EXPECT_NE(note->find("out/price_list.csv"), std::string::npos) << *note;
     EXPECT_EQ(note->find("policy_v1.md"), std::string::npos) << "it was read: " << *note;
     EXPECT_EQ(note->find("script.exe"), std::string::npos) << "not a document: " << *note;
+    EXPECT_EQ(note->find("credentials.json"), std::string::npos);
+    EXPECT_EQ(note->find(".private.txt"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, NotFoundIsAcceptedOnceEveryFileWasRead) {
@@ -7063,6 +7070,45 @@ TEST(GaiaAgentTest, FiguresFromADataFileWithNoProgramAreSentBack) {
     const auto xlsNote = GaiaAgent::uncomputedFiguresNote("The total is $48,200.", scopedXlsQuery);
     ASSERT_TRUE(xlsNote);
     EXPECT_NE(xlsNote->find("short script"), std::string::npos) << *xlsNote;
+}
+
+TEST(GaiaAgentTest, ASourceReviewDoesNotPromptAReadOfUnrelatedDocuments) {
+    Workdir w;
+    std::ofstream(w.path / "parser.py") << "def parse_stamp(value): return value.rstrip('Z')\n";
+    std::ofstream(w.path / "payroll.csv") << "name,amount\n";
+    for (const std::string question : {"Review parser.py and list the concrete problems you would fix.",
+                                       "Explain parser.py."}) {
+        SCOPED_TRACE(question);
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "parser.py").u8string()}}));
+        const std::string finding = "parse_stamp(value) returns the input without trailing Zs. Validation is missing.";
+        mock.pushResponse(answer(finding));
+        mock.pushResponse(answer("Unrelated follow-up."));
+        auto cfg = cfgFor(mock);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, optionsFor(w));
+        const auto result = agent.processQuery(question);
+        const auto requests = mock.receivedBodies();
+        ASSERT_FALSE(requests.empty());
+        EXPECT_EQ(result.at("result"), finding) << json::parse(requests.back()).at("messages").back().dump();
+        EXPECT_EQ(requests.size(), 2u);
+        EXPECT_TRUE(task_checks::feedbackOnNamedSource(question));
+        EXPECT_NE(task_checks::guidance(question, true).find("Stay with the named source"), std::string::npos);
+    }
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review parser.py and list missing files across this project."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review all code in this folder."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review all files under reports/ for references to parser.py."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review parser.py and list missing fields across all CSV files."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review each file that refers to parser.py."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review *.py for possible bugs."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review .py files."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Review parser.py.md."));
+    EXPECT_TRUE(task_checks::feedbackOnNamedSource("Review project.py."));
+    EXPECT_TRUE(task_checks::feedbackOnNamedSource("Review workspace.ts and `repo.go`."));
+    EXPECT_TRUE(task_checks::feedbackOnNamedSource("Review project/lib/documents.py."));
+    EXPECT_TRUE(task_checks::feedbackOnNamedSource(
+        "You are working in /tmp/repo/pkg. Review this proposed change to lib/parse.go."));
+    EXPECT_FALSE(task_checks::feedbackOnNamedSource("Search for references to parser.py in the documents."));
 }
 
 TEST(GaiaAgentTest, AFalseNotFoundIsSentBackOnceThroughTheAgent) {

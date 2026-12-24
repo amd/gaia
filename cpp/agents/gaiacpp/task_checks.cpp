@@ -509,6 +509,10 @@ std::optional<std::string> cliRetryHint(const std::string& command, int exitCode
     return {};
 }
 
+namespace {
+const std::string kSourceExtension = R"(\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh))";
+}  // namespace
+
 bool reviewOnly(const std::string& request) {
     if (request.empty() || request.size() > 4096) return false;
     // Code examples aren't instructions. Ask for an unambiguous review
@@ -532,7 +536,10 @@ bool reviewOnly(const std::string& request) {
     static const std::regex subject(
         R"(^(?:(?:can|could|would) you )?(?:please )?(?:review|critique)\b)"
         R"(.{0,180}(?:\b(?:patch|diff|pull request|proposed change|pr|code)\b)"
-        R"(|\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh)\b))");
+        "|" + kSourceExtension + R"(\b))");
+    // The clause boundary also splits a list such as "Review a.py and b.py".
+    // Only a bare path can extend the list. "and run b.py" is an action.
+    static const std::regex nextFile(R"([`'"]?[\w./\\-]{1,180})" + kSourceExtension + R"([`'"]?[.!?]?)");
     static const std::regex feedback(
         R"(^(?:(?:can|could|would) you )?(?:please )?(?:say|tell|explain|list|report|describe|summarize|)"
         R"(identify|flag|comment on|point out|suggest|recommend|assess|evaluate|what|why|how|whether|is|does|)"
@@ -544,6 +551,7 @@ bool reviewOnly(const std::string& request) {
         const std::string clause = detail::trimAllSpace(part->str());
         if (clause.empty()) continue;
         if (std::regex_search(clause, subject)) review = true;
+        else if (review && std::regex_match(clause, nextFile)) continue;
         else if (!review && detail::startsWith(clause, "you are ")) continue;
         else if (!std::regex_search(clause, feedback) && !std::regex_match(clause, order)) return false;
     }
@@ -562,8 +570,6 @@ bool reviewInspection(const std::string& command, bool posix, const std::string&
 }
 
 namespace {
-const std::string kSourceExtension = R"(\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh))";
-
 bool sourceQuestion(const std::string& text) {
     static const std::regex question(
         R"(\b(?:what does|how does|explain|summarize|describe)\b[^\n?]{0,192})"
@@ -572,6 +578,20 @@ bool sourceQuestion(const std::string& text) {
     return std::regex_search(text, question) && !std::regex_search(text, quote);
 }
 }  // namespace
+
+bool feedbackOnNamedSource(const std::string& request) {
+    if (request.size() > 4096) return false;
+    // A suffix or wildcard alone does not identify a source file. A directory
+    // in its path or a name such as project.py does not widen the request.
+    static const std::regex source(
+        R"((?:^|[\s/\\`'"])[\w-][\w.-]{0,180})" + kSourceExtension + R"(\b(?![\\/]|\.\w))", std::regex::icase);
+    static const std::regex wider(
+        R"((?:^|[\s,;:(])(?:folders?|director(?:y|ies)|workspace|repo(?:sitory)?|project|codebase|documents?|)"
+        R"(files|(?:each|every|any|another)\s+(?:[.\w-]+\s+)?file)\b(?![\\/]|\.\w))",
+        std::regex::icase);
+    return std::regex_search(request, source) && !std::regex_search(request, wider) &&
+           (reviewOnly(request) || explanationOnly(request));
+}
 
 bool testingPythonCli(const std::string& request, const std::string& path, const std::string& content) {
     if (!detail::endsWith(path, ".py") || content.size() > 65536 || content.find("argparse") == std::string::npos ||
@@ -696,6 +716,10 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
     static const std::regex review(R"(\b(?:review|approve|critique)\b)");
     static const std::regex patch(R"(\b(?:patch|diff|pull request|proposed change|pr #?\d+)\b)");
     const bool feedbackOnly = reviewOnly(request);
+    if (feedbackOnNamedSource(request)) {
+        note += "\nStay with the named source and directly related callers, tests or specifications. "
+                "Do not read unrelated files to finish the review or explanation.";
+    }
     if (feedbackOnly) {
         note += "\nReview only. Leave the files unchanged. Read the original, then report your findings. "
                 "Do not implement or apply the proposal. For each bug, trace one exact input to its actual result. "
