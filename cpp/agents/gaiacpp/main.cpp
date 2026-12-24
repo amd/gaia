@@ -56,6 +56,7 @@
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "learning.h"
+#include "piped_input.h"
 #include "result_schema.h"
 #include "sidecar.h"
 #include "stdio_server.h"
@@ -208,7 +209,8 @@ void printUsage() {
         "gaiacpp " GAIACPP_VERSION " — GAIA agent (native)\n\n"
         "Usage:\n"
         "  gaiacpp [options]                    Interactive session\n"
-        "  gaiacpp -p [PROMPT] [options]        One headless run; PROMPT or stdin\n"
+        "  gaiacpp -p [PROMPT] [options]        One headless run; PROMPT or stdin, or both:\n"
+        "                                        git diff | gaiacpp -p \"Review this\"\n"
         "  gaiacpp serve [options]              OpenAI-compatible server\n"
         "  gaiacpp --mcp [options]              MCP server on stdin/stdout: the tools,\n"
         "                                        for another program's agent to call\n"
@@ -264,7 +266,8 @@ void printUsage() {
         "                            (env GAIA_REASONING_EFFORT; default: not sent)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
-        "                            a flag-shaped prompt)\n"
+        "                            a flag-shaped prompt). Text piped in goes to the model\n"
+        "                            with the prompt; with no prompt, it is the prompt\n"
         "  --prompt-file FILE        Read the prompt from FILE (not with an inline PROMPT)\n"
         "  --append-system-prompt TEXT\n"
         "                            Add TEXT to the end of the agent's own instructions,\n"
@@ -1948,7 +1951,53 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
     return "task_failed";
 }
 
+// What is piped in beside a prompt, as text; empty when there is none.
+std::string readPipedInput(const gaia::PipedInput& input) {
+    gaia::PipedInput::Result piped = input.read(stopAsked);
+    if (piped.stopped) throw gaia::SetupError("cancelled", "Stopped while reading the piped text.");
+    if (!piped.unread.empty()) {
+        std::cerr << "gaiacpp: standard input is open but " << piped.unread
+                  << ", so the run goes on with the prompt alone. If you meant to pipe text in, save it to a file "
+                     "first and add `< FILE`.\n";
+    }
+    size_t repaired = 0;
+    std::string text = gaia::pipedText(std::move(piped.bytes), repaired);
+    if (repaired > 0) {
+        std::cerr << "gaiacpp: " << repaired << " byte(s) of the piped text are not UTF-8 and were read as Windows-1252; "
+                     "some characters may be wrong.\n";
+        text.insert(0, "[" + std::to_string(repaired) +
+                           " byte(s) of this text were not UTF-8 and were read as Windows-1252; some characters may be "
+                           "wrong.]\n");
+    }
+    return text.find_first_not_of(" \t\r\n") == std::string::npos ? std::string() : text;
+}
+
+// The library's errors carry the TUI's advice; a -p run says what a terminal user does (surface_hints.py "cli").
+std::string headlessWording(std::string text) {
+    static const std::pair<std::string, std::string> kSwaps[] = {
+        {"Pick another model with /model in the TUI.",
+         "Pick another model with --model, or change the default with "
+         "`gaia config set default_model <model-id>`."},
+        {"in the TUI provider settings",
+         "with /provider in the TUI or under Settings > Models > Model provider in the Agent UI"},
+    };
+    for (const auto& [tui, cli] : kSwaps) {
+        for (size_t at = text.find(tui); at != std::string::npos; at = text.find(tui, at + cli.size())) {
+            text.replace(at, tui.size(), cli);
+        }
+    }
+    return text;
+}
+
+class HeadlessConsole : public gaia::CleanConsole {
+public:
+    void printError(const std::string& message) override { CleanConsole::printError(headlessWording(message)); }
+};
+
 int runPrint(const Cli& cli) {
+    const bool promptGiven = cli.prompt || !cli.promptFile.empty();
+    const std::optional<gaia::PipedInput> pipedInput =
+        promptGiven ? std::optional<gaia::PipedInput>(std::in_place) : std::nullopt;
     // Another program reads this run's output: colour codes would only be noise in it.
     gaia::ansi::setColourOff(cli.outputFormat != "text" || !gaia::ReplRunner::isInteractiveTerminal());
     const bool streamJson = cli.outputFormat == "stream-json";
@@ -2007,7 +2056,7 @@ int runPrint(const Cli& cli) {
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     if (!session.history.empty()) agent.setHistory(std::move(session.history));
-    agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
+    agent.setOutputHandler(std::make_unique<HeadlessConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
     agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, folder,
@@ -2057,6 +2106,8 @@ int runPrint(const Cli& cli) {
         });
     }
 
+    // Last, so start-up uses up the wait for a pipe that stays silent.
+    if (pipedInput) agent.setTurnMaterial(readPipedInput(*pipedInput));
     g_agent = &agent;
     const auto t0 = std::chrono::steady_clock::now();
     // Progress goes to stderr; stdout carries only the answer. With --quiet the trace
@@ -2079,6 +2130,9 @@ int runPrint(const Cli& cli) {
         throw;
     }
     std::cout.rdbuf(stdoutBuf);
+    if (result.contains("result") && result["result"].is_string()) {
+        result["result"] = headlessWording(result["result"].get<std::string>());
+    }
     const double secs =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     g_agent = nullptr;

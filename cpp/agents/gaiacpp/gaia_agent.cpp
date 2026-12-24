@@ -2958,6 +2958,11 @@ std::string GaiaAgent::systemContext() const {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
     }
+    if (options_.maxHelpers == 0) {
+        out << "- Helper agents are off for this run. If the user asks for helpers, do the work yourself and tell "
+               "them helpers are turned off, and that Settings > Abilities in the app or /features in the "
+               "terminal UI turns them back on.\n";
+    }
     if (!memory_ || memoryOff()) {
         out << "- Memory is off for this " << (memory_ ? "chat" : "run")
             << ": nothing is read from or saved to memory, whatever the app guide says about it being on by "
@@ -8716,6 +8721,8 @@ std::vector<fs::path> GaiaAgent::checkRoots() const {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::string& answer,
                                                                    const std::vector<CallSeen>& calls) const {
+    // With nothing run, "12 tests passed" reports the log the user piped in.
+    if (hasTurnMaterial() && calls.empty()) return std::nullopt;
     auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest());
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
@@ -9042,7 +9049,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     }
 
     bool lookedNote = false;
-    if (auto note = unlookedAbsentNote(turnRequest(), answer, seen)) {
+    // "Not found" about piped text needs no look at the disk.
+    if (auto note = hasTurnMaterial() ? std::nullopt : unlookedAbsentNote(turnRequest(), answer, seen)) {
         lookedNote = true;
         notes.push_back(*note);
     }

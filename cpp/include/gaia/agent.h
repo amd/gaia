@@ -337,6 +337,11 @@ public:
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
 
+    /// Text that comes with the next query, such as what was piped into the program. The model gets it
+    /// after the request, fenced as material rather than instructions, and turnRequest() leaves it out.
+    /// Text too long for the window is cut in the middle, which the model and stderr are told.
+    void setTurnMaterial(std::string text) { nextMaterial_ = std::move(text); }
+
     /// Framing prepended to each mid-turn follow-up so the model finishes the
     /// work in progress before addressing the addition.
     static const std::string FOLLOWUP_PREAMBLE;
@@ -727,6 +732,9 @@ protected:
     /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }
 
+    /// Whether the query in progress came with setTurnMaterial() text.
+    bool hasTurnMaterial() const { return hasTurnMaterial_; }
+
     /// Keep text for read_tool_output and return its output_id.
     int storeToolOutput(const std::string& text);
 
@@ -955,6 +963,7 @@ private:
     ModelGate modelGate_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
+    UsageStats discardedUsage_;    // replies paid for and thrown away, until the turn's total takes them
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
         // A stopped turn's flag stays set until the next turn starts; between turns it must not
@@ -1012,6 +1021,10 @@ private:
 
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
+    /// setTurnMaterial() text as the model gets it: fenced, and cut to `maxBytes`.
+    std::string frameTurnMaterial(const std::string& text, size_t maxBytes);
+    std::string nextMaterial_;
+    bool hasTurnMaterial_ = false;
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex

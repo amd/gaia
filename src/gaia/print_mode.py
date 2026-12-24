@@ -754,6 +754,9 @@ def _start_server(
     model: Optional[str], base_url: Optional[str], preload: bool = True
 ) -> Optional[str]:
     """Start (or reach) the model server; return the base URL it reported."""
+    from gaia.tls import use_os_trust_store
+
+    use_os_trust_store()  # before the first request, which may be HTTPS
     from gaia.cli import initialize_lemonade_for_agent
     from gaia.llm.lemonade_client import LemonadeClientError
 
