@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spokenApproval } from '../conversationRules.core';
 import { getT } from '../../i18n/useT';
 import type { VoiceStatus } from '../../services/voiceApi';
 import { useVoiceStore } from '../../stores/voiceStore';
@@ -322,7 +323,7 @@ describe('voice mode turn loop', () => {
         expect(socket().speakQuestion).toHaveBeenCalledWith('I need your OK for that. Yes or no?');
         expect(socket().speak).not.toHaveBeenCalled();
         expect(socket().expect).toHaveBeenLastCalledWith(true);
-        serve({ type: 'final', text: 'Yes, go ahead.' });
+        serve({ type: 'final', text: 'Yes, go ahead.', after_speech: true });
         expect(h.answerPermission).toHaveBeenCalledWith(true);
         expect(h.stopTurn).not.toHaveBeenCalled();
         expect(socket().expect).toHaveBeenLastCalledWith(false);
@@ -344,10 +345,58 @@ describe('voice mode turn loop', () => {
         serve({ type: 'ready', speech: true });
         serve({ type: 'final', text: 'clean up my downloads' });
         tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
-        serve({ type: 'final', text: 'what was that' });
+        serve({ type: 'final', text: 'what was that', after_speech: true });
         expect(h.answerPermission).not.toHaveBeenCalled();
         expect(h.stopTurn).not.toHaveBeenCalled();
         expect(socket().speak).toHaveBeenLastCalledWith('Sorry, was that a yes or a no?', 'status');
+    });
+
+    async function asked() {
+        const h = await open(host({ answerPermission: vi.fn(() => true) }));
+        serve({ type: 'ready', speech: true });
+        serve({ type: 'final', text: 'clean up my downloads' });
+        tap!.agentEvent({ type: 'permission_request', tool: 'run_shell_command' } as StreamEvent);
+        socket().speak.mockClear();
+        return h;
+    }
+
+    it.each<[string, string, boolean | undefined]>([
+        ["the question's first sentence", 'I need your OK for that.', true],
+        ['words of the question', 'OK for that, yes.', true],
+        ['the whole question', 'I need your OK for that. Yes or no?', true],
+        ['the follow-up line', 'Sorry, was that a yes or a no?', true],
+        ['words of the follow-up', 'Was that a yes?', true],
+        ['a yes begun while she spoke', 'Yes.', false],
+        ['an OK begun while she spoke', 'OK.', false],
+        ['anything else begun while she spoke', 'for your', false],
+        ['a yes the server did not mark', 'Yes.', undefined],
+    ])('%s never allows, and leaves the question open', async (_, text, after_speech) => {
+        const h = await asked();
+        serve({ type: 'final', text, after_speech });
+        expect(h.answerPermission).not.toHaveBeenCalledWith(true);
+        expect(socket().speak).not.toHaveBeenCalled();
+        if (!/\bno\b/i.test(text)) {
+            expect(state().waiting).toBe(true);
+            serve({ type: 'final', text: 'Yes.', after_speech: true });
+            expect(h.answerPermission).toHaveBeenCalledWith(true);
+        }
+    });
+
+    it.each(['OK', 'Yes please.'])('"%s" after she finished allows', async (text) => {
+        const h = await asked();
+        serve({ type: 'final', text, after_speech: true });
+        expect(h.answerPermission).toHaveBeenCalledWith(true);
+    });
+
+    it.each(['No.', 'Stop.', 'Cancel that.'])('"%s" denies even while she speaks', async (text) => {
+        const h = await asked();
+        serve({ type: 'final', text, after_speech: false });
+        expect(h.answerPermission).toHaveBeenCalledWith(false);
+    });
+
+    it('words of a question spoken in another language never allow either', () => {
+        expect(spokenApproval('OK to delete', true, ['Is it OK to delete that?'])).toBe('ignore');
+        expect(spokenApproval('OK', true, ['Is it OK to delete that?'])).toBe(true);
     });
 
     it('a question card is still answered on screen', async () => {

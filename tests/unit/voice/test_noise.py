@@ -198,7 +198,7 @@ async def test_a_bare_yes_counts_when_a_question_is_open(fake_lemonade):
         await asyncio.sleep(0.01)
     await _until(lambda: any(e["type"] in ("final", "ignored") for e in events))
     await s.close()
-    assert {"type": "final", "text": "Okay."} in events
+    assert {"type": "final", "text": "Okay.", "after_speech": True} in events
 
 
 def test_one_sentence_over_and_over_is_noise():

@@ -24,7 +24,7 @@ import { checkVoiceStatus, VoiceReplyInvalidError } from '../utils/voiceReply.co
 import { createVoiceContext, MicCapture, micErrorCode, micSupported, SpeechPlayer } from './audio';
 import { isVoiceErrorCode, type ServerEvent, type SpeakKind, type VoiceFailure } from './protocol';
 import { VoiceSocket } from './socket';
-import { afterName, afterStopWord, asksForQuiet, FOLLOW_UP_MS, imageIn, isBackchannel, yesOrNo } from './conversationRules.core';
+import { afterName, afterStopWord, asksForQuiet, FOLLOW_UP_MS, imageIn, isBackchannel, spokenApproval, yesOrNo } from './conversationRules.core';
 import { VoiceTurnTap, type TurnOutcome } from './turnTap';
 
 export { afterName, afterStopWord, asksForQuiet, FOLLOW_UP_MS, imageIn, isBackchannel, yesOrNo };
@@ -410,8 +410,10 @@ function onEvent(event: ServerEvent): void {
                 return;
             }
             if (get().turnRunning && live.asking) {
+                const answer = spokenApproval(text, event.after_speech === true);
+                // Ignored in silence: the card stays, and she keeps listening.
+                if (answer === 'ignore') return;
                 addRow({ kind: 'user', text });
-                const answer = yesOrNo(text);
                 if (answer === null || !live.host.answerPermission(answer)) {
                     if (answer === null) say('voice.yesOrNo');
                     else setAsking(false);

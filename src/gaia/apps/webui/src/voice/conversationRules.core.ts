@@ -3,6 +3,8 @@
 
 /** The voice loop's text rules: wake word, quiet, stop words, yes/no and backchannels. No DOM, no stores. */
 
+import { tEn } from '../i18n/translator';
+
 const NO = /\b(no|nope|don'?t|do not|stop|cancel|deny|never ?mind)\b/i;
 const YES = /\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|go for it|allow|approve|please)\b/i;
 
@@ -11,6 +13,27 @@ export function yesOrNo(text: string): boolean | null {
     if (NO.test(text)) return false;
     if (YES.test(text)) return true;
     return null;
+}
+
+const spokenWords = (text: string) =>
+    text.toLowerCase().replace(/\bokay\b/g, 'ok').split(/[\s.,!?;:¿¡"()—–-]+/).filter(Boolean);
+
+/** Whether `text` is only words the question or its follow-up is made of; a lone "yes" or "OK" is not. */
+function repeatsQuestion(text: string, spokenLines: string[]): boolean {
+    const asked = new Set(spokenWords([tEn('voice.askYesNo'), tEn('voice.yesOrNo'), ...spokenLines].join(' ')));
+    const said = spokenWords(text);
+    return new Set(said).size > 1 && said.every((word) => asked.has(word));
+}
+
+/**
+ * What an utterance does to an open permission question: allow, deny, ask again
+ * (null) or nothing. A no counts at any moment; anything else only when it began
+ * after GAIA finished asking. `spokenLines` are the lines as said in another language.
+ */
+export function spokenApproval(text: string, afterSpeech: boolean, spokenLines: string[] = []): boolean | null | 'ignore' {
+    const answer = yesOrNo(text);
+    if (answer === false) return false;
+    return afterSpeech && !repeatsQuestion(text, spokenLines) ? answer : 'ignore';
 }
 
 const QUIET = /\b(don'?t|do not|stop|quit|no need to) (respond|answer|reply|talk|speak|listen)(ing)?\b|\bnot talking to you\b|\b(be|stay|keep) quiet\b|\bignore (us|me|this|that)\b|\bgo (?:back )?to sleep\b|\bstand ?by\b|\bavoid speaking\b|\bgood ?night\b|\bgood ?bye\b|\bthat'?s all(?: for now)?\b|\bwe'?re done\b/i;

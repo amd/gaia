@@ -639,6 +639,125 @@ async def test_any_other_status_line_is_cut_to_its_first_sentence(fake_lemonade)
     assert await _said(target, message) == ["Looking in Downloads."]
 
 
+async def _asked(fake_lemonade, monkeypatch, synth=None):
+    """A started session with a yes/no question open, and a short tail."""
+    monkeypatch.setattr("gaia.voice.session.SPEECH_TAIL_SECONDS", 0.05, raising=False)
+    _, target = await fake_lemonade()
+    s, events, _ = await _session(target, synth)
+    await s.start()
+    s._noise_reason = lambda text, voiced_ms: None
+    s.expecting_answer = True
+    return s, events
+
+
+async def _utter(s, events, meanwhile=None):
+    """Whether an utterance, with *meanwhile* run before it ends, is after GAIA."""
+    await s._converse({"type": "speech_started"})
+    if meanwhile:
+        await meanwhile()
+    await s._converse({"type": "speech_stopped"})
+    await s._converse({"type": "final", "text": "Yes."})
+    return [e for e in events if e["type"] == "final"][-1]["after_speech"]
+
+
+async def _stops_playing(s):
+    s.playback(False)
+    await asyncio.sleep(0.1)
+
+
+async def test_an_utterance_begun_while_gaia_plays_is_not_after_her(
+    fake_lemonade, monkeypatch
+):
+    s, events = await _asked(fake_lemonade, monkeypatch)
+    s.playback(True)
+    assert await _utter(s, events) is False
+    await s.close()
+
+
+async def test_an_utterance_that_outlasts_her_voice_is_not_after_her(
+    fake_lemonade, monkeypatch
+):
+    s, events = await _asked(fake_lemonade, monkeypatch)
+    s.playback(True)
+    assert await _utter(s, events, lambda: _stops_playing(s)) is False
+    await s.close()
+
+
+async def test_an_utterance_counts_only_once_the_tail_has_passed(
+    fake_lemonade, monkeypatch
+):
+    s, events = await _asked(fake_lemonade, monkeypatch)
+    s.playback(True)
+    s.playback(False)
+    assert await _utter(s, events) is False
+    await asyncio.sleep(0.1)
+    assert await _utter(s, events) is True
+    await s.close()
+
+
+async def test_a_question_still_being_voiced_has_not_been_asked(
+    fake_lemonade, monkeypatch
+):
+    s, events = await _asked(fake_lemonade, monkeypatch, FakeSynth(delay=0.2))
+    await s.speak("I need your OK. Yes or no?", "status", question=True)
+    assert await _utter(s, events) is False
+    await _until(lambda: any(e["type"] == "speaking_done" for e in events))
+    await asyncio.sleep(0.2)
+    assert await _utter(s, events) is True
+    await s.close()
+
+
+async def test_sent_speech_is_still_playing_though_the_host_has_not_said_so(
+    fake_lemonade, monkeypatch
+):
+    s, events = await _asked(fake_lemonade, monkeypatch)
+    await s.speak("Yes or no?", "status", question=True)
+    await _until(lambda: any(e["type"] == "speaking_done" for e in events))
+    assert await _utter(s, events) is False
+    await asyncio.sleep(0.2)
+    assert await _utter(s, events) is True
+    await s.close()
+
+
+async def test_an_utterance_begun_before_the_question_is_not_its_answer(
+    fake_lemonade, monkeypatch
+):
+    s, events = await _asked(fake_lemonade, monkeypatch)
+    s.expecting_answer = False
+
+    async def ask():
+        s.expecting_answer = True
+
+    assert await _utter(s, events, ask) is False
+    await s.close()
+
+
+async def test_push_to_talk_marks_an_answer_from_its_first_frame(
+    fake_lemonade, monkeypatch
+):
+    monkeypatch.setattr("gaia.voice.session.SPEECH_TAIL_SECONDS", 0.05, raising=False)
+    _, target = await fake_lemonade()
+    s, events, _ = await _session(target)
+    s.options.hands_free = False
+    await s.start()
+    s.expecting_answer = True
+    frame = pcm.float_to_pcm16(np.full(1600, 0.2, dtype=np.float32))
+
+    async def said():
+        heard = len([e for e in events if e["type"] == "final"])
+        await s.feed_mic(frame)
+        await s.commit()
+        await _until(lambda: len([e for e in events if e["type"] == "final"]) > heard)
+        return [e for e in events if e["type"] == "final"][-1]["after_speech"]
+
+    s.playback(True)
+    assert await said() is False
+    s.playback(False)
+    await asyncio.sleep(0.1)
+    assert await said() is True
+    await s.close()
+
+
 async def test_protocol_rejects_frames_when_host_has_mic():
     sent = []
     inbox = [json.dumps({"type": "start"}), b"\x00\x00"]

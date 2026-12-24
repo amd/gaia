@@ -35,7 +35,8 @@ export type ServerEvent =
     | { type: 'speech_started' }
     | { type: 'speech_stopped' }
     | { type: 'partial'; text: string }
-    | { type: 'final'; text: string }
+    /** `after_speech`: said after GAIA finished asking. A spoken yes counts only when true. */
+    | { type: 'final'; text: string; after_speech?: boolean }
     | { type: 'level'; source: 'mic' | 'speech'; value: number }
     | { type: 'speaking'; kind: SpeakKind }
     | { type: 'spoken_piece'; kind: SpeakKind; text: string }

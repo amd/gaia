@@ -58,6 +58,10 @@ SPEAK_KINDS = ("spoken", "status")
 MAX_QUEUED_PIECES = 64
 #: Spoken text held back until a sentence ends.
 MAX_UNSPOKEN_CHARS = 4000
+#: How long after GAIA's voice stops a sound may still be it: the speaker's own
+#: buffer (about 0.3 s on Bluetooth), a 100 ms mic frame, the recognizer's delay
+#: in reporting that speech began, and the trip to and from the page.
+SPEECH_TAIL_SECONDS = 0.8
 
 
 class AudioSink(Protocol):
@@ -102,6 +106,8 @@ class _Piece:
     kind: str
     generation: int
     queued_at: float = field(default_factory=time.monotonic)
+    #: A question the user has to answer.
+    question: bool = False
 
 
 def _realtime_listener(*args, **kwargs) -> RealtimeListener:
@@ -160,6 +166,14 @@ class VoiceSession:
         self._reopens: List[float] = []
         #: The app asked a yes/no question: a bare "yes" or "okay" is the answer.
         self.expecting_answer = False
+        #: When the speech sent so far will have finished playing.
+        self._audible_until = 0.0
+        #: A question is queued or being voiced and has not been heard yet.
+        self._question_due = False
+        #: Whether the utterance under way began after GAIA finished asking,
+        #: then the same for those whose transcript is still to come.
+        self._onset: Optional[bool] = None
+        self._after_speech: Deque[bool] = deque()
         self._hold: Optional[asyncio.Task] = None
         self._duck: Optional[asyncio.Task] = None
         # Stage marks of the turn in flight, for the timing event.
@@ -232,6 +246,9 @@ class VoiceSession:
             return
         if self._reopening:
             return
+        if self._onset is None and not self.options.hands_free:
+            # Push to talk has no speech_started; the utterance starts here.
+            self._onset = self._after_her()
         try:
             await self._listener.send_pcm16(frame)
         except VoiceError:
@@ -262,6 +279,8 @@ class VoiceSession:
     async def commit(self) -> None:
         """End the utterance now (push-to-talk release, or dictation stop)."""
         if self._listener is not None:
+            if not self.options.hands_free:
+                self._end_onset()
             await self._listener.commit()
 
     # ---- speech ----------------------------------------------------------
@@ -289,7 +308,8 @@ class VoiceSession:
         if kind == "status":
             line = text.strip() if question else first_sentence(text)
             if line:
-                self._queue_pieces([line], "status")
+                self._question_due = self._question_due or question
+                self._queue_pieces([line], "status", question=question)
             return
         self._mark("text")
         pieces = self._chunker.feed(text)
@@ -301,7 +321,9 @@ class VoiceSession:
             )
         self._queue_pieces(pieces, "spoken")
 
-    def _queue_pieces(self, texts: List[str], kind: str, end: bool = False) -> None:
+    def _queue_pieces(
+        self, texts: List[str], kind: str, end: bool = False, question: bool = False
+    ) -> None:
         """Queue *texts* to speak, then the block's end when *end*; refuse them
         all when the queue would overflow."""
         if self._queue.qsize() + len(texts) + end > MAX_QUEUED_PIECES:
@@ -312,7 +334,9 @@ class VoiceSession:
                 "again.",
             )
         for text in texts:
-            self._queue.put_nowait(_Piece(text, kind, self._generation))
+            self._queue.put_nowait(
+                _Piece(text, kind, self._generation, question=question)
+            )
         if end:
             self._queue.put_nowait(_Piece("", "end", self._generation))
 
@@ -324,6 +348,7 @@ class VoiceSession:
 
     async def interrupt(self) -> None:
         """Barge-in: drop queued and playing speech at once."""
+        self._cut_speech()
         self._generation += 1
         self._chunker = ClauseChunker()
         while not self._queue.empty():
@@ -343,6 +368,8 @@ class VoiceSession:
 
     def playback(self, on: bool) -> None:
         """The host started or finished playing GAIA's speech."""
+        if self.playing and not on:
+            self._audible_until = max(self._audible_until, time.monotonic())
         self.playing = bool(on)
         if not self.audible:
             self._turns.speaking_done()
@@ -361,6 +388,7 @@ class VoiceSession:
     async def _sink_failed(self, error: VoiceError) -> None:
         """The speaker stopped: drop the reply in flight so listening resumes,
         and say why."""
+        self._cut_speech()
         self._generation += 1
         self._chunker = ClauseChunker()
         while not self._queue.empty():
@@ -372,6 +400,29 @@ class VoiceSession:
         await self._emit(error.to_event())
 
     # ---- internals -------------------------------------------------------
+
+    def _after_her(self) -> bool:
+        """Whether what is said from now on can answer GAIA's question."""
+        return (
+            self.expecting_answer
+            and not self.audible
+            and not self._question_due
+            and time.monotonic() - self._audible_until >= SPEECH_TAIL_SECONDS
+        )
+
+    def _end_onset(self) -> None:
+        self._after_speech.append(bool(self._onset))
+        self._onset = None
+
+    def _take_after_speech(self) -> bool:
+        return self._after_speech.popleft() if self._after_speech else False
+
+    def _cut_speech(self) -> None:
+        """Speech is being dropped: what is still to play ends now."""
+        now = time.monotonic()
+        if self.audible or self._audible_until > now:
+            self._audible_until = now
+        self._question_due = False
 
     async def _read_listener(self) -> None:
         assert self._listener is not None
@@ -389,6 +440,8 @@ class VoiceSession:
                     if conversing:
                         await self._converse(event)
                         continue
+                    if event["type"] == "final" and self.options.purpose == "voice":
+                        event = {**event, "after_speech": self._take_after_speech()}
                     if event["type"] == "speech_stopped":
                         # Heard you, before the transcript lands.
                         await self.play_earcon()
@@ -440,6 +493,8 @@ class VoiceSession:
         self._unheard_ms = 0
         self._heard_at = time.monotonic()
         self._voiced.clear()
+        self._after_speech.clear()
+        self._onset = None
         self._meter.end()
         await self._emit({"type": "recovered"})
         return True
@@ -469,6 +524,7 @@ class VoiceSession:
         """Hands-free voice: the turn-taker decides what each sound means."""
         kind = event["type"]
         if kind == "speech_started":
+            self._onset = self._after_her()
             self._cancel("_hold")
             self._meter.begin()
             self._sustained = False
@@ -479,10 +535,12 @@ class VoiceSession:
             await self._apply(self._turns.partial(event.get("text", ""), self.audible))
         elif kind == "speech_stopped":
             self._voiced.append(self._meter.end())
+            self._end_onset()
             self._marks = {"stopped": time.monotonic()}
             await self._emit(event)
         elif kind == "final":
             text = event.get("text", "")
+            after_speech = self._take_after_speech()
             voiced = self._voiced.popleft() if self._voiced else self._meter.end()
             reason = self._noise_reason(text, voiced)
             log.info(
@@ -502,7 +560,13 @@ class VoiceSession:
                 await self._apply(self._turns.noise())
                 if self.audible:
                     await self.interrupt()
-                await self._emit({"type": "final", "text": text.strip()})
+                await self._emit(
+                    {
+                        "type": "final",
+                        "text": text.strip(),
+                        "after_speech": after_speech,
+                    }
+                )
                 return
             await self._apply(self._turns.final(text, self.audible))
         else:
@@ -610,6 +674,8 @@ class VoiceSession:
                     continue
                 # A status line still waiting when newer speech is queued is stale.
                 if piece.kind == "status" and not self._queue.empty():
+                    if piece.question:
+                        self._question_due = False
                     continue
                 try:
                     samples, rate = await asyncio.to_thread(
@@ -619,6 +685,8 @@ class VoiceSession:
                         self.options.speed,
                     )
                 except (ConnectionError, RuntimeError, ValueError) as e:
+                    if piece.question:
+                        self._question_due = False
                     await self._emit(
                         VoiceError(
                             "tts_failed",
@@ -663,6 +731,11 @@ class VoiceSession:
                 if piece.generation != self._generation:
                     break
                 chunk = samples[i : i + step]
+                # Sent faster than it plays, and before the host says it is playing.
+                self._audible_until = (
+                    max(self._audible_until, time.monotonic())
+                    + chunk.size / pcm.TTS_RATE
+                )
                 try:
                     await self._sink.write(pcm.float_to_pcm16(chunk))
                 except VoiceError as e:
@@ -675,6 +748,8 @@ class VoiceSession:
                         "value": round(pcm.level(chunk), 3),
                     }
                 )
+            if piece.question:
+                self._question_due = False
             if (
                 piece.kind == "status"
                 and audio.empty()

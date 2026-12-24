@@ -13,6 +13,9 @@ Client → server (JSON text frames):
     {"type": "playback", "on": bool} the host is (not) still playing GAIA's speech
     {"type": "expect", "on": bool}   a yes/no answer is awaited: short words count
     {"type": "stop"}                 close the session
+Server → client, on a voice session's ``final``:
+    "after_speech": bool             the words began after GAIA finished asking;
+                                     a spoken yes counts only when true
 Client → server (binary): PCM16 16 kHz mono mic frames, when the host has no
 microphone of its own.
 
