@@ -1047,6 +1047,13 @@ class TestReconcileEndpoint:
         yield
         memory_router_mod._reconcile_fn = None
 
+    @pytest.fixture(autouse=True)
+    def downloaded_local_model(self):
+        with patch.object(
+            memory_router_mod, "local_chat_model", return_value="Gemma-4-E4B-it-GGUF"
+        ):
+            yield
+
     def test_reconcile_standalone_derives_dim_from_vectors(self, client, test_store):
         """Standalone reconcile builds the vector index at the stored vectors'
         dim, not a hardcoded 768 — so a non-768 embedder (e.g. a truncated FLM
