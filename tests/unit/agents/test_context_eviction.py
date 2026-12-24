@@ -1203,7 +1203,7 @@ def test_cloud_output_cap_scales_with_capped_context_window():
         patch("gaia.llm.context_choice.context_cap", return_value=32768),
         patch("gaia.agents.base.history.context_window", return_value=32768),
     ):
-        assert agent._output_token_cap() == 8192
+        assert agent._output_token_cap() == 16384
     with (
         patch("gaia.llm.context_choice.context_cap", return_value=None),
         patch("gaia.agents.base.history.context_window", return_value=131072),
@@ -1214,6 +1214,38 @@ def test_cloud_output_cap_scales_with_capped_context_window():
         patch("gaia.agents.base.history.context_window", return_value=32768),
     ):
         assert agent._output_token_cap() == 32768
+
+
+def test_evict_to_fit_warns_when_request_still_exceeds_room(caplog):
+    evictor = ContextEvictor(keep_steps=1)
+    evictor.begin_turn()
+    store = ArtifactStore()
+    # Single large user message: nothing evictable, still over room.
+    messages = [{"role": "user", "content": "x" * 20000}]
+    with caplog.at_level("WARNING", logger="gaia.agents.base.context_eviction"):
+        result = evictor.evict_to_fit(
+            messages, step=1, store=store, window=4000, reply_tokens=2000
+        )
+    assert result is None
+    assert "still exceeds context cap" in caplog.text
+    assert "2000 room in 4000-token window" in caplog.text
+
+    # Two tool results where the kept newest one alone still exceeds room.
+    caplog.clear()
+    evictor2 = ContextEvictor(keep_steps=1)
+    evictor2.begin_turn()
+    evictor2.evict_to_fit([], step=1, store=store, window=4000, reply_tokens=2000)
+    msgs2 = [
+        _tool_msg("read_file", "c1", "a" * 3600),
+        _tool_msg("read_file", "c2", "b" * 18000),
+    ]
+    with caplog.at_level("WARNING", logger="gaia.agents.base.context_eviction"):
+        fired = evictor2.evict_to_fit(
+            msgs2, step=2, store=store, window=4000, reply_tokens=2000
+        )
+    assert fired is not None
+    assert "still exceeds context cap after clearing" in caplog.text
+    assert "2000 room in 4000-token window" in caplog.text
 
 
 def test_claude_init_uses_claude_model_not_local_model_id():

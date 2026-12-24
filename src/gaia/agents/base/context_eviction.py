@@ -730,15 +730,45 @@ class ContextEvictor:
         room = request_room(window, reply_tokens)
         candidates = self.select_to_fit(messages, step, est, room)
         if not candidates:
+            if est > room:
+                logger.warning(
+                    "Request still exceeds context cap with nothing left to clear "
+                    "(%d est tokens > %d room in %d-token window) at step %d; "
+                    "sending anyway",
+                    est,
+                    room,
+                    window,
+                    step,
+                )
             return None
         evicted, evicted_tokens = self._evict_candidates(messages, candidates, store)
         if not evicted:
+            if est > room:
+                logger.warning(
+                    "Request still exceeds context cap after clearing "
+                    "(%d est tokens > %d room in %d-token window) at step %d; "
+                    "sending anyway",
+                    est,
+                    room,
+                    window,
+                    step,
+                )
             return None
+        after = request_tokens(messages, system_prompt, tools) + extra_tokens
+        adjusted = est - (current - after)
+        if adjusted > room:
+            logger.warning(
+                "Request still exceeds context cap after clearing "
+                "(%d est tokens > %d room in %d-token window) at step %d; "
+                "sending anyway",
+                adjusted,
+                room,
+                window,
+                step,
+            )
         if update_state:
             self.total_evicted += evicted
             if self.live_tokens and self._measured_request_tokens is not None:
-                after = request_tokens(messages, system_prompt, tools) + extra_tokens
-                adjusted = est - (current - after)
                 if adjusted > 0:
                     self.live_tokens = adjusted
                     self._measured_request_tokens = after

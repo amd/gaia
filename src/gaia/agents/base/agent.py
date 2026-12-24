@@ -5010,10 +5010,10 @@ Do NOT wrap conversational replies in JSON.
 
         def _cloud_output_cap() -> int:
             # Keep CLOUD_MAX_OUTPUT_TOKENS uncapped; when a user sets a context cap,
-            # scale the reply cap with the capped window so request + reply still fit.
+            # match gaiacpp's replyTokenLimit(): min(max_tokens, window // 2).
             if context_cap() is None:
                 return CLOUD_MAX_OUTPUT_TOKENS
-            return local_max_output_tokens(context_window(self))
+            return min(CLOUD_MAX_OUTPUT_TOKENS, max(1, context_window(self) // 2))
 
         backend = getattr(getattr(self.chat, "llm_client", None), "_backend", None)
         if not isinstance(backend, LemonadeClient):
