@@ -69,6 +69,9 @@ _AUTOFIX_HANDLED_MAX = 500
 # Keys for a state of the pull request, not for something a person wrote.
 _AUTOFIX_STATE_KEYS = ("checks:", "conflicts:")
 _FEEDBACK_MAX = 30
+# `gh pr list` sends at most this many of a pull request's checks.
+_LISTED_CHECKS_MAX = 100
+_RUNNING = {"EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"}
 _FEEDBACK_BODY_MAX = 2000
 _TRUSTED_ASSOCIATIONS = {"OWNER", "MEMBER", "COLLABORATOR"}
 # One per process: the settings below are each one JSON value read, changed and written back.
@@ -855,36 +858,76 @@ def diff_file(
 # ── pull request ────────────────────────────────────────────────────────
 
 
-def _check_state(item: Dict[str, Any]) -> str:
-    if item.get("__typename") == "StatusContext":
-        state = (item.get("state") or "").upper()
-        if state == "SUCCESS":
-            return "pass"
-        return "pending" if state in ("PENDING", "EXPECTED") else "fail"
-    if (item.get("status") or "").upper() != "COMPLETED":
-        return "pending"
-    conclusion = (item.get("conclusion") or "").upper()
-    if conclusion == "SUCCESS":
+def _state_of(result: str) -> str:
+    """GAIA's word for a check's GitHub status or conclusion."""
+    result = result.upper()
+    if result == "SUCCESS":
         return "pass"
-    if conclusion == "SKIPPED":
+    if result == "SKIPPED":
         return "skipped"
     # Cancelled by a concurrency rule or awaiting approval: nothing to fix.
-    if conclusion in ("NEUTRAL", "STALE", "CANCELLED", "ACTION_REQUIRED"):
+    if result in ("NEUTRAL", "STALE", "CANCELLED", "ACTION_REQUIRED"):
         return "neutral"
+    if result in _RUNNING:
+        return "pending"
     return "fail"
 
 
-def _checks(rollup: List[Dict[str, Any]]) -> Dict[str, Any]:
-    order = {"fail": 0, "pending": 1, "pass": 2, "neutral": 3, "skipped": 4}
-    items = [
+def _check_state(item: Dict[str, Any]) -> str:
+    if item.get("__typename") == "StatusContext":
+        return _state_of(item.get("state") or "")
+    if (item.get("status") or "").upper() != "COMPLETED":
+        return "pending"
+    return _state_of(item.get("conclusion") or "")
+
+
+def _is_whole(rollup: List[Dict[str, Any]]) -> bool:
+    """Whether `gh pr list` sent every check, each once."""
+    names = {(c.get("workflowName"), c.get("name") or c.get("context")) for c in rollup}
+    return len(rollup) < _LISTED_CHECKS_MAX and len(names) == len(rollup)
+
+
+def _all_checks(root: str, slug: str, number: int) -> List[Dict[str, Any]]:
+    """Every check on a pull request, each as it last ran."""
+    argv = [_gh(), "pr", "checks", str(number), "--repo", slug]
+    proc = session_git._exec([*argv, "--json", "name,workflow,state,link"], root)
+    where = f"{slug}#{number}"
+    if proc.returncode != 0:
+        detail = _gh_failed(proc)
+        hint = " Update the GitHub CLI (gh)." if "unknown flag" in detail else ""
+        raise GitActionError(
+            f"GitHub did not send the checks of {where}: {detail}{hint}"
+        )
+    try:
+        return [
+            {
+                "name": c["name"],
+                "workflow": c.get("workflow") or None,
+                "state": _state_of(c["state"]),
+                "url": c.get("link") or None,
+            }
+            for c in json.loads(proc.stdout or "")
+        ]
+    except (ValueError, KeyError, TypeError) as e:
+        raise GitActionError(
+            f"GitHub's checks for {where} could not be read: {e}"
+        ) from e
+
+
+def _listed_checks(rollup: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [
         {
             "name": item.get("name") or item.get("context") or "check",
             "workflow": item.get("workflowName") or None,
             "state": _check_state(item),
             "url": item.get("detailsUrl") or item.get("targetUrl") or None,
         }
-        for item in rollup or []
+        for item in rollup
     ]
+
+
+def _checks(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+    order = {"fail": 0, "pending": 1, "pass": 2, "neutral": 3, "skipped": 4}
     items.sort(key=lambda c: (order[c["state"]], c["name"].lower()))
     counts = {state: sum(1 for c in items if c["state"] == state) for state in order}
     if counts["fail"]:
@@ -898,7 +941,13 @@ def _checks(rollup: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"state": overall, "counts": counts, "items": items}
 
 
-def _pr_payload(raw: Dict[str, Any], slug: str) -> Dict[str, Any]:
+def _pr_payload(root: str, raw: Dict[str, Any], slug: str) -> Dict[str, Any]:
+    rollup = raw.get("statusCheckRollup") or []
+    checks = (
+        _listed_checks(rollup)
+        if _is_whole(rollup)
+        else _all_checks(root, slug, raw["number"])
+    )
     return {
         "number": raw["number"],
         "title": raw.get("title") or "",
@@ -920,7 +969,7 @@ def _pr_payload(raw: Dict[str, Any], slug: str) -> Dict[str, Any]:
         "updated_at": raw.get("updatedAt"),
         "head_sha": raw.get("headRefOid") or None,
         "author": (raw.get("author") or {}).get("login") or None,
-        "checks": _checks(raw.get("statusCheckRollup") or []),
+        "checks": _checks(checks),
     }
 
 
@@ -1011,7 +1060,7 @@ def _find_pr(
         ]
         if mine:
             mine.sort(key=lambda p: (p["state"] != "OPEN", -p["number"]))
-            return _pr_payload(mine[0], slug)
+            return _pr_payload(root, mine[0], slug)
     return None
 
 

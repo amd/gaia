@@ -989,6 +989,97 @@ def test_a_reused_branch_name_does_not_show_the_old_merged_pull_request(
     assert client.get(url, params={"root": str(repo)}).json()["pr"]["state"] == "merged"
 
 
+def _run(name, conclusion="SUCCESS", workflow="CI"):
+    return {
+        "__typename": "CheckRun",
+        "name": name,
+        "status": "COMPLETED",
+        "conclusion": conclusion,
+        "detailsUrl": None,
+        "workflowName": workflow,
+    }
+
+
+def _gh_check(name, state="SUCCESS", workflow="CI"):
+    return {"name": name, "workflow": workflow, "state": state, "link": ""}
+
+
+def test_a_failure_past_the_first_100_checks_is_seen(
+    client, session_id, repo, on_feat, fake_gh
+):
+    calls, answers = fake_gh
+    # `gh pr list` sends only the first 100 checks.
+    pr = {**_PR, "statusCheckRollup": [_run(f"job {i}") for i in range(100)]}
+    full = [_gh_check(f"job {i}") for i in range(108)] + [_gh_check("late", "FAILURE")]
+    answers += [
+        (0, json.dumps([pr]), ""),
+        (0, json.dumps(full), ""),
+        _graphql(),
+    ]
+    url = f"/api/sessions/{session_id}/git/pr"
+    checks = client.get(url, params={"root": str(repo)}).json()["pr"]["checks"]
+    assert checks["state"] == "fail"
+    assert (checks["counts"]["pass"], checks["counts"]["fail"]) == (108, 1)
+    assert checks["items"][0]["name"] == "late"
+    assert calls[1][1:] == [
+        "pr",
+        "checks",
+        "42",
+        "--repo",
+        "acme/widgets",
+        "--json",
+        "name,workflow,state,link",
+    ]
+
+
+def test_a_check_that_passed_when_run_again_is_not_failing(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    pr = {**_PR, "statusCheckRollup": [_run("unit", "FAILURE"), _run("unit")]}
+    answers += [
+        (0, json.dumps([pr]), ""),
+        (0, json.dumps([_gh_check("unit")]), ""),
+        _graphql(),
+    ]
+    url = f"/api/sessions/{session_id}/git/pr"
+    checks = client.get(url, params={"root": str(repo)}).json()["pr"]["checks"]
+    assert checks["state"] == "pass" and len(checks["items"]) == 1
+
+
+def test_checks_gh_cannot_list_are_an_error_not_a_pass(
+    client, session_id, repo, on_feat, fake_gh
+):
+    _calls, answers = fake_gh
+    pr = {**_PR, "statusCheckRollup": [_run(f"job {i}") for i in range(100)]}
+    answers += [(0, json.dumps([pr]), ""), (1, "", "unknown flag: --json")]
+    url = f"/api/sessions/{session_id}/git/pr"
+    resp = client.get(url, params={"root": str(repo)})
+    assert resp.status_code >= 400
+    assert "Update the GitHub CLI" in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "state, shown",
+    [
+        ("SUCCESS", "pass"),
+        ("FAILURE", "fail"),
+        ("ERROR", "fail"),
+        ("TIMED_OUT", "fail"),
+        ("STARTUP_FAILURE", "fail"),
+        ("SKIPPED", "skipped"),
+        ("NEUTRAL", "neutral"),
+        ("CANCELLED", "neutral"),
+        ("ACTION_REQUIRED", "neutral"),
+        ("IN_PROGRESS", "pending"),
+        ("QUEUED", "pending"),
+        ("EXPECTED", "pending"),
+    ],
+)
+def test_each_state_gh_reports_reads_the_same_as_in_the_short_list(state, shown):
+    assert session_repo._state_of(state) == shown
+
+
 # ── review feedback and Auto-fix ────────────────────────────────────────
 
 
