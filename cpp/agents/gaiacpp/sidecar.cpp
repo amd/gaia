@@ -990,6 +990,7 @@ private:
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;
         cfg.streaming = true;
+        cfg.resendReasoning = opts_.resendReasoning;
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
@@ -2436,8 +2437,12 @@ private:
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.
-                cfg.nativeToolCalls =
-                    cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
+                if (opts_.nativeToolCalls.has_value()) {
+                    cfg.nativeToolCalls = *opts_.nativeToolCalls;
+                } else {
+                    cfg.nativeToolCalls =
+                        cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
+                }
                 // gaia -p --time-limit: the agent's run budget, which also ends a model call or command in flight.
                 cfg.maxTurnSeconds = run->timeLimit;
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.

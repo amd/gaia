@@ -4590,6 +4590,7 @@ const messages: Messages = {
     'banner.download.progress': 'تقدّم التنزيل',
     'banner.download.starting': 'جارٍ بدء التنزيل…',
     'banner.download.downloading': 'جارٍ التنزيل…',
+    'model.retired.moved': "ستوقف Fireworks النموذج {from}، لذا يستخدم GAIA الآن بديله {to}.",
     'model.lost.provider_gone': "لم يعد {provider} متصلًا، لذا لا يمكن تشغيل {name}. أعد توصيل {provider} أو اختر نموذجًا آخر.",
     'model.lost.provider_gone_local_only': "لم يعد {provider} متصلًا، لذا لا يمكن تشغيل {name}، ووضع «محلي فقط» مفعّل. اختر نموذجًا على هذا الكمبيوتر.",
     'model.lost.not_offered': "لم يعد {provider} يوفّر {name}. اختر نموذجًا آخر.",

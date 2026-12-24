@@ -4641,8 +4641,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::map<size_t, std::pair<size_t, std::string>> shownByMessage;
     size_t clearedResults = 0;
     long clearedTokens = 0;
-    if (resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart)) {
+    const bool evictsEarly = resolveContextEviction(cfg.contextEviction, cfg.modelId, hostedAtStart);
+    const bool evictsToFit = !evictsEarly && evictWindow > 0 &&
+                             parseContextEvictionMode(cfg.contextEviction, "contextEviction") == "auto";
+    if (evictsEarly) {
         evictionLimits(evictWindow, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);  // throws on no window
+    }
+    if (evictsEarly || evictsToFit) {
         evictor.emplace(cfg.evictKeepSteps, cfg.evictThresholdTokens, cfg.evictMinBatchTokens);
     }
 
@@ -4759,6 +4764,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     // Earlier turns' results predate this turn's first step, so they may leave at its head.
     if (evictor) (void)evictor->select({messages.begin(), messages.begin() + turnStart}, 0, 0, evictWindow);
+    size_t measuredBytes = 0;  // text in the last request the server counted
 
     int stepsTaken = 0;
     std::string finalAnswer;
@@ -4797,6 +4803,33 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             line["reply_chars"] = r.content.size();
             stepLogger_(line);
         }
+    };
+    const auto clearResults = [&](const std::vector<size_t>& stale) {
+        if (stale.empty()) return;
+        const long freed = evictToolOutputs(messages, stale, evictedOriginals);
+        clearedResults += stale.size();
+        clearedTokens += freed;
+        if (stepLogger_) {
+            stepLogger_({{"kind", "context_evict"},
+                         {"step", stepsTaken},
+                         {"evicted_results", stale.size()},
+                         {"evicted_tokens_est", freed},
+                         {"window", evictWindow}});
+        }
+    };
+    const auto bytesToSend = [&](const std::string& systemPrompt) {
+        return historyBytes(messages) + systemPrompt.size() +
+               (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
+    };
+    // The last request as counted plus what was added since, so new results count before they are sent.
+    const auto clearToFit = [&](const std::string& systemPrompt, int step) {
+        const double bytes = static_cast<double>(bytesToSend(systemPrompt));
+        const long counted = llmCallLog.empty() ? 0L : llmCallLog.back().value("input_tokens", 0L);
+        const double tokens = counted > 0 && measuredBytes > 0
+                                  ? counted + (bytes - static_cast<double>(measuredBytes)) * kGuessedTokensPerByte
+                                  : bytes * (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte);
+        clearResults(evictor->selectToFit(messages, step, std::lround(tokens),
+                                          requestRoom(evictWindow, cfg.replyTokenLimit())));
     };
     std::string lastError;
     // Show the underlying action in Agent UI and the terminal. Keep the
@@ -5493,7 +5526,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         const std::string turnSystemPrompt = composeSystemPromptFor(cfg);
 
-        if (evictor) {
+        if (evictsEarly) {
             long live = 0;
             if (!llmCallLog.empty()) {
                 const json& last = llmCallLog.back();
@@ -5501,19 +5534,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             // A server that reports no usage is measured from the text, leaning high.
             if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
-            const std::vector<size_t> stale = evictor->select(messages, stepsTaken, live, evictWindow);
-            if (!stale.empty()) {
-                const long freed = evictToolOutputs(messages, stale, evictedOriginals);
-                clearedResults += stale.size();
-                clearedTokens += freed;
-                if (stepLogger_) {
-                    stepLogger_({{"kind", "context_evict"},
-                                 {"step", stepsTaken},
-                                 {"evicted_results", stale.size()},
-                                 {"evicted_tokens_est", freed},
-                                 {"window", evictWindow}});
-                }
-            }
+            clearResults(evictor->select(messages, stepsTaken, live, evictWindow));
+        } else if (evictsToFit) {
+            clearToFit(turnSystemPrompt, stepsTaken);
         }
 
         const int stepsLeft = stepsLimit - stepsTaken + 1;
@@ -5712,6 +5735,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
         totalUsage += std::exchange(discardedUsage_, {});
+        if (evictsToFit) measuredBytes = bytesToSend(turnSystemPrompt);
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
@@ -6406,6 +6430,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     closingCfg.reasoningBudget = 0;
                 }
                 const std::string closingPrompt = composeSystemPromptFor(cfg);
+                if (evictsToFit) clearToFit(closingPrompt, stepsTaken + 1);
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;

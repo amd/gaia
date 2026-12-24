@@ -4597,6 +4597,7 @@ export const enMessages = {
     'banner.download.progress': 'Download progress',
     'banner.download.starting': 'Starting download…',
     'banner.download.downloading': 'Downloading…',
+    'model.retired.moved': "Fireworks is retiring {from}, so GAIA now uses its replacement, {to}.",
     'model.lost.provider_gone': "{provider} isn't connected any more, so {name} can't run. Reconnect {provider}, or pick another model.",
     'model.lost.provider_gone_local_only': "{provider} isn't connected any more, so {name} can't run, and Local only is on. Pick a model on this PC.",
     'model.lost.not_offered': "{provider} no longer offers {name}. Pick another model.",

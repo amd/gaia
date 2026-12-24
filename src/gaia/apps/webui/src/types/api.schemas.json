@@ -13110,6 +13110,28 @@
         ],
         "title": "Message"
       },
+      "moved_from": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Moved From"
+      },
+      "moved_to": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Moved To"
+      },
       "retry": {
         "anyOf": [
           {
