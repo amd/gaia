@@ -399,6 +399,15 @@ def test_the_benchmark_probe_requires_the_selected_binary():
     _loud(job, step)
 
 
+def test_the_windows_fixture_launcher_triggers_both_contract_workflows():
+    for event in ("push", "pull_request"):
+        assert (
+            "src/gaia/eval/bench/ghstub.py"
+            in _triggers("test_distributed_seams.yml")[event]["paths"]
+        )
+        assert "src/gaia/eval/bench/**" in _triggers("build_agents.yml")[event]["paths"]
+
+
 def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():
     job = _job("test_distributed_seams.yml", "distributed-seams")
     index = _running(job, CONTRACT_SUITE)

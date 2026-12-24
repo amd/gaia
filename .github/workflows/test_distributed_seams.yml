@@ -21,6 +21,7 @@ on:
     paths:
       - 'src/gaia/daemon/**'
       - 'src/gaia/eval/sidecar_harness.py'
+      - 'src/gaia/eval/bench/ghstub.py'
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
@@ -36,7 +37,7 @@ on:
       - 'src/gaia/ui/sse_translation.py'
       - 'tests/integration/conftest.py'
       - 'tests/unit/conftest.py'
-      # The harness contract suite: both agents behind the real daemon.
+      # Both saved launcher names reach the same native agent through the daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
@@ -61,6 +62,7 @@ on:
     paths:
       - 'src/gaia/daemon/**'
       - 'src/gaia/eval/sidecar_harness.py'
+      - 'src/gaia/eval/bench/ghstub.py'
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
@@ -76,7 +78,7 @@ on:
       - 'src/gaia/ui/sse_translation.py'
       - 'tests/integration/conftest.py'
       - 'tests/unit/conftest.py'
-      # The harness contract suite: both agents behind the real daemon.
+      # Both saved launcher names reach the same native agent through the daemon.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'

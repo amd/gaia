@@ -16,6 +16,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -49,6 +50,27 @@ _SCRUBBED = re.compile(
     r"^(GAIA_|LEMONADE_|PYTHONPATH$|VIRTUAL_ENV_DISABLE)|^(all|http|https|no)_proxy$",
     re.IGNORECASE,
 )
+
+
+def fixture_command(directory: Path, name: str, source: str) -> Path:
+    """Launch a local Python fixture as an argv command, even with an empty PATH."""
+    script = directory / f"{name}.py"
+    script.write_text(source, encoding="utf-8")
+    if sys.platform == "win32":
+        # CreateProcess needs an actual executable. Use the same isolated
+        # console launcher as the eval GitHub fixture, never a .cmd fallback.
+        from gaia.eval.bench.ghstub import _exe_launcher
+
+        command = directory / f"{name}.exe"
+        command.write_bytes(_exe_launcher(sys.executable, script))
+    else:
+        command = directory / name
+        command.write_text(
+            f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -I {shlex.quote(str(script))} "$@"\n',
+            encoding="utf-8",
+        )
+        command.chmod(0o700)
+    return command
 
 
 def free_port() -> int:

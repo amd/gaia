@@ -19,7 +19,11 @@ from pathlib import Path
 import pytest
 
 from gaia.gaiacpp_client import GaiacppTimeoutError, Session, run
-from tests.integration.harness_contract.world import FAKE_SERVER, gaiacpp_binary
+from tests.integration.harness_contract.world import (
+    FAKE_SERVER,
+    fixture_command,
+    gaiacpp_binary,
+)
 
 MODEL = "Gemma-4-E4B-it-GGUF"
 NOTE = "client-note.txt"
@@ -1921,40 +1925,34 @@ def test_cli_login_needs_a_person_even_in_full_access(pc):
         agent.ask("start cli browser sign in", timeout=60)
 
 
-@pytest.mark.skipif(
-    os.name != "posix", reason="The fake gh executable is a POSIX shell script"
-)
 def test_native_cli_login_displays_the_code_and_rechecks_the_account(pc):
     work, common = pc
     tools = work.parent / "test tools"
     tools.mkdir()
-    cli = tools / "gh"
-    cli.write_text(
-        """#!/bin/sh
-set -eu
-case "$*" in
-  "auth status --json hosts")
-    if [ -f "$HOME/authorized" ]; then
-      echo '{"hosts":{"github.com":[{"state":"success","active":true,"login":"fixture-user","tokenSource":"keyring","scopes":"repo,read:org"}]}}'
-    else
-      echo '{"hosts":{}}'
-    fi
-    ;;
-  "auth login --web --hostname github.com --git-protocol https --scopes repo,read:org")
-    echo 'First copy your one-time code: TEST-1234' >&2
-    echo 'private-cli-output' >&2
-    for i in 1 2 3 4 5; do
-      if [ -f "$HOME/authorized" ]; then exit 0; fi
-      /bin/sleep 1
-    done
-    exit 1
-    ;;
-  *) exit 2 ;;
-esac
+    fixture_command(
+        tools,
+        "gh",
+        """import json, os, sys, time
+from pathlib import Path
+
+authorized = Path(os.environ["HOME"]) / "authorized"
+if sys.argv[1:] == ["auth", "status", "--json", "hosts"]:
+    account = {"state": "success", "active": True, "login": "fixture-user",
+               "tokenSource": "keyring", "scopes": "repo,read:org"}
+    print(json.dumps({"hosts": {"github.com": [account]} if authorized.exists() else {}}))
+elif sys.argv[1:] == ["auth", "login", "--web", "--hostname", "github.com",
+                     "--git-protocol", "https", "--scopes", "repo,read:org"]:
+    print("First copy your one-time code: TEST-1234", file=sys.stderr, flush=True)
+    print("private-cli-output", file=sys.stderr, flush=True)
+    for _ in range(50):
+        if authorized.exists():
+            sys.exit(0)
+        time.sleep(0.1)
+    sys.exit(1)
+else:
+    sys.exit(2)
 """,
-        encoding="utf8",
     )
-    cli.chmod(0o700)
     common["args"] = ["--no-skills", "--full-access"]
     common["env"]["PATH"] = str(tools)
     shown = []

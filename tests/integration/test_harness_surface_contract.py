@@ -62,6 +62,7 @@ from tests.integration.harness_contract.world import (
     STANDARD_PORT,
     Canary,
     World,
+    fixture_command,
     free_port,
     gaiacpp_binary,
 )
@@ -574,24 +575,20 @@ def test_first_run_setup_with_gaiacpp_chosen_reaches_ready(fresh_pc):
     assert world.chats(since)[-1]["model"] in {r["model"] for r in world.pulls(since)}
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="stands a shell script in for gaiacpp, which Windows cannot start as one",
-)
 def test_setup_names_the_agent_when_gaiacpp_cannot_reach_the_server(fresh_pc):
     """A gaiacpp that can't find GAIA's server fails setup's agent test, not a later chat."""
     world = fresh_pc
     home = world.root / "blind" / "home"
     home.mkdir(parents=True)
-    wrapper = home.parent / "gaiacpp"
-    # The real program, in a home with no record of GAIA's server.
-    wrapper.write_text(
-        f'#!/bin/sh\nHOME="{home}" GAIA_HOME="{home / ".gaia"}" '
-        f'exec "{gaiacpp_binary()}" "$@"\n',
-        encoding="utf-8",
+    # Run the actual engine with no record of GAIA's server.
+    world.gaiacpp = fixture_command(
+        home.parent,
+        "gaiacpp",
+        f"""import os, subprocess, sys
+os.environ.update(HOME={str(home)!r}, USERPROFILE={str(home)!r}, GAIA_HOME={str(home / ".gaia")!r})
+sys.exit(subprocess.call([{str(gaiacpp_binary())!r}, *sys.argv[1:]]))
+""",
     )
-    wrapper.chmod(0o755)
-    world.gaiacpp = wrapper
     _settle(world)
 
     status = _run_setup_with_gaiacpp(world)
