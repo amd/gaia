@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import * as api from '../../services/api';
+import { lastModels, readModels } from '../../services/modelReads';
 import { useChatStore, type SettingsSection } from '../../stores/chatStore';
 import { displayModelName, useModelStore } from '../../stores/modelStore';
 import { ConfirmSheet } from '../setup/ConfirmSheet';
@@ -46,16 +47,17 @@ export function SetupSettings() {
     const [hardware, setHardware] = useState<PreflightReport | null>(null);
     const [gpu, setGpu] = useState<GpuMemoryStatus | null>(null);
     const [gpuError, setGpuError] = useState<string | null>(null);
-    const [localModels, setLocalModels] = useState<ProviderModel[] | null>(null);
+    const [localModels, setLocalModels] = useState<ProviderModel[] | null>(() => lastModels('local')?.models ?? null);
     const [error, setError] = useState<string | null>(null);
     const [asking, setAsking] = useState(false);
 
     useEffect(() => {
         api.getSetupPlan().then(setPlan).catch((err) => setError(err instanceof Error ? err.message : String(err)));
         api.getOnboardingPreflight().then(setHardware).catch((err) => setError(err instanceof Error ? err.message : String(err)));
-        // Settings > Model reports this failure under its own GPU memory heading.
+        // Settings > Models > Model provider reports this failure under its own GPU memory heading.
         api.getGpuMemory().then((status) => setGpu(status ?? null)).catch((err) => setGpuError(err instanceof Error ? err.message : String(err)));
-        api.listProviderModels('local').then((r) => setLocalModels(r.models)).catch((err) => {
+        readModels('local', true).then((r) => setLocalModels(r.models)).catch((err) => {
+            setLocalModels(null);
             const text = err instanceof Error ? err.message : String(err);
             // A stopped model server is the status line's to report.
             if (!isServerDown(text)) setError(text);

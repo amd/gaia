@@ -46,6 +46,7 @@ from typing import (
     Set,
     Tuple,
     Union,
+    get_args,
 )
 from urllib.parse import urlsplit
 
@@ -11729,9 +11730,35 @@ Do NOT wrap conversational replies in JSON.
     #: Scalar annotations worth coercing, by name as well as by type: a module
     #: using postponed annotations hands us the string "int", not ``int``, and
     #: silently skipping those would turn this into a no-op nobody notices.
-    #: Anything richer (a dict, a dataclass, an Optional[...]) is left exactly
-    #: as the model sent it.
+    #: Optional numbers and flags count too. Anything richer (a dict, a
+    #: dataclass, an Optional[str]) is left exactly as the model sent it.
     _COERCIBLE = {"int": int, "float": float, "bool": bool, "str": str}
+    _OPTIONAL_SCALAR = re.compile(
+        r"(?:typing\.)?Optional\[\s*(?P<a>int|float|bool)\s*\]"
+        r"|(?P<b>int|float|bool)\s*\|\s*None|None\s*\|\s*(?P<c>int|float|bool)"
+    )
+
+    @classmethod
+    def _coercion_target(cls, annotation: Any) -> tuple:
+        """``(type, optional)`` to fit an argument to; type is None to leave it alone."""
+        if isinstance(annotation, str):
+            text = annotation.strip()
+            if text in cls._COERCIBLE:
+                return cls._COERCIBLE[text], False
+            match = cls._OPTIONAL_SCALAR.fullmatch(text)
+            return (
+                (cls._COERCIBLE[match[match.lastgroup]], True)
+                if match
+                else (None, False)
+            )
+        if annotation in cls._COERCIBLE.values():
+            return annotation, False
+        members = get_args(annotation)
+        if len(members) == 2 and type(None) in members:
+            inner = members[0] if members[1] is type(None) else members[1]
+            if inner in (int, float, bool):
+                return inner, True
+        return None, False
 
     @staticmethod
     def _coerce_scalar(value: Any, target: type) -> Any:
@@ -11784,11 +11811,15 @@ Do NOT wrap conversational replies in JSON.
             param = sig.parameters.get(name)
             if param is None or param.annotation is inspect.Parameter.empty:
                 continue
-            annotation = param.annotation
-            target = self._COERCIBLE.get(
-                annotation.strip() if isinstance(annotation, str) else None
-            ) or (annotation if annotation in self._COERCIBLE.values() else None)
+            target, optional = self._coercion_target(param.annotation)
             if target is None or value is None:
+                continue
+            if (
+                optional
+                and isinstance(value, str)
+                and value.strip().lower() in ("", "none", "null")
+            ):
+                converted[name] = None
                 continue
             # bool passes isinstance(x, int), so an int parameter handed True
             # would look correct and skip the check that rejects it.
@@ -11799,7 +11830,7 @@ Do NOT wrap conversational replies in JSON.
                 continue
             try:
                 converted[name] = self._coerce_scalar(value, target)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 problems.append(f"{name} expects {target.__name__} — {exc}")
         if problems:
             return tool_args, (
@@ -11960,9 +11991,12 @@ Do NOT wrap conversational replies in JSON.
             )
         ):
             return None
-        tier = trs.Thresholds.for_window(self._context_window_tokens()).tier(text)
+        tier = trs.Thresholds.for_window(self._summary_window_tokens()).tier(text)
         if tier == "verbatim":
             return None
+        # A local model takes minutes to read this much; a file search is free.
+        if tier == "summarize" and not self._hosted_model():
+            tier = "spill"
         if not hasattr(self, "_output_reader_entry"):
             self._register_output_reader()
         if tier == "spill":
@@ -12013,6 +12047,12 @@ Do NOT wrap conversational replies in JSON.
         )
         return trs.fallback_notice(condensed, tier, reason)
 
+    def _summary_window_tokens(self) -> int:
+        """The window the model is loaded with, which the summary call must fit in."""
+        from gaia.agents.base.history import context_window
+
+        return context_window(self)
+
     def _summarize_tool_text(
         self, tool_name: str, text: str, tool_args: Optional[Dict[str, Any]]
     ) -> str:
@@ -12046,7 +12086,7 @@ Do NOT wrap conversational replies in JSON.
             and not backend.cloud_model_provider(model)
             and backend.slot_count(model) > SIDE_SLOT
         ):
-            # Off the conversation's slot, so its prompt cache survives.
+            # Spares the chat's slot; a --kv-unified preset still shares one KV pool.
             kwargs["id_slot"] = SIDE_SLOT
         response = chat.send_messages(
             messages=messages,

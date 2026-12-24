@@ -39,7 +39,7 @@ counted. For testing, `GAIA_HARNESS_RAM_GB` replaces the reading.
 When an earlier launch ran Full and Automatic now picks Light or Balanced,
 the app and the terminal app show a one-time notice, name what is off, and offer
 to turn everything on. A first launch on Light or Balanced does not show this
-notice; check Settings › Features or `/features` to see which parts are off.
+notice; check Settings › Abilities › Features or `/features` to see which parts are off.
 
 Whichever mode you choose, the one GAIA would pick is marked **Recommended**
 in Settings, with the reason, and `/features` in the terminal app names it.
@@ -48,7 +48,7 @@ in Settings, with the reason, and `/features` in the terminal app names it.
 
 <Tabs>
   <Tab title="Agent UI">
-    Open **Settings › Features**, pick **Automatic**, **Light**, **Balanced** or
+    Open **Settings › Abilities › Features**, pick **Automatic**, **Light**, **Balanced** or
     **Full**, or open **Customize** to switch a part. The page says what each
     part does and about how much memory turning it off saves.
   </Tab>
@@ -93,6 +93,18 @@ then try again.
 A part that one agent doesn't have is marked in Settings. Which parts each mode
 turns on is `modes` in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
+
+### Small chat models
+
+A small chat model (Gemma 4 E4B, and Qwen3.5 4B or 2B) never gets some parts,
+whatever the mode: helper agents on the native agent, and creating pictures on
+the Python agent (music, sound and read-aloud still work). Settings › Abilities ›
+Features says so on those parts, "Not offered on Qwen3.5 2B", and shows Helper agents
+off, since switching it on would change nothing. A larger chat model gets them.
+The list is `model_limits` in
+[`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json);
+the full set of tools a small model goes without is in the
+[GAIA agent guide](/guides/gaia).
 
 ### Image reading
 

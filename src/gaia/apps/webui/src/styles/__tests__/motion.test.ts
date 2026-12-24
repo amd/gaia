@@ -114,7 +114,7 @@ describe('motion system', () => {
         const loops = [...css.matchAll(/([^{}]+)\{[^{}]*animation(?:-iteration-count)?:[^;}]*\binfinite\b[^}]*\}/g)]
             .map((m) => m[1].trim());
         // Each looping selector is drawn only while something is running.
-        const live = /spin|spinner|is-live|cursor|thinking-dots|skeleton|starting|is-running/;
+        const live = /spin|spinner|is-live|cursor|thinking-dots|skeleton|starting|is-running|is-working/;
         expect(loops.filter((selector) => !live.test(selector))).toEqual([]);
     });
 });

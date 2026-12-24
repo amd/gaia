@@ -49,6 +49,7 @@ export async function openModeMenu(): Promise<HTMLElement> {
     const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
     // A model server that can't be read shows its error instead of the modes.
     await waitFor(() => expect(dialog.querySelector('[role="listbox"], [role="alert"]')).not.toBeNull());
+    await waitFor(() => expect(dialog.querySelector('[role="listbox"][aria-busy]')).toBeNull());
     for (const mode of ['Local', 'AMD LLM Gateway', 'Cloud']) {
         const expand = within(dialog).queryByRole('button', { name: `Show ${mode} models` });
         if (expand && expand.getAttribute('aria-expanded') !== 'true') fireEvent.click(expand);

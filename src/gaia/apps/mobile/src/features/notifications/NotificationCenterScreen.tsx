@@ -23,7 +23,7 @@ import {
 } from '@/state/notifications';
 import { usePermissionPromptStore } from '@/state/permissionPrompts';
 import { Badge, Button, Chip, Divider, EmptyState, HScroll, Icon, IconButton, Notice, Pressable, PressTarget, Row, Screen, Stack, StatusDot, Text } from '@/ui';
-import { Bell, Check, CircleAlert, CircleCheck, Info, ShieldAlert, Trash2, TriangleAlert, X, type LucideIcon } from '@/ui/icons';
+import { Bell, CalendarClock, Check, CircleAlert, CircleCheck, Info, ShieldAlert, Trash2, TriangleAlert, X, type LucideIcon } from '@/ui/icons';
 
 import { SettingsHeader } from '../settings/SettingsHeader';
 import { FILTER_LABELS, notificationText, relativeTime } from './notificationText';
@@ -35,6 +35,7 @@ const ICONS: Record<NotificationType, { icon: LucideIcon; tone: 'accent' | 'warn
     status_change: { icon: CircleCheck, tone: 'success' },
     info: { icon: Info, tone: 'accent' },
     error: { icon: CircleAlert, tone: 'danger' },
+    automation: { icon: CalendarClock, tone: 'accent' },
 };
 
 /** The notification center: a pushed screen, opened from the bell in the drawer's footer. */

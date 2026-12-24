@@ -619,6 +619,12 @@ void expectStdioContract(const std::vector<std::string>& lines) {
     }
 }
 
+// The event for a warning the apps show in the reader's language, as every reader of the wire expects it.
+json keyedWarningSample() {
+    std::ifstream in(std::string(GAIA_REPO_FIXTURES_DIR) + "/stdio/gaia_stdio_wire.json");
+    return json::parse(in)["samples"]["keyed_warning"];
+}
+
 std::string reply(const json& message) {
     return json{{"choices", json::array({{{"message", message}}})},
                 {"usage", {{"prompt_tokens", 100}, {"completion_tokens", 7}, {"total_tokens", 107}}}}
@@ -742,6 +748,20 @@ TEST(JsonEventStdio, ToolCallResultPreviewAndFinalFollowTheContract) {
                              {"tools_used", 1}}}}));
 }
 
+TEST(JsonEventStdio, AKeyedWarningCarriesItsLevelKeyAndParams) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json want = keyedWarningSample();
+    h.printStreamToken("Before it.");
+    static_cast<OutputHandler&>(h).printKeyedWarning(want["message"], want["key"], want["params"]);
+    const auto ev = sink.events();
+    ASSERT_EQ(ev.size(), 2u) << json(sink.lines()).dump();
+    EXPECT_EQ(ev[0]["type"], "token") << "text already said comes first";
+    EXPECT_EQ(ev[1], want);
+    expectStdioContract(sink.lines());
+}
+
 TEST(JsonEventStdio, FinalReportsClearedToolResultsOnlyWhenSomeWereCleared) {
     LineSink sink;
     std::ostream out(&sink);
@@ -790,6 +810,59 @@ TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
     }
     EXPECT_EQ(said, "Hello <b> world");
     expectStdioContract(sink.lines());
+}
+
+TEST(JsonEventStdio, ReasoningIsSentOnlyToAnEmbedderThatAsksAndInOrder) {
+    {
+        LineSink sink;
+        std::ostream out(&sink);
+        JsonEventOutputHandler h(stdioOptions(out));
+        h.printReasoningDelta("plain");
+        h.printStreamToken("<think>tagged</think>Hi");
+        h.printStreamEnd();
+        for (const auto& e : sink.events()) EXPECT_NE(e["type"], "reasoning") << "off by default";
+        expectStdioContract(sink.lines());
+    }
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions o = stdioOptions(out);
+    o.reasoningDeltas = true;
+    JsonEventOutputHandler h(o);
+    h.printStreamToken("Before. ");
+    h.printReasoningDelta("plain");
+    h.printReasoningDelta("");
+    for (const char* t : {"<thi", "nk>tag", "ged</th", "ink>After."}) h.printStreamToken(t);
+    h.printStreamEnd();
+    std::vector<std::string> said;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "reasoning") said.push_back("thought:" + e["delta"].get<std::string>());
+        if (e["type"] == "token") said.push_back("answer:" + e["delta"].get<std::string>());
+    }
+    std::string joined;
+    for (const auto& s : said) joined += s + "|";
+    EXPECT_EQ(joined.find("answer:Before. |thought:plain|"), 0u) << joined;
+    EXPECT_NE(joined.find("thought:tag"), std::string::npos) << joined;
+    EXPECT_EQ(joined.find("<"), std::string::npos) << "no tag leaks into either: " << joined;
+    std::string answer;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "token") answer += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(answer, "Before. After.");
+
+    // One token that ends the thought and starts the answer keeps that order.
+    LineSink one;
+    std::ostream oneOut(&one);
+    JsonEventOptions oo = stdioOptions(oneOut);
+    oo.reasoningDeltas = true;
+    JsonEventOutputHandler oneH(oo);
+    oneH.printStreamToken("<think>");
+    oneH.printStreamToken("plan</think>Answer");
+    oneH.printStreamEnd();
+    std::string order;
+    for (const auto& e : one.events()) {
+        if (e["type"] == "reasoning" || e["type"] == "token") order += e["type"].get<std::string>() + ":" + e["delta"].get<std::string>() + "|";
+    }
+    EXPECT_EQ(order, "reasoning:plan|token:Answer|");
 }
 
 // The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.

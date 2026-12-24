@@ -176,6 +176,58 @@ def restore_cloud_keys() -> None:
             logger.info("daemon: restored %s on the restarted Lemonade", provider)
 
 
+def restore_cloud_keys_without_blocking() -> None:
+    """:func:`restore_cloud_keys`, in the background while Lemonade is stuck.
+
+    Every key needs ``/system-info``, which can take a minute with no internet,
+    and a local chat must not wait for that. When chat runs on a cloud model
+    the keys are what it waits for, so they still come first.
+    """
+    from gaia.llm.local_only import cloud_blocked
+
+    if cloud_blocked():
+        return
+    if _chat_is_cloud() or _answers_system_info():
+        restore_cloud_keys()
+        return
+    logger.warning(
+        "daemon: Lemonade is not answering /system-info, which it does when the "
+        "internet is slow or off; handing it the kept cloud keys in the background"
+    )
+    threading.Thread(
+        target=restore_cloud_keys, name="restore-cloud-keys", daemon=True
+    ).start()
+
+
+def _chat_is_cloud() -> bool:
+    from gaia.config import GaiaConfigError
+    from gaia.llm.cloud_keys import known_providers
+    from gaia.llm.lemonade_client import resolve_chat_model
+
+    try:
+        # ``<provider>.<model>``; a dot alone is also in local names.
+        return resolve_chat_model().split(".", 1)[0] in known_providers()
+    except GaiaConfigError as e:
+        logger.warning("daemon: could not read which model chat uses: %s", e)
+        return True
+
+
+def _answers_system_info() -> bool:
+    """Whether the server answers ``/system-info`` within a few seconds."""
+    from gaia.llm.hardware_facts import LIVE_WAIT_S, read_system_info
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+    try:
+        client = LemonadeClient(verbose=False)
+        _info, live = read_system_info(
+            client.base_url, client.get_system_info, first_wait=LIVE_WAIT_S
+        )
+    except LemonadeClientError as e:
+        logger.info("daemon: /system-info gave no answer to wait for: %s", e)
+        return False
+    return live
+
+
 class EmbeddedLemonadeOwner:
     """Starts GAIA's embedded Lemonade on demand and stops it with the daemon.
 
@@ -241,7 +293,8 @@ class EmbeddedLemonadeOwner:
 
         A server this call started gets the cloud keys GAIA keeps before it is
         returned: Lemonade holds them in memory only, so without this every
-        cloud model is missing after the idle stop. See :meth:`_ensure_running`
+        cloud model is missing after the idle stop. The keys follow later when
+        the server is stuck looking files up online. See :meth:`_ensure_running`
         for what is raised.
         """
         ensured = self._ensure_running()

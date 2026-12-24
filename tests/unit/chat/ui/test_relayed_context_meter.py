@@ -663,7 +663,7 @@ def test_a_live_report_from_gaiacpp_carries_the_panels_rows():
         "skills": 0,
         "memory": 0,
         "tools": 40000,
-        "tool_definitions": 0,
+        "tool_definitions": 6000,
         "documents": 0,
         "history": 300000,
         "query": 0,
@@ -685,4 +685,7 @@ def test_a_live_report_from_gaiacpp_carries_the_panels_rows():
 
     event = h.event_queue.get_nowait()
     assert event["type"] == "context_usage"
-    assert sum(c["tokens"] for c in event["categories"]) == event["used"]
+    rows = {c["key"]: c["tokens"] for c in event["categories"]}
+    assert sum(rows.values()) == event["used"]
+    assert rows["tools"] == 6000
+    assert rows["messages"] == 334000

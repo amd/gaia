@@ -36,7 +36,7 @@
 .version-picker-header h3 {
     margin: 0;
     font-size: 15px;
-    font-weight: 500;
+    font-weight: var(--fw-title);
     color: var(--text-primary);
 }
 
@@ -140,7 +140,7 @@
 }
 
 .vp-version {
-    font-weight: 500;
+    font-weight: var(--fw-text);
     font-size: 14px;
     min-width: 70px;
     font-family: var(--font-mono);
@@ -156,7 +156,7 @@
     font-size: 11px;
     padding: 2px 8px;
     border-radius: 4px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     white-space: nowrap;
 }
 
@@ -247,7 +247,7 @@
     border-radius: 6px;
     cursor: pointer;
     font-size: 13px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
     transition: opacity var(--duration-fast) var(--ease);
 }
 

@@ -139,6 +139,7 @@ const {
   linkNoticeText,
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
+const { keepZoom } = require("./services/window-zoom.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
 const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
 const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
@@ -245,9 +246,14 @@ const APP_NAME = "GAIA";
 // from prior aborted sessions (issue #782 / T5).
 const DEFAULT_BACKEND_PORT = 4200;
 const STARTUP_TIMEOUT = 30000;
-const BACKEND_HEALTH_CHECK_TIMEOUT = 2000;
-// A restart must answer within this, or it counts as a failed try.
-const RESTART_TIMEOUT = 90000;
+// A slow PC can hold one answer up for many seconds; a stopped backend refuses at once.
+const BACKEND_HEALTH_CHECK_TIMEOUT = 30000;
+// A restart must answer within this, or it counts as a failed try. The first
+// start gets as long: a slow PC takes over a minute to load the backend.
+const RESTART_TIMEOUT = 5 * 60_000;
+// Reading the process table before a restart. Longer than on quit, which has a
+// deadline: a read cut short leaves the old tree unverified and costs a try.
+const RESTART_TABLE_TIMEOUT = 60000;
 
 // Parse CLI args (T11: --minimized flag for auto-start)
 const startMinimized = process.argv.includes("--minimized");
@@ -581,11 +587,11 @@ async function startBackend() {
 }
 
 /** Stop a backend tree and keep its handle pending until termination is verified. */
-async function stopBackendTree(proc) {
+async function stopBackendTree(proc, opts) {
   backendCleanupPending = proc;
   isIntentionalKill = true;
   try {
-    const result = await portManager.killBackend(proc);
+    const result = await portManager.killBackend(proc, opts);
     if (!result || !Array.isArray(result.survivors)) {
       throw new Error("The backend stop did not confirm that its process tree exited.");
     }
@@ -614,7 +620,8 @@ async function stopBackendTree(proc) {
  */
 async function restartBackend() {
   const previousBackend = backendCleanupPending || backendProcess;
-  if (previousBackend) await stopBackendTree(previousBackend);
+  const patient = { tableTimeoutMs: RESTART_TABLE_TIMEOUT };
+  if (previousBackend) await stopBackendTree(previousBackend, patient);
 
   backendStarting = startBackend();
   const child = await backendStarting;
@@ -632,7 +639,7 @@ async function restartBackend() {
       if (damagedFile) throw Object.assign(new Error(damagedFile.reason), { terminal: true, damagedFile });
       throw new Error(`The backend exited (code ${child.exitCode}, signal ${child.signalCode}) before it answered.`);
     }
-    await stopBackendTree(child);
+    await stopBackendTree(child, patient);
     throw new Error(`The backend did not answer within ${RESTART_TIMEOUT / 1000} s.`);
   }
   enableBackendHealthMonitoring();
@@ -676,6 +683,10 @@ const backendSupervisor = createBackendSupervisor({
 
 backendHealthMonitor = createBackendHealthMonitor({
   check: checkBackendHealth,
+  isBusy: () => Boolean(trayManager && trayManager.answerRunning),
+  onSlow: (error) => {
+    console.warn(`[main] ${error.message} It is still running, so GAIA keeps waiting for it.`);
+  },
   onUnhealthy: (error, failures) => {
     const message = error && error.message ? error.message : String(error);
     const reason = new Error(`Health check failed ${failures} consecutive times: ${message}`);
@@ -770,7 +781,8 @@ async function waitForBackend(timeoutMs, isAlive = () => true) {
 
   while (Date.now() - start < timeoutMs && isAlive()) {
     try {
-      await checkBackendHealth();
+      const left = timeoutMs - (Date.now() - start);
+      await checkBackendHealth(undefined, Math.min(BACKEND_HEALTH_CHECK_TIMEOUT, Math.max(1, left)));
       return true;
     } catch {
       await new Promise((r) => setTimeout(r, 500));
@@ -779,7 +791,8 @@ async function waitForBackend(timeoutMs, isAlive = () => true) {
   return false;
 }
 
-function checkBackendHealth(signal) {
+/** Rejects with `timedOut: true` when the backend took the request but never answered it. */
+function checkBackendHealth(signal, timeoutMs = BACKEND_HEALTH_CHECK_TIMEOUT) {
   const http = require("http");
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -812,10 +825,11 @@ function checkBackendHealth(signal) {
       res.resume();
     });
     deadline = setTimeout(() => {
-      const error = new Error("Health endpoint did not answer within 2 s.");
+      const error = new Error(`Health endpoint did not answer within ${timeoutMs / 1000} s.`);
+      error.timedOut = true;
       finish(reject, error);
       req.destroy(error);
-    }, BACKEND_HEALTH_CHECK_TIMEOUT);
+    }, timeoutMs);
     req.once("error", (error) => finish(reject, error));
     if (signal) {
       if (signal.aborted) onAbort();
@@ -938,11 +952,13 @@ function createWindow() {
     },
   });
 
+  const zoom = keepZoom(mainWindow, { getStore: () => trayManager });
+
   // No File/Edit/View menu: hiding the bar alone still lets Alt bring it back.
   // macOS keeps its menu, which carries copy, paste and quit.
   if (process.platform !== "darwin") {
     Menu.setApplicationMenu(null);
-    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged });
+    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged, onZoom: zoom.remember });
   }
   mainWindow.setMenuBarVisibility(false);
   installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });
@@ -1050,9 +1066,9 @@ async function loadApp() {
              * src/styles/index.css, so the dark theme's role values are
              * mirrored here. Keep them in step with that file. */
             :root {
-              --bg-primary: #1A1917;
-              --text-primary: #EFECE6;
-              --text-secondary: #B3ADA5;
+              --bg-primary: #20201E;
+              --text-primary: #F3F1EE;
+              --text-secondary: #B2B0AE;
             }
             body {
               font-family: -apple-system, BlinkMacSystemFont, sans-serif;
@@ -1505,6 +1521,8 @@ app.whenReady().then(async () => {
       waitForBackend(STARTUP_TIMEOUT * 10, () => !quitStarted()).then((ready) => {
         if (ready) {
           autoUpdater.clearStartFailure();
+          backendAnswering = true;
+          windowVisibility.backendStarted();
           enableBackendHealthMonitoring();
         } else if (backendProcess && !quitStarted() && backendSupervisor.getState().status === "running") {
           backendHealthMonitoringEnabled = true;

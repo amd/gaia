@@ -754,6 +754,9 @@ def _start_server(
     model: Optional[str], base_url: Optional[str], preload: bool = True
 ) -> Optional[str]:
     """Start (or reach) the model server; return the base URL it reported."""
+    from gaia.tls import use_os_trust_store
+
+    use_os_trust_store()  # before the first request, which may be HTTPS
     from gaia.cli import initialize_lemonade_for_agent
     from gaia.llm.lemonade_client import LemonadeClientError
 
@@ -817,7 +820,7 @@ def require_service_runs_python() -> None:
         raise PrintModeError(
             "This runs the Python agent, and here it runs through GAIA's "
             f"background service, which is set to run {flagship}. Choose the "
-            "Python agent in Settings › Agent, or run `gaia config set "
+            "Python agent in Settings › Models, or run `gaia config set "
             f"flagship_agent {PYTHON_FLAGSHIP}`, then try again. Plain `gaia -p` "
             "runs gaiacpp."
         )

@@ -37,7 +37,7 @@ type Sheet =
     | { kind: 'server'; detail: { message: string } };
 
 /**
- * Settings > Model, for models on this PC: the setup checklist with live state
+ * Settings > Models > Model provider, for models on this PC: the setup checklist with live state
  * (Apply downloads what is ticked and missing; nothing is deleted except by an
  * explicit Remove), the GPU memory split on an integrated GPU, and the
  * downloads in progress, shown in `downloadsSlot` when the page gives one

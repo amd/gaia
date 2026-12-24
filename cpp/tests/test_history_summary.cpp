@@ -28,6 +28,7 @@ namespace {
 class FoldingAgent : public Agent {
 public:
     using Agent::Agent;
+    using Agent::setPinsConversationSlot;
     void initForTest() { init(); }
 
 protected:
@@ -1012,6 +1013,20 @@ TEST(HistoryFolding, ArabicCjkAndEmojiFactsSurviveAFold) {
     const std::string first = firstUserOfLastTurn(rig.mock);
     for (const auto& fact : {arabic, cjk, emoji}) {
         EXPECT_NE(first.find("\"" + fact + "\""), std::string::npos) << fact;
+    }
+}
+
+TEST(HistoryFolding, TheSummaryCallRunsOnTheSideSlotSoTheChatsCacheSurvives) {
+    Rig rig;
+    rig.mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF",)"
+                       R"("recipe":"llamacpp","recipe_options":{"ctx_size":16384,"llamacpp_args":"--parallel 3"}}]})");
+    rig.agent->setPinsConversationSlot(true);
+    rig.turn("My locker code is 4719.");
+    rig.mock.pushResponse(answer("- locker code 4719"));
+    rig.turn(rig.sized(0.95));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    for (const auto& b : rig.mock.receivedBodies()) {
+        EXPECT_EQ(json::parse(b).value("id_slot", -1), isSummaryCall(b) ? 1 : 0) << b.substr(0, 200);
     }
 }
 

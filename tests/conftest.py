@@ -126,6 +126,21 @@ def pytest_configure(config):
     )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _never_keep_hardware_facts():
+    """Stop the background hardware read from writing to the GAIA home.
+
+    It saves after its caller has the answer, so the write lands in whichever test
+    runs next, with that test's home. Session-wide, because a per-test patch is
+    already undone by then. ``test_offline_system_info.py`` puts the real one back.
+    """
+    from gaia.llm import hardware_facts
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hardware_facts, "_keep", lambda url, info: None)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _fixed_machine_memory(request, monkeypatch):
     """Judge every load and preload as on a roomy 64 GB machine.
@@ -135,8 +150,9 @@ def _fixed_machine_memory(request, monkeypatch):
     pass on a workstation and fail on a 16 GB CI runner. Opt out with
     ``@pytest.mark.real_free_memory``.
     """
-    from gaia.llm import lemonade_client, model_fit
+    from gaia.llm import hardware_facts, lemonade_client, model_fit
 
+    monkeypatch.setattr(hardware_facts, "_REQUESTS", {})
     monkeypatch.setattr(lemonade_client, "_FITTED_CTX_CACHE", {})
     monkeypatch.setattr(lemonade_client, "_KEPT_RESIDENT_KEYS", set())
     monkeypatch.setattr(lemonade_client, "_SYSTEM_INFO_CACHE", {})

@@ -177,7 +177,7 @@ struct Run {
     std::function<bool(const std::string&)> enqueueFollowup;    // guarded by mu; live only during processQuery
     std::function<std::vector<std::string>()> takeFollowups;    // guarded by mu; drains untaken follow-ups on cancel
     std::vector<std::string> returnedFollowups;                 // guarded by mu; untaken follow-ups from cancel
-    json lastContext;  // guarded by mu; the latest context_usage Lemonade counted, for final.context
+    json lastContext;  // guarded by mu; the latest context_usage, for final.context
 
     // Under the lock, so a waiter between its check and its sleep can't miss it.
     void cancel() {
@@ -346,6 +346,29 @@ private:
 
 // ---- one conversation ----
 
+// A document as it stood on disk; the default is one that couldn't be read.
+struct FileStamp {
+    bool exists = false;
+    std::uintmax_t size = 0;
+    fs::file_time_type modified{};
+
+    static FileStamp of(const std::string& path) {
+        FileStamp stamp;
+        std::error_code ec;
+        const fs::path p = fs::u8path(path);
+        stamp.exists = fs::exists(p, ec);
+        if (!fs::is_regular_file(p, ec)) return stamp;  // a folder's own time says little about its files
+        stamp.size = fs::file_size(p, ec);
+        if (ec) stamp.size = 0;
+        stamp.modified = fs::last_write_time(p, ec);
+        if (ec) stamp.modified = {};
+        return stamp;
+    }
+    bool operator!=(const FileStamp& o) const {
+        return exists != o.exists || size != o.size || modified != o.modified;
+    }
+};
+
 struct Session {
     std::string id;
     bool temporary = false;  // no session_id: dropped after its one turn
@@ -375,6 +398,7 @@ struct Session {
     std::set<std::string> declined;     // paths the user said no to in declinedRun
     std::string declinedRun;
     std::set<std::string> indexed;      // attached documents already indexed
+    std::map<std::string, FileStamp> readAt;  // each document as it was when last read; outlives the agent
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
     bool scoped = false;                // ever given a folder or file: never falls back to home
 
@@ -476,18 +500,38 @@ Message messageFromJson(const json& m) {
     return msg;
 }
 
-// Earlier search results keep a removed document's passages; the model must not answer from them.
-void dropRemovedPassages(std::vector<Message>& history, const std::map<std::string, size_t>& indexed) {
-    static const std::regex fileField(R"re("file":"((?:[^"\\]|\\.)*)")re");
+// Whether `m` is a document search's result; `prefix` gets what stands before its JSON.
+bool isDocumentSearchResult(const Message& m, std::string& prefix) {
     // A tool call the model wrote as text comes back as a user message with this prefix (Message::toJson).
     static const std::string textResult = "[Result from query_documents]: ";
-    for (auto& m : history) {
-        std::string prefix;
-        if (m.role == MessageRole::USER && m.content.rfind(textResult, 0) == 0) {
-            prefix = textResult;
-        } else if (m.role != MessageRole::TOOL || m.name.value_or("") != "query_documents") {
-            continue;
+    const bool asText = m.role == MessageRole::USER && m.content.rfind(textResult, 0) == 0;
+    prefix = asText ? textResult : "";
+    return asText || (m.role == MessageRole::TOOL && m.name.value_or("") == "query_documents");
+}
+
+// The passages of `file` that earlier searches in this chat returned.
+std::vector<std::string> passagesSeen(const std::vector<Message>& history, const std::string& file) {
+    std::vector<std::string> seen;
+    std::string prefix;
+    for (const auto& m : history) {
+        if (!isDocumentSearchResult(m, prefix)) continue;
+        const json result = parseBoundedJsonOrDiscarded(m.content.substr(prefix.size()));
+        if (!result.is_object() || !result.contains("results") || !result["results"].is_array()) continue;
+        for (const auto& r : result["results"]) {
+            if (r.is_object() && r.value("file", "") == file) seen.push_back(r.value("text", ""));
         }
+    }
+    return seen;
+}
+
+// Earlier search results keep the passages of a document that was removed, or whose text
+// is gone (`lost`); the model must not answer from them.
+void dropRemovedPassages(std::vector<Message>& history, const std::map<std::string, size_t>& indexed,
+                         const std::set<std::string>& lost) {
+    static const std::regex fileField(R"re("file":"((?:[^"\\]|\\.)*)")re");
+    std::string prefix;
+    for (auto& m : history) {
+        if (!isDocumentSearchResult(m, prefix)) continue;
         const std::string content = m.content.substr(prefix.size());
         std::set<std::string> removed;
         for (std::sregex_iterator it(content.begin(), content.end(), fileField), end; it != end; ++it) {
@@ -495,11 +539,21 @@ void dropRemovedPassages(std::vector<Message>& history, const std::map<std::stri
             if (!indexed.count(file)) removed.insert(file);
         }
         if (removed.empty()) continue;
-        std::string names;
-        for (const auto& f : removed) names += (names.empty() ? "" : ", ") + fs::path(f).filename().string();
-        const std::string note = "No longer attached to this chat: " + names +
-                                 ". Its passages were taken out. If the user asks about it, say it isn't attached "
-                                 "anymore and they can attach it again.";
+        std::string names, empty;
+        for (const auto& f : removed) {
+            std::string& to = lost.count(f) ? empty : names;
+            to += (to.empty() ? "" : ", ") + fs::path(f).filename().string();
+        }
+        std::string note;
+        if (!names.empty()) {
+            note = "No longer attached to this chat: " + names +
+                   ". Its passages were taken out. If the user asks about it, say it isn't attached "
+                   "anymore and they can attach it again.";
+        }
+        if (!empty.empty()) {
+            note += (note.empty() ? "" : " ") + std::string("No text can be read from this attached file now: ") + empty +
+                    ". Its earlier passages were taken out, so don't answer from them.";
+        }
         json result = parseBoundedJsonOrDiscarded(content);
         if (result.is_object() && result.contains("results") && result["results"].is_array()) {
             json kept = json::array();
@@ -954,6 +1008,7 @@ private:
         cfg.cardSampling = true;  // the model's published sampling, as the Python agent sends
         cfg.silentMode = true;
         cfg.streaming = true;
+        cfg.resendReasoning = opts_.resendReasoning;
         cfg.maxHistoryMessages = 0;  // the UI fits history to the window
         cfg.responseMode = ResponseMode::Conversational;
         cfg.apiKey = server.apiKey;
@@ -1016,6 +1071,18 @@ private:
         agent->connectUserMcpServers();
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         agent->setGrantedPathOpener([this, raw](const std::string& path) { return openGrantedPath(*raw, path); });
+        GaiaAgent::FileCards cards;
+        cards.shown = [raw] {
+            std::lock_guard<std::mutex> lock(raw->currentMu);
+            return !raw->bypass.load() && raw->current && !raw->current->skipPermissions && !raw->current->unattended;
+        };
+        cards.covers = [this, raw](const std::string& path) {
+            return !declinedThisTurn(*raw, path) && !removedByUser(*raw, path);
+        };
+        cards.askReads = [this, raw](const std::vector<std::string>& files, const std::string& grant) {
+            return askToRead(*raw, files, grant);
+        };
+        agent->setFileCards(std::move(cards));
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
@@ -1172,8 +1239,21 @@ private:
         return granted;
     }
 
-    // Park the agent thread until the UI decides.
-    ToolConfirmResult confirm(Session& s, const std::string& tool, const json& asked) {
+    // The folder card for named files: one question for all of them, or for the folder's files from now on.
+    ToolConfirmResult askToRead(Session& s, const std::vector<std::string>& files, const std::string& grant) {
+        json args = {{"path", files.front()}, {"kind", "file"}};
+        if (files.size() > 1) args = {{"paths", files}, {"kind", "files"}};
+        const ToolConfirmResult answer = confirm(s, kPathAccessPrompt, args, grant);
+        // A folder answer is kept as a grant, which reads only; the files themselves are not opened.
+        if (answer == ToolConfirmResult::ALLOW_ONCE) s.approved.insert(files.begin(), files.end());
+        else if (answer != ToolConfirmResult::ALWAYS_ALLOW) s.declined.insert(files.begin(), files.end());
+        return answer;
+    }
+
+    // Park the agent thread until the UI decides. `readGrant` is what "always" on a folder card covers.
+    ToolConfirmResult confirm(Session& s, const std::string& tool, const json& asked,
+                              const std::string& readGrant = "") {
+        const GaiaAgent::FileCard card = s.agent ? s.agent->fileCard() : GaiaAgent::FileCard{};
         // The registry's risk note goes on the card, not in the arguments shown.
         json args = asked;
         std::string riskNote;
@@ -1203,7 +1283,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool)) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !needsPersonToApprove(tool)) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1229,7 +1309,10 @@ private:
         const bool chained = shell && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound;
         // A note's grant could not cover what a later call carries, so "always" isn't offered.
-        const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
+        const std::string key = pathAccess                                 ? readGrant
+                                : !card.grant.empty() || card.outside      ? card.grant
+                                : info && !chained && riskNote.empty()     ? grantKeyOf(*info, args)
+                                                                           : "";
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
@@ -1247,10 +1330,8 @@ private:
                 }
             }
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
-        } else if (tool == "browser_click") {
-            browserSummary = "Click " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
-        } else if (tool == "browser_type") {
-            browserSummary = "Type into " + visible(args.value("ref", ""), Shown::Name) + " in GAIA Browser";
+        } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
+            browserSummary = s.agent->browserPane()->actSummary(tool, args);
         } else if (tool == "browser_upload") {
             std::string names;
             if (args.contains("paths") && args["paths"].is_array()) {
@@ -1286,7 +1367,7 @@ private:
                 url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess              ? approvalSummary(tool, args)
+                                    : pathAccess || tool == kWriteFilesPrompt ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
                                     : !learnSummary.empty()   ? learnSummary
@@ -1305,9 +1386,11 @@ private:
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
             // The desktop app words a folder grant from the Python agent's phrase.
-            ev["always_scope"] = folder.empty() ? key : grantLabel(key);
+            const bool ofFiles = pathAccess || card.outside;
+            ev["always_scope"] = folder.empty() && !ofFiles ? key : grantLabel(key);
             ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
+        if (!card.changes.empty()) ev["changes_scope"] = grantLabel(card.changes);
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
         if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
@@ -1316,8 +1399,6 @@ private:
             const std::string note = forwardingNote(args.value("url", ""));
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
         }
-        const std::string undelivered = s.agent ? s.agent->automationDeliveryWarning(tool) : "";
-        if (!undelivered.empty()) ev["prompt_context"]["risk_note"] = undelivered;
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
         run->push(ev);
         // Other chats may run while this one waits for its user.
@@ -1336,7 +1417,9 @@ private:
             run->push({{"type", "status"},
                        {"message", pathAccess ? "No answer to the folder request in " +
                                                     wire::waitWords(opts_.confirmTimeout) + ", so " +
-                                                    visible(args.value("path", ""), Shown::Name) + " stays closed."
+                                                    (args.contains("paths")
+                                                         ? std::string("those files stay closed.")
+                                                         : visible(args.value("path", ""), Shown::Name) + " stays closed.")
                                               : "No answer to the approval request in " +
                                                     wire::waitWords(opts_.confirmTimeout) + ", so " + shownTool +
                                                     " was not run."}});
@@ -1356,8 +1439,12 @@ private:
             if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
         }
         if (d == "allow") return ToolConfirmResult::ALLOW_ONCE;
-        if (d == "always") {
-            if (!key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
+        if (d == "always_changes" && !card.changes.empty()) {
+            s.agent->coverChanges();
+            return ToolConfirmResult::ALWAYS_ALLOW;
+        }
+        if (d == "always" || d == "always_changes") {
+            if (d == "always" && !key.empty()) return ToolConfirmResult::ALWAYS_ALLOW;
             if (!pathAccess) {
                 run->push({{"type", "status"},
                            {"message",
@@ -1516,8 +1603,9 @@ private:
             json body = parseBoundedJsonOrDiscarded(req.body);
             const std::string decision = body.is_object() ? body.value("decision", "") : "";
             const std::string confirmId = body.is_object() ? body.value("confirm_id", "") : "";
-            if (decision != "allow" && decision != "deny" && decision != "always" && decision != "timeout") {
-                return sendDetail(res, 422, "decision must be allow, deny, always or timeout");
+            if (decision != "allow" && decision != "deny" && decision != "always" && decision != "always_changes" &&
+                decision != "timeout") {
+                return sendDetail(res, 422, "decision must be allow, deny, always, always_changes or timeout");
             }
             {
                 std::lock_guard<std::mutex> lock(run->mu);
@@ -1771,7 +1859,7 @@ private:
         return terminal;
     }
 
-    // final.context: the latest call Lemonade counted; else why there is none.
+    // final.context: the latest counted call; else why there is none.
     static void withContext(Run& run, json& terminal) {
         std::lock_guard<std::mutex> lock(run.mu);
         if (run.lastContext.is_object()) {
@@ -2262,6 +2350,9 @@ private:
                                 if (std::find(withheld.begin(), withheld.end(), n) == withheld.end()) withheld.push_back(n);
                             }
                         }
+                        if (!s->allowedTools.empty() || !s->disallowedTools.empty()) {
+                            s->agent->offerListedTools(s->allowedTools);
+                        }
                     }
                     const std::string folderProblem = enterWorkingDirectory(*s, workdir);
                     if (!folderProblem.empty()) throw std::runtime_error(folderProblem);
@@ -2297,7 +2388,8 @@ private:
                                                    GaiaAgent::visionOffNotice());
                     }
                 }
-                const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
+                std::set<std::string> lostDocuments;
+                const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history, lostDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();
                 const bool requestedHybrid =
@@ -2309,14 +2401,17 @@ private:
                     cfg.modelId = model;
                 }
                 // One turn's choice never carries into the next. With none, and none at launch,
-                // the level saved for this model in Settings.
-                cfg.reasoningEffort = !effort.empty()            ? effort
-                                      : !s->launchEffort.empty() ? s->launchEffort
-                                                                 : savedThinkingLevel(cfg.modelId);
+                // the level saved for this model in Settings, or GAIA's one for hosted models.
+                const auto hosted = [&] {
+                    return isHostedModel(cfg.modelId, cfg.baseUrl) || !s->agent->resolveCloudProvider(cfg).empty();
+                };
+                cfg.reasoningEffort = !effort.empty() ? effort : s->launchEffort;
+                cfg.reasoningEffortOptional = false;
+                if (cfg.reasoningEffort.empty()) applySavedEffort(cfg, hosted);
                 // The app sizes the window to the model and this PC; a reload at the launch size shrinks it.
                 cfg.contextSize = ctxSize > 0 ? ctxSize : s->launchCtx;
-                // With no window from the turn or the launch, a hosted model gets its provider's
-                // and a model GAIA lists gets its own smallest one.
+                // With no window from the turn or the launch, a hosted model gets its provider's and
+                // a local one the size chosen in GAIA, else its own smallest one.
                 cfg.contextSizeChosen = ctxSize > 0 || opts_.ctxSize > 0 ||
                                         !gaia::setting(gaia::Setting::ContextSize).empty() ||
                                         !gaia::setting(gaia::Setting::CppCtxSize).empty();
@@ -2324,11 +2419,16 @@ private:
                     cfg.contextSize = unsetWindowFor(cfg.modelId, cfg.baseUrl, cfg.contextSize,
                                                      !s->agent->resolveCloudProvider(cfg).empty(),
                                                      [&] { return s->agent->hostedContextWindow(cfg); });
+                    if (!hosted()) cfg.contextSize = localWindowFor(s->agent->lemonade(), cfg.modelId, cfg.contextSize);
                 }
                 if (cfg.maxTokensFromWindow) cfg.maxTokens = localMaxOutputTokens(cfg.contextSize);
                 // Cloud models behind Lemonade speak native tool calls.
-                cfg.nativeToolCalls =
-                    cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
+                if (opts_.nativeToolCalls.has_value()) {
+                    cfg.nativeToolCalls = *opts_.nativeToolCalls;
+                } else {
+                    cfg.nativeToolCalls =
+                        cfg.modelId.rfind("fireworks.", 0) == 0 ? NativeToolCalls::Always : NativeToolCalls::Auto;
+                }
                 // gaia -p --time-limit: the agent's run budget, which also ends a model call or command in flight.
                 cfg.maxTurnSeconds = run->timeLimit;
                 // Only the whole chat can be summarized; a fitted one was already cut by the app.
@@ -2351,7 +2451,9 @@ private:
                 s->agent->setVisionReader(visionModel, visionUnavailable);
                 s->agent->setAppSurface(run->surface);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
-                if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
+                if (DocumentIndex* docs = s->agent->documents()) {
+                    dropRemovedPassages(history, docs->files(), lostDocuments);
+                }
                 dropDetachedReads(history, gone, s->agent->workingFolder());
                 compactBrowserSnapshots(history);
                 s->agent->setHistory(history);
@@ -2412,7 +2514,7 @@ private:
                 liveAgent->setFollowupReturnedCallback([run](const std::vector<std::string>& left) {
                     if (!left.empty()) run->push({{"type", "followup_returned"}, {"texts", left}});
                 });
-                // After every model call Lemonade counted, so the meter moves during a long turn.
+                // After every counted model call, so the meter moves during a long turn.
                 liveAgent->setContextCallback([run](const json& context) {
                     {
                         std::lock_guard<std::mutex> lock(run->mu);
@@ -2722,9 +2824,12 @@ private:
     }
 
     // Attached documents are synced before the turn: detached files leave the index and new ones
-    // are indexed once per agent. Returns what to tell the user when one can't be read on this PC
-    // at all; the model would only guess its way around that.
-    std::string indexDocuments(Session& s, const std::vector<std::string>& documents, bool hasDocuments) {
+    // are indexed, as is one that changed on disk since. Returns what to tell the user when one can't
+    // be read on this PC at all; the model would only guess its way around that. `lost` gets the
+    // attached documents that have no text to search now, as the index names them.
+    std::string indexDocuments(Session& s, const std::vector<std::string>& documents, bool hasDocuments,
+                               const std::vector<Message>& history, std::set<std::string>& lost) {
+        s.agent->setDocumentNote("");
         if (hasDocuments) {
             const std::set<std::string> current(documents.begin(), documents.end());
             for (auto it = s.indexed.begin(); it != s.indexed.end();) {
@@ -2737,11 +2842,42 @@ private:
             }
         }
         std::vector<std::string> pending;
+        std::map<std::string, FileStamp> now;  // taken before the read, so an edit during it shows next turn
+        std::string changed, gone;
+        auto nameOf = [](const std::string& d) { return fs::path(d).filename().string(); };
+        auto add = [](std::string& list, const std::string& item) { list += (list.empty() ? "" : ", ") + item; };
         for (const auto& d : documents) {
-            if (!s.indexed.count(d)) pending.push_back(d);
+            now[d] = FileStamp::of(d);
+            const auto read = s.readAt.find(d);
+            const bool differs = read != s.readAt.end() && read->second != now[d];
+            if (!s.indexed.count(d) || differs) pending.push_back(d);
         }
         if (pending.empty()) return "";
+        // Said in the turn, which the chat keeps, so later turns also know what is out of date.
+        auto noteDocuments = [&] {
+            std::string note;
+            if (!changed.empty()) {
+                note = "Attached documents that changed on disk since you last read them: " + changed +
+                       ". Anything about them earlier in this conversation, your own answers included, may be out "
+                       "of date: read them again (query_documents or file_read) before you answer about them.";
+            }
+            if (!gone.empty()) {
+                note += (note.empty() ? "" : "\n") + std::string("Attached documents GAIA can't read anymore: ") + gone +
+                        ". If the user asks about one, tell them that and why. Don't answer from what this "
+                        "conversation said about it earlier.";
+            }
+            s.agent->setDocumentNote(note);
+        };
         if (opts_.noDocuments) {
+            for (const auto& d : pending) {
+                if (s.readAt.count(d) && s.readAt[d] != now[d]) add(changed, nameOf(d));
+                s.readAt[d] = now[d];
+            }
+            noteDocuments();
+            pending.erase(std::remove_if(pending.begin(), pending.end(),
+                                         [&](const std::string& d) { return s.indexed.count(d) > 0; }),
+                          pending.end());
+            if (pending.empty()) return "";
             // Still readable as files; said once per document, so it isn't taken for indexed.
             s.indexed.insert(pending.begin(), pending.end());
             s.console->emit({{"type", "status"},
@@ -2751,17 +2887,33 @@ private:
         }
         std::string unreadable;
         json names = json::array();
-        for (const auto& d : pending) names.push_back(fs::path(d).filename().string());
+        for (const auto& d : pending) names.push_back(nameOf(d));
         s.console->emit({{"type", "tool_call"}, {"tool", "index_documents"}, {"args", {{"documents", names}}}});
         json indexed = json::array();
         json failed = json::array();
         size_t totalChunks = 0;
+        DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
-            const std::string name = fs::path(d).filename().string();
+            const std::string name = nameOf(d);
+            const std::string file = fs::absolute(d).lexically_normal().string();
+            std::error_code ec;
+            const auto read = s.readAt.find(d);
+            const std::vector<std::string> before = docs ? docs->passages(d) : std::vector<std::string>();
+            const std::vector<std::string> seen = passagesSeen(history, file);
             json r = s.agent->toolRegistry().executeTool("index_document", {{"path", d}});
             const bool ok = r.value("status", "") != "error" && !r.contains("error");
             if (ok) {
                 s.indexed.insert(d);
+                const std::vector<std::string> after = docs ? docs->passages(d) : std::vector<std::string>();
+                // A file only saved again with the same text is not a change. In a chat reopened after a
+                // restart nothing says when the file was read, but its earlier search results do.
+                const bool edited = read != s.readAt.end() && read->second != now[d] && before != after;
+                const bool outdated = std::any_of(seen.begin(), seen.end(), [&](const std::string& p) {
+                    return std::find(after.begin(), after.end(), p) == after.end();
+                });
+                if (after.empty() && fs::is_regular_file(fs::u8path(d), ec)) lost.insert(file);
+                if (edited || (read == s.readAt.end() && outdated)) add(changed, name);
+                s.readAt[d] = now[d];
                 const size_t chunks = r.value("chunks", size_t{0});
                 totalChunks += chunks;
                 indexed.push_back({{"document", name}, {"file", d}, {"chunks", chunks}});
@@ -2786,10 +2938,27 @@ private:
                 err = MissingDocumentReader::remedy(name, missingProgram);
                 if (unreadable.empty()) unreadable = err;
             } else {
-                err = plainIndexFailure(name, d, err);
+                const fs::path onDisk = fs::u8path(d);
+                if (!now[d].exists) {
+                    err = "Can't index " + name + ": the file isn't there anymore; it may have been moved, renamed "
+                          "or deleted";
+                } else if (fs::is_regular_file(onDisk, ec) && !std::ifstream(onDisk, std::ios::binary)) {
+                    err = "Can't index " + name + ": it can't be opened; another program may be using it";
+                } else {
+                    err = plainIndexFailure(name, d, err);
+                }
+            }
+            if (read != s.readAt.end() || !seen.empty()) {
+                // Its old text must not answer for it, and it counts as changed once it can be read again.
+                if (docs) docs->removeFile(d);
+                s.indexed.erase(d);
+                s.readAt[d] = FileStamp{};
+                lost.insert(file);
+                add(gone, err.rfind("Can't index ", 0) == 0 ? err.substr(12) : name + ": " + err);
             }
             failed.push_back({{"document", name}, {"file", d}, {"error", err}});
         }
+        noteDocuments();
         const std::string status = failed.empty() ? "ok" : (indexed.empty() ? "error" : "partial");
         auto passageLabel = [](size_t n) { return std::to_string(n) + (n == 1 ? " passage" : " passages"); };
         auto bulletDetail = [](const json& f) {

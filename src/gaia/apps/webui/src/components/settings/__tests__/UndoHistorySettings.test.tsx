@@ -35,6 +35,11 @@ beforeEach(() => {
 });
 
 describe('UndoHistorySettings limits', () => {
+    it('says why this card needs Save', async () => {
+        await renderLoaded();
+        expect(screen.getByText(/Nothing changes until you press Save/)).toBeInTheDocument();
+    });
+
     it.each([
         ['days below range', 'days', '-5', DAYS_ERROR],
         ['days zero', 'days', '0', DAYS_ERROR],

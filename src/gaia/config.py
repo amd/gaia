@@ -9,6 +9,7 @@ LemonadeManager, the CLI model resolver, and the Agent UI.
 Stored at ``~/.gaia/config.json``.
 """
 
+import copy
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from gaia.harnesses import HARNESSES
 from gaia.home import (  # noqa: F401  pylint: disable=unused-import
     default_gaia_home,
     devices_dir,
+    env_path,
     gaia_home,
 )
 from gaia.utils.file_lock import (
@@ -49,13 +51,9 @@ def gaia_agents_dir() -> Path:
 # Location is overridable for tests / non-standard installs. GAIA_CONFIG_FILE
 # wins outright, then GAIA_CONFIG_DIR; otherwise config.json lives in
 # ``gaia_home()``, so a run with its own GAIA_HOME never touches ~/.gaia/config.json.
-GAIA_CONFIG_DIR = (
-    Path(os.path.expanduser(os.environ["GAIA_CONFIG_DIR"].strip()))
-    if os.environ.get("GAIA_CONFIG_DIR", "").strip()
-    else gaia_home()
-)
-GAIA_CONFIG_FILE = Path(
-    os.getenv("GAIA_CONFIG_FILE", str(GAIA_CONFIG_DIR / "config.json"))
+GAIA_CONFIG_DIR = env_path(os.environ.get("GAIA_CONFIG_DIR")) or gaia_home()
+GAIA_CONFIG_FILE = (
+    env_path(os.environ.get("GAIA_CONFIG_FILE")) or GAIA_CONFIG_DIR / "config.json"
 )
 
 #: Where the image tool saves what it generates, below ``GAIA_CONFIG_DIR``.
@@ -981,6 +979,10 @@ class GaiaConfig:
 
     @classmethod
     def _from_doc(cls, data: dict, config_file: Path) -> "GaiaConfig":
+        from gaia.llm import retired_models
+
+        data = copy.deepcopy(data)
+        retired_models.move_saved(data)
         known = set(cls.field_names())
         for key, value in data.items():
             # Strict, as the TUI's reader is: a string is never a true/false
@@ -1186,6 +1188,23 @@ class GaiaConfig:
         log.info(f"Saved GAIA config to {config_file}")
         return config
 
+    @classmethod
+    def move_retired_models(cls) -> List[Tuple[str, str]]:
+        """Save each retired model choice as its replacement; returns what moved."""
+        from gaia.llm import retired_models
+
+        config_file = cls.config_path()
+        if not config_file.is_file():
+            return []
+        with cls._locked(config_file):
+            text = cls._read_text(config_file)
+        doc = {} if text is None else cls._parse_doc(text, config_file)
+        if not retired_models.move_saved(doc):
+            return []
+        moved: List[Tuple[str, str]] = []
+        cls.edit_doc(lambda fresh: moved.extend(retired_models.move_saved(fresh)))
+        return moved
+
     def save(self, path: Optional[Path] = None) -> None:
         """Write the fields changed since this config was loaded.
 
@@ -1321,7 +1340,7 @@ class GaiaConfig:
                     raise GaiaConfigError(
                         "gaia config: harness_parts takes JSON, for example "
                         "'{\"web\": false}'. Or choose parts in the Agent UI "
-                        "under Settings › Features, or with /features in the TUI."
+                        "under Settings › Abilities, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
             return
@@ -1337,12 +1356,12 @@ class GaiaConfig:
         if key == "context_sizes":
             raise GaiaConfigError(
                 "context_sizes is set per model: choose a context size in the "
-                "Agent UI under Settings › Agent, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         if key == "thinking_levels":
             raise GaiaConfigError(
                 "thinking_levels is set per model: choose a thinking level in the "
-                "Agent UI under Settings › Agent, or edit config.json by hand."
+                "Agent UI under Settings › Models, or edit config.json by hand."
             )
         setattr(self, key, self._coerce(key, value))
 

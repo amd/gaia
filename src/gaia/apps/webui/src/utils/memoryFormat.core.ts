@@ -5,6 +5,7 @@
 
 import { ref, type MessageKey, type MessageRef } from '../i18n/registry';
 import { dateLocale, tEn, type Translate } from '../i18n/translator';
+import { calendarDaysAgo } from './format';
 
 /** The label of each memory category. */
 export const CATEGORY_KEYS: Record<string, MessageKey> = {
@@ -139,13 +140,11 @@ export function formatDateRange(start: string | null, end: string | null, locale
     return `${s} \u2013 ${e}`;
 }
 
-/** Count today's activity from the timeline data. */
+/** Memories added today; the timeline's dates are local days. */
 export function todayCount(activity: ActivityDay[]): number {
-    if (activity.length === 0) return 0;
-    const today = new Date().toISOString().slice(0, 10);
-    const todayData = activity.find(d => d.date === today);
-    if (!todayData) return 0;
-    return todayData.knowledge_added;
+    const now = new Date();
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    return activity.find(d => d.date === today)?.knowledge_added ?? 0;
 }
 
 // ── About you ───────────────────────────────────────────────────────────────
@@ -195,7 +194,7 @@ export function sourceKey(source: string): MessageKey {
 export function relativeDay(iso: string, t: Translate): MessageRef | string | null {
     const then = new Date(iso);
     if (Number.isNaN(then.getTime())) return null;
-    const days = Math.floor((Date.now() - then.getTime()) / 86_400_000);
+    const days = calendarDaysAgo(then);
     if (days <= 0) return ref('mem.day.today');
     if (days === 1) return ref('mem.day.yesterday');
     if (days < 30) return ref('mem.day.daysAgo', { n: days });

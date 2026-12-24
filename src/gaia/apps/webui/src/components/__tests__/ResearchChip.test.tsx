@@ -4,7 +4,9 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { readSkillsForResearch, researchNeedsSkills, ResearchChip, withResearch } from '../ResearchChip';
+import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchItem, withResearch } from '../ResearchChip';
+import { AddMenu } from '../AddMenu';
+import { addMenuRow, pickFromAddMenu } from '../../test/addMenu';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { NEW_CHAT_RESEARCH, researchOn, useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
@@ -12,6 +14,17 @@ import { forgetInstalledSkills } from '../../utils/installedSkills';
 
 vi.mock('../../services/api', () => ({ listSkills: vi.fn() }));
 const listSkills = vi.mocked(api.listSkills);
+
+/** The plus menu with its Research row, and the chip it puts in the box. */
+function Research({ sessionId, disabled }: { sessionId: string | null; disabled?: boolean }) {
+    const item = useResearchItem(sessionId, disabled);
+    return (
+        <>
+            <AddMenu groups={[[item]]} onPicked={() => {}} />
+            <ResearchChip sessionId={sessionId} disabled={disabled} />
+        </>
+    );
+}
 
 beforeEach(() => {
     useActiveAgentStore.setState({ current: null });
@@ -23,8 +36,8 @@ beforeEach(() => {
 
 describe('ResearchChip and skill commands', () => {
     it('sends an installed skill command as typed while research mode is on', async () => {
-        render(<ResearchChip sessionId={null} />);
-        await userEvent.click(screen.getByRole('button', { name: 'Research' }));
+        render(<Research sessionId={null} />);
+        await pickFromAddMenu('Research');
         await waitFor(() => expect(withResearch('/docx draft a memo', null)).toBe('/docx draft a memo'));
         expect(listSkills).toHaveBeenCalled();
         expect(withResearch('draft a memo', null)).toBe('/research draft a memo');
@@ -58,52 +71,48 @@ describe('ResearchChip and skill commands', () => {
 });
 
 describe('ResearchChip', () => {
-    it('toggles research mode and says what it does either way', async () => {
-        render(<ResearchChip sessionId={null} />);
-        const chip = screen.getByRole('button', { name: 'Research' });
-        expect(chip).toHaveAttribute('aria-pressed', 'false');
-        expect(chip).toHaveAttribute('title', expect.stringMatching(/start a message with \/research/));
-
-        await userEvent.click(chip);
-        expect(chip).toHaveAttribute('aria-pressed', 'true');
-        expect(chip).toHaveClass('is-on');
-        expect(chip).toHaveAttribute('title', expect.stringMatching(/Click to turn it off/));
+    it('turns on from the plus menu, shows as a chip, and turns off there', async () => {
+        render(<Research sessionId={null} />);
+        const row = await addMenuRow('Research');
+        expect(row).toHaveAttribute('aria-pressed', 'false');
+        expect(row).toHaveAttribute('title', expect.stringMatching(/start a message with \/research/));
+        await userEvent.click(row);
         expect(researchOn(useChatStore.getState(), null)).toBe(true);
 
+        // The menu has closed, so this is the chip.
+        const chip = screen.getByRole('button', { name: 'Research' });
+        expect(chip).toHaveAttribute('aria-pressed', 'true');
+        expect(chip).toHaveClass('is-on');
+        expect(chip).toHaveTextContent('Research');
+        expect(chip).toHaveAttribute('title', expect.stringMatching(/Click to turn it off/));
         await userEvent.click(chip);
+        expect(researchOn(useChatStore.getState(), null)).toBe(false);
+        expect(screen.queryByRole('button', { name: 'Research' })).not.toBeInTheDocument();
+    });
+
+    it('turns off from the plus menu too', async () => {
+        useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true } });
+        render(<Research sessionId={null} />);
+        const row = await addMenuRow('Research');
+        expect(row).toHaveAttribute('aria-pressed', 'true');
+        await userEvent.click(row);
         expect(researchOn(useChatStore.getState(), null)).toBe(false);
     });
 
     it('switches only its own chat', async () => {
-        render(
-            <>
-                <ResearchChip sessionId="a" />
-                <ResearchChip sessionId="b" />
-            </>,
-        );
-        const [a, b] = screen.getAllByRole('button', { name: 'Research' });
-        await userEvent.click(a);
-        expect(a).toHaveAttribute('aria-pressed', 'true');
-        expect(b).toHaveAttribute('aria-pressed', 'false');
+        render(<><Research sessionId="a" /><ResearchChip sessionId="b" /></>);
+        await pickFromAddMenu('Research');
+        expect(screen.getAllByRole('button', { name: 'Research' })).toHaveLength(1);
         const state = useChatStore.getState();
         expect([researchOn(state, 'a'), researchOn(state, 'b'), researchOn(state, null)]).toEqual([true, false, false]);
     });
 
     it('cannot be switched while disabled', async () => {
-        render(<ResearchChip sessionId={null} disabled />);
-        const chip = screen.getByRole('button', { name: 'Research' });
-        expect(chip).toBeDisabled();
-        await userEvent.click(chip);
+        render(<Research sessionId={null} disabled />);
+        const row = await addMenuRow('Research');
+        expect(row).toBeDisabled();
+        await userEvent.click(row);
         expect(researchOn(useChatStore.getState(), null)).toBe(false);
-    });
-});
-
-describe('ResearchChip in a chat', () => {
-    it('drops its label when compact but keeps its name and tooltip', () => {
-        render(<ResearchChip sessionId="a" compact />);
-        const chip = screen.getByRole('button', { name: 'Research' });
-        expect(chip.querySelector('.composer-chip-label')).toBeNull();
-        expect(chip).toHaveAttribute('title', expect.stringMatching(/Research a topic/));
     });
 });
 
@@ -128,7 +137,7 @@ describe('ResearchChip on gaiacpp', () => {
         useChatStore.setState({ research: { [NEW_CHAT_RESEARCH]: true } });
         useActiveAgentStore.setState({ current: 'gaiacpp' });
 
-        render(<ResearchChip sessionId={null} />);
+        render(<Research sessionId={null} />);
         const chip = screen.getByRole('button', { name: 'Research' });
         expect(chip).toBeInTheDocument();
         expect(chip).toHaveAttribute('aria-pressed', 'true');
@@ -139,9 +148,9 @@ describe('ResearchChip on gaiacpp', () => {
         expect(researchNeedsSkills('/docx draft a memo', null)).toBe(true);
     });
 
-    it('renders the chip when Full-featured is active', () => {
+    it('is offered when Full-featured is active', async () => {
         useActiveAgentStore.setState({ current: 'gaiapy' });
-        render(<ResearchChip sessionId={null} />);
-        expect(screen.getByRole('button', { name: 'Research' })).toBeInTheDocument();
+        render(<Research sessionId={null} />);
+        expect(await addMenuRow('Research')).toBeEnabled();
     });
 });

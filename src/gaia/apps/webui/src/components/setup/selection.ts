@@ -170,6 +170,28 @@ export function initialSelection(plan: SetupPlan): Selection {
     );
 }
 
+/** A new plan's selection (*fresh*), keeping what the person changed in *sel* from the
+ *  plan's selection they started from (*base*): their ticks, unticks and model picks.
+ *  The chat model is the new plan's unless they chose it. */
+export function reseedSelection(sel: Selection, base: Selection, fresh: Selection, catalog: SetupCatalogEntry[]): Selection {
+    if (sel.chatChosen) return sel;
+    const ticked = new Set(fresh.ticked);
+    const unticked = new Set(fresh.unticked);
+    for (const id of sel.ticked) {
+        if (base.ticked.has(id)) continue;
+        ticked.add(id);
+        unticked.delete(id);
+    }
+    for (const id of base.ticked) {
+        if (sel.ticked.has(id) || id === fresh.defaultChat) continue;
+        ticked.delete(id);
+        unticked.add(id);
+    }
+    const vision = sel.vision !== base.vision ? sel.vision : fresh.vision;
+    const image = sel.image !== base.image ? sel.image : fresh.image;
+    return applyVision({ ...fresh, ticked, unticked, vision, image }, catalog);
+}
+
 /** The chat models the user can make the default: ticked, or already on this PC. */
 export function chatCandidates(catalog: SetupCatalogEntry[], ticked: ReadonlySet<string>): SetupCatalogEntry[] {
     return catalog.filter((e) => e.chat_choice && (ticked.has(e.id) || e.downloaded));
