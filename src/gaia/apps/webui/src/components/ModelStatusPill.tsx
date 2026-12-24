@@ -128,7 +128,7 @@ export function ModelStatusPill() {
                 aria-haspopup="dialog"
                 aria-expanded={open}
                 aria-label={place?.remote || lost ? text : t(PILL_ARIA[dot], { text })}
-                title={name ? `${text}. ${title}` : title}
+                title={name ? [`${text}. ${title}`, active?.model !== name ? active?.model : null].filter(Boolean).join('\n') : title}
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="sb-location-text">

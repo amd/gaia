@@ -13848,6 +13848,137 @@ const workingRows = (page: Page) => page.evaluate(() => {
     return out;
 });
 
+const TWIN = 'Tea or coffee';
+const LONG_TWIN = 'Compare the harbour tide tables with the ferry timetable';
+
+/** Same-named chats this close together show their times to the second, the widest a time gets. */
+const secondsAgo = (s: number) => new Date(NOW.getTime() - s * 1_000).toISOString();
+
+/** A row of every kind: with and without a time, one line and two, each status, and what a row can carry. */
+const STEADY_CHATS: typeof WORKING_CHATS = [
+    [TWIN, { updated_at: secondsAgo(5) }, null], [TWIN, { updated_at: secondsAgo(9) }, null], [TWIN, { pinned: true, updated_at: secondsAgo(12) }, null],
+    [LONG_TWIN, { updated_at: secondsAgo(70) }, null], [LONG_TWIN, { private: true, updated_at: secondsAgo(75) }, null],
+    [LONG_TITLES.arabic, {}, null], [LONG_TITLES.arabic, {}, null], ['وصفة حساء العدس', {}, null],
+    ['Soup for six', { id: ANSWER_SESSION }, null], [LONG_TITLES.latin, {}, null], ['Sleep and headaches', { private: true }, null],
+    ['Holiday photo cleanup', {}, { elapsed_ms: 90_000, ask: { question: 'Delete 14 copies?' } }],
+    ['Heat pump quotes', {}, { elapsed_ms: 20_000, step: readStep }],
+    ['Names for a sailing club', {}, { elapsed_ms: 4_000 }],
+    ['Budget for spring', { last_run_status: 'done', unread: true }, null],
+    ['Mooring fees', { last_run_status: 'failed', unread: true }, null],
+];
+
+/** Hover, focus and right-click every chat: what moved, or lost a button or its title's start. */
+async function unsteadyRows(page: Page): Promise<string[]> {
+    const rows = page.locator('.sb-row');
+    const boxes = () => rows.evaluateAll((els) => els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return [r.top - el.closest('.sb-list')!.firstElementChild!.getBoundingClientRect().top, r.height];
+    }));
+    const away = () => page.mouse.move(900, 450);
+    await away();
+    const rest = await boxes();
+    const out: string[] = [];
+    const check = async (i: number, how: string) => {
+        const now = await boxes();
+        const name = `row ${i} "${(await rows.nth(i).locator('.sb-row-title').textContent())!.slice(0, 24)}" ${how}`;
+        const grew = now[i][1] - rest[i][1];
+        if (Math.abs(grew) > 0.5) out.push(`${name}: height ${rest[i][1].toFixed(1)} -> ${now[i][1].toFixed(1)}`);
+        else if (now.some(([top, height], j) => Math.abs(top - rest[j][0]) > 0.5 || Math.abs(height - rest[j][1]) > 0.5)) out.push(`${name}: moved another row`);
+    };
+    const reachable = (i: number) => rows.nth(i).evaluate((li) => {
+        const bad: string[] = [];
+        const title = li.querySelector('.sb-row-title')!;
+        const actions = li.querySelector('.sb-row-actions')!.getBoundingClientRect();
+        const box = title.getBoundingClientRect();
+        for (const b of li.querySelectorAll('.sb-row-actions button')) {
+            const r = b.getBoundingClientRect();
+            if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') !== b) bad.push(`${b.className} can't be pressed`);
+        }
+        if (Math.min(box.right, actions.right) - Math.max(box.left, actions.left) > 0.5) bad.push('buttons cover the title');
+        for (const line of li.querySelectorAll('.sb-row-snippet, .sb-row-status, .sb-row-queue')) {
+            for (const b of li.querySelectorAll('.sb-row-actions button')) {
+                const [r, l] = [b.getBoundingClientRect(), line.getBoundingClientRect()];
+                if (r.bottom - l.top > 3 && Math.min(r.right, l.right) - Math.max(r.left, l.left) > 1) bad.push('buttons cover the second line');
+            }
+        }
+        const text = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode()!;
+        const first = document.createRange();
+        first.setStart(text, 0);
+        first.setEnd(text, 1);
+        const c = first.getBoundingClientRect();
+        if (c.left < box.left - 1 || c.right > box.right + 1) bad.push("the title's start is cut");
+        return [...new Set(bad)];
+    });
+    for (let i = 0; i < rest.length; i++) {
+        const row = rows.nth(i);
+        await row.hover();
+        await check(i, 'hovered');
+        out.push(...(await reachable(i)).map((bad) => `row ${i} hovered: ${bad}`));
+        await away();
+        for (const part of ['.sb-row-main', '.sb-row-delete']) {
+            await row.locator(part).focus();
+            await check(i, `${part} focused`);
+        }
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    }
+    for (const i of [0, rest.length - 1]) {
+        // A scroll closes the menu, so let this one end first.
+        await rows.nth(i).scrollIntoViewIfNeeded();
+        await nextFrames(page);
+        await rows.nth(i).click({ button: 'right' });
+        await expect(page.getByRole('menu')).toBeVisible();
+        await check(i, 'with its menu open');
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toHaveCount(0);
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    }
+    return out;
+}
+
+for (const locale of ['en', 'ar']) {
+    // A row with a time once grew to two lines under the pointer and pushed the list down.
+    for (const [name, width, css] of [
+        ['default width', 260, ''], ['narrowest', 200, ''], ['widest', 420, ''],
+        ['zoomed in', 260, 'html { zoom: 1.5 }'], ['larger text', 260, ':root { --fs-body: 19px !important; --fs-label: 16px !important }'],
+    ] as const) {
+        test(`no chat row changes height or moves another when hovered, focused or right-clicked (${locale}, ${name})`, async ({ page }) => {
+            await page.setViewportSize({ width: 1400, height: 1400 });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withWorkingChats(p, STEADY_CHATS, [13]);
+                await p.addInitScript(([w]) => {
+                    window.localStorage.setItem('gaia-chat-sidebar-width', w);
+                    window.localStorage.setItem('gaia-chat-message-queues', JSON.stringify({
+                        'work-13': [{ id: 1, text: 'one more thing', state: 'queued' }, { id: 2, text: 'and another', state: 'queued' }],
+                    }));
+                }, [String(width)]);
+            });
+            if (css) await page.addStyleTag({ content: css });
+            await expect(page.locator('.sb-row')).toHaveCount(STEADY_CHATS.length);
+            await expect(page.locator('.sb-row.is-active')).toHaveCount(1);
+            await expect(page.locator('.sb-row-time')).toHaveCount(7);
+            await expect(page.locator('.sb-row-status')).toHaveCount(5);
+            await expect(page.locator('.sb-row-queue')).toHaveCount(1);
+            await page.evaluate(() => document.fonts.ready);
+            await page.locator('.sb-row').filter({ hasText: TWIN }).last().hover();
+            await shot(page, `steady-rows-${locale}-${name.replace(/ /g, '-')}`);
+            expect(await unsteadyRows(page)).toEqual([]);
+
+            await page.route((url) => url.pathname === '/api/sessions/search', (route) => route.fulfill({ json: {
+                query: 'permit', truncated: false,
+                results: [3, 9].map((i) => ({
+                    session_id: `work-${i}`, title: STEADY_CHATS[i][0], field: 'message',
+                    snippet: { before: 'Maya: send the trail-', match: 'permit', after: ' renewal to the county by Sep 5.' },
+                })),
+            } }));
+            await page.locator('.sb-search input').fill('permit');
+            await expect(page.locator('.sb-row-snippet')).toHaveCount(2);
+            await page.locator('.sb-row').first().hover();
+            await shot(page, `steady-rows-search-${locale}-${name.replace(/ /g, '-')}`);
+            expect(await unsteadyRows(page)).toEqual([]);
+        });
+    }
+}
+
 for (const [theme, locale, width] of [
     ['light', 'en', 1440], ['dark', 'en', 1440], ['light', 'ar', 1440], ['light', 'de', 1440], ['light', 'en', 390], ['dark', 'en', 390], ['light', 'ar', 390],
 ] as const) {
@@ -14075,3 +14206,21 @@ test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) =
     await expect.poll(() => eyesOnScreen(page)).toEqual(['wait']);
     await shot(page, 'eyes-waiting');
 });
+
+// The footer once cut a gateway model to "DeepSeek-V4.1-Fla…" (#10188).
+for (const locale of ['en', 'ar']) {
+    test(`the sidebar footer shows a long model name whole (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'amd', model: 'amd.DeepSeek-V4.1-Flash', display_name: 'DeepSeek-V4.1-Flash',
+                label: 'DeepSeek-V4.1-Flash · AMD LLM Gateway', remote: true, is_default: false, restore: { status: 'none', message: null },
+            } })));
+        const name = page.locator('.sb-location-name');
+        await expect(name).toHaveText('DeepSeek-V4.1-Flash');
+        const cut = await name.evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+        expect(cut, 'the model name is cut off').toBe(false);
+        await expect(page.locator('.sb-location')).toHaveAttribute('title', /amd\.DeepSeek-V4\.1-Flash/);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `footer-long-model-${locale}`);
+    });
+}
