@@ -937,6 +937,10 @@ int StdioServer::run() {
             return askToRead(files, grant);
         };
         agent_.setFileCards(std::move(cards));
+        agent_.setFullAccessCheck([this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return fullAccess_;
+        });
         // With nobody asked, the audit log is the only record of what the shell ran.
         agent_.toolRegistry().setRunObserver(shellAuditObserver(
             [this] {
