@@ -313,7 +313,7 @@ def test_chat_eviction_runs_above_the_default_skip_threshold():
     assert "jq -e" in step["run"] and "COMPLETED" in step["run"]
 
 
-def test_the_stx_runner_gets_the_live_suite_built_by_this_run():
+def test_hosted_windows_build_proves_the_integration_suite_is_standalone():
     build = _job("build_cpp.yml", "integration-build")
     assert build["runs-on"] == "windows-latest"
     compile_it = _running(build, "--target tests_integration")
@@ -324,26 +324,36 @@ def test_the_stx_runner_gets_the_live_suite_built_by_this_run():
     _loud(build, step)
     assert "ctest --test-dir $stage" in step["run"]
     assert "-N --no-tests=error" in step["run"]
-    assert "Release/tests_integration.exe" in step["run"] and "*.dll" in step["run"]
+    assert (
+        "-DVCPKG_TARGET_TRIPLET=x64-windows-static" in build["steps"][compile_it]["run"]
+    )
+    assert "Release/tests_integration.exe" in step["run"] and "*.dll" not in step["run"]
     assert "Release/tests_integration.exe" in upload["with"]["path"]
-    assert "Release/*.dll" in upload["with"]["path"]
     assert upload["with"]["if-no-files-found"] == "error"
 
+
+def test_stx_builds_the_live_tests_from_this_checkout_before_running_them():
     stx = _job("build_cpp.yml", "integration-test")
     assert stx["needs"] == "integration-build"
     assert "strix-point" in stx["runs-on"]
-    download = next(
-        s for s in stx["steps"] if "download-artifact@" in s.get("uses", "")
+    setup = _running(stx, "Ensure-CppBuildTools.ps1")
+    compile_it = _running(stx, "--target tests_integration")
+    assert setup < compile_it < _running(stx, "ctest @common")
+    prepare = stx["steps"][setup]
+    build = stx["steps"][compile_it]
+    for step in (prepare, build):
+        _loud(stx, step)
+    assert "ninja==" in prepare["run"] and "-UseNinja" in prepare["run"]
+    assert '"Ninja"' in build["run"] and "MinGW Makefiles" not in build["run"]
+    assert "-DGAIA_BUILD_INTEGRATION_TESTS=ON" in build["run"]
+    assert (
+        "ctest --test-dir cpp/build-integration -C Release -N --no-tests=error"
+        in build["run"]
     )
-    assert download["with"] == {
-        "name": upload["with"]["name"],
-        "path": "cpp/build-integration",
-    }
-    register = _running(stx, "cpp/tests/integration/prebuilt")
-    assert stx["steps"].index(download) < register < _running(stx, "ctest @common")
-    assert "--no-tests=error" in stx["steps"][register]["run"]
-    assert "-CMakeOnly" in str(stx["steps"])
-    assert "cmake --build" not in str(stx["steps"])
+    assert "download-artifact@" not in str(stx["steps"])
+    for step in stx["steps"]:
+        if "actions/cache@" in step.get("uses", ""):
+            assert step["with"]["path"].endswith("/_deps/*-src")
 
 
 def test_stx_runs_the_live_tool_suite_and_the_rest_without_skipping_either():

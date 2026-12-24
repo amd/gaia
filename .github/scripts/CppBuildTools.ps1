@@ -39,6 +39,14 @@ function Get-W64DevkitToolNames {
         lets a toolchain whose make cannot launch pass setup and then die inside
         try_compile as a bare "unknown error" (issue #4113).
     #>
+    param([switch]$UseNinja)
+
+    # Ninja is installed and probed separately. Both compiler drivers
+    # still come from the kit (SQLite is compiled as C).
+    if ($UseNinja) {
+        if (Test-IsWindowsHost) { return @('g++.exe', 'cc.exe') }
+        return @('g++', 'cc')
+    }
     if (Test-IsWindowsHost) { return @('g++.exe', 'mingw32-make.exe') }
     return @('g++', 'mingw32-make')
 }
@@ -280,9 +288,9 @@ function Test-W64DevkitInstallation {
         on setup before CMake reported "unknown error" from try_compile with no
         hint which binary failed (issue #4113).
     #>
-    param([Parameter(Mandatory)][string]$BinDir)
+    param([Parameter(Mandatory)][string]$BinDir, [switch]$UseNinja)
 
-    foreach ($name in (Get-W64DevkitToolNames)) {
+    foreach ($name in (Get-W64DevkitToolNames -UseNinja:$UseNinja)) {
         if (-not (Test-ToolInstallation -BinDir $BinDir -ExecutableName $name)) {
             Write-Host "  probe: $name in $BinDir is missing or could not be launched"
             return $false
@@ -298,7 +306,8 @@ function Install-W64Devkit {
     #>
     param(
         [Parameter(Mandatory)][string]$Version,
-        [Parameter(Mandatory)][string]$ToolsRoot
+        [Parameter(Mandatory)][string]$ToolsRoot,
+        [switch]$UseNinja
     )
 
     $installDir = Get-W64DevkitInstallDir -ToolsRoot $ToolsRoot
@@ -317,7 +326,7 @@ function Install-W64Devkit {
     & $installer "-o$ToolsRoot" -y | Out-Null
     Remove-Item -LiteralPath $installer -Force
 
-    foreach ($name in (Get-W64DevkitToolNames)) {
+    foreach ($name in (Get-W64DevkitToolNames -UseNinja:$UseNinja)) {
         if (-not (Test-ToolInstallation -BinDir $binDir -ExecutableName $name)) {
             throw ("w64devkit v$Version was downloaded and extracted to $installDir but $name " +
                    "could not be launched. If the file is present on disk this runner is blocking " +

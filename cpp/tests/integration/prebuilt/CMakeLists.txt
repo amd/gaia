@@ -1,7 +1,7 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 #
-# Register the hosted Windows build on the hardware runner without compiling.
+# Register a standalone build without access to its original build tree.
 # Discover again here so no paths or test lists from the build machine leak in.
 cmake_minimum_required(VERSION 3.20)
 project(GaiaIntegrationTests LANGUAGES NONE)

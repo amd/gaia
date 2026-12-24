@@ -162,7 +162,8 @@ function New-FakeW64Devkit {
     $binDir = Join-Path $Root 'bin'
     New-Item -ItemType Directory -Path $binDir -Force | Out-Null
 
-    foreach ($name in (Get-W64DevkitToolNames)) {
+    $tools = (Get-W64DevkitToolNames) + (Get-W64DevkitToolNames -UseNinja)
+    foreach ($name in ($tools | Sort-Object -Unique)) {
         if ($Omit -contains $name) { continue }
         $exe = Join-Path $binDir $name
         # A binary the host refuses to execute cannot be faked portably, so the
@@ -195,9 +196,15 @@ try {
 
     $bin = New-FakeW64Devkit -Root (Join-Path $root 'no-make') -Omit @($make)
     Assert-Equal $false (Test-W64DevkitInstallation -BinDir $bin) 'missing make is invalid'
+    Assert-Equal $true (Test-W64DevkitInstallation -BinDir $bin -UseNinja) 'Ninja uses both compilers without make'
+
+    $cc = (Get-W64DevkitToolNames -UseNinja)[1]
+    $bin = New-FakeW64Devkit -Root (Join-Path $root 'no-cc') -Omit @($cc)
+    Assert-Equal $false (Test-W64DevkitInstallation -BinDir $bin -UseNinja) 'Ninja needs the C compiler for SQLite'
 
     $bin = New-FakeW64Devkit -Root (Join-Path $root 'no-gxx') -Omit @($gxx)
     Assert-Equal $false (Test-W64DevkitInstallation -BinDir $bin) 'missing compiler is invalid'
+    Assert-Equal $false (Test-W64DevkitInstallation -BinDir $bin -UseNinja) 'Ninja needs the C++ compiler'
 
     Assert-Equal $false (Test-W64DevkitInstallation -BinDir (Join-Path $root 'does-not-exist')) 'absent directory is invalid'
 } finally {

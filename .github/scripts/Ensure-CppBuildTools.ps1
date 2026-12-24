@@ -20,8 +20,9 @@
 .PARAMETER W64DevkitVersion
     Pinned w64devkit (MinGW-w64) version downloaded when MSVC and g++ are absent.
 
-.PARAMETER CMakeOnly
-    Prepare CMake and CTest to run a prebuilt test suite. No compiler is needed.
+.PARAMETER UseNinja
+    Use Ninja instead of MinGW Makefiles when building with GNU compilers.
+    Requires a working ninja on PATH.
 
 .EXAMPLE
     .\.github\scripts\Ensure-CppBuildTools.ps1 -CMakeVersion 3.31.4 -W64DevkitVersion 2.5.0
@@ -31,7 +32,7 @@
 param(
     [string]$CMakeVersion = '3.31.4',
     [string]$W64DevkitVersion = '2.5.0',
-    [switch]$CMakeOnly
+    [switch]$UseNinja
 )
 
 Set-StrictMode -Version Latest
@@ -102,23 +103,33 @@ if (-not $cmakeBin) {
 }
 
 Add-PathEntry -Directory $cmakeBin
-if ($CMakeOnly) { return }
+if ($UseNinja) {
+    $ninja = Get-Command ninja -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    if (-not (Test-ToolInstallation -BinDir (Split-Path -Parent $ninja.Source) -ExecutableName $ninja.Name)) {
+        throw "Ninja could not run at $($ninja.Source)"
+    }
+}
 
 # ---------------------------------------------------------------------------
 # C++ compiler: MSVC -> g++ on PATH -> previous download -> fresh download
 # ---------------------------------------------------------------------------
 $hasCompiler = $false
+$compiler = 'gnu'
 
 if ($vswhere) {
-    $vsPath = & $vswhere -latest -property installationPath 2>$null
+    $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
     if ($vsPath) {
         Write-Host "[OK] MSVC found at $(@($vsPath)[0])"
+        $compiler = 'msvc'
         $hasCompiler = $true
     }
 }
 
 if (-not $hasCompiler) {
     $gxx = Get-Command g++ -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($gxx -and $UseNinja -and !(Test-W64DevkitInstallation -BinDir (Split-Path -Parent $gxx.Source) -UseNinja)) {
+        throw "The C and C++ compilers on PATH must both run before configuring Ninja."
+    }
     if ($gxx) {
         Write-Host "[OK] g++ found on PATH at $($gxx.Source)"
         $hasCompiler = $true
@@ -128,13 +139,13 @@ if (-not $hasCompiler) {
 if (-not $hasCompiler) {
     $cachedGxx = Join-Path (Get-W64DevkitInstallDir -ToolsRoot $toolsRoot) 'bin'
     Write-Host "Checking cached w64devkit: $cachedGxx"
-    if (Test-W64DevkitInstallation -BinDir $cachedGxx) {
+    if (Test-W64DevkitInstallation -BinDir $cachedGxx -UseNinja:$UseNinja) {
         Write-Host "[OK] Using cached w64devkit"
         Add-PathEntry -Directory $cachedGxx
         $hasCompiler = $true
     } else {
         Write-Host "Cached w64devkit is absent or incomplete -- it will be re-downloaded"
-        Add-PathEntry -Directory (Install-W64Devkit -Version $W64DevkitVersion -ToolsRoot $toolsRoot)
+        Add-PathEntry -Directory (Install-W64Devkit -Version $W64DevkitVersion -ToolsRoot $toolsRoot -UseNinja:$UseNinja)
         $hasCompiler = $true
     }
 }
@@ -143,4 +154,7 @@ if (-not $hasCompiler) {
     throw "No C++ compiler is available: MSVC, g++ on PATH, and w64devkit all failed."
 }
 
+if ($UseNinja -and $env:GITHUB_OUTPUT) {
+    [System.IO.File]::AppendAllText($env:GITHUB_OUTPUT, "compiler=$compiler" + [Environment]::NewLine)
+}
 Write-Host "Build tools ready"
