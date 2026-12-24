@@ -42,7 +42,7 @@ import { DesktopDock } from './DesktopDock';
 import './ChatView.css';
 import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
-import { DictationButton } from './DictationButton';
+import { ComposerVoice } from './ComposerVoice';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
@@ -2257,17 +2257,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         chips={chips}
                         status={status}
                         voice={!busy && !composerBlocked && !answeringId && !retiredAgent &&
-                                <DictationButton key={sessionId}
-                                    onCommand={!input && !researchMode && !attach.attachments.length && !queue.length
-                                        ? async (spoken) => {
-                                            if (!await sendMessageRef.current(spoken, { voice: true }) && !isStale()) {
-                                                setInput((draft) => draft ? draft + ' ' + spoken : spoken);
-                                            }
-                                        } : undefined}
-                                    onText={(text) => {
-                                        setInput((current) => current.trim() ? `${current} ${text}` : text);
-                                        inputRef.current?.focus();
-                                    }} />}
+                            <ComposerVoice key={sessionId} inputRef={inputRef} setInput={setInput}
+                                canSend={!input && !researchMode && !attach.attachments.length && !queue.length}
+                                send={(text) => sendMessageRef.current(text, { voice: true })} isStale={isStale} />}
                     />
                 </div>
             </div>

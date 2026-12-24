@@ -27,7 +27,7 @@
     align-items: center;
     gap: 8px;
     font-size: 14px;
-    font-weight: 600;
+    font-weight: var(--fw-text);
 }
 .computer-use-level-what { color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
 

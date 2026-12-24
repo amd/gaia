@@ -24,7 +24,7 @@
 .desktop-dock header {
     height: 48px;
     -webkit-app-region: drag;
-    font: 600 12px var(--font-sans);
+    font: var(--fw-title) 12px var(--font-sans);
     letter-spacing: .12em;
 }
 .desktop-dock section { height: calc(100% - 48px); }
