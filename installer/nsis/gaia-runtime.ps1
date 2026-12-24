@@ -18,6 +18,23 @@ $record = Join-Path $root $inventory
 $programs = @('gaia-cli.exe', 'gaia-tui.exe', 'gaia.exe', 'gaiacpp.exe', 'gaiacpp.install.json',
               'gaia-agent.exe', 'gaia-agent.install.json')
 
+# NSIS starts 32-bit Windows PowerShell, often with a module path inherited
+# from PowerShell 7. Verify the payload without relying on the Get-FileHash
+# module being discoverable or reading the entire executable into memory.
+function Get-RuntimeDigest([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $hash = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $hash.Dispose()
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
 # A damaged list must never turn into deletion outside this private runtime.
 # Refuse redirections in the destination, including directory junctions.
 function Assert-RuntimePath([string]$Name) {
@@ -55,7 +72,7 @@ if (-not $Uninstall) {
         if ("$app.exe" -in $next -or "$app.install.json" -in $next) {
             $info = Get-Content -LiteralPath (Join-Path $Source "$app.install.json") -Raw | ConvertFrom-Json
             if (-not $info.version -or
-                $info.sha256 -ne (Get-FileHash -LiteralPath (Join-Path $Source "$app.exe")).Hash) {
+                $info.sha256 -ne (Get-RuntimeDigest (Join-Path $Source "$app.exe"))) {
                 throw "Invalid $app install record"
             }
         }

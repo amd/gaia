@@ -42,7 +42,18 @@ foreach ($dir in @($old, $new)) {
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $dir "$app.install.json")
     }
 }
-& $runtime -Source $old -Destination $dest
+# nsExec uses the 32-bit PowerShell host, where Get-FileHash may be
+# unavailable. It must still reject changed bytes before copying anything.
+& {
+    function Get-FileHash { throw 'Get-FileHash not available in this host' }
+    $candidate = Join-Path $old 'gaiacpp.exe'
+    $valid = [IO.File]::ReadAllBytes($candidate)
+    Add-Content -LiteralPath $candidate -Value 'corrupt'
+    Assert-Failure { & $runtime -Source $old -Destination $dest } 'Invalid gaiacpp install record'
+    if (Get-ChildItem -LiteralPath $dest -Force) { throw 'Wrote files from an invalid package' }
+    [IO.File]::WriteAllBytes($candidate, $valid)
+    & $runtime -Source $old -Destination $dest
+}
 $marker = Join-Path $dest '_internal\personal.txt'
 Set-Content -LiteralPath $marker -Value 'unrelated'
 $record = Join-Path $dest 'gaiacpp.install.json'
