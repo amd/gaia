@@ -241,6 +241,9 @@ describe('retryWontHelp', () => {
         expect(retryWontHelp("`fireworks.nope` isn't available on Fireworks AI (HTTP 404): it isn't deployed there. Trying again won't help.")).toBe(true);
         expect(retryWontHelp(WORDED)).toBe(true);
         expect(retryWontHelp('Model \'nope\' was not found.')).toBe(true);
+        expect(retryWontHelp("Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model from the model menu next to the Send button.")).toBe(true);
+        expect(retryWontHelp("Fireworks AI refused this request for flux-pro: your account may not have access to it, or its content filter blocked the message. Resending it is refused again; reword the message if it may have been filtered.")).toBe(true);
+        expect(describeFailedTurn("Fireworks AI doesn't offer gpt-oss-120b any more.").sections).toEqual(['model']);
     });
 
     it('keeps Try again for a fixable failure, whose fix is named in its text', () => {
@@ -251,6 +254,7 @@ describe('retryWontHelp', () => {
 
     it('keeps Try again for a transient failure, including after partial output', () => {
         expect(retryWontHelp('The model service is busy (HTTP 429). Send the message again once the service is back.')).toBe(false);
+        expect(retryWontHelp('Fireworks AI is over its rate limit for gpt-oss-120b, so try again shortly.')).toBe(false);
         expect(retryWontHelp('Here is a partial answer.\n\nThe model stopped responding at step 2, so this request is unfinished. Send the message again once the service is back.')).toBe(false);
         expect(retryWontHelp('Not enough free memory to load Gemma-4-E4B-it-GGUF with a 32,768-token window: needs about 7.8 GB and only 6.0 GB is free. Close apps that use a lot of memory, then try again.')).toBe(false);
     });
