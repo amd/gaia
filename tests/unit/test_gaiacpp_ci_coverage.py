@@ -964,8 +964,9 @@ def test_eval_build_only_exports_a_fresh_working_binary(tmp_path, monkeypatch, b
     monkeypatch.setenv("VCPKG_INSTALLATION_ROOT", str(tmp_path / "vcpkg"))
     calls = []
 
-    def run(cmd, *, check):
+    def run(cmd, *, check, timeout):
         assert check
+        assert 0 < timeout < 45 * 60
         calls.append(cmd)
         if broken and "--version" in cmd:
             raise subprocess.CalledProcessError(1, cmd)

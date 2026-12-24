@@ -42,7 +42,7 @@ def build(build_dir: Path) -> Path:
                 f"-DCMAKE_TOOLCHAIN_FILE={toolchain.as_posix()}",
             ]
         )
-    subprocess.run(configure, check=True)
+    subprocess.run(configure, check=True, timeout=300)
     subprocess.run(
         [
             "cmake",
@@ -56,9 +56,10 @@ def build(build_dir: Path) -> Path:
             "3",
         ],
         check=True,
+        timeout=32 * 60,
     )
     binary = output / ("gaiacpp.exe" if os.name == "nt" else "gaiacpp")
-    subprocess.run([str(binary), "--version"], check=True)
+    subprocess.run([str(binary), "--version"], check=True, timeout=30)
     return binary
 
 
