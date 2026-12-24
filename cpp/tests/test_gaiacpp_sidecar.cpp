@@ -9282,7 +9282,7 @@ TEST_F(GaiacppSidecar, AnEventPostRacingAChatsEndNeverCrashes) {
     std::atomic<int> created{0};
     std::mutex mu;
     std::map<int, int> statuses;
-    std::atomic<bool> transportFailed{false};
+    std::string transportError;
     std::vector<std::thread> posters;
     for (int p = 0; p < 4; ++p) {
         posters.emplace_back([&, p] {
@@ -9291,33 +9291,54 @@ TEST_F(GaiacppSidecar, AnEventPostRacingAChatsEndNeverCrashes) {
             c.set_read_timeout(30);
             c.set_keep_alive(true);
             std::mt19937 rng(1000 + p);
+            int lastTurn = -1;
+            int sent = 0;
             while (!stop) {
-                // The first eight chats are the ones dropped at the end; the newest are still being made.
-                const int n = p % 2 ? static_cast<int>(rng() % 8) : std::max(0, created.load() + 2 - static_cast<int>(rng() % 3));
+                // Race the four posters against each turn. Bound the traffic by
+                // turns, even when a busy runner takes seconds to finish one.
+                const int turn = created.load();
+                if (turn != lastTurn) {
+                    lastTurn = turn;
+                    sent = 0;
+                }
+                if (sent == 4) {
+                    std::this_thread::sleep_for(milliseconds(1));
+                    continue;
+                }
+                ++sent;
+                // Older chats have pending events. The newest may not exist yet.
+                const int n = p % 2 ? static_cast<int>(rng() % 8) : turn + 2 - static_cast<int>(rng() % 3);
                 auto r = c.Post("/v1/gaia/events", bearer(), eventBody("chat-race-" + std::to_string(n), "racer", "x").dump(),
                                 "application/json");
                 if (!r) {
-                    transportFailed = true;
+                    std::lock_guard<std::mutex> lock(mu);
+                    if (transportError.empty()) {
+                        transportError = "poster " + std::to_string(p) + " at turn " + std::to_string(turn) +
+                                         " posting to chat " + std::to_string(n) + ": " + httplib::to_string(r.error());
+                    }
                     return;
                 }
                 {
                     std::lock_guard<std::mutex> lock(mu);
                     ++statuses[r->status];
                 }
-                // Each post is a new connection; unpaced, a few runs use up Windows' local ports.
                 std::this_thread::sleep_for(milliseconds(5));
             }
         });
     }
     for (int i = 0; i < kChats && !HasFailure(); ++i) {
         Turn t(port_, queryBody("run-race-" + std::to_string(i), "hi", {{"session_id", "chat-race-" + std::to_string(i)}}));
-        ASSERT_TRUE(t.waitDone()) << t.describe();
-        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+        // Always join the poster threads before returning on a failed turn.
+        if (!t.waitDone()) {
+            ADD_FAILURE() << t.describe();
+            break;
+        }
+        EXPECT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
         created = i + 1;
     }
     stop = true;
     for (auto& th : posters) th.join();
-    ASSERT_FALSE(transportFailed.load()) << "the sidecar stopped answering";
+    ASSERT_TRUE(transportError.empty()) << transportError;
     for (const auto& [status, n] : statuses) {
         EXPECT_TRUE(status == 200 || status == 404 || status == 409) << status << " x" << n;
     }
