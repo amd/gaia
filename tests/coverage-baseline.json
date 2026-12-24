@@ -2,18 +2,18 @@
   "tolerance": 0.1,
   "langs": {
     "go": {
-      "commit": "01c30fd8bbcbde6c15bb5c3bd7f4b693c605b5ae",
-      "run_id": 49083338469,
+      "commit": "5a8ddf125c0f212d9a2cc9a75b0eb6eb0bb888c8",
+      "run_id": 51599219442,
       "areas": {
         "tui/internal/ui": {
-          "percent": 88.5,
-          "lines": 18592,
-          "covered": 16454
+          "percent": 88.82,
+          "lines": 19115,
+          "covered": 16978
         },
         "tui/other": {
-          "percent": 83.29,
-          "lines": 8838,
-          "covered": 7361
+          "percent": 83.91,
+          "lines": 9517,
+          "covered": 7986
         }
       }
     },
