@@ -1991,6 +1991,9 @@ std::string headlessWording(std::string text) {
         {"Pick another model with /model in the TUI.",
          "Pick another model with --model, or change the default with "
          "`gaia config set default_model <model-id>`."},
+        {"Run /provider in the TUI to reconnect the provider, and check your account's model access.",
+         "Reconnect the provider with /provider in the TUI or under Settings > Models > Model provider in the "
+         "Agent UI, then run the command again, and check your account's model access."},
         {"in the TUI provider settings",
          "with /provider in the TUI or under Settings > Models > Model provider in the Agent UI"},
     };
