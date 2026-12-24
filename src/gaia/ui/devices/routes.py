@@ -128,7 +128,7 @@ class DeviceRouteTable:
 
 
 class AwayRoute(abc.ABC):
-    """One way off the home network: a tailnet, a relay."""
+    """One way off the home network, such as a tailnet."""
 
     kind: AwayRouteKind
 
