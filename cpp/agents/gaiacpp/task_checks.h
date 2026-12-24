@@ -37,6 +37,15 @@ std::optional<std::string> cliRetryHint(const std::string& command, int exitCode
 bool reviewOnly(const std::string& request);
 bool reviewInspection(const std::string& command, bool posix, const std::string& folder);
 
+// A short explanation should connect the input to the value that the code returns.
+bool explainingReturnValue(const std::string& request, const std::string& path, const std::string& content);
+
+// Match edit verbs in prose, excluding paths, function calls and negated requests.
+bool requestsCodeEdit(const std::string& request);
+
+// A standalone edit summary on a code explanation names a file changed this turn.
+std::string reportedSourceChange(const std::string& request, const std::string& answer);
+
 // Short guidance beside the request. This never starts a command or changes permissions.
 std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub = false);
 

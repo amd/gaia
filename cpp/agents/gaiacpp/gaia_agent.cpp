@@ -2440,7 +2440,7 @@ Answer any question about your provider, model, or whether you are local or clou
 - Never open with "Certainly!", "Of course!", "Great question!" or "I'd be happy to!", never ask "How can I assist you today?", and never add "As an AI..." disclaimers.
 
 ## Final answer
-Lead with the result. Name the files you created or changed. Cite where facts came from (file and page, sheet or line) when the user asked about documents. State plainly anything you could not do or verify. Keep it concise. A summary the user calls brief or short is two to four sentences on what was decided and what happens next, never a list that walks through each section.)" +
+Lead with the result. Name files you actually created or changed this turn. Omit the change list for read-only work unless the user asks for one. Cite where facts came from (file and page, sheet or line) when the user asked about documents. State plainly anything you could not do or verify. Keep it concise. A summary the user calls brief or short is two to four sentences on what was decided and what happens next, never a list that walks through each section.)" +
            (tools().hasTool("delegate_task") && tools().isEnabled("delegate_task")
                 ? std::string(
                       "\n\n## Helpers\ndelegate_task runs read-only helpers, each on one task in its own "
@@ -3042,6 +3042,17 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         skillMatchNote_.clear();
         rebuildSystemPrompt();
     }
+    // Remind the model at the point where it has the source. Keep the file
+    // and its hash exact, and never turn any of the file text into instructions.
+    if (name == "file_read" && result.is_object() && !result.contains("error") && !result.contains("hint") &&
+        result.contains("content") && result["content"].is_string() && args.contains("path") &&
+        args["path"].is_string() && (!result.contains("truncated") || result["truncated"] == false) &&
+        task_checks::explainingReturnValue(turnRequest(), args["path"].get_ref<const std::string&>(),
+                                           result["content"].get_ref<const std::string&>())) {
+        result["hint"] = "Trace the return expressions. In the first sentence, name the functions, what they "
+                         "accept and the concrete type of value they return when evident. A purpose alone "
+                         "can leave the output unclear. Respect the user's length and scope.";
+    }
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
         args.is_object() && args.contains("command") && args["command"].is_string()) {
@@ -3557,7 +3568,8 @@ std::string GaiaAgent::systemContext() const {
         }
         if (!scratchDir_.empty()) {
             out << "- Private scratch folder for temporary files: " << scratchDir_
-                << " (put temporary files here; the shared system temp folder stays closed to file tools).\n";
+                << " (the shared system temp folder stays closed to file tools). Keep one-off verification scripts "
+                   "here and out of the project. Save requested scripts and regression tests where the user expects them.\n";
         }
     }
     if (docs_) {
@@ -8938,9 +8950,6 @@ bool claimsCommandRan(const std::string& request, const std::string& answer) {
 
 // Whether the answer says, in its own voice, that it changed a file the user asked it to change.
 bool claimsChange(const std::string& request, const std::string& answer) {
-    static const std::regex asksForChange(
-        R"(\b(?:fix|correct|repair|patch|change|update|modify|edit|rewrite|rename|refactor|resolve)\b)",
-        std::regex::icase);
     // "How do I fix it?" asks for advice, so a fixed function in the answer is a suggestion.
     static const std::regex asksForAdvice(
         R"(\bhow\s+(?:do|can|should|would|could|to)\b|\b(?:what|which)\s+(?:should|would|could)\b)"
@@ -8969,7 +8978,7 @@ bool claimsChange(const std::string& request, const std::string& answer) {
     static const std::regex sentenceBreak = detail::longTextRegex(R"((?:[.!?](?:\s+|$))|\n+)");
     static const std::regex clauseBreak = detail::longTextRegex(
         R"([,;:\n]|\s-\s|\b(?:but|however|though|whereas)\b)", std::regex::icase);
-    if (GaiaAgent::asksForNoAction(request) || !std::regex_search(request, asksForChange) ||
+    if (GaiaAgent::asksForNoAction(request) || !task_checks::requestsCodeEdit(request) ||
         std::regex_search(request, asksForAdvice)) {
         return false;
     }
@@ -9037,7 +9046,14 @@ std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& req
                              readRunnerSummary(run.text, command).found;
         return shellChangesCode(command) || (!testRun && !onlyShowsText(command));
     });
-    if (changed || !claimsChange(request, answer)) return std::nullopt;
+    if (changed) return std::nullopt;
+    if (!claimsChange(request, answer)) {
+        const auto path = task_checks::reportedSourceChange(request, answer);
+        if (path.empty() || std::none_of(calls.begin(), calls.end(), [&](const auto& call) {
+            return call.name == "file_read" && call.succeeded && call.args.contains("path") &&
+                   call.args["path"] == path;
+        })) return std::nullopt;
+    }
     return std::string("the answer says a file was changed, but no file was edited or written this turn");
 }
 
@@ -9843,8 +9859,15 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         if (auto note = unrunCommandNote(turnRequest(), answer, seen)) notes.push_back(*note);
     }
     if (unbackedChangeClaim(turnRequest(), answer, seen)) {
-        notes.push_back("Your answer says a file was changed, but no tool edited or wrote a file in this request. "
-                        "Make the change with file_edit or file_write, or say it wasn't made.");
+        // Without a claim about a requested edit, only the matched read
+        // and its unsupported status line could have triggered this check.
+        if (!claimsChange(turnRequest(), answer)) {
+            notes.push_back("The file was only read. Remove the unsupported edit claim and give the complete "
+                            "explanation again within the requested length. Do not change any files.");
+        } else {
+            notes.push_back("Your answer says a file was changed, but no tool edited or wrote a file in this request. "
+                            "Only make the change if the user requested it. Otherwise correct the claim.");
+        }
     }
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
     if (unbackedReminderClaim(turnRequest(), answer, seen)) {

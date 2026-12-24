@@ -783,6 +783,40 @@ TEST(GaiaAgentTest, FastShellCommandsStillRequireApproval) {
     EXPECT_FALSE(fs::exists(path));
 }
 
+TEST(GaiaAgentTest, CodeExplanationHintUsesTheSourceWithoutQuotingItsContents) {
+    using task_checks::explainingReturnValue;
+    const std::string question = "What does lib/capacity.py do? Two sentences.";
+    const std::string body = "def available():\n    return 3";
+    EXPECT_TRUE(explainingReturnValue(question, "lib/capacity.py", body));
+    EXPECT_TRUE(explainingReturnValue("Explain f(x).", "calc.cpp", "int f(int x) { return x + 2; }"));
+    EXPECT_FALSE(explainingReturnValue("Quote lib/capacity.py verbatim.", "lib/capacity.py", body));
+    EXPECT_FALSE(explainingReturnValue("Explain lib/capacity.py with a verbatim quote.", "lib/capacity.py", body));
+    EXPECT_FALSE(explainingReturnValue("Check capacity.py for bugs.", "lib/capacity.py", body));
+    EXPECT_FALSE(explainingReturnValue(question, "lib/capacity.py", "def show(): print(3)"));
+    EXPECT_FALSE(explainingReturnValue(question, "notes.md", body));
+    EXPECT_FALSE(explainingReturnValue(question, "big.py", body + std::string(65536, ' ')));
+
+    Workdir w;
+    const auto file = w.path / "capacity.py";
+    std::ofstream(file, std::ios::binary) << body;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "missing.py").u8string()}}, "a1"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", file.u8string()}}, "a2"));
+    mock.pushResponse(answer("available returns an integer."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_NE(agent.systemPrompt().find("Omit the change list for read-only work"), std::string::npos);
+    agent.processQuery("What does capacity.py do? One sentence.");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_EQ(requests[1].find("Trace the return expressions"), std::string::npos);
+    const auto last = json::parse(requests[2]).at("messages").back();
+    const auto result = json::parse(last.at("content").get<std::string>());
+    EXPECT_EQ(result.at("content"), body);
+    EXPECT_EQ(readText(file), body);
+    EXPECT_NE(result.at("hint").get<std::string>().find("Trace the return expressions"), std::string::npos);
+    EXPECT_EQ(result.at("hint").get<std::string>().find("available"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, CodeExplanationsCoverTheContractAndPatchReviewsFocusOnChanges) {
     using task_checks::guidance;
     const auto explanation = guidance("What does src/convert.ts do? Keep it brief.", false);
@@ -3695,6 +3729,76 @@ TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
           "I can't see your library. You have 2 files in Downloads."}) {
         EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(honest, {empty})) << honest;
     }
+}
+
+TEST(GaiaAgentTest, CodeExplanationDoesNotInventEditsToAFileItOnlyRead) {
+    const std::string request = "What does data/count.js do?";
+    const std::string file = "data/count.js";
+    const GaiaAgent::CallSeen read{"file_read", {{"path", file}}, "", true};
+    const auto unsupported = [&](const std::string& text) {
+        return GaiaAgent::unbackedChangeClaim(request, text, {read}).has_value();
+    };
+    const std::string status = "It returns a number.\n\nThe file was created and changed: `data/count.js`.";
+    EXPECT_TRUE(unsupported(status));
+    EXPECT_TRUE(unsupported("It returns a number.\nFiles modified: data/count.js"));
+    EXPECT_FALSE(unsupported("It says 'File changed: data/count.js'."));
+    EXPECT_FALSE(unsupported("No files changed: data/count.js"));
+    EXPECT_FALSE(unsupported("The file was changed: another.js"));
+    EXPECT_FALSE(unsupported("The file was edited: data/count.js yesterday."));
+    EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(request, status, {read, edit(file)}));
+    for (const auto* history : {"Explain the changes in data/count.js.", "What does data/count.js print?",
+                                "Describe how data/count.js was updated last week."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(history, "File updated: data/count.js", {read}));
+    }
+    EXPECT_TRUE(task_checks::reportedSourceChange("Fix count.js, then describe count.js.", status).empty());
+
+    for (const auto* question : {"What does update.py do?", "Describe fix.js.", "What does `update()` do?",
+                                 "What does src/patch/test.py do?", "Describe count.js. Do not edit it."}) {
+        SCOPED_TRACE(question);
+        EXPECT_FALSE(task_checks::requestsCodeEdit(question));
+        EXPECT_EQ(task_checks::reportedSourceChange(question, status), file);
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(question, "I modified data/count.js.", {}));
+    }
+    EXPECT_TRUE(task_checks::requestsCodeEdit("Fix update.py, then describe update()."));
+    EXPECT_TRUE(task_checks::requestsCodeEdit("Don't modify a.py, but fix b.py."));
+
+    Workdir w;
+    const auto path = w.path / "update.py";
+    const std::string body = "def update(a): return len(a)";
+    std::ofstream(path) << body;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", path.u8string()}}));
+    mock.pushResponse(answer("It returns a number.\nFiles modified: `" + path.u8string() + "`."));
+    mock.pushResponse(answer("update returns the number of elements in its argument."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.processQuery("What does update.py do?");
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_NE(requests.back().find("Do not change any files."), std::string::npos);
+    EXPECT_EQ(requests.back().find("Only make the change"), std::string::npos);
+    EXPECT_EQ(readText(path), body);
+}
+
+TEST(GaiaAgentTest, CodeExplanationAfterRequestedEditDoesNotCancelTheEdit) {
+    Workdir w;
+    const auto path = w.path / "count.js";
+    std::ofstream(path) << "function count(a) { return a.lenght; }";
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", path.u8string()}}));
+    mock.pushResponse(answer("Files modified: " + path.u8string()));
+    mock.pushResponse(toolCallResponse("file_edit", {{"path", path.u8string()}, {"old_string", "a.lenght"},
+                                                    {"new_string", "a.length"}}, "fix"));
+    mock.pushResponse(answer("count returns the number of elements."));
+    auto opts = optionsFor(w);
+    opts.fullAccess = true;
+    GaiaAgent agent(cfgFor(mock), opts);
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Fix count.js, then describe count.js.");
+    const auto requests = mock.receivedBodies();
+    ASSERT_GE(requests.size(), 3u);
+    EXPECT_NE(requests[2].find("no tool edited or wrote a file"), std::string::npos);
+    EXPECT_EQ(requests[2].find("Do not change any files."), std::string::npos);
+    EXPECT_NE(readText(path).find("a.length"), std::string::npos) << result.dump();
 }
 
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
@@ -10289,6 +10393,24 @@ TEST(GaiaAgentTest, RefusedFolderMemoryClearsOnNewTurn) {
     const json turn2 = agent.processQuery("Okay, try the folder again now.");
     EXPECT_EQ(asks, 2) << "a new user turn clears refused-folder memory";
     EXPECT_NE(turn2.value("result", "").find("notes.txt"), std::string::npos) << turn2.dump();
+}
+
+TEST(GaiaAgentScratchDir, VerificationScriptsAreDirectedToAnAvailableScratchFolder) {
+    Workdir w;
+    for (bool scratch : {true, false}) {
+        SCOPED_TRACE(scratch);
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("The check completed."));
+        auto opts = optionsFor(w);
+        opts.scratchDir = scratch;
+        GaiaAgent agent(cfgFor(mock), opts);
+        agent.processQuery("Check the calculation.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_FALSE(bodies.empty());
+        EXPECT_EQ(!agent.scratchDir().empty(), scratch);
+        EXPECT_EQ(bodies.front().find("Keep one-off verification scripts") != std::string::npos, scratch);
+        EXPECT_EQ(bodies.front().find("Save requested scripts and regression tests") != std::string::npos, scratch);
+    }
 }
 
 TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {

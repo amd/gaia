@@ -458,6 +458,70 @@ bool reviewInspection(const std::string& command, bool posix, const std::string&
     return command.size() <= 2048 && std::regex_match(command, inspect);
 }
 
+namespace {
+const std::string kSourceExtension = R"(\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh))";
+
+bool sourceQuestion(const std::string& text) {
+    static const std::regex question(
+        R"(\b(?:what does|how does|explain|summarize|describe)\b[^\n?]{0,192})"
+        "(?:" + kSourceExtension + R"(\b|\b[a-z_]\w*\([^\n()]{0,80}\)))");
+    static const std::regex quote(R"(\b(?:verbatim|literal(?:ly)?|quote|print (?:it|the file)|exact text)\b)");
+    return std::regex_search(text, question) && !std::regex_search(text, quote);
+}
+}  // namespace
+
+bool explainingReturnValue(const std::string& request, const std::string& path, const std::string& content) {
+    if (request.empty() || request.size() > 4096 || content.size() > 65536 ||
+        content.find("return ") == std::string::npos) return false;
+    const auto dot = path.rfind('.');
+    if (dot == std::string::npos || path.size() - dot > 6) return false;
+    static const std::regex source(kSourceExtension, std::regex::icase);
+    return std::regex_match(path.substr(dot), source) && sourceQuestion(detail::lowerAscii(request));
+}
+
+bool requestsCodeEdit(const std::string& request) {
+    // "What does update.py do?" and "Describe fix()" name code. Neither
+    // warrants telling the model to edit a file to back up a false claim.
+    static const std::regex verb(
+        R"((?:^|[^\w./\\:`-])(?:fix|correct|repair|patch|change|update|modify|edit|rewrite|rename|refactor|resolve))"
+        R"(\b(?!\(|\.\w|::|[/\\`-]))", std::regex::icase);
+    static const std::regex negation(
+        R"(\b(?:not|never|don(?:'|\xE2\x80\x99)?t|avoid|without)(?:\s+(?:actually|ever))?\s*$)", std::regex::icase);
+    for (std::sregex_iterator i(request.begin(), request.end(), verb), end; i != end; ++i) {
+        const auto pos = static_cast<size_t>(i->position());
+        const auto prefix = request.substr(pos > 48 ? pos - 48 : 0, std::min<size_t>(pos, 48));
+        if (!std::regex_search(prefix, negation)) return true;
+    }
+    return false;
+}
+
+std::string reportedSourceChange(const std::string& request, const std::string& answer) {
+    if (request.empty() || request.size() > 4096 || answer.find(':') == std::string::npos ||
+        !sourceQuestion(detail::lowerAscii(request))) return {};
+    // Treat descriptions of history or program output as quotations. Do not
+    // tell the model to abandon an edit requested alongside the explanation.
+    static const std::regex otherIntent(
+        R"(\b(?:commits?|history|previous(?:ly)?|earlier|yesterday|last|before|was|were|has been|changelog|)"
+        R"(diff|changes|pull request|prints?|outputs?|displays?|logs?|message|console|shows?|says?|)"
+        R"(create|add|write|save|apply|implement|delete|remove|replace|improve)\b)", std::regex::icase);
+    if (requestsCodeEdit(request) || std::regex_search(request, otherIntent)) return {};
+    // Only an explicit final status line. A description of what the program
+    // creates, an example, or a discussion of earlier changes is not a receipt.
+    const auto text = detail::trim(answer);
+    const auto nl = text.rfind('\n');
+    const auto line = text.substr(nl == std::string::npos ? 0 : nl + 1);
+    if (line.size() > 512 || line.find(':') == std::string::npos) return {};
+    static const std::regex header(
+        R"(^(?:the )?files? (?:was |were |has been |have been )?(?:created|updated|modified|edited|changed|written))"
+        R"((?: and (?:updated|modified|edited|changed))?:[ \t]{0,16})", std::regex::icase);
+    std::smatch match;
+    if (!std::regex_search(line, match, header)) return {};
+    auto path = match.suffix().str();
+    if (!path.empty() && path.back() == '.') path.pop_back();
+    if (path.size() >= 2 && path.front() == '`' && path.back() == '`') path = path.substr(1, path.size() - 2);
+    return path;
+}
+
 std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub) {
     if (request.size() > 4096) return {};
     std::string note;
@@ -473,10 +537,7 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
     const auto text = detail::lowerAscii(request);
     // A short explanation still needs to describe the contract of the
     // code. Compare proposals with the original before judging a patch.
-    static const std::regex sourceQuestion(
-        R"(\b(?:what does|how does|explain|summarize|describe)\b[^\n?]{0,192})"
-        R"((?:\.(?:py|go|rs|[cm]?[jt]sx?|c|cpp|h|java|rb|sh)\b|\b[a-z_]\w*\([^\n()]{0,80}\)))");
-    if (std::regex_search(text, sourceQuestion)) {
+    if (sourceQuestion(text)) {
         note += "\nFor a code explanation, name the relevant functions and describe the input, exact return types "
                 "and important side effects shown by the code. Keep to the requested length.";
     }
