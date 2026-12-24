@@ -2151,7 +2151,8 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
         static_cast<size_t>(std::max<long long>(1000, args.value("max_chars", kDefaultMaxChars)));
     const long long offsetArg = args.value("offset", 0LL);
     if (offsetArg < 0) {
-        return {{"status", "error"}, {"url", url}, {"error", "offset must be a character position, 0 or more."}};
+        return {{"status", "error"}, {"url", url}, {"contacted_urls", json::array()},
+                {"error", "offset must be a character position, 0 or more."}};
     }
     const size_t offset = static_cast<size_t>(offsetArg);
     std::string find = args.value("find", "");
@@ -2173,49 +2174,59 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     if (cache) {
         if (auto page = cache->get(url)) {
             json out = pageWindow(*page, offset, maxChars, find, true);
+            out["contacted_urls"] = json::array();
             out["from_cache"] = true;
             annotateEmptyHtml(out, *page);
             return out;
         }
     }
     const std::string requested = url;
+    std::vector<std::string> contactedUrls;
+    const auto withContactedUrls = [&contactedUrls](json out) {
+        out["contacted_urls"] = contactedUrls;
+        return out;
+    };
 
     HttpResponse resp;
     const CallClock clock;
     for (int hop = 0;; ++hop) {
         if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
-            return {{"status", "error"}, {"url", url}, {"error", ended}};
+            return withContactedUrls({{"status", "error"}, {"url", url}, {"error", ended}});
         }
         std::string origin, path, host;
         if (!splitUrl(url, origin, path)) {
-            return {{"status", "error"},
-                    {"error", "Not an http(s) URL GAIA can open: '" + url +
-                                  "'. Give a full URL without a user:password@ part, such as "
-                                  "https://example.com/page."}};
+            return withContactedUrls(
+                {{"status", "error"},
+                 {"error", "Not an http(s) URL GAIA can open: '" + url +
+                               "'. Give a full URL without a user:password@ part, such as "
+                               "https://example.com/page."}});
         }
         if (hop > kMaxRedirects) {
-            return {{"status", "error"}, {"url", url},
-                    {"error", "Too many redirects (more than " + std::to_string(kMaxRedirects) + ")."}};
+            return withContactedUrls(
+                {{"status", "error"}, {"url", url},
+                 {"error", "Too many redirects (more than " + std::to_string(kMaxRedirects) + ")."}});
         }
         if (const std::string port = blockedPortReason(origin); !port.empty()) {
-            return {{"status", "error"}, {"url", url}, {"error", port}};
+            return withContactedUrls({{"status", "error"}, {"url", url}, {"error", port}});
         }
         std::string checkedAddress;
         {
             bool resolved = false;
             const std::string blocked = privateAddressOf(hostOf(origin), clock, resolved, checkedAddress);
             if (const std::string ended = clock.whyEnded(url); !resolved && !ended.empty()) {
-                return {{"status", "error"}, {"url", url}, {"error", ended}};
+                return withContactedUrls({{"status", "error"}, {"url", url}, {"error", ended}});
             }
             if (!resolved) {
-                return {{"status", "error"}, {"url", url},
-                        {"error", "Could not look up " + hostOf(origin) +
-                                      ". Check the host name and network connection."}};
+                return withContactedUrls(
+                    {{"status", "error"}, {"url", url},
+                     {"error", "Could not look up " + hostOf(origin) +
+                                   ". Check the host name and network connection."}});
             }
             if (!blocked.empty()) {
-                return {{"status", "error"}, {"url", url},
-                        {"error", "Refused: " + hostOf(origin) + " resolves to " + blocked +
-                                      ", a local or private address. Only public sites can be fetched."}};
+                return withContactedUrls(
+                    {{"status", "error"}, {"url", url},
+                     {"error", "Refused: " + hostOf(origin) + " resolves to " + blocked +
+                                   ", a local or private address. Only public sites can be fetched."}});
             }
         }
         HttpClientConfig cfg;
@@ -2231,19 +2242,21 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
                               {"Accept", "text/html,text/plain,application/json,*/*"}};
         try {
             HttpClient client(cfg);
+            contactedUrls.push_back(url);
             resp = client.get(path);
         } catch (const HttpError& e) {
             if (const std::string ended = clock.whyEnded(url); !ended.empty()) {
-                return {{"status", "error"}, {"url", url}, {"error", ended}};
+                return withContactedUrls({{"status", "error"}, {"url", url}, {"error", ended}});
             }
-            return {{"status", "error"}, {"url", url}, {"http_status", e.status()},
-                    {"error", e.what()}};
+            return withContactedUrls(
+                {{"status", "error"}, {"url", url}, {"http_status", e.status()}, {"error", e.what()}});
         }
         if (resp.status < 300 || resp.status >= 400) break;
         const std::string location = resp.header("Location");
         if (location.empty()) {
-            return {{"status", "error"}, {"url", url},
-                    {"error", "HTTP " + std::to_string(resp.status) + " redirect with no Location."}};
+            return withContactedUrls(
+                {{"status", "error"}, {"url", url},
+                 {"error", "HTTP " + std::to_string(resp.status) + " redirect with no Location."}});
         }
         url = encodeUnsafeUrlBytes(resolveLocation(origin, path, location));
     }
@@ -2254,9 +2267,11 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     std::string notText;
     WebPageCache::Page page{url, type, pageText(url, type, resp.body, cut, notText), cut};
     if (!notText.empty()) {
-        return {{"status", "error"}, {"url", url}, {"content_type", type}, {"error", notText}};
+        return withContactedUrls(
+            {{"status", "error"}, {"url", url}, {"content_type", type}, {"error", notText}});
     }
     json out = pageWindow(page, offset, maxChars, find, cache != nullptr);
+    out["contacted_urls"] = contactedUrls;
     annotateEmptyHtml(out, page);
     if (cache) {
         if (url != requested) cache->put(url, page);

@@ -787,6 +787,10 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--text-muted);
 }
 
+.sb-location-place.is-warning {
+    color: var(--accent-yellow);
+}
+
 /* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
     display: -webkit-box;
