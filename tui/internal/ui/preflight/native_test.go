@@ -147,6 +147,13 @@ func TestANativeAgentIsStillStoppedWhenItsModelCannotRun(t *testing.T) {
 			t.Errorf("the row does not name the model: %q", row.Line)
 		}
 	})
+	t.Run("a dotted model GAIA has no record of", func(t *testing.T) {
+		stubDownloadedLocalModels(t, nativeDefaultModel)
+		row := blockedOnModel(t, LocalOptions{Model: "nimbus.llama-4"})
+		if strings.Contains(row.Line, "not downloaded") || !strings.Contains(row.Detail, "provider") {
+			t.Errorf("a model that may be a cloud one was called a missing download: %q / %q", row.Line, row.Detail)
+		}
+	})
 	t.Run("a model from an added provider that lost its key", func(t *testing.T) {
 		cfg := filepath.Join(t.TempDir(), "config.json")
 		if err := os.WriteFile(cfg, []byte(`{"cloud_providers": [{"id": "venice"}]}`), 0o600); err != nil {

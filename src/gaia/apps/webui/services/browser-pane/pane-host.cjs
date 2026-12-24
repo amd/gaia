@@ -1269,6 +1269,18 @@ class PaneHost {
     return !this.window.isVisible() || this.window.isMinimized();
   }
 
+  /**
+   * Keep a tab's page drawing while the agent works in it, even with the pane
+   * out of sight. Chromium stops drawing a page in a covered window, and a page
+   * that has never been drawn silently loses every click sent to it.
+   */
+  setAwake(tab, awake) {
+    if (!awake && !tab.awake) return;
+    tab.awake = awake;
+    const wc = tab.view && tab.view.webContents;
+    if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(!awake);
+  }
+
   /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
   requireAgentInput(tab) {
     if (tab.state.control === "user") {
@@ -1344,6 +1356,7 @@ class PaneHost {
   async withAgent(tab, allowedOrigins, fn, { acting = false } = {}) {
     tab.busy = (tab.busy || 0) + 1;
     clearTimeout(tab.busyTimer);
+    this.setAwake(tab, !this.windowHidden());
     tab.state.agentBusy = true;
     if (acting) {
       clearTimeout(tab.actTimer);
@@ -1361,6 +1374,7 @@ class PaneHost {
       if (tab.busy === 0) {
         tab.busyTimer = setTimeout(() => {
           if (tab.busy !== 0 || !this.tabs.has(tab.state.id)) return;
+          this.setAwake(tab, false);
           tab.state.agentBusy = false;
           if (!tab.state.agentActing && tab.cursor) tab.cursor.hide().catch(() => {});
           this.publish();
@@ -1438,6 +1452,7 @@ class PaneHost {
     clearTimeout(tab.actTimer);
     tab.busyTimer = null;
     tab.actTimer = null;
+    this.setAwake(tab, false);
     tab.state.agentBusy = false;
     tab.state.agentActing = false;
     tab.state.control = "user";
@@ -2351,6 +2366,12 @@ class PaneHost {
     tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
     tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
+    // Each navigation can swap the page's renderer, and the new one starts asleep.
+    const stayAwake = () => {
+      if (tab.awake && tab.view === view) this.setAwake(tab, true);
+    };
+    view.webContents.on("did-navigate", stayAwake);
+    stayAwake();
     this.window.contentView.addChildView(view);
     this.trimViews(tab.chat);
     this.syncViews();
