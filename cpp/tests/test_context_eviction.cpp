@@ -692,6 +692,63 @@ TEST(ContextEviction, NoOverCapWarningWhenClearingFitsTheRequest) {
     EXPECT_TRUE(chat.warnings->keys.empty());
 }
 
+namespace {
+
+// A local model at 16K clears early; `reads` file reads, then an answer.
+struct LocalChat {
+    bench::MockLlmServer mock;
+    std::vector<json> overCap;
+    WarningCapture* warnings = nullptr;
+    std::unique_ptr<FileAgent> agent;
+    json ask(const std::string& text, int reads) {
+        for (int n = 1; n <= reads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+        mock.pushResponse(answerWith("done"));
+        AgentConfig cfg;
+        cfg.baseUrl = mock.baseUrl();
+        cfg.modelId = "Gemma-4-E4B-it-GGUF";
+        cfg.contextSize = 16384;
+        cfg.maxSteps = reads + 5;
+        cfg.silentMode = true;
+        cfg.streaming = false;
+        cfg.llmRetries = 0;
+        cfg.maxToolResultChars = 20000;
+        agent = std::make_unique<FileAgent>(cfg);
+        agent->initForTest();
+        auto capture = std::make_unique<WarningCapture>();
+        warnings = capture.get();
+        agent->setOutputHandler(std::move(capture));
+        agent->setStepLogger([this](const json& step) {
+            if (step.value("kind", "") == "context_over_cap") overCap.push_back(step);
+        });
+        return agent->processQuery(text);
+    }
+};
+
+}  // namespace
+
+TEST(ContextEviction, AnEarlyClearingRequestStillOverTheRoomWarnsOnce) {
+    CleanEvictionEnv clean;
+    LocalChat chat;
+    // About 11K tokens of question alone, past the 8K room beside the reply; nothing in it can be cleared.
+    (void)chat.ask(std::string(40000, 'q'), 3);
+    EXPECT_EQ(chat.mock.receivedBodies().size(), 4u);
+    ASSERT_EQ(chat.overCap.size(), 4u);
+    for (const json& step : chat.overCap) {
+        EXPECT_GT(step.value("request_tokens_est", 0L), step.value("room", 1L << 30));
+        EXPECT_EQ(step.value("window", 0), 16384);
+    }
+    ASSERT_EQ(chat.warnings->keys, std::vector<std::string>{"chat.contextOverCap"});
+    EXPECT_EQ(chat.warnings->params.front().value("window", ""), "16384");
+}
+
+TEST(ContextEviction, AnEarlyClearingTurnThatFitsDoesNotWarn) {
+    CleanEvictionEnv clean;
+    LocalChat chat;
+    EXPECT_GT(chat.ask("read every file", 20).value("cleared_tool_results", 0L), 0);
+    EXPECT_TRUE(chat.overCap.empty());
+    EXPECT_TRUE(chat.warnings->keys.empty());
+}
+
 TEST(ContextEviction, OffStaysOffOnACappedCheapCacheModel) {
     CleanEvictionEnv clean;
     SavedCap cap(16384);

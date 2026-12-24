@@ -4722,18 +4722,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return historyBytes(messages) + systemPrompt.size() +
                (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
     };
-    bool overCapWarned = false;
     // The last request as counted plus what was added since, so new results count before they are sent.
-    // What clearing can't bring under the room is still sent, with a warning.
-    const auto clearToFit = [&](const std::string& systemPrompt, int step) {
+    const auto requestEstimate = [&](const std::string& systemPrompt) {
         const double bytes = static_cast<double>(bytesToSend(systemPrompt));
         const long counted = llmCallLog.empty() ? 0L : llmCallLog.back().value("input_tokens", 0L);
-        const double tokens = counted > 0 && measuredBytes > 0
-                                  ? counted + (bytes - static_cast<double>(measuredBytes)) * kGuessedTokensPerByte
-                                  : bytes * (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte);
-        const long estimate = std::lround(tokens);
+        return std::lround(counted > 0 && measuredBytes > 0
+                               ? counted + (bytes - static_cast<double>(measuredBytes)) * kGuessedTokensPerByte
+                               : bytes * (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte));
+    };
+    bool overCapWarned = false;
+    // What clearing can't bring under the room is still sent, with a warning.
+    const auto warnIfOverCap = [&](int step, long left) {
         const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
-        const long left = estimate - clearResults(evictor->selectToFit(messages, step, estimate, room));
         if (left <= room) return;
         if (stepLogger_) {
             stepLogger_({{"kind", "context_over_cap"},
@@ -4752,6 +4752,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 "cap in Settings › Models › Agent (max_context_tokens) if you set one, or start a new chat.",
             "chat.contextOverCap",
             {{"size", std::to_string(left)}, {"room", std::to_string(room)}, {"window", std::to_string(evictWindow)}});
+    };
+    const auto clearToFit = [&](const std::string& systemPrompt, int step) {
+        const long estimate = requestEstimate(systemPrompt);
+        const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
+        warnIfOverCap(step, estimate - clearResults(evictor->selectToFit(messages, step, estimate, room)));
     };
     std::string lastError;
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
@@ -5393,6 +5398,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // A server that reports no usage is measured from the text, leaning high.
             if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
             clearResults(evictor->select(messages, stepsTaken, live, evictWindow));
+            warnIfOverCap(stepsTaken, requestEstimate(turnSystemPrompt));
         } else if (evictsToFit) {
             clearToFit(turnSystemPrompt, stepsTaken);
         }
@@ -5584,7 +5590,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
         totalUsage += std::exchange(discardedUsage_, {});
-        if (evictsToFit) measuredBytes = bytesToSend(turnSystemPrompt);
+        if (evictor) measuredBytes = bytesToSend(turnSystemPrompt);
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
@@ -6247,6 +6253,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
                 const std::string closingPrompt = composeSystemPromptFor(cfg);
                 if (evictsToFit) clearToFit(closingPrompt, stepsTaken + 1);
+                if (evictsEarly) warnIfOverCap(stepsTaken + 1, requestEstimate(closingPrompt));
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
