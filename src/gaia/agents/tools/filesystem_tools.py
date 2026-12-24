@@ -1657,7 +1657,9 @@ class FileSystemToolsMixin:
             elif s.startswith("<"):
                 return None, s[1:].strip()
             elif len(s) == 7:  # YYYY-MM format
-                return f"{s}-01", f"{s}-31"
+                # Compared as text with full timestamps, so the bound needs a time
+                # to take in the last day.
+                return f"{s}-01", f"{s}-31T23:59:59.999999"
             return None, None
 
         def _get_search_roots(scope: str) -> list:
