@@ -19,6 +19,7 @@ import {
 import { useChatStore } from '../../stores/chatStore';
 import { useScheduleStore } from '../../stores/scheduleStore';
 import { useSessionPanelStore } from '../../stores/sessionPanelStore';
+import { localizeDiskFull } from '../../utils/diskFull.core';
 import { describeSchedule, formatNextRun } from '../../utils/scheduleText';
 import { PLAN_RING, type PlanItemStatus } from '../AgentActivity';
 import { StatusRing } from '../StatusRing';
@@ -344,7 +345,7 @@ export function DocumentsSection({ documents, messages }: { documents: ChatDocum
                                     )}
                                 </span>
                             </div>
-                            {failed && doc?.last_error && <span className="sp-row-sub sp-error">{doc.last_error}</span>}
+                            {failed && doc?.last_error && <span className="sp-row-sub sp-error">{localizeDiskFull(t, doc.last_error)}</span>}
                         </li>
                     );
                 })}

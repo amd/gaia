@@ -458,6 +458,7 @@ const ROUTES: Record<string, unknown> = {
         files: [], totals: { files: 0, additions: 0, deletions: 0, uncounted: 0 }, turns: 0, pending: false, untracked: [], incomplete: false,
     },
     [`GET /sessions/${ANSWER_SESSION}/outputs`]: { session_id: ANSWER_SESSION, items: [] },
+    [`GET /sessions/${ANSWER_SESSION}/artifacts/previews`]: { items: [] },
     [`GET /sessions/${ANSWER_SESSION}/capabilities`]: {
         session_id: ANSWER_SESSION, agent_type: 'gaia', skills: [],
         tools: [

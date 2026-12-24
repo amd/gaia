@@ -688,7 +688,8 @@ The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, 
 <Accordion title="The bottom of the sidebar">
 
 Here you see where answers are generated right now (the place, such as Local or
-Fireworks AI, above the model's name; hover for the full text), then notifications,
+Fireworks AI, above the model's name, which wraps onto a second line rather than
+being cut off; hover for the full text and the model's exact ID), then notifications,
 mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS).
 
 </Accordion>
@@ -696,8 +697,9 @@ mobile access and Settings. Collapse the sidebar with `Ctrl+B` (`⌘B` on macOS)
 <Accordion title="Chat icons">
 
 - When GAIA names a chat, it also gives it a small colored icon, such as a plane for
-  a trip or a bug for a code problem. It comes with the title, in the same request, so nothing
-  extra is sent. If the model names no icon, GAIA picks one from the words in the title. Older chats
+  a trip or a bug for a code problem. No extra request is sent
+  for it: most models name it along with the title. If the model names no icon, or is too small to be
+  asked for one (Qwen3.5 2B), GAIA picks one from the words in the title. Older chats
   get theirs that way too, and a chat with no clear topic keeps a plain speech bubble.
 - While a chat works, waits for you or has failed, that status shows in the icon's place.
 - To change one, right-click the chat (on a phone, tap **⋯**) and choose **Change icon**,

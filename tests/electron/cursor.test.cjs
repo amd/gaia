@@ -201,8 +201,11 @@ describe("AgentCursor", () => {
       getBoundingClientRect: () => ({ left: 100, top: 60, width: 80, height: 32 }),
     };
 
+    const timers = [];
     const sandbox = {
       globalThis: {},
+      setTimeout: (fn) => timers.push(fn),
+      clearTimeout: () => {},
       window: { innerWidth: 1024, innerHeight: 768 },
       document: {
         createElement: (tag) => (tag === "gaia-agent-cursor" ? host : refuseHtml(makeEl(tag))),
@@ -271,6 +274,16 @@ describe("AgentCursor", () => {
     expect(pillEl.classList.has("thinking")).toBe(true);
     expect(eyesEl.style.maskPosition).toBeTruthy();
     expect(host.style.display).toBe("block");
+
+    // Hiding fades out first, then takes the box away unless the cursor is back by then.
+    api.hide({});
+    expect(host.style.display).toBe("block");
+    api.setStatus({ label: "Thinking..." });
+    timers.splice(0).forEach((fn) => fn());
+    expect(host.style.display).toBe("block");
+    api.hide({});
+    timers.splice(0).forEach((fn) => fn());
+    expect(host.style.display).toBe("none");
 
     api.destroy();
     expect(host.removed).toBe(true);

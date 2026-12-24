@@ -30,6 +30,7 @@ import { backendReady, claimView, dispatchNext, idleByPoll, isBusyError, markAct
 import { log } from '../utils/logger';
 import { isMediaFile } from '../utils/mediaFiles';
 import { bugReportUrl } from './UnsupportedFeature';
+import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
 import { classifyChatError, isStreamInterrupted, mayStillFinish, MAX_STREAM_RECONNECTS, RECONNECT_DELAYS_MS, RUN_LOST_TEXT } from '../utils/streamErrors';
 import { isAuthRequiredMessage } from './email/EmailConnectCta';
 import { connectCardAccounts, connectCardProviders, hasConnectCard } from './render/ConnectAccountCard';
@@ -1240,7 +1241,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 replacedRef.current = null;
                 if (content || hasPolicyAlert || stopState) {
                     // Update msg count ref so poll doesn't re-fetch what we just added
-                    lastMsgCountRef.current = useChatStore.getState().messages.length + 1;
+                    lastMsgCountRef.current = useChatStore.getState().messages.length + (event.not_saved ? 0 : 1);
                     const assistantMsg: Message = {
                         id: event.message_id || Date.now() + 1,
                         session_id: sessionId,
@@ -1255,6 +1256,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         stopState,
                         historyNotice,
                         libraryNotices: event.library_notices,
+                        notSaved: event.not_saved,
                         failed: event.failed ? true : undefined,
                         failure: event.failed ? event.failure : undefined,
                         agentProgram: event.failed ? event.agent_program : undefined,
@@ -1282,6 +1284,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
                 // Refocus input so user can immediately type the next message
                 if (inputRef.current) inputRef.current.focus();
+
+                // The server has no copy of this reply: a refetch would wipe it off the screen.
+                if (event.not_saved) return;
 
                 // Refresh messages from DB to replace optimistic IDs with real
                 // DB IDs.  Without this, delete/resend on user messages fails
@@ -1448,6 +1453,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     failed: !mayStillFinish(err),
                     stalled: err instanceof api.StreamTimeoutError || undefined,
                     failureText: err.message || undefined,
+                    failure: diskFullRef(err.message) ? DISK_FULL : undefined,
                 };
                 // A send nobody started in time is the clearest sign GAIA is stuck; say so now.
                 if (err instanceof api.StreamTimeoutError && err.endpoint === 'send') {
