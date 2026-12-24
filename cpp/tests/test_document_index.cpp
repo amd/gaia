@@ -1697,6 +1697,14 @@ TEST(OfficeReaderHardeningTest, RelationshipsCannotReachOutsideThePackage) {
               (std::vector<std::string>{"climb.xlsx", "external.xlsx", "rels.xlsx", "secret.xml"}));
 }
 
+TEST(DocumentIndexTest, EpubMetadataHasASmallerLimitThanTheWholeArchive) {
+    TempDir d;
+    std::string zip = buildStoredZip({{"META-INF/container.xml", R"(<rootfile full-path="book.opf"/>)"}});
+    patchCentral32(zip, 0, 24, 1024u * 1024u + 1);
+    const auto err = extractError(writeBinary(d.path / "oversized.epub", zip));
+    EXPECT_NE(err.find("limit of 1048576 bytes"), std::string::npos) << err;
+}
+
 TEST(OfficeReaderHardeningTest, DeclaredDecompressedSizeOverTheCapIsRefusedBeforeExtraction) {
     TempDir d;
     std::string zip = buildStoredZip({{"xl/worksheets/sheet1.xml", sheetWithText("x")}});

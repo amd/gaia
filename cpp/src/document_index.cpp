@@ -312,7 +312,9 @@ public:
         const auto found = parts_.find(entry);
         if (found == parts_.end()) fail("invalid archive entry path.");
         const Part& part = found->second;
-        if (part.size > limit) fail("decompressed content exceeds the indexing limit.");
+        if (limit < kMaxExtractBytes && part.size > limit) {
+            fail("decompressed content exceeds the remaining indexing limit of " + std::to_string(limit) + " bytes.");
+        }
         if (part.encrypted) fail("it is password-protected. Save an unprotected copy as " + ext_ + " and try again.");
         if (++reads_ > kMaxZipReads) fail("it names more parts than an Office file holds.");
         if (totalExtracted_ >= kMaxExtractBytes || part.size >= kMaxExtractBytes - totalExtracted_) {
