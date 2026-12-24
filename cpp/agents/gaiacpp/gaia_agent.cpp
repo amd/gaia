@@ -7546,6 +7546,31 @@ RunScope runScope(const std::string& command) {
     return scope;
 }
 
+// A comparison can run the same case on two revisions. A broader suite
+// can settle that case, but it cannot settle a different runner alongside it.
+bool hasOtherCheck(const std::string& command, const RunnerAt& first) {
+    std::string target;
+    size_t at = first.partTo;
+    // Keep parsing bounded for long generated shell scripts. When unsure,
+    // require a successful rerun of the whole group.
+    for (int checked = 0; at < command.size(); ++checked) {
+        if (checked == 16) return true;
+        const auto rest = command.substr(at + 1);
+        const auto next = runnerAt(rest);
+        if (!next) break;
+        if (target.empty()) {
+            // Identical arguments in different directories can name unrelated suites.
+            static const std::regex movesFolder(
+                R"(\b(?:cd|chdir|pushd|popd|Set-Location|Push-Location|Pop-Location)(?:\s|$))", std::regex::icase);
+            if (std::regex_search(withoutInertText(command), movesFolder)) return true;
+            target = checkTarget(command.substr(first.partFrom, first.partTo - first.partFrom));
+        }
+        if (checkTarget(rest.substr(next->partFrom, next->partTo - next->partFrom)) != target) return true;
+        at += 1 + next->partTo;
+    }
+    return false;
+}
+
 // Whether a run of `wide` ran every test a run of `narrow` named: the whole suite, or a folder or
 // file each of its paths sits in. A run that named no test is answered only by its own rerun.
 bool scopeCovers(const RunScope& wide, const RunScope& narrow) {
@@ -7654,7 +7679,7 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
             const bool namedGroup = std::any_of(named.begin(), named.end(), [&](const auto& name) {
                 return name.size() > end && command.compare(0, name.size(), name) == 0;
             });
-            grouped = namedGroup || runnerAt(command.substr(end + 1)).has_value();
+            grouped = namedGroup || hasOtherCheck(command, *runner);
             if (separate && !grouped && runner->partFrom == 0 && !run.timedOut && ranTests && !summary.failed) {
                 standalone = run.cwd + "\n" + checkTarget(command.substr(0, end));
             }

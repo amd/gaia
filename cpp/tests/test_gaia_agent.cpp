@@ -2949,6 +2949,15 @@ TEST(GaiaAgentTest, AStandaloneSuiteRerunCanConfirmAPassAfterAFailedFollowUpProb
                                                {changed, pair, again}));
     const auto multiple = shellRunIn("/work/proj", "pytest tests && npm test", 1, ok + "missing script\n");
     EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests passed.", {changed, multiple, again}));
+    const auto twoSuites = shellRunIn("/work/proj", "pytest tests && pytest integration", 1, ok + "1 failed\n");
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests passed.", {changed, twoSuites, again}));
+    const auto comparison = shellRunIn("/work/proj", "pytest tests/a.py ; pytest tests/a.py", 1, "1 failed\n" + ok);
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("All tests passed.", {changed, comparison, again}));
+    for (const char* command : {"pytest tests/a.py; (cd ../other && pytest tests/a.py)",
+                                "Set-Location ../other; pytest tests/a.py; Pop-Location; pytest tests/a.py"}) {
+        const auto sibling = shellRunIn("/work/proj", command, 1, ok + "1 failed\n");
+        EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests passed.", {changed, sibling, again})) << command;
+    }
     const auto scoped = shellRunIn("/work/proj", "pytest tests && python probe.py", 1, ok + "ImportError\n");
     EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("`pytest tests && python probe.py` passed.", {changed, scoped, again}));
     EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("Tests passed.\n`pytest tests && python probe.py` passed.",
