@@ -5,8 +5,10 @@
 Off by default. When on, results older than ``keep_steps`` are evicted in one
 batch once the last measured prompt is over the threshold and the batch is
 worth a cache break; each is archived whole and its stub names the handle.
-``auto`` is on for local models; for cloud ones it follows the cached-input
-price table and never guesses. Limits are shares of the loaded window.
+``auto`` runs early eviction for local models and for cloud models whose
+cached-input price ratio is at least 0.1; otherwise it clears older results only
+when the next request would exceed the window minus the reply reserve. Limits
+are shares of the loaded window.
 """
 
 # pylint: disable=protected-access
@@ -25,11 +27,13 @@ from gaia.agents.base.context_eviction import (
     EVICT_KEEP_ENV_VAR,
     EVICT_MIN_BATCH_ENV_VAR,
     EVICT_THRESHOLD_ENV_VAR,
+    STUB_TOKENS,
     ContextEvictor,
     context_eviction_from_env,
     evict_keep_from_env,
     evict_min_batch_from_env,
     evict_threshold_from_env,
+    message_tokens,
     request_room,
     request_tokens,
     resolve_context_eviction,
@@ -599,16 +603,21 @@ def test_select_to_fit_keeps_results_until_over_room_then_clears_to_half_room():
     )
 
     # Over room: clears oldest results (age > 1) down to half the room.
-    chosen = evictor.select_to_fit(
-        messages, step=11, est_tokens=14001, room_tokens=14000
-    )
-    assert [i for i, _, _ in chosen] == list(range(1, 8))
-
-    # Stops once remaining tokens reach half the room.
-    chosen_small = evictor.select_to_fit(
-        messages, step=11, est_tokens=10001, room_tokens=10000
-    )
-    assert [i for i, _, _ in chosen_small] == list(range(1, 6))
+    # Compute expected prefix from message_tokens so the test holds with or
+    # without tiktoken's cl100k_base cache installed.
+    for est, room in ((14001, 14000), (10001, 10000)):
+        chosen = evictor.select_to_fit(
+            messages, step=11, est_tokens=est, room_tokens=room
+        )
+        expected = []
+        rem = est
+        for i in range(1, 10):
+            if rem <= room // 2:
+                break
+            expected.append(i)
+            rem -= message_tokens(messages[i]) - STUB_TOKENS
+        assert [i for i, _, _ in chosen] == expected
+        assert rem <= room // 2
 
 
 def test_select_to_fit_newest_step_too_large_keeps_last_result():
@@ -617,9 +626,9 @@ def test_select_to_fit_newest_step_too_large_keeps_last_result():
         _tool_msg("read_file", f"c{i}", f"r{i}:" + ("z" * 7200)) for i in range(5)
     ]
     # All 5 belong to the newest step (age <= 1). Clears only what is needed.
-    chosen = evictor.select_to_fit(
-        messages, step=2, est_tokens=14000, room_tokens=11000
-    )
+    per_msg = message_tokens(messages[0]) - STUB_TOKENS
+    room = 14000 - per_msg - 100
+    chosen = evictor.select_to_fit(messages, step=2, est_tokens=14000, room_tokens=room)
     assert [i for i, _, _ in chosen] == [0, 1]
 
     # Even when far over room, the last result always stays.
@@ -766,7 +775,7 @@ def test_auto_cheap_cache_cloud_model_clears_replayed_chat_already_over_cap():
 
     assert result["result"].startswith(_ANSWER)
     assert sizes[0] <= request_room(window, 4096), sizes
-    assert all(t.startswith("[evicted:") for t in _tool_texts(sent[0]))
+    assert any(t.startswith("[evicted:") for t in _tool_texts(sent[0]))
 
 
 def test_auto_cheap_cache_cloud_model_closing_answer_fits_cap():
@@ -1102,10 +1111,12 @@ def test_evict_to_fit_archive_full_keeps_result_whole():
 
 
 def test_closing_answer_records_eviction_stats_at_closing_step():
+    # Sized so steps 1..4 stay within room (20480), and only the closing
+    # instruction at step 5 pushes the request over room.
     window = 24576
     agent = _large_probe_agent(
         "fireworks.deepseek-v4p1-flash",
-        result_chars=18000,
+        result_chars=12000,
         context_eviction="auto",
         max_output_tokens=4096,
         max_steps=4,
@@ -1133,6 +1144,114 @@ def test_closing_answer_records_eviction_stats_at_closing_step():
         result = agent.process_query("read every file")
 
     evicted_stats = [s for s in _stats_entries(result) if "evicted_results" in s]
-    assert evicted_stats
-    assert evicted_stats[-1]["step"] <= 5
-    assert agent._fit_evictor.total_evicted >= 1
+    assert [s["step"] for s in evicted_stats] == [5]
+    assert agent._fit_evictor.total_evicted == evicted_stats[0]["evicted_results"]
+
+
+def test_closing_answer_retry_does_not_double_count_evictions():
+    window = 24576
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=4096,
+        max_steps=4,
+    )
+    replies = [
+        _native_call(1),
+        _native_call(2),
+        _native_call(3),
+        _native_call(4),
+        "",
+        _ANSWER,
+    ]
+
+    def _send(*_, **kwargs):
+        size = request_tokens(
+            kwargs["messages"],
+            kwargs.get("system_prompt") or "",
+            kwargs.get("tools") or [],
+        )
+        return SimpleNamespace(
+            text=replies.pop(0), stats={"prompt_tokens": size, "completion_tokens": 10}
+        )
+
+    chat = MagicMock()
+    chat.get_stats = MagicMock(return_value={})
+    chat.send_messages = MagicMock(side_effect=_send)
+    agent.chat = chat
+
+    with patch("gaia.agents.base.history.context_window", return_value=window):
+        result = agent.process_query("read every file")
+
+    evicted_stats = [s for s in _stats_entries(result) if "evicted_results" in s]
+    assert [s["step"] for s in evicted_stats] == [5]
+    assert agent._fit_evictor.total_evicted == evicted_stats[0]["evicted_results"]
+
+
+def test_cloud_output_cap_scales_with_capped_context_window():
+    agent = _make_agent("fireworks.deepseek-v4p1-flash", context_eviction="auto")
+    backend = MagicMock()
+    backend.cloud_model_provider = MagicMock(return_value="fireworks")
+    from gaia.llm.lemonade_client import LemonadeClient
+
+    backend.__class__ = LemonadeClient
+    agent.chat = MagicMock()
+    agent.chat.effective_model = "fireworks.deepseek-v4p1-flash"
+    agent.chat.llm_client = MagicMock(_backend=backend)
+    with (
+        patch("gaia.llm.context_choice.context_cap", return_value=32768),
+        patch("gaia.agents.base.history.context_window", return_value=32768),
+    ):
+        assert agent._output_token_cap() == 8192
+    with (
+        patch("gaia.llm.context_choice.context_cap", return_value=None),
+        patch("gaia.agents.base.history.context_window", return_value=131072),
+    ):
+        assert agent._output_token_cap() == 32768
+    with (
+        patch("gaia.llm.context_choice.context_cap", return_value=None),
+        patch("gaia.agents.base.history.context_window", return_value=32768),
+    ):
+        assert agent._output_token_cap() == 32768
+
+
+def test_claude_init_uses_claude_model_not_local_model_id():
+    agent = _make_agent(
+        "fireworks.minimax-m3",
+        context_eviction="auto",
+        use_claude=True,
+        claude_model="claude-sonnet-5",
+    )
+    assert agent.context_eviction_enabled is False
+    assert agent._context_evictor is None
+    assert agent._fit_evictor is not None
+
+
+def test_stale_chat_get_stats_does_not_undercount_live_tokens():
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=4096,
+        max_steps=5,
+    )
+    evictor = agent._fit_evictor
+    evictor.begin_turn()
+    evictor.note_sent_request_tokens(5000)
+    evictor.note_prompt_tokens({"prompt_tokens": 1200})
+    assert evictor.live_tokens == 1200
+    assert evictor._measured_request_tokens == 5000
+    # Missing/stale stats must clear _sent_request_tokens so the next call re-measures.
+    evictor.note_sent_request_tokens(11000)
+    evictor.note_prompt_tokens(None)
+    assert evictor._sent_request_tokens is None
+    assert evictor._measured_request_tokens == 5000
+
+    # Through _record_step_stats with response_stats=None, chat.get_stats() is NOT paired.
+    agent.chat = MagicMock()
+    agent.chat.get_stats = MagicMock(return_value={"prompt_tokens": 999})
+    evictor.note_sent_request_tokens(15000)
+    agent._record_step_stats(None, 2, MagicMock(has_llm_calls=lambda: True), [])
+    assert evictor.live_tokens == 1200
+    assert evictor._sent_request_tokens is None

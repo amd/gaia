@@ -4920,7 +4920,10 @@ Do NOT wrap conversational replies in JSON.
         self.context_eviction_enabled = False
         self._context_evictor: Optional[ContextEvictor] = None
         self._fit_evictor: Optional[ContextEvictor] = None
-        self.apply_context_eviction(model_id, cloud=use_claude or model_is_cloud)
+        self.apply_context_eviction(
+            claude_model if use_claude else model_id,
+            cloud=use_claude or model_is_cloud,
+        )
         from_env = summaries_from_env()
         self.tool_result_summaries = (
             bool(tool_result_summaries) if from_env is None else from_env
@@ -5002,17 +5005,25 @@ Do NOT wrap conversational replies in JSON.
         if self.max_output_tokens is not None:
             return self.max_output_tokens
         from gaia.agents.base.history import context_window
+        from gaia.llm.context_choice import context_cap
         from gaia.llm.lemonade_client import LemonadeClient, cloud_model_provider
+
+        def _cloud_output_cap() -> int:
+            # Keep CLOUD_MAX_OUTPUT_TOKENS uncapped; when a user sets a context cap,
+            # scale the reply cap with the capped window so request + reply still fit.
+            if context_cap() is None:
+                return CLOUD_MAX_OUTPUT_TOKENS
+            return local_max_output_tokens(context_window(self))
 
         backend = getattr(getattr(self.chat, "llm_client", None), "_backend", None)
         if not isinstance(backend, LemonadeClient):
             # A gateway Claude client calls the gateway itself, not via Lemonade.
             model = getattr(self.chat, "effective_model", None)
             if isinstance(model, str) and cloud_model_provider(model):
-                return CLOUD_MAX_OUTPUT_TOKENS
+                return _cloud_output_cap()
             return LOCAL_MAX_OUTPUT_TOKENS
         if backend.cloud_model_provider(self.chat.effective_model):
-            return CLOUD_MAX_OUTPUT_TOKENS
+            return _cloud_output_cap()
         # The same window history budgets against, re-read each call: the user
         # may pick another size, or a client may pin it. On the user's own
         # server that read probes /health (see users_server_window).
@@ -5276,7 +5287,8 @@ Do NOT wrap conversational replies in JSON.
             self._pending_eviction = None
         evictor = self._context_evictor or self._fit_evictor
         if evictor is not None:
-            evictor.note_prompt_tokens(perf_stats)
+            # Never pair a stale chat.get_stats() fallback with this step's sent count.
+            evictor.note_prompt_tokens(response_stats)
         conversation.append({"role": "system", "content": stats_record})
         self._report_request_context(perf_stats)
 
@@ -6263,10 +6275,10 @@ Do NOT wrap conversational replies in JSON.
             self._context_evictor = ContextEvictor(**self._context_eviction_settings)
         elif not enabled:
             self._context_evictor = None
-        if evicts_to_fit and self._fit_evictor is None:
+        if evicts_to_fit:
             self._fit_evictor = ContextEvictor(**self._context_eviction_settings)
             logger.info("context_eviction=auto: fit-to-window enabled for %s", model_id)
-        elif not evicts_to_fit:
+        else:
             self._fit_evictor = None
         self.context_eviction_enabled = enabled
 
@@ -6281,7 +6293,7 @@ Do NOT wrap conversational replies in JSON.
         update_state: bool = True,
     ) -> Optional[Dict[str, int]]:
         """Clear old tool results only when the next request would pass the window."""
-        if self._fit_evictor is None:
+        if self._fit_evictor is None or not messages:
             return None
         from gaia.agents.base.artifacts import store_for
         from gaia.agents.base.history import context_window
@@ -11634,13 +11646,27 @@ Do NOT wrap conversational replies in JSON.
             response, stats = reply.text, reply.stats
 
         perf_stats = stats or self.chat.get_stats()
-        if perf_stats or closing_eviction is not None:
+        already_recorded = closing_eviction is not None and any(
+            m.get("role") == "system"
+            and isinstance(m.get("content"), dict)
+            and m["content"].get("type") == "stats"
+            and m["content"].get("step") == step
+            and "evicted_results" in m["content"]
+            for m in conversation
+        )
+        if (
+            closing_eviction is not None
+            and not already_recorded
+            and self._fit_evictor is not None
+        ):
+            self._fit_evictor.total_evicted += closing_eviction["evicted_results"]
+        if perf_stats or (closing_eviction is not None and not already_recorded):
             stats_record = {
                 "type": "stats",
                 "step": step,
                 "performance_stats": perf_stats or {},
             }
-            if closing_eviction is not None:
+            if closing_eviction is not None and not already_recorded:
                 stats_record.update(closing_eviction)
             conversation.append({"role": "system", "content": stats_record})
 
@@ -17182,13 +17208,27 @@ Do NOT wrap conversational replies in JSON.
                     plan_reasoning = None
                     # Add plan request to messages
                     messages.append({"role": "user", "content": plan_prompt})
+                    plan_tools = self._openai_tools
+                    if self._fit_evictor is not None:
+                        plan_eviction = self._evict_messages_to_fit(
+                            messages, steps_taken, tools=plan_tools
+                        )
+                        if plan_eviction is not None:
+                            self._pending_eviction = plan_eviction
+                    plan_messages = self._with_session_context(messages)
+                    if self._fit_evictor is not None:
+                        self._fit_evictor.note_sent_request_tokens(
+                            request_tokens(
+                                plan_messages, self.system_prompt or "", plan_tools
+                            )
+                        )
 
                     # Use AgentSDK for streaming plan response
                     model_calls += 1
                     stream_gen = self.chat.send_messages_stream(
-                        messages=self._with_session_context(messages),
+                        messages=plan_messages,
                         system_prompt=self.system_prompt,
-                        tools=self._openai_tools,
+                        tools=plan_tools,
                         max_tokens=self._max_output_tokens(),
                         **self._conversation_request_kwargs(),
                         **self._reasoning_request_kwargs(),
@@ -17229,13 +17269,27 @@ Do NOT wrap conversational replies in JSON.
 
                     # Add plan request to messages
                     messages.append({"role": "user", "content": plan_prompt})
+                    plan_tools = self._openai_tools
+                    if self._fit_evictor is not None:
+                        plan_eviction = self._evict_messages_to_fit(
+                            messages, steps_taken, tools=plan_tools
+                        )
+                        if plan_eviction is not None:
+                            self._pending_eviction = plan_eviction
+                    plan_messages = self._with_session_context(messages)
+                    if self._fit_evictor is not None:
+                        self._fit_evictor.note_sent_request_tokens(
+                            request_tokens(
+                                plan_messages, self.system_prompt or "", plan_tools
+                            )
+                        )
 
                     # Use AgentSDK for non-streaming plan response
                     model_calls += 1
                     chat_response = self.chat.send_messages(
-                        messages=self._with_session_context(messages),
+                        messages=plan_messages,
                         system_prompt=self.system_prompt,
-                        tools=self._openai_tools,
+                        tools=plan_tools,
                         max_tokens=self._max_output_tokens(),
                         **self._conversation_request_kwargs(),
                         **self._reasoning_request_kwargs(),

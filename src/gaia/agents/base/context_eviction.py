@@ -588,6 +588,8 @@ class ContextEvictor:
             self._sent_request_tokens = tokens
 
     def note_prompt_tokens(self, stats: Optional[Dict[str, Any]]) -> None:
+        sent = self._sent_request_tokens
+        self._sent_request_tokens = None
         if not isinstance(stats, dict):
             return
         value = stats.get("prompt_tokens") or stats.get("input_tokens")
@@ -598,8 +600,7 @@ class ContextEvictor:
         ):
             self.live_tokens = int(value)
             self._measured_text = None
-            self._measured_request_tokens = self._sent_request_tokens
-            self._sent_request_tokens = None
+            self._measured_request_tokens = sent
 
     def _collect_live(
         self, messages: List[Dict[str, Any]], step: int
@@ -733,22 +734,19 @@ class ContextEvictor:
         evicted, evicted_tokens = self._evict_candidates(messages, candidates, store)
         if not evicted:
             return None
-        self.total_evicted += evicted
-        if (
-            update_state
-            and self.live_tokens
-            and self._measured_request_tokens is not None
-        ):
-            after = request_tokens(messages, system_prompt, tools) + extra_tokens
-            adjusted = est - (current - after)
-            if adjusted > 0:
-                self.live_tokens = adjusted
-                self._measured_request_tokens = after
-            else:
-                # Token estimate overshot server usage (e.g. dense JSON/CJK);
-                # re-measure cleanly on the next call instead of clamping to 1.
-                self.live_tokens = 0
-                self._measured_request_tokens = None
+        if update_state:
+            self.total_evicted += evicted
+            if self.live_tokens and self._measured_request_tokens is not None:
+                after = request_tokens(messages, system_prompt, tools) + extra_tokens
+                adjusted = est - (current - after)
+                if adjusted > 0:
+                    self.live_tokens = adjusted
+                    self._measured_request_tokens = after
+                else:
+                    # Token estimate overshot server usage (e.g. dense JSON/CJK);
+                    # re-measure cleanly on the next call instead of clamping to 1.
+                    self.live_tokens = 0
+                    self._measured_request_tokens = None
         logger.info(
             "Evicted %d tool results (~%d tokens) to fit context cap at step %d; "
             "each stays readable via read_tool_output",
