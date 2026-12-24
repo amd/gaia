@@ -10831,6 +10831,10 @@ for (const locale of ['ar', 'en']) {
         await page.locator('textarea').first().fill('summarize my sales data');
         await page.keyboard.press('Enter');
         await expect(page.locator('.perm-card-title')).toBeVisible();
+        // Check the entrance as well as the resting position. The panel
+        // must clear the bell even on its very first frame.
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.addStyleTag({ content: '.notification-center { animation-play-state: paused; }' });
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
         // Anchored to the bell (#7416): it opens beside it, not across the window.
@@ -10840,6 +10844,10 @@ for (const locale of ['ar', 'en']) {
         const nearBell = locale === 'ar' ? vw - (p.x + p.width) < 40 : p.x < 40;
         expect(nearBell, 'the panel opens on the bell side of the window').toBe(true);
         expect(p.y + p.height).toBeLessThanOrEqual(b.y);
+        await panel.evaluate(el => el.getAnimations().forEach(animation => animation.finish()));
+        const settled = (await panel.boundingBox())!;
+        expect(settled.y + settled.height).toBeLessThanOrEqual(b.y);
+        await page.emulateMedia({ reducedMotion: 'reduce' });
         // Every tab is whole: none cut off at the panel's edge.
         const bar = (await panel.locator('.notification-filter-bar').boundingBox())!;
         for (const tab of await panel.getByRole('tab').all()) {
