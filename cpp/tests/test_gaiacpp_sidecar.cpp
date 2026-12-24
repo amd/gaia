@@ -7492,6 +7492,235 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
     EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
 }
 
+// The turn's document index step, or null when it showed none.
+json indexStep(const std::vector<json>& events) {
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == "index_documents") return e["data"];
+    }
+    return json();
+}
+
+// Writes `text` with a modified time no earlier write in the same test can share.
+void rewrite(const fs::path& file, const std::string& text) {
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+    static int step = 0;
+    fs::last_write_time(file, fs::file_time_type::clock::now() + std::chrono::seconds(++step));
+}
+
+class GaiacppEditedAttachment : public GaiacppSidecar {
+protected:
+    // One finished turn of `chat` with plan.txt attached; keeps what the app would send back next time.
+    std::vector<json> ask(const std::string& run, const std::string& text, const std::string& chat = "chat-edited") {
+        firstRequest_ = mock().receivedBodies().size();
+        Turn t(port_, queryBody(run, text,
+                                {{"session_id", chat},
+                                 {"turns", turns_},
+                                 {"allowed_paths", json::array({work_.string(), plan().string()})},
+                                 {"documents", json::array({plan().string()})}}));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        EXPECT_EQ(events.back().value("type", ""), "final") << t.describe();
+        EXPECT_FALSE(events.back().value("failed", false)) << t.describe();
+        if (events.back().contains("model_messages")) turns_.push_back(events.back()["model_messages"]);
+        return events;
+    }
+    fs::path plan() const { return root_ / "outside" / "plan.txt"; }
+    json request(size_t n = 0) { return json::parse(mock().receivedBodies().at(firstRequest_ + n)); }
+    static std::string system(const json& request) { return request["messages"][0]["content"].get<std::string>(); }
+    static std::string lastMessage(const json& request) { return request["messages"].back()["content"].get<std::string>(); }
+
+    void checkUnavailableReads(bool truncate) {
+        rewrite(plan(), "Internal marker: amber-pine-917.\n");
+        mock().pushResponse(toolReply("file_read", {{"path", plan().string()}}));
+        mock().pushResponse(answerReply("I read the file."));
+        for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("It is unavailable."));
+        ask("run-direct-1", "Read plan.txt.");
+        ASSERT_NE(request(1)["messages"].dump().find("amber-pine-917"), std::string::npos);
+        // Simulate restored search and summary results, including a chat
+        // that has since had document search turned off.
+        const json previous = {{"results", json::array({{{"file", plan().string()}, {"text", "stale-maple-81"}}})}};
+        const json summary = {{"file", plan().string()}, {"summary", "stale-willow-46"}};
+        turns_.push_back(json::array({
+            {{"role", "user"}, {"content", "[Result from query_documents]: " + previous.dump()}},
+            {{"role", "user"}, {"content", "[Result from summarize_document]: " + summary.dump()}},
+            {{"role", "assistant"}, {"content", "I reviewed the document."}},
+        }));
+        const auto original = turns_;
+        if (truncate) {
+            rewrite(plan(), "");
+        } else {
+            ASSERT_TRUE(fs::remove(plan()));
+        }
+        for (int i = 0; i < 3; ++i) {
+            turns_ = original;
+            ask("run-direct-lost-" + std::to_string(i), "What was in the file?",
+                i == 2 ? "chat-reopened" : "chat-edited");
+            const auto sent = request()["messages"].dump();
+            EXPECT_EQ(sent.find("amber-pine-917"), std::string::npos);
+            EXPECT_EQ(sent.find("stale-maple-81"), std::string::npos);
+            EXPECT_EQ(sent.find("stale-willow-46"), std::string::npos);
+            EXPECT_NE(sent.find("Still attached but unreadable: plan.txt"), std::string::npos);
+            EXPECT_NE(sent.find("No text can be read from this attached file now"), std::string::npos);
+            EXPECT_EQ(sent.find("No longer attached"), std::string::npos);
+            if (!truncate || i != 1) {
+                EXPECT_NE(lastMessage(request()).find("GAIA can't read anymore"), std::string::npos);
+            }
+        }
+    }
+
+    json turns_ = json::array();
+    size_t firstRequest_ = 0;
+};
+
+TEST_F(GaiacppEditedAttachment, DeletedDirectReadsAreRemovedEvenOnReopen) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    checkUnavailableReads(false);
+}
+
+TEST_F(GaiacppEditedAttachment, DeletedDirectReadsAreRemovedEvenWithSearchOff) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-documents"}));
+    checkUnavailableReads(false);
+}
+
+TEST_F(GaiacppEditedAttachment, EmptyFileCannotRestoreOldReadsOnAnUnchangedTurn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    checkUnavailableReads(true);
+}
+
+TEST_F(GaiacppEditedAttachment, EmptyFileCannotRestoreOldReadsWithSearchOff) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-documents"}));
+    checkUnavailableReads(true);
+}
+
+const char* const kChangedNote = "Attached documents that changed on disk since you last read them: plan.txt";
+
+TEST_F(GaiacppEditedAttachment, IsReadAgainAndTheModelIsTold) {
+    rewrite(plan(), "Launch code HP-2291. Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "launch code"}}));
+    mock().pushResponse(answerReply("HP-2291."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("Marcus."));
+    mock().pushResponse(answerReply("Hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    ask("run-edit-1", "what is the launch code?");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << "nothing changed yet";
+
+    rewrite(plan(), "Launch code HP-2291. Budget owner: Marcus.\n");
+    const auto second = ask("run-edit-2", "who owns the budget?");
+    EXPECT_EQ(indexStep(second).value("status", ""), "ok") << "the chat shows the file being read again";
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+    EXPECT_NE(lastMessage(request(1)).find("Marcus"), std::string::npos) << lastMessage(request(1));
+    EXPECT_EQ(lastMessage(request(1)).find("Priya"), std::string::npos) << lastMessage(request(1));
+
+    // Said once: the third turn is as cheap as any, and the chat still holds the note.
+    const std::string systemBefore = system(request());
+    EXPECT_TRUE(indexStep(ask("run-edit-3", "hi")).is_null()) << "unchanged since the last turn";
+    EXPECT_EQ(system(request()), systemBefore) << "a changed prompt makes the model read the chat again";
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+    EXPECT_NE(request()["messages"].dump().find(kChangedNote), std::string::npos);
+}
+
+TEST_F(GaiacppEditedAttachment, SavedAgainWithTheSameTextIsNotCalledChanged) {
+    rewrite(plan(), "Launch code HP-2291.\n");
+    for (int i = 0; i < 2; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-same-1", "hi");
+    const std::string systemBefore = system(request());
+    rewrite(plan(), "Launch code HP-2291.\n");
+    ask("run-same-2", "hi again");
+    EXPECT_EQ(system(request()), systemBefore);
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+}
+
+// Nothing remembers when the file was read once GAIA restarts, but the chat holds what it said then.
+TEST_F(GaiacppEditedAttachment, BeforeAReopenedChatContinuesIsNoticed) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("Priya."));
+    for (int i = 0; i < 2; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-reopen-1", "who owns the budget?");
+    const json before = turns_;
+
+    ask("run-reopen-2", "and the date?", "chat-reopened-unchanged");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+
+    turns_ = before;
+    rewrite(plan(), "Budget owner: Marcus.\n");
+    ask("run-reopen-3", "and the date?", "chat-reopened-edited");
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+}
+
+TEST_F(GaiacppEditedAttachment, DeletedIsSaidPlainlyAndItsOldTextIsGone) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("It's in the plan."));
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-gone-1", "who owns the budget?");
+
+    fs::remove(plan());
+    for (const char* run : {"run-gone-2", "run-gone-3"}) {
+        const json step = indexStep(ask(run, "who owns the budget?"));
+        ASSERT_TRUE(step.is_object()) << run;
+        EXPECT_EQ(step.value("summary", ""), "Can't index plan.txt: the file isn't there anymore; it may have been "
+                                             "moved, renamed or deleted");
+        EXPECT_NE(lastMessage(request()).find("GAIA can't read anymore: plan.txt: the file isn't there anymore"),
+                  std::string::npos) << lastMessage(request());
+        const std::string sent = request()["messages"].dump();
+        EXPECT_EQ(sent.find("Priya"), std::string::npos) << sent;
+        EXPECT_EQ(sent.find("No longer attached"), std::string::npos) << "it is attached, only missing: " << sent;
+    }
+
+    rewrite(plan(), "Budget owner: Marcus.\n");
+    ask("run-gone-4", "who owns the budget?");
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+}
+
+TEST_F(GaiacppEditedAttachment, LockedByAnotherProgramIsSaidPlainlyNotAnsweredFromOldText) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("It's in the plan."));
+    mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-lock-1", "who owns the budget?");
+
+    rewrite(plan(), "Budget owner: Marcus.\n");
+#ifdef _WIN32
+    const HANDLE held = CreateFileW(plan().wstring().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    ASSERT_NE(held, INVALID_HANDLE_VALUE);
+#else
+    if (geteuid() == 0) GTEST_SKIP() << "root reads any file";
+    fs::permissions(plan(), fs::perms::none);
+#endif
+    const json step = indexStep(ask("run-lock-2", "who owns the budget?"));
+#ifdef _WIN32
+    CloseHandle(held);
+#else
+    fs::permissions(plan(), fs::perms::owner_all);
+#endif
+    ASSERT_TRUE(step.is_object());
+    EXPECT_EQ(step.value("summary", ""), "Can't index plan.txt: it can't be opened; another program may be using it");
+    EXPECT_NE(lastMessage(request()).find("GAIA can't read anymore: plan.txt: it can't be opened"), std::string::npos)
+        << lastMessage(request());
+    EXPECT_EQ(request()["messages"].dump().find("Priya"), std::string::npos);
+}
+
+TEST_F(GaiacppEditedAttachment, IsAlsoSaidWithDocumentSearchOff) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-documents"}));
+    ask("run-off-1", "hi");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos);
+    ask("run-off-2", "hi");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos);
+    rewrite(plan(), "Budget owner: Marcus.\n");
+    ask("run-off-3", "hi");
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+    EXPECT_EQ(lastMessage(request()).find("query_documents"), std::string::npos);
+}
+
 // One file named another way: from the home folder, or through a link or other letter case.
 TEST_F(GaiacppSidecar, DetachingADocumentDropsItHoweverEarlierTurnsNamedIt) {
     const fs::path folder = root_ / "home" / "documents";
@@ -8385,6 +8614,53 @@ json pageElement(const std::string& ref, const std::string& role, const std::str
 }
 
 } // namespace
+
+TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
+    const std::string denied = "open pages in the browser pane";
+    const fs::path skill = root_ / "home" / "skills" / "read-the-page";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md")
+        << "---\nname: read-the-page\ndescription: Read the open page.\nmetadata:\n  gaia:\n    tools_required:\n"
+           "      - browser_open\n---\n\nOpen the page and sum it up.\n";
+    for (int i = 0; i < 3; ++i) {
+        mock().pushResponse(toolReply("load_skill", {{"name", "read-the-page"}}));
+        mock().pushResponse(answerReply("Hello."));
+    }
+    // A helper path enables the standalone tools. Only the skill is loaded,
+    // so the test never starts the helper or visits a page.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_BROWSER_PYTHON", (root_ / "browser-python").string()}}));
+    const auto messages = [&](const std::string& chat, bool offline = false) {
+        const size_t sent = mock().receivedBodies().size();
+        // no_web is a one-shot option, invalid on a named chat.
+        const json settings = offline ? json{{"no_web", true}} : json{{"session_id", chat}};
+        Turn t(port_, queryBody("run-" + chat, "hi", settings));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        const auto bodies = mock().receivedBodies();
+        EXPECT_EQ(bodies.size(), sent + 2) << t.describe();
+        return bodies.size() > sent + 1 ? json::parse(bodies[sent + 1])["messages"] : json::array({json::object()});
+    };
+    const std::string missing = "needs browser_open";
+
+    const json without = messages("chat-offline", true);
+    EXPECT_NE(without[0].dump().find(denied), std::string::npos);
+    EXPECT_EQ(without[0].dump().find("## GAIA Browser"), std::string::npos);
+    EXPECT_NE(without.back().dump().find(missing), std::string::npos) << without.back().dump();
+
+    // Without a pane the native helper can still provide a browser.
+    const json standalone = messages("chat-standalone");
+    EXPECT_NE(standalone[0].dump().find("For interactive pages, use browser_open"), std::string::npos);
+    EXPECT_EQ(standalone[0].dump().find("## GAIA Browser"), std::string::npos);
+    EXPECT_NE(standalone.back().dump().find("Open the page and sum it up"), std::string::npos);
+
+    // A chat in the desktop app, where the pane answers.
+    FakePane pane(root_ / "home", {json::array()});
+    const json with = messages("chat-pane");
+    EXPECT_NE(with[0].dump().find("## GAIA Browser"), std::string::npos);
+    EXPECT_EQ(with[0].dump().find(denied), std::string::npos);
+    EXPECT_EQ(with[0].dump().find("Full-featured agent"), std::string::npos);
+    EXPECT_EQ(with.back().dump().find(missing), std::string::npos) << with.back().dump();
+    EXPECT_NE(with.back().dump().find("Open the page and sum it up"), std::string::npos) << with.back().dump();
+}
 
 class GaiacppBrowserCards : public GaiacppSidecar {
 protected:

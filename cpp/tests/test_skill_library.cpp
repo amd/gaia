@@ -386,6 +386,12 @@ TEST(SkillUnavailableReasonTest, OptionalFeaturesFollowTheSession) {
     const auto missing = unavailableFeaturesPrompt("m", false, false, none);
     EXPECT_NE(missing.find("transcribe"), std::string::npos);
     EXPECT_NE(missing.find("install skills"), std::string::npos);
+    EXPECT_NE(missing.find("browser pane"), std::string::npos);
+    const auto desktop = unavailableFeaturesPrompt("m", false, false, [](const std::string& name) {
+        return name == "browser_open";
+    });
+    EXPECT_EQ(desktop.find("browser pane"), std::string::npos);
+    EXPECT_NE(desktop.find("install skills"), std::string::npos);
     EXPECT_EQ(missing.find("gaiapy"), std::string::npos);
     const auto compact = unavailableFeaturesPrompt("small", true, false, all);
     EXPECT_NE(compact.find("larger model"), std::string::npos);

@@ -149,6 +149,9 @@ public:
     /// Indexed files and their chunk counts.
     std::map<std::string, size_t> files() const;
 
+    /// One file's chunk texts, in order; empty when it isn't indexed.
+    std::vector<std::string> passages(const std::string& path) const;
+
     bool usesEmbeddings() const { return static_cast<bool>(embed_); }
     const std::string& embeddingModel() const { return embeddingModel_; }
 
