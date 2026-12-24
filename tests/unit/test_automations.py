@@ -640,6 +640,26 @@ def _planted(folder, name="gh"):
     return path
 
 
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize(
+    "app_file", [None, "chat/gaia_chat.db", "electron-install-state.json"]
+)
+def test_a_new_reminder_names_only_places_that_can_deliver_it(
+    app_file, paired, tmp_path, monkeypatch
+):
+    if app_file:
+        (tmp_path / app_file).parent.mkdir(exist_ok=True)
+        (tmp_path / app_file).touch()
+    monkeypatch.setattr("gaia.automations.daemon_tick.discord_paired", lambda: paired)
+
+    note = cli._delivery_note()
+
+    assert ("It arrives in" in note) is bool(app_file or paired)
+    assert ("nothing here can deliver it" in note) is not bool(app_file or paired)
+    assert ("the next time you open it" in note) is bool(app_file)
+    assert ("your Discord DM" in note) is paired
+
+
 @pytest.fixture
 def mac_stub_dir(tmp_path, monkeypatch):
     """A Mac whose stub folder holds a git that would open Apple's installer."""

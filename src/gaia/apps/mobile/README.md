@@ -27,7 +27,7 @@ changing the app.
 
 ## Quick start
 
-You need Node 22.13 or newer (what React Native 0.88 declares; the repo-root `.nvmrc` pins 20.20.0
+You need Node 22.13 or newer (what React Native 0.88 declares; the repo-root `.nvmrc` pins 26
 for the web UI), Xcode with an iOS simulator (or the Android SDK with an emulator), and
 the Python environment that runs GAIA ([`docs/reference/dev.mdx`](../../../../docs/reference/dev.mdx)).
 Ruby with Bundler is needed only for the fastlane lanes under [Native builds](#native-builds).

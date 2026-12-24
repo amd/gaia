@@ -83,6 +83,7 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
         ("test_electron.yml", {}, True),
         ("test_electron.yml", {"test-webui-vitest": "cancelled"}, False),
         ("test_electron.yml", {"test-sigterm-quit": "failure"}, False),
+        ("test_electron.yml", {"test-covered-window": "failure"}, False),
         (
             "test_electron.yml",
             {
@@ -90,6 +91,7 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
                 "test-webui-vitest": "skipped",
                 "test-apps-integration": "skipped",
                 "test-sigterm-quit": "skipped",
+                "test-covered-window": "skipped",
             },
             True,
         ),
