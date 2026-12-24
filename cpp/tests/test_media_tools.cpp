@@ -200,7 +200,14 @@ TEST(MediaToolsTest, OnlyApprovedInstalledLocalMeshModelsReceiveTheImage) {
         const std::string saved{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
         EXPECT_EQ(saved, meshFixture());
         EXPECT_EQ(result["bytes"], saved.size());
-        for (const auto& file : fs::directory_iterator(out)) EXPECT_EQ(file.path(), target);
+        // The reported path is canonical. macOS can spell its parent
+        // /private/var even when the temporary directory starts with /var.
+        size_t entries = 0;
+        for (const auto& file : fs::directory_iterator(fs::canonical(out))) {
+            EXPECT_EQ(file.path(), target);
+            ++entries;
+        }
+        EXPECT_EQ(entries, 1u);
         for (const auto& bad : {json{{"resolution", 513}}, json{{"seed", 1.5}}, json{{"bg_removal", "anything"}}}) {
             auto changed = args;
             changed.update(bad);
