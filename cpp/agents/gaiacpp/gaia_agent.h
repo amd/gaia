@@ -44,6 +44,9 @@ class ProjectContext;
 class GaiaAgent : public Agent {
 public:
     struct Options {
+        bool browser = true;
+        bool fileTools = true;
+        bool scratchpad = true;
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
@@ -622,7 +625,7 @@ public:
                                                           const std::string& answer,
                                                           const std::function<bool(const std::string&)>& exists,
                                                           const std::vector<CallSeen>& calls,
-                                                          bool forUser);
+                                                          bool forUser, bool fileWriteAvailable = true);
 
     /// Whether a request asks for something live (weather, news, a price, a score), and if so
     /// whether a web lookup this turn succeeded, failed, or never ran.
@@ -698,9 +701,9 @@ private:
 
     /// The folders the answer checks look in: those in use, else the working folder.
     std::vector<std::filesystem::path> checkRoots() const;
-    /// With an empty claim, check whether tests passed after the last change.
+    /// With an empty answer, check whether tests passed after the last change.
     static std::optional<TestClaimGap> testRunGap(const std::vector<CallSeen>& calls, const std::string& answer,
-                                                  const std::string& claim, bool requireSuite = false);
+                                                  const std::string& request, bool requireSuite = false);
     /// unsupportedTestClaim() for this turn, without "no tests were run" on a turn with no code in it.
     std::optional<TestClaimGap> turnTestClaimGap(const std::string& answer, const std::vector<CallSeen>& calls) const;
 

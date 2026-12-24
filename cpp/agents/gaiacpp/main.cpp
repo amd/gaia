@@ -201,6 +201,12 @@ struct Cli {
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
+    bool noBrowser = false;
+    bool noFileTools = false;
+    bool noScratchpad = false;
+    bool noStepList = false;
+    bool noImageGeneration = false;
+    bool noAudioGeneration = false;
     bool noMedia = false;
     bool noFullModelServer = false;
     bool screenshots = false;
@@ -358,6 +364,13 @@ void printUsage() {
         "                            (env GAIA_MEMORY_DISABLED=1)\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
+        "  --no-browser              Omit interactive browser tools. Use --no-web to block web access.\n"
+        "  --no-file-tools           Omit file read, edit, write, search, listing and bookmark tools.\n"
+        "                            Shell, document and data tools still follow workspace permissions.\n"
+        "  --no-scratchpad           Omit the scratchpad table tools\n"
+        "  --no-step-list            Omit the task plan tool in stdio and desktop sessions\n"
+        "  --no-image-generation     Disable image generation and its model and history tools\n"
+        "  --no-audio-generation     Disable audio generation while keeping transcription available\n"
         "  --no-media                Disable image generation, audio generation and transcription\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
@@ -695,6 +708,12 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--learning") cli.learning = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
+        else if (a == "--no-browser") cli.noBrowser = true;
+        else if (a == "--no-file-tools") cli.noFileTools = true;
+        else if (a == "--no-scratchpad") cli.noScratchpad = true;
+        else if (a == "--no-step-list") cli.noStepList = true;
+        else if (a == "--no-image-generation") cli.noImageGeneration = true;
+        else if (a == "--no-audio-generation") cli.noAudioGeneration = true;
         else if (a == "--no-media") cli.noMedia = true;
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--no-full-model-server") cli.noFullModelServer = true;
@@ -1583,11 +1602,14 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.maxTotalChunks = cli.maxTotalChunks;
     o.maxChunks = cli.maxChunks;
     o.embeddingModel = settings.embeddingModel;
-    o.imageTools = !cli.noMedia;
-    o.audioGeneration = !cli.noMedia;
+    o.browser = !cli.noBrowser && !cli.noWeb;
+    o.fileTools = !cli.noFileTools;
+    o.scratchpad = !cli.noScratchpad;
+    o.imageTools = !cli.noMedia && !cli.noImageGeneration;
+    o.audioGeneration = !cli.noMedia && !cli.noAudioGeneration;
     if (!cli.noMedia) o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
-    if (!cli.noMedia) o.imageModel = settings.imageModel;
+    if (o.imageTools) o.imageModel = settings.imageModel;
     o.visionModel = cli.visionModel;
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
@@ -1830,7 +1852,7 @@ int runStdio(const Cli& cli) {
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
         if (surface == "messaging") options.desktop = false;
-        options.stepList = true;
+        options.stepList = !cli.noStepList;
         gaia::GaiaAgent agent(cfg, options);
         agent.setAppSurface(surface);
         pinConfig(agent, cfg);
@@ -2836,6 +2858,12 @@ int main(int argc, char** argv) {
             so.noDocuments = cli.noDocuments;
             if (!cli.noDocuments) so.embeddingModel = cli.embeddingModel;
             so.noVision = cli.noVision;
+            so.noBrowser = cli.noBrowser;
+            so.noFileTools = cli.noFileTools;
+            so.noScratchpad = cli.noScratchpad;
+            so.noStepList = cli.noStepList;
+            so.noImageGeneration = cli.noImageGeneration;
+            so.noAudioGeneration = cli.noAudioGeneration;
             so.noMedia = cli.noMedia;
             if (!cli.noMedia) {
                 so.transcribeModel = cli.transcribeModel;

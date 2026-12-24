@@ -246,6 +246,28 @@
       "HarnessSettings": {
         "additionalProperties": false,
         "properties": {
+          "audio_generation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Generation"
+          },
+          "browser": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Browser"
+          },
           "ctx_size": {
             "title": "Ctx Size",
             "type": "integer"
@@ -253,6 +275,28 @@
           "documents": {
             "title": "Documents",
             "type": "boolean"
+          },
+          "file_tools": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "File Tools"
+          },
+          "image_generation": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Image Generation"
           },
           "max_helpers": {
             "anyOf": [
@@ -273,9 +317,31 @@
             "title": "Memory",
             "type": "boolean"
           },
+          "scratchpad": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scratchpad"
+          },
           "skills": {
             "title": "Skills",
             "type": "boolean"
+          },
+          "step_list": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step List"
           },
           "vision": {
             "title": "Vision",

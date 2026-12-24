@@ -33,6 +33,12 @@ struct SidecarOptions {
     size_t maxChunks = 0;  // No additional ceiling on document retrieval.
     std::string embeddingModel;  // optional override for local document search
     bool noDocuments = false;  // no document or code search, and no embedding model
+    bool noBrowser = false;
+    bool noFileTools = false;
+    bool noScratchpad = false;
+    bool noStepList = false;
+    bool noImageGeneration = false;
+    bool noAudioGeneration = false;
     bool noMedia = false;
     std::string transcribeModel, imageModel;
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused

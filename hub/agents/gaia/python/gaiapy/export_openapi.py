@@ -119,6 +119,12 @@ class HarnessSettings(models._Strict):
     documents: bool
     vision: bool
     media: bool
+    file_tools: Optional[bool] = None
+    browser: Optional[bool] = None
+    scratchpad: Optional[bool] = None
+    step_list: Optional[bool] = None
+    image_generation: Optional[bool] = None
+    audio_generation: Optional[bool] = None
     max_helpers: Optional[int]
     ctx_size: int
 

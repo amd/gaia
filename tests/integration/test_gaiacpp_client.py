@@ -2248,6 +2248,100 @@ def test_sdk_document_and_vision_controls_reach_the_native_registry(
         assert ("analyze_image" in tools) is vision
 
 
+@pytest.mark.parametrize(
+    "switch,hidden",
+    [
+        (
+            "enable_browser",
+            {
+                "browser_sessions",
+                "browser_open",
+                "browser_back",
+                "browser_click",
+                "browser_find",
+                "browser_login",
+                "browser_snapshot",
+                "browser_type",
+            },
+        ),
+        (
+            "enable_filesystem",
+            {
+                "file_read",
+                "file_write",
+                "file_edit",
+                "file_search",
+                "list_files",
+                "bookmark",
+            },
+        ),
+        (
+            "enable_scratchpad",
+            {"create_table", "insert_data", "list_tables", "query_data", "drop_table"},
+        ),
+        (
+            "enable_sd_tools",
+            {"generate_image", "list_sd_models", "get_generation_history"},
+        ),
+        (
+            "enable_audio_generation_tools",
+            {"generate_music", "generate_sound_effect", "list_audio_generation_models"},
+        ),
+        ("step_list", {"update_plan"}),
+    ],
+)
+def test_sdk_switches_remove_only_the_selected_tools(pc, switch, hidden):
+    import gaiapy
+
+    work, common = pc
+    params = dict(
+        binary=common["binary"],
+        model_id=MODEL,
+        env=dict(
+            common["env"], GAIA_BROWSER_PYTHON=sys.executable, GAIA_MEMORY_DISABLED="0"
+        ),
+        feature_tier="full",
+        working_directory=work,
+        image_model="SDXL-Turbo",
+        transcribe_model="Whisper-Base",
+    )
+    with gaiapy.GaiaAgent(**params) as agent:
+        baseline = set(agent.get_tools_info())
+    with gaiapy.GaiaAgent(**params, **{switch: False}) as agent:
+        filtered = set(agent.get_tools_info())
+    if switch == "enable_audio_generation_tools" and sys.platform in ("win32", "linux"):
+        hidden = hidden | {"text_to_speech", "dictate_document"}
+    assert hidden <= baseline
+    assert hidden == baseline - filtered
+    assert not filtered - baseline
+    assert {
+        "web_fetch",
+        "web_search",
+        "transcribe_audio",
+        "query_documents",
+    } <= filtered
+
+
+@pytest.mark.parametrize(
+    "requested,eligible", [(False, True), (True, False), (True, True)]
+)
+def test_sdk_developer_mode_keeps_the_native_model_gate(pc, requested, eligible):
+    import gaiapy
+
+    from gaia import developer_mode
+
+    work, common = pc
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=developer_mode.RECOMMENDED_MODEL if eligible else MODEL,
+        working_directory=work,
+        env=common["env"],
+        developer_mode=requested,
+        feature_tier="full",
+    ) as agent:
+        assert ("start_gaia_fix" in agent.get_tools_info()) is (requested and eligible)
+
+
 def test_public_sdk_and_registry_use_the_native_session(pc, monkeypatch):
     import gaiapy
 

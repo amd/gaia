@@ -1524,6 +1524,8 @@ TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {
     ASSERT_TRUE(v && v->status == 200);
     EXPECT_EQ(json::parse(v->body)["harness_settings"],
               (json{{"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true}, {"media", true},
+                    {"file_tools", true}, {"browser", true}, {"scratchpad", true}, {"step_list", true},
+                    {"image_generation", true}, {"audio_generation", true},
                     {"max_helpers", nullptr}, {"ctx_size", 32768}}))
         << v->body;
 
@@ -1551,12 +1553,42 @@ TEST_F(GaiacppSidecar, CtxSizeSetsEveryChatsWindowAndBeatsTheEnvironment) {
     EXPECT_EQ(json::parse(v->body)["harness_settings"]["ctx_size"], 16384) << v->body;
 }
 
+TEST_F(GaiacppSidecar, IndependentToolSwitchesMatchTheReportedSettings) {
+    mock().pushResponse(answerReply("hi"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar(
+        {}, "", {"--no-browser", "--no-file-tools", "--no-scratchpad", "--no-step-list",
+                 "--no-image-generation", "--no-audio-generation", "--transcribe-model", "Whisper-Base"}));
+    const auto response = client().Get("/version");
+    ASSERT_TRUE(response && response->status == 200);
+    const json settings = json::parse(response->body)["harness_settings"];
+    for (const auto* name : {"file_tools", "scratchpad", "browser", "step_list", "audio_generation", "image_generation"}) {
+        EXPECT_EQ(settings.at(name), false) << name;
+    }
+    EXPECT_EQ(settings.at("web"), true);
+    EXPECT_EQ(settings.at("media"), true);
+    Turn turn(port_, queryBody("groups-1", "hello", {{"session_id", "groups"}}));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    const auto responseTools = send("GET", "/v1/gaia/sessions/groups/tools", bearer());
+    ASSERT_TRUE(responseTools && responseTools->status == 200);
+    const auto names = toolNames(json::parse(responseTools->body));
+    for (const auto* tool : {"file_read", "file_write", "file_edit", "file_search", "list_files", "bookmark",
+                             "create_table", "query_data", "browser_open", "update_plan", "generate_image",
+                             "list_sd_models", "generate_sound_effect", "generate_music"}) {
+        EXPECT_FALSE(names.count(tool)) << tool;
+    }
+    for (const auto* tool : {"web_fetch", "web_search", "transcribe_audio", "query_documents"}) {
+        EXPECT_TRUE(names.count(tool)) << tool;
+    }
+}
+
 TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
     ASSERT_NO_FATAL_FAILURE(startSidecar(
         {}, "",
         {"--no-memory", "--no-web", "--no-skills", "--no-documents", "--no-vision", "--no-media", "--max-helpers", "0", "--ctx-size",
          "32768"}));
     const json want = {{"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false}, {"media", false},
+                       {"file_tools", true}, {"browser", false}, {"scratchpad", true}, {"step_list", true},
+                       {"image_generation", false}, {"audio_generation", false},
                        {"max_helpers", 0}, {"ctx_size", 32768}};
     for (const char* route : {"/version", "/v1/gaia/version"}) {
         auto r = client().Get(route);

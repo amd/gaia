@@ -211,6 +211,12 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         documents=True,
         vision=False,
         media=True,
+        file_tools=True,
+        browser=True,
+        scratchpad=True,
+        step_list=True,
+        image_generation=True,
+        audio_generation=True,
         max_helpers=None,
         ctx_size=8192,
     )
@@ -236,3 +242,14 @@ def test_native_version_objects_describe_the_advertised_controls(spec, reason):
         props = spec["components"]["schemas"][model.__name__]["properties"]
         assert props["capabilities"]["$ref"].endswith("/Capabilities")
         assert props["harness_settings"]["$ref"].endswith("/HarnessSettings")
+    legacy = dict(settings)
+    for field in (
+        "file_tools",
+        "browser",
+        "scratchpad",
+        "step_list",
+        "image_generation",
+        "audio_generation",
+    ):
+        del legacy[field]
+    assert export_openapi.HarnessSettings.model_validate(legacy).browser is None

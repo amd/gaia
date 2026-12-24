@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -99,6 +100,13 @@ class GaiaAgentConfig:
     resend_reasoning_within_turn: Optional[bool] = None
     project_context: Optional[str] = None
     feature_tier: Optional[str] = None
+    enable_browser: bool = True
+    enable_filesystem: bool = True
+    enable_scratchpad: bool = True
+    enable_sd_tools: bool = True
+    enable_audio_generation_tools: bool = True
+    step_list: bool = True
+    developer_mode: Optional[bool] = None
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -112,10 +120,17 @@ class GaiaAgentConfig:
             "enable_media",
             "enable_documents",
             "enable_vision",
+            "enable_browser",
+            "enable_filesystem",
+            "enable_scratchpad",
+            "enable_sd_tools",
+            "enable_audio_generation_tools",
+            "step_list",
             "enable_skills",
             "debug",
             "memory_incognito",
             "fast",
+            "developer_mode",
             "dynamic_tools",
             "skill_discovery",
             "skill_suggestions",
@@ -124,6 +139,7 @@ class GaiaAgentConfig:
         ):
             value = getattr(self, name)
             if value is None and name in (
+                "developer_mode",
                 "dynamic_tools",
                 "skill_discovery",
                 "skill_suggestions",
@@ -209,6 +225,12 @@ class GaiaAgentConfig:
             ("--no-memory", self.memory_incognito or not self.enable_memory),
             ("--no-web", not self.enable_web),
             ("--no-media", not self.enable_media),
+            ("--no-browser", not self.enable_browser),
+            ("--no-file-tools", not self.enable_filesystem),
+            ("--no-scratchpad", not self.enable_scratchpad),
+            ("--no-step-list", not self.step_list),
+            ("--no-image-generation", not self.enable_sd_tools),
+            ("--no-audio-generation", not self.enable_audio_generation_tools),
             ("--no-documents", not self.enable_documents),
             ("--no-vision", not self.enable_vision),
             ("--no-skills", not self.enable_skills),
@@ -221,6 +243,14 @@ class GaiaAgentConfig:
         if self.disallowed_tools is not None:
             args.extend(["--disallowed-tools", ",".join(self.disallowed_tools)])
         env = self.env.copy()
+        if self.developer_mode is not None:
+            env["GAIA_DEVELOPER_MODE"] = "1" if self.developer_mode else "0"
+            if self.developer_mode and "GAIA_ENGINEERING_PYTHON" not in env:
+                # Use the SDK interpreter, never a helper inherited from a
+                # different profile. The engine still checks model and surface.
+                if getattr(sys, "frozen", False) or not sys.executable:
+                    raise ValueError("developer_mode needs GAIA_ENGINEERING_PYTHON")
+                env["GAIA_ENGINEERING_PYTHON"] = sys.executable
         cwd = self.working_directory
         if self.project_context is not None:
             env["GAIA_PROJECT_CONTEXT"] = self.project_context.strip().lower() or "auto"

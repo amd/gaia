@@ -2926,6 +2926,43 @@ TEST(GaiaAgentTest, ATestsPassClaimIsNotBackedByInstallsProbesPrintedSummariesOr
     }
 }
 
+TEST(GaiaAgentTest, AStandaloneSuiteRerunCanConfirmAPassAfterAFailedFollowUpProbe) {
+    const std::string ok = "....\n4 passed in 0.02s\n";
+    const std::string claim = "Verified with `python -m pytest -q`: 4 passed.";
+    const auto changed = edit("/work/proj/item.py");
+    const auto mixed = shellRunIn("/work/proj", "python -m pytest -q 2>&1; echo ---; python - <<'EOF'\n"
+                                               "from item import missing\nEOF", 1, ok + "---\nImportError: missing\n");
+    const auto probe = shellRunIn("/work/proj", "python - <<'EOF'\nfrom item import check\nassert check()\nEOF",
+                                  0, "");
+    const auto again = shellRunIn("/work/proj", "python -m pytest -q", 0, ok);
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim(claim, {changed, mixed, probe, again}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claim, {changed, again, mixed, probe}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claim, {changed, mixed, probe,
+                                                       shellRunIn("/work/proj", "pytest -k simple", 0, ok)}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim(claim, {changed, mixed, probe,
+                                                       shellRunIn("/work/other", "pytest", 0, ok)}));
+    const auto multi = shellRunIn("/work/proj", "pytest && npm test", 1, ok + "missing script\n");
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests pass.", {changed, multi, again}));
+    const auto pair = shellRunIn("/work/proj", "pytest && python probe.py", 1, ok + "ImportError: missing\n");
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("`pytest && python probe.py` passed.", {changed, pair, again}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests passed in `pytest && python probe.py`.",
+                                               {changed, pair, again}));
+    const auto multiple = shellRunIn("/work/proj", "pytest tests && npm test", 1, ok + "missing script\n");
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("All tests passed.", {changed, multiple, again}));
+    const auto scoped = shellRunIn("/work/proj", "pytest tests && python probe.py", 1, ok + "ImportError\n");
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("`pytest tests && python probe.py` passed.", {changed, scoped, again}));
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("Tests passed.\n`pytest tests && python probe.py` passed.",
+                                               {changed, scoped, again}));
+    const auto chain = shellRunIn("/work/proj", "pytest; python probe.py", 1, ok + "ImportError\n");
+    EXPECT_TRUE(GaiaAgent::unsupportedTestClaim("`pytest; python probe.py` passed.", {changed, chain, again}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("Tests passed; `pytest; python probe.py` failed.",
+                                                {changed, chain, again}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("`deploy` passed.", {changed}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("`pytest` did not pass.", {changed}));
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("All tests pass.", {changed, pair,
+                                  shellRunIn("/work/proj", "pytest && python probe.py", 0, ok)}));
+}
+
 TEST(GaiaAgentTest, ANarrowerPassingRunDoesNotHideAWiderRunThatFailed) {
     const std::string pytestOk = "....\n4 passed in 0.02s\n";
     const std::string pytestFail = "F...\n1 failed, 3 passed in 0.64s\n";
@@ -4668,6 +4705,28 @@ TEST(GaiaAgentTest, CodeSearchHonorsGitignoreAndFindsCode) {
 
     json afterSearch = agent.toolRegistry().executeTool("search_code", json{{"query", "fetch_with_retries"}});
     EXPECT_EQ(afterSearch["status"], "error");
+}
+
+TEST(GaiaAgentTest, DisabledFileToolsNeverRedirectAShellReadToAnUnavailableReader) {
+    Workdir w;
+    std::ofstream(w.path / "sales.csv") << "region,units\nNorth,187112\n";
+    CwdGuard cwd(w.path);
+    const std::string command = BashTools::detectShell().empty() ? "type sales.csv" : "head -5 sales.csv";
+    for (const bool disableGroup : {true, false}) {
+        SCOPED_TRACE(disableGroup);
+        bench::MockLlmServer mock;
+        auto opts = optionsFor(w);
+        opts.shell = std::make_shared<ShellSession>(w.path.u8string());
+        opts.fileTools = !disableGroup;
+        GaiaAgent agent(cfgFor(mock), opts);
+        if (!disableGroup) agent.applyLaunchConfig({"file_read"}, "");
+        auto& tools = agent.toolRegistry();
+        ASSERT_TRUE(tools.isWithheld("file_read"));
+        tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = tools.executeTool("bash_execute", {{"command", command}});
+        EXPECT_NE(result.dump().find("North,187112"), std::string::npos) << result;
+        EXPECT_EQ(result.dump().find("read it with file_read"), std::string::npos);
+    }
 }
 
 TEST(GaiaAgentTest, ShellStateAndResetFollowSessionDirectory) {

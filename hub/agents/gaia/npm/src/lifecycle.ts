@@ -99,6 +99,12 @@ export interface VersionResponse {
     documents?: boolean;
     vision?: boolean;
     media?: boolean;
+    file_tools?: boolean;
+    browser?: boolean;
+    scratchpad?: boolean;
+    step_list?: boolean;
+    image_generation?: boolean;
+    audio_generation?: boolean;
     max_helpers?: number | null;
     ctx_size?: number;
   };

@@ -140,6 +140,29 @@ Omit `rag_documents` and `watch_directories` in that case. Set
 `enable_vision=False` to disable image analysis and attachments independently
 of media generation.
 
+The following switches control the same tool groups across clients. The
+Python SDK starts `gaiacpp` with the matching flags. Each group defaults to
+enabled on supported surfaces, subject to model, tier and workspace settings.
+
+| Python SDK | Native flag | Effect |
+|---|---|---|
+| `enable_browser=False` | `--no-browser` | Hide interactive browser tools. Web search and fetch remain available. |
+| `enable_filesystem=False` | `--no-file-tools` | Hide file read, write, edit, search, listing and bookmark tools. |
+| `enable_scratchpad=False` | `--no-scratchpad` | Hide scratchpad table tools. |
+| `enable_sd_tools=False` | `--no-image-generation` | Turn off image generation and its model and history tools. |
+| `enable_audio_generation_tools=False` | `--no-audio-generation` | Turn off music, sound effects, speech synthesis and document narration. Keep configured transcription available. |
+| `step_list=False` | `--no-step-list` | Hide the app's `update_plan` tool. |
+
+To limit file access by other tools, including shell commands and document
+search, set `allowed_paths`. The file tool switch alone leaves those tools
+available. `enable_media=False` disables both generation groups and transcription.
+The sidecar's `/version` response includes these switches in `harness_settings`.
+
+Set `developer_mode=True` to request engineering tools for one SDK session.
+The engine still requires the supported model and an interactive session.
+`False` overrides a saved preference. Leave it unset for the usual profile
+settings.
+
 Set `feature_tier` to `"auto"`, `"compact"` or `"full"` to select the native
 tool and prompt tier. `project_root` selects an existing folder. To include
 its `AGENTS.md`, `CLAUDE.md` and skill catalog with a local model, first

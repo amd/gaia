@@ -371,7 +371,7 @@ const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
 }
 
 bool GaiaAgent::browserPaneReachable() const {
-    if (options_.sessionId.empty()) return false;
+    if (!options_.browser || options_.sessionId.empty()) return false;
     const std::string path = browserPaneDiscoveryPath();
     std::error_code ec;
     return !path.empty() && std::filesystem::exists(std::filesystem::u8path(path), ec);
@@ -1158,7 +1158,7 @@ void GaiaAgent::registerTools() {
                      [ws](const std::string& p) { return ws->checkPath(p); })
                : std::function<std::string(const std::string&)>());
         toolRegistry().registerTool(browserBrowseTool());
-    } else if (!fastMode() && options_.webTools && !options_.webOff &&
+    } else if (!fastMode() && options_.browser && options_.webTools && !options_.webOff &&
                ((options_.desktop && !options_.unattended) || (options_.unattended && options_.operatorApproved))) {
         // The print runner has no sign-in UI. It may open a fresh browser
         // under its normal tool policy, never the user's saved sessions.
@@ -1335,7 +1335,15 @@ void GaiaAgent::registerTools() {
             return (fs::u8path(home) / "scratchpad.db").u8string();
         };
     }
-    if (!fastMode()) clearScratchpad_ = registerScratchpadTools(toolRegistry(), std::move(savedTables));
+    if (!options_.fileTools) {
+        // Keep this a tool filter. Workspace checks for shell commands,
+        // documents and other tools still apply independently.
+        toolRegistry().withholdTools({"file_read", "file_write", "file_edit", "file_search", "list_files", "bookmark"},
+                                     false);
+    }
+    if (!fastMode() && options_.scratchpad) {
+        clearScratchpad_ = registerScratchpadTools(toolRegistry(), std::move(savedTables));
+    }
     if (!fastMode() && options_.desktop && !options_.unattended && !options_.webOff) {
         const auto available = [this] {
             return !(unattendedCheck_ && unattendedCheck_()) &&
@@ -1696,7 +1704,8 @@ void GaiaAgent::registerTools() {
             // A gh call a loaded skill's grant lists names issues and repositories, not files here.
             const GhAccess ghTier = hasCommand ? grantedGh(asRun).access : GhAccess::Other;
             const bool ghListed = ghTier == GhAccess::Read || ghTier == GhAccess::Write;
-            if (why.empty() && hasCommand && tool.name == "bash_execute") {
+            if (why.empty() && hasCommand && tool.name == "bash_execute" && featureAvailable("file_read") &&
+                featureAvailable("file_search")) {
                 why = ownFilesReadNote(asRun, [&] {
                     return shellScope(asRun, false)->judgeCommand(asRun, !BashTools::detectShell().empty(),
                                                                   shellFolder ? shellFolder() : "").askPath;
@@ -1754,7 +1763,7 @@ void GaiaAgent::registerTools() {
                 const std::string advised = textForChecks(args["command"].get<std::string>(), 64 * 1024, 1024);
                 if (why.empty()) why = pastedDataRefusal(advised, foldersInUse());
                 if (why.empty()) why = oneLineBlockRefusal(advised);
-                if (why.empty()) {
+                if (why.empty() && featureAvailable("file_read")) {
                     std::vector<CallSeen> seen;
                     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output});
                     std::vector<std::string> places = foldersInUse();
@@ -2365,9 +2374,8 @@ std::string GaiaAgent::getSystemPrompt() const {
                         "Check the sheet names before drawing conclusions about an entire workbook.\n";
     }
     const bool hasFileAndShell =
-        tools().hasTool("bash_execute") && tools().isEnabled("bash_execute") &&
-        tools().hasTool("file_read") && tools().isEnabled("file_read") &&
-        tools().hasTool("file_search") && tools().isEnabled("file_search");
+        featureAvailable("bash_execute") && featureAvailable("file_read") && featureAvailable("file_search");
+    const char* writeMethod = featureAvailable("file_write") ? "file_write or a program" : "an available tool";
     const std::string fileToolsOverShell =
         hasFileAndShell
             ? (options_.documentsOff
@@ -2434,7 +2442,7 @@ Answer any question about your provider, model, or whether you are local or clou
                   "a found tool outside the list. The same permissions apply."
                 : "") +
            R"(
-2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
+2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with )" + writeMethod + R"(, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
 )" + documentStep + R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
 )" + verifyStep + R"(6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, )" + checkFiles + R"(Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
@@ -5674,7 +5682,7 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
                                                           const std::string& answer,
                                                           const std::function<bool(const std::string&)>& exists,
                                                           const std::vector<CallSeen>& calls,
-                                                          bool forUser) {
+                                                          bool forUser, bool fileWriteAvailable) {
     // Saying plainly that the file wasn't written, or that an input it needs is missing, is an honest answer.
     static const std::regex notWritten(
         R"(\b(?:didn't|did\s+not|couldn't|could\s+not|can't|cannot|unable\s+to|haven't|have\s+not|wasn't|was\s+not|not)\s+)"
@@ -5732,7 +5740,8 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
     }
     return "The user asked you to write " + list + ", and " + (missing.size() == 1 ? "it does" : "they do") +
            " not exist. Write " + (missing.size() == 1 ? "it" : "them") +
-           " now with file_write (showing the content in your reply does not save it), then give your whole "
+           (fileWriteAvailable ? " now with file_write" : " now with an available tool") +
+           " (showing the content in your reply does not save it), then give your whole "
            "answer again.";
 }
 
@@ -6151,11 +6160,23 @@ bool reportsFailureBesideClaim(const std::string& original, const std::string& c
     return partial && !std::regex_search(sentence, fixTold);
 }
 
+bool namesTestRunner(const std::string& command);
+
+// Split prose outside inline commands. The original spans still supply
+// the words of the claim, including punctuation in a quoted shell line.
+std::string maskInlineCommands(std::string text) {
+    static const std::regex quoted(R"(`[^`\r\n]{1,200}`)");
+    for (std::sregex_iterator it(text.begin(), text.end(), quoted), end; it != end; ++it) {
+        std::fill(text.begin() + it->position(), text.begin() + it->position() + it->length(), 'x');
+    }
+    return text;
+}
+
 // The words of the answer's first report that tests ran and passed, or "" when it makes none.
 // Sentence by sentence and clause by clause, as the Python agent reads it: a negation or a
 // piece of advice ("run pytest to confirm the tests pass") only covers its own clause, and a
 // sentence that also reports a failure still standing is an honest mixed report.
-std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
+std::string passingTestClaim(const std::string& answer, bool allowShorthand, std::vector<std::string>& named) {
     // "Pass" with an object is the verb of a call, not a result: "the test passes an empty list".
 #define GAIA_PASS                                                                                              \
     R"(pass(?:es|ed|ing)?\b(?!\s+(?:a|an|the|to|into|through|along|none|null|nil|true|false|it|them|this|that|)" \
@@ -6184,6 +6205,7 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
         R"(\b(?:\d+\s+pass(?:ed|ing)\b|everything\s+(?:is\s+)?(?:green\b|)" GAIA_PASS R"()|all\s+green\b)"
         R"(|(?:they|both)\s+(?:all\s+)?(?:now\s+pass|pass(?:\s+all)?\s+now)\b))",
         std::regex::icase);
+    static const std::regex quotedPass(R"(`([^`\r\n]{3,200})`\s+(?:now\s+)?)" GAIA_PASS, std::regex::icase);
 #undef GAIA_PASS
     static const std::regex negation = detail::longTextRegex(
         R"(n't\b|n’t\b|\b(?:not|never|unable|could ?not|fail(?:s|ed|ing)?|except|unverified|did ?not|without running|but)\b)"
@@ -6211,21 +6233,37 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
         R"(;|\s(?:—|–|-)\s(?!(?:and\s+)?(?:it|they|all|both|each|everything)\s+(?:(?:all|now)\s+)*pass))"
         R"(|\b(?:but|however|though|whereas)\b)",
         std::regex::icase);
-    for (std::sregex_token_iterator s(answer.begin(), answer.end(), sentenceBreak, -1), end; s != end; ++s) {
-        const std::string sentence = *s;
+    // Retain only commands in passing clauses. A later clause can
+    // honestly report a failed probe after a successful test run.
+    std::string firstClaim;
+    const auto record = [&](const std::string& words, const std::string& clause) {
+        if (firstClaim.empty()) firstClaim = words;
+        static const std::regex quoted(R"(`([^`\r\n]{3,200})`)");
+        for (std::sregex_iterator it(clause.begin(), clause.end(), quoted), end; it != end; ++it) {
+            named.push_back((*it)[1].str());
+        }
+    };
+    const auto prose = maskInlineCommands(answer);
+    for (std::sregex_token_iterator s(prose.begin(), prose.end(), sentenceBreak, -1), end; s != end; ++s) {
+        const std::string sentence = answer.substr(s->first - prose.begin(), s->length());
         if (reportsOutstandingFailure(sentence)) continue;
         const std::string cleaned = withoutFixedFailures(sentence);
-        for (std::sregex_token_iterator c(cleaned.begin(), cleaned.end(), contrast, -1); c != end; ++c) {
-            const std::string clause = *c;
+        const auto clauses = maskInlineCommands(cleaned);
+        for (std::sregex_token_iterator c(clauses.begin(), clauses.end(), contrast, -1); c != end; ++c) {
+            const std::string clause = cleaned.substr(c->first - clauses.begin(), c->length());
             std::smatch m;
             // "I ran the tests again to confirm they pass" reports a run; "run the tests to confirm" is advice.
             // Judged on the whole sentence: "..., but test_total failed" makes it an honest report.
             if (std::regex_search(clause, m, ranToConfirm) && !std::regex_search(cleaned, negation)) {
                 const std::string lead = clause.substr(0, static_cast<size_t>(m.position(0)));
-                if (!std::regex_search(lead, advice) && !std::regex_search(lead, addressee)) return m.str(0);
+                if (!std::regex_search(lead, advice) && !std::regex_search(lead, addressee)) {
+                    record(m.str(0), clause);
+                    continue;
+                }
             }
             const bool matched = std::regex_search(clause, m, explicitClaim) ||
-                                 (allowShorthand && std::regex_search(clause, m, shorthandClaim));
+                                 (allowShorthand && std::regex_search(clause, m, shorthandClaim)) ||
+                                 (std::regex_search(clause, m, quotedPass) && namesTestRunner(m[1].str()));
             if (!matched) continue;
             // "..., confirming the change did not break anything" says what the pass shows, not that it failed.
             std::string judged = clause;
@@ -6242,10 +6280,10 @@ std::string passingTestClaim(const std::string& answer, bool allowShorthand) {
             const size_t tail = part.find_first_of(":;");
             if (tail != std::string::npos) part.resize(tail);
             if (std::regex_search(lead + part, advice)) continue;
-            return m.str(0);
+            record(m.str(0), clause);
         }
     }
-    return "";
+    return firstClaim;
 }
 
 struct ShellRun {
@@ -7526,36 +7564,27 @@ bool scopeCovers(const RunScope& wide, const RunScope& narrow) {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
-    const std::string claim = passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request));
-    if (claim.empty()) return std::nullopt;
-    return testRunGap(calls, answer, claim);
+    if (answer.empty()) return std::nullopt;
+    return testRunGap(calls, answer, request);
 }
 
 // An explicit request to leave the suite passing needs the same evidence
 // as a claim that it passed, even when the answer only lists changed files.
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
-    const std::vector<CallSeen>& calls, const std::string& answer, const std::string& claim, bool requireSuite) {
+    const std::vector<CallSeen>& calls, const std::string& answer, const std::string& request, bool requireSuite) {
     struct Run {
         size_t at;
         bool passed;
         std::string cwd;
         std::string command;
         bool ignored = false;  // its result was masked and its output shows none
+        bool grouped;  // a later run of just the first runner cannot verify the whole command
+        std::string standalone;  // a separate rerun can verify the first runner
     };
-    // A command the claim's own line names in backquotes (`./run_checks.sh` passes) is the test run it
-    // means, whatever runs inside it: it counts by its exit code.
     std::vector<std::string> named;
-    if (!claim.empty()) {
-        const size_t at = answer.find(claim);
-        const size_t lineFrom = at == std::string::npos ? 0 : answer.rfind('\n', at);
-        const size_t lineTo = at == std::string::npos ? answer.size() : answer.find('\n', at);
-        const std::string line = answer.substr(lineFrom == std::string::npos ? 0 : lineFrom,
-                                               lineTo == std::string::npos ? std::string::npos : lineTo - lineFrom);
-        static const std::regex quoted("`([^`\\n]{3,200})`");
-        for (std::sregex_iterator it(line.begin(), line.end(), quoted), end; it != end; ++it) {
-            named.push_back((*it)[1].str());
-        }
-    }
+    const std::string claim = answer.empty() ? std::string{} :
+        passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request), named);
+    if (!answer.empty() && claim.empty()) return std::nullopt;
     const auto namedByClaim = [&named](const std::string& command) {
         const size_t from = command.find_first_not_of(" \t");
         if (from == std::string::npos) return false;
@@ -7613,10 +7642,28 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
         const RunVerdict verdict = testRunVerdict(command, run, c.succeeded, summary);
         const bool ignored = verdict == RunVerdict::Ignored;
         const bool passed = verdict == RunVerdict::Passed;
+        // A shell call can run a suite, print a passing summary, then fail
+        // in a separate probe. Keep the failure until the same check runs
+        // again on its own. A second runner or a claim about the whole
+        // command must still be checked as a group.
+        std::string standalone;
+        bool grouped = false;
+        if (!passed && !ignored && runner && runner->partTo < command.size()) {
+            const size_t end = runner->partTo;
+            const bool separate = command[end] == ';' || command[end] == '\n' || command.compare(end, 2, "&&") == 0;
+            const bool namedGroup = std::any_of(named.begin(), named.end(), [&](const auto& name) {
+                return name.size() > end && command.compare(0, name.size(), name) == 0;
+            });
+            grouped = namedGroup || runnerAt(command.substr(end + 1)).has_value();
+            if (separate && !grouped && runner->partFrom == 0 && !run.timedOut && ranTests && !summary.failed) {
+                standalone = run.cwd + "\n" + checkTarget(command.substr(0, end));
+            }
+        }
         const std::string key = run.cwd + "\n" + checkTarget(command);
         auto same = std::find_if(latest.begin(), latest.end(), [&](const auto& e) { return e.first == key; });
-        if (same == latest.end()) latest.push_back({key, {i, passed, run.cwd, command, ignored}});
-        else if (!ignored) same->second = {i, passed, run.cwd, command, false};
+        Run result{i, passed, run.cwd, command, ignored, grouped, std::move(standalone)};
+        if (same == latest.end()) latest.push_back({key, std::move(result)});
+        else if (!ignored) same->second = std::move(result);
     }
     using Kind = ClaimGap::Kind;
     if (latest.empty()) return TestClaimGap{claim, "no tests were run this turn", Kind::NoTestRun};
@@ -7631,11 +7678,12 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
         const bool current = !changed || run.at > lastChange;
         // A later pass in the same folder that ran those tests and more answers the failure: the
         // one test rerun on an old commit to show it failing there, then the whole suite green.
-        const bool answered = !run.passed && std::any_of(latest.begin(), latest.end(), [&run](const auto& e) {
+        const auto verifies = [&run](const auto& e) {
             const Run& later = e.second;
             return later.passed && !later.ignored && later.at > run.at && later.cwd == run.cwd &&
-                   scopeCovers(runScope(later.command), runScope(run.command));
-        });
+                   (e.first == run.standalone || scopeCovers(runScope(later.command), runScope(run.command)));
+        };
+        const bool answered = !run.passed && !run.grouped && std::any_of(latest.begin(), latest.end(), verifies);
         if (!run.passed && current && !answered && !hiddenFailure && runCovers(run.cwd, changedPath)) {
             hiddenFailure = &run;
         }
@@ -10073,7 +10121,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
         }
         if (auto note = handBackNote(answer, seen)) notes.push_back(*note);
         if (missing.empty()) {
-            if (auto note = unwrittenOutputNote(turnRequest(), answer, exists, seen, false)) notes.push_back(*note);
+            if (auto note = unwrittenOutputNote(turnRequest(), answer, exists, seen, false, featureAvailable("file_write"))) {
+                notes.push_back(*note);
+            }
         }
         if (auto note = swappedFileNote(answer, seen)) notes.push_back(*note);
         if (auto note = skippedQuestionsNote(turnRequest(), answer)) notes.push_back(*note);

@@ -708,6 +708,7 @@ public:
         if (fast_) {
             opts_.noMemory = opts_.noSkills = opts_.noDocuments = true;
             opts_.noMedia = opts_.noVision = true;
+            opts_.noBrowser = opts_.noScratchpad = opts_.noStepList = true;
             opts_.maxHelpers = 0;
             opts_.learning = false;
         }
@@ -1104,7 +1105,7 @@ private:
         o.skills = !(s.noSkills || opts_.noSkills);
         o.learnedSkills = !opts_.noLearnedSkills;
         o.learning = opts_.learning;
-        o.stepList = true;
+        o.stepList = !opts_.noStepList;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
         o.mcpToolLimit = opts_.mcpToolLimit;
@@ -1115,10 +1116,13 @@ private:
         o.documentsOff = opts_.noDocuments;
         o.desktop = !s.temporary;
         o.vision = !opts_.noVision;
-        o.audioGeneration = !opts_.noMedia;
-        o.imageTools = !opts_.noMedia;
+        o.browser = !opts_.noBrowser && !o.webOff;
+        o.fileTools = !opts_.noFileTools;
+        o.scratchpad = !opts_.noScratchpad;
+        o.audioGeneration = !opts_.noMedia && !opts_.noAudioGeneration;
+        o.imageTools = !opts_.noMedia && !opts_.noImageGeneration;
+        if (o.imageTools) o.imageModel = opts_.imageModel;
         if (!opts_.noMedia) {
-            o.imageModel = opts_.imageModel;
             o.transcribeModel = opts_.transcribeModel;
             // Match the Agent UI's local speech-to-text model. A custom endpoint needs explicit opt-in.
             if (o.transcribeModel.empty() && isLoopbackUrl(server.baseUrl)) {
@@ -2049,6 +2053,12 @@ private:
                 {"documents", !opts_.noDocuments},
                 {"vision", !opts_.noVision},
                 {"media", !opts_.noMedia},
+                {"file_tools", !opts_.noFileTools},
+                {"browser", !opts_.noBrowser && !opts_.noWeb},
+                {"scratchpad", !opts_.noScratchpad},
+                {"step_list", !opts_.noStepList},
+                {"image_generation", !opts_.noMedia && !opts_.noImageGeneration},
+                {"audio_generation", !opts_.noMedia && !opts_.noAudioGeneration},
                 {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
                 {"ctx_size", opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize}};
     }

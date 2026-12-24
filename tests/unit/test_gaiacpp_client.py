@@ -638,6 +638,47 @@ def test_sdk_empty_settings_path_is_not_a_request_for_defaults():
         GaiaAgentConfig(settings_file=" ")
 
 
+@pytest.mark.parametrize(
+    "name,flag",
+    [
+        ("enable_browser", "--no-browser"),
+        ("enable_filesystem", "--no-file-tools"),
+        ("enable_scratchpad", "--no-scratchpad"),
+        ("enable_sd_tools", "--no-image-generation"),
+        ("enable_audio_generation_tools", "--no-audio-generation"),
+        ("step_list", "--no-step-list"),
+    ],
+)
+def test_sdk_tool_family_switches_are_independent_and_strict(name, flag, monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **options: options)
+    cfg = GaiaAgentConfig()
+    assert flag not in cfg.session()["args"]
+    setattr(cfg, name, False)
+    assert cfg.session()["args"] == [flag]
+    for value in (None, 0, "false"):
+        with pytest.raises(TypeError, match=name):
+            GaiaAgentConfig(**{name: value})
+
+
+def test_sdk_developer_mode_is_local_and_explicit(monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **options: options)
+    monkeypatch.setenv("GAIA_ENGINEERING_PYTHON", "unrelated")
+    assert "GAIA_DEVELOPER_MODE" not in GaiaAgentConfig().session()["env"]
+    config = GaiaAgentConfig(developer_mode=True)
+    child = config.session()["env"]
+    assert child["GAIA_DEVELOPER_MODE"] == "1"
+    assert child["GAIA_ENGINEERING_PYTHON"] == sys.executable
+    config.developer_mode = False
+    assert config.session()["env"]["GAIA_DEVELOPER_MODE"] == "0"
+    assert "GAIA_DEVELOPER_MODE" not in config.env
+    with pytest.raises(TypeError, match="developer_mode"):
+        GaiaAgentConfig(developer_mode="false")
+
+
 def test_sdk_optional_reasoning_switch_selects_the_native_setting():
     from gaia.gaiacpp_client import GaiaAgentConfig
 
