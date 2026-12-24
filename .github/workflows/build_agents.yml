@@ -42,6 +42,7 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/utils/document_formats.py'
       - 'src/gaia/agents/registry.py'
       - 'src/gaia/api/**'
       - 'hub/agents/gaia/python/gaiapy/**'

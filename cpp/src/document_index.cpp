@@ -23,6 +23,7 @@
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "gaia/visible_text.h"
+#include "gaia/web_tools.h"
 #include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
@@ -213,7 +214,7 @@ void checkOfficeZipHeader(const std::string& path, const std::string& format, co
 
 // Office files never declare a DTD, so a part that does is refused rather than parsed:
 // no entity in it is ever expanded and no external one fetched.
-bool declaresDtd(std::string_view xml) {
+bool declaresDtd(std::string_view xml, bool html = false) {
     static constexpr std::string_view kMarks[] = {"<!DOCTYPE", "<!ENTITY"};
     for (std::string_view mark : kMarks) {
         for (size_t at = xml.find("<!"); at != std::string_view::npos; at = xml.find("<!", at + 2)) {
@@ -222,7 +223,18 @@ bool declaresDtd(std::string_view xml) {
             for (size_t k = 2; k < mark.size() && same; ++k) {
                 same = std::toupper(static_cast<unsigned char>(xml[at + k])) == mark[k];
             }
-            if (same) return true;
+            if (!same) continue;
+            // A chapter often begins with an HTML doctype. The text reader
+            // never resolves it. Still reject every entity and internal subset.
+            if (html && mark == "<!DOCTYPE") {
+                const auto declaration = xml.substr(at + mark.size(), 1024);
+                const auto end = declaration.find_first_of("[>");
+                if (end != std::string_view::npos && declaration[end] == '>') {
+                    const auto name = detail::lowerAscii(detail::trim(std::string(declaration.substr(0, end))));
+                    if (name == "html" || name.rfind("html ", 0) == 0) continue;
+                }
+            }
+            return true;
         }
     }
     return false;
@@ -294,10 +306,13 @@ public:
         return it == entryLookup_.end() ? "" : it->second;
     }
 
-    std::string readEntry(const std::string& entry) {
+    bool contains(const std::string& entry) const { return parts_.count(entry) != 0; }
+
+    std::string readEntry(const std::string& entry, size_t limit = kMaxExtractBytes, bool html = false) {
         const auto found = parts_.find(entry);
         if (found == parts_.end()) fail("invalid archive entry path.");
         const Part& part = found->second;
+        if (part.size > limit) fail("decompressed content exceeds the indexing limit.");
         if (part.encrypted) fail("it is password-protected. Save an unprotected copy as " + ext_ + " and try again.");
         if (++reads_ > kMaxZipReads) fail("it names more parts than an Office file holds.");
         if (totalExtracted_ >= kMaxExtractBytes || part.size >= kMaxExtractBytes - totalExtracted_) {
@@ -335,7 +350,8 @@ public:
         }
         if (data.size() != part.size || zipCrc32(data) != part.crc) fail("it is not a valid " + ext_ + " file.");
         totalExtracted_ += data.size();
-        if (declaresDtd(data)) fail("it is not a valid " + ext_ + " file.");
+        if (declaresDtd(data, html) || (ext_ == ".epub" && data.find('\0') != std::string::npos))
+            fail("it is not a valid " + ext_ + " file.");
         return data;
     }
 
@@ -459,9 +475,12 @@ struct XmlTag {
     size_t end = 0;  // index after '>'
 };
 
-bool nextXmlTag(std::string_view xml, size_t pos, XmlTag& out) {
+// For a text reader, collect only the text between elements, omitting
+// comments, declarations and processing instructions.
+bool nextXmlTag(std::string_view xml, size_t pos, XmlTag& out, std::string* text = nullptr) {
     while (pos < xml.size()) {
         const size_t lt = xml.find('<', pos);
+        if (text) text->append(xml.substr(pos, lt - pos));
         if (lt == std::string_view::npos) return false;
         if (lt + 1 >= xml.size()) return false;
         if (xml.compare(lt, 4, "<!--") == 0) {
@@ -473,6 +492,14 @@ bool nextXmlTag(std::string_view xml, size_t pos, XmlTag& out) {
         if (xml.compare(lt, 9, "<![CDATA[") == 0) {
             const size_t end = xml.find("]]>", lt + 9);
             if (end == std::string_view::npos) return false;
+            if (text) {
+                // Keep CDATA literal when the text is passed to the HTML reader.
+                for (const char c : xml.substr(lt + 9, end - lt - 9)) {
+                    if (c == '<') *text += "&lt;";
+                    else if (c == '&') *text += "&amp;";
+                    else *text += c;
+                }
+            }
             pos = end + 3;
             continue;
         }
@@ -569,7 +596,7 @@ size_t findMatchingClose(std::string_view xml, size_t bodyStart, std::string_vie
     return std::string_view::npos;
 }
 
-std::string normalizeZipTarget(const std::string& baseDir, std::string target) {
+std::string normalizeZipTarget(const std::string& baseDir, std::string target, bool rejectEscape = false) {
     for (char& c : target) {
         if (c == '\\') c = '/';
     }
@@ -585,6 +612,7 @@ std::string normalizeZipTarget(const std::string& baseDir, std::string target) {
         size_t slash = combined.find('/', i);
         std::string part = combined.substr(i, slash == std::string::npos ? std::string::npos : slash - i);
         if (part == "..") {
+            if (segs.empty() && rejectEscape) throw std::runtime_error("Member path leaves the archive.");
             if (!segs.empty()) segs.pop_back();
         } else if (!part.empty() && part != ".") {
             segs.push_back(std::move(part));
@@ -1336,6 +1364,139 @@ std::string docxText(const std::string& path) {
 
 constexpr std::uintmax_t kMaxTextBytes = std::uintmax_t{1} << 20;
 
+// EPUB stores the order of chapters in its package, not in the order of ZIP
+// entries. Only read members of this archive. Never resolve a URI on disk or
+// through the network, and never use the Office reader's case-folded lookup.
+std::string epubMember(const std::string& base, std::string href) {
+    const auto end = href.find_first_of("?#");
+    if (end != std::string::npos) href.resize(end);
+    const auto invalid = [] { throw std::runtime_error("Invalid EPUB member path."); };
+    if (href.empty() || href.size() > 4096) invalid();
+    std::string path;
+    const auto hex = [](unsigned char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < href.size(); ++i) {
+        char c = href[i];
+        if (c == '%') {
+            if (i + 2 >= href.size()) invalid();
+            const int hi = hex(href[i + 1]), lo = hex(href[i + 2]);
+            if (hi < 0 || lo < 0) invalid();
+            c = static_cast<char>(hi * 16 + lo);
+            i += 2;
+        }
+        if (c == ':' || c == '\\' || static_cast<unsigned char>(c) < 32) invalid();
+        path.push_back(c);
+    }
+    if (path.front() == '/') invalid();
+    // Reject too many ".." segments instead of silently clamping to the root.
+    const auto member = normalizeZipTarget(base, path, true);
+    if (member.empty() || member.size() > 4096) invalid();
+    return member;
+}
+
+// Normalize XHTML before using the HTML reader. An empty <script/> in
+// XHTML must not conceal the rest of a chapter as an unclosed HTML script.
+std::string epubChapterText(std::string_view markup) {
+    std::string html;
+    XmlTag tag;
+    for (size_t pos = 0; nextXmlTag(markup, pos, tag, &html); pos = tag.end) {
+        if (tag.local.empty()) continue;
+        html += tag.closing ? "</" : "<";
+        html += tag.local;
+        html += '>';
+        if (tag.selfClosing) {
+            html += "</";
+            html += tag.local;
+            html += '>';
+        }
+    }
+    return detail::trim(WebTools::htmlToText(html));
+}
+
+std::vector<std::pair<int, std::string>> extractEpubChapters(const std::string& path) {
+    ZipArchive book(path, "EPUB", ".epub");
+    const auto metadata = [&](const std::string& member) {
+        if (!book.contains(member)) throw std::runtime_error("EPUB package metadata is missing.");
+        return book.readEntry(member, 1024u * 1024u);
+    };
+    const auto container = metadata("META-INF/container.xml");
+    XmlTag tag;
+    std::string package;
+    for (size_t pos = 0; nextXmlTag(container, pos, tag); pos = tag.end) {
+        if (!tag.closing && tag.local == "rootfile") {
+            package = epubMember("", extractXmlAttr(tag.attrs, "full-path"));
+            break;
+        }
+    }
+    const auto opf = metadata(package);
+    const std::string base = package.substr(0, package.find_last_of('/') + 1);
+    struct Item {
+        std::string href;
+        bool xhtml;
+    };
+    std::map<std::string, Item> manifest;
+    std::vector<std::string> spine;
+    bool inManifest = false, inSpine = false;
+    for (size_t pos = 0; nextXmlTag(opf, pos, tag); pos = tag.end) {
+        if (tag.local == "manifest") inManifest = !tag.closing && !tag.selfClosing;
+        if (tag.local == "spine") inSpine = !tag.closing && !tag.selfClosing;
+        if (tag.closing) continue;
+        if (inManifest && tag.local == "item") {
+            const auto id = extractXmlAttr(tag.attrs, "id");
+            const auto type = extractXmlAttr(tag.attrs, "media-type");
+            const bool text = type == "application/xhtml+xml" || type == "text/html";
+            const auto href = text ? extractXmlAttr(tag.attrs, "href") : "";
+            if (id.empty() || (text && href.empty()) ||
+                !manifest.emplace(id, Item{href, type == "application/xhtml+xml"}).second)
+                throw std::runtime_error("Invalid EPUB manifest entry.");
+        }
+        if (inSpine && tag.local == "itemref") {
+            spine.push_back(extractXmlAttr(tag.attrs, "idref"));
+            if (spine.size() > kMaxZipEntries) throw std::runtime_error("Too many EPUB chapters.");
+        }
+    }
+
+    // Some books mark only a font as encrypted. Refuse encrypted chapters
+    // explicitly, without attempting to interpret their bytes as text.
+    std::set<std::string> encrypted;
+    if (book.contains("META-INF/encryption.xml")) {
+        const auto xml = metadata("META-INF/encryption.xml");
+        for (size_t pos = 0; nextXmlTag(xml, pos, tag); pos = tag.end) {
+            if (tag.closing || tag.local != "CipherReference") continue;
+            encrypted.insert(epubMember("", extractXmlAttr(tag.attrs, "URI")));
+        }
+    }
+    std::set<std::string> seen;
+    std::vector<std::pair<int, std::string>> chapters;
+    size_t left = 16u * 1024u * 1024u;  // Same cumulative chapter markup limit as the Python reader.
+    size_t tagsLeft = 400000;
+    for (const auto& id : spine) {
+        const auto item = manifest.find(id);
+        if (item == manifest.end()) throw std::runtime_error("EPUB chapter is missing from the manifest.");
+        if (item->second.href.empty()) continue;
+        const auto member = epubMember(base, item->second.href);
+        if (!seen.insert(member).second) continue;
+        if (encrypted.count(member)) throw std::runtime_error("Cannot read encrypted EPUB chapters.");
+        if (!book.contains(member)) throw std::runtime_error("A chapter listed in the EPUB is missing.");
+        auto markup = book.readEntry(member, left, true);
+        left -= markup.size();
+        if (markup.rfind("\xEF\xBB\xBF", 0) == 0) markup.erase(0, 3);
+        const size_t tags = static_cast<size_t>(std::count(markup.begin(), markup.end(), '<'));
+        if (tags > tagsLeft) throw std::runtime_error("Too many tags in the EPUB chapters.");
+        tagsLeft -= tags;
+        // In HTML a script can contain literal '<' characters. Only the
+        // XHTML media type has XML quoting and self-closing element rules.
+        auto text = item->second.xhtml ? epubChapterText(markup) : detail::trim(WebTools::htmlToText(markup));
+        if (!text.empty()) chapters.emplace_back(static_cast<int>(chapters.size()) + 1, std::move(text));
+    }
+    if (chapters.empty()) throw std::runtime_error("The EPUB contains no readable text chapters.");
+    return chapters;
+}
+
 struct SkippedFiles {
     size_t ignored = 0;
     size_t inSkippedFolder = 0;
@@ -1371,9 +1532,15 @@ struct SkippedFiles {
 
 bool indexableExtension(const fs::path& p, bool withDocuments, bool* document = nullptr) {
     const std::string ext = lowerExt(p.u8string());
-    const bool doc = withDocuments && (ext == ".pdf" || ext == ".docx" || ext == ".xlsx" || ext == ".pptx");
+    const auto name = detail::lowerAscii(p.filename().u8string());
+    if (ext == ".env" || name == ".env" || name.rfind(".env.", 0) == 0) return false;
+    const bool doc = withDocuments &&
+                     (ext == ".pdf" || ext == ".docx" || ext == ".xlsx" || ext == ".pptx" || ext == ".epub");
     if (document) *document = doc;
-    return doc || isSupportedExtension(ext);
+    // Keep tables and structured data within the document scope. Code
+    // indexing must not start sweeping them up as a side effect.
+    return doc || isSupportedExtension(ext) ||
+           (withDocuments && (ext == ".mdx" || ext == ".csv" || ext == ".tsv" || ext == ".json"));
 }
 
 size_t countIndexableUnder(const fs::path& dir, bool withDocuments) {
@@ -1467,7 +1634,7 @@ const char* unsupportedDocumentFormat(const std::string& ext) {
         {".ods", "OpenDocument spreadsheet"},
         {".odp", "OpenDocument presentation"},
         {".odt", "OpenDocument text"},
-        {".epub", "EPUB"},           {".pages", "Pages"},
+        {".pages", "Pages"},
         {".numbers", "Numbers"},     {".key", "Keynote"},
     };
     auto it = kFormats.find(ext);
@@ -1588,13 +1755,14 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     if (ext == ".pptx") {
         return extractPptxPages(path);
     }
+    if (ext == ".epub" && !isSupportedExtension(ext)) return extractEpubChapters(path);
     // A reader the app registered for one of these formats still wins.
     if (const char* format = isSupportedExtension(ext) ? nullptr : unsupportedDocumentFormat(ext)) {
         const std::string name = fs::u8path(path).filename().u8string();
         throw std::runtime_error(
             "Can't index " + name + ": " + format + " (" + ext +
             ") files aren't supported for automatic indexing. Supported formats are PDF, Word (.docx), "
-            "Excel (.xlsx), PowerPoint (.pptx), and plain text or code files.");
+            "Excel (.xlsx), PowerPoint (.pptx), EPUB, and plain text or code files.");
     }
     try {
         ExtractedText e = isSupportedExtension(ext) ? extractFile(path) : extractPlainTextFile(path);
@@ -1606,7 +1774,7 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             const std::string name = fs::u8path(path).filename().u8string();
             throw std::runtime_error(
                 "Can't index " + name + ": binary files aren't supported for automatic indexing. "
-                "Supported formats are PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), "
+                "Supported formats are PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), EPUB, "
                 "and plain text or code files.");
         }
         throw;
@@ -2446,9 +2614,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     ToolInfo index;
     index.name = "index_document";
     index.description =
-        "Index a document (PDF, Word .docx, Excel .xlsx, PowerPoint .pptx, text, Markdown, code) "
+        "Index a document (PDF, Word .docx, Excel .xlsx, PowerPoint .pptx, EPUB, text, Markdown, CSV, TSV, JSON, code) "
         "or every supported file in a folder so query_documents can find passages in it, with page "
-        "numbers for PDFs and slide numbers for PowerPoint.";
+        "numbers for PDFs, slide numbers for PowerPoint and chapter numbers for EPUB.";
     index.parameters = {
         {"path", ToolParamType::STRING, true, "File or folder to index."},
         {"recursive", ToolParamType::BOOLEAN, false, "Include subfolders (default true)."},

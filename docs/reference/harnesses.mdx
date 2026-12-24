@@ -151,6 +151,16 @@ Choose how the native session receives documents.
   immediately. The engine checks workspace and tool permissions. A failed
   read removes the old index entry and raises `GaiacppError`.
 
+Folder indexing includes text and code files, MDX, CSV, TSV, JSON, PDF, DOCX,
+XLSX, PPTX and EPUB. It skips environment files and checks individual paths
+against the session’s permissions. Tabular and JSON files are searchable as
+text. Use `analyze_data_file` for calculations.
+
+The native EPUB reader follows the book’s reading order and cites chapter
+numbers starting at one. It reads local HTML and XHTML chapters from the book.
+It refuses encrypted chapters, missing chapters and books with more than
+16 MiB of chapter markup. It does not follow links to external content.
+
 When a file changes or a chat watch ends, the active session drops affected
 search hits, summaries and direct reads from the model’s context. This also
 invalidates cached pages returned by `read_tool_output`. Oversized document

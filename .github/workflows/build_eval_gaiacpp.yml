@@ -33,6 +33,7 @@ on:
       - 'src/gaia/eval/bench/**'
       - 'src/gaia/filesystem/index.py'
       - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/utils/document_formats.py'
       - 'src/gaia/media_service.py'
       - 'src/gaia/print_mode.py'
       - 'src/gaia/scratchpad/service.py'

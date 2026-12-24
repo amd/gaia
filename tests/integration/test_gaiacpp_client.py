@@ -13,12 +13,14 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from gaia.gaiacpp_client import GaiacppTimeoutError, Session, run
+from gaia.utils.document_formats import FOLDER_INDEX_EXTENSIONS
 from tests.integration.harness_contract.world import (
     FAKE_SERVER,
     fixture_command,
@@ -1425,6 +1427,56 @@ def test_native_documentation_uses_the_explicit_mcp_server(pc, monkeypatch):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_native_folder_scan_covers_the_library_text_formats(pc):
+    work, common = pc
+    reports = work / "reports"
+    reports.mkdir()
+    binary_formats = {".docx", ".epub", ".pdf", ".pptx", ".xlsx"}
+    files = {"example" + ext for ext in FOLDER_INDEX_EXTENSIONS - binary_formats}
+    for name in files:
+        (reports / name).write_text(
+            '{"caption": "quarterly figures"}', encoding="utf-8"
+        )
+    for name in ("private.env", ".env.production.json", "credentials.json"):
+        (reports / name).write_text("excluded file", encoding="utf-8")
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        events = list(agent.stream("index only direct reports", timeout=60))
+    data = next(e["data"] for e in events if e["type"] == "tool_result")
+    assert {Path(f["file"]).name for f in data["indexed"]} == files, data
+
+
+def test_native_watch_reads_compressed_epub_in_publication_order(pc):
+    work, common = pc
+    reports = work / "reports"
+    reports.mkdir()
+    with zipfile.ZipFile(
+        reports / "orders.epub", "w", compression=zipfile.ZIP_DEFLATED
+    ) as book:
+        book.writestr(
+            "META-INF/container.xml",
+            '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+        )
+        book.writestr(
+            "book.opf",
+            '<package><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="b"/><itemref idref="a"/></spine></package>',
+        )
+        book.writestr("a.xhtml", "<p>Fresh order INV-487</p>")
+        book.writestr("b.xhtml", "<p>First chapter</p>")
+        book.writestr("other.xhtml", "<p>Unlisted order INV-487</p>")
+    common["args"].extend(["--watch", str(reports)])
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        events = list(agent.stream("find the literal invoice identifier", timeout=60))
+    data = next(e["data"] for e in events if e["type"] == "tool_result")
+    assert len(data["results"]) == 1, data
+    hit = data["results"][0]
+    assert Path(hit["file"]).name == "orders.epub"
+    assert hit["page"] == 2
+    assert "Fresh order" in hit["text"]
+    assert "Unlisted order" not in hit["text"]
 
 
 def test_native_watch_refreshes_after_startup(pc):

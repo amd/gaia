@@ -1372,6 +1372,93 @@ TEST(DocumentIndexTest, CorruptAndPasswordProtectedXlsxAndPptxFailLoudly) {
     }
 }
 
+TEST(DocumentIndexTest, FolderIndexReadsDataAndMdxButNeverEnvironmentFiles) {
+    TempDir d;
+    for (const auto& name : {"readme.mdx", "costs.csv", "table.TSV", "values.json", "build.bat", "view.tsx"})
+        d.write(name, "quarterly figures");
+    for (const auto& name : {".env", "private.env", "config.ENV", ".env.production.json", "credentials.json"})
+        d.write(name, "private settings");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg, nullptr);
+    const json res = reg.executeTool("index_document", json{{"path", d.path.string()}});
+    ASSERT_EQ(res["status"], "success") << res.dump();
+    std::vector<std::string> names;
+    for (const auto& file : res["indexed"]) {
+        names.push_back(fs::u8path(file.at("file").get<std::string>()).filename().u8string());
+    }
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, (std::vector<std::string>{"build.bat", "costs.csv", "readme.mdx", "table.TSV",
+                                               "values.json", "view.tsx"}));
+}
+
+TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
+    TempDir d;
+    const auto book = writeBinary(d.path / "novel.epub", buildStoredZip({
+        {"META-INF/container.xml", R"(<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>)"},
+        {"OPS/book.opf", R"(<package><opf:manifest>
+            <opf:item id="later" href="second.html" media-type="text/html"/>
+            <opf:item id="cover" href="cover.jpg" media-type="image/jpeg"/>
+            <opf:item id="picture" href="cover.xhtml" media-type="application/xhtml+xml"/>
+            <opf:item id="first" href="../Text/first%20part.xhtml#start" media-type="application/xhtml+xml"/>
+            <opf:item id="toc" href="menu.xhtml" media-type="application/xhtml+xml"/>
+          </opf:manifest><opf:spine>
+            <opf:itemref idref="cover"/><opf:itemref idref="picture"/><opf:itemref idref="first"/>
+            <opf:itemref idref="first"/><opf:itemref idref="later"/>
+          </opf:spine></package>)"},
+        {"OPS/cover.xhtml", "\xEF\xBB\xBF<html><body><img src='cover.jpg'/><!-- Image > text --></body></html>"},
+        {"OPS/second.html", "<script>if (a < b) run()</script><p>Second page.</p>"},
+        {"OPS/menu.xhtml", "<p>Unlisted</p>"},
+        {"Text/first part.xhtml", "<!DOCTYPE html><html><head><title>Metadata</title></head><body>"
+                                  "<script src='a.js'/><script>ignored()</script><style>hidden</style>"
+                                  "<svg:svg/><style/><script/>"
+                                  "<h1>First &amp; only</h1><p>Chapter 617.</p></body></html>"},
+        {"META-INF/encryption.xml", R"(<enc:CipherReference URI="fonts/unused.ttf"/>)"},
+    }));
+    auto chapters = DocumentIndex::extractPages(book);
+    ASSERT_EQ(chapters.size(), 2u);
+    EXPECT_EQ(chapters[0].first, 1);
+    EXPECT_NE(chapters[0].second.find("First & only"), std::string::npos);
+    EXPECT_NE(chapters[0].second.find("Chapter 617."), std::string::npos);
+    for (const auto* hidden : {"Metadata", "ignored()", "hidden", "Unlisted", "<h1>"})
+        EXPECT_EQ(chapters[0].second.find(hidden), std::string::npos);
+    EXPECT_EQ(chapters[1].first, 2);
+    EXPECT_EQ(chapters[1].second, "Second page.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg, nullptr);
+    const auto result = reg.executeTool("index_document", json{{"path", d.path.string()}});
+    ASSERT_EQ(result["status"], "success") << result.dump();
+    EXPECT_EQ(result["indexed"].size(), 1u);
+}
+
+TEST(DocumentIndexTest, EpubRejectsMissingEncryptedAndUnreadableChapters) {
+    TempDir d;
+    auto check = [&](const std::string& href, const std::string& body, const std::string& encryption,
+                     const std::string& reason) {
+        const auto book = writeBinary(d.path / "bad.epub", buildStoredZip({
+            {"META-INF/container.xml", R"(<rootfile full-path="book.opf"/>)"},
+            {"book.opf", "<package><manifest><item id='a' href='" + href +
+                         "' media-type='application/xhtml+xml'/></manifest>"
+                         "<spine><itemref idref='a'/></spine></package>"},
+            {"chapter.xhtml", body}, {"META-INF/encryption.xml", encryption},
+        }));
+        try {
+            DocumentIndex::extractPages(book);
+            FAIL() << "unexpected success for " << reason;
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+        }
+    };
+    check("missing.xhtml", "body", "", "missing");
+    check("https://example.invalid/chapter", "body", "", "path");
+    check("../chapter.xhtml", "body", "", "path");
+    check("chapter.xhtml", "body", R"(<CipherReference URI="./chapter%2Exhtml"/>)", "encrypted");
+    check("chapter.xhtml", "<img src='picture.png'/>", "", "readable");
+    check("chapter.xhtml", std::string(400001, '<'), "", "tags");
+    check("chapter.xhtml", "<!DOCTYPE html [<!ENTITY test 'no'>]><p>&test;</p>", "", "valid");
+}
+
 TEST(DocumentIndexTest, FolderIndexIncludesXlsxAndPptx) {
     TempDir d;
     writeBinary(
@@ -1472,10 +1559,10 @@ TEST(DocumentIndexTest, UnsupportedOfficeFormatsReportPlainEnglishErrors) {
 }
 
 TEST(DocumentIndexTest, AReaderTheAppRegisteredForAnUnsupportedFormatStillRuns) {
-    // .epub is on the unsupported list and no other test registers it (the registry is process-global).
-    registerExtractor(".epub", [](const std::string&) { return std::string("Chapter one text 6621"); });
+    // .pages is on the unsupported list and no other test registers it (the registry is process-global).
+    registerExtractor(".pages", [](const std::string&) { return std::string("Chapter one text 6621"); });
     TempDir d;
-    const std::string book = d.write("novel.epub", "PK binary");
+    const std::string book = d.write("novel.pages", "PK binary");
     const auto pages = DocumentIndex::extractPages(book);
     ASSERT_EQ(pages.size(), 1u);
     EXPECT_EQ(pages[0].second, "Chapter one text 6621");

@@ -1853,7 +1853,8 @@ void GaiaAgent::registerTools() {
                         const fs::path p = fs::u8path(path);
                         std::string ext = p.extension().u8string();
                         ext = detail::lowerAscii(std::move(ext));
-                        if (ext != ".pdf" && ext != ".docx" && ext != ".xlsx" && ext != ".pptx") continue;
+                        if (ext != ".pdf" && ext != ".docx" && ext != ".xlsx" && ext != ".pptx" &&
+                            ext != ".epub") continue;
                         const std::string name = p.filename().u8string();
                         if (name.empty() || !mentionsFilename(advised, name)) continue;
                         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2426,8 +2427,8 @@ std::string GaiaAgent::getSystemPrompt() const {
         : R"(Check what is installed first with env_inspect, which lists the Python libraries for documents, rather than trying imports in the shell; if a library is missing, say so and use another route rather than guessing.
 )";
     std::string documentStep = options_.documentsOff
-        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
-        : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
+        ? R"(3. For PDF, EPUB, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
+        : R"(3. For PDF, EPUB, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
     if (tools().hasTool("analyze_data_file") && tools().isEnabled("analyze_data_file")) {
         documentStep += "For CSV, TSV and XLSX totals, groups, trends or spending, use analyze_data_file first. "
                         "Check the sheet names before drawing conclusions about an entire workbook.\n";
@@ -3477,6 +3478,17 @@ void GaiaAgent::prepareTurnHistory(std::vector<Message>& history) {
     preparedWatches_ = false;
 }
 
+namespace {
+
+bool mentionsDocument(const std::string& request) {
+    static const std::regex documents(
+        R"(\b(?:documents?|pdfs?|epubs?|mdx|docx?|pptx?|xlsx?|spreadsheets?|workbooks?|slides?|powerpoint)\b)",
+        std::regex::icase);
+    return std::regex_search(request, documents);
+}
+
+}  // namespace
+
 void GaiaAgent::onTurnStart() {
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -3497,11 +3509,8 @@ void GaiaAgent::onTurnStart() {
         // A document can be attached before the first question. In that case
         // "summarize it" should work without spending a turn discovering the
         // document tools. Keep the same list for subsequent turns.
-        static const std::regex documents(
-            R"(\b(?:documents?|pdf|docx?|pptx?|xlsx?|spreadsheets?|workbooks?|slides?|powerpoint)\b)",
-            std::regex::icase);
         if (docs_ && !options_.documentsOff && !heldBackTools_.empty() &&
-            (!docs_->files().empty() || std::regex_search(turnRequest(), documents))) {
+            (!docs_->files().empty() || mentionsDocument(turnRequest()))) {
             offerListedTools({"index_document", "summarize_document", "list_indexed_documents"});
         } else if (!picked.empty()) {
             rebuildSystemPrompt();
@@ -3688,7 +3697,7 @@ bool GaiaAgent::asksForAdvice(const std::string& request) {
     static const std::regex work(
         R"([\\`]|://|\w\.[A-Za-z]{2,5}\b|/\w+/|(?:^|\s)[~.]*/\w|)"
         R"(\b(?:files?|folders?|director(?:y|ies)|repo\w*|code|scripts?|functions?|class|)"
-        R"(bugs?|errors?|tests?|commit\w*|branch\w*|database|sql|server|logs?|csv|pdf|)"
+        R"(bugs?|errors?|tests?|commit\w*|branch\w*|database|sql|server|logs?|csv|pdf|epub|)"
         R"(spreadsheets?|workbook|deck|slides?|documents?|docs?|reports?|emails?|inbox|)"
         R"(skills?|tools?|settings?|models?|gaia|pc|machine|computer|apps?|programs?|regex\w*|)"
         R"(api|librar(?:y|ies)|framework|python|javascript|typescript|postgres\w*|sqlite|)"
@@ -4679,7 +4688,7 @@ const std::string kCodeKinds =
     "c|h|cc|cpp|hpp|cs|java|kt|go|rs|rb|php|swift|js|jsx|mjs|cjs|ts|tsx|css|scss|sql|toml|bat|ps1|ipynb";
 
 const std::string kFileExts =
-    "(?:md|csv|tsv|xlsx|xls|docx|pptx|txt|json|html|py|pdf|png|jpg|svg|yaml|yml|sh|ics|xml|" + kCodeKinds + ")";
+    "(?:md|mdx|csv|tsv|xlsx|xls|docx|pptx|epub|txt|json|html|py|pdf|png|jpg|svg|yaml|yml|sh|ics|xml|" + kCodeKinds + ")";
 
 // Node.js, Vue.js: a library with a file's ending, not a file the answer says it made.
 bool isLibraryName(const std::string& name) {
@@ -5782,7 +5791,7 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
     // turn opened is a file it checked.
 
     static const std::set<std::string> readable = {".txt", ".md", ".csv", ".tsv", ".json", ".yaml", ".yml",
-                                                   ".log", ".pdf", ".docx", ".xlsx", ".xls", ".pptx",
+                                                   ".log", ".pdf", ".docx", ".xlsx", ".xls", ".pptx", ".epub", ".mdx",
                                                    ".html", ".htm", ".eml", ".xml", ".ini", ".toml", ".rtf"};
     // A shell command opens the files it names, those its wildcards name, and those a search lists as matching.
     std::vector<std::string> touched, globs;
@@ -5917,7 +5926,7 @@ std::vector<std::string> GaiaAgent::requestedOutputs(const std::string& request)
         std::regex::icase);
     if (std::regex_search(request, advice, std::regex_constants::match_continuous)) return out;
     static const std::string name =
-        R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf)"
+        R"([`'"]?((?:[\w.~-]+[\\/])*[\w~-][\w.~-]*\.(?:md|mdx|txt|csv|tsv|json|ya?ml|toml|ini|html?|xml|xlsx|docx|pptx|pdf|epub)"
         R"(|py|js|ts|sh|ps1|bat|c|cpp|h|go|rs|java|rb|sql|log))\b)";
     // "write the summary to notes.md", "save it as out.csv": the file after to/into/as.
     static const std::regex toTarget(
@@ -8370,7 +8379,7 @@ std::string reviewedPart(const std::string& answer) {
 std::vector<std::string> GaiaAgent::namedFiles(const std::string& text) {
     static const std::set<std::string> kinds = {"md",   "txt", "csv",  "tsv",  "xls", "xlsx", "doc", "docx",
                                                 "pdf",  "ppt", "pptx", "json", "yml", "yaml", "log", "htm",
-                                                "html", "xml", "ini",  "toml", "eml", "zip"};
+                                                "html", "xml", "ini",  "toml", "eml", "zip", "epub", "mdx"};
     const auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
     const auto inName = [&](char c) { return isWord(c) || c == '.' || c == '&' || c == '~' || c == '-'; };
     std::vector<std::string> names;

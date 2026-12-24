@@ -288,6 +288,7 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
             "cpp/**",
             "setup.py",
             "src/gaia/gaiacpp_client/**",
+            "src/gaia/utils/document_formats.py",
             "tests/fixtures/fake_gaiacpp.py",
             "src/gaia/daemon/**",
             "src/gaia/ui/sidecar/**",
@@ -392,6 +393,8 @@ def test_native_unit_lane_fails_if_ctest_discovers_nothing():
 
 
 def test_the_benchmark_probe_requires_the_selected_binary():
+    paths = _triggers("build_eval_gaiacpp.yml")["pull_request"]["paths"]
+    assert "src/gaia/utils/document_formats.py" in paths
     job = _job("build_eval_gaiacpp.yml", "smoke")
     step = job["steps"][_running(job, "first_turn_gate")]
     assert step["env"]["GAIA_TEST_REQUIRE_GAIACPP"] == "1"

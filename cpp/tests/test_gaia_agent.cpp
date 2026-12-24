@@ -6282,21 +6282,23 @@ TEST(GaiaAgentTest, DynamicToolsKeepTheListStableAndAllowDiscoveryWithinPolicy) 
 TEST(GaiaAgentTest, DynamicToolsOfferDocumentToolsForAttachedOrNamedDocuments) {
     Workdir w;
     bench::MockLlmServer mock;
-    mock.pushResponses(answer("It is about bicycles."), 2);
+    mock.pushResponses(answer("It is about bicycles."), 3);
+    std::ofstream(w.path / "unrelated.csv") << "quarter,revenue";
+    EXPECT_EQ(GaiaAgent::namedFiles("Check book.epub."), (std::vector<std::string>{"book.epub"}));
     testsupport::EnvGuard mode("GAIA_DYNAMIC_TOOLS");
     mode.set("1");
     auto cfg = cfgFor(mock);
     cfg.nativeToolCalls = NativeToolCalls::Always;
     const auto file = w.path / "book.txt";
     std::ofstream(file) << "This book is about bicycles.";
-    for (bool attached : {false, true}) {
+    for (const std::string request : {"What is the book.pdf about?", "What is book.epub about?", "What is it about?"}) {
         GaiaAgent agent(cfg, optionsFor(w));
-        if (attached) {
+        if (request == "What is it about?") {
             ASSERT_NE(agent.documents(), nullptr);
             ASSERT_GT(agent.documents()->indexFile(file.string()), 0u);
         }
         agent.applyLaunchConfig({"summarize_document"});
-        agent.processQuery(attached ? "What is it about?" : "What is the book.pdf about?");
+        agent.processQuery(request);
         const auto tools = toolNamesIn(json::parse(mock.receivedBodies().back()));
         EXPECT_TRUE(has(tools, "index_document"));
         EXPECT_TRUE(has(tools, "query_documents"));
@@ -9392,7 +9394,7 @@ TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereTo
         EXPECT_NE(why.find("/features"), std::string::npos) << why;
     }
     EXPECT_NE(system.find("Document search is off for this run"), std::string::npos) << system;
-    EXPECT_NE(system.find("3. For PDF, Word (.docx), Excel"), std::string::npos) << "step 3 keeps its place";
+    EXPECT_NE(system.find("3. For PDF, EPUB, Word (.docx), Excel"), std::string::npos) << "step 3 keeps its place";
 }
 
 TEST(GaiaAgentTest, ImageReadingOffLeavesOutAnalyzeImageAndRefusesACallWithWhereToTurnItOn) {
@@ -9460,7 +9462,7 @@ TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 1u);
     const std::string system = systemMessageText(bodies[0]);
-    EXPECT_NE(system.find("3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents"), std::string::npos);
+    EXPECT_NE(system.find("3. For PDF, EPUB, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents"), std::string::npos);
     EXPECT_EQ(system.find("is off for this run"), std::string::npos) << system;
     EXPECT_EQ(agent.toolRegistry().executeTool("no_such_tool", json::object()).value("error", ""),
               "Tool 'no_such_tool' not found");

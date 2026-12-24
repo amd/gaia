@@ -12,7 +12,8 @@
 // PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
 // by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
 // page numbers. Office Open XML files (.docx, .xlsx, .pptx) are read directly from their zip XML
-// parts, with slide numbers for .pptx and sheet headers for .xlsx. Other formats go through
+// parts, with slide numbers for .pptx and sheet headers for .xlsx. EPUB chapters follow the
+// package spine, with one-based chapter numbers. Other formats go through
 // gaia::extractFile (plain text, Markdown, source) or registerExtractor().
 
 #pragma once
