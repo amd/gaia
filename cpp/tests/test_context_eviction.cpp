@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <chrono>
 #include <stdexcept>
 #include <string>
@@ -484,6 +485,201 @@ TEST(ContextEviction, OffSendsEveryResultWhole) {
     const auto last = toolTexts(json::parse(mock.receivedBodies().back())["messages"]);
     ASSERT_EQ(last.size(), 6u);
     for (const auto& t : last) EXPECT_EQ(t.rfind("[evicted:", 0), std::string::npos);
+}
+
+// ---- A hosted model whose cached input is too cheap to clear early ----
+
+TEST(ContextEviction, ResultsStayUntilTheRequestNoLongerFitsThenLeaveInOneBatch) {
+    ContextEvictor evictor(3, 0, 0);
+    // About 1,000 tokens each, the last from the newest step.
+    std::vector<Message> messages = agedResults(evictor, 10, 3600);
+    EXPECT_TRUE(evictor.selectToFit(messages, 11, 24000, 24000).empty());
+    // Down to half the room, 800 tokens freed at a time, the oldest first.
+    EXPECT_EQ(evictor.selectToFit(messages, 11, 14001, 14000), (std::vector<size_t>{0, 1, 2, 3, 4, 5, 6, 7, 8}));
+    EXPECT_EQ(evictor.selectToFit(messages, 11, 10001, 10000).size(), 7u);
+}
+
+TEST(ContextEviction, ANewestStepTooLargeByItselfKeepsItsLastResults) {
+    ContextEvictor evictor(3, 0, 0);
+    std::vector<Message> messages;
+    for (int i = 0; i < 5; ++i) messages.push_back(result("c" + std::to_string(i), std::string(7200, 'z')));
+    // One step's five results: only as many leave as it takes to fit.
+    EXPECT_EQ(evictor.selectToFit(messages, 2, 14000, 11000), (std::vector<size_t>{0, 1}));
+    // The last one stays even when that is not enough, or the step would have shown nothing.
+    EXPECT_EQ(evictor.selectToFit(messages, 2, 90000, 11000), (std::vector<size_t>{0, 1, 2, 3}));
+}
+
+TEST(ContextEviction, TheRoomKeepsTheReplyButNeverLessThanHalfTheWindow) {
+    EXPECT_EQ(requestRoom(32768, 8192), 24576);
+    EXPECT_EQ(requestRoom(32768, 131072), 16384);
+    EXPECT_EQ(requestRoom(32768, 0), 32768);
+}
+
+namespace {
+
+constexpr const char* kCheapCacheModel = "fireworks.deepseek-v4p1-flash";
+
+struct HostedChat {
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    std::vector<int> batches;  // how many results left at each clearing
+    std::vector<json> meter;   // what the context meter was told
+    std::shared_ptr<int> asked = std::make_shared<int>(0);
+    std::unique_ptr<FileAgent> agent;
+
+    // Each reply asks for `perStep` files until `reads` were asked for; usage is counted from the request.
+    HostedChat(int reads, int perStep = 1) {
+        mock.setResponder([asked = asked, reads, perStep](const std::string& body) {
+            json calls = json::array();
+            // After the first request, only the ask for a closing answer ends in a user message.
+            const bool closing = *asked > 0 && json::parse(body)["messages"].back().value("role", "") == "user";
+            for (int i = 0; i < perStep && *asked < reads && !closing; ++i) {
+                const int n = ++*asked;
+                calls.push_back({{"id", "r" + std::to_string(n)},
+                                 {"type", "function"},
+                                 {"function", {{"name", "read_file"}, {"arguments", json{{"n", n}}.dump()}}}});
+            }
+            json message = {{"role", "assistant"}, {"content", calls.empty() ? json("done") : json(nullptr)}};
+            if (!calls.empty()) message["tool_calls"] = calls;
+            return json{{"choices", json::array({{{"message", message}}})},
+                        {"usage", {{"prompt_tokens", estimateTokens(body)}, {"completion_tokens", 20}}}}
+                .dump();
+        });
+        cfg.baseUrl = mock.baseUrl();
+        cfg.modelId = kCheapCacheModel;
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        cfg.contextSize = 16384;
+        cfg.maxSteps = 60;
+        cfg.silentMode = true;
+        cfg.streaming = false;
+        cfg.llmRetries = 0;
+        cfg.maxToolResultChars = 20000;
+    }
+    json ask(const std::string& text) {
+        if (!agent) {
+            agent = std::make_unique<FileAgent>(cfg);
+            agent->initForTest();
+            agent->setContextCallback([this](const json& usage) { meter.push_back(usage); });
+            agent->setStepLogger([this](const json& step) {
+                if (step.value("kind", "") == "context_evict") batches.push_back(step.value("evicted_results", 0));
+            });
+        }
+        *asked = 0;
+        const json r = agent->processQuery(text);
+        EXPECT_NE(r.value("status", ""), "error") << r.dump().substr(0, 1000);
+        return r;
+    }
+    void expectEveryRequestFits(int window) {
+        const auto bodies = mock.receivedBodies();
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            EXPECT_LE(estimateTokens(bodies[i]) + cfg.replyTokenLimit(), window) << "request " << i + 1;
+        }
+    }
+};
+
+}  // namespace
+
+TEST(ContextEviction, ACappedCheapCacheModelClearsLateAndNeverPassesTheCap) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(20);
+    const json r = chat.ask("read every file");
+    chat.expectEveryRequestFits(16384);
+    EXPECT_GT(r.value("cleared_tool_results", 0L), 0);
+    // Late: past the half window where early clearing starts. In batches: not a cache break a step.
+    long largest = 0;
+    for (const std::string& body : chat.mock.receivedBodies()) largest = (std::max)(largest, estimateTokens(body));
+    EXPECT_GT(largest, 16384 / 2);
+    ASSERT_FALSE(chat.batches.empty());
+    EXPECT_LE(chat.batches.size(), 6u);
+    for (const int n : chat.batches) EXPECT_GE(n, 2);
+    ASSERT_FALSE(chat.meter.empty());
+    for (const json& m : chat.meter) {
+        EXPECT_EQ(m.value("window", 0), 16384);
+        EXPECT_LT(m.value("used", 1 << 30), 16384);
+    }
+    for (const Message& m : chat.agent->history()) EXPECT_EQ(m.content.find("[evicted: "), std::string::npos);
+}
+
+TEST(ContextEviction, AnUncappedCheapCacheModelSendsEveryResultWholeWhateverTheEarlyLimits) {
+    CleanEvictionEnv clean;
+    SavedCap none(0);
+    testsupport::setEnv("GAIA_EVICT_THRESHOLD", "100");
+    testsupport::setEnv("GAIA_EVICT_MIN_BATCH", "1");
+    HostedChat chat(20);
+    EXPECT_EQ(chat.ask("read every file").value("cleared_tool_results", -1L), 0);
+    // Each request only adds to the one before, so the whole prefix stays cached.
+    const auto bodies = chat.mock.receivedBodies();
+    for (size_t i = 1; i < bodies.size(); ++i) {
+        const json before = json::parse(bodies[i - 1])["messages"], after = json::parse(bodies[i])["messages"];
+        ASSERT_GT(after.size(), before.size());
+        for (size_t m = 0; m < before.size(); ++m) ASSERT_EQ(before[m], after[m]) << "request " << i + 1;
+    }
+}
+
+TEST(ContextEviction, ACappedStepOfManyLargeResultsStillFits) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(10, 10);
+    (void)chat.ask("read every file at once");
+    chat.expectEveryRequestFits(16384);
+    const auto texts = toolTexts(json::parse(chat.mock.receivedBodies().at(1))["messages"]);
+    ASSERT_EQ(texts.size(), 10u);
+    EXPECT_EQ(texts.front().rfind("[evicted: read_file", 0), 0u) << texts.front().substr(0, 200);
+    EXPECT_NE(texts.back().find(fileText(10)), std::string::npos);
+}
+
+TEST(ContextEviction, ACappedChatWhoseHistoryPassesTheWindowFitsFromItsFirstRequest) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    HostedChat chat(12);
+    (void)chat.ask("read every file");
+    (void)chat.ask("read them again");
+    chat.expectEveryRequestFits(16384);
+}
+
+TEST(ContextEviction, TheClosingAnswerOfACappedTurnFitsToo) {
+    for (int steps = 4; steps <= 7; ++steps) {
+        CleanEvictionEnv clean;
+        SavedCap cap(16384);
+        HostedChat chat(20);
+        chat.cfg.maxSteps = steps;
+        EXPECT_EQ(chat.ask("read every file").value("stop_reason", ""), "step_limit");
+        chat.expectEveryRequestFits(16384);
+    }
+}
+
+TEST(ContextEviction, OffStaysOffOnACappedCheapCacheModel) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    testsupport::setEnv("GAIA_CONTEXT_EVICTION", "off");
+    HostedChat chat(12);
+    EXPECT_EQ(chat.ask("read every file").value("cleared_tool_results", -1L), 0);
+}
+
+// ---- What a stub keeps, and when its stored text stops being true ----
+
+TEST(ContextEviction, ADigestKeepsTheFirstLineNumbersHeadingsAndDeclarations) {
+    const std::string text = "Report part 07\nfiller words only here\n\n  Depot tally: 9387 pallets  \n"
+                             "more filler\n# Totals\ndef load(path):\nplain prose again\n";
+    EXPECT_EQ(resultDigest(text), "Report part 07\nDepot tally: 9387 pallets\n# Totals\ndef load(path):");
+    // A tool's JSON envelope is read through to its text.
+    const std::string wrapped = json{{"content", text + std::string(300, 'z')}, {"lines", 9}}.dump();
+    EXPECT_EQ(resultDigest(wrapped).rfind("Report part 07\nDepot tally: 9387 pallets", 0), 0u);
+    EXPECT_EQ(resultDigest(""), "");
+}
+
+TEST(ContextEviction, ADigestStaysInsideItsBudgetAndSplitsNoCharacter) {
+    std::string text;
+    for (int i = 0; i < 200; ++i) text += "line " + std::to_string(i) + " \xF0\x9F\x91\x8B\xF0\x9F\x91\x8B\n";
+    const std::string digest = resultDigest(text, 120);
+    EXPECT_LE(digest.size(), 124u);
+    EXPECT_EQ(digest.substr(digest.size() - 4), "\n...");
+    std::string longLine = "1";
+    for (int i = 0; i < 100; ++i) longLine += "\xE4\xBD\xA0";  // 3-byte characters across the 160-byte cut
+    const std::string clipped = resultDigest(longLine);
+    EXPECT_LE(clipped.size(), 163u);
+    EXPECT_NO_THROW((void)json(clipped).dump());  // valid UTF-8, or dump() throws
 }
 
 TEST(ContextEviction, TheBatchShareIs15PercentAtEveryWindow) {
