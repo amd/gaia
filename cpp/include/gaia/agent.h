@@ -616,6 +616,13 @@ protected:
         return std::nullopt;
     }
 
+    /// If a correction used tools, check the new work once before accepting
+    /// the revised answer. Uses the existing second review opportunity. A
+    /// note goes to the model only. It is never appended to the user reply.
+    virtual std::optional<std::string> reviewCorrection(const std::string& /*answer*/, size_t /*firstNewCall*/) {
+        return std::nullopt;
+    }
+
     /// What is still untrue in the answer given after a send-back, in words for the
     /// user. It is added under that answer; nullopt adds nothing.
     virtual std::optional<std::string> unresolvedClaims(const std::string& /*answer*/) {

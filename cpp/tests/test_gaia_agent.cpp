@@ -1188,6 +1188,64 @@ TEST(GaiaAgentTest, PythonAssignmentsDoNotDisplaceAnImportOrFreezeAParserDefault
                                    dependency + "\nreconnect()\nremote.connect()\n"));
 }
 
+TEST(GaiaAgentTest, PythonIndentCheckSurvivesSuccessfulEditsSinceTheLastRead) {
+    for (const std::string br : {"\r\n", "\n"}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        const auto file = w.path / "parser.py";
+        const auto name = file.u8string();
+        writeText(file, "import sys" + br + "def main():" + br + "    configure()" + br +
+                        "    return 0" + (br == "\n" ? "" : br));
+        mock.pushResponse(toolCallResponse("file_read", {{"path", name}}));
+        auto change = [&](const std::string& old, const std::string& replacement, const std::string& id) {
+            mock.pushResponse(toolCallResponse("file_edit", {{"path", name}, {"old_string", old},
+                                                            {"new_string", replacement}}, id));
+        };
+        change("import sys", "import sys\nimport os", "imports");
+        change("configure()", "configure(sys.argv)", "args");
+        change("configure(sys.argv)", "value = os.getenv('MODE')\nconfigure(sys.argv, value)", "bad");
+        change("    configure(sys.argv)", "    value = os.getenv('MODE')\n    configure(sys.argv, value)", "fixed");
+        mock.pushResponse(answer("Updated the parser."));
+        auto config = cfgFor(mock);
+        config.maxSteps = 9;
+        GaiaAgent agent(config, optionsFor(w));
+        int approvals = 0;
+        agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+            ++approvals;
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto result = agent.processQuery("Use the environment in parser.py.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 6u) << result.dump();
+        EXPECT_NE(bodies[4].find("unexpectedly indented"), std::string::npos);
+        EXPECT_EQ(approvals, 3);
+        EXPECT_NE(readText(file).find("\n    configure(sys.argv, value)"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, MarkdownAppendWarnsOnceAboutEscapedParagraphsAndLeavesLiteralsAlone) {
+    for (const std::string text : {R"(\n\n## Options\n\nUse the default.)",
+                                   R"(\r\n\r\n## Options\r\n\r\nUse the default.)",
+                                   R"(\n\n## Literal\n\nUse the default.)"}) {
+        const bool literal = text.find("Literal") != std::string::npos;
+        Workdir w;
+        const auto file = w.path / "guide.md";
+        writeText(file, "# Guide\n");
+        bench::MockLlmServer mock;
+        const json append{{"path", file.u8string()}, {"append", true}, {"content", text}};
+        mock.pushResponse(toolCallResponse("file_write", append, "first"));
+        if (!literal) mock.pushResponse(toolCallResponse("file_write", append, "again"));
+        mock.pushResponse(answer("Updated the guide."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        agent.processQuery(literal ? "Append the literal text to guide.md." : "Document the options in guide.md.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), literal ? 2u : 3u);
+        EXPECT_EQ(bodies[1].find("check_markdown") == std::string::npos, literal);
+        EXPECT_EQ(readText(file), "# Guide\n" + text);
+    }
+}
+
 TEST(GaiaAgentTest, PythonMultilineEditsProtectTheFollowingSiblingWithoutReindentingSource) {
     const std::string source = "def start():\r\n    configure()\r\n    run()\r\n";
     const auto check = [&](const std::string& replacement, const std::string& original) {
@@ -1700,9 +1758,10 @@ static void useTestRunner(GaiaAgent& agent, bool refused = false) {
     runner.description = "Report the result of the suite.";
     runner.policy = ToolPolicy::ALLOW;
     runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
-    runner.callback = [refused](const json&) {
+    runner.callback = [refused](const json& args) {
         if (refused) return json{{"status", "error"}, {"executed", false}, {"error", "Test process unavailable"}};
-        return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "1 passed in 0.03s"}, {"stderr", ""}};
+        const auto output = args.value("command", "") == "pytest --version" ? "pytest 8.3.2" : "1 passed in 0.03s";
+        return json{{"status", "success"}, {"exit_code", 0}, {"stdout", output}, {"stderr", ""}};
     };
     agent.toolRegistry().registerTool(std::move(runner));
     agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
@@ -1784,6 +1843,63 @@ TEST(GaiaAgentTest, MissingCoverageDoesNotForbidTestingButAnExplicitRestrictionD
     EXPECT_FALSE(requiresPassingTests(job + " No tests yet, wait for my permission."));
     EXPECT_FALSE(task_checks::asksForTestRepair("Fix the failing tests. No tests yet, wait for my permission."));
     EXPECT_TRUE(task_checks::requestsNewTests("No tests yet. Add a regression test."));
+}
+
+TEST(GaiaAgentTest, TestRepairAfterFirstReviewMustVerifyTheActualChange) {
+    for (bool verify : {true, false}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        const auto path = (w.path / "sort.py").u8string();
+        const json run{{"command", "python -m pytest -q"}};
+        mock.pushResponse(toolCallResponse("bash_execute", run, "before"));
+        mock.pushResponse(answer("I fixed the bug in sort.py. All tests pass."));
+        mock.pushResponse(toolCallResponse("file_write", {{"path", path}, {"content", "def sort(x): return sorted(x)\n"}}));
+        mock.pushResponse(answer("The test suite now passes successfully."));
+        if (verify) mock.pushResponse(toolCallResponse("bash_execute", run, "after"));
+        mock.pushResponse(answer(verify ? "The suite passed after the repair." : "The edit is unverified."));
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 9;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        GaiaAgent agent(cfg, options);
+        useTestRunner(agent);
+        const auto result = agent.processQuery("The tests failed in CI. Find out why and fix the bug in sort.py.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), verify ? 6u : 5u) << result.dump();
+        const auto note = json::parse(bodies[4])["messages"].back().dump();
+        EXPECT_NE(note.find("before the last change"), std::string::npos) << note;
+        EXPECT_EQ(note.find("called no tool"), std::string::npos);
+        EXPECT_EQ(result["result"], verify ? "The suite passed after the repair." : "The edit is unverified.");
+    }
+}
+
+TEST(GaiaAgentTest, TestRepairAfterReviewRespectsSuiteScopeEvenWithoutAPassClaim) {
+    for (const std::string probe : {"pytest --version", "pytest tests/test_one.py", "pytest -q"}) {
+        const bool whole = probe == "pytest -q";
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}}, "before"));
+        mock.pushResponse(answer("I fixed the bug in sort.py. All tests pass."));
+        mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "sort.py").u8string()},
+                                                          {"content", "def sort(x): return sorted(x)\n"}}));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", probe}}, "probe"));
+        mock.pushResponse(answer("Updated sort.py."));
+        if (!whole) mock.pushResponse(answer("The change still needs a full test run."));
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 9;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        GaiaAgent agent(cfg, options);
+        useTestRunner(agent);
+        const auto result = agent.processQuery("Fix the bug in sort.py. Keep the suite green.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), whole ? 5u : 6u) << probe << result.dump();
+        if (!whole) {
+            // A step-budget reminder can follow the correction in the same request.
+            const auto messages = json::parse(bodies[5])["messages"].dump();
+            EXPECT_NE(messages.find("Run the suite after the edit"), std::string::npos) << probe;
+        }
+    }
 }
 
 TEST(GaiaAgentTest, RequestedPassingSuiteNeedsARunAfterEditingEvenWithoutAPassClaim) {

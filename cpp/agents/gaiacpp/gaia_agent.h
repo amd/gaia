@@ -374,6 +374,7 @@ protected:
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
     std::optional<std::string> reviewFinalAnswer(const std::string& answer) override;
+    std::optional<std::string> reviewCorrection(const std::string& answer, size_t firstNewCall) override;
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
@@ -736,6 +737,14 @@ private:
                                                   const std::string& scratchDir);
     /// unsupportedTestClaim() for this turn, without "no tests were run" on a turn with no code in it.
     std::optional<TestClaimGap> turnTestClaimGap(const std::string& answer, const std::vector<CallSeen>& calls) const;
+
+    struct TestReview {
+        std::optional<TestClaimGap> claim;
+        bool requireRun;
+        std::optional<TestClaimGap> gap;
+    };
+    TestReview testReview(const std::string& answer, const std::vector<CallSeen>& seen) const;
+    bool correctionWasDeclined();
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;

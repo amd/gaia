@@ -5248,6 +5248,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     bool answerReviewed = false;
     bool answerSentBack = false;
+    size_t callsAtReview = 0;
     bool strandedCallSentBack = false;
     bool claimPushed = false;
     // One chance for the agent to send a final answer back (reviewFinalAnswer), and one
@@ -5282,22 +5283,29 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (answerReviewed) {
             if (!answerSentBack || claimPushed) return std::nullopt;
             claimPushed = true;
-            const std::optional<std::string> still =
-                checked("unresolvedClaims", [&] { return unresolvedClaims(answer); });
+            const bool acted = turnToolCalls_.size() > callsAtReview;
+            auto still = checked("unresolvedClaims", [&] { return unresolvedClaims(answer); });
+            if (still && !still->empty()) {
+                *still += acted ? " Check the remaining issue, then give your whole answer again."
+                                : " Your last reply said it was done but called no tool, so nothing changed. "
+                                  "Call the tool that does it now (file_write saves a file), then give your "
+                                  "whole answer again.";
+            } else if (acted) {
+                still = checked("reviewCorrection", [&] { return reviewCorrection(answer, callsAtReview); });
+            }
             if (!still || still->empty()) return std::nullopt;
             if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *still}});
             console_->printAnswerRetracted("Answer sent back: " + *still);
             Message m;
             m.role = MessageRole::USER;
-            m.content = "[Not done yet] " + *still +
-                        " Your last reply said it was done but called no tool, so nothing changed. Call the tool "
-                        "that does it now (file_write saves a file), then give your whole answer again.";
+            m.content = "[Not done yet] " + *still;
             return m;
         }
         answerReviewed = true;
         std::optional<std::string> note = checked("reviewFinalAnswer", [&] { return reviewFinalAnswer(answer); });
         if (!note) return std::nullopt;
         answerSentBack = true;
+        callsAtReview = turnToolCalls_.size();
         if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", *note}});
         console_->printAnswerRetracted("Answer sent back: " + *note);
         Message m;

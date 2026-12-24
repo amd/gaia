@@ -720,6 +720,56 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+// Advisory checks run before permission prompts. Reconstruct only a complete
+// read and a short run of successful edits, never open the path here. The
+// post-edit hash also detects transformations we cannot replay (e.g. mixed
+// line endings). The tool still enforces file divergence at execution time.
+template <class Calls>
+std::string knownSource(const Calls& calls, const json& path) {
+    std::vector<const json*> edits;
+    json latest;
+    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+        if (!it->succeeded || !it->args.contains("path") || it->args["path"] != path) continue;
+        if (it->name == "file_write") return {};
+        if (it->name == "file_edit") {
+            if (edits.size() == 8) return {};
+            if (edits.empty()) latest = parseBoundedJsonOrDiscarded(it->output);
+            edits.push_back(&it->args);
+            continue;
+        }
+        if (it->name != "file_read") continue;
+        const auto saved = parseBoundedJsonOrDiscarded(it->output);
+        if (it->args.contains("start_line") || it->args.contains("end_line") ||
+            !saved.contains("content") || !saved["content"].is_string() ||
+            !saved.contains("truncated") || saved["truncated"] != false) return {};
+        auto source = saved["content"].template get<std::string>();
+        if (edits.empty()) return source;
+        if (!latest.contains("content_hash") || !latest["content_hash"].is_string()) return {};
+        for (auto edit = edits.rbegin(); edit != edits.rend(); ++edit) {
+            const auto& args = **edit;
+            if (!args.contains("old_string") || !args["old_string"].is_string() ||
+                !args.contains("new_string") || !args["new_string"].is_string()) return {};
+            const auto& before = args["old_string"].get_ref<const std::string&>();
+            const auto& after = args["new_string"].get_ref<const std::string&>();
+            const auto pos = source.find(before);
+            if (before.empty() || pos == std::string::npos || after.size() + source.size() > 65536) return {};
+            source.replace(pos, before.size(), after);
+        }
+        // file_read normalizes CRLF and omits the final line break.
+        const bool crlf = latest.contains("line_endings") && latest["line_endings"] == "crlf";
+        std::string raw;
+        for (char c : source) {
+            if (c == '\n' && crlf) raw += '\r';
+            raw += c;
+        }
+        if (FileStateTracker::hashContent(raw).substr(0, 12) == latest["content_hash"]) return source;
+        if (FileStateTracker::hashContent(raw + (crlf ? "\r\n" : "\n")).substr(0, 12) == latest["content_hash"])
+            return source + '\n';
+        return {};
+    }
+    return {};
+}
+
 // Each file's size and write time, so a server turned on or off shows as a change.
 std::string fileStamps(const std::vector<std::string>& paths) {
     std::string out;
@@ -1609,6 +1659,30 @@ void GaiaAgent::registerTools() {
                 }
             }
         }
+        // A double-escaped Markdown append writes a single line of backslashes.
+        // Ask once. Never unescape content or reinterpret a literal example.
+        if (tool.name == "file_write" && args.contains("append") && args["append"] == true &&
+            args.contains("path") && args["path"].is_string() && args.contains("content") &&
+            args["content"].is_string() &&
+            detail::endsWith(detail::lowerAscii(args["path"].get_ref<const std::string&>()), ".md")) {
+            const auto& text = args["content"].get_ref<const std::string&>();
+            static const std::regex heading(R"(^(?:\\r)?\\n(?:(?:\\r)?\\n)?#{1,6} [^\\\r\n]{1,160}(?:\\r)?\\n)");
+            static const std::regex literal(R"(\b(?:literal(?:ly)?|exact(?:ly)?|verbatim|escapes?|escaped|sample)\b)",
+                                            std::regex::icase);
+            const auto& calls = turnToolCalls();
+            if (text.find('\n') == std::string::npos && std::regex_search(text, heading) &&
+                turnRequest().size() <= 4096 && !std::regex_search(turnRequest(), literal) &&
+                std::none_of(calls.begin(), calls.end(), [&](const auto& prior) {
+                    return prior.name == tool.name && prior.args == args && !prior.succeeded &&
+                           prior.output.find("check_markdown") != std::string::npos;
+                })) {
+                return json{{"status", "error"}, {"executed", false}, {"reason", "check_markdown"},
+                            {"error", "Nothing was appended. The heading and paragraphs would be on a single "
+                                      "line with literal backslashes. Use actual line breaks in the Markdown. "
+                                      "Repeat the same text only if those backslashes are intentional."}};
+            }
+        }
+
         if (tool.name == "file_edit" && needsReproduction(true)) {
             return json{{"status", "denied"}, {"declined_by", "agent"}, {"executed", false},
                         {"error", "No edit was made. Reproduce the failing test before changing code. Run "
@@ -1632,24 +1706,12 @@ void GaiaAgent::registerTools() {
                                           "Test its current behavior. If it returns a status code, assert the "
                                           "return value directly. Changing it to exit would break callers."}};
                 }
-                // Reuse the most recent matching read. Never open a path
-                // before the workspace and confirmation checks below.
                 const auto& calls = turnToolCalls();
                 std::string source;
                 if (!write && (body->get_ref<const std::string&>().find('\n') != std::string::npos ||
                                old->get_ref<const std::string&>().find("return ") != std::string::npos ||
                                task_checks::onlyPythonImports(old->get_ref<const std::string&>()))) {
-                    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
-                        if (!it->succeeded || !it->args.contains("path") || it->args["path"] != args["path"]) continue;
-                        if (it->name == "file_write" || it->name == "file_edit") break;
-                        if (it->name != "file_read") continue;
-                        const auto saved = json::parse(it->output, nullptr, false);
-                        if (!it->args.contains("start_line") && !it->args.contains("end_line") &&
-                            saved.contains("content") && saved["content"].is_string() &&
-                            saved.contains("truncated") && saved["truncated"] == false)
-                            source = saved["content"].get<std::string>();
-                        break;
-                    }
+                    source = knownSource(calls, args["path"]);
                 }
                 const bool repeated = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
                     return prior.name == tool.name && !prior.succeeded && prior.args == args &&
@@ -10273,6 +10335,53 @@ bool GaiaAgent::editInvalidatesTestRun(const std::string& path) const {
     return priorTests(turnToolCalls()) == PriorTests::Ran;
 }
 
+bool GaiaAgent::correctionWasDeclined() {
+    // A correction can ask for the same action again. A refusal or an unanswered
+    // card ends that attempt, even when the requested output is still missing.
+    for (const auto& call : turnToolCalls()) {
+        if (call.succeeded) continue;
+        if (toolRegistry().wasDeclined(call.name, call.args)) return true;
+        const auto result = parseBoundedJsonOrDiscarded(call.output);
+        if (result.is_object() && result.contains("not_executed") && result["not_executed"] == true) {
+            return true;
+        }
+    }
+    return false;
+}
+
+GaiaAgent::TestReview GaiaAgent::testReview(const std::string& answer, const std::vector<CallSeen>& seen) const {
+    const auto testClaim = turnTestClaimGap(answer, seen);
+    const bool requireRun = suggestTestRun() && task_checks::requiresPassingTests(turnRequest()) &&
+                            !asksForNoAction(turnRequest()) && std::any_of(seen.begin(), seen.end(), changesCode);
+    auto gap = testClaim;
+    if (requireRun && !gap) {
+        static const std::regex whole(R"(\b(?:suite|(?:all|every|full|entire|whole)\s+(?:the\s+)?tests?)\b)",
+                                      std::regex::icase);
+        gap = testRunGap(seen, {}, {}, std::regex_search(turnRequest(), whole), scratchDir_);
+    }
+    return {testClaim, requireRun, gap};
+}
+
+std::optional<std::string> GaiaAgent::reviewCorrection(const std::string& answer, size_t firstNewCall) {
+    // The original answer may have claimed a fix before making the edit.
+    // Apply the same evidence and scope rules to the correction, even when
+    // the revised answer no longer mentions explicitly requested tests.
+    const auto& calls = turnToolCalls();
+    if (!suggestTestRun() || asksForNoAction(turnRequest()) ||
+        !(task_checks::requiresPassingTests(turnRequest()) || task_checks::asksForTestRepair(turnRequest())) ||
+        correctionWasDeclined() || priorTests(calls) == PriorTests::Interrupted) return {};
+    std::vector<CallSeen> seen;
+    for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    if (firstNewCall >= seen.size() ||
+        std::none_of(seen.begin() + firstNewCall, seen.end(), changesCode)) return {};
+    if (const auto gap = testReview(reviewedPart(answer), seen).gap) {
+        return "The correction still needs verification because " + gap->reason +
+               ". Run the suite after the edit and check its result. If blocked, say the change "
+               "is unverified. Give the complete answer again.";
+    }
+    return {};
+}
+
 std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bool factsOnly) {
     std::error_code ec;
     std::vector<fs::path> roots;
@@ -10282,16 +10391,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     const auto& calls = turnToolCalls();
 
-    // A correction can ask for the same action again. A refusal or an unanswered
-    // card ends that attempt, even when the requested output is still missing.
-    for (const auto& call : calls) {
-        if (call.succeeded) continue;
-        if (toolRegistry().wasDeclined(call.name, call.args)) return std::nullopt;
-        const auto result = parseBoundedJsonOrDiscarded(call.output);
-        if (result.is_object() && result.contains("not_executed") && result["not_executed"] == true) {
-            return std::nullopt;
-        }
-    }
+    if (correctionWasDeclined()) return std::nullopt;
 
     auto native = [](std::string p) {
 #ifndef _WIN32
@@ -10486,15 +10586,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
 
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
-    const auto testClaim = turnTestClaimGap(answer, seen);
-    const bool requireRun = suggestTestRun() && task_checks::requiresPassingTests(turnRequest()) &&
-                            !asksForNoAction(turnRequest()) && std::any_of(seen.begin(), seen.end(), changesCode);
-    auto gap = testClaim;
-    if (requireRun && !gap) {
-        static const std::regex whole(R"(\b(?:suite|(?:all|every|full|entire|whole)\s+(?:the\s+)?tests?)\b)",
-                                      std::regex::icase);
-        gap = testRunGap(seen, {}, {}, std::regex_search(turnRequest(), whole), scratchDir_);
-    }
+    const auto [testClaim, requireRun, gap] = testReview(answer, seen);
     const auto pending = task_checks::requestsSuiteRun(turnRequest()) ? pendingTest(seen) : std::nullopt;
     if (gap && pending) {
         notes.push_back("The suite timed out. Do not retry it. Remove the unsupported pass claim. "

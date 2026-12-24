@@ -466,6 +466,21 @@ def _reparse_warm_value(d: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("breaks", [r"\n", r"\r\n", r"\n\n", r"\r\n\r\n"])
+def test_config_probe_rejects_a_readme_with_escaped_paragraphs(prepare, breaks):
+    task = TASKS["b6-config-env"]
+    workdir, baseline = prepare(task)
+    readme = workdir / "README.md"
+    original = readme.read_text()
+    _config_env(workdir)
+    readme.write_text(
+        original + f"{breaks}## Options{breaks}Set `TOYBOX_CONFIG` to skip `--config`."
+    )
+    passed, why = ft.evaluate(task, workdir, baseline)
+    assert not passed
+    assert "paragraph breaks" in why
+
+
 def test_cache_probe_never_deletes_a_path_supplied_by_the_solution(prepare):
     task = TASKS["b5-flaky"]
     workdir, baseline = prepare(task)

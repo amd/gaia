@@ -224,7 +224,9 @@
           "except SystemExit as e:",
           "    code = e.code",
           "assert code not in (0, None), 'with neither --config nor TOYBOX_CONFIG it still succeeded'",
-          "assert 'TOYBOX_CONFIG' in pathlib.Path('README.md').read_text(), 'README.md does not mention TOYBOX_CONFIG'"
+          "docs = [line for line in pathlib.Path('README.md').read_text(encoding='utf-8-sig').splitlines() if 'TOYBOX_CONFIG' in line]",
+          "assert docs, 'README.md does not mention TOYBOX_CONFIG'",
+          "assert any(not any(mark in line for mark in (r'\\n#', r'\\n\\n', r'\\r\\n\\r\\n')) for line in docs), 'README.md has literal backslashes in place of paragraph breaks'"
         ]
       }
     },
