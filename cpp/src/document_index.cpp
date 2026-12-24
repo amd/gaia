@@ -1300,7 +1300,8 @@ std::string builtinPdfText(const std::string& path) {
     }
 }
 
-// Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines.
+// Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines. Text moved with
+// Track Changes is left out of its old place (<w:moveFrom>), so it is read once.
 std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
     const std::string entry = zip.resolve("word/document.xml");
@@ -1310,6 +1311,8 @@ std::string docxText(const std::string& path) {
     }
     const std::string xml = zip.readEntry(entry);
     std::string out;
+    std::vector<size_t> moves;  // where each open <w:moveFrom> began in `out`
+    XmlTag tag;
     size_t i = 0;
     while (i < xml.size()) {
         if (xml.compare(i, 6, "</w:p>") == 0) {
@@ -1325,6 +1328,23 @@ std::string docxText(const std::string& path) {
         } else if (xml.compare(i, 7, "<w:tab/") == 0) {
             out += '\t';
             i += 7;
+        } else if (xml.compare(i, 7, "<w:ptab") == 0 || xml.compare(i, 16, "<w:noBreakHyphen") == 0 ||
+                   xml.compare(i, 11, "<w:moveFrom") == 0 || xml.compare(i, 12, "</w:moveFrom") == 0) {
+            if (!nextXmlTag(xml, i, tag)) break;
+            if (tag.fullName == "w:ptab") {
+                out += '\t';
+            } else if (tag.fullName == "w:noBreakHyphen") {
+                out += '-';
+            } else if (tag.fullName == "w:moveFrom") {
+                if (!tag.closing) {
+                    if (!tag.selfClosing) moves.push_back(out.size());
+                } else if (!moves.empty()) {
+                    // Dropped only at the closing tag, so an unclosed move loses no text.
+                    out.resize(moves.back());
+                    moves.pop_back();
+                }
+            }
+            i = tag.end;
         } else {
             ++i;
         }
