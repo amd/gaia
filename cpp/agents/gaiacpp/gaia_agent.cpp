@@ -1504,6 +1504,21 @@ void GaiaAgent::registerTools() {
                 }
             }
         }
+        if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
+            task_checks::commentedPythonStatements(turnRequest(), args["command"].get_ref<const std::string&>())) {
+            const auto& calls = turnToolCalls();
+            const bool warned = std::any_of(calls.begin(), calls.end(), [&](const auto& prior) {
+                return prior.name == tool.name && !prior.succeeded && prior.args.contains("command") &&
+                       prior.args["command"] == args["command"] &&
+                       prior.output.find("check_python_comment") != std::string::npos;
+            });
+            if (!warned) {
+                return json{{"status", "error"}, {"executed", false}, {"reason", "check_python_comment"},
+                            {"error", "Nothing ran. In a one-line python -c command, # comments out every remaining "
+                                      "statement, including output. Retry without comments or use a multiline script. "
+                                      "Check the actual output."}};
+            }
+        }
         if (tool.name == "file_edit" && needsReproduction(true)) {
             return json{{"status", "denied"}, {"declined_by", "agent"}, {"executed", false},
                         {"error", "No edit was made. Reproduce the failing test before changing code. Run "
@@ -1518,7 +1533,7 @@ void GaiaAgent::registerTools() {
             const auto body = args.find(write ? "content" : "new_string");
             const auto old = args.find("old_string");
             if (body != args.end() && body->is_string() &&
-                (write ? !args.contains("append") || args["append"] == false : old != args.end() && old->is_string())) {
+                (write || (old != args.end() && old->is_string()))) {
                 // Reuse the most recent matching read. Never open a path
                 // before the workspace and confirmation checks below.
                 const auto& calls = turnToolCalls();
@@ -2367,12 +2382,14 @@ Answer any question about your provider, model, or whether you are local or clou
 
 ## How to work
 1. Look before you answer. )" + lookStep + R"(Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
-           (tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")
+           (!options_.webOff && !(options_.internetOff && options_.internetOff->load()) &&
+            tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")
                 ? std::string(" If the request gives a web link, open it with web_fetch first: don't search for it on "
                               "disk or fetch it with curl or another shell command.") +
-                  (tools().hasTool("bash_execute") && tools().isEnabled("bash_execute")
-                       ? " For a GitHub issue or PR named by number and repository without a link, read it first "
-                         "with gh issue view NUMBER --repo OWNER/REPO or gh pr view. If you can't read it, "
+                  (canCheckGitHub()
+                       ? " Only when the user permits online lookup, read a GitHub issue or PR named by number "
+                         "and repository without a link with gh issue view NUMBER --repo OWNER/REPO or gh pr view. "
+                         "If you can't read it, "
                          "ask for the text instead of guessing. A draft stays in chat."
                        : "") +
                   (tools().hasTool("download_file") && tools().isEnabled("download_file")
@@ -3028,7 +3045,9 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
         result["exit_code"].is_number_integer() && result["exit_code"] != 0 &&
         args.is_object() && args.contains("command") && args["command"].is_string()) {
-        if (auto hint = task_checks::cliRetryHint(args["command"].get_ref<const std::string&>())) {
+        if (auto hint = task_checks::cliRetryHint(args["command"].get_ref<const std::string&>(),
+                                                result["exit_code"].get<int>(), suggestTestRun() ? turnRequest() : "",
+                                                canCheckGitHub())) {
             result["hint"] = *hint;
         }
     }
@@ -3461,7 +3480,7 @@ std::string GaiaAgent::turnContext() const {
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     if (turnRequest().size() <= 4096 && !asksForNoAction(turnRequest())) {
-        context += task_checks::guidance(turnRequest(), suggestTestRun());
+        context += task_checks::guidance(turnRequest(), suggestTestRun(), canCheckGitHub());
     }
     // So the model doesn't tell the user a server they set up doesn't exist.
     if (!mcpNotice_.empty()) {
@@ -9509,6 +9528,16 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output});
     return announcedStepNote(reviewedPart(answer), seen);
+}
+
+bool GaiaAgent::canCheckGitHub() const {
+    if (options_.webOff || !options_.webTools || (options_.internetOff && options_.internetOff->load())) return false;
+    const auto listed = [this](const char* name) { return featureAvailable(name) && tools().isListed(name); };
+    if (!listed("bash_execute") || !featureAvailable("check_cli_setup")) return false;
+    if (tools().isListed("check_cli_setup")) return true;
+    // On-demand tools remain callable through the registry's dispatcher.
+    return listed("call_tool") && listed("search_tools") &&
+           std::find(heldBackTools_.begin(), heldBackTools_.end(), "check_cli_setup") != heldBackTools_.end();
 }
 
 bool GaiaAgent::suggestTestRun() const {

@@ -69,6 +69,15 @@ std::optional<int> weekday(const std::string& date) {
     return stamp.tm_wday;
 }
 
+bool networkRestricted(const std::string& text) {
+    static const std::regex restrictedNetwork(
+        R"(\b(?:offline|locally|local[ -]only|local (?:files?|tracker)|on disk|without (?:connecting|browsing))\b)"
+        R"(|\b(?:no|never|skip|avoid|without|do not|don(?:'|\xE2\x80\x99)?t|must not|cannot|can(?:'|\xE2\x80\x99)?t)\b)"
+        R"([^\n]{0,64}\b(?:github|gh|network|web|internet|online|remote|external|browsing|urls?|connect\w*)\b)"
+        R"(|\b(?:internet|network|github|web)\b[ -](?:is )?(?:off|disabled|unavailable|forbidden)\b)");
+    return std::regex_search(text, restrictedNetwork);
+}
+
 bool noRun(const std::string& request) {
     static const std::regex restricted(
         R"(\b(?:no|never|skip|avoid|without|do not|don(?:'|\xE2\x80\x99)?t|must not|cannot|can(?:'|\xE2\x80\x99)?t)\b.{0,36})"
@@ -178,6 +187,37 @@ bool movedReturnIntoBlock(const std::string& before, const std::string& change) 
     return deeperReturn;
 }
 
+// A fix at the last return can accidentally append a second copy of
+// the branch immediately above it. Require both an identical condition
+// and a repeated call, with no intervening statement at this level.
+bool repeatsBranch(const std::string& source, const std::string& before, const std::string& change) {
+    if (source.empty() || before.size() > 256 || before.find('\n') != std::string::npos ||
+        !detail::startsWith(detail::trimAllSpace(before), "return ")) return false;
+    const auto end = change.find('\n');
+    if (end == std::string::npos || end > 256 || !detail::endsWith(detail::trimAllSpace(change), detail::trimAllSpace(before)))
+        return false;
+    const auto header = change.substr(0, end);
+    const auto depth = header.find_first_not_of(" \t");
+    if (depth == std::string::npos || header.compare(depth, 3, "if ") != 0 ||
+        !detail::endsWith(detail::trimAllSpace(header), ":") || before.find_first_not_of(" \t") != depth) return false;
+    const auto at = source.find(before);
+    if (at == std::string::npos || at == 0 || source[at - 1] != '\n' ||
+        source.find(before, at + 1) != std::string::npos) return false;
+    const auto start = source.rfind(header + "\n", at);
+    if (start == std::string::npos || at - start > 8192 || (start && source[start - 1] != '\n')) return false;
+    std::istringstream lines(source.substr(start + end + 1, at - start - end - 1));
+    std::string line;
+    bool repeated = false;
+    while (std::getline(lines, line)) {
+        const auto pos = line.find_first_not_of(" \t\r");
+        if (pos == std::string::npos || line[pos] == '#') continue;
+        if (pos <= depth) return false;
+        if (line.find('(') != std::string::npos && change.find("\n" + line + "\n") != std::string::npos)
+            repeated = true;
+    }
+    return repeated;
+}
+
 // A substring edit inherits whitespace before old_string only on its first
 // line. If the last statement escapes the block, the unchanged sibling
 // following it becomes an unexpected indent. Leave ambiguous matches and
@@ -208,7 +248,7 @@ bool losesLineIndent(const std::string& source, const std::string& before, const
 }  // namespace
 
 std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
-                                             const std::string& change, bool wholeFile, const std::string& scratchName,
+                                             const std::string& change, bool fileWrite, const std::string& scratchName,
                                              const std::string& source) {
     if (request.empty() || request.size() > 4096 || change.empty() || change.size() > 65536) return {};
     // Do not interpret Python string contents. These patterns occur at the
@@ -221,13 +261,18 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
     const auto first = change.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) return {};
     static const std::regex indentation(R"(\b(?:re-?)?indent(?:s|ed|ing|ation|ationerror)?\b)", std::regex::icase);
-    if (!wholeFile && losesLineIndent(source, before, change) && !std::regex_search(request, literal) &&
+    if (!fileWrite && losesLineIndent(source, before, change) && !std::regex_search(request, literal) &&
         !std::regex_search(request, indentation)) {
         return "Only the first replacement line inherits the spaces before old_string. The last line would "
                "leave its block and the next unchanged line would be unexpectedly indented. Include the "
                "original leading whitespace in old_string and indent every replacement line inside the block.";
     }
-    if (!wholeFile && !source.empty() && before.size() <= 128 && change.size() <= 128 &&
+    if (!fileWrite && repeatsBranch(source, before, change) && !std::regex_search(request, literal)) {
+        return "The previous branch already tests this condition and does the same work. This would run "
+               "the call twice. Update the existing branch or return the value it already stored, leaving "
+               "the other path intact.";
+    }
+    if (!fileWrite && !source.empty() && before.size() <= 128 && change.size() <= 128 &&
         !std::regex_search(request, literal)) {
         // Adding a dependency sometimes replaces the adjacent import, even
         // though the module is still in use. A deliberate migration can
@@ -256,12 +301,12 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
             return "This would hardcode the agent's temporary scratch directory into the program. It disappears "
                    "after this session. Preserve the project's portable paths and check the failing assertion.";
         }
-        if (!wholeFile && movedReturnIntoBlock(before, change) && !std::regex_search(request, indentation)) {
+        if (!fileWrite && movedReturnIntoBlock(before, change) && !std::regex_search(request, indentation)) {
             return "The last return moved to a deeper indentation. When that branch is skipped the function may "
                    "now return None. Keep a return at the original indentation and check both paths.";
         }
     }
-    if (!wholeFile && before.size() <= 16384 && requestsNewTests(request)) {
+    if (!fileWrite && before.size() <= 16384 && requestsNewTests(request)) {
         static const std::regex replace(R"(\b(?:replace|remove|delete|rename|rewrite|refactor)\b.{0,36}\btest)",
                                         std::regex::icase);
         const auto testNames = [](const std::string& source) {
@@ -284,8 +329,8 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
             }
         }
     }
-    const bool escapedDocstring = wholeFile && change.compare(first, 6, "\\\"\\\"\\\"") == 0;
-    if ((escapedDocstring || ((wholeFile || std::regex_search(before.substr(0, 128), definition)) &&
+    const bool escapedDocstring = fileWrite && change.compare(first, 6, "\\\"\\\"\\\"") == 0;
+    if ((escapedDocstring || ((fileWrite || std::regex_search(before.substr(0, 128), definition)) &&
                               std::regex_search(change.substr(0, 128), escapedDefinition))) &&
         !std::regex_search(request, literal)) {
         return "The proposed Python starts with a literal backslash outside a string. The text is double-escaped. "
@@ -294,10 +339,57 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
     return {};
 }
 
-std::optional<std::string> cliRetryHint(const std::string& command) {
-    if (command.size() > 4096) return {};
+bool commentedPythonStatements(const std::string& request, const std::string& command) {
+    // Only a single, simple quoted -c invocation. Leave shell composition,
+    // multiline programs and commands specified by the user alone.
+    if (command.size() > 16384 || command.find('#') == std::string::npos ||
+        command.find_first_of("\r\n") != std::string::npos || request.size() > 4096) return false;
+    static const std::regex prefix(
+        R"(^[ \t]{0,64}(?:python[0-9.]{0,8}|py)(?:\.exe)?[ \t]{1,16}-c[ \t]{1,16}["'])", std::regex::icase);
+    std::smatch match;
+    if (!std::regex_search(command, match, prefix)) return false;
+    const auto begin = static_cast<size_t>(match.length());
+    const char outer = command[begin - 1];
+    const auto end = command.find_last_not_of(" \t");
+    if (command.find(outer, begin) != end || end <= begin || command[end] != outer) return false;
+    const auto code = command.substr(begin, end - begin);
+    static const std::regex literal(R"(\b(?:verbatim|literal(?:ly)?|exact(?:ly)?|commented[ -]out)\b)",
+                                    std::regex::icase);
+    if (outer == '"' && code.find_first_of("$`") != std::string::npos) return false;
+    if (request.find(code) != std::string::npos || std::regex_search(request, literal)) return false;
+    char quote = 0;
+    for (size_t i = 0; i < code.size(); ++i) {
+        if (quote) {
+            if (code[i] == '\\') ++i;
+            else if (code[i] == quote) quote = 0;
+        } else if (code[i] == '"' || code[i] == '\'') {
+            quote = code[i];
+        } else if (code[i] == '#') {
+            const auto prev = i ? code.find_last_not_of(" \t", i - 1) : std::string::npos;
+            if (prev != std::string::npos && code[prev] != ';') return false;
+            // Require another statement after a separator, not a trailing note.
+            static const std::regex statement(R"(;[ \t]{0,32}[a-zA-Z_][\w.]{0,128}[ \t]{0,16}(?:\(|=[^=]))");
+            return std::regex_search(code.cbegin() + i, code.cend(), statement);
+        }
+    }
+    return false;
+}
+
+std::optional<std::string> cliRetryHint(const std::string& command, int exitCode, const std::string& request,
+                                        bool canCheckGitHub) {
+    if (command.size() > 4096 || !exitCode || request.empty() || request.size() > 4096 || noRun(request)) return {};
+    if (exitCode == 5) {
+        static const std::regex discover(
+            R"(^[ \t]{0,64}(?:python[0-9.]*|py)(?:\.exe)?[ \t]+-m[ \t]+unittest(?:[ \t]+discover)?(?:[ \t]|$))",
+            std::regex::icase);
+        if (std::regex_search(command, discover)) {
+            return "unittest found no tests. Read the project's test configuration or a test file. For top-level "
+                   "def test_* functions, run python -m pytest -q from the project root. No runner script is needed.";
+        }
+    }
+    if (!canCheckGitHub || networkRestricted(detail::lowerAscii(request))) return {};
     static const std::regex labels(R"(^[ \t]{0,64}gh(?:\.exe)?[ \t]+label[ \t]+([^\s]+))", std::regex::icase);
-    static const std::regex setup(R"(^[ \t]{0,64}(?:gh[ \t]+)?check_cli_setup\b)", std::regex::icase);
+    static const std::regex setup(R"(^[ \t]{0,64}(?:gh(?:\.exe)?[ \t]+(?:triage[ \t]+)?)?check_cli_setup\b)", std::regex::icase);
     std::smatch match;
     if (std::regex_search(command, match, labels)) {
         const auto subcommand = detail::lowerAscii(match[1].str());
@@ -308,7 +400,8 @@ std::optional<std::string> cliRetryHint(const std::string& command) {
                "Only change labels the user requested.";
     }
     if (std::regex_search(command, setup)) {
-        return "check_cli_setup is a GAIA tool. Call it directly with the CLI name, not as a shell command.";
+        return "This command did not check the CLI. Call the check_cli_setup tool directly with the binary "
+               "parameter (for GitHub: {\"binary\":\"gh\"}). A shell syntax error says nothing about sign-in.";
     }
     return {};
 }
@@ -365,14 +458,15 @@ bool reviewInspection(const std::string& command, bool posix, const std::string&
     return command.size() <= 2048 && std::regex_match(command, inspect);
 }
 
-std::string guidance(const std::string& request, bool canRun) {
+std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub) {
     if (request.size() > 4096) return {};
     std::string note;
     const bool execute = canRun && !noRun(request);
     if (const auto start = requestedStart(request)) {
         note = "\n" + weekRule(*start);
         if (execute) {
-            note += " Verify the weekday of the saved dates. If the dates are wrong, "
+            note += " Compute the table from the input. Omit inline comments in python -c. "
+                    "Verify the weekday of the saved dates. If the dates are wrong, "
                     "correct the same script, rerun it and read the saved table.";
         }
     }
@@ -400,7 +494,19 @@ std::string guidance(const std::string& request, bool canRun) {
                 "and separate it from pre-existing limitations. If validation changes, identify any newly accepted "
                 "invalid input and explain whether it violates the contract before recommending approval.";
     }
-    if (execute && text.find("label") != std::string::npos && text.find("issue") != std::string::npos &&
+    static const std::regex issueNumber(R"(\bissue[ \t]{0,8}#\d+\b)");
+    static const std::regex repository(
+        R"((?:^|\b(?:in|on|for|repo|repository) )`?[a-z0-9][a-z0-9-]{0,38}/[a-z0-9_][a-z0-9_-]{0,99}(?:`?[.,:!?]?(?:\s|$)))");
+    const bool github = execute && canCheckGitHub && !networkRestricted(text);
+    if (github && std::regex_search(text, issueNumber) &&
+        (text.find("github") != std::string::npos ||
+         (text.find("draft") != std::string::npos && std::regex_search(text, repository)))) {
+        note += "\nFor GitHub, use the check_cli_setup tool with {\"binary\":\"gh\"}. "
+                "If deferred, find it with search_tools and invoke it with call_tool. "
+                "Use the shell only for actual gh commands such as gh issue view NUMBER --repo OWNER/REPO. "
+                "Check the relevant source before drafting an answer. A draft stays in the reply.";
+    }
+    if (github && text.find("label") != std::string::npos && text.find("issue") != std::string::npos &&
         (text.find("github") != std::string::npos || text.find("gh ") != std::string::npos)) {
         note += "\nGitHub labels: github-triage is a skill, not a tool. Use check_cli_setup for gh. "
                 "List issues with gh issue list --repo OWNER/REPO --state open --json number,title,createdAt,labels.";
@@ -426,11 +532,19 @@ std::string guidance(const std::string& request, bool canRun) {
                 "Include the original indentation in old_string and every line of new_string.";
         if (execute) note += " Exercise the changed parser itself after the last edit. A passing suite may never import it.";
     }
+    static const std::regex refactor(R"(\b(?:refactor\w*|deduplicat\w*|consolidat\w*)\b)");
+    static const std::regex preserve(R"(\b(?:preserv\w*|unchanged|same behavio[u]?r|without changing)\b)");
+    if (std::regex_search(text, refactor) && std::regex_search(text, preserve)) {
+        note += "\nShare only the common operation. Keep each caller's original normalization and validation "
+                "specific to that caller. Compare accepted inputs, rejected inputs, return values and exceptions. "
+                "An input valid for one function may need to stay invalid for another.";
+    }
     if (requestsNewTests(request)) {
         note += "\nThe request includes adding tests. Save a test that exercises the new behavior. Reading an "
                 "existing test or changing only the implementation does not add coverage. Keep every existing "
                 "test. To add a top-level test to a Python file, use file_write with append=true and "
                 "new_line=true. Include only the new function, with real line breaks.";
+        if (execute) note += " Run the new test. For top-level def test_* functions use python -m pytest -q.";
         if (text.find("pytest") != std::string::npos) {
             note += " For pytest use tmp_path for input files and capsys.readouterr() for printed output. "
                     "Assert on the captured .out and .err text. A single print can make several write calls.";
@@ -438,7 +552,8 @@ std::string guidance(const std::string& request, bool canRun) {
     }
     if (!execute) return note;
     static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
-                                     R"(\b(?:pass\w*|green|working)\b)", std::regex::icase);
+                                     R"(\b(?:pass\w*|green|working)\b|\b(?:suite|tests?)\b[^\n]{0,48}\bmust (?:still )?pass\b)",
+                                     std::regex::icase);
     if (asksForTestRepair(request)) {
         note += "\nReproduce the failure locally before editing or requesting logs. Run the project's test suite "
                 "from the project root now. For Python tests with def test_* use python -m pytest -q. Read the "
@@ -454,7 +569,8 @@ std::string guidance(const std::string& request, bool canRun) {
                 "lines in new_string so they are preserved. Check imports for new names. Exercise the changed "
                 "behavior directly, including precedence and missing inputs where relevant. Then run the entire "
                 "suite from the project root. For Python tests with def test_* use python -m pytest -q. "
-                "Running one file or collecting zero tests cannot verify the suite.";
+                "Use the project runner directly. Collecting zero tests does not verify the suite. "
+                "Keep temporary runner scripts out of the workspace.";
     }
     return note;
 }

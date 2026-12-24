@@ -581,6 +581,36 @@ TEST(GaiaAgentTest, PythonPreflightDistinguishesEscapedSourceFromStringLiterals)
     EXPECT_FALSE(pythonEditProblem(req, "", "", true));
 }
 
+TEST(GaiaAgentTest, PythonAppendsCheckEscapedDefinitionsBeforeWritingOrAsking) {
+    Workdir w;
+    const auto file = w.path / "test_helper.py";
+    std::ofstream(file) << "def test_original(): pass\n";
+    bench::MockLlmServer mock;
+    const auto append = [&](const std::string& text, const std::string& id) {
+        mock.pushResponse(toolCallResponse("file_write", {{"path", file.u8string()}, {"content", text},
+                                                        {"append", true}, {"new_line", true}}, id));
+    };
+    append(R"(\n\ndef test_added():\n    assert 2 + 2 == 4)", "a1");
+    append("def test_added():\n    assert 2 + 2 == 4\n", "a2");
+    mock.pushResponse(answer("Added the regression test."));
+    int approvals = 0;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    agent.processQuery("Add a regression test. Do not run commands.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u);
+    EXPECT_NE(bodies[1].find("double-escaped"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+    std::ifstream input(file);
+    const std::string saved{std::istreambuf_iterator<char>(input), {}};
+    EXPECT_NE(saved.find("def test_original()"), std::string::npos);
+    EXPECT_NE(saved.find("def test_added():\n    assert 2 + 2"), std::string::npos);
+    EXPECT_EQ(saved.find("\\n"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, RejectsTheExtraEscapingBeforeWritingAndAcceptsTheCorrection) {
     Workdir w;
     const auto file = w.path / "format.py";
@@ -938,28 +968,170 @@ TEST(GaiaAgentTest, AdditiveTestEditsPreserveExistingDefinitions) {
     EXPECT_FALSE(pythonEditProblem("Add a regression test.", "def start(): pass", extra, false));
 }
 
+TEST(GaiaAgentTest, RefactorChecksCoverRejectionsAsWellAsSuccessfulInputs) {
+    const auto hint = task_checks::guidance("Refactor the import functions, preserving behaviour.", false);
+    EXPECT_NE(hint.find("rejected inputs"), std::string::npos);
+    EXPECT_EQ(hint.find("pytest"), std::string::npos);
+    EXPECT_EQ(task_checks::guidance("Refactor to accept more formats.", true).find("rejected inputs"),
+              std::string::npos);
+}
+
+TEST(GaiaAgentTest, PythonCommentsInOneLinersCanHideTheEntireOutput) {
+    using task_checks::commentedPythonStatements;
+    const std::string request = "Calculate the totals.";
+    const std::string hidden = R"cmd(python -c "data = [1]; # summarize total = sum(data); print(total)")cmd";
+    EXPECT_TRUE(commentedPythonStatements(request, hidden));
+    EXPECT_TRUE(commentedPythonStatements(request, "py.exe -c '# totals; n=2; print(n)'"));
+    EXPECT_TRUE(commentedPythonStatements(request, R"cmd(python3 -c "s='hi #'; # sum; df.to_csv('out')")cmd"));
+    EXPECT_FALSE(commentedPythonStatements("Run " + hidden, hidden));
+    EXPECT_FALSE(commentedPythonStatements("Run this literally.", hidden));
+    EXPECT_FALSE(commentedPythonStatements(request, hidden + " && echo ok"));
+    EXPECT_FALSE(commentedPythonStatements(request, "echo " + hidden));
+    EXPECT_FALSE(commentedPythonStatements(request, R"cmd(python -c "print('; # sum; df.to_csv()')")cmd"));
+    EXPECT_FALSE(commentedPythonStatements(request, "python -c 'n=1; # comment\nx=2; print(x)'"));
+    EXPECT_FALSE(commentedPythonStatements(request, "python -c 'print(1); # done; all good'"));
+    EXPECT_FALSE(commentedPythonStatements(request, "python -c 'print(1); # done'"));
+    EXPECT_FALSE(commentedPythonStatements(request, hidden + std::string(16384, ' ')));
+}
+
+TEST(GaiaAgentTest, PythonOneLinerWarnsOnceBeforeTheShellApproval) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string command = "python -c 'n=1; # sum; print(n)'";
+    for (const auto* id : {"a1", "a2"}) {
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", command}, {"description", id}}, id));
+    }
+    mock.pushResponse(answer("No results."));
+    int approvals = 0;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::DENY;
+    });
+    agent.processQuery("Calculate the totals.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 3u);
+    EXPECT_NE(bodies[1].find("comments out every remaining"), std::string::npos);
+    EXPECT_EQ(approvals, 1);
+}
+
+TEST(GaiaAgentTest, PythonTestDiscoveryDistinguishesAnEmptySuiteFromAFailure) {
+    using namespace task_checks;
+    const auto request = "Refactor module.py. The tests in tests/ must still pass.";
+    const auto hint = cliRetryHint("python -m unittest discover tests", 5, request);
+    ASSERT_TRUE(hint);
+    EXPECT_NE(hint->find("python -m pytest -q"), std::string::npos);
+    EXPECT_FALSE(cliRetryHint("python -m unittest discover tests", 1, request));
+    EXPECT_FALSE(cliRetryHint("python -m unittest", 5, "Do not run further commands."));
+    EXPECT_FALSE(cliRetryHint("python -m unittest", 5, "Use unittest only."));
+    EXPECT_FALSE(cliRetryHint("echo python -m unittest", 5, request));
+    EXPECT_NE(guidance(request, true).find("pytest"), std::string::npos);
+    EXPECT_NE(guidance("Add a regression test.", true).find("pytest"), std::string::npos);
+    EXPECT_EQ(guidance("Add a regression test. Do not run tests.", true).find("pytest"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, GitHubIssuesKeepSetupOutOfTheShellAndDraftsInTheReply) {
+    using namespace task_checks;
+    const std::string failed = R"cmd(gh triage check_cli_setup("gh"))cmd";
+    EXPECT_FALSE(cliRetryHint(failed, 2, "Look up this GitHub issue.", false));
+    EXPECT_FALSE(cliRetryHint(failed, 2, "Keep this offline.", true));
+    EXPECT_FALSE(cliRetryHint(failed, 2, "Do not contact GitHub.", true));
+    EXPECT_FALSE(cliRetryHint(failed, 0, "Look up an issue.", true));
+    const auto hint = cliRetryHint(failed, 2, "Look up an issue.", true);
+    ASSERT_TRUE(hint);
+    EXPECT_NE(hint->find(R"({"binary":"gh"})"), std::string::npos);
+    EXPECT_FALSE(cliRetryHint("gh issue view 6 --repo org/repo", 1, "Check GitHub.", true));
+    EXPECT_FALSE(cliRetryHint("echo gh triage check_cli_setup", 1, "Check GitHub.", true));
+    const std::string request = "Draft a reply to issue #6 in org/repo.";
+    const auto note = guidance(request, true, true);
+    EXPECT_NE(note.find("gh issue view"), std::string::npos);
+    EXPECT_NE(note.find("draft stays in the reply"), std::string::npos);
+    EXPECT_EQ(guidance(request, false, true).find("gh issue view"), std::string::npos);
+    EXPECT_EQ(guidance(request, true, false).find("gh issue view"), std::string::npos);
+    for (const auto* restricted : {"Explain issue #3 on the local tracker.",
+                                   "Draft a reply to issue #3 in src/parser.py.",
+                                   "Explain issue #3 in src/parser.py. Do not contact GitHub.",
+                                   "Draft an answer to issue #3 in org/repo offline.",
+                                   "GitHub issue #2: no network access.",
+                                   "Draft a reply to GitHub issue #2 without browsing.",
+                                   "Label GitHub issue #2. The internet is off."}) {
+        EXPECT_EQ(guidance(restricted, true, true).find("gh issue"), std::string::npos) << restricted;
+    }
+}
+
+TEST(GaiaAgentTest, GitHubSetupGuidanceFollowsTheLiveToolRegistryAndInternetSwitch) {
+    Workdir w;
+    testsupport::EnvGuard discovery("GAIA_DYNAMIC_TOOLS");
+    for (const std::string mode : {"online", "on-demand", "offline", "hidden", "disabled", "withheld", "denied", "no-shell"}) {
+        discovery.set(mode == "hidden" || mode == "online" ? "0" : "1");
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Draft ready."));
+        auto options = optionsFor(w);
+        options.fullAccess = options.webTools = true;
+        options.internetOff = std::make_shared<std::atomic<bool>>(false);
+        GaiaAgent agent(cfgFor(mock), options);
+        auto& tools = agent.toolRegistry();
+        if (mode == "offline") options.internetOff->store(true);
+        if (mode == "disabled") ASSERT_TRUE(tools.setEnabled("check_cli_setup", false));
+        if (mode == "withheld") tools.withholdTools({"check_cli_setup"});
+        if (mode == "denied") {
+            auto setup = *tools.findTool("check_cli_setup");
+            setup.policy = ToolPolicy::DENY;
+            ASSERT_TRUE(tools.removeTool("check_cli_setup"));
+            tools.registerTool(std::move(setup));
+        }
+        if (mode == "hidden") ASSERT_TRUE(tools.setListed("check_cli_setup", false));
+        if (mode == "no-shell") ASSERT_TRUE(tools.setEnabled("bash_execute", false));
+        agent.rebuildSystemPrompt();  // the sidecar refreshes after applying turn settings
+        agent.processQuery("Draft a reply to GitHub issue #42 in org/repo.");
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), 1u);
+        const auto messages = json::parse(requests.front()).at("messages").dump();
+        const bool available = mode == "online" || mode == "on-demand";
+        EXPECT_EQ(messages.find("gh issue view NUMBER") != std::string::npos, available);
+        EXPECT_EQ(messages.find("draft stays in the reply") != std::string::npos, available);
+    }
+}
+
 TEST(GaiaAgentTest, GitHubIssueLabelHintsKeepCommandsSeparateFromSkills) {
     using namespace task_checks;
-    const auto hint = cliRetryHint("gh label something");
+    const auto hint = cliRetryHint("gh label something", 1, "Check GitHub.", true);
     ASSERT_TRUE(hint);
     EXPECT_NE(hint->find("gh issue edit --help"), std::string::npos);
     EXPECT_EQ(hint->find("--add-label"), std::string::npos);
-    EXPECT_FALSE(cliRetryHint("gh label list"));
-    EXPECT_FALSE(cliRetryHint("gh label create bug"));
-    EXPECT_FALSE(cliRetryHint("gh label --help"));
-    EXPECT_TRUE(cliRetryHint("gh check_cli_setup"));
-    EXPECT_FALSE(cliRetryHint("echo gh label something"));
-    EXPECT_FALSE(cliRetryHint("gh issue list"));
-    const auto note = guidance("In a GitHub repo, label the two issues.", true);
+    EXPECT_FALSE(cliRetryHint("gh label list", 1, "Check GitHub.", true));
+    EXPECT_FALSE(cliRetryHint("gh label create bug", 1, "Check GitHub.", true));
+    EXPECT_FALSE(cliRetryHint("gh label --help", 1, "Check GitHub.", true));
+    EXPECT_TRUE(cliRetryHint("gh check_cli_setup", 1, "Check GitHub.", true));
+    EXPECT_FALSE(cliRetryHint("echo gh label something", 1, "Check GitHub.", true));
+    EXPECT_FALSE(cliRetryHint("gh issue list", 1, "Check GitHub.", true));
+    const auto note = guidance("In a GitHub repo, label the two issues.", true, true);
     EXPECT_NE(note.find("authorized label change"), std::string::npos);
     EXPECT_NE(note.find("--add-label"), std::string::npos);
     for (const auto* request : {"List GitHub issue labels.", "Remove the stale label from the GitHub issue.",
                                 "Please do not label the GitHub issue.", "Which label applies to GitHub issue #4?"}) {
-        EXPECT_EQ(guidance(request, true).find("--add-label"), std::string::npos) << request;
+        EXPECT_EQ(guidance(request, true, true).find("--add-label"), std::string::npos) << request;
     }
-    EXPECT_TRUE(guidance("In a GitHub repo, label the two issues.", false).empty());
-    EXPECT_TRUE(guidance("Label the data on this chart.", true).empty());
-    EXPECT_TRUE(guidance("List GitHub issue labels. Do not use tools.", true).empty());
+    EXPECT_TRUE(guidance("In a GitHub repo, label the two issues.", false, true).empty());
+    EXPECT_TRUE(guidance("Label the data on this chart.", true, true).empty());
+    EXPECT_TRUE(guidance("List GitHub issue labels. Do not use tools.", true, true).empty());
+}
+
+TEST(GaiaAgentTest, PythonReturnEditsFlagDuplicatedWorkInAnAdjacentBranch) {
+    using task_checks::pythonEditProblem;
+    const std::string branch = "    if row is None:\n        rows[key] = load(key)\n        save(rows)\n";
+    const std::string last = "    return row";
+    const auto source = "def lookup(key):\n    row = rows.get(key)\n" + branch + last + "\n";
+    const auto twice = branch + "        return rows[key]\n" + last;
+    const auto warning = pythonEditProblem("Fix this.", last, twice, false, "", source);
+    ASSERT_TRUE(warning);
+    EXPECT_NE(warning->find("twice"), std::string::npos);
+    EXPECT_FALSE(pythonEditProblem("Fix this.", last, "    return rows[key]", false, "", source));
+    EXPECT_FALSE(pythonEditProblem("Save this text verbatim.", last, twice, false, "", source));
+    EXPECT_FALSE(pythonEditProblem("Fix this.", last, twice, false, "", branch + "    row = refresh()\n" + last));
+    EXPECT_FALSE(pythonEditProblem("Fix this.", last, "    if row is None:\n        log(row)\n" + last, false, "", source));
+    EXPECT_FALSE(pythonEditProblem("Fix this.", last, twice, false, "", source + last));
 }
 
 TEST(GaiaAgentTest, ImportsAloneDoNotImplementAnEnvironmentOption) {

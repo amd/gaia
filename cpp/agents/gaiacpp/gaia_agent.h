@@ -684,6 +684,7 @@ private:
     /// that isn't there, figures the saved file lacks), worded for the user.
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
+    bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
     std::optional<std::string> reviewAnswer(const std::string& answer, bool factsOnly);

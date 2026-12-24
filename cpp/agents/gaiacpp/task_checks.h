@@ -22,19 +22,23 @@ bool onlyPythonImports(const std::string& code);
 // Before a proposed model edit, catch a lost test or an extra layer of
 // escaping. Report the problem without rewriting text or running code.
 std::optional<std::string> pythonEditProblem(const std::string& request, const std::string& before,
-                                             const std::string& change, bool wholeFile,
+                                             const std::string& change, bool fileWrite,
                                              const std::string& scratchName = {},
                                              const std::string& source = {});
 
+// Catch a comment hiding statements on the only line of a Python command.
+bool commentedPythonStatements(const std::string& request, const std::string& command);
+
 // Explain CLI syntax on a failed attempt. No command is executed by a hint.
-std::optional<std::string> cliRetryHint(const std::string& command);
+std::optional<std::string> cliRetryHint(const std::string& command, int exitCode, const std::string& request,
+                                        bool canCheckGitHub = false);
 
 // A request for feedback on code does not by itself authorize a patch.
 bool reviewOnly(const std::string& request);
 bool reviewInspection(const std::string& command, bool posix, const std::string& folder);
 
 // Short guidance beside the request. This never starts a command or changes permissions.
-std::string guidance(const std::string& request, bool canRun);
+std::string guidance(const std::string& request, bool canRun, bool canCheckGitHub = false);
 
 // Give targeted feedback before the model runs or copies a changed script.
 // Only the proposed text is inspected, never loaded or run.
