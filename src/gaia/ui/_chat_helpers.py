@@ -51,6 +51,8 @@ from gaia.harnesses import harness
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
+from gaia.llm.local_model import cloud_provider_of as _ui_cloud_provider
+from gaia.llm.local_model import runs_on_this_pc as _runs_on_this_pc  # noqa: F401
 from gaia.llm.model_server_info import entry_ctx_size
 from gaia.llm.providers.lemonade import (
     MODEL_SERVER_DOWN,
@@ -1830,62 +1832,6 @@ def resolve_session_model(
             )
             model_id = preferred
     return _apply_device_model(session, agent_type, model_id, custom_model, registry)
-
-
-def _ui_cloud_provider(model_id: str) -> str | None:
-    """Classify *model_id*, also recognising cloud ids already seen in the catalog.
-
-    ``hybrid`` is cloud when any model it may route to is: some turns leave the PC.
-
-    Raises:
-        HybridConfigError: *model_id* is ``hybrid`` and its settings are unusable.
-    """
-    from gaia.llm.lemonade_client import cloud_model_provider, is_cloud_model
-
-    if is_hybrid_model(model_id):
-        providers = (_ui_cloud_provider(m) for m in candidate_models(model_id))
-        return next(filter(None, providers), None)
-    metadata = {"recipe": "cloud"} if is_cloud_model(model_id) else None
-    return cloud_model_provider(model_id, metadata)
-
-
-def _runs_on_this_pc(model_id: Optional[str]) -> bool:
-    """True only when *model_id* is confirmed to run locally; for data that stays here.
-
-    A model GAIA declares in ``MODELS`` (exact id) is local without a network
-    call. Every other id must pass the Local only rule: each catalog entry it
-    names has a known local recipe, so an unlisted id, a ``collection.*`` router
-    or an id also listed as cloud all count as leaving the PC.
-
-    Raises:
-        LemonadeClientError: the catalog couldn't be read, or wasn't a model list.
-    """
-    from gaia.llm.lemonade_client import MODELS, LemonadeClient, LemonadeClientError
-    from gaia.llm.local_only import recipes_confirm_local, recipes_in_catalog
-
-    model_id = (model_id or "").strip()
-    if not model_id or model_id.lower().startswith("claude"):
-        return False
-    if _ui_cloud_provider(model_id):
-        return False
-    if any(req.model_id == model_id for req in MODELS.values()):
-        return True
-
-    def fetch_catalog() -> dict:
-        catalog = LemonadeClient(verbose=False).list_models(show_all=True)
-        data = catalog.get("data") if isinstance(catalog, dict) else None
-        if not isinstance(data, list) or not all(isinstance(e, dict) for e in data):
-            raise LemonadeClientError(
-                "Lemonade's model list came back in an unexpected shape, so GAIA "
-                f"can't confirm '{model_id}' runs on this PC. Restart Lemonade in "
-                "Settings > Models > Setup and try again."
-            )
-        return catalog
-
-    if not recipes_confirm_local(recipes_in_catalog(model_id, {}, fetch_catalog)):
-        return False
-    # Reading the catalog records the cloud ids it lists.
-    return not _ui_cloud_provider(model_id)
 
 
 def _unplaced(loc: InferenceLocation) -> bool:

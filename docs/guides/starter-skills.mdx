@@ -416,14 +416,18 @@ duplicates, ranks by severity × reach, and posts the reply once you approve it.
   Reads run without a per-call approval prompt — loading the skill is the consent.
   The useful writes (`gh issue create|comment|edit`, `gh pr comment`,
   `gh label create|edit`) show you the exact command and wait for a yes, a no, or
-  an "always" scoped to that one command class for the session. Commands the
-  grant doesn't cover — `gh auth token` prints a credential, `gh alias`/`gh
-  extension` run arbitrary code, `gh api -X POST` is an unbounded write — are
-  never pre-approved: each shows its exact text and a risk line and runs only
-  on a one-time yes, with no "always". Anything that ends or deletes someone
-  else's work (`gh issue close`, `gh pr close`, `gh pr merge`, `gh repo delete`,
-  `gh api -X DELETE`) is refused outright, with no prompt. GAIA tells you so
-  and gives you the command to run yourself.
+  an "always" scoped to that one command class for the session. Commands that
+  print a credential (`gh auth token`) or run arbitrary code (`gh alias`,
+  `gh extension`) are never pre-approved: each shows its exact text and runs only
+  on a one-time yes, with no "always". `gh api -X POST` is an unbounded write:
+  Full-featured (`gaiapy`) asks for the same one-time yes, and Fast and light
+  (`gaiacpp`) refuses it while this skill is loaded. Routine calls the skill
+  doesn't grant, such as `gh pr checkout`, ask too: once each time on
+  Full-featured, with an "always" on Fast and light. Anything that ends or deletes
+  someone else's work (`gh issue close`, `gh pr close`, `gh pr merge`,
+  `gh repo delete`, `gh api -X DELETE`) is refused outright while this skill is
+  loaded, with no prompt. GAIA tells you so and gives you the command to run
+  yourself.
 
 ### rss-digest
 

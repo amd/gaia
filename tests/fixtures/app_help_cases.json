@@ -367,15 +367,17 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything",
-            "where": [],
-            "text_bytes": 1522
+            "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
+            "where": [
+              "Settings › Abilities › Skills"
+            ],
+            "text_bytes": 1576
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › Next steps",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything",
             "where": [],
-            "text_bytes": 212
+            "text_bytes": 1522
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -666,7 +668,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › When GAIA asks permission",
             "where": [],
-            "text_bytes": 1497
+            "text_bytes": 1505
           },
           {
             "app": "GAIA terminal app",
@@ -1154,7 +1156,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › When GAIA asks permission",
             "where": [],
-            "text_bytes": 1497
+            "text_bytes": 1505
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

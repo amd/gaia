@@ -655,10 +655,14 @@ lists them in `command_grants`. While `python`, `python3` or `pytest` is
 granted, "accept edits" no longer covers writing a `.py` file or a pytest
 config file, since the grant would then run it.
 A call outside the policy (`git push`, `gh auth token`) is not covered by any
-grant: it is shown verbatim with a risk note for a one-time approval, with or
-without the skill loaded. One that deletes or discards work stays refused, and
-so does an action the policy marks `never_offered_actions` (`gh issue close`,
-`gh pr close`, `gh pr merge`).
+grant: it is shown for approval, with or without the skill loaded. The Python agent
+approves every such call one time only. `gaiacpp` does that for calls that print or
+change a sign-in, hide a script, write with `gh api`, push, or end something on
+GitHub, and offers "always" on routine ones (`git fetch`, `gh pr checkout`).
+An action the policy marks `never_offered_actions` (`gh issue close`,
+`gh pr close`, `gh pr merge`) stays refused: always on the Python agent, and while
+the skill is loaded on `gaiacpp`. On the Python agent, so does a call outside the
+policy that deletes or discards work.
 With nobody to answer the prompt, the call is refused.
 
 Tunable: `GAIA_SKILL_DISCOVERY` (`0` hides the list).

@@ -356,10 +356,14 @@ public:
     /// must use this overload or they will see an apparently empty stream.
     /// @param outToolCalls  Filled with the accumulated calls (cleared first);
     ///                      empty when the model replied with prose only.
+    /// @param silenceSec    Max seconds in which no byte at all arrives, keep-alives
+    ///                      included (0: timeoutSec). For a hosted model, which has no
+    ///                      long local prompt read to wait out.
     std::string chatCompletionsStreaming(const json& requestBody,
                                          StreamCallback onToken,
                                          std::vector<ToolCall>& outToolCalls,
-                                         int timeoutSec = LEMONADE_REQUEST_TIMEOUT);
+                                         int timeoutSec = LEMONADE_REQUEST_TIMEOUT,
+                                         int silenceSec = 0);
 
     // ---- Configuration ----
 
