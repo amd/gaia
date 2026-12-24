@@ -787,7 +787,11 @@ void GaiaAgent::registerTools() {
         reg.registerTool(BashTools::getShellState(options_.shell));
         reg.registerTool(BashTools::resetShellSession(options_.shell));
     }
-    toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
+    toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }, [this] {
+        const LemonadeHealth health = lemonade().healthCheck();
+        if (!health.running) throw std::runtime_error(health.error);
+        return health.raw;
+    }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
     shellReadStaysInside_ = readStaysInside;

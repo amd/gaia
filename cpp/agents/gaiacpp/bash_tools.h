@@ -83,7 +83,9 @@ public:
     /// Returns: {"status": "success", "os", "cpu_model"?, "gpu_devices", "npu_devices", "cpu_count", "cpu_percent", "memory_total_gb",
     ///           "memory_available_gb", "memory_used_pct", "disk_total_gb", "disk_free_gb",
     ///           "disk_used_pct"}, with "note" naming any figure this machine would not give.
-    static ToolInfo systemInfo(std::function<json()> hardwareInfo = {});
+    /// Also "running_programs", "programs_using_most_memory" (names, never command lines), "battery"?
+    /// and, with `serverHealth` (the model server's /health reply), "loaded_models".
+    static ToolInfo systemInfo(std::function<json()> hardwareInfo = {}, std::function<json()> serverHealth = {});
 
     /// get_shell_state: Read the shell session's working directory without running a command.
     /// Args: {} (no args)
@@ -101,7 +103,8 @@ private:
     // Implementation callbacks
     static json doBashExecute(ShellSession& session, const json& args);
     static json doEnvInspect(const json& args);
-    static json doSystemInfo(const json& args, const std::function<json()>& hardwareInfo);
+    static json doSystemInfo(const json& args, const std::function<json()>& hardwareInfo,
+                             const std::function<json()>& serverHealth);
 
     /// Check if a command is available on PATH.
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.

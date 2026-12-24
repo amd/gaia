@@ -608,6 +608,33 @@ TEST(GaiaAgentTest, SystemInfoListsNamedDevicesFromLemonade) {
     EXPECT_EQ(r.value("note", "").find("GPU/NPU devices"), std::string::npos) << r.dump();
 }
 
+// "What is using my memory?" and "which models are loaded?" need no shell command, so no approval.
+TEST(GaiaAgentTest, SystemInfoNamesRunningProgramsAndLoadedModels) {
+    const auto tool = BashTools::systemInfo({}, [] {
+        return json{{"all_models_loaded",
+                     json::array({{{"model_name", "Tiny-3B-GGUF"}, {"type", "llm"}, {"device", "gpu"},
+                                   {"backend_url", "http://127.0.0.1:8001"}, {"recipe_options", {{"ctx_size", 8192}}}},
+                                  "not an object"})}};
+    });
+    EXPECT_EQ(tool.policy, ToolPolicy::ALLOW);
+    const json r = tool.callback(json::object());
+    EXPECT_EQ(r["loaded_models"], json::array({{{"name", "Tiny-3B-GGUF"}, {"type", "llm"}, {"device", "gpu"},
+                                                {"context_tokens", 8192}}})) << r.dump();
+    ASSERT_GE(r.value("running_programs", 0), 1) << r.dump();
+    const json& top = r["programs_using_most_memory"];
+    ASSERT_FALSE(top.empty());
+    EXPECT_LE(top.size(), 12u);
+    EXPECT_GT(top[0].value("memory_gb", 0.0), 0.0) << top.dump();
+    for (size_t i = 1; i < top.size(); ++i) EXPECT_LE(top[i]["memory_gb"], top[i - 1]["memory_gb"]) << top.dump();
+    for (const auto& program : top) {
+        EXPECT_EQ(program.value("name", "").find_first_of("/\\"), std::string::npos) << "a name, not a path: " << program;
+    }
+
+    const json down = BashTools::systemInfo({}, []() -> json { throw std::runtime_error("refused"); }).callback(json::object());
+    EXPECT_FALSE(down.contains("loaded_models")) << "an unreachable server must not look empty";
+    EXPECT_NE(down.value("note", "").find("loaded models"), std::string::npos) << down.dump();
+}
+
 // Each OS reads its figures its own way (Windows APIs, Mach, /proc): every one must make sense.
 TEST(GaiaAgentTest, SystemInfoFiguresAreInRangeOnThisOs) {
     Workdir w;
