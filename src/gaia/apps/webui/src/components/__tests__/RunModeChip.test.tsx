@@ -221,12 +221,24 @@ describe('RunModeChip', () => {
     });
 
     it('names the picked model when no chat is open', () => {
+        useModelStore.setState({ active: { ...LOCAL_ACTIVE, inference_remote: false } });
         useChatStore.setState({
             sessions: [{ ...SESSION, effective_model: 'Qwen3-30B-A3B-Instruct-2507-GGUF' }],
             currentSessionId: null,
         });
         render(<RunModeChip />);
         expect(screen.getByRole('button', { name: 'Local' }).getAttribute('title')).toMatch(/^Gemma-4-E4B-it-GGUF · /);
+    });
+
+    it("never calls a cloud pick Local because the newest chat runs on this PC", () => {
+        useModelStore.setState({ active: CLOUD_ACTIVE });
+        useChatStore.setState({
+            sessions: [{ ...SESSION, effective_model: 'Gemma-4-E4B-it-GGUF', inference_remote: false }],
+            currentSessionId: null,
+        });
+        render(<RunModeChip />);
+        expect(screen.queryByRole('button', { name: 'Local' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Cloud' })).toBeInTheDocument();
     });
 
     it("shows the chat's new model as soon as a switch lands", async () => {

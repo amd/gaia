@@ -302,14 +302,18 @@ export type InferenceLocation = Pick<
 >;
 
 /**
- * The open session's location, else the most recent one's (the model choice is
- * global, so it answers for every session). Undefined when there is no session.
+ * The open session's location, else the most recent one's. With no chat open the
+ * UI names the pick, so a chat on another model can't say where that one runs.
  */
 export function selectInferenceLocation(
     sessions: Session[],
     currentSessionId: string | null,
+    picked?: string | null,
 ): InferenceLocation | undefined {
-    return sessions.find((s) => s.id === currentSessionId) ?? sessions[0];
+    const open = sessions.find((s) => s.id === currentSessionId);
+    if (open) return open;
+    const latest = sessions[0];
+    return picked && latest?.effective_model && latest.effective_model !== picked ? undefined : latest;
 }
 
 /** Where new turns are answered, for the place-of-inference indicators. */
@@ -386,7 +390,7 @@ export const UNKNOWN_PLACE_TITLE =
 /** Place of inference for the open chat, from the backend's session location and the picked model. */
 export function useInferencePlace(): InferencePlace | null {
     const active = useModelStore((s) => s.active);
-    const location = useChatStore((s) => selectInferenceLocation(s.sessions, s.currentSessionId));
+    const location = useChatStore((s) => selectInferenceLocation(s.sessions, s.currentSessionId, active?.model));
     const t = useT();
     return inferencePlace(active, location, t);
 }
