@@ -3136,6 +3136,8 @@ Manage agent memory: run day-zero onboarding, view memory statistics, and erase 
     gaia memory bootstrap --reset-system
     gaia memory bootstrap --infer
     ```
+
+    `--infer` runs only on a local model that is already downloaded: the one chat uses, or your default. It never downloads one or sends what it read to a cloud model; without one it exits 1 before reading anything. It asks before reading browser history and doesn't look through your personal files.
   </Tab>
 
   <Tab title="forget">

@@ -126,22 +126,21 @@ export function getUnsupportedCategory(extension: string): FileTypeCategory | nu
 /**
  * Set of all supported extensions for document indexing.
  *
- * Keep this in sync with ``ALLOWED_EXTENSIONS`` in
- * ``src/gaia/ui/utils.py``. Only list extensions that have a real extractor
- * in ``src/gaia/rag/sdk.py::_extract_text_from_file`` — listing one without
- * a backend handler causes the RAG pipeline to index binary garbage.
- * .pptx and .docx ARE supported (python-pptx / python-docx ship with GAIA);
- * legacy .doc/.ppt/.xls are intentionally excluded. Raster images are read by
- * the vision model.
+ * Mirrors ``ALLOWED_EXTENSIONS`` in ``src/gaia/ui/utils.py``, which takes the
+ * reader's own list (``src/gaia/utils/document_formats.py``).
+ * ``test_markdown_extensions.py`` fails when the two differ.
  */
 export const SUPPORTED_EXTENSIONS = new Set([
     '.pdf', '.pptx', '.docx', '.epub',
     '.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tif', '.tiff',
     '.txt', '.md', '.mdx', '.markdown', '.rst', '.csv', '.tsv', '.json', '.xlsx',
     '.html', '.htm', '.xml', '.svg',
-    '.yaml', '.yml', '.py', '.js', '.ts', '.java', '.c', '.cpp',
-    '.h', '.rs', '.go', '.rb', '.sh', '.bat', '.ps1', '.log',
-    '.cfg', '.ini', '.toml',
+    '.yaml', '.yml', '.toml', '.ini', '.cfg', '.conf', '.properties', '.log',
+    '.py', '.pyw', '.java', '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.cs',
+    '.go', '.rs', '.rb', '.php', '.swift', '.kt', '.kts', '.scala', '.r', '.sql',
+    '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.vue', '.svelte', '.astro',
+    '.css', '.scss', '.sass', '.less', '.styl', '.stylus',
+    '.sh', '.bash', '.bat', '.ps1', '.gradle', '.cmake', '.mk', '.make',
 ]);
 
 /** Check if a file extension is supported for indexing. */
