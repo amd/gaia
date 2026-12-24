@@ -221,6 +221,10 @@ a power cut would; a tray quit doesn't test that.
 - **Confirm each message was accepted before you read an answer.** Wait for the new user
   message's id, then for its reply. Reading "the last answer" returns the previous chat's
   when the send was refused or slow, and a failure then looks like a pass.
+- **Every pass times the first reply in the app itself**, on each default model and on a cloud
+  one: "Hi" sent right after opening GAIA, "Hi" after it has been open for 30 seconds, and the
+  second message. Timing gaiacpp alone hid a 3.4 s agent start on rc16, and that the prompt is
+  read only once the first message is sent (#9041).
 - The first message includes loading the model, up to 50 seconds for Qwen4. Compare it with
   the first message online before calling the offline one slow.
 - Before blaming a repair for lost data, count how many of the rows were still in the damaged
