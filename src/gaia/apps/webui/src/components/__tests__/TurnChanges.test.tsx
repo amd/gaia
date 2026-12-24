@@ -333,7 +333,7 @@ describe('DiffCard', () => {
     });
 });
 
-describe('TurnChanges on an agent that keeps no record', () => {
+describe('TurnChanges without a record', () => {
     it('shows nothing, and asks nothing, for a turn without a record', async () => {
         const list = vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [] });
         const asked = vi.spyOn(api, 'getCapabilities');
