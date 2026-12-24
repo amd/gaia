@@ -660,7 +660,7 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
     cancel_event = threading.Event()
     agent._cancel_event = cancel_event
     task = None
-    failure = None
+    failed = False
     seen_events: Set[str] = set()
 
     try:
@@ -726,9 +726,9 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
             )
             logger.debug("=" * 80)
 
-    except Exception as e:  # noqa: BLE001 - reported to the client in-band below
-        logger.error(f"❌ Agent query processing failed: {e}", exc_info=True)
-        failure = e
+    except Exception:  # noqa: BLE001 - report the failed stream in-band below
+        logger.exception("Agent query processing failed")
+        failed = True
     finally:
         # A client disconnect cancels this generator; the worker thread keeps
         # running unless told to stop.
@@ -744,11 +744,11 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
         else:
             await _close_agent_now(agent)
 
-    if failure is not None:
-        # Headers are already sent, so the status can't change; say it in-band.
+    if failed:
+        # Headers have already gone out. Keep local paths and URLs in the log.
         error_chunk = {
             "error": {
-                "message": str(failure) or type(failure).__name__,
+                "message": "The agent could not finish the reply. The gaia api server log has the cause.",
                 "type": "server_error",
             }
         }

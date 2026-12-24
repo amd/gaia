@@ -274,6 +274,8 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
         "tests/unit/test_attempts.py",
         "tests/unit/test_gaia_chat_relay.py",
         "tests/unit/test_gaiacpp_client.py",
+        "tests/unit/api/test_chat_completion_stream.py",
+        "tests/unit/api/test_openai_error_shape.py",
         "tests/unit/test_native_launch_settings.py",
         "tests/integration/test_gaiacpp_client.py",
         "tests/integration/test_messaging_bridge_gaiacpp.py",
@@ -282,6 +284,7 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
         "tests/integration/test_gaiacpp_undo_contract.py",
     }
     assert suites <= set(step["run"].split())
+    assert "pytest-mock" in step["run"].split()
     assert "python -m gaiapy.export_openapi --check" in step["run"]
     for event in ("push", "pull_request"):
         paths = set(_triggers("build_agents.yml")[event]["paths"])

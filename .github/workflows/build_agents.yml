@@ -68,6 +68,8 @@ on:
       - 'tests/unit/test_attempts.py'
       - 'tests/unit/test_gaia_chat_relay.py'
       - 'tests/unit/test_gaiacpp_client.py'
+      - 'tests/unit/api/test_chat_completion_stream.py'
+      - 'tests/unit/api/test_openai_error_shape.py'
       - 'tests/unit/test_native_launch_settings.py'
       - 'tests/fixtures/fake_gaiacpp.py'
       - 'tests/unit/conftest.py'
@@ -382,13 +384,15 @@ jobs:
           set -euo pipefail
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
           [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
-          python -m pip install --quiet uv pytest pytest-timeout pytest-asyncio
+          python -m pip install --quiet uv pytest pytest-timeout pytest-asyncio pytest-mock
           # Exercise the same native build directly and via the source Python launcher.
           uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
           python -m gaiapy.export_openapi --check
           # Keep the unit suite's process-wide fixtures out of the native journeys.
           python -m pytest \
             tests/unit/test_gaiacpp_client.py \
+            tests/unit/api/test_chat_completion_stream.py \
+            tests/unit/api/test_openai_error_shape.py \
             tests/unit/test_native_launch_settings.py \
             tests/unit/test_gaia_chat_relay.py \
             tests/unit/test_print_mode.py \
