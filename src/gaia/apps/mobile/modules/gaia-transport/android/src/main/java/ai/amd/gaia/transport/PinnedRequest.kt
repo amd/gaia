@@ -216,7 +216,7 @@ internal class PinnedRequest(
     synchronized(lock) { onHead = onResponse }
     val watch = SetupWatch(
       label,
-      if (label.route == "relay") originWithoutHost(outgoing.url) else originOf(outgoing.url),
+      originOf(outgoing.url),
       TimeUnit.SECONDS.toMillis(setupSeconds),
       log,
       canceledByApp = { synchronized(lock) { cancelled } },

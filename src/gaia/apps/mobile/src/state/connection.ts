@@ -17,7 +17,7 @@ export interface ConnectionConfig {
     pinned?: true;
     /** Every address the paired PC answers at, `baseUrl` among them; requests to any of them stay pinned. */
     origins?: string[];
-    /** The same addresses with how each is reached (home, Tailscale, relay). */
+    /** The same addresses with how each is reached (home or Tailscale). */
     routes?: RouteOrigin[];
 }
 

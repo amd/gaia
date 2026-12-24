@@ -92,11 +92,11 @@ class DeviceVaultTest {
   fun replaceOriginsKeepsThePinAndToken() {
     val vault = vault()
     vault.save("pc-1", secret)
-    val relay = listOf(RouteOrigin("relay", "https://abc.relay.example.net"))
-    vault.replaceOrigins("pc-1", relay)
-    assertEquals(secret.copy(origins = relay), vault.load("pc-1"))
+    val away = listOf(RouteOrigin("tailnet", "https://100.64.0.1:4243"))
+    vault.replaceOrigins("pc-1", away)
+    assertEquals(secret.copy(origins = away), vault.load("pc-1"))
     try {
-      vault.replaceOrigins("pc-2", relay)
+      vault.replaceOrigins("pc-2", away)
       fail("saved routes for a PC that isn't paired")
     } catch (e: TransportException) {
       assertEquals("not_paired", e.code)

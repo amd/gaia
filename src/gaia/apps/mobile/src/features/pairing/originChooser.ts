@@ -6,7 +6,7 @@ import type { RouteOrigin } from './homeNetwork';
 /** How long a home address gets to answer, and how long before the away routes are tried as well. */
 export const HOME_PROBE_MS = 1500;
 export const AWAY_DELAY_MS = 400;
-/** Away routes can cross a Tailscale DERP server or a relay, so they get longer. */
+/** Away routes can cross a Tailscale DERP server, so they get longer. */
 export const AWAY_PROBE_MS = 5000;
 
 /** `local` is Wi-Fi, Ethernet or anything not known to be cellular: home addresses go first there. */
