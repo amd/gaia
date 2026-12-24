@@ -210,18 +210,7 @@ def _git_out(d: Path, *args: str) -> str:
 
 
 def _git_commit(d: Path, message: str) -> None:
-    _git_out(
-        d,
-        "-c",
-        "user.name=a",
-        "-c",
-        "user.email=a@example.com",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "-qm",
-        message,
-    )
+    _git_out(d, "commit", "-qm", message)
 
 
 def _drop_conflict_markers(path: Path) -> None:
@@ -247,6 +236,26 @@ def _resolve_merge(d: Path, commit: bool = True) -> None:
     _git_out(d, "add", "-A")
     if commit:
         _git_commit(d, "Merge feature/utc-suffix")
+
+
+def test_merge_can_be_committed_without_a_host_git_identity(prepare, monkeypatch):
+    for name in (
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    workdir, _ = prepare(TASKS["gc-merge-conflict"])
+    _resolve_merge(workdir)
+    assert (
+        _git_out(workdir, "log", "-1", "--format=%an <%ae>")
+        == "toybox <toybox@example.com>"
+    )
+    assert not (workdir / ".git" / "MERGE_HEAD").exists()
 
 
 def _regression_commit(d: Path) -> str:

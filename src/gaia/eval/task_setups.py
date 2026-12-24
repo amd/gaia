@@ -319,6 +319,10 @@ def _git_repo(workdir: Path, setup: str) -> Callable[..., str]:
     run("symbolic-ref", "HEAD", "refs/heads/main")
     run("config", "core.autocrlf", "false")
     run("config", "commit.gpgsign", "false")
+    # The agent may need to finish a merge after the setup runner exits.
+    # Give just this disposable repository the same identity on a clean host.
+    run("config", "--local", "user.name", env["GIT_AUTHOR_NAME"])
+    run("config", "--local", "user.email", env["GIT_AUTHOR_EMAIL"])
     return run
 
 
