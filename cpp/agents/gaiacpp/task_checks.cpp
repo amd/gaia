@@ -48,8 +48,10 @@ std::optional<int> requestedStart(const std::string& request) {
 }
 
 std::string weekRule(int start) {
-    return std::string("Weeks start on ") + kDays[start] + ". Pandas weekly periods name the END day. Use "
-           "to_period('W-" + kEnds[start] + "').dt.start_time for that boundary. "
+    return std::string("Weeks start on ") + kDays[start] + ". Pandas weekly periods name the END day. "
+           "On the original datetime series, compute starts = dates.dt.to_period('W-" + kEnds[start] +
+           "').dt.start_time and group by starts directly. This requires no resampling. "
+           "January 1 need not be a week boundary. "
            "Numeric weekday offsets passed to pandas.to_timedelta need unit='D' for days.";
 }
 
@@ -642,15 +644,35 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
     return {};
 }
 
+namespace {
+const std::regex& pythonInlinePrefix() {
+    static const std::regex prefix(
+        R"(^[ \t]{0,64}(?:python[0-9.]{0,8}|py)(?:\.exe)?[ \t]{1,16}-c[ \t]{1,16}["'])", std::regex::icase);
+    return prefix;
+}
+}  // namespace
+
+bool refusedPythonHeading(const std::string& command, const std::string& refusal) {
+    // Only offer formatting advice on a refusal. A backslash sequence could
+    // also refer to a network resource, so keep the entire check and error.
+    if (command.size() > 16384 || !detail::startsWith(refusal, R"(Refused: \\n)")) return false;
+    const auto end = refusal.find(" is outside the folders this agent may use");
+    constexpr size_t begin = sizeof("Refused: ") - 1;
+    if (end == std::string::npos || end <= begin + 3 || end > begin + 96) return false;
+    const auto token = refusal.substr(begin, end - begin);
+    if (token.find_first_of("\\/:", 2) != std::string::npos || !std::regex_search(command, pythonInlinePrefix()))
+        return false;
+    return command.find("print('" + token) != std::string::npos ||
+           command.find("print(\"" + token) != std::string::npos;
+}
+
 bool commentedPythonStatements(const std::string& request, const std::string& command) {
     // Only a single, simple quoted -c invocation. Leave shell composition,
     // multiline programs and commands specified by the user alone.
     if (command.size() > 16384 || command.find('#') == std::string::npos ||
         command.find_first_of("\r\n") != std::string::npos || request.size() > 4096) return false;
-    static const std::regex prefix(
-        R"(^[ \t]{0,64}(?:python[0-9.]{0,8}|py)(?:\.exe)?[ \t]{1,16}-c[ \t]{1,16}["'])", std::regex::icase);
     std::smatch match;
-    if (!std::regex_search(command, match, prefix)) return false;
+    if (!std::regex_search(command, match, pythonInlinePrefix())) return false;
     const auto begin = static_cast<size_t>(match.length());
     const char outer = command[begin - 1];
     const auto end = command.find_last_not_of(" \t");
@@ -798,9 +820,11 @@ bool trimsCharacters(const std::string& request) {
 
 const char* trimGuidance() {
     return "\nPython string review: strip, lstrip and rstrip treat their argument as a set of characters. "
-           "They remove the entire matching run at the indicated ends. Trace a repeated or partial marker "
-           "through the original, the proposal and any checks that follow. Explain whether the resulting "
-           "behavior fits the intended input format.";
+           "They remove the entire matching run at the indicated ends. Start with a known valid input "
+           "matching the exact format, including separators. Vary only the marker. A doubled marker still "
+           "passes a startswith or endswith check. Show the exact string left after each removal, then "
+           "apply all later validation in both versions. Distinguish broader acceptance from correctness. "
+           "If a malformed input now passes, report that risk unless the contract explicitly permits it.";
 }
 }  // namespace
 
@@ -808,12 +832,22 @@ std::optional<std::string> approvalReview(const std::string& request, const std:
     if (!trimsCharacters(request) || !reviewOnly(request) || answer.size() > 16000) return {};
     const auto text = detail::lowerAscii(answer);
     static const std::regex approval(R"(\b(?:approve[ds]?|lgtm|looks good|no (?:issues|problems|bugs))\b)");
-    static const std::regex qualified(
-        R"(\b(?:reject(?:ed)?|decline[ds]?|disapprove[ds]?|changes requested|request(?:ed)? changes)\b)"
-        R"(|\b(?:repeated|repeats?|multiple|arbitrary|any number|all trailing|all leading)\b)"
+    static const std::regex rejection(
+        R"(\b(?:reject|decline[ds]?|disapprove[ds]?|changes requested|request(?:ed)? changes)\b)"
+        R"(|(?:^|[.!?\n][ \t]{0,16})rejected\b)"
         R"(|\b(?:not|never|cannot|wouldn't|don't|can't)\s+(?:\w{1,20} ){0,2}approve[ds]?\b)");
-    if (!std::regex_search(text, approval) || std::regex_search(text, qualified)) return {};
-    return std::string(trimGuidance()) + " Reconsider the approval using a concrete example. Keep the review read-only.";
+    if (!std::regex_search(text, approval) || std::regex_search(text, rejection)) return {};
+    // Noticing that the code accepts more inputs is only half the review.
+    // Leave a conditional verdict or an explicit justification alone.
+    static const std::regex scope(
+        R"(\b(?:repeated|repeats?|multiple|arbitrary|any number|all trailing|all leading|partial)\b)");
+    static const std::regex qualified(
+        R"(\b(?:approve[ds]? (?:this |it |the (?:patch|change|proposal) )?(?:only )?(?:if|when)|assuming|provided that|as long as)\b)"
+        R"(|\b(?:explicitly|specification|spec|documentation|requirements?|contract) (?:allows?|permits?|requires?|states?)\b)");
+    if (std::regex_search(text, scope) && std::regex_search(text, qualified)) return {};
+    return std::string(trimGuidance()) +
+           " Reconsider the approval. Check for a previously rejected example. Cite any requirement for the "
+           "new behavior. If the contract is unclear, state the uncertainty. Keep the review read-only.";
 }
 
 bool reviewOnly(const std::string& request) {
@@ -1000,9 +1034,9 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
     if (const auto start = requestedStart(request)) {
         note = "\n" + weekRule(*start);
         if (execute) {
-            note += " Compute the table from the input. Omit inline comments in python -c. "
-                    "Verify the weekday of the saved dates. If the dates are wrong, "
-                    "correct the same script, rerun it and read the saved table.";
+            note += " If the input is a file, read it directly without copying rows. In python -c omit "
+                    "comments and decorative output. Use separate print calls instead of backslash escapes. "
+                    "Verify all saved weekdays and totals against the input.";
         }
     }
     const auto text = detail::lowerAscii(request);

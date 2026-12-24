@@ -2015,7 +2015,13 @@ void GaiaAgent::registerTools() {
         if (redirected) {
             return json{{"status", "denied"}, {"declined_by", "agent"}, {"error", why}, {"executed", false}};
         }
-        return json{{"status", "error"}, {"error", why}, {"executed", false}};
+        json refused{{"status", "error"}, {"error", why}, {"executed", false}};
+        if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
+            task_checks::refusedPythonHeading(args["command"].get_ref<const std::string&>(), why)) {
+            refused["hint"] = "A print string looks like a network path. If it is just a heading, omit it or "
+                              "use separate print calls with no backslashes. Stay inside the allowed folders.";
+        }
+        return refused;
     });
     if (code_) registerCodeTools(ws);
     if (options_.vision) registerVisionTool(ws);

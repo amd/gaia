@@ -45,6 +45,9 @@ bool partialConflictEdit(const std::string& request, const std::string& before, 
 // Detect a conflict block replaced verbatim by just one side against the user's explicit direction.
 bool dropsConflictSide(const std::string& request, const std::string& before, const std::string& after);
 
+// A refused shell command can contain a Python print heading that looks like a path.
+bool refusedPythonHeading(const std::string& command, const std::string& refusal);
+
 // Catch a comment hiding statements on the only line of a Python command.
 bool commentedPythonStatements(const std::string& request, const std::string& command);
 

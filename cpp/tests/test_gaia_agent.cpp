@@ -532,6 +532,13 @@ TEST(GaiaAgentTest, CheckWeekStartsOnlyWithAnUnambiguousCalendarAndColumn) {
     auto note = weekStartMismatch("Group these rows by ISO week", report);
     ASSERT_TRUE(note);
     EXPECT_NE(note->find("2024-01-09 is a Tuesday"), std::string::npos);
+    EXPECT_NE(note->find("dates.dt.to_period('W-SUN').dt.start_time"), std::string::npos);
+    const auto advice = task_checks::guidance("Group the table by ISO week.", true);
+    EXPECT_NE(advice.find("group by starts directly"), std::string::npos);
+    EXPECT_NE(advice.find("separate print calls"), std::string::npos);
+    EXPECT_NE(advice.find("If the input is a file"), std::string::npos);
+    EXPECT_EQ(task_checks::guidance("Group by ISO week without tools.", false).find("print calls"),
+              std::string::npos);
     EXPECT_NE(note->find("W-SUN"), std::string::npos);
     const auto sunday = weekStartMismatch("Make a table, weeks beginning on Sunday.", report);
     ASSERT_TRUE(sunday);
@@ -1113,7 +1120,7 @@ TEST(GaiaAgentTest, ACodeReviewChecksCharacterTrimmingBeforeEndorsingAValidation
         bench::MockLlmServer mock;
         mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "check.py").u8string()}}));
         mock.pushResponse(answer(covered ? "I would approve if repeated markers are allowed by the contract."
-                                         : "I would approve this. It only removes a single prefix."));
+                                         : "I would approve this. Handling multiple prefixes is more robust."));
         if (!covered) mock.pushResponse(answer("This can remove repeated markers. Check whether this is intended."));
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         const auto result = agent.processQuery(
@@ -1124,6 +1131,8 @@ TEST(GaiaAgentTest, ACodeReviewChecksCharacterTrimmingBeforeEndorsingAValidation
         if (!covered) {
             const auto note = json::parse(bodies.back())["messages"].back().dump();
             EXPECT_NE(note.find("set of characters"), std::string::npos) << note;
+            EXPECT_NE(note.find("exact string left"), std::string::npos) << note;
+            EXPECT_NE(note.find("including separators"), std::string::npos) << note;
         }
         EXPECT_NE(result.dump().find("repeated markers"), std::string::npos);
     }
@@ -1135,6 +1144,13 @@ TEST(GaiaAgentTest, ACodeReviewChecksCharacterTrimmingBeforeEndorsingAValidation
         EXPECT_FALSE(task_checks::approvalReview(review, rejection)) << rejection;
     }
     EXPECT_TRUE(task_checks::approvalReview(review, "Approved. This checks for a single prefix."));
+    EXPECT_TRUE(task_checks::approvalReview(review, "Approved. Support for multiple markers is more robust."));
+    EXPECT_TRUE(task_checks::approvalReview(review, "I approve. The original rejected multiple markers."));
+    EXPECT_FALSE(task_checks::approvalReview(review, "I approve only if multiple markers are intended."));
+    EXPECT_FALSE(task_checks::approvalReview(review, "Approved. The spec explicitly allows repeated markers."));
+    EXPECT_FALSE(task_checks::approvalReview(review, "I would approve this only if repeated markers are allowed."));
+    EXPECT_FALSE(task_checks::approvalReview(review, "Approved. The contract allows repeated markers."));
+    EXPECT_FALSE(task_checks::approvalReview(review, "I would reject this. The other changes look good."));
     EXPECT_EQ(guidance("Review x.py using text.strip() to clean whitespace.", true).find("set of characters"),
               std::string::npos);
     EXPECT_EQ(guidance("Implement a parser that uses s.rstrip('x').", true).find("set of characters"),
@@ -1448,6 +1464,18 @@ TEST(GaiaAgentTest, PythonCommentsInOneLinersCanHideTheEntireOutput) {
     EXPECT_FALSE(commentedPythonStatements(request, "python -c 'print(1); # done; all good'"));
     EXPECT_FALSE(commentedPythonStatements(request, "python -c 'print(1); # done'"));
     EXPECT_FALSE(commentedPythonStatements(request, hidden + std::string(16384, ' ')));
+}
+
+TEST(GaiaAgentTest, PythonHeadingAdviceRequiresTheMatchingWorkspaceRefusal) {
+    using task_checks::refusedPythonHeading;
+    const auto command = R"cmd(python -c "print('\\n--- Totals')")cmd";
+    const auto error = R"(Refused: \\n--- is outside the folders this agent may use (project).)";
+    EXPECT_TRUE(refusedPythonHeading(command, error));
+    EXPECT_FALSE(refusedPythonHeading(command, "Refused: another path is outside the folders this agent may use"));
+    EXPECT_FALSE(refusedPythonHeading(R"cmd(python -c "open('\\n---')")cmd", error));
+    EXPECT_FALSE(refusedPythonHeading(R"cmd(echo "print('\\n--- Totals')")cmd", error));
+    EXPECT_FALSE(refusedPythonHeading(R"cmd(python -c "print('\\nas\file')")cmd",
+                                      R"(Refused: \\nas\file is outside the folders this agent may use (project).)"));
 }
 
 TEST(GaiaAgentTest, PythonOneLinerWarnsOnceBeforeTheShellApproval) {
