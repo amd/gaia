@@ -35,7 +35,8 @@ def extract_docx_text(docx_path: str) -> str:
     not just the direct runs that ``Paragraph.text`` exposes. Tabs and
     line/page breaks become whitespace so adjacent words don't glue
     together, and the ``mc:Fallback`` (VML) twin of a DrawingML textbox is
-    skipped so shape text isn't emitted twice. Table cells (including
+    skipped so shape text isn't emitted twice. So is the old place of text
+    moved with Track Changes (``w:moveFrom``). Table cells (including
     tables nested in a cell, and rows/cells wrapped in repeating-section
     content controls) and block-level content controls are recursed into.
 
@@ -102,6 +103,7 @@ def extract_docx_text(docx_path: str) -> str:
     w_t, w_tab = qn("w:t"), qn("w:tab")
     w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
     w_br, w_cr = qn("w:br"), qn("w:cr")
+    w_move_from = qn("w:moveFrom")
     # ``mc`` (markup-compatibility) isn't in python-docx's prefix map,
     # so qn() can't resolve it — use the namespace URI directly.
     mc_fallback = (
@@ -113,7 +115,8 @@ def extract_docx_text(docx_path: str) -> str:
         # leaf elements to text. Descends through runs, hyperlinks,
         # inline content controls (w:sdt), and textbox content so their
         # text is captured — but skips ``mc:Fallback`` (the VML twin of
-        # a DrawingML textbox) so shape text is not emitted twice.
+        # a DrawingML textbox) and ``w:moveFrom`` (where moved text used
+        # to be) so their text is not emitted twice.
         for child in elem:
             tag = child.tag
             if tag == w_t:
@@ -124,7 +127,7 @@ def extract_docx_text(docx_path: str) -> str:
                 out.append("-")
             elif tag in (w_br, w_cr):
                 out.append("\n")
-            elif tag == mc_fallback:
+            elif tag in (mc_fallback, w_move_from):
                 continue
             else:
                 _para_runs(child, out)
