@@ -1882,10 +1882,7 @@
         "title": "Error Code"
       },
       "kind": {
-        "enum": [
-          "tailnet",
-          "relay"
-        ],
+        "const": "tailnet",
         "title": "Kind",
         "type": "string"
       },
@@ -4668,8 +4665,7 @@
       "kind": {
         "enum": [
           "home",
-          "tailnet",
-          "relay"
+          "tailnet"
         ],
         "title": "Kind",
         "type": "string"
