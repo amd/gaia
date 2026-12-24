@@ -129,7 +129,7 @@ std::string decodeXmlEntities(std::string_view s) {
             continue;
         }
         const size_t limit = std::min(s.size(), i + 16);
-        const size_t semi = s.find(';', i + 1);
+        const size_t semi = s.substr(0, limit).find(';', i + 1);
         if (semi == std::string_view::npos || semi >= limit) {
             out.push_back(s[i++]);
             continue;
@@ -482,7 +482,12 @@ struct XmlTag {
 bool nextXmlTag(std::string_view xml, size_t pos, XmlTag& out, std::string* text = nullptr) {
     while (pos < xml.size()) {
         const size_t lt = xml.find('<', pos);
-        if (text) text->append(xml.substr(pos, lt - pos));
+        if (text) {
+            const auto body = xml.substr(pos, lt - pos);
+            if (text->size() > kMaxExtractBytes || body.size() > kMaxExtractBytes - text->size())
+                throw std::runtime_error("XML text exceeds the extraction limit");
+            text->append(body);
+        }
         if (lt == std::string_view::npos) return false;
         if (lt + 1 >= xml.size()) return false;
         if (xml.compare(lt, 4, "<!--") == 0) {
@@ -497,6 +502,8 @@ bool nextXmlTag(std::string_view xml, size_t pos, XmlTag& out, std::string* text
             if (text) {
                 // Keep CDATA literal when the text is passed to the HTML reader.
                 for (const char c : xml.substr(lt + 9, end - lt - 9)) {
+                    if (text->size() > kMaxExtractBytes - 5)
+                        throw std::runtime_error("XML text exceeds the extraction limit");
                     if (c == '<') *text += "&lt;";
                     else if (c == '&') *text += "&amp;";
                     else *text += c;
@@ -549,13 +556,12 @@ bool nextXmlTag(std::string_view xml, size_t pos, XmlTag& out, std::string* text
     return false;
 }
 
-std::string extractXmlAttr(std::string_view attrs, std::string_view attrName) {
-    size_t i = 0;
+bool nextXmlAttribute(std::string_view attrs, size_t& i, std::string_view& name, std::string_view& value) {
     while (i < attrs.size()) {
         while (i < attrs.size() && isXmlSpace(attrs[i])) ++i;
         const size_t nameStart = i;
         while (i < attrs.size() && isXmlNameChar(attrs[i])) ++i;
-        const std::string_view name = attrs.substr(nameStart, i - nameStart);
+        name = attrs.substr(nameStart, i - nameStart);
         while (i < attrs.size() && isXmlSpace(attrs[i])) ++i;
         if (i >= attrs.size() || attrs[i] != '=') {
             if (i == nameStart) ++i;
@@ -569,9 +575,17 @@ std::string extractXmlAttr(std::string_view attrs, std::string_view attrName) {
         const size_t valEnd = attrs.find(q, valStart);
         if (valEnd == std::string_view::npos) break;
         i = valEnd + 1;
-        if (name == attrName) {
-            return decodeXmlEntities(attrs.substr(valStart, valEnd - valStart));
-        }
+        value = attrs.substr(valStart, valEnd - valStart);
+        return true;
+    }
+    return false;
+}
+
+std::string extractXmlAttr(std::string_view attrs, std::string_view attrName) {
+    size_t pos = 0;
+    std::string_view name, value;
+    while (nextXmlAttribute(attrs, pos, name, value)) {
+        if (name == attrName) return decodeXmlEntities(value);
     }
     return "";
 }
@@ -1332,36 +1346,133 @@ std::string builtinPdfText(const std::string& path) {
     }
 }
 
-// Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines.
+// Namespace bindings can change in a nested content control. Restore them on close.
+class WordElements {
+    struct Element {
+        std::string_view name;
+        size_t bindings;
+        bool visible;
+        bool hidden;
+    };
+    std::vector<Element> open_;
+    // Keep support for documents with an undeclared conventional w prefix.
+    std::vector<std::pair<std::string_view, bool>> aliases_{{"w", true}};
+    bool document_ = false;
+
+    bool wordTag(const XmlTag& tag) {
+        size_t pos = 0;
+        std::string_view name, value;
+        while (nextXmlAttribute(tag.attrs, pos, name, value)) {
+            if (name != "xmlns" && name.substr(0, 6) != "xmlns:") continue;
+            if (aliases_.size() >= 512) throw std::runtime_error("Too many namespace bindings in Word document.");
+            const bool word = value == "http://schemas.openxmlformats.org/wordprocessingml/2006/main" ||
+                              value == "http://purl.oclc.org/ooxml/wordprocessingml/main";
+            aliases_.emplace_back(name == "xmlns" ? std::string_view{} : name.substr(6), word);
+        }
+        const auto colon = tag.fullName.find(':');
+        const auto prefix = colon == std::string_view::npos ? std::string_view{} : tag.fullName.substr(0, colon);
+        for (auto it = aliases_.rbegin(); it != aliases_.rend(); ++it) {
+            if (it->first == prefix) return it->second;
+        }
+        return false;
+    }
+
+public:
+    bool visible(const XmlTag& tag) {
+        if (tag.closing) {
+            if (open_.empty() || open_.back().name != tag.fullName)
+                throw std::runtime_error("Unmatched closing tag in Word document.");
+            const auto last = open_.back();
+            open_.pop_back();
+            aliases_.resize(last.bindings);
+            return last.visible;
+        }
+        if (tag.local.empty() || open_.size() >= 256) throw std::runtime_error("Invalid Word document structure.");
+        const auto before = aliases_.size();
+        const bool word = wordTag(tag);
+        if (open_.empty()) {
+            if (document_ || !word || tag.local != "document") throw std::runtime_error("Invalid Word document root.");
+            document_ = true;
+        }
+        // Fallback shapes repeat textboxes. Formatting tabs are not text.
+        const bool hidden = (!open_.empty() && open_.back().hidden) || tag.local == "Fallback" ||
+                            (word && (tag.local == "pPr" || tag.local == "rPr" ||
+                                      tag.local == "sdtPr" || tag.local == "del"));
+        if (tag.selfClosing) aliases_.resize(before);
+        else open_.push_back({tag.fullName, before, word && !hidden, hidden});
+        return word && !hidden;
+    }
+
+    bool complete() const { return document_ && open_.empty(); }
+};
+
+// Keep paragraphs and nested table cells in document order, as in docx_utils.py.
 std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
+    const auto name = fs::u8path(path).filename().u8string();
+    const auto invalid = [&] { throw std::runtime_error("Can't read Word file " + name + ": invalid document XML."); };
     const std::string entry = zip.resolve("word/document.xml");
-    if (entry.empty()) {
-        throw std::runtime_error("Can't read Word file " + fs::u8path(path).filename().u8string() +
-                                 ": it is not a valid .docx file.");
-    }
+    if (entry.empty()) throw std::runtime_error("Can't read Word file " + name + ": it is not a valid .docx file.");
     const std::string xml = zip.readEntry(entry);
-    std::string out;
-    size_t i = 0;
-    while (i < xml.size()) {
-        if (xml.compare(i, 6, "</w:p>") == 0) {
-            out += '\n';
-            i += 6;
-        } else if (xml.compare(i, 4, "<w:t") == 0 &&
-                   (xml[i + 4] == '>' || xml[i + 4] == ' ')) {
-            const size_t open = xml.find('>', i);
-            const size_t close = xml.find("</w:t>", open);
-            if (open == std::string::npos || close == std::string::npos) break;
-            out += xml.substr(open + 1, close - open - 1);
-            i = close + 6;
-        } else if (xml.compare(i, 7, "<w:tab/") == 0) {
+    OfficeBudget budget("Word", name);
+    struct Block {
+        std::string_view kind;
+        std::string text;
+        bool hasCell = false;
+        bool hasText = false;
+    };
+    std::vector<Block> blocks(1);
+    WordElements elements;
+    XmlTag tag;
+    size_t pos = 0;
+    while (nextXmlTag(xml, pos, tag)) {
+        pos = tag.end;
+        if (!elements.visible(tag)) continue;
+        if (tag.local == "p" || tag.local == "tr" || tag.local == "tc") {
+            if (!tag.closing) {
+                if (blocks.size() >= 128) invalid();
+                blocks.push_back({tag.local, {}});
+                if (!tag.selfClosing) continue;
+            }
+            if (blocks.size() == 1 || blocks.back().kind != tag.local) invalid();
+            auto part = std::move(blocks.back());
+            blocks.pop_back();
+            auto& parent = blocks.back();
+            budget.parsed(part.text.size());
+            if (part.kind == "tc") {
+                if (parent.kind != "tr") invalid();
+                if (parent.hasCell) parent.text += " | ";
+                parent.hasCell = true;
+                parent.hasText = parent.hasText || !part.text.empty();
+                parent.text += part.text;
+            } else {
+                if (part.kind == "tr" && !part.hasText) continue;
+                if (part.kind == "p") part.text = detail::trim(part.text);
+                if (part.text.empty()) continue;
+                if (!parent.text.empty() && parent.kind != "p") parent.text += parent.kind == "tc" ? ' ' : '\n';
+                parent.text += part.text;
+            }
+            continue;
+        }
+        if (tag.closing || blocks.back().kind != "p") continue;
+        auto& out = blocks.back().text;
+        if (tag.local == "t" && !tag.selfClosing) {
+            std::string text;
+            XmlTag close;
+            if (!nextXmlTag(xml, pos, close, &text) || !close.closing || !elements.visible(close)) invalid();
+            pos = close.end;
+            out += decodeXmlEntities(text);
+        } else if (tag.local == "tab" || tag.local == "ptab") {
             out += '\t';
-            i += 7;
-        } else {
-            ++i;
+        } else if (tag.local == "noBreakHyphen") {
+            out += '-';
+        } else if (tag.local == "br" || tag.local == "cr") {
+            out += '\n';
         }
     }
-    return decodeXmlEntities(out);
+    if (blocks.size() != 1 || !elements.complete()) invalid();
+    budget.text(blocks.front().text.size());
+    return std::move(blocks.front().text);
 }
 
 constexpr std::uintmax_t kMaxTextBytes = std::uintmax_t{1} << 20;

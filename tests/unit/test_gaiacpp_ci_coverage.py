@@ -289,6 +289,7 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
             "setup.py",
             "src/gaia/gaiacpp_client/**",
             "src/gaia/utils/document_formats.py",
+            "src/gaia/rag/docx_utils.py",
             "tests/fixtures/fake_gaiacpp.py",
             "src/gaia/daemon/**",
             "src/gaia/ui/sidecar/**",

@@ -156,6 +156,11 @@ XLSX, PPTX and EPUB. It skips environment files and checks individual paths
 against the session’s permissions. Tabular and JSON files are searchable as
 text. Use `analyze_data_file` for calculations.
 
+Word search keeps nonbreaking hyphens in identifiers as ordinary hyphens.
+Search for `INV-487` even if Word keeps the number together on one line.
+Tabs and line breaks separate fields. The reader preserves table rows and
+separates adjacent cells with ` | `.
+
 The native EPUB reader follows the book’s reading order and cites chapter
 numbers starting at one. It reads local HTML and XHTML chapters from the book.
 It refuses encrypted chapters, missing chapters and books with more than

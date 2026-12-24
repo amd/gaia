@@ -1447,6 +1447,39 @@ def test_native_folder_scan_covers_the_library_text_formats(pc):
     assert {Path(f["file"]).name for f in data["indexed"]} == files, data
 
 
+def test_native_search_keeps_word_identifiers_and_table_rows(pc):
+    from docx import Document
+    from docx.oxml import OxmlElement
+
+    from gaia.rag.docx_utils import extract_docx_text
+
+    work, common = pc
+    path = work / "invoices.docx"
+    document = Document()
+    run = document.add_paragraph().add_run("INV")
+    run._r.append(OxmlElement("w:noBreakHyphen"))
+    run.add_text("487")
+    run._r.append(OxmlElement("w:ptab"))
+    run.add_text("Payment terms")
+    run.add_break()
+    run.add_text("Pay this quarter")
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "Region"
+    table.cell(0, 1).text = "North"
+    document.save(path)
+    reference = extract_docx_text(str(path))
+    assert reference == "INV-487\tPayment terms\nPay this quarter\nRegion | North"
+
+    common["args"].extend(["--index", str(path)])
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        events = list(agent.stream("find the literal invoice identifier", timeout=60))
+    data = next(e["data"] for e in events if e["type"] == "tool_result")
+    assert len(data.get("results", [])) == 1, data
+    hit = data["results"][0]
+    assert Path(hit["file"]).name == path.name
+    assert hit["text"].strip() == reference
+
+
 def test_native_watch_reads_compressed_epub_in_publication_order(pc):
     work, common = pc
     reports = work / "reports"

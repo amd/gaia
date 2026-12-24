@@ -1392,6 +1392,71 @@ TEST(DocumentIndexTest, FolderIndexReadsDataAndMdxButNeverEnvironmentFiles) {
                                                "values.json", "view.tsx"}));
 }
 
+TEST(DocumentIndexTest, WordPreservesCharacterElementsAndVisibleRunsInOrder) {
+    TempDir d;
+    const auto file = writeBinary(d.path / "run.docx", buildStoredZip({{"word/document.xml", R"xml(
+        <w:document><w:body>
+          <w:p><w:r><w:t>2019</w:t><w:noBreakHyphen/><w:t>2021</w:t>
+            <w:ptab w:alignment="left"/><w:t>Q4</w:t><w:br w:type="page"/><w:t>East</w:t><w:cr/>
+            <w:t/><w:t>25 &amp; </w:t><!-- <w:t>wrong</w:t> --><w:t><![CDATA[<50]]></w:t></w:r></w:p>
+          <w:p/><w:p><w:r><w:t>before</w:t><w:tab/></w:r>
+            <w:hyperlink><w:r><w:t>link</w:t></w:r></w:hyperlink>
+            <mc:AlternateContent><mc:Choice><w:p><w:r><w:t>!</w:t></w:r></w:p></mc:Choice>
+              <mc:Fallback><w:p><w:r><w:t>duplicate</w:t></w:r></w:p></mc:Fallback>
+            </mc:AlternateContent></w:p>
+        </w:body></w:document>)xml"}}));
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "2019-2021\tQ4\nEast\n25 & <50\nbefore\tlink!");
+}
+
+TEST(DocumentIndexTest, WordPreservesEmptyColumnsNestedTablesAndContentControls) {
+    TempDir d;
+    const auto file = writeBinary(d.path / "rows.docx", buildStoredZip({{"word/document.xml", R"xml(
+        <x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body>
+          <x:tbl><x:sdt><x:sdtContent><x:tr>
+            <x:tc><x:p><x:r><x:t>North</x:t></x:r></x:p>
+              <x:tbl><x:tr><x:tc><x:p><x:r><x:t>net</x:t></x:r></x:p></x:tc>
+                <x:tc><x:p><x:r><x:t>5</x:t></x:r></x:p></x:tc></x:tr></x:tbl>
+            </x:tc><x:tc/><x:tc><x:p><x:r><x:t>EUR</x:t></x:r></x:p></x:tc>
+          </x:tr></x:sdtContent></x:sdt><x:tr><x:tc/><x:tc/></x:tr></x:tbl>
+          <x:p><x:r><x:t>End</x:t></x:r></x:p>
+        </x:body></x:document>)xml"}}));
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "North net | 5 |  | EUR\nEnd");
+}
+
+TEST(DocumentIndexTest, WordFollowsScopedNamespaceBindingsAndRequiresClosedContainers) {
+    TempDir d;
+    const std::string doc = R"xml(
+        <x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                    xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <x:body><w:p><w:r><w:t>INV</w:t><x:noBreakHyphen/>
+            <w:t xmlns:w="urn:example:other">not text</w:t><w:t>487</w:t></w:r></w:p>)xml";
+    const auto file = [&](const std::string& suffix) {
+        return writeBinary(d.path / "aliased.docx", buildStoredZip({{"word/document.xml", doc + suffix}}));
+    };
+    const auto pages = DocumentIndex::extractPages(file("</x:body></x:document>"));
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "INV-487");
+    EXPECT_THROW(DocumentIndex::extractPages(file("")), std::runtime_error);
+    EXPECT_THROW(DocumentIndex::extractPages(file("</x:document>")), std::runtime_error);
+    EXPECT_THROW(DocumentIndex::extractPages(file("</x:body>")), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, WordRejectsAnIncompleteRunOrExcessiveNesting) {
+    TempDir d;
+    std::string deep;
+    for (int i = 0; i < 140; ++i) deep += "<w:p>";
+    for (int i = 0; i < 140; ++i) deep += "</w:p>";
+    for (const auto& body : {deep, std::string("<w:p><w:t>truncated</w:p>")}) {
+        const auto file = writeBinary(d.path / "broken.docx", buildStoredZip({{"word/document.xml",
+            "<w:document><w:body>" + body + "</w:body></w:document>"}}));
+        EXPECT_THROW(DocumentIndex::extractPages(file), std::runtime_error);
+    }
+}
+
 TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
     TempDir d;
     const auto book = writeBinary(d.path / "novel.epub", buildStoredZip({
