@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/agent.h"
+#include "gaia/approval_text.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
 #include "gaia/history_summary.h"
@@ -379,6 +380,14 @@ Agent::Agent(const AgentConfig& config)
     if (!config_.silentMode) {
         tools_.setConfirmCallback([this](const std::string& tool, const json& args) {
             releaseNpu();
+            if (tool == kMcpQuestionPrompt) {
+                // Not a tool: the server's question is the card, and there is no "always".
+                std::cerr << "\n" << approvalSummary(tool, args) << "\n  [1] Allow once\n  [2] Deny\n  Choice: "
+                          << std::flush;
+                std::string input;
+                if (!std::getline(std::cin, input)) return ToolConfirmResult::UNATTENDED;
+                return input == "1" ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+            }
             const ToolInfo* info = tools_.findTool(tool);
             return promptStdinConfirm(tool, info && offersAlways(*info, args));
         });
@@ -3351,9 +3360,19 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
                                     name + "\") first, or connect this one under another name.");
     }
-    const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
+    (void)mcpAlwaysAllow(name, config);  // a wrong list is thrown before anything starts
     // A connection lost under this name leaves its tools and their pre-approval behind.
     dropMcpServerTools(name);
+    std::unique_ptr<MCPClient> client = openMcpClient(name, config, why);
+    if (!client) {
+        console_->printError("Failed to connect to MCP server '" + name + "': " + why);
+        return false;
+    }
+    return adoptMcpClient(name, config, std::move(client), why);
+}
+
+std::unique_ptr<MCPClient> Agent::openMcpClient(const std::string& name, const json& config, std::string& why,
+                                                std::function<bool()> abandoned) {
     bool debugMode;
     {
         std::lock_guard<std::mutex> lock(configMutex_);
@@ -3367,15 +3386,29 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         throw;
     } catch (const std::exception& e) {
         why = e.what();
-        console_->printError("Error connecting to MCP server '" + name + "': " + why);
-        return false;
+        return nullptr;
     }
+    if (abandoned) client->setCancelCheck(std::move(abandoned));
+    answerMcpQuestions(*client);
     try {
-        if (!client->connect()) {
-            why = client->lastError();
-            console_->printError("Failed to connect to MCP server '" + name + "': " + why);
-            return false;
-        }
+        if (client->connect()) return client;
+        why = client->lastError();
+    } catch (const std::exception& e) {
+        why = e.what();
+    }
+    return nullptr;
+}
+
+bool Agent::adoptMcpClient(const std::string& name, const json& config, std::unique_ptr<MCPClient> client,
+                           std::string& why) {
+    if (mcpClients_.count(name)) {
+        throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
+                                    name + "\") first, or connect this one under another name.");
+    }
+    const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
+    // A connection lost under this name leaves its tools and their pre-approval behind.
+    dropMcpServerTools(name);
+    try {
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
 
@@ -3451,6 +3484,38 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         console_->printError("Error connecting to MCP server '" + name + "': " + why);
         return false;
     }
+}
+
+void Agent::answerMcpQuestions(MCPClient& client) {
+    if (!mcpQuestionAsk_) return;
+    MCPElicitationHost host;
+    host.ask = [this](const MCPElicitation& question) -> MCPElicitationAnswer {
+        const std::string asked = "MCP server '" + visible(question.server, Shown::Name) +
+                                  "' asked the user to confirm something during this call, ";
+        if (cancelRequested()) return {MCPElicitationAction::Cancel, ""};
+        const ToolConfirmResult said =
+            mcpQuestionAsk_ ? mcpQuestionAsk_(kMcpQuestionPrompt, {{"server", question.server},
+                                                                    {"message", question.message},
+                                                                    {"confirms", question.confirms}})
+                            : ToolConfirmResult::UNATTENDED;
+        // A stop that lands while the card is open wins over its answer.
+        if (cancelRequested()) return {MCPElicitationAction::Cancel, ""};
+        if (said == ToolConfirmResult::ALLOW_ONCE || said == ToolConfirmResult::ALWAYS_ALLOW) {
+            return {MCPElicitationAction::Accept, ""};
+        }
+        mcpQuestionDeclined_.store(true);
+        if (said == ToolConfirmResult::DENY) {
+            return {MCPElicitationAction::Decline,
+                    asked + "and the user said no. Do not retry it or reach the same result another way; tell "
+                            "the user it was not done."};
+        }
+        const std::string nobody = asked + "but nobody could be asked or nobody answered, so the server was told no.";
+        console_->printWarning(nobody);
+        return {MCPElicitationAction::Decline,
+                nobody + " Tell the user it needs their own yes, in a chat where they can answer."};
+    };
+    host.refused = [this](const std::string& line) { console_->printWarning(line); };
+    client.setElicitationHost(std::move(host));
 }
 
 bool Agent::connectMcpServerById(const std::string& id) {
@@ -3542,6 +3607,7 @@ bool Agent::reconnectMcpServer(const std::string& name) {
         auto client = std::make_unique<MCPClient>(
             MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
         client->setCancelCheck([this] { return cancelRequested(); });
+        answerMcpQuestions(*client);
         if (!client->connect()) {
             if (cancelRequested()) return false;  // stopped, not failed
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
@@ -4367,6 +4433,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
+    mcpQuestionDeclined_.store(false);
     struct NpuTurnRelease {
         std::unique_ptr<MachineLock>& lock;
         ~NpuTurnRelease() { lock.reset(); }

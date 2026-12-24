@@ -105,6 +105,17 @@ class TestExtrasInstallArgv:
             [UV, "pip", "install", "--python", sys.executable, *FAKE_RAG_REQUIREMENTS]
         ]
 
+    def test_extras_needing_nothing_on_this_platform_run_nothing(
+        self, installer_venv, monkeypatch
+    ):
+        """A Windows-only extra on Linux: no `pip install` with no packages."""
+        monkeypatch.setattr(init_command, "gaia_extra_requirements", lambda extras: [])
+        cmd, printed = _cmd()
+        ok, calls = _run_extras(cmd)
+        assert ok
+        assert calls == []
+        assert any("need no packages" in line for line in printed)
+
     def test_profile_without_extras_runs_nothing(self, installer_venv):
         cmd, _ = _cmd(profile="minimal")
         ok, calls = _run_extras(cmd)

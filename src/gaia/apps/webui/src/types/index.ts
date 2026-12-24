@@ -1083,6 +1083,7 @@ export interface RunModesView {
 }
 
 export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
+export type { ComputerUseLevel, ComputerUseUnavailable, ComputerUseView, ComputerUseRaiseResult } from './computerUse';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];

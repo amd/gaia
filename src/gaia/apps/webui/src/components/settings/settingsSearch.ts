@@ -93,6 +93,7 @@ const SETTINGS: SearchEntry[] = [
 
     { label: 'settings.permissions.fullAccess', section: 'permissions', target: pick('full-access-default'), also: ['settings.permissions.warning'], words: 'settings.search.words.fullAccess' },
     { label: 'settings.permissions.startIn', section: 'permissions', target: pick('full-access-default'), also: ['settings.permissions.autoOn', 'perm.autoNote'], words: 'settings.search.words.fullAccess' },
+    { label: 'computerUse.title', section: 'permissions', target: pick('computer-use'), also: ['computerUse.lede', 'computerUse.level.system.what', 'computerUse.level.apps.what'], words: 'settings.search.words.computerUse' },
     { label: 'settings.permissions.chats', section: 'permissions', also: ['settings.permissions.revoke'], words: 'settings.search.words.fullAccess' },
 
     { label: 'settings.skills.link.title', section: 'skills', words: 'settings.search.words.skills' },

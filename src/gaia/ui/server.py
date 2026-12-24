@@ -84,6 +84,7 @@ from .routers import artifacts as artifacts_router_mod
 from .routers import automations as automations_router_mod
 from .routers import changes as changes_router_mod
 from .routers import chat as chat_router_mod
+from .routers import computer_use as computer_use_router_mod
 from .routers import connectors as connectors_router_mod
 from .routers import devices as devices_router_mod
 from .routers import documents as documents_router_mod
@@ -884,6 +885,7 @@ def create_app(
     app.include_router(setup_router_mod.router)
     app.include_router(gpu_memory_router_mod.router)
     app.include_router(harness_router_mod.router)
+    app.include_router(computer_use_router_mod.router)
     app.include_router(whats_new_router_mod.router)
     app.include_router(resources_router_mod.router)
     app.include_router(lemonade_router_mod.router)

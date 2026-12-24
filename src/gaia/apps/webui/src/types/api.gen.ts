@@ -206,6 +206,7 @@ export interface ApiSchemas {
   LogReadResponse: LogReadResponse;
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
+  LowerRequest: LowerRequest;
   MCPServerStatus: MCPServerStatus;
   MCPStatusResponse: MCPStatusResponse;
   MarkdownExportResponse: MarkdownExportResponse;
@@ -2644,6 +2645,9 @@ export interface LogSourceInfo {
 }
 export interface LogSourcesResponse {
   sources: LogSourceInfo[];
+}
+export interface LowerRequest {
+  level: string;
 }
 export interface MCPServerStatus {
   connected: boolean;

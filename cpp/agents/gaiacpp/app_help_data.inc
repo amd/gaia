@@ -2941,6 +2941,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers \342\200\272 When a server asks you a question",
+     "A server that runs on your PC can pause in the middle of a step and ask you to confirm something, such as deleting a file. GAIA shows its question as a permission card, with the server's own words set apart from GAIA's. **Allow** sends your yes to that server for that one question, and **Deny** sends a no.\n"
+         "\n"
+         "Only you can answer it: **Full access**, saved \"always\" choices and the server's pre-approved tools don't. If nobody answers, or the step runs unattended (a scheduled task, for example), the server is told no. A server that asks for more than a yes or a no, such as text to type in, is told no as well, and GAIA says so in the chat.",
+     "",
+     ""},
+    {"agent_ui",
      "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers \342\200\272 Slow responses from MCP servers",
      "Misconfigured MCP servers can cause slow responses. If you experience timeouts, check `~/.gaia/mcp_servers.json` and remove any servers you don't need. See Troubleshooting for details.",
      "",
@@ -4752,6 +4759,26 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate \342\200\272 Testing everything",
+     "The first time you pick a chat model at the gate (press **p**), GAIA shows one\n"
+         "optional step before chat opens: computer use, which\n"
+         "lets GAIA change this PC's settings for you. It is off. Press `c` to see the\n"
+         "levels, pick one and type `confirm` to turn it on, or press `Enter` or `Esc` to\n"
+         "leave it off and start chatting. GAIA shows this step once; after that,\n"
+         "`/computer-use` in chat and the last screen of `/setup` offer the same choice.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate \342\200\272 Testing everything \342\200\272 When the step is not shown",
+     "It is skipped where computer use could not be turned on anyway: on the\n"
+         "smallest chat models, on Linux and macOS, with the Full-featured agent, when\n"
+         "`GAIA_COMPUTER_USE=off` locks it, and when it is already on. Started with the\n"
+         "control API (`--control` or `--dev`), GAIA does not stop at the step: chat\n"
+         "opens and says computer use can't be turned on there, because only a person\n"
+         "at the keyboard can do that.",
+     "",
+     ""},
+    {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate \342\200\272 When something is actually broken",
      "A real failure is marked `[!]` and says what to do. For example, a model that\n"
          "downloaded but will not load:\n"
@@ -5148,7 +5175,7 @@ constexpr SectionEntry kSections[] = {
          "|---|---|\n"
          "| `/help` | Show the shortcut overlay (scrolls with `\342\206\221`/`\342\206\223`/`PgUp`/`PgDn` if it doesn't fit) |\n"
          "| `/clear` | Clear the conversation, and forget every \"always\" you answered in it |\n"
-         "| `/setup` | Re-run first-time setup for the flagship agent: choose the models, download them, then test them |\n"
+         "| `/setup` | Re-run first-time setup for the flagship agent: choose the models, download them, then test them. Its last screen offers computer use as an optional step |\n"
          "| `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |\n"
          "| `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |\n"
          "| `/memory` | See what the agent has stored about you \342\200\224 read-only, `Esc` to dismiss |\n"
@@ -5205,23 +5232,24 @@ constexpr SectionEntry kSections[] = {
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
      "| `/copy all` | Copy the whole conversation as markdown |\n"
          "| `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` first when it isn't on this PC \342\200\224 see Which agent program answers |\n"
-         "| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings \342\200\272 Abilities \342\200\272 Features \342\200\224 see Features |",
+         "| `/computer-use` | Show whether GAIA may change this PC: off, system settings, or apps too. `/computer-use system` or `apps` says what the level allows and `/computer-use confirm` then turns it on; `/computer-use off` turns it off; `/computer-use help` says how it works. Only a person can turn it on: it is refused while the control API is on (`--control` or `--dev`). Windows only, with the Fast and light agent, and not on the smallest chat models. See Computer use |",
      "",
-     "settings.features"},
+     ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1\342\200\2233650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings \342\200\272 Safety and privacy \342\200\272 Privacy and `gaia config set chat_retention_days` |\n"
-         "| `/agents` | List agents installed on this machine and switch to one, without quitting |\n"
+     "| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings \342\200\272 Abilities \342\200\272 Features \342\200\224 see Features |\n"
+         "| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1\342\200\2233650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings \342\200\272 Safety and privacy \342\200\272 Privacy and `gaia config set chat_retention_days` |",
+     "",
+     "settings.features|settings.privacy"},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
+     "| `/agents` | List agents installed on this machine and switch to one, without quitting |\n"
          "| `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (\342\206\221\342\206\223 to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted \342\200\224 see Improve GAIA while using it |\n"
          "| `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.28.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See Updating GAIA |\n"
          "| `/sessions` | Reopen a past session \342\200\224 see Reopening a session |\n"
          "| `/sessions all` | The same list with eval and scheduled runs included |\n"
-         "| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |",
-     "",
-     "settings.privacy"},
-    {"tui",
-     "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See Skills |",
+         "| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |\n"
+         "| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See Skills |",
      "",
      ""},
     {"tui",
@@ -5614,7 +5642,11 @@ constexpr SectionEntry kSections[] = {
          "prompt for the files of one step, listing each one; **a** then covers new files\n"
          "directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run\n"
          "this command\?`, `Write this file\?`, `Install this skill\?`); any other tool reads\n"
-         "`Allow <tool>\?`. A `DESTRUCTIVE` prompt adds a warning line under the call.",
+         "`Allow <tool>\?`. A `DESTRUCTIVE` prompt adds a warning line under the call.\n"
+         "A connector (an MCP server) that stops mid-call to ask you something gets its own\n"
+         "prompt, `Answer yes to this connector's question\?`, with the server's words\n"
+         "indented under a line saying they are not GAIA's. It has no `a`, and\n"
+         "`--full-access` doesn't answer it: only your **y** sends a yes.",
      "",
      ""},
     {"tui",

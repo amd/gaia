@@ -9311,6 +9311,19 @@
     "title": "LogSourcesResponse",
     "type": "object"
   },
+  "LowerRequest": {
+    "properties": {
+      "level": {
+        "title": "Level",
+        "type": "string"
+      }
+    },
+    "required": [
+      "level"
+    ],
+    "title": "LowerRequest",
+    "type": "object"
+  },
   "MCPServerStatus": {
     "properties": {
       "connected": {
