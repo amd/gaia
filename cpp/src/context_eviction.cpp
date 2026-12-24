@@ -22,6 +22,7 @@ double cachedInputPriceRatio(const std::string& modelId) {
     std::string bare = modelId;
     if (bare.rfind("fireworks.", 0) == 0) bare = bare.substr(10);
     static const std::pair<const char*, double> kRatios[] = {
+        {"deepseek-v4p1-flash-1214", 0.02},
         {"deepseek-v4p1-flash", 0.02},
         {"deepseek-v4-flash-0731", 0.02},
         {"glm-5p3-flash", 0.2},

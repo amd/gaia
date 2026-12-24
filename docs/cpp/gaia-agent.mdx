@@ -152,10 +152,10 @@ A conversation in the REPL, the full-screen UI or `--stdio` keeps every turn whi
 
 `gaiacpp` loads the model at `contextSize` only through Lemonade's `/api/v1` endpoints. Through `/v1`, or any other server, the model runs at whatever window the server gives it.
 
-`--provider fireworks` is shorthand for Fireworks' endpoint and native tool calls. Its model gets its provider's window, as Fireworks' model list gives it (131072 when it gives none), unless a settings file, `GAIA_CONTEXT_SIZE` or `--ctx-size` names one. The key is `FIREWORKS_API_KEY`, else the Fireworks key saved in the terminal UI's `/provider` screen or the Agent UI, read from GAIA's credential store. The saved key is sent only to `https://api.fireworks.ai/`: with another `--base-url`, `GAIA_BASE_URL` or `baseUrl`, set `FIREWORKS_API_KEY` to that server's key, or the run stops and says so. With no model named, the run uses the Fireworks model picked in GAIA, else `accounts/fireworks/models/deepseek-v4p1-flash`, never GAIA's local model:
+`--provider fireworks` is shorthand for Fireworks' endpoint and native tool calls. Its model gets its provider's window, as Fireworks' model list gives it (131072 when it gives none), unless a settings file, `GAIA_CONTEXT_SIZE` or `--ctx-size` names one. The key is `FIREWORKS_API_KEY`, else the Fireworks key saved in the terminal UI's `/provider` screen or the Agent UI, read from GAIA's credential store. The saved key is sent only to `https://api.fireworks.ai/`: with another `--base-url`, `GAIA_BASE_URL` or `baseUrl`, set `FIREWORKS_API_KEY` to that server's key, or the run stops and says so. With no model named, the run uses the Fireworks model picked in GAIA, else `accounts/fireworks/models/deepseek-v4p1-flash-1214`, never GAIA's local model:
 
 ```bash
-gaiacpp -p "…" --provider fireworks -m accounts/fireworks/models/deepseek-v4p1-flash
+gaiacpp -p "…" --provider fireworks -m accounts/fireworks/models/deepseek-v4p1-flash-1214
 ```
 
 ### Settings file

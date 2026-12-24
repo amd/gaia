@@ -30,6 +30,7 @@ import { browserPaneApi, useBrowserPaneStore } from './stores/browserPaneStore';
 import { useChatStore } from './stores/chatStore';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
+import { isolate } from './i18n/registry';
 import { restoreFailedText } from './utils/restoreNotice';
 import { lostModelText } from './utils/lostModel';
 import { LostModelActions } from './components/LostModelActions';
@@ -182,6 +183,8 @@ function App() {
     const settingsSection = useChatStore((s) => s.settingsSection);
     const syncSystemTheme = useChatStore((s) => s.syncSystemTheme);
     const restoreNotice = useModelStore((s) => s.restoreNotice);
+    const retiredMove = useModelStore((s) => s.retiredMove);
+    const dismissRetiredMove = useModelStore((s) => s.dismissRetiredMove);
     const dismissRestoreNotice = useModelStore((s) => s.dismissRestoreNotice);
     const showNotificationPanel = useNotificationStore((s) => s.showPanel);
     const initialized = useChatStore((s) => s.systemStatus?.initialized === true);
@@ -1099,6 +1102,17 @@ function App() {
                 {/* A restore that worked is passing news: a toast, so the page doesn't shift twice. */}
                 {restoreNotice?.ok && (
                     <div className="toast app-restore-toast" role="status">{t('model.restore.done')}</div>
+                )}
+                {retiredMove && (
+                    <div className="app-notice" role="status">
+                        <span>{t('model.retired.moved', { from: isolate(retiredMove.from, 'ltr'), to: isolate(retiredMove.to, 'ltr') })}</span>
+                        <button type="button" className="link-btn" onClick={() => { dismissRetiredMove(); openSettings('model'); }}>
+                            {t('model.restore.pick')}
+                        </button>
+                        <button type="button" className="app-notice-close" onClick={dismissRetiredMove} aria-label={t('banner.dismiss')}>
+                            <X size={14} />
+                        </button>
+                    </div>
                 )}
                 {restoreNotice && !restoreNotice.ok && (
                     <div className="app-notice is-warning is-dismissible" role="status">

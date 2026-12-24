@@ -8910,8 +8910,8 @@ TEST_F(GaiacppSidecar, InitReturns503WhenLemonadeVersionIsBelowMinimum) {
 TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     mock().setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
     mock().setModelsList(
-        R"({"data":[{"id":"fireworks.deepseek-v4p1-flash","recipe":"cloud"},{"id":"Gemma-4-E4B-it-GGUF","context_length":65536}]})");
-    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash"}}.dump();
+        R"({"data":[{"id":"fireworks.deepseek-v4p1-flash-1214","recipe":"cloud"},{"id":"Gemma-4-E4B-it-GGUF","context_length":65536}]})");
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash-1214"}}.dump();
     writeGaiaServer(mock().port(), "gaia-own-key");
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
@@ -8922,7 +8922,7 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["ready"], true) << ij.dump();
     EXPECT_EQ(ij["lemonade"]["version"], "2026.50.3") << ij.dump();
     EXPECT_EQ(ij["lemonade"]["compatible"], true) << ij.dump();
-    EXPECT_EQ(ij["model"]["id"], "fireworks.deepseek-v4p1-flash") << ij.dump();
+    EXPECT_EQ(ij["model"]["id"], "fireworks.deepseek-v4p1-flash-1214") << ij.dump();
     EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
     EXPECT_EQ(ij["model"]["loadable"], true) << ij.dump();
     EXPECT_TRUE(ij["hint"].is_null()) << ij.dump();
