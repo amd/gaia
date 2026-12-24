@@ -37,6 +37,8 @@ export interface ApiSchemas {
   ArtifactSaved: ArtifactSaved;
   AttachDocumentRequest: AttachDocumentRequest;
   AuthorizeRequest: AuthorizeRequest;
+  AutofixClaimRequest: AutofixClaimRequest;
+  AutofixRequest: AutofixRequest;
   AutomationDeliveryList: AutomationDeliveryList;
   AutomationDeliveryRow: AutomationDeliveryRow;
   AutomationList: AutomationList;
@@ -61,7 +63,6 @@ export interface ApiSchemas {
   ChatSpendToday: ChatSpendToday;
   CloudUsageTokens: CloudUsageTokens;
   CommandOutputResponse: CommandOutputResponse;
-  CommitRequest: CommitRequest;
   CompactRequest: CompactRequest;
   Component: Component;
   ConfigureRequest: ConfigureRequest;
@@ -101,6 +102,7 @@ export interface ApiSchemas {
   DevicePairResponse: DevicePairResponse;
   DevicePairingOffer: DevicePairingOffer;
   DeviceUsage: DeviceUsage;
+  DiscardHunkRequest: DiscardHunkRequest;
   DiscordConnectRequest: DiscordConnectRequest;
   DiscordConnectResponse: DiscordConnectResponse;
   DiscordConnectResult: DiscordConnectResult;
@@ -144,10 +146,6 @@ export interface ApiSchemas {
   FollowUpOutcome: FollowUpOutcome;
   FollowUpRequest: FollowUpRequest;
   ForwardConnectionRequest: ForwardConnectionRequest;
-  GitCommitResult: GitCommitResult;
-  GitDraft: GitDraft;
-  GitPullRequestResult: GitPullRequestResult;
-  GitRepo: GitRepo;
   GoalCreate: GoalCreate;
   GoalListResponse: GoalListResponse;
   GoalResponse: GoalResponse;
@@ -180,6 +178,7 @@ export interface ApiSchemas {
   InferenceCommitItem: InferenceCommitItem;
   InferenceStatsResponse: InferenceStatsResponse;
   InitTaskInfo: InitTaskInfo;
+  InspectRequest: InspectRequest;
   InstallRequest: InstallRequest;
   InternetRequest: InternetRequest;
   JsonExportResponse: JsonExportResponse;
@@ -251,6 +250,7 @@ export interface ApiSchemas {
   ModelStatus: ModelStatus;
   ModelsFolderRequest: ModelsFolderRequest;
   NetworkUsage: NetworkUsage;
+  NewChatWorktree: NewChatWorktree;
   OpenFileRequest: OpenFileRequest;
   OpenFileResponse: OpenFileResponse;
   OutputItem: OutputItem;
@@ -284,11 +284,11 @@ export interface ApiSchemas {
   ProviderSummaryList: ProviderSummaryList;
   ProviderSummaryNetwork: ProviderSummaryNetwork;
   ProviderView: ProviderView;
-  PullRequestRequest: PullRequestRequest;
   PutAwayContext: PutAwayContext;
   QuickLink: QuickLink;
   RateCard: RateCard;
   RemoveModelRequest: RemoveModelRequest;
+  RemoveWorktreeRequest: RemoveWorktreeRequest;
   ResourceUsage: ResourceUsage;
   RestartRequest: RestartRequest;
   RetryChoiceRequest: RetryChoiceRequest;
@@ -314,7 +314,6 @@ export interface ApiSchemas {
   SessionDeleteResponse: SessionDeleteResponse;
   SessionDetachResponse: SessionDetachResponse;
   SessionEnvironment: SessionEnvironment;
-  SessionGit: SessionGit;
   SessionListResponse: SessionListResponse;
   SessionOutputs: SessionOutputs;
   SessionPermissionsResponse: SessionPermissionsResponse;
@@ -381,6 +380,7 @@ export interface ApiSchemas {
   StartScreenResponse: StartScreenResponse;
   StartWorkingFolder: StartWorkingFolder;
   SummarizedContext: SummarizedContext;
+  SummaryRequest: SummaryRequest;
   SystemStatus: SystemStatus;
   TargetRequest: TargetRequest;
   TaskCreate: TaskCreate;
@@ -431,6 +431,7 @@ export interface ApiSchemas {
   WarmUpStatus: WarmUpStatus;
   WindowVisibility: WindowVisibility;
   WorkInProgress: WorkInProgress;
+  _Confirmed: _Confirmed;
   gaia__ui__routers__setup__DownloadModelRequest: Gaia_Ui_Routers_Setup__DownloadModelRequest;
   gaia__ui__routers__system__DownloadModelRequest: Gaia_Ui_Routers_System__DownloadModelRequest;
 }
@@ -829,6 +830,27 @@ export interface AuthorizeRequest {
   grant_agents?: string[];
   scopes?: string[];
 }
+export interface AutofixClaimRequest {
+  auto?: boolean;
+  /**
+   * @minItems 1
+   * @maxItems 50
+   */
+  keys: [string, ...string[]];
+  number?: number | null;
+  repo?: string | null;
+  root: string;
+}
+export interface AutofixRequest {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  enabled: boolean;
+  number?: number | null;
+  repo?: string | null;
+  root: string;
+}
 export interface AutomationDeliveryList {
   deliveries: AutomationDeliveryRow[];
   [k: string]: unknown | undefined;
@@ -1121,14 +1143,6 @@ export interface CloudUsageTokens {
   uncounted: number;
   unpriced: number;
   usd: number;
-}
-export interface CommitRequest {
-  /**
-   * True only after the user saw and confirmed the commit.
-   */
-  confirmed?: boolean;
-  message: string;
-  root: string;
 }
 export interface CompactRequest {
   ctx_size: number;
@@ -1439,6 +1453,14 @@ export interface CreateSessionRequest {
   private?: boolean;
   system_prompt?: string | null;
   title?: string | null;
+  worktree?: NewChatWorktree | null;
+}
+/**
+ * A new branch, checked out beside the repository, for one chat.
+ */
+export interface NewChatWorktree {
+  branch: string;
+  repo: string;
 }
 /**
  * The saved model and the check that passed it.
@@ -1639,6 +1661,19 @@ export interface DeviceUsage {
    * Load of the device's busiest engine.
    */
   percent: number;
+}
+export interface DiscardHunkRequest {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  /**
+   * The hunk as the user saw it.
+   */
+  expected: string;
+  hunk: number;
+  path: string;
+  root: string;
 }
 export interface DiscordConnectRequest {
   model?: string | null;
@@ -2012,39 +2047,6 @@ export interface ForwardConnectionRequest {
   refresh_token: string;
   scopes?: string[];
 }
-export interface GitCommitResult {
-  commit: string;
-  files: string[];
-  ignored: string[];
-  root: string;
-  [k: string]: unknown | undefined;
-}
-export interface GitDraft {
-  body: string;
-  title: string;
-  [k: string]: unknown | undefined;
-}
-export interface GitPullRequestResult {
-  root: string;
-  url: string;
-  [k: string]: unknown | undefined;
-}
-/**
- * A repository holding the chat's changes, with a drafted message.
- */
-export interface GitRepo {
-  branch: string;
-  default_branch: string | null;
-  draft: GitDraft;
-  files: string[];
-  gh: boolean;
-  ignored: string[];
-  pr_blocked: string | null;
-  remote: string | null;
-  root: string;
-  uncommitted: string[];
-  [k: string]: unknown | undefined;
-}
 export interface GoalCreate {
   description: string;
   mode_required?: string;
@@ -2373,6 +2375,9 @@ export interface InitTaskInfo {
   name: string;
   status: string;
   step?: string | null;
+}
+export interface InspectRequest {
+  path: string;
 }
 /**
  * Body for ``POST /api/agents/install``.
@@ -3585,15 +3590,6 @@ export interface ProviderSummaryList {
   lemonade_error?: string | null;
   providers: ProviderSummary[];
 }
-export interface PullRequestRequest {
-  body?: string;
-  /**
-   * True only after the user saw and confirmed the PR.
-   */
-  confirmed?: boolean;
-  root: string;
-  title: string;
-}
 export interface RateCard {
   cached: number;
   input: number;
@@ -3602,6 +3598,17 @@ export interface RateCard {
 }
 export interface RemoveModelRequest {
   model_id: string;
+}
+export interface RemoveWorktreeRequest {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  /**
+   * Files git ignores that the dialog said are deleted too.
+   */
+  ignored?: string[];
+  root: string;
 }
 export interface ResourceUsage {
   cpu?: CpuUsage | null;
@@ -3862,15 +3869,6 @@ export interface SessionEnvironment {
   internet_enforced: boolean;
   removed: string[];
   session_id: string;
-  [k: string]: unknown | undefined;
-}
-/**
- * The chat's repositories; ``reason`` says why git is unavailable.
- */
-export interface SessionGit {
-  available: boolean;
-  reason?: string | null;
-  repos: GitRepo[];
   [k: string]: unknown | undefined;
 }
 /**
@@ -4675,6 +4673,12 @@ export interface StartWorkingFolder {
   path: string;
   [k: string]: unknown | undefined;
 }
+export interface SummaryRequest {
+  /**
+   * @maxItems 500
+   */
+  session_ids?: string[];
+}
 /**
  * System readiness status.
  */
@@ -5014,6 +5018,13 @@ export interface WorkInProgress {
   answers: RunningAnswer[];
   indexing: RunningIndexJob[];
   setup?: boolean;
+}
+export interface _Confirmed {
+  /**
+   * True only after the user confirmed it in a dialog.
+   */
+  confirmed?: boolean;
+  root: string;
 }
 export interface Gaia_Ui_Routers_Setup__DownloadModelRequest {
   acknowledge_low_disk?: boolean;

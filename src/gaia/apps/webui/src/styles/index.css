@@ -519,7 +519,7 @@ textarea:focus-visible {
     .i18n-gloss.i18n-gloss { color: inherit; }
 /* So does the gloss on a selected pill: dimmed, it falls below 4.5:1 on some palettes' fills. */
 :is(.task-header-private[data-private="true"], .task-header-resources[aria-pressed="true"], .mem-range-tab.active, .resource-unit-seg button.is-on, .usage-seg button.is-on,
-    .bp-signed-sites-import-btn, .bp-chrome-import-badge, .render-guide-chip, .run-mode-badge)
+    .bp-signed-sites-import-btn, .bp-chrome-import-badge, .render-guide-chip, .run-mode-badge, .diff-comment-btn)
     .i18n-gloss.i18n-gloss { color: inherit; }
 .btn-secondary { background: var(--bg-tertiary); color: var(--text-primary); }
 .btn-secondary:hover { background: var(--bg-active); }

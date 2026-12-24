@@ -415,6 +415,8 @@ interface ChatState {
     research: Record<string, boolean>;
     /** A folder the next new chat may read and write from its first message. */
     draftFolder: string | null;
+    /** Start the next new chat on a new branch in its own git worktree of `repo`. */
+    draftWorktree: { repo: string; branch: string } | null;
     sidebarOpen: boolean;
     sidebarCollapsed: boolean;
     isLoadingMessages: boolean;
@@ -467,6 +469,7 @@ interface ChatState {
      */
     adoptDraftResearch: (sessionId: string, firstMessage: string) => void;
     setDraftFolder: (path: string | null) => void;
+    setDraftWorktree: (worktree: { repo: string; branch: string } | null) => void;
     addDraftDocuments: (ids: string[]) => void;
     removeDraftDocument: (id: string) => void;
     clearDraftDocuments: () => void;
@@ -875,6 +878,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     draftInternet: true,
     research: {},
     draftFolder: null,
+    draftWorktree: null,
     setThemePreference: (pref) => {
         writePref('gaia-chat-theme', pref);
         const theme = resolveTheme(pref);
@@ -989,7 +993,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         else delete research[key];
         return { research };
     }),
-    setDraftFolder: (path) => set({ draftFolder: path }),
+    // A worktree belongs to the folder it was offered for.
+    setDraftFolder: (path) => set({ draftFolder: path, draftWorktree: null }),
+    setDraftWorktree: (worktree) => set({ draftWorktree: worktree }),
     addDraftDocuments: (ids) =>
         set((state) => {
             const toAdd = ids.filter((id) => !state.draftDocumentIds.includes(id));

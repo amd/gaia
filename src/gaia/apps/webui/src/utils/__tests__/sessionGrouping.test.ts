@@ -91,6 +91,34 @@ describe('groupSessionsForList (#5221)', () => {
         ]);
     });
 
+    it("groups a repository's chats under its name, the repository last worked in first", () => {
+        const sessions = [
+            at('plain', daysAgo(0)), at('gaia-old', daysAgo(6)), at('gaia-stale', daysAgo(9)), at('widgets', daysAgo(1)), at('gaia-new', daysAgo(2)),
+            { ...at('gaia-pinned', daysAgo(3)), pinned: true },
+        ];
+        const repoOf = (id: string) => (id.startsWith('gaia') ? { root: '/code/gaia', name: 'gaia' } : id === 'widgets' ? { root: '/code/widgets', name: 'widgets' } : undefined);
+        const groups = groupSessionsForList(sessions, idle, { now: NOW, repoOf });
+        expect(groups.map((g) => [g.repo ?? g.label, g.sessions.map((s) => s.id)])).toEqual([
+            ['Pinned', ['gaia-pinned']],
+            ['widgets', ['widgets']],
+            ['gaia', ['gaia-new', 'gaia-old']],
+            ['Today', ['plain']],
+            // A chat left alone for over a week is found by its date, not under its repository.
+            ['Previous 30 days', ['gaia-stale']],
+        ]);
+    });
+
+    it('keeps two repositories of the same name apart, each with its folder', () => {
+        const sessions = [at('a', daysAgo(0)), at('b', daysAgo(1)), at('c', daysAgo(2)), at('d', daysAgo(2))];
+        const roots: Record<string, string> = { a: 'C:\\work\\api', b: 'C:\\home\\api', c: 'C:\\work\\api', d: 'C:\\work\\web' };
+        const groups = groupSessionsForList(sessions, idle, { now: NOW, repoOf: (id) => ({ root: roots[id], name: roots[id].split('\\')[2] }) });
+        expect(groups.map((g) => [g.repo, g.repoRoot, g.sessions.map((s) => s.id)])).toEqual([
+            ['work/api', 'C:\\work\\api', ['a', 'c']],
+            ['home/api', 'C:\\home\\api', ['b']],
+            ['web', 'C:\\work\\web', ['d']],
+        ]);
+    });
+
     it('hides eval and scheduled runs unless asked', () => {
         const sessions = [at('mine', NOW), { ...at('ev', NOW), kind: 'eval' as const }, { ...at('sc', NOW), kind: 'scheduled' as const }];
         expect(groupSessionsForList(sessions, idle, { now: NOW }).flatMap((g) => g.sessions.map((s) => s.id))).toEqual(['mine']);

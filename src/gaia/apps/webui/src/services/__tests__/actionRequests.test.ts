@@ -7,15 +7,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import expected from '../../../../../../../tests/fixtures/webui/action_requests.json';
 import { setSpendingLimit, undoTurn } from '../api';
 import { authorizeConnector } from '../connectorsApi';
+import * as git from '../gitApi';
 import * as schedules from '../scheduleApi';
-import { commitChanges, createPullRequest, undoAllChanges } from '../sessionPanelApi';
+import { undoAllChanges } from '../sessionPanelApi';
 import { startSetup } from '../setupApi';
 
 const ACTIONS: Record<string, () => Promise<unknown>> = {
     'undo a turn': () => undoTurn('s-1', 't-1', true),
     'undo the whole chat': () => undoAllChanges('s-1', true),
-    commit: () => commitChanges('s-1', '/repo', 'Fix it'),
-    'open a pull request': () => createPullRequest('s-1', '/repo', 'Fix it', 'Why'),
+    'turn on Auto-fix': () => git.turnAutoFixOn('s-1', '/repo', { repo: 'acme/widgets', number: 42 }),
+    'turn off Auto-fix': () => git.turnAutoFixOff('s-1', '/repo'),
+    'send review comments to GAIA': () => git.claimAutoFix('s-1', '/repo', ['c-1']),
+    'reopen handled comments': () => git.releaseAutoFix('s-1', '/repo', ['c-1']),
+    'discard a block of changes': () => git.discardHunk('s-1', '/repo', 'a.py', 0, '-x'),
+    'trust a repository': () => git.trustRepo('s-1', '/repo'),
+    'remove a worktree': () => git.removeWorktree('s-1', '/repo', ['.env']),
     'set the monthly limit': () => setSpendingLimit(20),
     'remove the monthly limit': () => setSpendingLimit(null),
     'start setup': () => startSetup(false, true, {

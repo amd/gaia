@@ -3,7 +3,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, BookMarked, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -44,6 +44,8 @@ import type { SessionSearchResult } from '../types/api.gen';
 import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
 import { prefetchOnPointer } from '../services/messagePrefetch';
 import './Sidebar.css';
+import { useGitHeads, useGitStore } from '../stores/gitStore';
+import { GitRowLine, headIsWorthALine, useGitHeadLabel } from './git/GitRowLine';
 import { markStrayDirection } from './CalendarApproval';
 
 interface SidebarProps {
@@ -53,6 +55,7 @@ interface SidebarProps {
 }
 
 const GROUP_LABEL: Record<ListGroup['label'], MessageKey> = {
+    Repository: 'sidebar.group.repository',
     'Needs you': 'sidebar.group.needsYou',
     Pinned: 'sidebar.group.pinned',
     Today: 'sidebar.group.today',
@@ -187,6 +190,10 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
     const snippetText = snippet ? `${snippet.before}${snippet.match}${snippet.after}` : null;
     const shownTitle = shownChatTitle(t, session);
     const title = <span className="sb-row-title" dir="auto">{titleMatch ? <Highlight parts={titleMatch} /> : shownTitle}</span>;
+    const head = useGitStore((s) => s.heads[session.id]);
+    const headLabel = useGitHeadLabel();
+    // One line under the title: a live status outranks the branch, which then lives in the tooltip.
+    const git = head && !says && headIsWorthALine(head) ? head : null;
 
     return (
         <li
@@ -234,7 +241,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                     onDoubleClick={startEdit}
                     aria-current={active ? 'page' : undefined}
                     aria-label={[shownTitle, label, isTwin ? time : null, waiting, unread ? t('row.unread') : null, snippetText && markStrayDirection(snippetText)].filter(Boolean).join(', ')}
-                    title={shownTitle}
+                    title={head && !git ? `${shownTitle} · ${headLabel(head)}` : shownTitle}
                 >
                     {/* The row's icon slot: its status while it has one, else the chat's icon. */}
                     <span className="sb-row-lead" title={label}>
@@ -251,6 +258,7 @@ const SessionRow = memo(function SessionRow({ session, active, phone, moved, foc
                         </span>
                         {snippet && <span className="sb-row-snippet" dir="auto"><Highlight parts={snippet} /></span>}
                         {says && <RowStatusLine id={session.id} open={active} status={says} asks={asks} place={queuePlace} time={time} wordOnly={isPlaceholderTitle(session.title)} />}
+                        {git && <GitRowLine head={git} />}
                         {/* Its own line, so the note never cuts a long title short. */}
                         {waiting && (
                             <span className={`sb-row-queue${failed > 0 ? ' is-failed' : ''}`} title={waiting}>
@@ -354,6 +362,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const devicesListening = useDeviceStore((s) => s.available === true && s.status?.listening === true);
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
+    useGitHeads(sessions.map((s) => s.id));
+    const gitHeads = useGitStore((s) => s.heads);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
     const runningSessionIds = useChatStore((s) => s.runningSessionIds);
     const queuedSessionIds = useChatStore((s) => s.queuedSessionIds);
@@ -481,8 +491,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         const list = q
             ? shownSessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
             : shownSessions;
-        return groupSessionsForList(list, live, { showAutomated, now: today });
-    }, [shownSessions, q, contentHits, live, showAutomated, today]);
+        return groupSessionsForList(list, live, { showAutomated, now: today, repoOf: (id) => (gitHeads[id] ? { root: gitHeads[id].main_root, name: gitHeads[id].name } : undefined) });
+    }, [shownSessions, q, contentHits, live, showAutomated, today, gitHeads]);
     // Ticks once a minute, for the "6m" at the end of a row; the rows redraw only when their own text changes.
     const [now, setNow] = useState(() => Date.now());
     useEffect(() => setVisibleInterval(() => setNow(Date.now()), 60_000), []);
@@ -837,8 +847,12 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         <p className="sb-empty">{q ? (pending ? t('sidebar.searching') : t('sidebar.noMatch')) : t('sidebar.empty')}</p>
                     )}
                     {groups.map((g) => (
-                        <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${OLD_GROUPS.has(g.label) ? ' is-old' : ''}`}>
-                            <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}</h2>
+                        <section key={g.repoRoot ? `repo:${g.repoRoot}` : g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${!g.repo && OLD_GROUPS.has(g.label) ? ' is-old' : ''}`}>
+                            <h2 className="sb-group-label">
+                                {g.repo
+                                    ? <span className="sb-group-repo" title={t(GROUP_LABEL[g.label])}><BookMarked size={12} aria-hidden="true" /> <bdi dir="ltr">{g.repo}</bdi></span>
+                                    : t(GROUP_LABEL[g.label])}
+                            </h2>
                             <ul>
                                 {g.sessions.map((s) => {
                                     const status = sessionRowStatus(s, live);

@@ -58,6 +58,7 @@ import type { QueuedMessage } from '../utils/messageQueue';
 import { SessionPanel, SessionPanelToggle } from './session-panel/SessionPanel';
 import { MoreMenu } from './MoreMenu';
 import { useHeaderFit } from '../hooks/useHeaderFit';
+import { GitChip, useGitChipContent } from './git/GitChip';
 import { PrivateChatButton } from './PrivateChatButton';
 import { PrivateChip } from './PrivateChip';
 import { useChatInternetItem } from './InternetChip';
@@ -92,6 +93,7 @@ import { beginDocumentTurn, followDocumentEvent, leaveDocumentTurn, settleDocume
 import { DocumentPaneToggle } from './artifact-pane/DocumentPaneToggle';
 import { chatDraftKey, clearSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 import { stripToolCallJson } from '../utils/toolCallJson';
+import { SEND_MESSAGE_EVENT, type SendMessageDetail } from '../utils/sendToChat';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
@@ -544,7 +546,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
     const headerTitle = isPlaceholderTitle(session?.title) ? t('sidebar.newChat') : shownTitle(t, session);
-    const { header, fit } = useHeaderFit(`${headerTitle}|${session?.private}|${t('chat.more')}`);
+    const chipContent = useGitChipContent(sessionId);
+    const { header, fit } = useHeaderFit(`${headerTitle}|${session?.private}|${t('chat.more')}|${chipContent}`);
     const resourcesToggleRef = useRef<HTMLButtonElement>(null);
     // Closing with the ✕ hides the strip in every chat; offer it back for a moment.
     const [resourcesClosedNote, setResourcesClosedNote] = useState(false);
@@ -1509,17 +1512,21 @@ export function ChatView({ sessionId }: ChatViewProps) {
     // components. Wired as a window-level CustomEvent rather than prop
     // drilling so any embedded component can reach the active session
     // without ChatView having to know about it ahead of time.
+    const refusalRef = useRef<string | undefined>(undefined);
+    refusalRef.current = retiredAgent ? t('queue.errorRetiredAgent', { agent: retiredAgent }) : undefined;
     useEffect(() => {
         const handler = (evt: Event) => {
-            const ce = evt as CustomEvent<{ text?: string }>;
-            const text = ce.detail?.text;
-            if (typeof text === 'string' && text.trim()) {
-                sendMessageRef.current(text);
-            }
+            const detail = (evt as CustomEvent<SendMessageDetail>).detail;
+            if (detail?.sessionId !== sessionId || typeof detail.text !== 'string' || !detail.text.trim()) return;
+            detail.taken = true;
+            sendMessageRef.current(detail.text).then(
+                (ok) => detail.done(ok, ok ? undefined : refusalRef.current),
+                (err: unknown) => detail.done(false, err instanceof Error ? err.message : String(err)),
+            );
         };
-        window.addEventListener('gaia:send-message', handler);
-        return () => window.removeEventListener('gaia:send-message', handler);
-    }, []);
+        window.addEventListener(SEND_MESSAGE_EVENT, handler);
+        return () => window.removeEventListener(SEND_MESSAGE_EVENT, handler);
+    }, [sessionId]);
 
     // Refocus input when streaming ends (textarea is disabled during streaming,
     // which causes the browser to drop focus — restore it so the user can
@@ -1975,7 +1982,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
-            <header ref={header} className="task-header">
+            <header ref={header} className="task-header" data-fit={fit}>
                 <div className="task-header-left">
                     {editingTitle ? (
                         <input
@@ -1999,6 +2006,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             <Edit3 size={12} aria-hidden="true" className="task-title-edit" />
                         </button>
                     )}
+                    <GitChip sessionId={sessionId} busy={isStreaming} />
                 </div>
                 <div className="task-header-right">
                     <button

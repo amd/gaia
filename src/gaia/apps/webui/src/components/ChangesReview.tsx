@@ -27,10 +27,12 @@ function note(file: FileDiff, t: Translate): string | undefined {
 }
 
 /** What a turn did to each file, from the copies GAIA saved before and after it. */
-export function ChangesReview({ sessionId, turn, onClose }: {
+export function ChangesReview({ sessionId, turn, onClose, initialPath }: {
     sessionId: string;
     turn: TurnChanges;
     onClose: () => void;
+    /** Scrolled into view once the diffs load. */
+    initialPath?: string;
 }) {
     const t = useT();
     const [files, setFiles] = useState<FileDiff[] | null>(null);
@@ -47,6 +49,11 @@ export function ChangesReview({ sessionId, turn, onClose }: {
         );
         return () => { live = false; };
     }, [sessionId, turn.turn_id]);
+
+    useEffect(() => {
+        if (!initialPath || !files) return;
+        dialogRef.current?.querySelector(`[data-path="${CSS.escape(initialPath)}"]`)?.scrollIntoView?.({ block: 'start' });
+    }, [initialPath, files]);
 
     // Portaled: opened from a message, a transformed ancestor would otherwise
     // clip the fixed backdrop to the chat column.
@@ -65,7 +72,7 @@ export function ChangesReview({ sessionId, turn, onClose }: {
                         <p className="changes-review-loading"><Loader2 size={13} className="spin" /> {t('changes.loading')}</p>
                     )}
                     {files?.map((file) => (
-                        <section key={file.path} className="changes-review-file">
+                        <section key={file.path} className="changes-review-file" data-path={file.path}>
                             <DiffCard
                                 data={{
                                     path: file.path,

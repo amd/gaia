@@ -5,7 +5,7 @@ import { vi } from 'vitest';
 import * as api from '../../../services/api';
 import { useSessionPanelStore } from '../../../stores/sessionPanelStore';
 import { resetSessionEnvironmentCache } from '../../../hooks/useSessionEnvironment';
-import type { SessionChanges, SessionEnvironment, SessionGit } from '../../../types/sessionPanel';
+import type { SessionChanges, SessionEnvironment } from '../../../types/sessionPanel';
 
 export const SID = 'session-1';
 
@@ -31,7 +31,6 @@ export const NO_CHANGES: SessionChanges = {
     incomplete: false,
 };
 
-export const NO_GIT: SessionGit = { available: true, repos: [] };
 
 /** Stand-ins for every call the panel makes, each returning a quiet default. */
 export function stubPanelApi() {
@@ -40,7 +39,6 @@ export function stubPanelApi() {
     m.getOutputs.mockResolvedValue({ session_id: SID, items: [] });
     m.getCapabilities.mockResolvedValue({ session_id: SID, agent_type: 'gaia', tools: [], skills: [] });
     m.getSessionChanges.mockResolvedValue(NO_CHANGES);
-    m.getSessionGit.mockResolvedValue(NO_GIT);
     m.getLocalModelStatus.mockResolvedValue({
         state: 'loaded',
         active_model: 'Gemma-4-E4B-it-GGUF',

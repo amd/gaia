@@ -1,13 +1,16 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SessionFolderChip } from '../FolderChip';
+import { SessionFolderChip, useDraftFolder } from '../FolderChip';
+import * as gitApi from '../../services/gitApi';
+import { useChatStore } from '../../stores/chatStore';
 import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import type { SessionEnvironment } from '../../types/sessionPanel';
 
 vi.mock('../../hooks/useSessionEnvironment');
+vi.mock('../../services/gitApi');
 
 function withEnv(env: SessionEnvironment | null): void {
     vi.mocked(useSessionEnvironment).mockReturnValue({ env, error: null, refresh: vi.fn(), change: vi.fn() } as never);
@@ -49,5 +52,23 @@ describe('SessionFolderChip', () => {
         withEnv({ ...ENV, folders: ENV.folders.slice(0, 1) });
         rerender(<SessionFolderChip sessionId="s1" onOpen={vi.fn()} />);
         expect(container).toBeEmptyDOMElement();
+    });
+});
+
+describe('a new chat in its own worktree', () => {
+    function Draft({ path }: { path: string }) {
+        return <>{useDraftFolder({ path, name: path.slice(1), gaia_folder: false, choosable: true } as never).chips}</>;
+    }
+
+    it('forgets the choice when GAIA moves to another folder', async () => {
+        vi.mocked(gitApi.inspectFolder).mockImplementation(async (path) => ({
+            repo: { root: path, name: path.slice(1), main_root: path, branch: 'main', detached: false, linked: false },
+        }));
+        const { rerender } = render(<Draft path="/one" />);
+        fireEvent.click(await screen.findByRole('checkbox'));
+        expect(useChatStore.getState().draftWorktree?.repo).toBe('/one');
+        rerender(<Draft path="/two" />);
+        await waitFor(() => expect(useChatStore.getState().draftWorktree).toBeNull());
+        expect(await screen.findByRole('checkbox')).not.toBeChecked();
     });
 });

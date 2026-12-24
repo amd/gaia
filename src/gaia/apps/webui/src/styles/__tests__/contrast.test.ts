@@ -967,7 +967,7 @@ describe('status hues stay on status', () => {
     /** A selector naming any of these is claiming a status, so it may paint one. */
     const STATUS_WORDS = [
         'error', 'danger', 'fail', 'warn', 'deny',
-        'delete', 'remove', 'clear', 'confirm', 'stop', 'invalid', 'overdue',
+        'delete', 'remove', 'discard', 'clear', 'confirm', 'stop', 'invalid', 'overdue',
         'missing', 'bad',
     ];
 
@@ -981,6 +981,7 @@ describe('status hues stay on status', () => {
         '.cmd-exit-code': 'a command that exited with an error',
         '.cmd-stderr': 'what a command wrote to its error stream',
         '.flow-io-reason': 'why a step failed',
+        '.git-review-mark.is-changes_requested': 'a review that blocks the pull request',
     };
 
     // A `[data-theme]` override is the same control in the other theme, so it
