@@ -600,6 +600,9 @@ jobs:
     name: C++ Benchmarks
     needs: [build-and-test]
     if: "!cancelled() && needs.build-and-test.result == 'success' && github.event_name != 'pull_request'"
+    permissions:
+      contents: read
+      actions: read   # benchmark_cpp.yml reads main's last results
     uses: ./.github/workflows/benchmark_cpp.yml
 
   # The binary-size budget on pull requests: sizes are deterministic, so unlike the
@@ -608,6 +611,9 @@ jobs:
   binary-size:
     name: C++ Binary Size
     if: github.event_name == 'pull_request' && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/benchmark_cpp.yml
     with:
       sizes_only: true
