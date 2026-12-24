@@ -607,24 +607,25 @@ def test_a_record_from_before_the_clock_field_gets_one_on_its_first_run():
     assert store.load()[0].clock == "08:00:00"
 
 
-def test_a_bad_clock_stops_only_its_own_automation():
+@pytest.mark.parametrize("bad", ["8:00", 8, 0, True, None, ["08:00:00"]])
+def test_a_bad_clock_stops_only_its_own_automation(bad):
     _add(name="Broken", every="1d", at="08:00", prompt="News")
     _add(name="Fine", every="1d", at="08:00", prompt="Weather")
-    store.update("Broken", clock="8:00")
+    store.update("Broken", clock=bad)
     sink = Sink()
     due = store.load()[0].next_at + 1
     runner.run_due(sink, due)
     assert len(sink.turns) == 1 and "Weather" in sink.turns[0]["prompt"]
     (said,) = sink.posts
-    for part in ("**Broken**", "'8:00'", "automations.json", "automation edit"):
+    for part in ("**Broken**", repr(bad), "automations.json", "automation edit"):
         assert part in said
     broken = store.find(store.load(), "Broken")
-    assert broken.paused and broken.clock == "8:00", "paused, never rewritten"
+    assert broken.paused and broken.clock == bad, "paused, never rewritten"
     runner.run_due(sink, due + 86400)
     assert [p for p in sink.posts if "Broken" in p] == [said], "said once"
     out = []
     assert cli.run_edit(ref="Broken", days="mon-fri", emit=out.append) == 2
-    assert "'8:00'" in out[-1]
+    assert repr(bad) in out[-1]
     assert cli.run_edit(ref="Broken", at="08:00", emit=out.append) == 0
     assert store.find(store.load(), "Broken").clock == "08:00:00"
 
