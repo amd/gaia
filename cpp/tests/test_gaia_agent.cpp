@@ -1697,9 +1697,67 @@ TEST(GaiaAgentTest, RequestedPassingSuiteNeedsARunAfterEditingEvenWithoutAPassCl
         ASSERT_TRUE(fs::exists(w.path / "test_sort.py")) << result.dump();
         ASSERT_EQ(bodies.size(), allowRun ? 5u : 2u) << result.dump();
         if (allowRun) {
+            EXPECT_NE(bodies[2].find("previous test run predates this edit"), std::string::npos);
             EXPECT_NE(bodies[3].find("before the last change"), std::string::npos);
             EXPECT_EQ(result["result"], "Added test_sort.py and verified it.");
         }
+    }
+}
+
+TEST(GaiaAgentTest, TestEvidenceReminderDoesNotRepeatRefusedCommandsOrFollowUnrelatedWrites) {
+    for (const auto& item : std::vector<std::pair<std::string, bool>>{
+             {"sorter.py", true}, {"README.md", false}, {"sorter.py", false}}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}}, "before"));
+        mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / item.first).u8string()},
+                                                          {"content", "# Sorting\n"}}));
+        mock.pushResponse(answer("I saved the file."));
+        mock.pushResponse(answer("I could not verify this change."));
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        GaiaAgent agent(cfgFor(mock), options);
+        useTestRunner(agent, item.second);
+        const std::string request = item.first == "sorter.py" && !item.second ? "Add a comment." :
+            "Add a comment and keep the tests green.";
+        agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_TRUE(fs::exists(w.path / item.first));
+        ASSERT_GE(bodies.size(), 3u);
+        EXPECT_EQ(bodies[2].find("previous test run predates this edit"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, RequestedPassingSuiteRespectsDeniedAndWithheldShellTools) {
+    for (bool withheld : {true, false}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "sorter.py").u8string()},
+                                                          {"content", "# Sorting\n"}}));
+        mock.pushResponse(answer("All tests pass."));
+        mock.pushResponse(answer("I could not run the suite."));
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        GaiaAgent agent(cfgFor(mock), options);
+        auto& tools = agent.toolRegistry();
+        tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        if (withheld) {
+            tools.withholdTools({"bash_execute"});
+        } else {
+            auto shell = *tools.findTool("bash_execute");
+            shell.policy = ToolPolicy::DENY;
+            ASSERT_TRUE(tools.removeTool("bash_execute"));
+            tools.registerTool(std::move(shell));
+        }
+        agent.rebuildSystemPrompt();
+        const auto result = agent.processQuery("Write sorter.py and ensure the full suite passes.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_TRUE(fs::exists(w.path / "sorter.py")) << result.dump();
+        ASSERT_EQ(bodies.size(), 3u) << result.dump();
+        EXPECT_EQ(bodies[0].find("Then run the entire suite"), std::string::npos);
+        EXPECT_NE(bodies[2].find("The shell is unavailable"), std::string::npos);
+        EXPECT_EQ(bodies[2].find("Either run the tests"), std::string::npos);
+        EXPECT_EQ(result["result"], "I could not run the suite.");
     }
 }
 
@@ -3095,6 +3153,35 @@ GaiaAgent::CallSeen shellRunIn(const std::string& cwd, const std::string& comman
     return {"bash_execute", {{"command", command}}, result.dump(), exitCode == 0};
 }
 }  // namespace
+
+TEST(GaiaAgentTest, TestEvidenceStaysWithTheProjectAfterAWrittenScratchProbe) {
+    Workdir w;
+    const fs::path project = w.path / "project", scratch = w.path / "temp" / "gaia-scratch-private";
+    // Workdir may itself live in a checkout. Give the two trees separate
+    // repository boundaries so a sibling build folder is not a valid run.
+    fs::create_directories(project / ".git");
+    fs::create_directories(project / "src");
+    fs::create_directories(scratch.parent_path() / ".git");
+    fs::create_directories(scratch);
+    const auto probe = scratch / "verify.py";
+    std::ofstream(probe) << "print(42)\n";
+    auto change = edit("src/cli.py");
+    change.output = json{{"success", true}, {"path", (project / "src/cli.py").u8string()}}.dump();
+    const GaiaAgent::CallSeen helper = {"file_write", {{"path", probe.u8string()}}, "{}", true};
+    const auto projectPass = shellRunIn(project.u8string(), "python -m pytest -q", 0, "3 passed in 0.1s\n");
+    const auto scratchPass = shellRunIn(scratch.u8string(), "pytest", 0, "2 passed in 0.1s\n");
+    const auto claim = [&](std::vector<GaiaAgent::CallSeen> calls) {
+        return why(GaiaAgent::unsupportedTestClaim("All tests pass.", calls, "Keep the suite green.", scratch.u8string()));
+    };
+    EXPECT_EQ(claim({change, helper, edit("README.md"), projectPass}), "");
+    EXPECT_EQ(claim({change, projectPass, helper}), "");
+    const auto elsewhere = "the tests that passed ran in a different folder from the last change";
+    EXPECT_EQ(claim({change, helper, scratchPass}), elsewhere);
+    EXPECT_NE(claim({projectPass, change, helper}).find("before the last change"), std::string::npos);
+    EXPECT_EQ(claim({change, edit((scratch / ".." / "other.py").u8string()), projectPass}), elsewhere);
+    EXPECT_EQ(claim({change, edit(scratch.u8string() + "-other/verify.py"), projectPass}), elsewhere);
+    EXPECT_EQ(why(GaiaAgent::unsupportedTestClaim("All tests pass.", {change, helper, projectPass})), elsewhere);
+}
 
 TEST(GaiaAgentTest, ATestsPassClaimIsNotBackedByInstallsProbesPrintedSummariesOrOtherFolders) {
     const std::string none = "no tests were run this turn";

@@ -477,9 +477,10 @@ public:
         std::string reason;  // why the record doesn't back it
         ClaimGap::Kind kind = ClaimGap::Kind::Unconfirmed;
     };
+    /// Only the private scratch folder owned by this session is excluded from project edits.
     static std::optional<TestClaimGap> unsupportedTestClaim(
         const std::string& answer, const std::vector<CallSeen>& calls,
-        const std::string& request = "");
+        const std::string& request = "", const std::string& scratchDir = "");
 
     /// Whether a turn had code in it, so a claim that tests pass needs a test run: a change to
     /// code, a test runner, code words in the request (or a fix or bug in the answer), or a
@@ -694,6 +695,7 @@ private:
     /// that isn't there, figures the saved file lacks), worded for the user.
     /// Offer a reproduction step only when shell prompts are off. No authorization is granted here.
     bool suggestTestRun() const;
+    bool editInvalidatesTestRun(const std::string& path) const;
     bool canCheckGitHub() const;
     /// A local Python test was read during a repair but the runner hasn't been tried.
     bool needsReproduction(bool beforeEdit) const;
@@ -709,7 +711,8 @@ private:
     std::vector<std::filesystem::path> checkRoots() const;
     /// With an empty answer, check whether tests passed after the last change.
     static std::optional<TestClaimGap> testRunGap(const std::vector<CallSeen>& calls, const std::string& answer,
-                                                  const std::string& request, bool requireSuite = false);
+                                                  const std::string& request, bool requireSuite,
+                                                  const std::string& scratchDir);
     /// unsupportedTestClaim() for this turn, without "no tests were run" on a turn with no code in it.
     std::optional<TestClaimGap> turnTestClaimGap(const std::string& answer, const std::vector<CallSeen>& calls) const;
 

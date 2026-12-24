@@ -3181,6 +3181,14 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         const bool succeeded = result.is_object() && !result.contains("error") &&
                                result.value("status", "") != "error" && result.value("status", "") != "denied" &&
                                (!result.contains("ok") || !result["ok"].is_boolean() || result["ok"].get<bool>());
+        if (succeeded && editInvalidatesTestRun(
+                result.contains("path") && result["path"].is_string()
+                    ? result["path"].get_ref<const std::string&>()
+                    : args["path"].get_ref<const std::string&>())) {
+            result["test_note"] = "The previous test run predates this edit. After your last change, "
+                                  "use bash_execute to rerun the project's tests from the project root. "
+                                  "Check the new result before answering. If blocked, say what is unverified.";
+        }
         if (succeeded && detail::endsWith(args["path"].get_ref<const std::string&>(), ".py")) {
             const auto change = args.find(name == "file_edit" ? "new_string" : "content");
             if (change != args.end() && change->is_string()) {
@@ -7369,12 +7377,16 @@ bool shellChangesCode(const std::string& command) {
 #undef GAIA_SOURCE_EXT
 
 // A write a test run could depend on; docs and notes leave an earlier run standing.
-bool changesCode(const GaiaAgent::CallSeen& c) {
-    if ((c.name != "file_write" && c.name != "file_edit") || !c.succeeded) return false;
-    if (!c.args.is_object() || !c.args.contains("path") || !c.args["path"].is_string()) return true;
+bool isCodePath(const std::string& path) {
     static const std::regex doc(R"((?:^|[/\\])(?:README|CHANGELOG|LICENSE)[^/\\]*$|\.(?:md|mdx|rst|txt)$)",
                                 std::regex::icase);
-    return !std::regex_search(c.args["path"].get<std::string>(), doc);
+    return !std::regex_search(path, doc);
+}
+
+bool changesCode(const GaiaAgent::CallSeen& c) {
+    if ((c.name != "file_write" && c.name != "file_edit") || !c.succeeded) return false;
+    return !c.args.is_object() || !c.args.contains("path") || !c.args["path"].is_string() ||
+           isCodePath(c.args["path"].get_ref<const std::string&>());
 }
 
 std::string comparablePath(std::string p) {
@@ -7405,6 +7417,16 @@ bool isUnder(const std::string& path, const std::string& folder) {
     if (path == folder) return true;
     const std::string prefix = folder.back() == '/' ? folder : folder + "/";
     return path.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool isScratchEdit(const std::string& path, const std::string& scratchDir) {
+    if (scratchDir.empty() || !isAbsolutePath(path) ||
+        !isUnder(comparablePath(path), comparablePath(scratchDir))) return false;
+    std::error_code ec;
+    const auto root = fs::canonical(fs::u8path(scratchDir), ec);
+    if (ec) return false;
+    const auto real = fs::weakly_canonical(fs::u8path(path), ec);
+    return !ec && isUnder(comparablePath(real.u8string()), comparablePath(root.u8string()));
 }
 
 std::string parentOf(const std::string& p) {
@@ -7699,15 +7721,17 @@ bool scopeCovers(const RunScope& wide, const RunScope& narrow) {
 }  // namespace
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
-    const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
+    const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request,
+    const std::string& scratchDir) {
     if (answer.empty()) return std::nullopt;
-    return testRunGap(calls, answer, request);
+    return testRunGap(calls, answer, request, false, scratchDir);
 }
 
 // An explicit request to leave the suite passing needs the same evidence
 // as a claim that it passed, even when the answer only lists changed files.
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
-    const std::vector<CallSeen>& calls, const std::string& answer, const std::string& request, bool requireSuite) {
+    const std::vector<CallSeen>& calls, const std::string& answer, const std::string& request, bool requireSuite,
+    const std::string& scratchDir) {
     struct Run {
         size_t at;
         bool passed;
@@ -7736,11 +7760,19 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
     for (size_t i = 0; i < calls.size(); ++i) {
         const CallSeen& c = calls[i];
         if (changesCode(c)) {
+            // A verification script in GAIA's own scratch folder is not a change
+            // to the project. Keep checking against the last actual edit, using
+            // the path returned by the tool when the model supplied a relative one.
+            std::string path = c.args.contains("path") && c.args["path"].is_string()
+                                   ? c.args["path"].get<std::string>() : "";
+            if (!isAbsolutePath(path)) {
+                const auto out = parseBoundedJsonOrDiscarded(c.output);
+                if (out.contains("path") && out["path"].is_string()) path = out["path"].get<std::string>();
+            }
+            if (isScratchEdit(path, scratchDir)) continue;
             lastChange = i;
             changed = true;
-            changedPath = c.args.is_object() && c.args.contains("path") && c.args["path"].is_string()
-                              ? c.args["path"].get<std::string>()
-                              : "";
+            changedPath = std::move(path);
         }
         if (c.name != "bash_execute" || !c.args.is_object() || !c.args.contains("command") ||
             !c.args["command"].is_string()) {
@@ -9710,7 +9742,7 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::st
                                                                    const std::vector<CallSeen>& calls) const {
     // With nothing run, "12 tests passed" reports the log the user piped in.
     if (hasTurnMaterial() && calls.empty()) return std::nullopt;
-    auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest());
+    auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest(), scratchDir_);
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
         return std::nullopt;
@@ -9833,8 +9865,7 @@ bool GaiaAgent::suggestTestRun() const {
     // retaining a workspace. Consult their live prompt state, not just the
     // filesystem option the agent was constructed with.
     return (options_.fullAccess || (fileCards_.shown && !cardsShown())) &&
-           !(unattendedCheck_ && unattendedCheck_()) && tools().hasTool("bash_execute") &&
-           tools().isEnabled("bash_execute");
+           !(unattendedCheck_ && unattendedCheck_()) && featureAvailable("bash_execute");
 }
 
 bool GaiaAgent::needsReproduction(bool beforeEdit) const {
@@ -9866,18 +9897,28 @@ bool GaiaAgent::needsReproduction(bool beforeEdit) const {
 
 namespace {
 
-// A source edit is not evidence for a separate claim that a test was added.
-bool refusedTestCommand(const std::vector<GaiaAgent::CallSeen>& calls) {
-    return std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& call) {
-        if (call.name != "bash_execute" || !call.args.is_object()) return false;
+enum class PriorTests { NoRun, Ran, Interrupted };
+
+// Called on the live tool log after an edit and on the review snapshot before
+// answering. A refusal or timeout takes priority over any earlier result.
+template <typename Calls>
+PriorTests priorTests(const Calls& calls) {
+    auto state = PriorTests::NoRun;
+    for (const auto& call : calls) {
+        if (call.name != "bash_execute" || !call.args.is_object()) continue;
         const auto cmd = call.args.find("command");
-        if (cmd == call.args.end() || !cmd->is_string() ||
-            !namesTestRunner(cmd->get_ref<const std::string&>())) return false;
+        if (cmd == call.args.end() || !cmd->is_string()) continue;
+        const auto& command = cmd->template get_ref<const std::string&>();
+        if (!namesTestRunner(command)) continue;
         const auto run = readShellRun(call.output);
-        return !run.ran || run.timedOut;
-    });
+        if (!run.ran || run.timedOut) return PriorTests::Interrupted;
+        if (state == PriorTests::NoRun && !onlyShowsText(command) && readRunnerSummary(run.text, command).ran)
+            state = PriorTests::Ran;
+    }
+    return state;
 }
 
+// A source edit is not evidence for a separate claim that a test was added.
 bool missingTestEdit(const std::string& request, const std::string& answer,
                      const std::vector<GaiaAgent::CallSeen>& calls) {
     if (!task_checks::requestsNewTests(request)) return false;
@@ -9917,6 +9958,15 @@ bool missingTestEdit(const std::string& request, const std::string& answer,
 }
 
 }  // namespace
+
+bool GaiaAgent::editInvalidatesTestRun(const std::string& path) const {
+    if (!suggestTestRun() || turnToolCalls().empty() ||
+        !(task_checks::requiresPassingTests(turnRequest()) || task_checks::asksForTestRepair(turnRequest())) ||
+        asksForNoAction(turnRequest()) || !isCodePath(path) || isScratchEdit(path, scratchDir_)) {
+        return false;
+    }
+    return priorTests(turnToolCalls()) == PriorTests::Ran;
+}
 
 std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bool factsOnly) {
     std::error_code ec;
@@ -10138,9 +10188,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (requireRun && !gap) {
         static const std::regex whole(R"(\b(?:suite|(?:all|every|full|entire|whole)\s+(?:the\s+)?tests?)\b)",
                                       std::regex::icase);
-        gap = testRunGap(seen, {}, {}, std::regex_search(turnRequest(), whole));
+        gap = testRunGap(seen, {}, {}, std::regex_search(turnRequest(), whole), scratchDir_);
     }
-    if (gap && refusedTestCommand(seen)) {
+    if (gap && priorTests(seen) == PriorTests::Interrupted) {
         notes.push_back("A test command was refused or interrupted. Do not retry it. Report the limitation "
                         "and only the checks that actually completed.");
     } else if (gap && requireRun) {
@@ -10148,6 +10198,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         ". Run the project's suite from its root after the last edit. For pytest use "
                         "python -m pytest -q. Inspect failures, fix the cause and rerun without dropping "
                         "tests or weakening assertions. If blocked, report the exact limitation.");
+    } else if (testClaim && !featureAvailable("bash_execute")) {
+        notes.push_back("The tests are unverified because " + testClaim->reason +
+                        ". The shell is unavailable. Remove the unsupported claim and explain what you could check.");
     } else if (testClaim) {
         notes.push_back("Your answer says \"" + testClaim->claim + "\", but " + testClaim->reason +
                         ". Either run the tests now with the project's test runner (for example `python -m "
