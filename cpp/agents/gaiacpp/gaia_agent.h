@@ -178,6 +178,10 @@ public:
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
 
+    /// What changed on disk in the attached documents since they were last read, for the next
+    /// turn's context; "" for nothing. Not in the system prompt, which must stay the same.
+    void setDocumentNote(std::string note);
+
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
     void setGoalRunCheck(std::function<bool()> mayBeGoalRun) { goalRunCheck_ = std::move(mayBeGoalRun); }
@@ -798,6 +802,7 @@ private:
     /// Ask before a web or MCP call carries text this turn read from a private source.
     void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
+    std::string documentNote_;                   // see setDocumentNote; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {

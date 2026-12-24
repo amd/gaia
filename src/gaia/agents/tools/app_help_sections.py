@@ -752,6 +752,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Documents, files and history › Ask about a document › Editing a document after you attach it",
+        "A document you added by its path or from the file browser is read from where it\nis on your PC. Edit and save it, and GAIA reads it again before it answers your\nnext message, so you don't have to add it again.\n\nA file you dropped, attached in the message box, or picked with your PC's own\nfile window is a copy that GAIA keeps. Changes to your original don't reach the\ncopy: add the file again and remove the old one.\n\nIf a document was moved, renamed or deleted, or another program has it locked,\nGAIA says it can't read it instead of answering from its old text.",
+    ),
+    (
+        "agent_ui",
         "Documents, files and history › Ask about a document › Limits, indexing progress and links to pages",
         'A chat searches at most 100 documents, or 10,000 passages (about nine long\nbooks), at once. Attach more and the bar above the chat says so, naming the\nlimit the chat reached: the document count, or the passages a few long\ndocuments fill. The first ones attached are searched, and asking about any\nother attached file by name loads it for that question.\n\nWhile a large document indexes, its row in the library shows how far it has\ngot: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each\nwith a percent. Formats without a page count show a moving bar and the count\nso far.\n\nWhen an answer names a document from your library, the name is a link that\nopens the document. For a PDF, each page it cites ("pages 175 and 205",\n"الصفحتان 6–7") opens that page; other formats open at the start. In the\ndesktop app they open in your web browser.\nWhen two documents share a name, each link shows the folder that tells them\napart (`2023/report.pdf`), and a bare shared name stays plain text rather than\nopening the wrong one.',
     ),
