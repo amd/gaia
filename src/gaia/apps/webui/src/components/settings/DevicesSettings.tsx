@@ -309,22 +309,22 @@ export function DevicesSettings() {
                     </label>
                     <p className="settings-hint" id="devices-enable-hint">{t('settings.devices.enableHint')}</p>
                 </div>
-                <Presence show={enableError !== null} kind="height">
+                {enableError !== null && (
                     <div className="devices-enable-failed" role="alert">
                         <p className="settings-error">{t('settings.devices.enableFailed')}</p>
                         {enableError ? <p className="devices-error-detail"><bdi dir="ltr">{enableError}</bdi></p> : null}
                     </div>
-                </Presence>
-                <Presence show={offError !== null} kind="height">
-                    <p className="settings-error" role="alert">{offError}</p>
-                </Presence>
+                )}
+                {offError !== null && <p className="settings-error" role="alert">{offError}</p>}
             </section>
 
-            <Presence show={enabled} className="devices-access">
-                {status
-                    ? <DeviceControls status={status} />
-                    : loadError ? <p className="settings-error" role="alert">{loadError}</p> : <p className="settings-hint">{t('settings.loading')}</p>}
-            </Presence>
+            {enabled && (
+                <div className="devices-access">
+                    {status
+                        ? <DeviceControls status={status} />
+                        : loadError ? <p className="settings-error" role="alert">{loadError}</p> : <p className="settings-hint">{t('settings.loading')}</p>}
+                </div>
+            )}
 
             {confirmOff && (
                 <ConfirmSheet
