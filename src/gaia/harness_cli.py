@@ -45,6 +45,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--feature-tier": True,
     "--image-model": True,
     "--index": True,
+    "--library-document": True,
     "--chunk-size": True,
     "--chunk-overlap": True,
     "--mcp-tool-limit": True,
@@ -600,6 +601,7 @@ def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     for flag, paths in (
         ("--allow-dir", args.allowed_paths),
         ("--index", args.index),
+        ("--library-document", args.library_document),
         ("--watch", args.watch),
     ):
         for path in paths or []:

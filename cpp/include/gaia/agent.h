@@ -23,6 +23,7 @@
 #include <mutex>
 #include <chrono>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -244,6 +245,13 @@ public:
     void clearHistory() {
         conversationHistory_.clear();
         priorReasoning_.clear();
+        {
+            std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+            toolOutputs_.clear();
+            toolOutputSources_.clear();
+            documentSources_.clear();
+            callStamps_.clear();
+        }
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
@@ -654,6 +662,9 @@ protected:
     /// their clean user message and per-turn prompt state.
     virtual void prepareTurnMessages(std::vector<Message>& /*userMessages*/) {}
 
+    /// Refresh host-controlled context in the copy sent to the model, before adding the new request.
+    virtual void prepareTurnHistory(std::vector<Message>& /*history*/) {}
+
     /// Called once when processQueryInternal exits (normal return or exception),
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}
@@ -721,7 +732,10 @@ protected:
     bool hasTurnMaterial() const { return hasTurnMaterial_; }
 
     /// Keep text for read_tool_output and return its output_id.
-    int storeToolOutput(const std::string& text);
+    int storeToolOutput(const std::string& text, const std::set<std::string>& files = {});
+
+    /// Between turns, invalidate every cached page derived from one of the named sources.
+    std::set<int> discardDocumentOutputs(const std::function<bool(const std::string&)>& stale);
 
     /// Write one line to the step log, if one is set. The caller serializes concurrent writers.
     void logStep(const json& line) {
@@ -831,14 +845,10 @@ private:
     /// Registers read_tool_output (every agent, as in Python), before any server thread can read the registry.
     void registerBuiltinTools();
 
-    /// Serialize a tool result for the conversation, keeping the full text in
-    /// the output store when it has to be clipped.
-    std::string recordToolOutput(const json& toolResult, int maxChars);
-
     /// `full`, stored as output `id`, cut to its head and tail with a marker naming the id.
     static std::string clippedOutput(const std::string& full, int maxChars, int id);
 
-    /// `toolResult` as the model sees it: recordToolOutput(), or, for a result too large for the
+    /// `toolResult` as the model sees it: verbatim or clipped, or, for a result too large for the
     /// window, a summary or a saved-file notice (tool_result_summary.h). A tier that fails is
     /// logged, shown as a warning, and sent clipped with a notice naming why.
     std::string toolResultForModel(const std::string& tool, const json& toolArgs, const json& toolResult,
@@ -1044,6 +1054,7 @@ private:
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
     std::map<int, std::string> toolOutputs_;
+    std::map<int, std::set<std::string>> documentSources_;
     /// A file as it was when a tool last ran on it: a stored output of it is stale once it differs.
     struct FileStamp {
         std::string path;

@@ -124,6 +124,40 @@ TEST(DocumentIndexTest, WatchRechecksUnchangedFilesAfterRevocationAndRestoration
     EXPECT_TRUE(idx.query("zebras").empty());
 }
 
+TEST(DocumentIndexTest, StopWatchingFreezesExistingFilesAndDoesNotAddNewOnes) {
+    TempDir folder;
+    const auto pin = folder.write("pin.txt", "orchards");
+    DocumentIndex idx;
+    idx.watchDirectory(folder.path.string());
+    ASSERT_FALSE(idx.query("orchards").empty());
+    idx.stopWatching();
+    idx.stopWatching();
+    fs::remove(pin);
+    folder.write("other.txt", "meadows");
+    EXPECT_TRUE(idx.refreshWatched().empty());
+    EXPECT_TRUE(idx.watchedDirectories().empty());
+    EXPECT_FALSE(idx.query("orchards").empty());
+    EXPECT_TRUE(idx.query("meadows").empty());
+}
+
+#ifdef _WIN32
+TEST(DocumentIndexTest, ReplacingTheSameFileWithDifferentCaseDropsTheOldRevision) {
+    TempDir folder;
+    const auto file = folder.write("sales.txt", "orchards");
+    const auto alternate = (folder.path / "SALES.txt").u8string();
+    DocumentIndex idx;
+    idx.indexFile(file);
+    folder.write("sales.txt", "meadows");
+    idx.indexFile(alternate);
+    EXPECT_EQ(idx.files().size(), 1u);
+    EXPECT_TRUE(idx.query("orchards").empty());
+    EXPECT_FALSE(idx.query("meadows").empty());
+    EXPECT_EQ(idx.passages(file), idx.passages(alternate));
+    idx.removeFile(file);
+    EXPECT_TRUE(idx.files().empty());
+}
+#endif
+
 TEST(DocumentIndexTest, ClearingChatWatchesKeepsStartupWatchesAndExplicitFiles) {
     TempDir launch, chat;
     launch.write("reference.txt", "orchards");

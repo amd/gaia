@@ -221,6 +221,7 @@ struct Cli {
     bool denyGated = false;
     bool verbose = false;
     std::vector<std::string> indexPaths;
+    std::vector<std::string> libraryDocuments;
     std::vector<std::string> watchDirs;
     std::vector<std::string> allowDirs;
     std::vector<std::string> disallowedTools;
@@ -402,6 +403,7 @@ void printUsage() {
         "  --max-total-chunks N      Retain up to N passages across all indexed documents\n"
         "  --max-chunks N            Cap returned document passages per query (default automatic)\n"
         "  --index PATH              Index a document or folder before chatting (repeatable)\n"
+        "  --library-document FILE   List an available file without indexing it (repeatable)\n"
         "  --watch DIR               Refresh this folder before each turn (repeatable)\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory. A -p run\n"
@@ -746,6 +748,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-total-chunks") cli.maxTotalChunks = toPositiveInt(a, need(i, a));
         else if (a == "--max-chunks") cli.maxChunks = toPositiveInt(a, need(i, a));
         else if (a == "--index") cli.indexPaths.push_back(need(i, a));
+        else if (a == "--library-document") cli.libraryDocuments.push_back(need(i, a));
         else if (a == "--watch") cli.watchDirs.push_back(need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
@@ -793,8 +796,10 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--resume, --continue and --no-session-persistence need an interactive run or -p");
     }
     if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive && cli.mode != Cli::Mode::Stdio &&
-        (!cli.indexPaths.empty() || !cli.watchDirs.empty() || cli.maxIndexedFiles || cli.maxTotalChunks)) {
-        usageError("--index, --watch, --max-indexed-files and --max-total-chunks need an interactive run, --stdio or -p");
+        (!cli.indexPaths.empty() || !cli.watchDirs.empty() || !cli.libraryDocuments.empty() ||
+         cli.maxIndexedFiles || cli.maxTotalChunks)) {
+        usageError("--index, --watch, --library-document, --max-indexed-files and --max-total-chunks "
+                   "need an interactive run, --stdio or -p");
     }
     if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive &&
         (cli.stats || cli.trace || cli.showPrompts)) {
@@ -1857,6 +1862,11 @@ void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
 }
 
 void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
+    if (!cli.libraryDocuments.empty()) {
+        std::vector<std::string> paths;
+        for (const auto& path : cli.libraryDocuments) paths.push_back(fs::path(path).u8string());
+        agent.setDocumentLibrary(paths);
+    }
     for (const auto& path : cli.indexPaths) agent.indexForUser(fs::path(path).u8string(), false);
     for (const auto& path : cli.watchDirs) agent.indexForUser(fs::path(path).u8string(), true);
 }

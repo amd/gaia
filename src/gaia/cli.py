@@ -749,6 +749,7 @@ def run_cli(action, **kwargs):
 _FLAGSHIP_ONLY_CHAT_FLAGS = {
     "ui": "--ui",
     "index": "--index",
+    "library_document": "--library-document",
     "watch": "--watch",
     "chat_resume": "--resume",
     "chunk_size": "--chunk-size",
@@ -1654,6 +1655,12 @@ def build_parser(argv=None):
         nargs="+",
         metavar="FILE",
         help="Documents or folders to index before the first question (space-separated)",
+    )
+    chat_parser.add_argument(
+        "--library-document",
+        action="append",
+        metavar="FILE",
+        help="List a file path for the model without indexing the contents (repeatable)",
     )
     chat_parser.add_argument(
         "--watch", "-w", nargs="+", help="Folders to refresh before each turn"

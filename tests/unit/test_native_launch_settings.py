@@ -412,7 +412,8 @@ def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "option", ["--append-system-prompt", "--model", "-m", "--history-file"]
+    "option",
+    ["--append-system-prompt", "--model", "-m", "--history-file", "--library-document"],
 )
 @pytest.mark.parametrize(
     "literal", ["--no-memory", "--base-url", "--api-key", "--use-claude", "--"]

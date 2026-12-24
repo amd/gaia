@@ -101,6 +101,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--mcp-config FILE` | An [MCP config file](#mcp-config-file) | All but daemon | Connects every server in the file. Their tools join the agent's |
 | `--mcp-tool-limit N` | Positive integer (no limit) | All, daemon | Disables all configured MCP servers together if their tool count exceeds this limit |
 | `--index PATH` | File or folder, repeatable | Interactive, `--stdio`, `-p` | Indexes documents before the first question |
+| `--library-document FILE` | File, repeatable | Interactive, `--stdio`, `-p` | Lists an allowed path for the model without indexing the contents. Requires a full session. |
 | `--watch DIR` | Folder, repeatable | Interactive, `--stdio`, `-p` | Refreshes this folder before each turn |
 | `--max-indexed-files N` | Positive integer | Interactive, `--stdio`, `-p` | Caps indexed documents, evicting the least recently used first |
 | `--max-total-chunks N` | Positive integer | Interactive, `--stdio`, `-p` | Caps passages kept across indexed documents |

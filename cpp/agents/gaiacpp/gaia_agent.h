@@ -37,6 +37,8 @@
 
 namespace gaia {
 
+namespace document_history { struct Replay; }
+
 class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
@@ -255,9 +257,18 @@ public:
     /// Index user-named files or watch folders within the agent's existing read scope.
     void indexForUser(const std::string& path, bool watch);
 
+    /// Explicit host actions, between turns. Listing paths does not give tools access to them.
+    void setDocumentLibrary(const std::vector<std::string>& files);
+    void reindexFile(const std::string& path);
+    void stopWatching();
+
     DocumentIndex* documents() { return docs_.get(); }
     /// Refresh before filtering prior tool results for removed documents.
-    void prepareWatchedDocuments();
+    void prepareWatchedDocuments(std::vector<Message>* active = nullptr);
+    /// The UI can restore a transcript on every turn. Revoke cached pages too.
+    void prepareAttachedDocuments(std::vector<Message>& history, const std::set<std::string>& detached,
+                                  const std::set<std::string>& lost, const std::set<std::string>& refreshed,
+                                  document_history::Replay& replay);
     bool standaloneBrowserTool(const std::string& name) const {
         return clearBrowser_ && name.rfind("browser_", 0) == 0;
     }
@@ -371,6 +382,7 @@ protected:
     std::string workSoFar() const override;
 
     /// Lists the working folder once, so every model call of the turn shows it as it began.
+    void prepareTurnHistory(std::vector<Message>& history) override;
     void onTurnStart() override;
     void onToolCallRecorded(const ToolCallRecord& call) override;
     /// The current time, sent with the turn's message so the system prompt holds only the date.
@@ -797,6 +809,13 @@ private:
     std::unique_ptr<LemonadeClient> embedClient_;
     bool preparedWatches_ = false;
     bool canWatchDocuments() const;
+    void requireIndexAccess() const;
+    std::string documentPath(const std::string& file) const;
+    void requireDocumentFile(const std::string& path) const;
+    void pruneDocumentHistory(const std::set<std::string>& lost, const std::set<std::string>& refreshed,
+                              std::vector<Message>* active = nullptr, const std::set<std::string>& detached = {},
+                              const DocumentIndex* attachedIndex = nullptr, document_history::Replay* replay = nullptr);
+    std::vector<std::string> libraryDocuments_;
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<ProjectIndex> code_;
     std::string trustedIndexRoot() const;

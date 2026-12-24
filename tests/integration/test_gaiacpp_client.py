@@ -668,6 +668,77 @@ def pc(tmp_path, binary, model_server):
     return work, common
 
 
+def test_sdk_document_library_refresh_and_stop_watching_use_the_same_session(pc):
+    import gaiapy
+
+    work, common = pc
+    report = work / "monthly résumé-秋.txt"
+    report.write_text("Quarterly revenue from orchards.", encoding="utf-8")
+    watched = work / "watch"
+    watched.mkdir()
+    before = watched / "before.txt"
+    before.write_text("Quarterly revenue from sales.", encoding="utf-8")
+
+    with gaiapy.GaiaAgent(
+        model_id=MODEL,
+        working_directory=work,
+        binary=common["binary"],
+        env=common["env"],
+        enable_memory=False,
+        enable_web=False,
+        enable_skills=False,
+        library_documents=[report],
+        watch_directories=[watched],
+    ) as agent:
+
+        def passages():
+            agent.clear_history()
+            result = agent.process_query(
+                "compare all regional reports", timeout=60, trace=True
+            )
+            data = next(
+                e["data"] for e in result["trace"] if e["type"] == "tool_result"
+            )
+            return {Path(hit["file"]).name: hit["text"] for hit in data["results"]}
+
+        assert set(passages()) == {before.name}
+        agent.stop_watching()
+        (watched / "later.txt").write_text("Quarterly revenue later.", encoding="utf-8")
+        agent.reindex_file(report.name)
+        first = passages()
+        assert set(first) == {report.name, before.name}
+        assert "orchards" in first[report.name]
+        report.write_text("Quarterly revenue from meadows.", encoding="utf-8")
+        agent.reindex_file(report)
+        assert "meadows" in passages()[report.name]
+        report.unlink()
+        with pytest.raises(gaiapy.GaiacppError, match="regular file"):
+            agent.reindex_file(report)
+        with pytest.raises(gaiapy.GaiacppError, match="regular file"):
+            agent.reindex_file(watched)
+        assert set(passages()) == {before.name}
+
+
+def test_sdk_cannot_bypass_restricted_indexing_with_a_document_control(pc):
+    import gaiapy
+
+    work, common = pc
+    note = work / "notes.txt"
+    note.write_text("private", encoding="utf-8")
+    with gaiapy.GaiaAgent(
+        model_id=MODEL,
+        working_directory=work,
+        binary=common["binary"],
+        env=common["env"],
+        disallowed_tools=["index_document"],
+    ) as agent:
+        with pytest.raises(gaiapy.GaiacppError, match="index_document"):
+            agent.reindex_file(note)
+        assert (
+            agent.process_query("please say hello", timeout=60)["status"] == "success"
+        )
+
+
 @pytest.mark.parametrize("extra", [[], ["--accept-edits"], ["--yolo"]])
 def test_python_launcher_keeps_native_approval_boundary(pc, monkeypatch, capfd, extra):
     from gaiapy.entry import print_main

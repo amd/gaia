@@ -255,6 +255,7 @@ class TestFailsLoudly:
         "flag",
         [
             ["--index", "doc.pdf"],
+            ["--library-document", "doc.pdf"],
             ["--watch", "."],
             ["--chunk-size", "600"],
             ["--max-chunks", "5"],

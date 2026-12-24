@@ -1424,6 +1424,79 @@ TEST(GaiaAgentTest, GitHubSetupGuidanceFollowsTheLiveToolRegistryAndInternetSwit
     }
 }
 
+TEST(GaiaAgentTest, ADocumentLibraryListsPermittedPathsWithoutReadingTheirContents) {
+    Workdir w;
+    Workdir elsewhere;
+    CwdGuard cwd(w.path);
+    const auto local = w.path / "price list.txt";
+    const auto outside = elsewhere.path / "private-file.txt";
+    std::ofstream(local) << "undisclosed-product-formula";
+    std::ofstream(outside) << "another project";
+    std::ofstream(w.path / ".env") << "token";
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("What would you like to look at?"));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_THROW(agent.setDocumentLibrary({outside.u8string()}), std::runtime_error);
+    EXPECT_THROW(agent.setDocumentLibrary({".env"}), std::runtime_error);
+    EXPECT_THROW(agent.setDocumentLibrary({w.path.u8string()}), std::invalid_argument);
+    agent.setDocumentLibrary({local.u8string(), "price list.txt"});
+    EXPECT_TRUE(agent.documents()->files().empty());
+    agent.processQuery("hello");
+    ASSERT_FALSE(mock.receivedBodies().empty());
+    const auto sent = mock.receivedBodies().front();
+    EXPECT_NE(sent.find("price list.txt"), std::string::npos);
+    EXPECT_EQ(sent.find("private-file.txt"), std::string::npos);
+    EXPECT_EQ(sent.find("undisclosed-product-formula"), std::string::npos);
+    EXPECT_TRUE(agent.documents()->files().empty());
+    agent.setAppSurface("agent_ui");
+    EXPECT_THROW(agent.setDocumentLibrary({local.u8string()}), std::runtime_error);
+}
+
+TEST(GaiaAgentTest, ReindexFilePrunesOldResultsAndRejectsDisabledToolsAndOtherWorkspaces) {
+    Workdir w;
+    Workdir elsewhere;
+    CwdGuard cwd(w.path);
+    const auto file = w.path / "sales.txt";
+    const auto other = elsewhere.path / "sales.txt";
+    std::ofstream(file) << "orchards";
+    std::ofstream(other) << "unrelated";
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    EXPECT_THROW(agent.reindexFile(other.u8string()), std::runtime_error);
+    EXPECT_THROW(agent.reindexFile(std::string("sales.txt\0suffix", 16)), std::invalid_argument);
+    agent.reindexFile("sales.txt");
+    ASSERT_FALSE(agent.documents()->query("orchards").empty());
+    Message old, direct, unrelated;
+    old.role = direct.role = unrelated.role = MessageRole::USER;
+    const json passage = {{"file", file.string()}, {"text", "the old orchard"}};
+    const json keep = {{"file", (w.path / "second.txt").string()}, {"text", "keep me"}};
+    old.content = "[Result from query_documents]: " + json{{"results", {passage, keep}}}.dump();
+    direct.content = R"([Result from file_read]: {"path":"sales.txt","content":"obsolete"})";
+    unrelated.content = "what comes next?";
+    agent.setHistory({old, direct, unrelated});
+    std::ofstream(file) << "meadows";
+    agent.reindexFile(file.u8string());
+    EXPECT_TRUE(agent.documents()->query("orchards").empty());
+    EXPECT_FALSE(agent.documents()->query("meadows").empty());
+    const auto now = agent.history();
+    ASSERT_EQ(now.size(), 3u);
+    EXPECT_EQ(now[0].content.find("old orchard"), std::string::npos);
+    EXPECT_NE(now[0].content.find("keep me"), std::string::npos);
+    EXPECT_EQ(now[1].content.find("obsolete"), std::string::npos);
+    EXPECT_EQ(now[2].content, unrelated.content);
+    fs::remove(file);
+    EXPECT_THROW(agent.reindexFile(file.u8string()), std::invalid_argument);
+    EXPECT_TRUE(agent.documents()->files().empty());
+    std::ofstream(file) << "not allowed";
+    ASSERT_TRUE(agent.toolRegistry().setEnabled("index_document", false));
+    EXPECT_THROW(agent.reindexFile(file.u8string()), std::runtime_error);
+    EXPECT_THROW(agent.indexForUser(w.path.u8string(), true), std::runtime_error);
+    EXPECT_THROW(agent.setDocumentLibrary({file.u8string()}), std::runtime_error);
+    EXPECT_TRUE(agent.documents()->files().empty());
+    EXPECT_TRUE(agent.documents()->watchedDirectories().empty());
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST(GaiaAgentTest, GitHubIssueLabelHintsKeepCommandsSeparateFromSkills) {
     using namespace task_checks;
     const auto hint = cliRetryHint("gh label something", 1, "Check GitHub.", true);
@@ -2045,6 +2118,136 @@ TEST(GaiaAgentTest, SummarizeDocumentBindsApprovalToTheIndexedRevision) {
     EXPECT_NE(request().value("error", "").find("Ambiguous"), std::string::npos);
     EXPECT_EQ(cards, 3);
     EXPECT_EQ(mock.receivedBodies().size(), 4u);
+}
+
+TEST(GaiaAgentTest, WatchedFolderRefreshAndStopRemoveStaleDocumentResults) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    bench::MockLlmServer mock;
+    auto opts = optionsFor(w);
+    opts.desktop = true;
+    GaiaAgent agent(cfgFor(mock), opts);
+    const auto root = w.path / "reports";
+    fs::create_directories(root);
+    const auto file = root / "numbers.txt";
+    std::ofstream(file) << "orchards";
+    auto& reg = agent.toolRegistry();
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    ASSERT_EQ(reg.executeTool("add_watch_directory", {{"directory", root.u8string()}}).value("status", ""), "success");
+    auto remember = [&](const std::string& text) {
+        Message prior;
+        prior.role = MessageRole::USER;
+        prior.content = "[Result from summarize_document]: " +
+                        json{{"file", file.string()}, {"summary", text}}.dump();
+        agent.setHistory({prior});
+    };
+    remember("orchards");
+    std::ofstream(file) << "meadows";
+    fs::last_write_time(file, fs::last_write_time(file) + std::chrono::seconds(3));
+    agent.prepareWatchedDocuments();
+    ASSERT_FALSE(agent.documents()->query("meadows").empty());
+    ASSERT_EQ(agent.history().size(), 1u);
+    EXPECT_EQ(agent.history().front().content.find("orchards"), std::string::npos);
+    remember("meadows");
+    agent.stopWatching();
+    EXPECT_TRUE(agent.documents()->watchedDirectories().empty());
+    EXPECT_TRUE(agent.documents()->files().empty());
+    ASSERT_EQ(agent.history().size(), 1u);
+    EXPECT_EQ(agent.history().front().content.find("meadows"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, RevokingWatchRemovesEvictedPassagesBeforeTheNextModelRequest) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    bench::MockLlmServer mock;
+    auto opts = optionsFor(w);
+    opts.desktop = true;
+    opts.maxIndexedFiles = 1;
+    GaiaAgent agent(cfgFor(mock), opts);
+    const auto root = w.path / "reports";
+    fs::create_directories(root);
+    const auto file = root / "sales.txt";
+    std::ofstream(file) << "orchards";
+    auto& reg = agent.toolRegistry();
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    ASSERT_EQ(reg.executeTool("add_watch_directory", {{"directory", root.u8string()}}).value("status", ""), "success");
+    const auto pinned = w.path / "keep.txt";
+    std::ofstream(pinned) << "meadows";
+    agent.documents()->indexFile(pinned.u8string());
+    ASSERT_TRUE(agent.documents()->query("orchards").empty());
+    Message prior;
+    prior.role = MessageRole::USER;
+#ifdef _WIN32
+    const auto spelling = (root / "SALES.txt").u8string();
+#else
+    const auto spelling = file.u8string();
+#endif
+    const json hits = json::array({{{"file", spelling}, {"text", "orchards"}},
+                                   {{"file", pinned.u8string()}, {"text", "meadows"}}});
+    prior.content = "[Result from query_documents]: " + json{{"results", hits}}.dump();
+    agent.setHistory({prior});
+    reg.setEnabled("index_document", false);
+    mock.pushResponse(answer("Done."));
+    agent.processQuery("What can you still see?");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_EQ(bodies.front().find("orchards"), std::string::npos);
+    EXPECT_NE(bodies.front().find("meadows"), std::string::npos);
+    EXPECT_TRUE(agent.documents()->watchedDirectories().empty());
+    ASSERT_FALSE(agent.history().empty());
+    EXPECT_EQ(agent.history().front().content.find("orchards"), std::string::npos);
+    EXPECT_NE(agent.history().front().content.find("meadows"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ReindexRevokesClippedReadsAndPagesButKeepsOtherOutputs) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    bench::MockLlmServer mock;
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.maxToolResultChars = 1200;
+    auto opts = optionsFor(w);
+    opts.desktop = true;
+    GaiaAgent agent(cfg, opts);
+    const auto first = w.path / "one.txt";
+    const auto second = w.path / "two.txt";
+    for (const auto& file : {first, second}) {
+        std::ofstream out(file);
+        for (int i = 0; i < 120; ++i) out << "Report " << i << (file == first ? " orchards\n" : " meadows\n");
+    }
+    mock.pushResponse(toolCallResponse("file_read", {{"path", first.u8string()}}, "read1"));
+    mock.pushResponse(toolCallResponse("read_tool_output", {{"output_id", 1}, {"length", 350}}, "page"));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", second.u8string()}}, "read2"));
+    mock.pushResponse(answer("Read both files."));
+    agent.processQuery("Read one.txt and two.txt.");
+    auto page = [&](int id) {
+        return agent.toolRegistry().executeTool("read_tool_output", {{"output_id", id}, {"length", 350}});
+    };
+    ASSERT_NE(page(1).dump().find("orchards"), std::string::npos) << page(1);
+    ASSERT_NE(page(2).dump().find("meadows"), std::string::npos) << page(2);
+    const auto saved = agent.history();
+    auto has = [](const std::vector<Message>& history, const std::string& word) {
+        return std::any_of(history.begin(), history.end(), [&](const Message& m) {
+            return m.content.find(word) != std::string::npos;
+        });
+    };
+    ASSERT_TRUE(has(saved, "document_sources"));
+    ASSERT_TRUE(has(saved, "orchards"));
+    std::ofstream(first) << "revised report";
+    agent.reindexFile(first.u8string());
+    EXPECT_TRUE(page(1).contains("error"));
+    EXPECT_NE(page(1).dump().find("No stored output"), std::string::npos);
+    EXPECT_NE(page(2).dump().find("meadows"), std::string::npos);
+    EXPECT_FALSE(has(agent.history(), "orchards"));
+    EXPECT_TRUE(has(agent.history(), "meadows"));
+
+    // A restored page has no backing output in the new process.
+    GaiaAgent reopened(cfg, opts);
+    reopened.setHistory(saved);
+    reopened.reindexFile(first.u8string());
+    EXPECT_FALSE(has(reopened.history(), "orchards"));
+    EXPECT_TRUE(has(reopened.history(), "meadows"));
+    EXPECT_EQ(reopened.history().size(), saved.size());
 }
 
 TEST(GaiaAgentTest, ChatWatchRequiresLiveConsentAndStopsOnHistoryReset) {

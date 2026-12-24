@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -138,7 +139,11 @@ public:
                                bool chatOnly = false);
 
     /// Forget watches added in chat and the passages they introduced. Keep launch-time watches.
-    bool clearChatWatches();
+    /// Report files held only by chat grants, including those already evicted.
+    bool clearChatWatches(std::set<std::string>* removed = nullptr);
+
+    /// Stop refreshing folders. Retain the current index for explicit searches.
+    void stopWatching();
     std::vector<std::string> watchedDirectories() const;
 
     /// Bring every watched folder up to date, judging new files with the check its folder
@@ -200,18 +205,23 @@ private:
     std::vector<uint32_t> freeTerms_;
     size_t maxFiles_ = 0, maxTotalChunks_ = 0;
     mutable uint64_t accessOrder_ = 0;
-    mutable std::map<std::string, uint64_t> lastUsed_;
+    // Keep the original UTF-8 spelling for display. On Windows, re-reading
+    // the same path with different casing must replace the previous chunks.
+    struct FileLess {
+        bool operator()(const std::string& a, const std::string& b) const;
+    };
+    mutable std::map<std::string, uint64_t, FileLess> lastUsed_;
     std::unique_ptr<VectorIndex> vectors_;
 
     struct WatchedFolder {
         std::string dir;
         // Each file seen there and when it was last written; a file that failed stays
         // listed so it is not retried until it changes.
-        std::map<std::string, std::filesystem::file_time_type> seen;
-        std::map<std::string, bool> indexed;
+        std::map<std::string, std::filesystem::file_time_type, FileLess> seen;
+        std::map<std::string, bool, FileLess> indexed;
         std::function<std::string(const std::string&)> check;
         bool chatOnly;
-        std::map<std::string, bool> preexisting;
+        std::map<std::string, bool, FileLess> preexisting;
     };
     void syncWatched(WatchedFolder& folder, WatchChange& change);
     mutable std::mutex watchMutex_;

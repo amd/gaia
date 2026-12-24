@@ -17,6 +17,7 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/tool_result_summary.h"
+#include "document_sources.h"
 #include "gaia/utf8.h"
 #include "path_utils.h"
 #include "retry_after.h"
@@ -2774,12 +2775,6 @@ std::string resultText(const json& toolResult) {
 }
 } // namespace
 
-std::string Agent::recordToolOutput(const json& toolResult, int maxChars) {
-    std::string full = resultText(toolResult);
-    if (static_cast<int>(full.size()) <= maxChars) return full;
-    return clippedOutput(full, maxChars, storeToolOutput(full));
-}
-
 std::string Agent::clippedOutput(const std::string& full, int maxChars, int id) {
     const size_t headEnd = utf8Boundary(full, static_cast<size_t>(maxChars) * 6 / 10);
     const size_t tailStart =
@@ -2796,15 +2791,17 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
                                       const AgentConfig& cfg) {
     namespace trs = tool_result_summary;
     const int maxChars = resultCharLimit(tool, cfg);
-    if (!cfg.toolResultSummaries) return recordToolOutput(toolResult, maxChars);
+    const std::string full = resultText(toolResult);
+    if (static_cast<int>(full.size()) <= maxChars) return full;
     const std::string resolved = tools_.resolveName(tool);
     const std::string name = resolved.empty() ? tool : resolved;
-    if (trs::keepsExactText(name) || toolFailure(toolResult) || trs::isRefusal(toolResult)) {
-        return recordToolOutput(toolResult, maxChars);
-    }
-    const std::string full = resultText(toolResult);
-    // A result that fits its limit is shown whole, as before.
-    if (static_cast<int>(full.size()) <= maxChars) return full;
+    const auto files = document_sources::sources(name, toolResult);
+    const int id = storeToolOutput(full, files);
+    const auto clip = [&] {
+        return clippedOutput(full, maxChars, id) + document_sources::trailer(files);
+    };
+    if (!cfg.toolResultSummaries || trs::keepsExactText(name) || toolFailure(toolResult) ||
+        trs::isRefusal(toolResult)) return clip();
     // Sized from the window the model is loaded with, so the summary call fits it.
     const bool hosted = runsOnHostedProvider(cfg);
     const int window = turnWindow(cfg, hosted);
@@ -2818,9 +2815,9 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     }
     // A local model takes minutes to read a result this size; a file search costs no model time.
     if (tier == trs::Tier::Summarize && !hosted) tier = trs::Tier::Spill;
-    if (tier == trs::Tier::Verbatim) return clippedOutput(full, maxChars, storeToolOutput(full));
-
-    const int id = storeToolOutput(full);
+    // A scratch file would outlive access to a document. Large document
+    // results stay in the revocable in-memory page store instead.
+    if (tier == trs::Tier::Verbatim || (tier == trs::Tier::Spill && !files.empty())) return clip();
     std::string reason;
     if (window <= 0) {
         reason = "the model's context window is unknown";
@@ -2843,11 +2840,12 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     } else {
         try {
             const std::string summary = summarizeToolText(name, toolArgs, full, cfg);
-            return trs::summarizedView(name, toolResult, full, summary, id)
-                .dump(-1, ' ', false, json::error_handler_t::replace);
+            auto view = trs::summarizedView(name, toolResult, full, summary, id);
+            if (!files.empty()) view[document_sources::kTag] = files;
+            return view.dump(-1, ' ', false, json::error_handler_t::replace);
         } catch (const std::exception& e) {
             // Stopped: the turn is ending, so the clipped result goes in without a failure notice.
-            if (cancelRequested()) return clippedOutput(full, maxChars, id);
+            if (cancelRequested()) return clip();
             reason = "the summary call failed: " + utf8Clip(e.what(), 300);
         }
     }
@@ -2856,7 +2854,7 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
               << "; sending it clipped" << std::endl;
     console_->printWarning("Large " + name + " result (" + std::to_string(full.size()) +
                            " chars) sent clipped: " + reason);
-    return trs::fallbackNotice(tier, reason) + clippedOutput(full, maxChars, id);
+    return trs::fallbackNotice(tier, reason) + clip();
 }
 
 std::string Agent::summarizeToolText(const std::string& tool, const json& toolArgs, const std::string& text,
@@ -2890,10 +2888,32 @@ int Agent::resultCharLimit(const std::string& tool, const AgentConfig& cfg) cons
     return cfg.toolResultCharLimit();
 }
 
-int Agent::storeToolOutput(const std::string& text) {
+std::set<int> Agent::discardDocumentOutputs(const std::function<bool(const std::string&)>& stale) {
+    // Matching a spelling to its target may touch the filesystem. Snapshot
+    // only source names under the lock. Output ids are never recycled.
+    decltype(documentSources_) sources;
+    {
+        std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+        sources = documentSources_;
+    }
+    std::set<int> removed;
+    for (const auto& [id, files] : sources) {
+        if (std::any_of(files.begin(), files.end(), stale)) removed.insert(id);
+    }
+    std::lock_guard<std::mutex> lock(toolOutputsMutex_);
+    for (int id : removed) {
+        toolOutputs_.erase(id);
+        toolOutputSources_.erase(id);
+        documentSources_.erase(id);
+    }
+    return removed;
+}
+
+int Agent::storeToolOutput(const std::string& text, const std::set<std::string>& files) {
     std::lock_guard<std::mutex> lock(toolOutputsMutex_);
     const int id = nextToolOutputId_++;
     toolOutputs_[id] = text;
+    if (!files.empty()) documentSources_[id] = files;
     trimToolOutputs();
     return id;
 }
@@ -2926,6 +2946,7 @@ std::string Agent::frameTurnMaterial(const std::string& text, size_t maxBytes) {
 void Agent::trimToolOutputs() {
     // The running turn's outputs stay: its stubs and clip markers name them.
     while (toolOutputs_.size() > kMaxStoredToolOutputs && toolOutputs_.begin()->first < turnFirstOutputId_) {
+        documentSources_.erase(toolOutputs_.begin()->first);
         toolOutputSources_.erase(toolOutputs_.begin()->first);
         toolOutputs_.erase(toolOutputs_.begin());
     }
@@ -2991,11 +3012,12 @@ size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRec
     size_t freed = 0;
     for (size_t k = 0; k + keepRecent < toolIdx.size(); ++k) {
         Message& m = messages[toolIdx[k]];
-        const int id = storeToolOutput(m.content);
+        const auto files = document_sources::fromText(m.name.value_or(""), m.content);
+        const int id = storeToolOutput(m.content, files);
         const std::string stub = "[earlier output of " + m.name.value_or("tool") + " (" +
                                  std::to_string(m.content.size()) +
                                  " chars) removed to fit the context window; read_tool_output "
-                                 "output_id=" + std::to_string(id) + " returns it]";
+                                 "output_id=" + std::to_string(id) + " returns it]" + document_sources::trailer(files);
         freed += m.content.size() - std::min(m.content.size(), stub.size());
         originals[stub] = std::move(m.content);
         m.content = stub;
@@ -3014,10 +3036,11 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
         Message& m = messages.at(i);
         const size_t at = resultBodyOffset(m);
         const std::string body = m.content.substr(at);
-        const int id = storeToolOutput(body);
         std::string what = m.name.value_or("");
         if (what.empty() && at > 0) what = m.content.substr(13, at - 16);  // "[Result from X]: "
         if (what.empty()) what = "tool";
+        const auto files = document_sources::fromText(what, body);
+        const int id = storeToolOutput(body, files);
         if (m.toolCallId) {
             const auto it = argsById.find(*m.toolCallId);
             rememberOutputSource(id, *m.toolCallId);
@@ -3034,7 +3057,8 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
         const std::string stub = "[evicted: " + what + "; " + std::to_string(body.size()) +
                                  " chars, not shown to save context" +
                                  (digest.empty() ? "" : ". Key lines:\n" + digest + "\nFull text") +
-                                 "; read_tool_output(output_id=" + std::to_string(id) + ") returns it]";
+                                 "; read_tool_output(output_id=" + std::to_string(id) + ") returns it]" +
+                                 document_sources::trailer(files);
         freed += estimateTokens(body) - estimateTokens(stub);
         std::string stubbed = m.content.substr(0, at) + stub;
         originals[stubbed] = std::move(m.content);
@@ -3118,6 +3142,8 @@ void Agent::registerBuiltinTools() {
                     {"total", full.size()},
                     {"remaining", full.size() - start - n},
                     {"text", full.substr(start, n)}};
+        const auto source = documentSources_.find(id);
+        if (source != documentSources_.end()) page[document_sources::kTag] = source->second;
         if (stale == "gone") {
             page["note"] = toolOutputSources_.at(id).path + " no longer exists; this is the text it held when read.";
         }
@@ -4662,6 +4688,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::optional<std::chrono::steady_clock::time_point>& d;
         ~ClearDeadline() { d.reset(); }
     } clearDeadline{turnDeadline_};
+    prepareTurnHistory(messages);
     prepareTurnMessages(turnMessages);
 
     size_t turnStart = messages.size();

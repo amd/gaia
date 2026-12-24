@@ -213,7 +213,9 @@ const std::vector<std::string>& StdioServer::controlVerbs() {
 }
 
 const std::vector<std::string>& StdioServer::hostVerbs() {
-    static const std::vector<std::string> verbs = {"question_answer", "post_event", "process_events", "load_skill", "unload_skill", "list_tools"};
+    static const std::vector<std::string> verbs = {
+        "question_answer", "post_event", "process_events", "load_skill", "unload_skill", "list_tools",
+        "reindex_file", "stop_watching"};
     return verbs;
 }
 
@@ -418,6 +420,7 @@ json StdioServer::statusEvent() {
                   {"gaia_version", options_.agentVersion},
                   {"skills", std::move(skillCommands)},
                   {"skill_controls", true},
+                  {"document_controls", documentControls()},
                   {"tool_catalog", true},
                   {"permission_modes", json::array({"ask", "accept_edits", "workspace", "full_access"})},
                   {"commands_ask", workspaceCommandsAsk()}};
@@ -543,6 +546,10 @@ void StdioServer::postEvent(const json& message) {
     if (tWaitingSeen) eventsWaiting();
 }
 
+bool StdioServer::documentControls() const {
+    return !options_.apiRequest && agent_.appSurface() != "agent_ui" && agent_.appSurface() != "messaging";
+}
+
 void StdioServer::applyControl(const json& message) {
     const std::string verb = controlString(message, kControlKey);
     if (options_.apiRequest && verb != "cancel" && verb != "tool_decision") {
@@ -580,6 +587,11 @@ void StdioServer::applyControl(const json& message) {
         }
     } else if (verb == "list_tools") {
         queue_.push_back({Item::ListTools, ""});
+        queueCv_.notify_all();
+    } else if (verb == "reindex_file" || verb == "stop_watching") {
+        if (!documentControls()) throw std::invalid_argument("Document controls require a local stdio session");
+        if (verb == "reindex_file") queue_.push_back({Item::ReindexFile, controlString(message, "path")});
+        else queue_.push_back({Item::StopWatching, ""});
         queueCv_.notify_all();
     } else if (verb == "load_skill" || verb == "unload_skill") {
         queue_.push_back({verb == "load_skill" ? Item::LoadSkill : Item::UnloadSkill, controlString(message, "name")});
@@ -1257,6 +1269,21 @@ int StdioServer::run() {
                                      {"requires_confirmation", info.policy == ToolPolicy::CONFIRM}};
                 }
                 write({{"type", "status"}, {"message", ""}, {"tools_info", std::move(catalog)}});
+                continue;
+            }
+            if (item.kind == Item::ReindexFile || item.kind == Item::StopWatching) {
+                const bool refresh = item.kind == Item::ReindexFile;
+                json ack = {{"type", "status"}, {"message", ""}, {"document_control", refresh ? "reindex_file" : "stop_watching"}};
+                if (refresh) ack["path"] = item.text;
+                try {
+                    if (refresh) agent_.reindexFile(item.text);
+                    else agent_.stopWatching();
+                    ack["ok"] = true;
+                } catch (const std::exception& e) {
+                    ack["ok"] = false;
+                    ack["document_error"] = e.what();
+                }
+                write(ack);
                 continue;
             }
             if (item.kind == Item::LoadSkill || item.kind == Item::UnloadSkill) {

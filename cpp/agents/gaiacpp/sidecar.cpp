@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "sidecar.h"
+#include "document_history.h"
 #include "session_files.h"
 #include "turn_snapshots.h"
 
@@ -468,6 +469,7 @@ struct Session {
     std::set<std::string> approved;     // outside paths the user let in at a card, or full access opened
     std::set<std::string> declined;     // paths the user said no to in declinedRun
     std::string declinedRun;
+    document_history::Replay documentReplay;
     std::set<std::string> indexed;      // attached documents already indexed
     std::map<std::string, FileStamp> readAt;  // each document as it was when last read; outlives the agent
     std::set<std::string> skillsUsed;   // skills this chat was given, for the idle review
@@ -559,149 +561,6 @@ bool adoptableFolder(const std::string& path) {
     if (!fs::is_directory(p, ec) || ec) return false;
     if (p.relative_path().empty()) return false;
     return !samePlace(path, homeFolder());
-}
-
-// Whether `m` is a document search's result; `prefix` gets what stands before its JSON.
-bool isDocumentSearchResult(const Message& m, std::string& prefix) {
-    // A tool call the model wrote as text comes back as a user message with this prefix (Message::toJson).
-    static const std::string textResult = "[Result from query_documents]: ";
-    static const std::string summaryResult = "[Result from summarize_document]: ";
-    prefix.clear();
-    if (m.role == MessageRole::USER) {
-        if (m.content.rfind(textResult, 0) == 0) prefix = textResult;
-        else if (m.content.rfind(summaryResult, 0) == 0) prefix = summaryResult;
-        return !prefix.empty();
-    }
-    return m.role == MessageRole::TOOL && (m.name == "query_documents" || m.name == "summarize_document");
-}
-
-// The passages of `file` that earlier searches in this chat returned.
-std::vector<std::string> passagesSeen(const std::vector<Message>& history, const std::string& file) {
-    std::vector<std::string> seen;
-    std::string prefix;
-    for (const auto& m : history) {
-        if (!isDocumentSearchResult(m, prefix)) continue;
-        const json result = parseBoundedJsonOrDiscarded(m.content.substr(prefix.size()));
-        if (!result.is_object() || !result.contains("results") || !result["results"].is_array()) continue;
-        for (const auto& r : result["results"]) {
-            if (r.is_object() && r.contains("file") && r["file"] == file &&
-                r.contains("text") && r["text"].is_string()) {
-                seen.push_back(r["text"].get<std::string>());
-            }
-        }
-    }
-    return seen;
-}
-
-// Earlier search results keep the passages of a document that was removed, or whose text
-// is gone (`lost`); the model must not answer from them.
-void dropRemovedPassages(std::vector<Message>& history, const DocumentIndex* docs,
-                         const std::set<std::string>& detached, const std::set<std::string>& lost) {
-    if (!docs && detached.empty() && lost.empty()) return;
-    const auto indexed = docs ? docs->files() : std::map<std::string, size_t>{};
-    static const std::regex fileField(R"re("file"\s*:\s*"((?:[^"\\]|\\.)*)")re");
-    std::string prefix;
-    for (auto& m : history) {
-        if (!isDocumentSearchResult(m, prefix)) continue;
-        const std::string content = m.content.substr(prefix.size());
-        std::set<std::string> removed;
-        for (std::sregex_iterator it(content.begin(), content.end(), fileField), end; it != end; ++it) {
-            const auto value = parseBoundedJsonOrDiscarded("\"" + (*it)[1].str() + "\"");
-            if (!value.is_string()) continue;
-            const auto& file = value.get_ref<const std::string&>();
-            // A restored chat can carry search results even with search
-            // disabled. In that case only remove known unavailable files.
-            if (lost.count(file) || (docs ? !indexed.count(file) : detached.count(file))) removed.insert(file);
-        }
-        if (removed.empty()) continue;
-        std::string names, empty;
-        for (const auto& f : removed) {
-            std::string& to = lost.count(f) ? empty : names;
-            to += (to.empty() ? "" : ", ") + fs::path(f).filename().string();
-        }
-        std::string note;
-        if (!names.empty()) {
-            note = "No longer attached to this chat: " + names +
-                   ". Its passages were taken out. If the user asks about it, say it isn't attached "
-                   "anymore and they can attach it again.";
-        }
-        if (!empty.empty()) {
-            note += (note.empty() ? "" : " ") + std::string("No text can be read from this attached file now: ") + empty +
-                    ". Its earlier passages were taken out, so don't answer from them.";
-        }
-        json result = parseBoundedJsonOrDiscarded(content);
-        if (result.is_object() && result.contains("results") && result["results"].is_array()) {
-            json kept = json::array();
-            for (const auto& r : result["results"]) {
-                if (!r.is_object() || !removed.count(r.value("file", ""))) kept.push_back(r);
-            }
-            result["results"] = std::move(kept);
-        } else {
-            result = {{"status", "success"}, {"results", json::array()}};  // clipped: nothing in it can be kept
-        }
-        result["note"] = note;
-        m.content = prefix + result.dump(-1, ' ', false, json::error_handler_t::replace);
-    }
-}
-
-// Earlier direct reads can outlive the file itself, including in a restored chat.
-void dropUnavailableReads(std::vector<Message>& history, const std::set<std::string>& detached,
-                          const std::set<std::string>& unreadable, const std::string& workingFolder) {
-    if (detached.empty() && unreadable.empty()) return;
-    static const std::regex pathField(R"re("path"\s*:\s*"((?:[^"\\]|\\.)*)")re");
-    static const std::string textResult = "[Result from file_read]: ";
-    const fs::path base = workingFolder.empty() ? fs::path() : fs::u8path(workingFolder);
-    auto key = [&base](const std::string& p) {
-        std::error_code ec;
-        const fs::path raw = fs::u8path(paths::expandUser(p));
-        const fs::path abs = base.empty() ? fs::absolute(raw, ec) : base / raw;
-        return pathKey(ec ? raw : abs);
-    };
-    std::set<std::string> gone, lost;
-    for (const auto& p : detached) gone.insert(key(p));
-    for (const auto& p : unreadable) lost.insert(key(p));
-    auto firstPath = [](const std::string& text) -> std::string {
-        std::smatch m;
-        if (!std::regex_search(text, m, pathField)) return "";
-        const json v = parseBoundedJsonOrDiscarded("\"" + m[1].str() + "\"");
-        return v.is_string() ? v.get<std::string>() : "";
-    };
-    std::map<std::string, std::string> callPath;  // tool_call_id -> file_read path
-    std::string lastAssistantText;
-    for (auto& m : history) {
-        if (m.role == MessageRole::ASSISTANT) {
-            lastAssistantText = m.content;
-            for (const auto& tc : m.toolCalls) {
-                if (tc.name != "file_read") continue;
-                const json args = parseBoundedJsonOrDiscarded(tc.arguments);
-                if (args.is_object() && args.contains("path") && args["path"].is_string()) {
-                    callPath[tc.id] = args["path"].get<std::string>();
-                }
-            }
-            continue;
-        }
-        std::string prefix, path;
-        if (m.role == MessageRole::USER && m.content.rfind(textResult, 0) == 0) {
-            prefix = textResult;
-            path = firstPath(m.content.substr(prefix.size()));
-            if (path.empty()) path = firstPath(lastAssistantText);
-        } else if (m.role == MessageRole::TOOL) {
-            auto it = m.toolCallId ? callPath.find(*m.toolCallId) : callPath.end();
-            if (it != callPath.end()) path = it->second;
-            else if (m.name.value_or("") == "file_read") path = firstPath(m.content);
-        }
-        if (path.empty()) continue;
-        const auto id = key(path);
-        if (!gone.count(id) && !lost.count(id)) continue;
-        const auto name = fs::u8path(path).filename().u8string();
-        const std::string note = lost.count(id)
-            ? "Still attached but unreadable: " + name + ". Its earlier text was removed. Do not answer from it."
-            : "No longer attached to this chat: " + name +
-                  ". Its text was taken out. If the user asks about it, say it isn't "
-                  "attached anymore and they can attach it again.";
-        const json result = {{"path", path}, {"note", note}};
-        m.content = prefix + result.dump(-1, ' ', false, json::error_handler_t::replace);
-    }
 }
 
 // The model server a turn or a readiness check uses, and the key sent to it.
@@ -2697,8 +2556,9 @@ private:
                                                    (fast_ ? "Fast mode cannot read images. Set GAIA_FAST=0 and retry." : GaiaAgent::visionOffNotice()));
                     }
                 }
-                std::set<std::string> lostDocuments;
-                const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history, lostDocuments);
+                std::set<std::string> lostDocuments, refreshedDocuments;
+                const std::string unreadable = indexDocuments(*s, documents, hasDocuments, history,
+                                                              lostDocuments, refreshedDocuments);
                 if (!unreadable.empty()) throw UnreadableAttachment(unreadable);
                 AgentConfig cfg = s->agent->config();
                 const bool requestedHybrid =
@@ -2761,10 +2621,8 @@ private:
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->setVisionReader(visionModel, visionUnavailable);
                 s->agent->setAppSurface(run->surface);
-                s->agent->prepareWatchedDocuments();
+                s->agent->prepareAttachedDocuments(history, gone, lostDocuments, refreshedDocuments, s->documentReplay);
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
-                dropRemovedPassages(history, s->agent->documents(), gone, lostDocuments);
-                dropUnavailableReads(history, gone, lostDocuments, s->agent->workingFolder());
                 compactBrowserSnapshots(history);
                 s->agent->setHistory(history);
                 const size_t before = s->agent->history().size();
@@ -3166,7 +3024,8 @@ private:
     // be read on this PC at all; the model would only guess its way around that. `lost` gets the
     // attached documents that have no text to search now, as the index names them.
     std::string indexDocuments(Session& s, const std::vector<std::string>& documents, bool hasDocuments,
-                               const std::vector<Message>& history, std::set<std::string>& lost) {
+                               const std::vector<Message>& history, std::set<std::string>& lost,
+                               std::set<std::string>& refreshed) {
         s.agent->setDocumentNote("");
         if (hasDocuments) {
             const std::set<std::string> current(documents.begin(), documents.end());
@@ -3187,7 +3046,7 @@ private:
         std::vector<std::string> pending;
         std::map<std::string, FileStamp> now;  // taken before the read, so an edit during it shows next turn
         std::string changed, gone;
-        auto nameOf = [](const std::string& d) { return fs::path(d).filename().string(); };
+        auto nameOf = [](const std::string& d) { return fs::u8path(d).filename().u8string(); };
         auto add = [](std::string& list, const std::string& item) { list += (list.empty() ? "" : ", ") + item; };
         for (const auto& d : documents) {
             now[d] = FileStamp::of(d);
@@ -3196,7 +3055,7 @@ private:
             if (!s.indexed.count(d) || differs || !now[d].exists) {
                 pending.push_back(d);
             } else if (read != s.readAt.end() && read->second.noText) {
-                lost.insert(fs::absolute(d).lexically_normal().string());
+                lost.insert(fs::absolute(fs::u8path(d)).lexically_normal().u8string());
             }
         }
         if (pending.empty()) return "";
@@ -3218,10 +3077,11 @@ private:
         if (opts_.noDocuments) {
             for (const auto& d : pending) {
                 if (!now[d].exists || now[d].noText) {
-                    lost.insert(fs::absolute(d).lexically_normal().string());
+                    lost.insert(fs::absolute(fs::u8path(d)).lexically_normal().u8string());
                     add(gone, nameOf(d) + (now[d].exists ? ": the file is empty" :
                                             ": the file isn't there anymore or cannot be accessed"));
                 } else if (s.readAt.count(d) && s.readAt[d] != now[d]) {
+                    refreshed.insert(d);
                     add(changed, nameOf(d));
                 }
                 s.readAt[d] = now[d];
@@ -3248,11 +3108,11 @@ private:
         DocumentIndex* docs = s.agent->documents();
         for (const auto& d : pending) {
             const std::string name = nameOf(d);
-            const std::string file = fs::absolute(d).lexically_normal().string();
+            const std::string file = fs::absolute(fs::u8path(d)).lexically_normal().u8string();
             std::error_code ec;
             const auto read = s.readAt.find(d);
             const std::vector<std::string> before = docs ? docs->passages(d) : std::vector<std::string>();
-            const std::vector<std::string> seen = passagesSeen(history, file);
+            const std::vector<std::string> seen = document_history::passagesSeen(history, file);
             json r = s.agent->toolRegistry().executeTool("index_document", {{"path", d}});
             const bool ok = r.value("status", "") != "error" && !r.contains("error");
             if (ok) {
@@ -3270,6 +3130,7 @@ private:
                     lost.insert(file);
                     add(gone, name + ": there is no text to read");
                 } else if (edited || (read == s.readAt.end() && outdated)) {
+                    refreshed.insert(file);
                     add(changed, name);
                 }
                 const size_t chunks = r.value("chunks", size_t{0});

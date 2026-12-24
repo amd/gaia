@@ -569,6 +569,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/project_context.cpp
         agents/gaiacpp/project_index.cpp
         agents/gaiacpp/task_checks.cpp
+        agents/gaiacpp/document_history.cpp
         agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
@@ -771,6 +772,7 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/project_context.cpp
         agents/gaiacpp/project_index.cpp
         agents/gaiacpp/task_checks.cpp
+        agents/gaiacpp/document_history.cpp
         agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp

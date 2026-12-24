@@ -429,6 +429,7 @@ def test_p_passes_gaiacpp_its_own_switches(monkeypatch, gaiacpp, started):
 
 
 _GAIACPP_RUN_SWITCHES = [
+    ["--library-document", "docs/price list.txt"],
     ["--enable-3d-tools"],
     ["--enable-sd-edit-tools"],
     ["--no-audio-generation"],
@@ -757,6 +758,10 @@ def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
                 "a",
                 "b",
                 "--no-lemonade-check",
+                "--library-document",
+                "price list.txt",
+                "--library-document",
+                "other.md",
                 "--chunk-size",
                 "60",
                 "--chunk-overlap",
@@ -777,6 +782,10 @@ def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
             "a",
             "--allow-dir",
             "b",
+            "--library-document",
+            "price list.txt",
+            "--library-document",
+            "other.md",
             "--chunk-size",
             "60",
             "--chunk-overlap",

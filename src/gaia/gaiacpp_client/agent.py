@@ -113,6 +113,7 @@ class GaiaAgentConfig:
     auto_index: Optional[bool] = None
     resend_reasoning_across_requests: bool = False
     enable_sd_edit_tools: bool = False
+    library_documents: List[PathLike] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -164,8 +165,10 @@ class GaiaAgentConfig:
                 raise TypeError(f"{name} must be a boolean")
         if self.settings_file is not None and not os.fspath(self.settings_file).strip():
             raise ValueError("settings_file needs a nonempty path")
-        if not self.enable_documents and (self.rag_documents or self.watch_directories):
-            raise ValueError("Indexing and watching require enable_documents=True")
+        if not self.enable_documents and (
+            self.rag_documents or self.watch_directories or self.library_documents
+        ):
+            raise ValueError("Document paths require enable_documents=True")
         if self.project_context is not None:
             if not isinstance(self.project_context, str):
                 raise TypeError("project_context must be a string")
@@ -358,6 +361,8 @@ class GaiaAgentConfig:
             env["GAIA_ALLOWED_PATHS"] = os.pathsep.join(roots)
             for root in roots:
                 args.extend(["--allow-dir", root])
+        for path in self.library_documents:
+            args.extend(["--library-document", os.fspath(path)])
         for path in self.rag_documents:
             args.extend(["--index", os.fspath(path)])
         for path in self.watch_directories:
@@ -440,6 +445,14 @@ class GaiaAgent:
         if trace:
             result["trace"] = events
         return result
+
+    def reindex_file(self, file_path: PathLike) -> None:
+        """Refresh a single permitted file in the native session between turns."""
+        self._start().reindex_file(file_path)
+
+    def stop_watching(self) -> None:
+        """End automatic folder updates for this session."""
+        self._start().stop_watching()
 
     def set_workspace(self, enabled: bool) -> None:
         if not isinstance(enabled, bool):

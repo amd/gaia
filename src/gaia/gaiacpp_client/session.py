@@ -9,6 +9,7 @@ queries. Events are the JSON objects gaiacpp writes, passed on unchanged.
 from __future__ import annotations
 
 import json
+import os
 import queue
 import subprocess
 import threading
@@ -396,6 +397,43 @@ class Session:
                     required = "required" if param.get("required") else "optional"
                     description = line(param.get("description", ""))
                     print(f"  {line(key)} ({kind}, {required}) {description}".rstrip())
+
+    def reindex_file(self, file_path: PathLike) -> None:
+        """Refresh a regular file using the engine's document permissions."""
+        path = os.fspath(file_path)
+        if not isinstance(path, str) or not path or "\0" in path:
+            raise ValueError("file_path must be a non-empty text path without NULs")
+        self._document_control("reindex_file", path=path)
+
+    def stop_watching(self) -> None:
+        """Stop refreshing indexed folders between turns."""
+        self._document_control("stop_watching")
+
+    def _document_control(self, verb: str, **fields: str) -> None:
+        self._require_running()
+        if self._in_turn:
+            raise GaiacppError("change document indexing only between turns")
+        if self.info.get("document_controls") is not True:
+            raise GaiacppError(
+                "update gaiacpp and use a local session for document controls"
+            )
+        self._write({CONTROL_KEY: verb, **fields})
+        try:
+            event = self._next_event(time.monotonic() + self._start_timeout)
+        except BaseException:
+            self._kill("document operation did not finish")
+            raise
+        if (
+            event["type"] == "status"
+            and event.get("document_control") == verb
+            and event.get("path") == fields.get("path")
+        ):
+            if event.get("ok") is True:
+                return
+            if event.get("ok") is False and event.get("document_error"):
+                raise GaiacppError(str(event["document_error"]))
+        self._kill("unexpected document acknowledgement")
+        raise GaiacppProtocolError(f"unexpected acknowledgement for {verb}")
 
     def set_skill(self, name: str, enabled: bool) -> None:
         """Load or unload an installed skill between turns, awaiting acknowledgement."""

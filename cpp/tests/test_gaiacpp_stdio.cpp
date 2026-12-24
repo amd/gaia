@@ -404,6 +404,7 @@ struct Start {
     int unsetWindow = 0;
     std::string historyFile;
     std::string sessionKind;
+    bool documents = false;
     bool asLaunched = false;  // the model settings main.cpp gives --stdio
 };
 
@@ -447,7 +448,7 @@ protected:
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = s.webTools;
-        o.documents = false;
+        o.documents = s.documents;
         o.vision = false;
         o.workspaceRoots = {work_.string()};
         o.memory = s.memory;
@@ -715,6 +716,30 @@ TEST_F(GaiacppStdio, ToolCatalogIsReadWithoutConsumingAModelTurn) {
     ASSERT_TRUE(tools.contains("file_read"));
     EXPECT_EQ(tools.at("file_read").at("name"), "file_read");
     EXPECT_TRUE(tools.at("file_read").at("parameters").contains("path"));
+    EXPECT_EQ(mock_.requestCount(), 0);
+    ask("hi");
+    EXPECT_EQ(waitTerminal(1).value("answer", ""), "Still here.");
+}
+
+TEST_F(GaiacppStdio, DocumentControlsRunInOrderWithoutStartingATurn) {
+    Start settings;
+    settings.documents = true;
+    mock_.pushResponse(answer("Still here."));
+    start(settings);
+    ASSERT_TRUE(waitFor("status").value("document_controls", false));
+    const auto path = work_ / "notes for the meeting.txt";
+    std::ofstream(path) << "agenda";
+    control({{"gaia_control", "reindex_file"}, {"path", path.u8string()}});
+    const json refreshed = waitFor("status", 2);
+    EXPECT_TRUE(refreshed.value("ok", false)) << refreshed;
+    EXPECT_EQ(refreshed.value("path", ""), path.u8string());
+    EXPECT_EQ(refreshed.value("document_control", ""), "reindex_file");
+    control({{"gaia_control", "reindex_file"}, {"path", work_.u8string()}});
+    EXPECT_TRUE(waitFor("status", 3).contains("document_error"));
+    control({{"gaia_control", "stop_watching"}});
+    const json stopped = waitFor("status", 4);
+    EXPECT_EQ(stopped.value("document_control", ""), "stop_watching");
+    EXPECT_TRUE(stopped.value("ok", false)) << stopped;
     EXPECT_EQ(mock_.requestCount(), 0);
     ask("hi");
     EXPECT_EQ(waitTerminal(1).value("answer", ""), "Still here.");

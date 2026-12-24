@@ -45,7 +45,10 @@
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
       "retracts_answer_extension": ["retracts_answer"],
-      "native_extension": ["skill_controls", "skill", "loaded", "skill_error", "tool_catalog", "tools_info"],
+      "native_extension": [
+        "skill_controls", "skill", "loaded", "skill_error", "tool_catalog", "tools_info",
+        "document_controls", "document_control", "path", "ok", "document_error"
+      ],
       "event_inbox_extension": ["event_inbox"]
     },
     "token": { "fields": ["delta"] },

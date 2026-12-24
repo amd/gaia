@@ -39,7 +39,7 @@ constexpr double kBm25K1 = 1.2;
 constexpr double kBm25B = 0.75;
 constexpr size_t kMaxExtractBytes = 64u * 1024u * 1024u;
 
-std::string lowerExt(const std::string& path) { return detail::lowerAscii(fs::path(path).extension().string()); }
+std::string lowerExt(const std::string& path) { return detail::lowerAscii(fs::u8path(path).extension().u8string()); }
 
 #ifdef _WIN32
 constexpr bool kShellExpandsPercent = true;
@@ -55,21 +55,21 @@ public:
         if (!kShellExpandsPercent || path.find('%') == std::string::npos) return;
         std::error_code ec;
         const fs::path dir = fs::temp_directory_path(ec);
-        if (ec || dir.string().find('%') != std::string::npos) {
+        if (ec || dir.u8string().find('%') != std::string::npos) {
             throw std::runtime_error("Can't read " + path +
                                      ": its name contains %, and there is no temporary folder without one "
                                      "to copy it to. Rename the file without % and try again.");
         }
         std::mt19937_64 rng(std::random_device{}());
         copy_ = dir / ("gaia-doc-" + std::to_string(rng()) + lowerExt(path));
-        fs::copy_file(fs::path(path), copy_, fs::copy_options::overwrite_existing, ec);
+        fs::copy_file(fs::u8path(path), copy_, fs::copy_options::overwrite_existing, ec);
         if (ec) {
             copy_.clear();
             throw std::runtime_error("Can't read " + path + ": its name contains %, and copying it to " +
-                                     dir.string() + " failed (" + ec.message() +
+                                     dir.u8string() + " failed (" + ec.message() +
                                      "). Rename the file without % and try again.");
         }
-        path_ = copy_.string();
+        path_ = copy_.u8string();
     }
     ~ShellSafePath() {
         if (copy_.empty()) return;
@@ -197,7 +197,7 @@ void checkOfficeZipHeader(const std::string& path, const std::string& format, co
     in.read(hdr, sizeof(hdr));
     const std::streamsize n = in.gcount();
     static constexpr unsigned char kOle2[8] = {0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1};
-    const std::string name = fs::path(path).filename().u8string();
+    const std::string name = fs::u8path(path).filename().u8string();
     if (n == 8 && std::memcmp(hdr, kOle2, 8) == 0) {
         throw std::runtime_error("Can't read " + format + " file " + name +
                                  ": it is password-protected or in legacy binary format. Save an unprotected copy as " +
@@ -276,7 +276,7 @@ private:
 class ZipArchive {
 public:
     ZipArchive(const std::string& path, std::string format, std::string ext)
-        : name_(fs::path(path).filename().u8string()),
+        : name_(fs::u8path(path).filename().u8string()),
           format_(std::move(format)),
           ext_(std::move(ext)),
           in_(fs::u8path(path), std::ios::binary) {
@@ -1035,7 +1035,7 @@ std::string formatSheetText(const std::string& sheetName, std::vector<std::vecto
 
 std::vector<std::pair<int, std::string>> extractXlsxPages(const std::string& path) {
     ZipArchive zip(path, "Excel", ".xlsx");
-    const std::string fileName = fs::path(path).filename().u8string();
+    const std::string fileName = fs::u8path(path).filename().u8string();
     OfficeBudget budget("Excel", fileName);
     std::vector<std::string> sharedStrings;
     const std::string ssEntry = zip.resolve("xl/sharedStrings.xml");
@@ -1226,7 +1226,7 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
         for (const auto& [_, entry] : numbered) slides.push_back(entry);
     }
 
-    const std::string fileName = fs::path(path).filename().u8string();
+    const std::string fileName = fs::u8path(path).filename().u8string();
     if (slides.empty()) {
         throw std::runtime_error("Can't read PowerPoint file " + fileName +
                                  ": it is not a valid .pptx presentation.");
@@ -1306,7 +1306,7 @@ std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
     const std::string entry = zip.resolve("word/document.xml");
     if (entry.empty()) {
-        throw std::runtime_error("Can't read Word file " + fs::path(path).filename().u8string() +
+        throw std::runtime_error("Can't read Word file " + fs::u8path(path).filename().u8string() +
                                  ": it is not a valid .docx file.");
     }
     const std::string xml = zip.readEntry(entry);
@@ -1369,7 +1369,7 @@ struct SkippedFiles {
 };
 
 bool indexableExtension(const fs::path& p, bool withDocuments, bool* document = nullptr) {
-    const std::string ext = lowerExt(p.string());
+    const std::string ext = lowerExt(p.u8string());
     const bool doc = withDocuments && (ext == ".pdf" || ext == ".docx" || ext == ".xlsx" || ext == ".pptx");
     if (document) *document = doc;
     return doc || isSupportedExtension(ext);
@@ -1413,10 +1413,10 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
     std::error_code ec;
     std::vector<std::string> files;
     std::error_code rootEc;
-    fs::path rootReal = fs::canonical(root, rootEc);
+    fs::path rootReal = fs::canonical(fs::u8path(root), rootEc);
     if (rootEc) rootReal.clear();
     size_t visited = 0;
-    fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+    fs::recursive_directory_iterator it(fs::u8path(root), fs::directory_options::skip_permission_denied, ec), end;
     for (; it != end && !ec; it.increment(ec)) {
         if (stopScan && ++visited % 256 == 0 && stopScan()) break;
         const fs::path& p = it->path();
@@ -1425,13 +1425,13 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
             it.disable_recursion_pending();
             continue;
         }
-        const bool skipDir = dir && skipDirs.count(p.filename().string()) != 0;
+        const bool skipDir = dir && skipDirs.count(p.filename().u8string()) != 0;
         if (skipDir || (dir && ignore.isIgnored(p.u8string(), true))) {
             it.disable_recursion_pending();
             if (skipped) {
                 const size_t n = countIndexableUnder(p, withDocuments);
                 (skipDir ? skipped->inSkippedFolder : skipped->ignored) += n;
-                if (skipDir && n != 0) skipped->folders.insert(p.filename().string());
+                if (skipDir && n != 0) skipped->folders.insert(p.filename().u8string());
             }
             continue;
         }
@@ -1448,7 +1448,7 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
             if (skipped) ++skipped->tooLarge;
             continue;
         }
-        files.push_back(p.string());
+        files.push_back(p.u8string());
     }
     return files;
 }
@@ -1502,7 +1502,7 @@ DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
 
 std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::string& path) {
     std::error_code ec;
-    if (!fs::is_regular_file(path, ec)) throw std::runtime_error("No such file: " + path);
+    if (!fs::is_regular_file(fs::u8path(path), ec)) throw std::runtime_error("No such file: " + path);
     const std::string ext = lowerExt(path);
     std::vector<std::pair<int, std::string>> pages;
     if (ext == ".pdf") {
@@ -1584,7 +1584,7 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     }
     // A reader the app registered for one of these formats still wins.
     if (const char* format = isSupportedExtension(ext) ? nullptr : unsupportedDocumentFormat(ext)) {
-        const std::string name = fs::path(path).filename().u8string();
+        const std::string name = fs::u8path(path).filename().u8string();
         throw std::runtime_error(
             "Can't index " + name + ": " + format + " (" + ext +
             ") files aren't supported for automatic indexing. Supported formats are PDF, Word (.docx), "
@@ -1597,7 +1597,7 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     } catch (const std::runtime_error& e) {
         // Chunking's generic binary error names the C++ SDK hook; keep user-facing tool output plain.
         if (std::string(e.what()).find("registerExtractor") != std::string::npos) {
-            const std::string name = fs::path(path).filename().u8string();
+            const std::string name = fs::u8path(path).filename().u8string();
             throw std::runtime_error(
                 "Can't index " + name + ": binary files aren't supported for automatic indexing. "
                 "Supported formats are PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), "
@@ -1882,8 +1882,16 @@ std::vector<std::string> DocumentIndex::tokens(const std::string& input) const {
     return out;
 }
 
+bool DocumentIndex::FileLess::operator()(const std::string& a, const std::string& b) const {
+#ifdef _WIN32
+    return detail::lowerAscii(a) < detail::lowerAscii(b);
+#else
+    return a < b;
+#endif
+}
+
 void DocumentIndex::removeFile(const std::string& path) {
-    const std::string file = fs::absolute(path).lexically_normal().string();
+    const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     std::lock_guard<std::mutex> lock(mutex_);
     removeFileLocked(file);
 }
@@ -1925,9 +1933,12 @@ std::vector<DocumentIndex::TermCount> DocumentIndex::countTermsLocked(const std:
     return out;
 }
 
-void DocumentIndex::removeFileLocked(const std::string& file) {
+void DocumentIndex::removeFileLocked(const std::string& path) {
     // A file not yet indexed has nothing to move; scanning would make a fresh index quadratic.
-    if (lastUsed_.erase(file) == 0) return;
+    const auto found = lastUsed_.find(path);
+    if (found == lastUsed_.end()) return;
+    const std::string file = found->first;
+    lastUsed_.erase(found);
     extracts_.erase(file);
     std::vector<DocumentChunk> chunks;
     std::vector<std::vector<TermCount>> tf;
@@ -1975,7 +1986,7 @@ size_t DocumentIndex::indexFile(const std::string& path) {
 }
 
 size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string>& evicted) {
-    const std::string file = fs::absolute(path).lexically_normal().string();
+    const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     std::vector<DocumentChunk> fresh;
     std::string extracted;
     for (const auto& [page, text] : extractPages(file)) {
@@ -2270,7 +2281,7 @@ std::map<std::string, size_t> DocumentIndex::files() const {
 }
 
 void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
-    std::map<std::string, fs::file_time_type> now;
+    decltype(folder.seen) now;
     std::error_code ec;
     const std::string denied = folder.check ? folder.check(folder.dir) : "";
     if (!denied.empty()) {
@@ -2279,8 +2290,8 @@ void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
         change.failed.emplace_back(folder.dir, "Watched folder is no longer accessible.");
     } else {
         for (const auto& file : indexableFiles(folder.dir, true)) {
-            const std::string path = fs::absolute(file).lexically_normal().string();
-            const fs::file_time_type written = fs::last_write_time(path, ec);
+            const std::string path = fs::absolute(fs::u8path(file)).lexically_normal().u8string();
+            const fs::file_time_type written = fs::last_write_time(fs::u8path(path), ec);
             if (ec) change.failed.emplace_back(path, ec.message());
             else now[path] = written;
         }
@@ -2348,7 +2359,7 @@ DocumentIndex::WatchChange DocumentIndex::watchDirectory(const std::string& dir,
     std::lock_guard<std::mutex> lock(watchMutex_);
     WatchChange change;
     for (auto& w : watched_) {
-        if (w.dir == folder) {
+        if (!FileLess{}(w.dir, folder) && !FileLess{}(folder, w.dir)) {
             syncWatched(w, change);
             return change;
         }
@@ -2365,10 +2376,10 @@ std::vector<std::string> DocumentIndex::watchedDirectories() const {
     return dirs;
 }
 
-bool DocumentIndex::clearChatWatches() {
+bool DocumentIndex::clearChatWatches(std::set<std::string>* removed) {
     std::lock_guard<std::mutex> lock(watchMutex_);
     const auto count = watched_.size();
-    std::set<std::string> keep;
+    std::set<std::string, FileLess> keep;
     for (const auto& folder : watched_) {
         if (folder.chatOnly) continue;
         for (const auto& [file, indexed] : folder.indexed) {
@@ -2378,12 +2389,20 @@ bool DocumentIndex::clearChatWatches() {
     for (const auto& folder : watched_) {
         if (!folder.chatOnly) continue;
         for (const auto& [file, present] : folder.preexisting) {
-            if (!present && !keep.count(file)) removeFile(file);
+            if (!present && !keep.count(file)) {
+                if (removed) removed->insert(file);
+                removeFile(file);
+            }
         }
     }
     watched_.erase(std::remove_if(watched_.begin(), watched_.end(),
                                  [](const WatchedFolder& folder) { return folder.chatOnly; }), watched_.end());
     return watched_.size() != count;
+}
+
+void DocumentIndex::stopWatching() {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    watched_.clear();
 }
 
 DocumentIndex::WatchChange DocumentIndex::refreshWatched() {
@@ -2394,11 +2413,13 @@ DocumentIndex::WatchChange DocumentIndex::refreshWatched() {
 }
 
 std::vector<std::string> DocumentIndex::passages(const std::string& path) const {
-    const std::string file = fs::absolute(path).lexically_normal().string();
+    const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<std::string> out;
+    const auto found = lastUsed_.find(file);
+    if (found == lastUsed_.end()) return out;
     for (const auto& c : chunks_) {
-        if (c.file == file) out.push_back(c.text);
+        if (c.file == found->first) out.push_back(c.text);
     }
     return out;
 }
@@ -2434,7 +2455,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         std::error_code ec;
         std::vector<std::string> targets;
         SkippedFiles skipped;
-        if (fs::is_directory(path, ec)) {
+        if (fs::is_directory(fs::u8path(path), ec)) {
             targets = indexableFiles(path, true, &skipped, args.value("recursive", true));
         } else {
             targets.push_back(path);

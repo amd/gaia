@@ -7619,6 +7619,9 @@ TEST_F(GaiacppEditedAttachment, IsReadAgainAndTheModelIsTold) {
     EXPECT_EQ(system(request()), systemBefore) << "a changed prompt makes the model read the chat again";
     EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
     EXPECT_NE(request()["messages"].dump().find(kChangedNote), std::string::npos);
+    const auto replay = request()["messages"].dump();
+    EXPECT_EQ(replay.find("Priya"), std::string::npos);
+    EXPECT_NE(replay.find("Budget owner: Marcus"), std::string::npos);
 }
 
 TEST_F(GaiacppEditedAttachment, SavedAgainWithTheSameTextIsNotCalledChanged) {

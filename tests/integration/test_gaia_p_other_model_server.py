@@ -526,6 +526,7 @@ def test_native_chat_indexes_watches_and_resumes(tmp_path, gateway):
     folder.mkdir(parents=True)
     (folder / "news.txt").write_text("News from the watched folder", encoding="utf-8")
     (work / "lease.txt").write_text("The rent is 1200.", encoding="utf-8")
+    (work / "résumé-秋.txt").write_text("not automatically included", encoding="utf-8")
     env = _scratch_env(home, binary)
     url = f"http://127.0.0.1:{gateway.server_port}/v1"
 
@@ -561,6 +562,8 @@ def test_native_chat_indexes_watches_and_resumes(tmp_path, gateway):
         "--no-lemonade-check",
         "--index",
         "lease.txt",
+        "--library-document",
+        "résumé-秋.txt",
         "--watch",
         "watched",
         "--query",
@@ -573,7 +576,10 @@ def test_native_chat_indexes_watches_and_resumes(tmp_path, gateway):
             r["body"]["messages"]
             for r in gateway.requests
             if r["path"] == "/v1/chat/completions"
-        ][-1]
+        ][-1],
+        ensure_ascii=False,
     )
     assert "amber badge" in messages
     assert "lease.txt" in messages and "news.txt" in messages
+    assert "résumé-秋.txt" in messages and "not automatically included" not in messages
+    assert "Indexed résumé-秋.txt" not in second.stderr

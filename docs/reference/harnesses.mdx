@@ -107,7 +107,7 @@ See the [wire protocol](/spec/gaiacpp-wire-protocol).
 
 The public `gaiapy.GaiaAgent` and the Hub registry factory own a native session.
 Close it when done. Launch options include `model_id`, `base_url`,
-`working_directory`, `allowed_paths`, `rag_documents`, `watch_directories`,
+`working_directory`, `allowed_paths`, `rag_documents`, `library_documents`, `watch_directories`,
 `max_steps`, `on_confirmation`, `on_question` and `on_event`. Set `vision_model`, `image_model`, `transcribe_model` or `embedding_model` to
 select models for those tools. For example, `transcribe_model="Whisper-Base"`
 enables `transcribe_audio` and `transcribe_media`. Set `enable_media=False` to withhold generation and transcription tools even when a model is specified. Use `max_helpers=0` to disable delegation. Pass
@@ -135,10 +135,32 @@ to `file_read`. The native settings file is separate from GAIA's shared
 A tool restriction governs calls to that tool. Other tools, including
 `bash_execute`, may provide access to the same files or programs.
 
-Set `enable_documents=False` to turn off document indexing and search.
-Omit `rag_documents` and `watch_directories` in that case. Set
-`enable_vision=False` to disable image analysis and attachments independently
-of media generation.
+Choose how the native session receives documents.
+
+- `rag_documents` indexes files or folders at launch.
+- `library_documents` lists specific file paths in the model context without
+  indexing the contents. The paths can reach the configured model provider.
+  Only supply paths you are comfortable sharing. A full session accepts up
+  to 64 files and 16 KiB of quoted paths. This list is separate from the
+  desktop app’s private library. The native launch flag is `--library-document`.
+- `watch_directories` indexes folders at launch and refreshes them before
+  each turn. Call `agent.stop_watching()` between turns to stop refreshes
+  while keeping the startup index. This also ends watches approved in chat
+  and removes the documents those approvals added.
+- Call `agent.reindex_file(path)` between turns to refresh a regular file
+  immediately. The engine checks workspace and tool permissions. A failed
+  read removes the old index entry and raises `GaiacppError`.
+
+When a file changes or a chat watch ends, the active session drops affected
+search hits, summaries and direct reads from the model’s context. This also
+invalidates cached pages returned by `read_tool_output`. Oversized document
+results stay in the session’s page cache instead of spilling to a file.
+Earlier assistant replies and saved transcripts remain intact. Treat those
+as a record of the earlier conversation and reread the file for current facts.
+
+Set `enable_documents=False` to turn off indexing and search. Omit all three
+document lists in that case. Set `enable_vision=False` to disable image
+analysis and attachments independently of media generation.
 
 The following switches control the same tool groups across clients. The
 Python SDK starts `gaiacpp` with the matching flags. Each group defaults to

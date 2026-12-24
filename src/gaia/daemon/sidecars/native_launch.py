@@ -295,7 +295,9 @@ def _saved_flags(
         skip.add("--max-helpers")
     if "--vision-model" in options:
         skip.add("--no-vision")
-    if {"--index", "--watch", "--embedding-model"}.intersection(options):
+    if {"--index", "--watch", "--library-document", "--embedding-model"}.intersection(
+        options
+    ):
         skip.add("--no-documents")
     if "--image-model" in options or "--transcribe-model" in options:
         skip.add("--no-media")

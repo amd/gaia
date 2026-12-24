@@ -455,12 +455,50 @@ def test_registry_does_not_drop_unknown_options_or_path_limits(tmp_path):
         factory(allowed_paths=[tmp_path], env={"GAIA_ALLOWED_PATHS": str(tmp_path)})
 
 
+@pytest.mark.parametrize("path", ["", "a\0b", b"bytes.txt"])
+def test_sdk_refuses_invalid_refresh_paths_before_sending_a_control(fake, path):
+    with _session(fake) as agent:
+        with pytest.raises(ValueError, match="file_path"):
+            agent.reindex_file(path)
+        assert agent.ask("hello").ok
+
+
+def test_sdk_document_control_does_not_consume_a_turn_or_an_unrelated_status(
+    fake, monkeypatch
+):
+    with _session(fake) as agent:
+        agent.info["document_controls"] = True
+        agent._in_turn = True
+        with pytest.raises(GaiacppError, match="between turns"):
+            agent.stop_watching()
+        agent._in_turn = False
+        sent = []
+        monkeypatch.setattr(agent, "_write", sent.append)
+        monkeypatch.setattr(
+            agent,
+            "_next_event",
+            lambda _: {
+                "type": "status",
+                "document_control": "reindex_file",
+                "path": "other.txt",
+                "ok": True,
+            },
+        )
+        with pytest.raises(GaiacppProtocolError, match="reindex_file"):
+            agent.reindex_file(Path("notes.txt"))
+        assert sent == [{"gaia_control": "reindex_file", "path": "notes.txt"}]
+
+
 def test_sdk_keeps_a_single_native_session_and_checks_its_capabilities(fake):
     gaiapy = pytest.importorskip("gaiapy")
 
     with gaiapy.GaiaAgent(binary=fake) as agent:
         with pytest.raises(GaiacppError, match="update gaiacpp"):
             agent.load_skill("unavailable")
+        with pytest.raises(GaiacppError, match="update gaiacpp"):
+            agent.reindex_file("report.md")
+        with pytest.raises(GaiacppError, match="update gaiacpp"):
+            agent.stop_watching()
         with pytest.raises(GaiacppError, match="update gaiacpp"):
             agent.get_tools_info()
         assert agent.process_query("hello")["status"] == "success"
@@ -635,7 +673,9 @@ def test_sdk_invalid_tool_filters_never_become_unrestricted(name, bad, error):
         config.session()
 
 
-@pytest.mark.parametrize("option", ["rag_documents", "watch_directories"])
+@pytest.mark.parametrize(
+    "option", ["rag_documents", "watch_directories", "library_documents"]
+)
 def test_sdk_disabled_documents_cannot_request_indexing(option, tmp_path):
     from gaia.gaiacpp_client import GaiaAgentConfig
 
@@ -662,6 +702,7 @@ def test_sdk_uses_the_filesystem_protocol_for_native_paths(tmp_path):
             skill_manifest=path,
             mcp_config=path,
             rag_documents=[path],
+            library_documents=[path],
             watch_directories=[path],
         )
         .session()
@@ -674,6 +715,7 @@ def test_sdk_uses_the_filesystem_protocol_for_native_paths(tmp_path):
         "--skill-manifest",
         "--mcp-config",
         "--index",
+        "--library-document",
         "--watch",
     ):
         assert args[args.index(flag) + 1] == path.__fspath__()

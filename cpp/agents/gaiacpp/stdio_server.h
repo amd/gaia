@@ -129,7 +129,8 @@ public:
 
 private:
     struct Item {
-        enum Kind { Query, Clear, Stop, Reject, Events, LoadSkill, UnloadSkill, ListTools } kind;
+        enum Kind { Query, Clear, Stop, Reject, Events, LoadSkill, UnloadSkill, ListTools,
+                    ReindexFile, StopWatching } kind;
         std::string text;
         bool cancelled = false;
     };
@@ -149,6 +150,7 @@ private:
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
     json runApiRequest(const std::string& line);
+    bool documentControls() const;
     bool apiRequestSeen_ = false;
     /// post_event: hand the agent the event and write one status, queued or refused.
     void postEvent(const json& message);
