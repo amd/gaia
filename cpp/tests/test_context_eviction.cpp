@@ -10,6 +10,7 @@
 #include <gaia/context_eviction.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +22,7 @@
 
 #include "support/env.h"
 #include "support/mock_llm_server.h"
+#include "support/unique_temp.h"
 
 using namespace gaia;
 
@@ -365,6 +367,99 @@ TEST(ContextEviction, ASmallModelLoadAt16KClearsSeveralWindowsOfReadsWithoutOver
     for (size_t i = 0; i < bodies.size(); ++i) {
         EXPECT_LE(estimateTokens(bodies[i]) + reserve, kWindow) << "request " << i + 1;
     }
+}
+
+namespace {
+
+// GAIA's config.json with only the user's context cap in it.
+struct SavedCap {
+    testsupport::EnvGuard file{"GAIA_CONFIG_FILE"};
+    std::filesystem::path path =
+        std::filesystem::temp_directory_path() / (testsupport::perProcess("gaia_saved_cap") + ".json");
+    explicit SavedCap(const json& cap) {
+        std::ofstream(path) << json{{"max_context_tokens", cap}}.dump();
+        file.set(path.u8string());
+    }
+    ~SavedCap() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+};
+
+const char* const kLoomEntry = R"({"model_name":"big-model","recipe":"loom","max_context_window":1048576})";
+const char* const kLlamaEntry =
+    R"({"model_name":"big-model","recipe":"llamacpp","recipe_options":{"ctx_size":262144}})";
+
+struct LoadedTurn {
+    long cleared = 0;
+    int window = 0;  // the window clearing was measured against; 0 when nothing was cleared
+    size_t largestRequest = 0;
+};
+
+// Fifteen 6,000-character reads on a model already loaded at the window `entry` reports.
+LoadedTurn readsOnALoadedModel(const std::string& entry, int contextSize, bool usersServer = false) {
+    constexpr int kReads = 15;
+    bench::MockLlmServer mock;
+    mock.setHealth(R"({"status":"ok","all_models_loaded":[)" + entry + "]}");
+    for (int n = 1; n <= kReads; ++n) mock.pushResponse(callTool("r" + std::to_string(n), "read_file", {{"n", n}}));
+    mock.pushResponse(answerWith("done"));
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "big-model";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.contextSize = contextSize;
+    cfg.usersServer = usersServer;
+    cfg.maxTokensFromWindow = true;
+    cfg.maxSteps = kReads + 5;
+    cfg.silentMode = true;
+    cfg.streaming = false;
+    cfg.llmRetries = 0;
+    FileAgent agent(cfg);
+    agent.initForTest();
+    LoadedTurn out;
+    agent.setStepLogger([&](const json& step) {
+        if (step.value("kind", "") == "context_evict") out.window = step.value("window", 0);
+    });
+    const json r = agent.processQuery("read every file");
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump().substr(0, 500);
+    out.cleared = r.value("cleared_tool_results", 0L);
+    for (const std::string& body : mock.receivedBodies()) out.largestRequest = (std::max)(out.largestRequest, body.size());
+    return out;
+}
+
+}  // namespace
+
+TEST(ContextEviction, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
+    CleanEvictionEnv clean;
+    SavedCap cap(16384);
+    for (const char* entry : {kLoomEntry, kLlamaEntry}) {
+        for (const bool usersServer : {false, true}) {
+            const LoadedTurn t = readsOnALoadedModel(entry, 16384, usersServer);
+            EXPECT_GT(t.cleared, 0) << entry << " usersServer=" << usersServer;
+            EXPECT_EQ(t.window, 16384) << entry << " usersServer=" << usersServer;
+            EXPECT_LT(t.largestRequest / 3, 16384u) << entry << " usersServer=" << usersServer;
+        }
+    }
+}
+
+TEST(ContextEviction, ALargerWindowChosenForTheRunWinsOverTheSavedCap) {
+    CleanEvictionEnv clean;
+    SavedCap cap(8192);
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 32768).window, 32768);
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 32768, /*usersServer=*/true).window, 32768);
+}
+
+TEST(ContextEviction, WithNoCapTheLoadedWindowIsUsedInFull) {
+    CleanEvictionEnv clean;
+    SavedCap none(0);
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 16384).cleared, 0);
+    EXPECT_EQ(readsOnALoadedModel(kLlamaEntry, 16384, /*usersServer=*/true).cleared, 0);
+}
+
+TEST(ContextEviction, ACapThatCannotBeReadDoesNotStopTheTurn) {
+    CleanEvictionEnv clean;
+    SavedCap bad("lots");
+    EXPECT_EQ(readsOnALoadedModel(kLoomEntry, 16384).cleared, 0) << "a run that named its model and server still runs";
 }
 
 TEST(ContextEviction, OffSendsEveryResultWhole) {

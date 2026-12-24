@@ -7,7 +7,7 @@ import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, P
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
-import ReactMarkdown from 'react-markdown';
+import { drawMarkdown } from './render/drawMarkdown';
 import { flushSync } from 'react-dom';
 import { REMOTE_IMAGE_CLASS, SAFE_DISALLOWED_ELEMENTS, isUploadUrl, joinAttachmentLinks, rehypeRemoteImageLinks, safeUrlTransform, splitAttachmentLinks } from '../utils/markdown';
 import { getApiBase } from '../utils/apiBase';
@@ -1070,7 +1070,13 @@ function Linkified({ children }: { children?: React.ReactNode }) {
  */
 function MathFormula({ tex, display }: { tex: string; display: boolean }) {
     const html = useMemo(
-        () => temml.renderToString(tex, { displayMode: display, throwOnError: false, errorColor: 'var(--danger)' }),
+        () => {
+            try {
+                return temml.renderToString(tex, { displayMode: display, throwOnError: false, errorColor: 'var(--danger)' });
+            } catch {
+                return null; // Some malformed TeX throws whatever throwOnError says: show it as written.
+            }
+        },
         [tex, display],
     );
     const ref = useRef<HTMLElement | null>(null);
@@ -1105,6 +1111,7 @@ function MathFormula({ tex, display }: { tex: string; display: boolean }) {
     }, [html, display]);
     const Tag = display ? 'div' : 'span';
     const className = display ? 'md-math md-math-display' : wide ? 'md-math md-math-wide' : 'md-math';
+    if (html === null) return <code className="inline-code" dir="ltr">{tex}</code>;
     return <Tag ref={ref as React.Ref<never>} className={className} dir="ltr" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
@@ -1282,7 +1289,7 @@ function parseMarkdown(options: MarkdownOptions, cacheKey: string | null): React
         parsedMarkdown.set(cacheKey!, hit);
         return hit;
     }
-    const tree = ReactMarkdown(options) as React.ReactElement;
+    const tree = drawMarkdown(options);
     if (cacheKey !== null) {
         parsedMarkdown.set(cacheKey, tree);
         if (parsedMarkdown.size > PARSED_MARKDOWN_LIMIT) parsedMarkdown.delete(parsedMarkdown.keys().next().value!);
