@@ -2122,6 +2122,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                 (std::max)(usage.completionTokens, 0);
         budget_.addTokens(spent);
         if (paidBy_) paidBy_->addTokens(spent);
+        discardedUsage_ += usage;
     };
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
@@ -2197,8 +2198,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 LlmResult cut;
                 cut.finishReason = "length";
                 cut.reasoned = limit->reasoned;
+                cut.usage = limit->usage;
                 return cut;
             }
+            if (const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e)) countDiscarded(limit->usage);
             // Text that streamed and then broke off is not sent again where someone saw it. Unattended,
             // nobody did: it is a failed request like any other.
             if (dynamic_cast<const PartialStreamError*>(&e) && !cfg.headless) throw;
@@ -4699,6 +4702,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
     int loopCycleCap = kMaxLoopPeriod;  // grows to the largest batch of calls this turn
     UsageStats totalUsage;
+    discardedUsage_ = {};
     int budgetLevelSent = std::numeric_limits<int>::max();  // this level and every higher one was sent
     std::vector<std::string> budgetNotices;
     bool failed = false;
@@ -5486,6 +5490,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // A streamed reply that thought to the reply limit with someone watching: once more
             // with thinking off before the turn ends on it.
             const auto* limit = dynamic_cast<const ReplyLimitReached*>(&e);
+            totalUsage += std::exchange(discardedUsage_, {});
             if (limit && limit->reasoned && canRetryWithoutThinking()) {
                 startNoThinkingRetry();
                 continue;
@@ -5533,6 +5538,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
+        totalUsage += std::exchange(discardedUsage_, {});
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
@@ -6197,6 +6203,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
+                totalUsage += std::exchange(discardedUsage_, {});
                 reportContext(closingResult.usage, messages, closingPrompt, cfg);
                 logLlmCall(stepsTaken, closingStarted, closingResult,
                            turnLlmRetries_ - closingRetriesBefore,
@@ -6502,6 +6509,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
     result["telemetry"] = {{"llm_calls", std::move(llmCallLog)},
                            {"tool_calls", std::move(toolCallLog)}};
+    totalUsage += std::exchange(discardedUsage_, {});
     totalUsage += sideUsage();
     if (totalUsage.totalTokens > 0) {
         result["usage"] = totalUsage.toJson();
