@@ -14,12 +14,16 @@ on:
   pull_request:
     paths:
       - 'workers/admin/**'
+      # classify.test.ts compares its not-an-install list with the website's.
+      - 'website/src/data/github.ts'
       - '.claude/skills/oss-dashboard/**'
       - '.github/workflows/admin_worker_ci.yml'
   push:
     branches: [main]
     paths:
       - 'workers/admin/**'
+      # classify.test.ts compares its not-an-install list with the website's.
+      - 'website/src/data/github.ts'
       - '.claude/skills/oss-dashboard/**'
       - '.github/workflows/admin_worker_ci.yml'
 
