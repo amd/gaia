@@ -9910,6 +9910,58 @@ for (const locale of ['en', 'ar']) {
     });
 }
 
+test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
+    const FIRST = 'Please read the garden list file in my documents folder.';
+    const HELD = 'What should I do first?';
+    const sent: string[] = [];
+    await page.exposeFunction('recordVoiceSend', (message: string) => { sent.push(message); });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+        const w = window as unknown as { recordVoiceSend: (m: string) => Promise<void>; endVoiceTurn?: () => void };
+        const fetchApi = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            if (!url.includes('/api/chat/send')) return fetchApi(input, init);
+            await w.recordVoiceSend(JSON.parse(String(init?.body)).message);
+            const enc = new TextEncoder();
+            const line = (event: object) => enc.encode(`data: ${JSON.stringify(event)}\n\n`);
+            return new Response(new ReadableStream({
+                start(controller) {
+                    controller.enqueue(line({ type: 'status', phase: 'working' }));
+                    w.endVoiceTurn = () => {
+                        const content = '<spoken>Here it is.</spoken> The garden list.';
+                        controller.enqueue(line({ type: 'answer', content }));
+                        controller.enqueue(line({ type: 'done', message_id: 901, content }));
+                        controller.close();
+                    };
+                },
+            }), { headers: { 'Content-Type': 'text/event-stream' } });
+        };
+    });
+    const voice: { ws?: { send: (m: string) => void } } = {};
+    await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+        voice.ws = ws;
+        ws.onMessage((raw) => {
+            if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+            ws.send(JSON.stringify({ type: 'ready', speech: true }));
+            ws.send(JSON.stringify({ type: 'final', text: FIRST }));
+        });
+    });
+    await open(page, `#${ANSWER_SESSION}`, 'en', undefined, 'dark');
+    await page.getByRole('button', { name: 'Voice mode' }).click();
+    await expect.poll(() => sent).toEqual([FIRST]);
+    voice.ws!.send(JSON.stringify({ type: 'final', text: HELD }));
+    await expect(page.locator('.voice-screen')).toContainText(HELD);
+    await page.waitForTimeout(300);
+    expect(sent, 'nothing goes while GAIA is still working').toEqual([FIRST]);
+    await page.evaluate(() => (window as unknown as { endVoiceTurn: () => void }).endVoiceTurn());
+    await expect.poll(() => sent).toEqual([FIRST, HELD]);
+    await page.waitForTimeout(300);
+    expect(sent, 'sent once').toEqual([FIRST, HELD]);
+    await shot(page, 'voice-held-sent-en');
+});
+
 for (const locale of ['ar', 'en']) {
     test(`a permission prompt's code reads left to right (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, PYTHON_PROMPT);

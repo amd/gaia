@@ -18,11 +18,14 @@ export function useVoiceMode(
 ) {
     const handleStopRef = useRef(handleStop);
     handleStopRef.current = handleStop;
+    const streamingRef = useRef(isStreaming);
+    streamingRef.current = isStreaming;
     const phone = useMediaQuery('(max-width: 640px)');
     const voiceOpen = useVoiceStore((s) => s.open && s.sessionId === sessionId);
     const voiceHost = useMemo<VoiceHost>(() => ({
         sendTurn: (text, tap) => {
-            if (useChatStore.getState().isStreaming) return false;
+            // At a turn's end the store is idle before the re-render that gives sendMessage the new isStreaming.
+            if (useChatStore.getState().isStreaming || streamingRef.current) return false;
             sendMessageRef.current(text, { voice: tap });
             return true;
         },
