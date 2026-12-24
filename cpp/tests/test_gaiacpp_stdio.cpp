@@ -1882,6 +1882,63 @@ TEST_F(GaiacppStdio, AlwaysForAShellCommandCoversThatProgramOnly) {
     EXPECT_TRUE(fs::is_directory(work_ / "first"));
 }
 
+// A stand-in `gh` in the work folder: its path spelling is judged like the real one.
+TEST_F(GaiacppStdio, ACommandThatPrintsACredentialIsApprovedOneTimeOnly) {
+    const std::string fakeGh = "echo '#!/bin/sh' > gh && echo 'echo ran >> ran.txt' >> gh && chmod +x gh";
+    mock_.pushResponse(toolCall("bash_execute", {{"command", fakeGh}}));
+    mock_.pushResponse(answer("Made."));
+    Start s;
+    s.shell = true;
+    start(s);
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell";
+    ask("set up");
+    const json setup = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(setup.is_object());
+    decide("allow", setup["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    const auto runs = [&] {
+        std::ifstream in(work_ / "ran.txt");
+        int n = 0;
+        for (std::string line; std::getline(in, line);) ++n;
+        return n;
+    };
+    for (int turn = 1; turn <= 2; ++turn) {
+        mock_.pushResponse(toolCall("bash_execute", {{"command", "./gh auth token"}}));
+        mock_.pushResponse(answer("Done."));
+        ask("show the token");
+        const json prompt = waitFor("needs_confirmation", static_cast<size_t>(turn) + 1);
+        ASSERT_TRUE(prompt.is_object()) << "an 'always' sent anyway must not have been kept";
+        EXPECT_EQ(prompt["summary"].get<std::string>().rfind("./gh auth token", 0), 0u) << prompt.dump();
+        EXPECT_FALSE(prompt.contains("always_scope")) << prompt.dump();
+        decide("always", prompt["confirm_id"]);
+        ASSERT_TRUE(waitTerminal(turn + 1).is_object());
+        EXPECT_EQ(runs(), turn);
+    }
+    EXPECT_TRUE(agent_->allowedToolsStore()->allAllowed().empty());
+}
+
+TEST_F(GaiacppStdio, AWaitOnAOneTimeCommandRunsOnlyWithFullAccess) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "needs a POSIX shell";
+    for (int i = 0; i < 2; ++i) {
+        mock_.pushResponse(toolCall("wait_for_condition", {{"command", "echo $(echo ready)"}}));
+        mock_.pushResponse(answer("Done."));
+    }
+    Start s;
+    s.shell = true;
+    start(s);
+    ask("wait");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_NE(waitFor("tool_result", 1).dump().find("approval each time"), std::string::npos);
+
+    control({{"gaia_control", "full_access"}, {"enabled", true}});
+    ask("wait again");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_NE(waitFor("tool_result", 2).dump().find("ready"), std::string::npos);
+    EXPECT_EQ(waitFor("tool_result", 2).dump().find("approval each time"), std::string::npos);
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+}
+
 TEST_F(GaiacppStdio, FullAccessTurnsPromptsOffAndBackOn) {
     const fs::path one = work_ / "one.txt", two = work_ / "two.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", one.string()}, {"content", "1"}}));
