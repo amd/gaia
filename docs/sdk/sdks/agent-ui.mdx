@@ -550,7 +550,7 @@ class FailedRedemption(BaseModel):
     reason: Literal["expired", "used", "wrong", "closed", "rate_limited"]
 
 class AwayRouteStatus(BaseModel):
-    kind: Literal["tailnet", "relay"]
+    kind: Literal["tailnet"]
     on: bool
     origin: Optional[str] = None      # while on
     error_code: Optional[str] = None  # e.g. no_tailscale_address
@@ -570,7 +570,7 @@ class DeviceAccessStatus(BaseModel):
 
 class DeviceRoutes(BaseModel):
     """GET /api/devices/me/routes"""
-    origins: List[DeviceOrigin]  # {"kind": "home" | "tailnet" | "relay", "origin"}
+    origins: List[DeviceOrigin]  # {"kind": "home" | "tailnet", "origin"}
 ```
 
 ---

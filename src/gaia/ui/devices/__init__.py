@@ -30,8 +30,8 @@ ROUTES_ROUTE = "/api/devices/me/routes"
 
 #: How a device reached the listener: the home network, or an away route the
 #: PC turned on. Only ``home`` may pair.
-RouteKind = Literal["home", "tailnet", "relay"]
-AwayRouteKind = Literal["tailnet", "relay"]
+RouteKind = Literal["home", "tailnet"]
+AwayRouteKind = Literal["tailnet"]
 HOME_ROUTE: RouteKind = "home"
 TAILNET_ROUTE: AwayRouteKind = "tailnet"
 #: Why an away route isn't on, as the PC sees it: the listener is off, this
