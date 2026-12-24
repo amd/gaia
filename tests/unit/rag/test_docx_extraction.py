@@ -314,6 +314,26 @@ class TestDocxRichContent:
         assert text.count("TEXTBOX_CONTENT") == 1
         assert "Body before." in text
 
+    @pytest.mark.parametrize(
+        "element, expected",
+        [("noBreakHyphen", "2019-2021"), ("ptab", "2019\t2021")],
+    )
+    def test_character_elements_keep_their_text(self, rag, tmp_path, element, expected):
+        """Word stores these characters as elements; dropping one joins its
+        neighbours into a different number."""
+        doc = Document()
+        para = doc.add_paragraph()
+        para._p.append(
+            parse_xml(
+                f"<w:r {nsdecls('w')}><w:t>2019</w:t><w:{element}/>"
+                f"<w:t>2021</w:t></w:r>"
+            )
+        )
+        docx_path = tmp_path / "character_elements.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == expected
+
     def test_sdt_wrapped_table_row_captured(self, rag, tmp_path):
         """A row wrapped in a repeating-section content control is not dropped."""
         doc = Document()

@@ -100,6 +100,7 @@ def extract_docx_text(docx_path: str) -> str:
     w_sdt_content = qn("w:sdtContent")
     w_tr, w_tc = qn("w:tr"), qn("w:tc")
     w_t, w_tab = qn("w:t"), qn("w:tab")
+    w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
     w_br, w_cr = qn("w:br"), qn("w:cr")
     # ``mc`` (markup-compatibility) isn't in python-docx's prefix map,
     # so qn() can't resolve it — use the namespace URI directly.
@@ -117,8 +118,10 @@ def extract_docx_text(docx_path: str) -> str:
             tag = child.tag
             if tag == w_t:
                 out.append(child.text or "")
-            elif tag == w_tab:
+            elif tag in (w_tab, w_ptab):
                 out.append("\t")
+            elif tag == w_hyphen:
+                out.append("-")
             elif tag in (w_br, w_cr):
                 out.append("\n")
             elif tag == mc_fallback:
