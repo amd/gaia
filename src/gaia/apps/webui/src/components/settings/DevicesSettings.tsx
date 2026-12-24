@@ -454,6 +454,7 @@ function DeviceControls({ status }: { status: DeviceAccessStatus }) {
                             <input
                                 type="checkbox"
                                 role="switch"
+                                id="devices-connect-switch"
                                 checked={listening || waiting}
                                 aria-describedby="devices-connect-hint"
                                 onChange={() => void toggle()}
