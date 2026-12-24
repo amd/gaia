@@ -1272,7 +1272,7 @@ class TestCustomModelIsTheChosenModel:
         assert resp.status_code == 409
         detail = resp.json()["detail"]
         assert (
-            "Can't switch to big-model · othercloud: Local only is on, so it was blocked: it is a cloud model."
+            "Can't switch to big-model · Othercloud: Local only is on, so it was blocked: it is a cloud model."
             in detail
         )
         assert "Settings > Safety and privacy" in detail and "gaia config" not in detail

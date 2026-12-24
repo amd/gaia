@@ -191,12 +191,13 @@ than ending on a question.
 gaia -p "Summarize README.md in three bullets"
 gaia -p "Reply with exactly: pong" --model amd.DeepSeek-V4.1-Flash
 echo "List the Python files here" | gaia -p --output-format json
+cat build.log | gaia -p "What went wrong?"
 gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 ```
 
 | Flag | Description |
 |------|-------------|
-| `-p`, `--print [prompt]` | The prompt. With no text after it, the prompt is read from stdin; an empty stdin or an interactive terminal is an error |
+| `-p`, `--print [prompt]` | The prompt. With no text after it, the prompt is read from stdin; an empty stdin or an interactive terminal is an error. On `gaiacpp`, text piped in beside a prompt or `--prompt-file` [goes to the model with it](/cpp/gaia-agent#piping-text-in); an open pipe with nothing on it is waited on for up to 3 seconds. The Python agent reads stdin only when there is no prompt |
 | `--model <id>` | Model to run (local or cloud, e.g. `amd.DeepSeek-V4.1-Flash`), or `hybrid` to pick a cheap or strong model for the turn ([Hybrid model](/guides/llm-gateway#hybrid-model)). Default: the model the Agent UI and TUI reopen on (`last_model`), else `default_model` from `gaia config`, else the agent's own default. A local model that is not downloaded is downloaded first, once you confirm it (see Model download above), including one added with `gaia model add` |
 | `--yes`, `-y` | Download the run's model without asking when it is not downloaded yet. Needed where nobody can answer the question: a script, a piped prompt, redirected stderr |
 | `--output-format text\|json\|stream-json` | `text` (default) prints the answer alone; `json` prints one JSON object (below); `stream-json` prints one JSON line per step as the run happens, then that same object as the last line (below) |
@@ -2129,7 +2130,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `embedding_device` | (unset) | Where every chat embeds documents and memory: `gpu`, or unset for the GPU (`auto` unsets it). The NPU isn't accepted: its embedder's search isn't reliable yet. Set in the Agent UI under **Settings → Memory**. Changing it re-embeds stored memory |
 | `default_device` | `gpu` | Default inference device (`cpu` / `gpu` / `npu`) for commands that load without naming a model. A model always runs on the device it was built for |
 | `context_sizes` | _(empty)_ | Context window per local model, set in the Agent UI under **Settings → Models → Agent** (`gaia config set` refuses it). A model not listed gets GAIA's automatic size; `GAIA_CTX_SIZE` overrides it |
-| `max_context_tokens` | `0` | Largest window GAIA gives any model on its own: a local model's automatic size and the window a cloud chat's history and documents are fitted to. `0` is no cap, so each model gets its full window where memory allows; otherwise 8,192–16,777,216. Never takes a local model below its smallest window (`gaia config set` lists the models that keep theirs). A `context_sizes` entry and `GAIA_CTX_SIZE` win over it. Also in the Agent UI under **Settings → Models → Agent → Context cap** |
+| `max_context_tokens` | `0` | Largest window GAIA gives any model on its own: a local model's automatic size and the window a cloud chat's history and documents are fitted to. `0` is no cap, so each model gets its full window where memory allows; otherwise 8,192–16,777,216. Never takes a local model below its smallest window (`gaia config set` lists the models that keep theirs). `gaiacpp` also keeps to it on a model already loaded with a larger window. A `context_sizes` entry and `GAIA_CTX_SIZE` win over it. Also in the Agent UI under **Settings → Models → Agent → Context cap** |
 | `thinking_levels` | _(empty)_ | How hard a local model thinks before it answers, per model, set in the Agent UI under **Settings → Models → Agent** (`gaia config set` refuses it). Offered only for models that take a level; a model not listed thinks as it does by default |
 | `custom_models` | _(empty)_ | Local models you added from a Hugging Face link, managed with [`gaia model`](#model-command), the Agent UI or the TUI (`gaia config set` refuses it) |
 | `developer_mode` | `false` | Let GAIA work on its own source: the flagship loads its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks, on `gaiapy`. Also the **Developer mode** switch in the Agent UI and `/developer` in the terminal UI. `GAIA_DEVELOPER_MODE` (`1` or `0`) overrides it |

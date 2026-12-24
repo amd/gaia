@@ -2953,6 +2953,14 @@ class ChatDatabase:
                 (month, model, provider, input_tokens, output_tokens, usd),
             )
 
+    def cloud_answer_providers(self) -> List[str]:
+        """The cloud providers that answered a turn on this PC."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT provider FROM cloud_spend"
+            ).fetchall()
+        return [r["provider"] for r in rows]
+
     def cloud_spend_since(self, since: datetime) -> List[Dict]:
         """Every cloud turn recorded at or after the aware instant *since*."""
         # Rows are SQLite's UTC "YYYY-MM-DD HH:MM:SS", so the bound is written alike.

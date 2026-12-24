@@ -47,6 +47,8 @@ export interface SettingsJump {
     target: string;
     /** The tab that sent the user here, offered as the way back; none from outside Settings. */
     from?: SettingsSection;
+    /** Name of the provider the add-provider form should start on. */
+    addProvider?: string;
 }
 
 /**
