@@ -5082,6 +5082,259 @@ bool has(const std::vector<std::string>& v, const std::string& x) {
 }
 }  // namespace
 
+namespace {
+struct IndexProject {
+    Workdir w;
+    testsupport::EnvGuard config{"GAIA_CONFIG_FILE"}, mode{"GAIA_PROJECT_CONTEXT"}, root{"GAIA_PROJECT_ROOT"};
+    testsupport::EnvGuard index{"GAIA_PROJECT_MAP_AUTO_INDEX"}, fast{"GAIA_FAST"};
+    fs::path repo = w.path / "repo";
+    fs::path trust = w.path / "project_trust.json";
+    bench::MockLlmServer mock;
+
+    IndexProject() {
+        config.set((w.path / "config.json").u8string());
+        mode.set("auto");
+        fast.clear();
+        root.clear();
+        index.set("1");
+        fs::create_directories(repo / ".git");
+        writeText(repo / "logic.py", "def distinctiveSymbol(): return 16\n");
+        writeText(repo / ".gitignore", "generated.py\n");
+        writeText(repo / "generated.py", "secretGeneratedValue = 5\n");
+        writeText(trust, json{{repo.u8string(), {{"decision", "trusted"}}}}.dump());
+        mock.pushResponses(answer("Hello."), 16);
+    }
+
+    AgentConfig fullModel() const {
+        auto cfg = cfgFor(mock);
+        cfg.featureTier = "full";
+        return cfg;
+    }
+
+    static json status(GaiaAgent& agent, bool wait = true) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        for (;;) {
+            const auto out = agent.toolRegistry().executeTool("get_index_status", json::object());
+            if (!wait || !out.contains("background") || out.at("background").value("state", "") != "indexing" ||
+                std::chrono::steady_clock::now() >= until) return out;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }
+
+    static json search(GaiaAgent& agent) {
+        return agent.toolRegistry().executeTool("search_code", {{"query", "distinctiveSymbol"}});
+    }
+};
+}  // namespace
+
+TEST(GaiaAgentTest, ProjectIndexStartsOnceOrOnFirstSearchAndRespectsClear) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    for (const bool eager : {true, false}) {
+        t.index.set(eager ? "yes" : "0");
+        GaiaAgent agent(t.fullModel(), optionsFor(t.w));
+        EXPECT_EQ(t.status(agent)["indexed"], false);
+        agent.processQuery("Hello.");
+        const auto first = t.status(agent);
+        ASSERT_EQ(first.at("indexed"), eager) << first;
+        auto result = t.search(agent);
+        if (result.value("status", "") == "indexing") {
+            ASSERT_EQ(t.status(agent).at("indexed"), true);
+            result = t.search(agent);
+        }
+        ASSERT_EQ(result.at("status"), "success") << result;
+        ASSERT_EQ(result.at("results").size(), 1u);
+        EXPECT_NE(result.dump().find("logic.py"), std::string::npos);
+        EXPECT_EQ(t.status(agent).at("files_tracked"), 1);
+        writeText(t.repo / "other.py", "anotherSymbol = 7");
+        agent.processQuery("Hello again.");
+        EXPECT_EQ(t.status(agent).at("files_tracked"), 1);
+        fs::remove(t.repo / "other.py");
+        const auto cleared = agent.toolRegistry().executeTool("clear_code_index", json::object());
+        EXPECT_EQ(cleared.at("files_cleared"), 1);
+        agent.processQuery("Hello again.");
+        EXPECT_EQ(t.status(agent).at("indexed"), false);
+        EXPECT_EQ(t.search(agent).at("status"), "error");
+    }
+    t.index.set("sometimes");
+    EXPECT_THROW(GaiaAgent(t.fullModel(), optionsFor(t.w)), std::invalid_argument);
+}
+
+TEST(GaiaAgentTest, ProjectIndexDoesNotRunOnACompactTier) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    auto options = optionsFor(t.w);
+    options.embeddingModel = "local-embedding";
+    t.mock.setModelsList(R"({"data":[{"id":"local-embedding","recipe":"llamacpp","downloaded":true}]})");
+    auto cfg = cfgFor(t.mock);
+    cfg.featureTier = "compact";
+    GaiaAgent agent(cfg, options);
+    agent.processQuery("Hello.");
+    EXPECT_FALSE(agent.toolRegistry().isEnabled("search_code"));
+    EXPECT_TRUE(t.mock.embeddingRequests().empty());
+}
+
+TEST(GaiaAgentTest, ProjectIndexCannotOutliveTrustOrStartOutsideTheReadScope) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    for (const std::string denied : {"file_read", "index_codebase", "search_code", "outside", "private", "off",
+                                     "no-memory", "unattended", "context-off", "fast"}) {
+        SCOPED_TRACE(denied);
+        auto options = optionsFor(t.w);
+        t.mode.set(denied == "context-off" ? "off" : "auto");
+        t.fast.set(denied == "fast" ? "1" : "0");
+        if (denied == "no-memory") options.memory = false;
+        if (denied == "outside") options.workspaceRoots = {(t.w.path / "out").u8string()};
+        if (denied == "private") options.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
+        if (denied == "off") options.memoryOff = std::make_shared<std::atomic<bool>>(true);
+        GaiaAgent agent(t.fullModel(), options);
+        if (denied == "unattended") agent.setUnattendedCheck([] { return true; });
+        if (agent.tools().hasTool(denied)) agent.applyLaunchConfig({denied});
+        agent.processQuery("Hello.");
+        EXPECT_FALSE(t.status(agent).contains("background"));
+        if (denied != "search_code" && denied != "fast")
+            EXPECT_EQ(t.search(agent).at("status"), "error");
+    }
+    t.fast.clear();
+    t.mode.set("auto");
+    GaiaAgent agent(t.fullModel(), optionsFor(t.w));
+    agent.processQuery("Hello.");
+    ASSERT_EQ(t.status(agent).at("indexed"), true);
+    fs::remove(t.trust);
+    EXPECT_EQ(t.search(agent).at("status"), "error");
+    EXPECT_FALSE(t.status(agent).contains("background"));
+}
+
+TEST(GaiaAgentTest, ProjectIndexNeverEmbedsACredentialFileOrIgnoredSource) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    writeText(t.repo / "credentials.json", R"({"fixture":"shouldStayPrivate"})");
+    auto options = optionsFor(t.w);
+    options.embeddingModel = "local-embedding";
+    t.mock.setModelsList(R"({"data":[{"id":"local-embedding","recipe":"llamacpp","downloaded":true}]})");
+    t.mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    GaiaAgent agent(t.fullModel(), options);
+    agent.processQuery("Hello.");
+    const auto status = t.status(agent);
+    EXPECT_EQ(status.at("mode"), "hybrid");
+    ASSERT_EQ(status.at("indexed"), true) << status;
+    EXPECT_EQ(status.at("files_tracked"), 1);
+    const auto requests = t.mock.embeddingRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().find("distinctiveSymbol"), std::string::npos);
+    EXPECT_EQ(requests.front().find("shouldStayPrivate"), std::string::npos);
+    EXPECT_EQ(requests.front().find("secretGeneratedValue"), std::string::npos);
+    const auto manual = agent.toolRegistry().executeTool("index_codebase", {{"path", t.repo.u8string()}});
+    EXPECT_EQ(manual.at("files"), 1) << manual;
+    for (const auto& request : t.mock.embeddingRequests()) {
+        EXPECT_EQ(request.find("shouldStayPrivate"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, ProjectIndexRejectsHostedOrMissingEmbeddersBeforeSendingCode) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    auto options = optionsFor(t.w);
+    options.embeddingModel = "maybe-local";
+    for (const bool hosted : {true, false}) {
+        const json entry{{"id", "maybe-local"}, {"recipe", "llamacpp"}, {"downloaded", hosted},
+                         {"cloud_provider", hosted ? "provider" : ""}};
+        t.mock.setModelsList(json{{"data", json::array({entry})}}.dump());
+        GaiaAgent agent(t.fullModel(), options);
+        agent.processQuery("Hello.");
+        const auto out = t.status(agent);
+        ASSERT_TRUE(out.contains("background")) << out;
+        EXPECT_EQ(out.at("indexed"), false);
+        EXPECT_EQ(out.at("background").at("state"), "error");
+        EXPECT_NE(out.dump().find("local embedding model"), std::string::npos);
+        EXPECT_EQ(t.search(agent).at("status"), "error");
+        EXPECT_TRUE(t.mock.embeddingRequests().empty());
+    }
+}
+
+TEST(GaiaAgentTest, ProjectIndexIsRetiredWhenTheChatChangesFolders) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    GaiaAgent agent(t.fullModel(), optionsFor(t.w));
+    agent.processQuery("Hello.");
+    ASSERT_EQ(t.status(agent).at("indexed"), true);
+    {
+        CwdGuard changed(t.w.path / "out");
+        agent.processQuery("Hello again.");
+        EXPECT_FALSE(t.status(agent).contains("background"));
+        EXPECT_EQ(t.search(agent).at("status"), "error");
+    }
+}
+
+TEST(GaiaAgentTest, ProjectIndexStopInterruptsASlowSearchAfterIndexingFinished) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    auto options = optionsFor(t.w);
+    options.embeddingModel = "local-embedding";
+    t.mock.setModelsList(R"({"data":[{"id":"local-embedding","recipe":"llamacpp","downloaded":true}]})");
+    t.mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    GaiaAgent agent(t.fullModel(), options);
+    agent.processQuery("Hello.");
+    ASSERT_EQ(t.status(agent).at("indexed"), true);
+    std::atomic<bool> started{false};
+    t.mock.setEmbeddingHandler([&](const std::string&) -> std::string {
+        started.store(true);
+        std::this_thread::sleep_for(std::chrono::seconds(4));
+        return R"({"data":[{"embedding":[1,0]}]})";
+    });
+    agent.setCancelCheck([&] { return started.load(); });
+    const auto before = std::chrono::steady_clock::now();
+    const auto result = t.search(agent);
+    EXPECT_TRUE(started.load());
+    EXPECT_EQ(result.at("status"), "error") << result;
+    EXPECT_LT(std::chrono::steady_clock::now() - before, std::chrono::seconds(3));
+    agent.setCancelCheck({});
+}
+
+TEST(GaiaAgentTest, ProjectIndexDoesNotCallTheHostsCancelCheckAfterTheTurn) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    auto options = optionsFor(t.w);
+    options.embeddingModel = "local-embedding";
+    t.mock.setModelsList(R"({"data":[{"id":"local-embedding","recipe":"llamacpp","downloaded":true}]})");
+    t.mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
+    t.mock.setModelsDelayMs(500);
+    std::atomic<bool> finished{false}, lateCheck{false};
+    {
+        GaiaAgent agent(t.fullModel(), options);
+        agent.setCancelCheck([&] {
+            if (finished.load()) lateCheck.store(true);
+            return false;
+        });
+        agent.processQuery("Hello.");
+        finished.store(true);
+        // The host can begin tearing down its cancellation state before
+        // the agent. Destroying the agent must stop and join its own worker.
+    }
+    EXPECT_FALSE(lateCheck.load());
+}
+
+TEST(GaiaAgentTest, ProjectIndexCountsEvictionsButNotEmptyFiles) {
+    IndexProject t;
+    CwdGuard cwd(t.repo);
+    writeText(t.repo / "__init__.py", "");
+    for (const bool limited : {false, true}) {
+        auto options = optionsFor(t.w);
+        if (limited) {
+            writeText(t.repo / "another.py", "foo = 7\n");
+            options.maxIndexedFiles = 1;
+        }
+        GaiaAgent agent(t.fullModel(), options);
+        agent.processQuery("Hello.");
+        const auto out = t.status(agent);
+        ASSERT_TRUE(out.contains("background")) << out;
+        EXPECT_EQ(out.at("indexed"), true);
+        EXPECT_EQ(out.at("files_tracked"), 1);
+        EXPECT_EQ(out.at("background").at("state"), limited ? "partial" : "complete");
+        EXPECT_EQ(out.at("background").value("evicted_files", 0), limited ? 1 : 0);
+    }
+}
+
 TEST(GaiaAgentTest, ProjectContextFollowsTheModelAndTheTrustedRepository) {
     Workdir w;
     const auto project = w.path / "repo";

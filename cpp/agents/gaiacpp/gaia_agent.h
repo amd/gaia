@@ -40,6 +40,7 @@ namespace gaia {
 class TurnMarker;
 class SkillSuggester;
 class ProjectContext;
+class ProjectIndex;
 
 class GaiaAgent : public Agent {
 public:
@@ -788,7 +789,8 @@ private:
     bool preparedWatches_ = false;
     bool canWatchDocuments() const;
     std::unique_ptr<DocumentIndex> docs_;
-    std::unique_ptr<DocumentIndex> code_;
+    std::unique_ptr<ProjectIndex> code_;
+    std::string trustedIndexRoot() const;
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     void registerLoopControlTools();

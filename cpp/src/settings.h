@@ -40,6 +40,7 @@ enum class Setting : std::size_t {
     GaiaCtxSize,
     MemoryDisabled,
     ProjectContext,
+    ProjectMapAutoIndex,
     ProjectRoot,
     DynamicTools,
     TurnLog,

@@ -484,6 +484,21 @@ def test_sdk_rejects_a_stream_without_a_terminal_event(monkeypatch, events):
         agent.process_query("hello")
 
 
+def test_project_auto_index_is_native_and_respects_the_launch_environment(monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    key = "GAIA_PROJECT_MAP_AUTO_INDEX"
+    monkeypatch.delenv(key, raising=False)
+    assert key not in GaiaAgentConfig().session()._env
+    assert GaiaAgentConfig(auto_index=True).session()._env == {key: "1"}
+    assert GaiaAgentConfig(auto_index=False).session()._env == {key: "0"}
+    assert GaiaAgentConfig(auto_index=True, env={key: "0"}).session()._env[key] == "0"
+    monkeypatch.setenv(key, "0")
+    assert key not in GaiaAgentConfig(auto_index=True).session()._env
+    with pytest.raises(TypeError, match="auto_index"):
+        GaiaAgentConfig(auto_index="false")
+
+
 def test_role_filters_leave_existing_positional_config_arguments_in_place():
     from inspect import signature
 

@@ -85,6 +85,14 @@ loading. The engine checks the folder and trust decision before each turn.
 Changing either removes the previous project's guidance and skill grants.
 It does not erase prior messages from the conversation.
 
+## Code indexing in the flagship agent
+
+GAIA normally waits for `search_code`. To start indexing the trusted
+repository in the background on the first eligible turn, set
+`GAIA_PROJECT_MAP_AUTO_INDEX=1` or pass `auto_index=True` to
+`GaiaAgentConfig`. The index stays in the native chat. See
+[Code Index](/guides/code-index) for access checks, limits and status.
+
 ## Project maps for custom Python agents
 
 The following sections describe the optional

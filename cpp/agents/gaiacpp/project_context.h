@@ -18,6 +18,7 @@ public:
     bool refresh(const AgentConfig& model, const std::string& cwd, const std::shared_ptr<Workspace>& workspace,
                  bool mayRead);
     const std::string& prompt() const { return prompt_; }
+    bool allowsIndex() const { return setting_ != "off" && !folder_.empty(); }
     bool listSkills() const { return limit_ > 0; }
     const std::string& folder() const { return folder_; }
 

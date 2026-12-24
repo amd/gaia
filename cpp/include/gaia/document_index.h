@@ -106,10 +106,22 @@ public:
                           const std::function<bool()>& shouldStop = {},
                           DirectoryIndexReport* report = nullptr);
 
+    /// Recheck each candidate against the current workspace before reading.
+    /// The cancellation check also runs periodically while scanning large trees.
+    size_t indexDirectoryChecked(const std::string& root, std::vector<std::string>* failures,
+                                 const std::function<bool()>& shouldStop, DirectoryIndexReport* report,
+                                 const std::function<std::string(const std::string&)>& checkPath,
+                                 size_t* evictedFiles = nullptr);
+
     /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
     /// With exactFile, match the full indexed name verbatim.
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
                                    const std::string& fileFilter = "", bool exactFile = false) const;
+
+    /// Use the foreground caller's cancellable embedding request for a
+    /// completed index. The callback is never retained by the index.
+    std::vector<DocumentHit> queryWithEmbedder(const std::string& query, size_t k, const std::string& fileFilter,
+                                               const EmbedFunction& embed) const;
 
     /// What bringing watched folders up to date changed.
     struct WatchChange {
@@ -161,7 +173,7 @@ private:
 
     // Expand natural-language document questions only. Code search keeps the original identifiers.
     std::vector<DocumentHit> rank(const std::string& query, size_t k, const std::string& fileFilter,
-                                  bool exactFile, bool expand, size_t maxChunks = 0) const;
+                                  bool exactFile, bool expand, size_t maxChunks, const EmbedFunction& embed) const;
     size_t indexFile(const std::string& path, std::vector<std::string>& evicted);
     void removeFileLocked(const std::string& file);
     /// How often each term occurs in one chunk, sorted by term id; counts the chunk in `terms_`.

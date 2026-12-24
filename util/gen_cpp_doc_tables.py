@@ -331,6 +331,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "auto",
         "Include trusted repository guidance for hosted Claude (`auto`), for any model (`full`), or for none (`off`). Folder trust and read access still apply.",
     ),
+    "GAIA_PROJECT_MAP_AUTO_INDEX": EnvVar(
+        "0",
+        "Set `1` to start a local code index on the first turn in a trusted repository. The default waits for `search_code`.",
+    ),
     "GAIA_PROJECT_ROOT": EnvVar(
         "-",
         "Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder.",

@@ -142,6 +142,12 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "inspect the startup code index",
+        "tool_calls": [{"name": "get_index_status", "arguments": {}}],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "check the connector documentation",
         "tool_calls": [
             {
@@ -2425,6 +2431,46 @@ def test_sdk_context_eviction_controls_the_native_turn(
     assert turn["status"] == "success", turn
     assert "Both samples read" in turn["result"]
     assert turn["usage"].get("cleared_tool_results", 0) == cleared, turn
+
+
+@pytest.mark.parametrize(
+    "eager,private,expected",
+    [(False, False, False), (True, True, False), (True, False, True)],
+)
+def test_sdk_code_index_starts_only_for_a_normal_opted_in_chat(
+    saved_memory_pc, monkeypatch, eager, private, expected
+):
+    import gaiapy
+
+    work, common = saved_memory_pc
+    (work / ".git").mkdir()
+    (work / "sample.py").write_text("def report(): return 12\n", encoding="utf-8")
+    (Path(common["env"]["GAIA_HOME"]) / "project_trust.json").write_text(
+        json.dumps({str(work.resolve()): {"decision": "trusted"}}), encoding="utf-8"
+    )
+    monkeypatch.delenv("GAIA_PROJECT_MAP_AUTO_INDEX", raising=False)
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        project_root=work,
+        env=common["env"],
+        feature_tier="full",
+        auto_index=eager,
+        memory_incognito=private,
+        enable_web=False,
+        enable_skills=False,
+    ) as agent:
+        reply = agent.process_query(
+            "inspect the startup code index", timeout=60, trace=True
+        )
+    results = [e["data"] for e in reply["trace"] if e["type"] == "tool_result"]
+    assert results and results[0]["status"] == "success", reply
+    assert ("background" in results[0]) is expected
+    if expected:
+        assert results[0]["background"]["state"] in ("complete", "indexing")
+    else:
+        assert not results[0]["indexed"]
 
 
 def test_sdk_skill_changes_are_acknowledged_between_turns(pc):

@@ -56,6 +56,7 @@
 #include "python_service.h"
 #include "path_utils.h"
 #include "project_context.h"
+#include "project_index.h"
 #include "task_checks.h"
 #include "skill_suggester.h"
 #include "tool_search.h"
@@ -174,7 +175,11 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                                                 !options_.unattended && !options_.documentsOff);
         docs_->setCapacity(options_.maxIndexedFiles, options_.maxTotalChunks);
         // Code gets its own index so a document question never ranks source files.
-        code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
+        code_ = std::make_unique<ProjectIndex>(
+            embed, options_.embeddingModel, options_.maxIndexedFiles, options_.maxTotalChunks,
+            [off = options_.memoryOff, privacy = options_.memoryPrivate] {
+                return (off && off->load()) || (privacy && privacy->load());
+            });
     }
     init();
     syncProjectContext();
@@ -183,6 +188,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
 bool GaiaAgent::fastMode() const { return skillSuggester_->settings.fast; }
 
 GaiaAgent::~GaiaAgent() {
+    code_.reset();  // stop the project worker before the state it observes is destroyed
     // The resolver reads memory_, which is destroyed before skills_.
     if (skills_) skills_->setBodyResolver({});
     // A subagent can hold the workspace past this agent; its skill folders go with this agent.
@@ -3244,6 +3250,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
 }
 
 void GaiaAgent::onTurnEnd() {
+    if (code_ && isCancelled()) code_->cancelBackground();
     turnMarker_.reset();
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
     turnBrowserBrief_.clear();
@@ -3445,6 +3452,9 @@ void GaiaAgent::onTurnStart() {
     {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
+    }
+    if (code_ && code_->needed(ProjectIndex::Trigger::Turn)) {
+        code_->select(ProjectIndex::Trigger::Turn, trustedIndexRoot(), config(), workspace_);
     }
     const auto priorTurns = fastMode() ? std::vector<Message>{} : history();
     const auto previous = skillSuggester_->takePrevious(priorTurns);
@@ -3828,6 +3838,22 @@ constexpr int kIndexDefaultTimeoutSec = 120;
 constexpr int kIndexMaxTimeoutSec = 3600;
 }  // namespace
 
+std::string GaiaAgent::trustedIndexRoot() const {
+    // A trust record never overrides a detached folder, a disabled feature,
+    // a host filter, or a tool requiring individual approval.
+    if (fastMode() || options_.documentsOff || options_.unattended || !projectContext_->allowsIndex() ||
+        (unattendedCheck_ && unattendedCheck_()) || !options_.memory || !memory_ ||
+        memoryOff() || memoryPrivate() || isCancelled()) return {};
+    for (const char* name : {"file_read", "index_codebase", "search_code"}) {
+        if (!featureAvailable(name) || tools().findTool(name)->policy != ToolPolicy::ALLOW) return {};
+    }
+    const auto& root = projectContext_->folder();
+    if ((workspace_ && !workspace_->checkPath(root).empty()) ||
+        SkillLibrary::projectRoot(workingFolder()) != root ||
+        !SkillLibrary::projectTrusted(root) || !SkillLibrary::isRepository(root)) return {};
+    return root;
+}
+
 void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     ToolInfo index;
     index.name = "index_codebase";
@@ -3865,9 +3891,11 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
         const auto stop = [this, deadline] {
             return isCancelled() || std::chrono::steady_clock::now() >= deadline;
         };
-        const size_t chunks = code_->indexDirectory(root, &failed, stop, &report);
+        const auto data = code_->manual();
+        const size_t chunks = data->indexDirectoryChecked(root, &failed, stop, &report,
+            [ws](const std::string& file) { return ws ? ws->checkPath(file) : std::string{}; });
         json out = {{"status", chunks && !report.stopped ? "success" : "error"},
-                    {"files", code_->files().size()}, {"chunks", chunks}};
+                    {"files", data->files().size()}, {"chunks", chunks}};
         if (report.stopped && isCancelled()) {
             out["partial"] = true;
             out["cancelled"] = true;
@@ -3892,26 +3920,41 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     search.name = "search_code";
     search.description =
         "Find code that matches a description or identifiers (e.g. 'where are retries "
-        "configured'). Returns file paths and snippets. Index the codebase first.";
+        "configured'). Returns file paths and snippets. A trusted repository can start indexing on the first "
+        "search. If indexing is in progress use file_search or check get_index_status.";
     search.parameters = {{"query", ToolParamType::STRING, true, "What to find."},
                          {"top_k", ToolParamType::INTEGER, false, "Snippets (default 8, max 25)."},
                          {"file", ToolParamType::STRING, false, "Only files whose path contains this."}};
     search.policy = ToolPolicy::ALLOW;
     search.usesWorkingFolder = false;
     search.callback = [this](const json& a) -> json {
-        if (code_->files().empty()) {
+        const auto view = code_->select(ProjectIndex::Trigger::Search, trustedIndexRoot(), config(), workspace_);
+        if (view.background.is_object() && view.background.value("state", "") == "indexing") {
+            return {{"status", "indexing"}, {"message", "Code indexing is running. Use file_search in the meantime."},
+                    {"files_tracked", view.index->files().size()}};
+        }
+        if (view.index->files().empty()) {
+            if (view.background.contains("error"))
+                return {{"status", "error"}, {"error", view.background.at("error")}, {"background", view.background}};
             return {{"status", "error"}, {"error", "The codebase isn't indexed yet. Call index_codebase first."}};
         }
         const size_t k = static_cast<size_t>(std::clamp<long long>(a.value("top_k", 8LL), 1, 25));
         json results = json::array();
         try {
-            for (const auto& h : code_->query(a.value("query", ""), k, a.value("file", ""))) {
+            const auto stop = [this] { return isCancelled() || memoryOff() || memoryPrivate(); };
+            for (const auto& h : view.query(a.value("query", ""), k, a.value("file", ""), config(), stop)) {
+                if (workspace_ && !workspace_->forReading()->checkPath(h.chunk.file).empty()) {
+                    return {{"status", "error"}, {"error", "The indexed folder is no longer available to this chat. "
+                                                            "Clear the index and index a current folder."}};
+                }
                 results.push_back({{"file", h.chunk.file}, {"snippet", h.chunk.text}});
             }
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Code search failed: ") + e.what()}};
         }
-        return {{"status", "success"}, {"results", results}};
+        json out{{"status", "success"}, {"results", results}};
+        if (view.background.is_object()) out["background"] = view.background;
+        return out;
     };
     toolRegistry().registerTool(std::move(search));
 
@@ -3924,7 +3967,8 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     status.policy = ToolPolicy::ALLOW;
     status.usesWorkingFolder = false;
     status.callback = [this](const json& /*a*/) -> json {
-        const auto files = code_->files();
+        const auto view = code_->select(ProjectIndex::Trigger::Inspect, trustedIndexRoot(), config(), workspace_);
+        const auto files = view.index->files();
         size_t totalChunks = 0;
         for (const auto& [_, count] : files) totalChunks += count;
         json out = {
@@ -3932,9 +3976,13 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
             {"indexed", !files.empty()},
             {"files_tracked", files.size()},
             {"total_chunks", totalChunks},
-            {"mode", code_->usesEmbeddings() ? "hybrid" : "keyword"},
+            {"mode", view.index->usesEmbeddings() ? "hybrid" : "keyword"},
         };
-        if (!code_->embeddingModel().empty()) out["embedding_model"] = code_->embeddingModel();
+        if (view.background.is_object()) {
+            out["background"] = view.background;
+            if (view.background.value("state", "") == "indexing") out["indexed"] = false;
+        }
+        if (!view.index->embeddingModel().empty()) out["embedding_model"] = view.index->embeddingModel();
         return out;
     };
     toolRegistry().registerTool(std::move(status));
@@ -3947,8 +3995,7 @@ void GaiaAgent::registerCodeTools(std::shared_ptr<const Workspace> ws) {
     clear.policy = ToolPolicy::ALLOW;
     clear.usesWorkingFolder = false;
     clear.callback = [this](const json& /*a*/) -> json {
-        const size_t clearedFiles = code_->files().size();
-        code_->clear();
+        const size_t clearedFiles = code_->clear();
         return {
             {"status", "success"},
             {"message", clearedFiles ? "Code index cleared." : "Code index was already empty."},

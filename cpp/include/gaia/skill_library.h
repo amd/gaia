@@ -99,6 +99,8 @@ public:
     static std::string projectFolder(const std::string& cwd);
     /// An explicit GAIA_PROJECT_ROOT takes precedence over the enclosing repository.
     static std::string projectRoot(const std::string& cwd);
+    /// True for a directory containing a VCS marker or build manifest.
+    static bool isRepository(const std::string& folder);
     /// Whether project_trust.json (beside GAIA's config.json) marks `folder` "trusted". A missing,
     /// unreadable or declined entry is not: a cloned repository's skills never load unasked.
     static bool projectTrusted(const std::string& folder);

@@ -1404,7 +1404,8 @@ bool walkInto(const fs::directory_entry& entry, const fs::path& rootReal) {
 // Files worth indexing under root: skips VCS/build folders, ignored paths, unreadable folders and
 // folder links.
 std::vector<std::string> indexableFiles(const std::string& root, bool withDocuments,
-                                        SkippedFiles* skipped = nullptr, bool recursive = true) {
+                                        SkippedFiles* skipped = nullptr, bool recursive = true,
+                                        const std::function<bool()>& stopScan = {}) {
     static const std::set<std::string> skipDirs = {
         ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "build", "dist",
         "target", ".tox", ".mypy_cache", ".pytest_cache", ".next", ".gradle", "out"};
@@ -1414,8 +1415,10 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
     std::error_code rootEc;
     fs::path rootReal = fs::canonical(root, rootEc);
     if (rootEc) rootReal.clear();
+    size_t visited = 0;
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
     for (; it != end && !ec; it.increment(ec)) {
+        if (stopScan && ++visited % 256 == 0 && stopScan()) break;
         const fs::path& p = it->path();
         const bool dir = it->is_directory(ec);
         if (dir && (!recursive || !walkInto(*it, rootReal))) {
@@ -2068,11 +2071,23 @@ std::string DocumentIndex::exportText(const std::string& file, uint64_t revision
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
                                      const std::function<bool()>& shouldStop,
                                      DirectoryIndexReport* report) {
+    return indexDirectoryChecked(root, failures, shouldStop, report, {});
+}
+
+size_t DocumentIndex::indexDirectoryChecked(const std::string& root, std::vector<std::string>* failures,
+                                            const std::function<bool()>& shouldStop, DirectoryIndexReport* report,
+                                            const std::function<std::string(const std::string&)>& checkPath,
+                                            size_t* evictedFiles) {
+    if (evictedFiles) *evictedFiles = 0;
     DirectoryIndexReport local;
     DirectoryIndexReport& r = report ? *report : local;
     r = {};
-    const auto files = indexableFiles(root, false);
+    const auto files = indexableFiles(root, false, nullptr, true, [&] {
+        r.stopped = shouldStop && shouldStop();
+        return r.stopped;
+    });
     r.filesFound = files.size();
+    if (r.stopped) return 0;
     size_t total = 0;
     for (const auto& file : files) {
         if (shouldStop && shouldStop()) {
@@ -2081,7 +2096,16 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
         }
         ++r.filesAttempted;
         try {
-            total += indexFile(file);
+            std::string reason = checkPath ? checkPath(file) : "";
+            if (reason.empty()) reason = credentialFileReason(file);
+            if (!reason.empty()) {
+                removeFile(file);
+                if (failures) failures->push_back(file + ": " + reason);
+                continue;
+            }
+            std::vector<std::string> evicted;
+            total += indexFile(file, evicted);
+            if (evictedFiles) *evictedFiles += evicted.size();
         } catch (const std::exception& e) {
             if (failures) failures->push_back(file + ": " + e.what());
         }
@@ -2091,16 +2115,23 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
                                               const std::string& fileFilter, bool exactFile) const {
-    return rank(q, k, fileFilter, exactFile, false);
+    return rank(q, k, fileFilter, exactFile, false, 0, embed_);
+}
+
+std::vector<DocumentHit> DocumentIndex::queryWithEmbedder(const std::string& q, size_t k,
+                                                         const std::string& fileFilter,
+                                                         const EmbedFunction& embed) const {
+    if (!embed || !embed_) throw std::invalid_argument("This query requires an embedding index and embedder.");
+    return rank(q, k, fileFilter, false, false, 0, embed);
 }
 
 std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
                                             const std::string& fileFilter, bool exactFile, bool expand,
-                                            size_t maxChunks) const {
+                                            size_t maxChunks, const EmbedFunction& embed) const {
     std::vector<std::vector<float>> queries;
-    if (embed_) {
+    if (embed) {
         const auto keys = expand ? documentSearchKeys(q) : std::vector<std::string>{searchForm(q)};
-        queries = embed_(keys);  // outside the lock: a network call
+        queries = embed(keys);  // outside the lock: a network call
         if (queries.size() != keys.size())
             throw std::runtime_error("Embedder returned " + std::to_string(queries.size()) +
                                      " vectors for " + std::to_string(keys.size()) + " search keys");
@@ -2507,7 +2538,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 response["count"] = count;
                 return response;
             }
-            hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true, maxChunks);
+            hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true, maxChunks, embed_);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }

@@ -110,6 +110,7 @@ class GaiaAgentConfig:
     developer_mode: Optional[bool] = None
     dynamic_skills: Optional[bool] = None
     dynamic_skills_threshold: Optional[float] = None
+    auto_index: Optional[bool] = None
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -137,6 +138,7 @@ class GaiaAgentConfig:
             "developer_mode",
             "dynamic_tools",
             "dynamic_skills",
+            "auto_index",
             "skill_discovery",
             "skill_suggestions",
             "skill_autoload",
@@ -147,6 +149,7 @@ class GaiaAgentConfig:
                 "developer_mode",
                 "dynamic_tools",
                 "dynamic_skills",
+                "auto_index",
                 "skill_discovery",
                 "skill_suggestions",
                 "skill_autoload",
@@ -279,6 +282,7 @@ class GaiaAgentConfig:
         # inherited environment, and both override the configuration fields.
         for key, value in (
             ("GAIA_FAST", self.fast or None),
+            ("GAIA_PROJECT_MAP_AUTO_INDEX", self.auto_index),
             ("GAIA_DYNAMIC_SKILLS", self.dynamic_skills),
             ("GAIA_DYNAMIC_SKILLS_TAU", self.dynamic_skills_threshold),
             ("GAIA_SKILL_DISCOVERY", self.skill_discovery),
@@ -296,6 +300,7 @@ class GaiaAgentConfig:
                 continue
             if key in (
                 "GAIA_FAST",
+                "GAIA_PROJECT_MAP_AUTO_INDEX",
                 "GAIA_DYNAMIC_SKILLS",
                 "GAIA_SKILL_DISCOVERY",
                 "GAIA_SKILL_SUGGEST",

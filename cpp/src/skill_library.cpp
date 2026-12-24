@@ -427,6 +427,10 @@ bool isCodeRepository(const fs::path& dir) {
 }
 }  // namespace
 
+bool SkillLibrary::isRepository(const std::string& folder) {
+    return !folder.empty() && isCodeRepository(fs::u8path(folder));
+}
+
 std::string SkillLibrary::projectFolder(const std::string& cwd) {
     std::error_code ec;
     const fs::path target = fs::weakly_canonical(fs::absolute(fs::u8path(cwd), ec), ec);
