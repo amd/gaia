@@ -3038,8 +3038,8 @@ void Agent::registerBuiltinTools() {
     info.description =
         "Read part of an earlier tool output that was clipped or removed from the "
         "conversation. Use the output_id named in the clipped output. A result shown as "
-        "[evicted: ...] is saved, not lost: read it here when its key lines do not answer the "
-        "question, before running the tool again.";
+        "[evicted: ...] is saved, not shown in the conversation: read it here before answering "
+        "about its contents, or run the original tool again if the output is unavailable.";
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
     info.parameters = {
@@ -6409,7 +6409,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (h.running && h.modelId == cfg.modelId) window = (std::max)(window, cappedLoadedWindow(cfg, h.contextSize));
             const long room = historyRoom(window, cfg.maxTokens);
             if (tokens > room && evictor) {
-                // Earlier turns keep their key lines; the whole text stays readable by id.
+                // Earlier turns keep only a retrieval stub; the whole text stays readable by id.
                 size_t lastTurn = 0;
                 for (size_t i = 0; i < messages.size(); ++i) {
                     if (messages[i].role == MessageRole::USER && !isToolResultMessage(messages[i])) lastTurn = i;

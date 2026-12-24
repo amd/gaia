@@ -486,31 +486,6 @@ TEST(ContextEviction, OffSendsEveryResultWhole) {
     for (const auto& t : last) EXPECT_EQ(t.rfind("[evicted:", 0), std::string::npos);
 }
 
-// ---- What a stub keeps, and when its stored text stops being true ----
-
-TEST(ContextEviction, ADigestKeepsTheFirstLineNumbersHeadingsAndDeclarations) {
-    const std::string text = "Report part 07\nfiller words only here\n\n  Depot tally: 9387 pallets  \n"
-                             "more filler\n# Totals\ndef load(path):\nplain prose again\n";
-    EXPECT_EQ(resultDigest(text), "Report part 07\nDepot tally: 9387 pallets\n# Totals\ndef load(path):");
-    // A tool's JSON envelope is read through to its text.
-    const std::string wrapped = json{{"content", text + std::string(300, 'z')}, {"lines", 9}}.dump();
-    EXPECT_EQ(resultDigest(wrapped).rfind("Report part 07\nDepot tally: 9387 pallets", 0), 0u);
-    EXPECT_EQ(resultDigest(""), "");
-}
-
-TEST(ContextEviction, ADigestStaysInsideItsBudgetAndSplitsNoCharacter) {
-    std::string text;
-    for (int i = 0; i < 200; ++i) text += "line " + std::to_string(i) + " \xF0\x9F\x91\x8B\xF0\x9F\x91\x8B\n";
-    const std::string digest = resultDigest(text, 120);
-    EXPECT_LE(digest.size(), 124u);
-    EXPECT_EQ(digest.substr(digest.size() - 4), "\n...");
-    std::string longLine = "1";
-    for (int i = 0; i < 100; ++i) longLine += "\xE4\xBD\xA0";  // 3-byte characters across the 160-byte cut
-    const std::string clipped = resultDigest(longLine);
-    EXPECT_LE(clipped.size(), 163u);
-    EXPECT_NO_THROW((void)json(clipped).dump());  // valid UTF-8, or dump() throws
-}
-
 TEST(ContextEviction, TheBatchShareIs15PercentAtEveryWindow) {
     // A bigger batch at 16K formed too late next to the small-model load and the reply reserve.
     EXPECT_EQ(evictionLimits(8192).minBatch, 1228);
