@@ -4967,7 +4967,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::string provider = resolveCloudProvider(cfg);
         return provider.empty() || provider == "venice";
     };
-    // With one slot the check would push the chat so far out of the model server's memory.
+    // With one slot, the check would push the chat out of the model server's memory.
     const auto stageCheckEvictsChat = [&] {
         return std::any_of(messages.begin(), messages.end(),
                            [](const Message& m) { return m.role == MessageRole::ASSISTANT; }) &&
