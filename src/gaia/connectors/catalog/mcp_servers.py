@@ -207,7 +207,13 @@ _DISCORD = ConnectorSpec(
     description="Read and send messages in the Discord servers your bot has joined.",
     docs_url="https://amd-gaia.ai/docs/connectors/discord",
     mcp_command="npx",
-    mcp_args=("-y", "mcp-discord@1.3.4"),
+    mcp_args=(
+        "-y",
+        "@pasympa/discord-mcp@2.8.0",
+        "--toolsets",
+        "discovery,messages",
+        "--no-guild-members",
+    ),
     mcp_env_keys=("DISCORD_TOKEN",),
     config_schema=(
         ConfigField(

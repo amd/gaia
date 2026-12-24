@@ -768,6 +768,26 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    test(`an open skill list follows the message box when something loads above it (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 420 });
+        const skills = Array.from({ length: 24 }, (_, i) => ({ ...SKILL_LIST[0], name: `skill-${String(i).padStart(2, '0')}` }));
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
+            route.fulfill({ json: { skills, invalid: {} } })));
+        await page.locator('.new-chat textarea').first().fill('/');
+        const menu = page.locator('.skill-menu');
+        await expect(menu.getByRole('option')).toHaveCount(24);
+        const composer = page.locator('.new-chat .composer');
+        const before = (await composer.boundingBox())!.y;
+        await page.evaluate(() => {
+            const late = document.createElement('div');
+            late.style.height = '60px';
+            document.querySelector('.new-chat-inner')!.prepend(late);
+        });
+        await expect.poll(async () => (await composer.boundingBox())!.y, 'the message box did not move').toBeGreaterThan(before + 5);
+        await expect.poll(async () => { const m = (await menu.boundingBox())!; return m.y + m.height; }, 'the list runs off the bottom of the window').toBeLessThanOrEqual(420);
+        await expect.poll(async () => (await menu.boundingBox())!.y, 'the list runs off the top of the window').toBeGreaterThanOrEqual(0);
+    });
+
     for (const [width, height] of [[1280, 800], [390, 844], [1280, 420]]) {
         test(`a long skill list stays inside a ${width}x${height} window (${locale})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
@@ -1925,7 +1945,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** A gaiacpp turn that wrote a file: no record to undo from, and no context measurement. */
+/** A turn that wrote a file but left no undo record, and no context measurement. */
 async function withNativeWrite(page: Page): Promise<void> {
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
         route.fulfill({
@@ -1951,7 +1971,7 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a gaiacpp turn that wrote a file shows no undo area at all (${locale})`, async ({ page }) => {
+    test(`a turn with no undo record shows no undo area at all (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withNativeWrite);
         await expect(page.locator('.msg-assistant')).toBeVisible();
         await nextFrames(page);
@@ -3015,6 +3035,25 @@ for (const [locale, reading] of [['ar', 'جارٍ قراءة طلبك'], ['en', 
         expect([slot.width, slot.height]).toEqual([16, 16]);
         await shot(page, `live-status-${locale}`);
         expect(await audit(page)).toEqual([]);
+    });
+}
+
+for (const locale of ['ar', 'en'] as const) {
+    test(`a message sent while GAIA starts waits above the box (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/system/status', (route) => route.fulfill({
+                json: { ...SYSTEM_STATUS, init_state: 'initializing', init_tasks: SYSTEM_STATUS.init_tasks.map((task) => ({ ...task, status: 'running' })) },
+            }));
+        });
+        const box = page.getByRole('textbox').first();
+        await expect(box).toBeEnabled();
+        await box.fill('Summarize the minutes');
+        await box.press('Enter');
+        await expect(page.locator('.queued-message')).toHaveCount(1);
+        await expect(box).toHaveValue('');
+        await shot(page, `queued-while-starting-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.queued-message-state')).toEqual([]);
     });
 }
 
@@ -5762,7 +5801,7 @@ for (const locale of ['ar', 'en']) {
                     if (expanded) {
                         // What changes on gaiacpp is a list of its own, each line inside the card.
                         const diffs = agent.locator('.agent-choice-diffs li');
-                        await expect(diffs).toHaveCount(4);
+                        await expect(diffs).toHaveCount(3);
                         const card = (await agent.boundingBox())!;
                         for (const line of await diffs.all()) {
                             const box = (await line.boundingBox())!;
@@ -7530,7 +7569,7 @@ const LOCAL_STATUS = {
 
 const POPOVER_STATES: Array<[string, Record<string, unknown>]> = [
     ['local', LOCAL_STATUS],
-    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
+    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash-1214', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
 ];
 
 for (const locale of ['ar', 'en']) {
@@ -7618,7 +7657,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-const FLASH = 'fireworks.deepseek-v4p1-flash';
+const FLASH = 'fireworks.deepseek-v4p1-flash-1214';
 
 /** The answer chat on DeepSeek on Fireworks, with three priced answers and a stopped one. */
 async function withCloudSpending(page: Page): Promise<void> {
@@ -8204,6 +8243,55 @@ for (const locale of ['ar', 'en']) {
         await expect(page.getByText('HTTPConnectionPool')).toBeHidden();
         await expect(notice.locator('.btn-secondary')).toBeVisible();
         await shot(page, `model-${locale}-server-down`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
+/** The drive has no room left: the answer arrives, but the server could not save it. */
+const DISK_FULL_ANSWER = "The disk is full (C:), so GAIA couldn't save this answer; copy it if you need it, then free some space and you can carry on.";
+const DISK_FULL_SAVE = "The disk is full (C:), so GAIA couldn't save this; free some space on it and you can carry on.";
+/** The turn finished fading in, so a screenshot shows it. */
+const arrived = (reply: Locator) => expect.poll(() => reply.evaluate((el) => {
+    let opacity = 1;
+    for (let node: Element | null = el; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+    return opacity;
+})).toBe(1);
+const DISK_FULL_WORDS: Record<string, string> = { en: 'The disk is full', ar: 'ممتلئ', de: 'Der Datenträger ist voll' };
+
+for (const locale of ['en', 'ar', 'de']) {
+    test(`an answer a full disk kept from being saved says so (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/chat/send', (route) => {
+                const done = { type: 'done', content: 'Fly on Friday and stay near the river.', not_saved: DISK_FULL_ANSWER };
+                return route.fulfill({ status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify(done)}\n\n` });
+            });
+        });
+        const box = page.getByRole('textbox').first();
+        await box.fill('Plan Lisbon');
+        await box.press('Enter');
+        const reply = page.locator('.msg-assistant').last();
+        await expect(reply).toContainText('Fly on Friday');
+        await expect(reply.locator('.msg-cut-off')).toContainText(DISK_FULL_WORDS[locale]);
+        await arrived(reply);
+        await shot(page, `disk-full-${locale}-answer`);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`a message a full disk kept from being saved says so (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route('**/api/chat/send', (route) => route.fulfill({
+                status: 200, contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'error', content: DISK_FULL_SAVE })}\n\n`,
+            }));
+        });
+        const box = page.getByRole('textbox').first();
+        await box.fill('Plan Lisbon');
+        await box.press('Enter');
+        const reply = page.locator('.msg-assistant').last();
+        await expect(reply).toContainText(DISK_FULL_WORDS[locale]);
+        // Try again is the one way on; the model server's log has nothing to say about a disk.
+        await expect(reply.locator('.msg-try-again')).toHaveCount(1);
+        await arrived(reply);
+        await shot(page, `disk-full-${locale}-message`);
         expect(await audit(page)).toEqual([]);
     });
 }
@@ -10761,6 +10849,7 @@ for (const locale of ['ar', 'en']) {
         await expect(page.locator('.perm-card-title')).toBeVisible();
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
@@ -11013,7 +11102,7 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']]
         const counted = {
             ...MEASURED_CONTEXT, window: 200000, history: 98000, other: 9000, used: 142000, estimated_used: 133000,
             at_risk: [], at_risk_tokens: 0, history_budget: 0, history_used: 0,
-            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash', prompt_tokens: 141000, completion_tokens: 1000 },
+            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash-1214', prompt_tokens: 141000, completion_tokens: 1000 },
         };
         await open(page, `#${ANSWER_SESSION}`, locale, (p) =>
             p.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: counted })), theme);
@@ -12877,6 +12966,100 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `restore-warning-dismissed-${locale}`);
     });
 
+    test(`a model moved off one its provider is retiring says so (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'fireworks', model: 'fireworks.deepseek-v4p1-flash-1214', label: 'deepseek-v4p1-flash-1214 · Fireworks AI', remote: true, is_default: false,
+                restore: { status: 'restored', message: null, moved_from: 'deepseek-v4p1-flash', moved_to: 'deepseek-v4p1-flash-1214' },
+            } })));
+        const notice = page.locator('.app-notice').filter({ hasText: 'deepseek-v4p1-flash-1214' });
+        await expect(notice).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `retired-model-${locale}`);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+    });
+
+    // A cloud model whose provider was removed once read "Local" everywhere, and "Not downloaded" in Settings.
+    for (const known of [true, false]) test(`a cloud model that is gone is never called local (${known ? 'provider known' : 'not found'}, ${locale})`, async ({ page }) => {
+        const id = 'venice.deepseek-v4-1-flash';
+        const name = known ? 'deepseek-v4-1-flash' : id;
+        const lost = known
+            ? { reason_code: 'provider_gone', message: 'Venice is gone.', name, provider_name: 'Venice' }
+            : { reason_code: 'not_found', message: 'Not found.', name, provider_name: null };
+        await open(page, '', locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: id, display_name: name, label: name, remote: known, is_default: false, downloaded: null,
+                provider_name: known ? 'Venice' : null, place: known ? 'cloud' : null, inference_remote: known || null, lost,
+                restore: { status: 'none', message: null },
+            } }));
+            await p.route('**/api/run-modes', (route) => {
+                const view = runModes('cloud', id) as { active: string | null; modes: Array<{ active: boolean }> };
+                if (!known) { view.active = null; for (const mode of view.modes) mode.active = false; }
+                return route.fulfill({ json: view });
+            });
+        });
+        const local = translateBare(locale, 'modelStatus.local', {});
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice).toContainText(name);
+        await expect(notice.locator('.link-btn')).toHaveCount(2);
+        await expect(modeChip(page)).not.toContainText(local);
+        await expect(page.locator('.sb-location')).not.toContainText(local);
+        await shot(page, `lost-model-${known ? 'known' : 'unknown'}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        await notice.locator('.link-btn').last().click();
+        await expect(page.locator('.run-mode-card').first()).toBeVisible();
+        await expect(page.locator('.run-mode-badge')).toHaveCount(0);
+        await shot(page, `lost-model-providers-${known ? 'known' : 'unknown'}-${locale}`);
+        await openSection(page.getByRole('dialog'), 'agent');
+        const card = page.locator('.model-in-use');
+        await expect(card).toContainText(name);
+        await expect(card.locator('.model-badge')).toHaveCount(0);
+        await expect(card.locator('.model-in-use-actions button')).toHaveCount(2);
+        await shot(page, `lost-model-settings-${known ? 'known' : 'unknown'}-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.model-in-use', 'bdi')).toEqual([]);
+    });
+
+    // Beside a side panel, "Pick a model" and the X once dropped to a second row, away from "Reconnect".
+    for (const theme of ['light', 'dark'] as const) test(`the lost-model notice keeps its actions together and its X in the corner (${locale}, ${theme})`, async ({ page }) => {
+        const provider_name = 'Openrouter';
+        const name = 'qwen-test-model';
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withPanelOpen(p);
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: `openrouter.${name}`, display_name: name, label: name, remote: true, is_default: false, downloaded: null,
+                provider_name, place: 'cloud', inference_remote: true,
+                lost: { reason_code: 'provider_gone', message: 'Openrouter is gone.', name, provider_name },
+                restore: { status: 'none', message: null },
+            } }));
+        }, theme);
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice.getByRole('button')).toHaveCount(3);
+        for (const width of [1400, 1200, 1000, 900, 800, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await nextFrames(page);
+            await shot(page, `lost-model-notice-${width}-${locale}-${theme}`);
+            const m = await notice.evaluate((el) => {
+                const rtl = getComputedStyle(el).direction === 'rtl';
+                const box = el.getBoundingClientRect();
+                const [first, second, close] = [...el.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+                return {
+                    together: Math.abs(first.top - second.top) < 2
+                        || Math.abs(rtl ? first.right - second.right : first.left - second.left) < 2,
+                    closeFromTop: close.top - box.top,
+                    closeFromEnd: rtl ? close.left - box.left : box.right - close.right,
+                    clear: [first, second].every((b) => (rtl ? b.left >= close.right : b.right <= close.left)),
+                };
+            });
+            expect.soft(m.together, `the two actions share a row, or a column when too wide, at ${width}px`).toBe(true);
+            expect.soft(m.closeFromTop, `the X is at the top at ${width}px`).toBeLessThan(14);
+            expect.soft(m.closeFromEnd, `the X is at the end at ${width}px`).toBeLessThan(16);
+            expect.soft(m.clear, `the X is clear of the actions at ${width}px`).toBe(true);
+        }
+    });
+
     // A config error has no model to blame; the framing translates, the detail stays (#9189).
     test(`a config-error restore warning renders in the UI language (${locale})`, async ({ page }) => {
         await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
@@ -13739,6 +13922,137 @@ const workingRows = (page: Page) => page.evaluate(() => {
     return out;
 });
 
+const TWIN = 'Tea or coffee';
+const LONG_TWIN = 'Compare the harbour tide tables with the ferry timetable';
+
+/** Same-named chats this close together show their times to the second, the widest a time gets. */
+const secondsAgo = (s: number) => new Date(NOW.getTime() - s * 1_000).toISOString();
+
+/** A row of every kind: with and without a time, one line and two, each status, and what a row can carry. */
+const STEADY_CHATS: typeof WORKING_CHATS = [
+    [TWIN, { updated_at: secondsAgo(5) }, null], [TWIN, { updated_at: secondsAgo(9) }, null], [TWIN, { pinned: true, updated_at: secondsAgo(12) }, null],
+    [LONG_TWIN, { updated_at: secondsAgo(70) }, null], [LONG_TWIN, { private: true, updated_at: secondsAgo(75) }, null],
+    [LONG_TITLES.arabic, {}, null], [LONG_TITLES.arabic, {}, null], ['وصفة حساء العدس', {}, null],
+    ['Soup for six', { id: ANSWER_SESSION }, null], [LONG_TITLES.latin, {}, null], ['Sleep and headaches', { private: true }, null],
+    ['Holiday photo cleanup', {}, { elapsed_ms: 90_000, ask: { question: 'Delete 14 copies?' } }],
+    ['Heat pump quotes', {}, { elapsed_ms: 20_000, step: readStep }],
+    ['Names for a sailing club', {}, { elapsed_ms: 4_000 }],
+    ['Budget for spring', { last_run_status: 'done', unread: true }, null],
+    ['Mooring fees', { last_run_status: 'failed', unread: true }, null],
+];
+
+/** Hover, focus and right-click every chat: what moved, or lost a button or its title's start. */
+async function unsteadyRows(page: Page): Promise<string[]> {
+    const rows = page.locator('.sb-row');
+    const boxes = () => rows.evaluateAll((els) => els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return [r.top - el.closest('.sb-list')!.firstElementChild!.getBoundingClientRect().top, r.height];
+    }));
+    const away = () => page.mouse.move(900, 450);
+    await away();
+    const rest = await boxes();
+    const out: string[] = [];
+    const check = async (i: number, how: string) => {
+        const now = await boxes();
+        const name = `row ${i} "${(await rows.nth(i).locator('.sb-row-title').textContent())!.slice(0, 24)}" ${how}`;
+        const grew = now[i][1] - rest[i][1];
+        if (Math.abs(grew) > 0.5) out.push(`${name}: height ${rest[i][1].toFixed(1)} -> ${now[i][1].toFixed(1)}`);
+        else if (now.some(([top, height], j) => Math.abs(top - rest[j][0]) > 0.5 || Math.abs(height - rest[j][1]) > 0.5)) out.push(`${name}: moved another row`);
+    };
+    const reachable = (i: number) => rows.nth(i).evaluate((li) => {
+        const bad: string[] = [];
+        const title = li.querySelector('.sb-row-title')!;
+        const actions = li.querySelector('.sb-row-actions')!.getBoundingClientRect();
+        const box = title.getBoundingClientRect();
+        for (const b of li.querySelectorAll('.sb-row-actions button')) {
+            const r = b.getBoundingClientRect();
+            if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') !== b) bad.push(`${b.className} can't be pressed`);
+        }
+        if (Math.min(box.right, actions.right) - Math.max(box.left, actions.left) > 0.5) bad.push('buttons cover the title');
+        for (const line of li.querySelectorAll('.sb-row-snippet, .sb-row-status, .sb-row-queue')) {
+            for (const b of li.querySelectorAll('.sb-row-actions button')) {
+                const [r, l] = [b.getBoundingClientRect(), line.getBoundingClientRect()];
+                if (r.bottom - l.top > 3 && Math.min(r.right, l.right) - Math.max(r.left, l.left) > 1) bad.push('buttons cover the second line');
+            }
+        }
+        const text = document.createTreeWalker(title, NodeFilter.SHOW_TEXT).nextNode()!;
+        const first = document.createRange();
+        first.setStart(text, 0);
+        first.setEnd(text, 1);
+        const c = first.getBoundingClientRect();
+        if (c.left < box.left - 1 || c.right > box.right + 1) bad.push("the title's start is cut");
+        return [...new Set(bad)];
+    });
+    for (let i = 0; i < rest.length; i++) {
+        const row = rows.nth(i);
+        await row.hover();
+        await check(i, 'hovered');
+        out.push(...(await reachable(i)).map((bad) => `row ${i} hovered: ${bad}`));
+        await away();
+        for (const part of ['.sb-row-main', '.sb-row-delete']) {
+            await row.locator(part).focus();
+            await check(i, `${part} focused`);
+        }
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    }
+    for (const i of [0, rest.length - 1]) {
+        // A scroll closes the menu, so let this one end first.
+        await rows.nth(i).scrollIntoViewIfNeeded();
+        await nextFrames(page);
+        await rows.nth(i).click({ button: 'right' });
+        await expect(page.getByRole('menu')).toBeVisible();
+        await check(i, 'with its menu open');
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toHaveCount(0);
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    }
+    return out;
+}
+
+for (const locale of ['en', 'ar']) {
+    // A row with a time once grew to two lines under the pointer and pushed the list down.
+    for (const [name, width, css] of [
+        ['default width', 260, ''], ['narrowest', 200, ''], ['widest', 420, ''],
+        ['zoomed in', 260, 'html { zoom: 1.5 }'], ['larger text', 260, ':root { --fs-body: 19px !important; --fs-label: 16px !important }'],
+    ] as const) {
+        test(`no chat row changes height or moves another when hovered, focused or right-clicked (${locale}, ${name})`, async ({ page }) => {
+            await page.setViewportSize({ width: 1400, height: 1400 });
+            await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+                await withWorkingChats(p, STEADY_CHATS, [13]);
+                await p.addInitScript(([w]) => {
+                    window.localStorage.setItem('gaia-chat-sidebar-width', w);
+                    window.localStorage.setItem('gaia-chat-message-queues', JSON.stringify({
+                        'work-13': [{ id: 1, text: 'one more thing', state: 'queued' }, { id: 2, text: 'and another', state: 'queued' }],
+                    }));
+                }, [String(width)]);
+            });
+            if (css) await page.addStyleTag({ content: css });
+            await expect(page.locator('.sb-row')).toHaveCount(STEADY_CHATS.length);
+            await expect(page.locator('.sb-row.is-active')).toHaveCount(1);
+            await expect(page.locator('.sb-row-time')).toHaveCount(7);
+            await expect(page.locator('.sb-row-status')).toHaveCount(5);
+            await expect(page.locator('.sb-row-queue')).toHaveCount(1);
+            await page.evaluate(() => document.fonts.ready);
+            await page.locator('.sb-row').filter({ hasText: TWIN }).last().hover();
+            await shot(page, `steady-rows-${locale}-${name.replace(/ /g, '-')}`);
+            expect(await unsteadyRows(page)).toEqual([]);
+
+            await page.route((url) => url.pathname === '/api/sessions/search', (route) => route.fulfill({ json: {
+                query: 'permit', truncated: false,
+                results: [3, 9].map((i) => ({
+                    session_id: `work-${i}`, title: STEADY_CHATS[i][0], field: 'message',
+                    snippet: { before: 'Maya: send the trail-', match: 'permit', after: ' renewal to the county by Sep 5.' },
+                })),
+            } }));
+            await page.locator('.sb-search input').fill('permit');
+            await expect(page.locator('.sb-row-snippet')).toHaveCount(2);
+            await page.locator('.sb-row').first().hover();
+            await shot(page, `steady-rows-search-${locale}-${name.replace(/ /g, '-')}`);
+            expect(await unsteadyRows(page)).toEqual([]);
+        });
+    }
+}
+
 for (const [theme, locale, width] of [
     ['light', 'en', 1440], ['dark', 'en', 1440], ['light', 'ar', 1440], ['light', 'de', 1440], ['light', 'en', 390], ['dark', 'en', 390], ['light', 'ar', 390],
 ] as const) {
@@ -13966,3 +14280,33 @@ test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) =
     await expect.poll(() => eyesOnScreen(page)).toEqual(['wait']);
     await shot(page, 'eyes-waiting');
 });
+
+// The footer once cut a gateway model to "DeepSeek-V4.1-Fla…" (#10188).
+for (const locale of ['en', 'ar']) {
+    test(`the sidebar footer shows a long model name whole (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'amd', model: 'amd.DeepSeek-V4.1-Flash', display_name: 'DeepSeek-V4.1-Flash',
+                label: 'DeepSeek-V4.1-Flash · AMD LLM Gateway', remote: true, is_default: false, restore: { status: 'none', message: null },
+            } })));
+        const name = page.locator('.sb-location-name');
+        await expect(name).toHaveText('DeepSeek-V4.1-Flash');
+        const cut = await name.evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+        expect(cut, 'the model name is cut off').toBe(false);
+        await expect(page.locator('.sb-location')).toHaveAttribute('title', /amd\.DeepSeek-V4\.1-Flash/);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `footer-long-model-${locale}`);
+        // A name on several lines raises the bell; its panel must stay clear of it.
+        await name.evaluate((el) => { el.textContent = 'DeepSeek-V4.1-Flash-Instruct-Preview-1214-Extended'; });
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        const panel = page.locator('.notification-center');
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+        const bell = (await page.locator('.sb-bottom-actions .sb-icon-btn').first().boundingBox())!;
+        const box = (await panel.boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the bell').toBeLessThanOrEqual(bell.y);
+        const label = (await page.locator('.sb-location').boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the model name').toBeLessThanOrEqual(label.y);
+        expect(box.y, 'the panel runs off the top').toBeGreaterThanOrEqual(0);
+        await shot(page, `footer-long-model-panel-${locale}`);
+    });
+}

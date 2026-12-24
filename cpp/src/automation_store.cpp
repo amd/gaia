@@ -421,13 +421,19 @@ bool tokenizeCommand(const std::string& command, std::vector<std::string>& out) 
     return !out.empty();
 }
 
-std::string deliveryNote(const Automation& item, bool paired) {
+std::string deliveryNote(const Automation& item, bool paired, bool app) {
+    if (!app) {
+        return paired ? " It arrives in your Discord DM."
+                      : " But nothing here can deliver it yet: the GAIA desktop app, which shows these, has never been "
+                        "opened with this data folder, and Discord isn't connected. Tell the user it is saved but "
+                        "won't reach them until the GAIA desktop app is opened.";
+    }
     const std::string where = item.sessionId.empty() ? "in the GAIA desktop app" : "in this chat";
     return " It arrives " + where + (paired ? " and in your Discord DM" : "") +
            ". If the app is closed when it is due, it shows the next time you open it.";
 }
 
-std::string creationMessage(const Automation& item, double nowEpoch, bool paired) {
+std::string creationMessage(const Automation& item, double nowEpoch, bool paired, bool app) {
     const std::string quiet = item.quiet.empty() ? "" : ", quiet " + item.quiet;
     std::string msg;
     if (item.kind == kKindReminder) {
@@ -449,7 +455,8 @@ std::string creationMessage(const Automation& item, double nowEpoch, bool paired
               AutomationStore::formatInterval(item.everySeconds) + quiet + ", first at " +
               AutomationStore::formatShortWhen(item.nextAt, nowEpoch) + ".";
     }
-    return msg + " It also shows under Scheduled in the Agent UI." + deliveryNote(item, paired);
+    if (app) msg += " It also shows under Scheduled in the Agent UI.";
+    return msg + deliveryNote(item, paired, app);
 }
 
 }  // namespace
@@ -1322,6 +1329,14 @@ std::string AutomationStore::confirmSummaryNamed(const std::string& tool, const 
 
 bool AutomationStore::reachesDiscord() const { return discordPaired(resolvePath()); }
 
+bool AutomationStore::reachesDesktopApp() const { return desktopAppUsed(resolvePath()); }
+
+bool AutomationStore::desktopAppUsed(const std::string& storePath) {
+    const fs::path home = fs::u8path(storePath).parent_path().parent_path();
+    std::error_code ec;
+    return fs::exists(home / "chat" / "gaia_chat.db", ec) || fs::exists(home / "electron-install-state.json", ec);
+}
+
 bool AutomationStore::discordPaired(const std::string& storePath) const {
     const fs::path bridge = fs::u8path(storePath).parent_path().parent_path() / "discord" / "bridge.json";
     std::error_code ec;
@@ -1840,11 +1855,13 @@ void AutomationStore::registerTools(ToolRegistry& registry) {
             const double now = nowSeconds();
             const Automation created = this->create(req, now);
             const bool paired = this->discordPaired(this->resolvePath());
+            const bool app = desktopAppUsed(this->resolvePath());
             return {
                 {"status", "success"},
                 {"automation", describe(created)},
-                {"message", creationMessage(created, now, paired)},
+                {"message", creationMessage(created, now, paired, app)},
                 {"discord", paired},
+                {"desktop_app", app},
             };
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};

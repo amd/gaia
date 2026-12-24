@@ -28,6 +28,7 @@ markTitleBar();
 const savedTheme = localStorage.getItem('gaia-chat-theme');
 applyTheme(resolveTheme(savedTheme === 'light' || savedTheme === 'dark' ? savedTheme : 'system'));
 // Then the saved palette, which reads the theme it is painted in.
+useChatStore.setState({ awaitingStatus: true });
 const ui = useChatStore.getState();
 applyPalette(ui.palette, ui.customColors, ui.theme);
 // And the language, so an RTL layout never paints left-to-right first.

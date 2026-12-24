@@ -43,8 +43,13 @@ test("the zoom outlives a restart on another port, and the browser pane's pages 
     assert.ok(second.drawn > 1.2, `the page is drawn at ${second.drawn}`);
     assert.equal(second.pane, 0);
 
-    assert.equal((await start("5003", "0")).left, 0);
-    assert.equal((await start("5004")).opened, 0);
+    const restarted = await start("5003", ">=");
+    assert.equal(restarted.left, 2);
+    assert.ok(restarted.drawn > 1.4, `the page is drawn at ${restarted.drawn}`);
+    assert.equal((await start("5005")).opened, 2);
+
+    assert.equal((await start("5006", "0")).left, 0);
+    assert.equal((await start("5007")).opened, 0);
   } finally {
     rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }

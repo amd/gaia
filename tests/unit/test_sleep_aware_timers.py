@@ -19,6 +19,7 @@ import pytest
 import requests
 
 from gaia.llm.retry import StreamStalledError
+from gaia.llm.stream_http import _AbortableStream
 from gaia.utils import awake_clock
 
 IDLE = 120.0
@@ -165,7 +166,7 @@ def test_a_socket_read_spanning_a_sleep_does_not_time_out(pc):
             pc.sleep(EIGHT_HOURS)
         return b"data" if n == 5 else None
 
-    stream = wd._AbortableStream(_QuietSocket(on_read), wd.ByteActivity())
+    stream = _AbortableStream(_QuietSocket(on_read), wd.ByteActivity())
     assert stream.read(1024, timeout=150.0) == b"data"
 
 
@@ -176,7 +177,7 @@ def test_a_socket_read_still_times_out_on_a_silent_server(pc):
         pc.run(1.0)
         return None
 
-    stream = wd._AbortableStream(_QuietSocket(on_read), wd.ByteActivity())
+    stream = _AbortableStream(_QuietSocket(on_read), wd.ByteActivity())
     with pytest.raises(httpcore.ReadTimeout):
         stream.read(1024, timeout=150.0)
 

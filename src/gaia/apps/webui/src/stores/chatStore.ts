@@ -47,6 +47,8 @@ export interface SettingsJump {
     target: string;
     /** The tab that sent the user here, offered as the way back; none from outside Settings. */
     from?: SettingsSection;
+    /** Name of the provider the add-provider form should start on. */
+    addProvider?: string;
 }
 
 /**
@@ -362,6 +364,8 @@ interface ChatState {
     setBackendConnected: (connected: boolean) => void;
     /** A message got no start from GAIA in time; cleared once a status check answers. */
     backendStalled: boolean;
+    /** No status yet: the window just opened, or GAIA answered without one, so it may still be starting. */
+    awaitingStatus: boolean;
     setBackendStalled: (stalled: boolean) => void;
 
     // UI state
@@ -842,6 +846,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     },
     setBackendConnected: (connected) => set({ backendConnected: connected }),
     backendStalled: false,
+    awaitingStatus: false,
     setBackendStalled: (stalled) => set({ backendStalled: stalled }),
 
     // UI
