@@ -60,7 +60,7 @@ export function scanSource(code: string, file: string): Offender[] {
 }
 
 function scanAll(): Offender[] {
-    return sourceFiles(ROOT).flatMap((path) => scanSource(readFileSync(path, 'utf8'), relative(ROOT, path)));
+    return sourceFiles(ROOT).flatMap((path) => scanSource(readFileSync(path, 'utf8'), relative(ROOT, path).replace(/\\/g, '/')));
 }
 
 function perFile(offenders: Offender[]): Record<string, number> {
