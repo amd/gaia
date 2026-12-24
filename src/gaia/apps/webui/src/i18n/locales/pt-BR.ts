@@ -3445,7 +3445,7 @@ const messages: Messages = {
     'setup.agent.gaiacppMore': 'O agente leve ({name}) permite controlar a área de trabalho do Windows e usar comandos de voz. Inicia rápido e usa pouca memória.',
     'setup.agent.diff.undo': 'As alterações de arquivos que ele faz não podem ser desfeitas pela conversa.',
     'setup.agent.diff.search': 'A pesquisa em documentos encontra palavras, não significados.',
-    'setup.agent.diff.media': 'Ele não consegue transcrever áudio, transformar um documento em fala, criar música, ler seus e-mails nem usar páginas no painel do navegador.',
+    'setup.agent.diff.media': 'Ele não consegue transcrever áudio, transformar um documento em fala, criar música nem ler seus e-mails.',
     'setup.agent.diff.context': 'Com um modelo local, o medidor de contexto mostra quão cheia está a conversa apenas em um Lemonade Server que conta cada solicitação.',
     'setup.agent.notInstalledMore': 'Ele não está instalado neste PC, então não pode ser escolhido.',
     'setup.agent.cantDownload': 'Ele não está neste PC e não pode ser baixado aqui: {reason}',

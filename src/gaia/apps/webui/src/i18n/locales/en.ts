@@ -3493,7 +3493,7 @@ export const enMessages = {
     'setup.agent.gaiacppMore': 'Fast and light ({name}) supports Windows desktop control and voice commands. It starts quickly and uses little memory.',
     'setup.agent.diff.undo': "File changes it makes can't be undone from the chat.",
     'setup.agent.diff.search': 'Document search matches words, not meaning.',
-    'setup.agent.diff.media': "It can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane.",
+    'setup.agent.diff.media': "It can't transcribe audio, turn a document into speech, make music or read your mail.",
     'setup.agent.diff.context': 'With a local model, the context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
     'setup.agent.notInstalledMore': "It isn't installed on this PC, so it can't be picked.",
     'setup.agent.cantDownload': "It isn't on this PC and can't be downloaded here: {reason}",

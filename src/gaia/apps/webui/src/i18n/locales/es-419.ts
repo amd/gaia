@@ -3445,7 +3445,7 @@ const messages: Messages = {
     'setup.agent.gaiacppMore': 'El agente ligero ({name}) admite el control del escritorio de Windows y los comandos de voz. Inicia rápido y usa poca memoria.',
     'setup.agent.diff.undo': 'Los cambios de archivos que haga no se pueden deshacer desde el chat.',
     'setup.agent.diff.search': 'La búsqueda en documentos coincide con palabras, no con el significado.',
-    'setup.agent.diff.media': 'No puede transcribir audio, convertir un documento en voz, crear música, leer tu correo ni usar páginas en el panel del navegador.',
+    'setup.agent.diff.media': 'No puede transcribir audio, convertir un documento en voz, crear música ni leer tu correo.',
     'setup.agent.diff.context': 'Con un modelo local, el medidor de contexto muestra qué tan llena está la conversación solo en un Lemonade Server que cuenta cada solicitud.',
     'setup.agent.notInstalledMore': 'No está instalado en esta PC, así que no se puede elegir.',
     'setup.agent.cantDownload': 'No está en esta PC y no se puede descargar aquí: {reason}',
