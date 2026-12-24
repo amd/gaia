@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_registry.h"
+#include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
@@ -557,6 +558,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 4. Execute
     try {
         const ChildEnvScope marked(toolChildEnv_);
+        const FileChangeScope recorded(changeRecorder_);
         if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
