@@ -4840,6 +4840,7 @@ _TURN_NOT_RETRYABLE_RE = _re.compile(
     r"|isn't installed on the local LLM server"
     r"|\bmodel\b[^\n]{0,80}\bwas not found\b"
     r"|isn't available on [^\n]{0,60}\(HTTP 404\)"
+    r"|doesn't offer [^\n]{0,80} any more"
     r"|trying again won't help"
     r"|resending it is refused again",
     _re.IGNORECASE,
