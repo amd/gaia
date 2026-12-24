@@ -62,9 +62,12 @@ if sys.platform == "win32":
 #: The hub agents run as their own binaries; the core must not carry them.
 NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]
 HEALTH_TIMEOUT_S = 90
-#: Waits of 0.5, 1, 2, 4 and 8 s between tries, 15.5 s in all.
-UNLINK_ATTEMPTS = 6
+#: Waits of 0.5, 1, 2, 4, 8 and 16 s between tries, 31.5 s in all.
+UNLINK_ATTEMPTS = 7
+ERROR_ACCESS_DENIED = 5
 ERROR_SHARING_VIOLATION = 32
+#: Windows refuses to delete an exe that just exited with either error for a while.
+UNLINK_RETRIED = (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION)
 
 #: One MCP ``initialize`` request; a stdio server answers it, then exits at EOF.
 MCP_INITIALIZE = json.dumps(
@@ -268,7 +271,7 @@ def unlink_when_released(path: Path) -> None:
             return
         except PermissionError as e:
             if (
-                getattr(e, "winerror", None) != ERROR_SHARING_VIOLATION
+                getattr(e, "winerror", None) not in UNLINK_RETRIED
                 or attempt == UNLINK_ATTEMPTS
             ):
                 raise

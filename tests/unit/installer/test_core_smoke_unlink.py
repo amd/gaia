@@ -46,6 +46,13 @@ def test_a_briefly_held_exe_is_deleted_once_it_is_released(smoke):
     assert len(smoke.waits) == 2
 
 
+def test_an_exe_denied_just_after_it_exits_is_retried(smoke):
+    exe = _Exe(_denied(5), _denied(5))
+    smoke.unlink_when_released(exe)
+    assert exe.calls == 3
+    assert len(smoke.waits) == 2
+
+
 def test_an_exe_held_for_good_still_fails_after_the_last_try(smoke):
     exe = _Exe(*[_denied(32)] * 100)
     with pytest.raises(PermissionError) as raised:
@@ -53,11 +60,11 @@ def test_an_exe_held_for_good_still_fails_after_the_last_try(smoke):
     assert raised.value.winerror == 32
     assert exe.calls == smoke.UNLINK_ATTEMPTS
     assert len(smoke.waits) == smoke.UNLINK_ATTEMPTS - 1
-    assert sum(smoke.waits) <= 30
+    assert 30 <= sum(smoke.waits) <= 32
 
 
 @pytest.mark.parametrize(
-    "error", [_denied(5), _denied(33), PermissionError(13, "denied")]
+    "error", [_denied(33), _denied(2), PermissionError(13, "denied")]
 )
 def test_any_other_error_is_not_retried(smoke, error):
     exe = _Exe(error)
