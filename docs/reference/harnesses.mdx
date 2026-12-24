@@ -8,6 +8,33 @@ icon: "code-branch"
 HTTP sidecar through the daemon. The terminal UI can start its JSON Lines
 transport directly. The CLI uses the same executable.
 
+## How a turn reaches the engine
+
+Each app chooses a transport. A running session owns its conversation, so
+opening another app does not automatically attach it to the same live turn.
+
+| Entry point | Route to `gaiacpp` | Who handles the response |
+|---|---|---|
+| Agent UI and desktop | GAIA daemon → authenticated HTTP sidecar | The UI streams progress, presents approval requests and shows recorded changes for [Undo](#undo-in-agent-ui). |
+| Terminal UI | Native child process over `--stdio` | The terminal renders events and sends user decisions back over the same connection. |
+| `gaia chat` | Native interactive process | The program reads prompts and approval decisions from the terminal. |
+| `gaia -p` | Native print run | The caller receives output and an exit status. Check the [approval defaults](#on-the-command-line) before using untrusted input. |
+| Python and `gaiapy` | The SDK starts a native session or a single run | Python translates events into callbacks and return values. A child exit before the final response raises `GaiacppExitedError` in a session. |
+
+For example, when you ask the agent to read a project file, the client sends
+the prompt and workspace settings. The native engine builds the model context
+and exposes the tools allowed in that session. If the model requests
+`file_read`, GAIA checks the path and permissions before opening the file.
+When approval is required, an interactive client can return your decision.
+An unattended run applies its configured policy. The engine sends the tool
+result back to the model and returns the answer through the original transport.
+
+The model server runs inference. The agent process manages the turn and tool
+calls. If the agent fails to start, check `gaia agent-program status` first.
+If the agent starts but a tool is absent, inspect `gaia chat --list-tools`
+and compare the session’s model, feature flags and tool restrictions. A tool
+listed in a fresh chat can still be unavailable in a more restricted session.
+
 ## Upgrading an existing installation
 
 No selection is needed. An existing `flagship_agent` value of `gaiapy` or a
@@ -17,8 +44,7 @@ version remain readable and fail at launch. Reset with
 
 Upgrade to `amd-gaia` 0.28.2 or later and `gaia-agent-gaia` 0.4.0 or later
 together. The `gaiapy.agent` compatibility module re-exports the native SDK.
-If an old wheel
-remains installed, the core registry uses its description and connector
+If an old wheel remains installed, the core registry uses its description and connector
 requirements but creates a native client for `installed:gaia`. Direct Python
 imports and the `gaiapy` and `gaia-agent` console scripts still belong to the
 wheel you installed.
@@ -572,6 +598,21 @@ The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
 `src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. The older `gaiapy.agent` and `gaiapy.chat_agent` imports point to the same SDK.
 An ASGI host using `gaiapy.server:app` requires the daemon and a sidecar bearer token.
 It forwards flagship requests through the daemon and rejects other agent IDs.
+
+Trace a behavior change from the client to its owner before editing it.
+
+| Behavior | Implementation | Regression check |
+|---|---|---|
+| Legacy names and native launch | `src/gaia/harness_cli.py` and `src/gaia/daemon/sidecars/native_launch.py` | `tests/integration/test_harness_surface_contract.py` |
+| Model turns and tool decisions | `cpp/src/agent.cpp` and `cpp/agents/gaiacpp/gaia_agent.cpp` | `cpp/tests/test_gaia_agent.cpp` |
+| Python session events and process exits | `src/gaia/gaiacpp_client/session.py` and `cpp/agents/gaiacpp/stdio_server.cpp` | `tests/unit/test_gaiacpp_client.py` and `tests/integration/test_gaiacpp_client.py` |
+| Desktop change tracking | `cpp/src/file_changes.cpp` and `cpp/agents/gaiacpp/sidecar.cpp` | `tests/integration/test_gaiacpp_undo_contract.py` |
+
+For a native integration run, set `GAIA_TEST_GAIACPP` to the absolute path
+of the executable you built and `GAIA_TEST_REQUIRE_GAIACPP=1` to fail when
+it is unavailable. Run the surface contract separately from the Go terminal
+suite. Both need exclusive access to loopback port 13305 to detect accidental
+requests to the default model server.
 
 The checkout keeps a regression baseline under
 `hub/agents/gaia/python/gaia_reference/`. It is excluded from the Python
