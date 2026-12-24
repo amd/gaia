@@ -350,7 +350,8 @@ def test_cpp_local_recipes_match_python():
     )
 
 
-def test_cpp_search_pacing_matches_python():
+def test_cpp_search_pacing_is_no_faster_than_python():
+    """DuckDuckGo limits gaiacpp's searches harder, so its pace is slower."""
     import re
     from pathlib import Path
 
@@ -358,24 +359,11 @@ def test_cpp_search_pacing_matches_python():
 
     rel = Path(__file__).resolve().parents[2] / "cpp/src/web_tools.cpp"
     text = rel.read_text(encoding="utf-8")
-    patterns = {
-        "interval_ms": r"std::chrono::milliseconds kSearchInterval\{(\d+)\};",
-        "burst": r"size_t kSearchBurst = (\d+);",
-        "window_s": r"std::chrono::seconds kSearchBurstWindow\{(\d+)\};",
-    }
-    cpp = {}
-    for name, pattern in patterns.items():
-        found = re.findall(pattern, text)
-        assert len(found) == 1, f"{rel}: {name} moved; update this pattern"
-        cpp[name] = int(found[0])
-    assert cpp == {
-        "interval_ms": round(_SEARCH_GATE.min_interval * 1000),
-        "burst": _SEARCH_GATE.burst,
-        "window_s": round(_SEARCH_GATE.window),
-    }, (
-        "cpp/src/web_tools.cpp search pacing differs from "
-        "gaia.web.client._SEARCH_GATE; change both together."
-    )
+    found = re.findall(r"std::chrono::milliseconds kSearchInterval\{(\d+)\};", text)
+    assert len(found) == 1, f"{rel}: the interval moved; update this pattern"
+    interval = int(found[0]) / 1000
+    assert interval >= _SEARCH_GATE.min_interval
+    assert interval >= _SEARCH_GATE.window / _SEARCH_GATE.burst
 
 
 def test_local_only_allows_loom_and_gufo():

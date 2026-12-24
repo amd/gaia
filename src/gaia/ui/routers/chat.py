@@ -25,6 +25,7 @@ from starlette.background import BackgroundTask
 
 from gaia.agents.base.tool_grants import grant_scope
 from gaia.browser.picked import page_elements_json, with_page_elements
+from gaia.disk_full import disk_full_message, full_drive, is_disk_full
 from gaia.ui.event_narration import grant_phrase
 
 from .. import answer_retry, followups
@@ -33,6 +34,7 @@ from .. import saved_grants, session_environment
 from .._chat_helpers import (
     _set_provisional_title,
     _spawn_background,
+    _sse,
     model_context_messages,
     refuse_unstreamed_sidecar_chat,
     stuck_producer,
@@ -277,12 +279,26 @@ async def send_message(
 
             async def _stream():
                 try:
-                    db.begin_turn(
-                        request.session_id,
-                        request.message,
-                        picked,
-                        request.replace_from,
-                    )
+                    try:
+                        db.begin_turn(
+                            request.session_id,
+                            request.message,
+                            picked,
+                            request.replace_from,
+                        )
+                    except sqlite3.Error as exc:
+                        if not is_disk_full(exc):
+                            raise
+                        # The stream has begun: cutting it reads as a lost
+                        # connection, and the app would keep reconnecting.
+                        logger.error("Could not save the message: %s", exc)
+                        yield _sse(
+                            {
+                                "type": "error",
+                                "content": disk_full_message(full_drive(exc)),
+                            }
+                        )
+                        return
                     _set_provisional_title(db, request.session_id, request.message)
                     # The detached lifecycle owns producer + persistence;
                     # this subscriber only relays buffered and live events.

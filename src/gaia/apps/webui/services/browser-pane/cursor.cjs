@@ -21,7 +21,8 @@ const EYES_SHEET_DATA_URL = (() => {
     const pngPath = path.join(__dirname, "..", "..", "src", "assets", "gaia-eyes.png");
     const buf = fs.readFileSync(pngPath);
     return `data:image/png;base64,${buf.toString("base64")}`;
-  } catch {
+  } catch (err) {
+    console.error("The browser cursor falls back to plain eyes:", err);
     return null;
   }
 })();
