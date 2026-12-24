@@ -2652,7 +2652,13 @@ void GaiaAgent::registerTools() {
     if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+    if (options_.webTools) {
+        searchPatience_ = std::make_shared<SearchPatience>(options_.searchPatience, [this](const std::string& message) {
+            console().printToolProgress("web_search", message);
+        });
+        searchPatience_->eachSearch = options_.searchPatiencePerCall;
+        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); }, searchPatience_);
+    }
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
@@ -5648,6 +5654,7 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    if (searchPatience_) searchPatience_->refill();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();

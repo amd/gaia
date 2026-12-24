@@ -129,14 +129,14 @@ You: What LLM models can my system run?
 ```
 
 The agent will:
-1. Query memory, disk, and CPU via PowerShell (through `mcp_windows_Shell`)
+1. Query memory, disk, and CPU via PowerShell (through `mcp_windows_PowerShell`)
 2. Format a health report and copy it to the clipboard
 3. Open Notepad (`Start-Process notepad`)
 4. Paste the report with `ctrl+v` (through `mcp_windows_Shortcut`)
 
 Type `quit`, `exit`, or `q` to stop.
 
-> The Windows MCP tools (`mcp_windows_Shell`, `mcp_windows_Shortcut`, …) run PowerShell and drive the desktop, so the agent asks for confirmation before each call. Each call asks: an MCP tool's call can do something different every time, so it is never offered **Always allow**.
+> The Windows MCP tools (`mcp_windows_PowerShell`, `mcp_windows_Shortcut`, …) run PowerShell and drive the desktop, so the agent asks for confirmation before each call. Each call asks: an MCP tool's call can do something different every time, so it is never offered **Always allow**.
 
 > If the Windows MCP server fails to connect, verify that `uvx` is on your PATH and that `uvx windows-mcp` runs without errors in a separate terminal.
 

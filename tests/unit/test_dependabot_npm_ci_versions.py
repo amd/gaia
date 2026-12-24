@@ -1,12 +1,10 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Dependabot's npm 11 lockfiles must install in Node 22 CI.
+"""Dependabot's npm 11 lockfiles install with explicit npm 11 commands in CI.
 
-The standalone npm Dependabot entry covers eight directories. Their PR CI jobs
-pin Node 22, whose bundled npm is 10, and used to run bare `npm ci`. npm 10
-rejects lockfiles npm 11 writes for optional peers, so a grouped bump could not
-pass without a hand-regenerated lockfile. These jobs keep Node 22 and install
-with the npm version Dependabot uses.
+These CI jobs run Node >=26.15.1 <27 and install Dependabot's npm 11
+lockfiles with explicit `npx -y npm@11` commands (exact version and
+`--ignore-scripts` on credentialed jobs).
 """
 
 from __future__ import annotations
@@ -119,7 +117,7 @@ def test_install_uses_the_dependabot_npm_version(
 ):
     job = workflows[workflow_path]["jobs"][job_name]
     setup = _setup_node(job)
-    assert setup["with"]["node-version"] == "22"
+    assert setup["with"]["node-version"] == ">=26.15.1 <27"
 
     if cache_path is None:
         assert "cache" not in setup["with"]
