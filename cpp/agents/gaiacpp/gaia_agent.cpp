@@ -1193,21 +1193,23 @@ void GaiaAgent::registerTools() {
     installEgressGate(ws ? std::make_shared<const Workspace>(ws->roots()) : nullptr);
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) {
+        auto requests = std::make_shared<WebRequests>(options_.webLimits, options_.internetOff, options_.webSchedule);
         searchPatience_ = std::make_shared<SearchPatience>(options_.searchPatience, [this](const std::string& message) {
             console().printToolProgress("web_search", message);
         });
         searchPatience_->eachSearch = options_.searchPatiencePerCall;
-        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); }, searchPatience_);
-    }
-    if (options_.desktop && options_.webTools && !options_.webOff && !options_.unattended) {
-        toolRegistry().registerTool(WebTools::downloadFile([this, ws](const std::string& path) -> std::string {
-            if ((unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load()) ||
-                toolRegistry().isWithheld("download_file") || !toolRegistry().isEnabled("download_file"))
-                return "Downloads require an interactive chat with web access enabled.";
-            if (!ws) return {};
-            if (const auto why = ws->checkPath(path); !why.empty()) return why;
-            return ws->sharedFileRefusal(path);
-        }));
+        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); }, searchPatience_, requests);
+        if (options_.desktop && !options_.webOff && !options_.unattended) {
+            auto check = [this, ws](const std::string& path) -> std::string {
+                if ((unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load()) ||
+                    toolRegistry().isWithheld("download_file") || !toolRegistry().isEnabled("download_file"))
+                    return "Downloads require an interactive chat with web access enabled.";
+                if (!ws) return {};
+                if (const auto why = ws->checkPath(path); !why.empty()) return why;
+                return ws->sharedFileRefusal(path);
+            };
+            toolRegistry().registerTool(WebTools::downloadFile(check, requests));
+        }
     }
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (!fastMode() && browserPaneReachable()) {

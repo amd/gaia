@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import time
@@ -116,6 +117,9 @@ class GaiaAgentConfig:
     library_documents: List[PathLike] = field(default_factory=list)
     filesystem_index_path: Optional[PathLike] = None
     scratchpad_db_path: Optional[PathLike] = None
+    browser_timeout: Optional[int] = None
+    browser_max_download_size: Optional[int] = None
+    browser_rate_limit: Optional[float] = None
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -165,6 +169,25 @@ class GaiaAgentConfig:
                 continue
             if not isinstance(value, bool):
                 raise TypeError(f"{name} must be a boolean")
+        for name, maximum in (
+            ("browser_timeout", 30),
+            ("browser_max_download_size", 100 * 1024 * 1024),
+        ):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            if not 1 <= value <= maximum:
+                raise ValueError(f"{name} must be between 1 and {maximum}")
+        rate = self.browser_rate_limit
+        if rate is not None:
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)):
+                raise TypeError("browser_rate_limit must be a number")
+            if not 0.001 <= rate <= 30:
+                raise ValueError(
+                    "browser_rate_limit must be between 0.001 and 30 seconds"
+                )
         stores = set()
         for name in ("filesystem_index_path", "scratchpad_db_path"):
             value = getattr(self, name)
@@ -244,6 +267,16 @@ class GaiaAgentConfig:
             ("--config", self.settings_file),
             ("--filesystem-index-path", self.filesystem_index_path),
             ("--scratchpad-db-path", self.scratchpad_db_path),
+            ("--browser-timeout", self.browser_timeout),
+            ("--browser-max-download-size", self.browser_max_download_size),
+            (
+                "--browser-rate-limit-ms",
+                (
+                    math.ceil(self.browser_rate_limit * 1000)
+                    if self.browser_rate_limit is not None
+                    else None
+                ),
+            ),
             ("--feature-tier", self.feature_tier),
             ("--claude-model", self.claude_model),
             ("--max-steps", self.max_steps),

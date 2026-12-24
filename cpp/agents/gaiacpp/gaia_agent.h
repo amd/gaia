@@ -53,6 +53,8 @@ public:
         // Host-selected databases. Tool arguments can never set these paths.
         std::string filesystemIndexPath;
         std::string scratchpadDbPath;
+        WebRequestLimits webLimits;
+        std::shared_ptr<WebRequestSchedule> webSchedule;
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
         // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
         std::chrono::milliseconds searchPatience = SearchPatience::kDefault;

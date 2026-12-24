@@ -454,6 +454,7 @@ struct Session {
     std::shared_ptr<Run> current;
     std::mutex currentMu;
     // Survive an agent rebuild:
+    std::shared_ptr<WebRequestSchedule> webSchedule = std::make_shared<WebRequestSchedule>();
     std::shared_ptr<AllowedToolsStore> grants = std::make_shared<AllowedToolsStore>("");  // this chat only
     std::shared_ptr<std::atomic<bool>> internetOff = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> memoryOff = std::make_shared<std::atomic<bool>>(false);
@@ -1041,6 +1042,8 @@ private:
         }
         o.workspaceRoots.insert(o.workspaceRoots.end(), s.approved.begin(), s.approved.end());
         // As gaiacpp -p applies the same flags.
+        o.webLimits = opts_.webLimits;
+        o.webSchedule = s.webSchedule;
         o.webTools = !(s.noWeb || opts_.noWeb);
         o.webOff = s.noWeb || opts_.noWeb;
         o.skills = !(s.noSkills || opts_.noSkills);

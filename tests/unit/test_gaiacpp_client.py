@@ -721,6 +721,44 @@ def test_sdk_uses_the_filesystem_protocol_for_native_paths(tmp_path):
         assert args[args.index(flag) + 1] == path.__fspath__()
 
 
+def test_sdk_passes_tighter_web_limits_to_one_chat_in_native_units():
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    config = GaiaAgentConfig(
+        browser_timeout=8, browser_max_download_size=12345, browser_rate_limit=0.1755
+    )
+    args = config.session()._argv_tail
+    for flag, value in (
+        ("--browser-timeout", "8"),
+        ("--browser-max-download-size", "12345"),
+        ("--browser-rate-limit-ms", "176"),
+    ):
+        assert args[args.index(flag) + 1] == value
+        assert flag not in GaiaAgentConfig().session()._argv_tail
+    config.browser_timeout = 31
+    with pytest.raises(ValueError, match="browser_timeout"):
+        config.session()
+
+
+@pytest.mark.parametrize(
+    "option, invalid",
+    [
+        ("browser_timeout", (True, 0, 30.1, "5", 31)),
+        ("browser_max_download_size", (False, -1, 0, 1.5, 100 * 1024**2 + 1)),
+        (
+            "browser_rate_limit",
+            (True, -1, 0, 0.0001, "3", 31, float("nan"), float("inf")),
+        ),
+    ],
+)
+def test_sdk_rejects_web_limits_outside_the_native_range(option, invalid):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    for value in invalid:
+        with pytest.raises((TypeError, ValueError), match=option):
+            GaiaAgentConfig(**{option: value})
+
+
 @pytest.mark.parametrize("option", ["filesystem_index_path", "scratchpad_db_path"])
 def test_saved_database_paths_are_explicit_and_checked_again_at_launch(
     option, tmp_path

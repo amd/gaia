@@ -6933,8 +6933,11 @@ TEST(GaiaAgentTest, MemoryToolTextStaysOutOfTheStepLogAndTurnRecord) {
          {{"id", "zorbelline-1"}}, "forget", false, false, true},
         {"failed call_tool call", "Forget my favourite tea.", "call_tool", wrapped("forget", {{"id", "zorbelline-1"}}),
          "forget", false, true, true},
-        {"call_tool with its arguments sent as text", ask, "call_tool", {{"name", "remember"}, {"arguments", fact.dump()}},
-         "call_tool", true, true, true},
+        // After decoding a JSON string, the same inner tool must own both success and error records.
+        {"call_tool with its arguments sent as text", ask, "call_tool", wrapped("remember", fact.dump()),
+         "remember", true, true, true},
+        {"failed call_tool with its arguments sent as text", "Forget my favourite tea.", "call_tool",
+         wrapped("forget", json{{"id", "zorbelline-1"}}.dump()), "forget", false, true, true},
         {"direct call with memory off", ask, "Remember", fact, "Remember", false, false, false},
         {"call_tool call with memory off", ask, "call_tool", wrapped("remember", fact), "call_tool", false, false, false},
         {"past-chat search", "What did I say about tea?", "search_past_conversations", {{"query", "Zorbelline"}},

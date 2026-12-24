@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "gaia/types.h"
+#include "gaia/web_tools.h"
 
 namespace gaia {
 
@@ -26,6 +27,7 @@ struct SidecarOptions {
     std::string featureTier;   // "", "auto", "full", or "compact"
     // Off for every chat; a request can't turn them back on.
     bool noMemory = false;
+    WebRequestLimits webLimits;
     bool noWeb = false;
     bool noSkills = false;
     bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory

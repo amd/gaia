@@ -1024,6 +1024,62 @@ def test_native_transcript_export_checks_approval_and_media_setting(pc, decision
         )
 
 
+def test_sdk_download_cap_is_enforced_by_the_native_transfer(pc, download_server):
+    import gaiapy
+
+    work, common = pc
+    _, hits, payload = download_server
+    common["env"]["GAIA_WEB_ALLOWED_HOSTS"] = "127.0.0.1"
+    output = work / "sample.bin"
+    for cap in (len(payload) - 1, len(payload)):
+        initial = len(hits)
+        with gaiapy.GaiaAgentConfig(
+            model_id=MODEL,
+            binary=common["binary"],
+            working_directory=work,
+            env=common["env"],
+            enable_memory=False,
+            enable_skills=False,
+            browser_max_download_size=cap,
+            browser_timeout=5,
+            browser_rate_limit=0.125,
+            on_confirmation=lambda event: "allow",
+        ).session() as agent:
+            turn = agent.ask("download the sample binary", timeout=60)
+        assert hits[initial:] == ["/source.bin"], turn.answer
+        if cap < len(payload):
+            assert not output.exists()
+            assert f"{cap} bytes" in turn.answer, turn.answer
+        else:
+            assert output.read_bytes() == payload
+
+
+@pytest.mark.parametrize(
+    "flag, value",
+    [
+        ("--browser-timeout", "31"),
+        ("--browser-timeout", "0"),
+        ("--browser-max-download-size", "104857601"),
+        ("--browser-max-download-size", "-1"),
+        ("--browser-rate-limit-ms", "30001"),
+        ("--browser-rate-limit-ms", "0"),
+    ],
+)
+def test_native_web_limits_reject_out_of_range_values(pc, flag, value):
+    work, common = pc
+    result = subprocess.run(
+        [common["binary"], "--stdio", flag, value],
+        input="",
+        text=True,
+        capture_output=True,
+        timeout=30,
+        env=dict(os.environ, **common["env"]),
+        cwd=work,
+    )
+    assert result.returncode != 0
+    assert flag in result.stderr and "unknown" not in result.stderr.lower()
+
+
 @pytest.mark.parametrize("decision", ["deny", "allow"])
 def test_native_file_download_checks_approval_before_network(
     pc, download_server, decision

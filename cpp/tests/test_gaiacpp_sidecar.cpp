@@ -4870,6 +4870,31 @@ TEST_F(GaiacppSidecar, FullAccessWritesEachShellCommandToTheAuditLog) {
     EXPECT_EQ(written.find("before.txt"), std::string::npos) << written;
 }
 
+TEST_F(GaiacppSidecar, ChangingFoldersKeepsTheChatsHostInterval) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_WEB_ALLOWED_HOSTS", "127.0.0.1"}}, "",
+                                         {"--browser-timeout", "1", "--browser-rate-limit-ms", "30000"}));
+    const auto health = "http://127.0.0.1:" + std::to_string(port_) + "/health";
+    for (int i = 0; i < 3; ++i) {
+        const auto id = std::to_string(i);
+        mock().pushResponse(toolReply("web_fetch", {{"url", health + "?turn=" + id}}));
+        mock().pushResponse(answerReply("Checked."));
+        json options{{"session_id", i < 2 ? "chat-limited" : "chat-other"}};
+        if (i > 0) options["allowed_paths"] = json::array({work_.string()});
+        Turn turn(port_, queryBody("run-paced-" + id, "Fetch the health page", options));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto events = turn.events();
+        const int at = indexOf(events, "tool_result");
+        ASSERT_GE(at, 0) << turn.describe();
+        const auto& result = events[at].at("data");
+        if (i == 1) {
+            EXPECT_NE(result.value("error", "").find("time limit"), std::string::npos) << result.dump();
+            EXPECT_TRUE(result.at("contacted_urls").empty());
+        } else {
+            EXPECT_EQ(result.value("status", ""), "success") << result.dump();
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, InternetOffRefusesWebFetchBeforeAnyApprovalCard) {
     mock().pushResponse(toolReply("web_fetch", {{"url", "https://example.com/"}}));
     mock().pushResponse(answerReply("Offline."));

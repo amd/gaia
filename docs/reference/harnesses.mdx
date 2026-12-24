@@ -184,6 +184,9 @@ enabled on supported surfaces, subject to model, tier and workspace settings.
 | Python SDK | Native flag | Effect |
 |---|---|---|
 | `enable_browser=False` | `--no-browser` | Hide interactive browser tools. Web search and fetch remain available. |
+| `browser_timeout=8` | `--browser-timeout 8` | Give a direct fetch or download eight seconds, including waits and redirects. Accepts 1 to 30 whole seconds. |
+| `browser_max_download_size=1048576` | `--browser-max-download-size 1048576` | Save files up to 1 MiB in interactive chat. Accepts 1 byte to 100 MiB. |
+| `browser_rate_limit=0.5` | `--browser-rate-limit-ms 500` | Wait at least half a second between requests to the same host. The SDK takes 0.001 to 30 seconds and rounds up to whole milliseconds. |
 | `enable_filesystem=False` | `--no-file-tools` | Hide file read, write, edit, search, listing and bookmark tools. |
 | `enable_scratchpad=False` | `--no-scratchpad` | Hide scratchpad table tools. |
 | `enable_sd_edit_tools=True` | `--enable-sd-edit-tools` | Allow local image editing and upscaling with installed models. Off by default. |
@@ -263,6 +266,13 @@ schema, permission check or result format.
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or a whole section replacement. Review both versions before approving. A replacement section can contain up to 2,000 characters including its heading. |
+
+Each chat shares one request interval between `web_fetch` and `download_file`.
+The default is one second per host, including redirects. A cached page needs
+no new request. The default deadline is 30 seconds per transfer, and saved
+downloads have a 100 MiB ceiling. A lower download cap rejects a larger
+response without writing a partial file. These settings leave search providers,
+interactive browser controls and the page reader’s 8 MiB limit unchanged.
 
 For a direct HTTP or HTTPS download, pass `url` and a new local `path` to
 `download_file`. You can also use `save_to` (default `~/Downloads`) and an

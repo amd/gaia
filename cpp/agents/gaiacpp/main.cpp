@@ -205,6 +205,7 @@ struct Cli {
     bool noDocuments = false;
     bool noVision = false;
     bool noBrowser = false;
+    gaia::WebRequestLimits webLimits;
     bool noFileTools = false;
     bool noScratchpad = false;
     std::string filesystemIndexPath;
@@ -377,6 +378,9 @@ void printUsage() {
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
         "  --no-browser              Omit interactive browser tools. Use --no-web to block web access.\n"
+        "  --browser-timeout SECONDS  Deadline for a direct fetch or download, including redirects (1-30)\n"
+        "  --browser-max-download-size BYTES  Limit a saved download to 1-104857600 bytes\n"
+        "  --browser-rate-limit-ms MS  Minimum interval per host for fetch and download (1-30000, default 1000)\n"
         "  --no-file-tools           Omit file read, edit, write, search, listing and bookmark tools.\n"
         "                            Shell, document and data tools still follow workspace permissions.\n"
         "  --no-scratchpad           Omit the scratchpad table tools\n"
@@ -739,6 +743,19 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-browser") cli.noBrowser = true;
+        else if (a == "--browser-timeout") {
+            const int seconds = toPositiveInt(a, need(i, a));
+            if (seconds > gaia::WebRequestLimits::kMaxTimeoutSec) usageError(a + " cannot exceed 30 seconds");
+            cli.webLimits.timeout = std::chrono::seconds(seconds);
+        } else if (a == "--browser-max-download-size") {
+            const auto bytes = static_cast<size_t>(toPositiveInt(a, need(i, a)));
+            if (bytes > gaia::WebRequestLimits::kMaxDownloadBytes) usageError(a + " cannot exceed 100 MiB");
+            cli.webLimits.maxDownloadBytes = bytes;
+        } else if (a == "--browser-rate-limit-ms") {
+            const int ms = toPositiveInt(a, need(i, a));
+            if (ms > gaia::WebRequestLimits::kMaxIntervalMs) usageError(a + " cannot exceed 30000 milliseconds");
+            cli.webLimits.interval = std::chrono::milliseconds(ms);
+        }
         else if (a == "--no-file-tools") cli.noFileTools = true;
         else if (a == "--no-scratchpad") cli.noScratchpad = true;
         else if (a == "--filesystem-index-path") cli.filesystemIndexPath = databasePath(need(i, a), a);
@@ -1665,6 +1682,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.maxChunks = cli.maxChunks;
     o.embeddingModel = settings.embeddingModel;
     o.browser = !cli.noBrowser && !cli.noWeb;
+    o.webLimits = cli.webLimits;
     o.fileTools = !cli.noFileTools;
     o.scratchpad = !cli.noScratchpad;
     o.filesystemIndexPath = cli.filesystemIndexPath;
@@ -2954,6 +2972,7 @@ int main(int argc, char** argv) {
             if (!cli.noDocuments) so.embeddingModel = cli.embeddingModel;
             so.noVision = cli.noVision;
             so.noBrowser = cli.noBrowser;
+            so.webLimits = cli.webLimits;
             so.noFileTools = cli.noFileTools;
             so.noScratchpad = cli.noScratchpad;
             so.noStepList = cli.noStepList;

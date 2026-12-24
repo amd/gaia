@@ -434,6 +434,8 @@ _GAIACPP_RUN_SWITCHES = [
     ["--enable-sd-edit-tools"],
     ["--no-audio-generation"],
     ["--no-browser"],
+    ["--browser-timeout", "9"],
+    ["--browser-rate-limit-ms", "150"],
     ["--no-file-tools"],
     ["--no-image-generation"],
     ["--no-scratchpad"],
