@@ -16,6 +16,7 @@ import types
 import pytest
 
 from gaia import cli
+from gaia.llm.lemonade_client import LemonadeClientError
 from gaia.logger import AGENT_LOG_ENV, configure
 
 # The chat path under test reconfigures handlers installed by an owning
@@ -234,7 +235,7 @@ def test_stats_with_none_recorded_is_an_empty_state_not_an_error(
 def test_stats_says_start_a_chat_only_when_the_server_is_down(
     stub_llm, monkeypatch, capsys, error, down
 ):
-    stub_llm(cli.LemonadeClientError(error))
+    stub_llm(LemonadeClientError(error))
 
     assert _stats(monkeypatch) == 1
     said = capsys.readouterr().err

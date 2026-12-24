@@ -275,6 +275,7 @@ class MockWebContents extends EventEmitter {
     this.isDevToolsOpened = jest.fn(() => this._devTools);
     this.capturePage = jest.fn(() => Promise.resolve({ toDataURL: () => 'data:image/png;base64,frame' }));
     this.isLoading = jest.fn(() => false);
+    this.setBackgroundThrottling = jest.fn();
     this.focus = jest.fn();
     // webContents.debugger: attach, sendCommand, and 'message' events a test can emit.
     const dbg = new EventEmitter();
