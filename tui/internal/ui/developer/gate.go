@@ -12,11 +12,11 @@ const RequiredModelLabel = "DeepSeek on Fireworks"
 
 // RecommendedModel is the model to switch to; src/gaia/developer_mode.py
 // names the same one.
-const RecommendedModel = "fireworks.deepseek-v4p1-flash"
+const RecommendedModel = "fireworks.deepseek-v4p1-flash-1214"
 
 // developerModels are the Fireworks models developer mode runs on, the same
 // names as DEVELOPER_MODELS in src/gaia/developer_mode.py.
-var developerModels = map[string]bool{"deepseek-v4p1-flash": true}
+var developerModels = map[string]bool{"deepseek-v4p1-flash-1214": true}
 
 // IsDeveloperModel reports a model developer mode runs on, in either id
 // spelling. It mirrors is_developer_model in src/gaia/developer_mode.py;
@@ -39,4 +39,4 @@ const (
 
 // CoderModels are the models GAIA may fix on, the same list as CODER_MODELS
 // in src/gaia/developer_mode.py; testdata/coder_models.json pins both.
-var CoderModels = []string{"fireworks.deepseek-v4p1-flash"}
+var CoderModels = []string{"fireworks.deepseek-v4p1-flash-1214"}

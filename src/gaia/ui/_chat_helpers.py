@@ -1301,9 +1301,9 @@ async def _generate_session_title(
         or (assistant_msg and _same_title(title, assistant_msg))
     ):
         logger.warning(
-            "Auto-title: %s replied %r (finish_reason=%s), not a title",
+            "Auto-title: %s sent %d characters (finish_reason=%s), not a title",
             model_id,
-            content[:80],
+            len(content),
             choice.get("finish_reason"),
         )
         return None
@@ -1570,12 +1570,8 @@ async def _maybe_update_session_title(
         with _AUTO_TITLE_LOCK:
             _AUTO_TITLE_SETTLED.add(session_id)
             _AUTO_TITLE_NO_TOPIC.discard(session_id)
-        logger.info(
-            "Auto-titled session %s: %r → %r",
-            session_id[:8],
-            current_title,
-            new_title,
-        )
+        # Never the titles: they quote the user's message, and logs outlive the chat.
+        logger.info("Auto-titled session %s", session_id[:8])
     except (sqlite3.Error, RuntimeError) as exc:
         logger.warning(
             "Auto-title: could not save the title of session %s: %s",
