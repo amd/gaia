@@ -92,7 +92,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         // Read per call: the model, and with it the feature tier, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
             const AgentConfig now = this->config();
-            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
+            std::vector<std::string> needs = skill.gaia.toolsRequired;
+            if (hasBrowserPane()) needs.erase(std::remove(needs.begin(), needs.end(), "browser_open"), needs.end());
+            return skillUnavailableReason(skill.name, needs, now.modelId,
                                           now.compactFeatures(), !options_.imageModel.empty());
         });
     }
@@ -1544,6 +1546,11 @@ void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
     removedDocuments_ = std::move(paths);
 }
 
+void GaiaAgent::setDocumentNote(std::string note) {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    documentNote_ = std::move(note);
+}
+
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
     if (ask) {
         ask = [this, ask = std::move(ask)](const std::string& path) {
@@ -1637,6 +1644,8 @@ bool GaiaAgent::hasMailTool() const {
     }
     return false;
 }
+
+bool GaiaAgent::hasBrowserPane() const { return tools().hasTool("browser_open") && tools().isEnabled("browser_open"); }
 
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
@@ -1773,7 +1782,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 : std::string()) +
            unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
-                                     hasMailTool()) +
+                                     hasMailTool(), hasBrowserPane()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -2658,14 +2667,17 @@ std::string GaiaAgent::turnContext() const {
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
     std::strftime(zone, sizeof zone, "%Z", &local);
     std::string note;
+    std::string documents;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         note = turnFolderNote_;
+        documents = documentNote_;
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
+    if (!documents.empty()) context += "\n" + documents;
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     // So the model doesn't tell the user a server they set up doesn't exist.

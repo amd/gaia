@@ -33,11 +33,15 @@ on:
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_gaiacpp_undo_contract.py'
       - 'tests/integration/test_follow_up_reads_only_new_text.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
       - 'src/gaia/ui/_chat_helpers.py'
+      # The host restores the undo record gaiacpp writes.
+      - 'src/gaia/agents/base/file_snapshots.py'
+      - 'src/gaia/ui/routers/changes.py'
       # `gaia -p` hands gaiacpp its switches from here.
       - 'src/gaia/harness_cli.py'
   pull_request:
@@ -52,11 +56,15 @@ on:
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
+      - 'tests/integration/test_gaiacpp_undo_contract.py'
       - 'tests/integration/test_follow_up_reads_only_new_text.py'
       - 'tests/integration/harness_contract/**'
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
       - 'src/gaia/ui/_chat_helpers.py'
+      # The host restores the undo record gaiacpp writes.
+      - 'src/gaia/agents/base/file_snapshots.py'
+      - 'src/gaia/ui/routers/changes.py'
       # `gaia -p` hands gaiacpp its switches from here.
       - 'src/gaia/harness_cli.py'
   merge_group:
@@ -268,6 +276,7 @@ jobs:
       # pull request; every platform once the commit is on main. A release
       # build called from publish.yml skips it, so it never holds a release.
       # The memory contract adds a few seconds: memory across chats, on gaiacpp.
+      # So does the undo contract: what a gaiacpp turn changed, put back by the host.
       # The follow-up suite starts four more worlds, about three minutes.
       - name: Harness contract suite
         if: >-
@@ -289,6 +298,7 @@ jobs:
             tests/integration/test_harness_surface_contract.py \
             tests/integration/test_gaia_p_other_model_server.py \
             tests/integration/test_gaiacpp_memory_contract.py \
+            tests/integration/test_gaiacpp_undo_contract.py \
             tests/integration/test_follow_up_reads_only_new_text.py -q --timeout=300
 
       - name: Package agents for ${{ matrix.platform }}
