@@ -5804,13 +5804,15 @@ TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowGivesAModelGaiaListsItsOwnSmallestO
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
     };
     ASSERT_NO_FATAL_FAILURE(turn("run-floor-1", {{"model", "Qwen4-35B-A3B-GGUF"}}));
-    ASSERT_NO_FATAL_FAILURE(turn("run-floor-2", {{"model", "Qwen4-35B-A3B-GGUF"}, {"ctx_size", 20000}}));
+    // Pick a window with room for the full system prompt and its reply.
+    // The old 20k window could borrow reply space and shared the default's 8192 cap.
+    ASSERT_NO_FATAL_FAILURE(turn("run-floor-2", {{"model", "Qwen4-35B-A3B-GGUF"}, {"ctx_size", 49152}}));
     ASSERT_NO_FATAL_FAILURE(turn("run-floor-3", {{"model", "a-model-gaia-does-not-list"}}));
     const auto sent = modelRequests();
     ASSERT_EQ(sent.size(), 3u);
     // The reply limit follows the window, so it shows which window the turn ran with.
     EXPECT_EQ(sent[0].value("max_tokens", 0), 16384) << "a quarter of 65536: " << sent[0].dump();
-    EXPECT_EQ(sent[1].value("max_tokens", 0), 8192) << "a window the turn names is kept";
+    EXPECT_EQ(sent[1].value("max_tokens", 0), 12288) << "a window the turn names is kept";
     EXPECT_EQ(sent[2].value("max_tokens", 0), 8192) << "an unlisted model keeps the default";
 }
 
