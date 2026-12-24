@@ -41,9 +41,10 @@ EVENT_GATE = "github.event_name == 'pull_request_target'"
 # setup-go only selects a Go toolchain (it reads go.mod, it never executes the
 # tree, and its cache is off in that step); the Go build steps it serves are
 # gated to same-repo PRs, so a fork's go.mod never reaches it either.
+# download-artifact only unpacks the native-build job's upload; it runs nothing.
 _ALLOWED_ACTIONS = re.compile(
     r"^(?:actions/checkout@\S+|actions/setup-python@\S+|actions/setup-go@\S+"
-    r"|actions/upload-artifact@\S+"
+    r"|actions/upload-artifact@\S+|actions/download-artifact@\S+"
     r"|anthropics/claude-code-action@[0-9a-f]{40})$"
 )
 
