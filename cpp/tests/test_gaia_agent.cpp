@@ -6168,6 +6168,26 @@ TEST(GaiaAgentTest, ImageReadingOffLeavesOutAnalyzeImageAndRefusesACallWithWhere
     EXPECT_EQ(mock.receivedBodies().size(), 1u) << "a refused call never reaches a model";
 }
 
+TEST(GaiaAgentTest, WithHelpersOffTheModelIsToldSoItCanTellTheUser) {
+    for (const int helpers : {0, 2}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Done."));
+        GaiaAgent::Options o = optionsFor(w);
+        o.maxHelpers = helpers;
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "Qwen3-30B-A3B-GGUF";
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("Use two helpers to read both files.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 1u);
+        EXPECT_EQ(advertisedToolNames(bodies[0]).count("delegate_task"), helpers ? 1u : 0u);
+        const std::string system = systemMessageText(bodies[0]);
+        EXPECT_EQ(system.find("Helper agents are off for this run") != std::string::npos, helpers == 0) << system;
+    }
+}
+
 TEST(GaiaAgentTest, WithEveryPartOnThePromptAndToolsSayNothingIsOff) {
     Workdir w;
     bench::MockLlmServer mock;

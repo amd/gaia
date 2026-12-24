@@ -1434,7 +1434,8 @@ def build_parser(argv=None):
         default=None,
         metavar="PROMPT",
         help="Run the GAIA agent once on PROMPT, print the answer and exit "
-        "(reads the prompt from stdin when PROMPT is omitted). Runs gaiacpp, "
+        "(reads the prompt from stdin when PROMPT is omitted; gaiacpp also takes "
+        "text piped in beside PROMPT). Runs gaiacpp, "
         "the native agent, unless --harness says otherwise, and also takes "
         "gaiacpp's own -p switches (see `gaiacpp --help`)",
     )
