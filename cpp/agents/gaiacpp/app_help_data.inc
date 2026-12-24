@@ -2266,6 +2266,21 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 When the model you picked is gone",
+     "If a cloud provider is no longer connected, its models can't run. A notice at the top\n"
+         "says which provider it was, and the card is titled **Last model picked** instead of\n"
+         "**Model in use**. Choose **Reconnect** to add the provider again: the form opens on\n"
+         "that provider and asks for its key. If it isn't in the form's list, enter its address\n"
+         "too; its name is already filled in. Or choose **Pick a model** to use another one. If\n"
+         "the provider is still connected but dropped that model, the notice says so and offers\n"
+         "only **Pick a model**.\n"
+         "\n"
+         "When GAIA has no record of who ran the model, it says it can't find it and calls it\n"
+         "neither local nor cloud. GAIA never switches to another model by itself: messages you\n"
+         "send stop with the same explanation until you choose.",
+     "",
+     ""},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models",
      "Pick another model from the run-mode chip or **Settings \342\206\222 Models \342\206\222 Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.",
      "",

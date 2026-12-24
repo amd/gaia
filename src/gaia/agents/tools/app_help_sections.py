@@ -1007,6 +1007,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Models, control and privacy › Choose a model › The model in use › When the model you picked is gone",
+        "If a cloud provider is no longer connected, its models can't run. A notice at the top\nsays which provider it was, and the card is titled **Last model picked** instead of\n**Model in use**. Choose **Reconnect** to add the provider again: the form opens on\nthat provider and asks for its key. If it isn't in the form's list, enter its address\ntoo; its name is already filled in. Or choose **Pick a model** to use another one. If\nthe provider is still connected but dropped that model, the notice says so and offers\nonly **Pick a model**.\n\nWhen GAIA has no record of who ran the model, it says it can't find it and calls it\nneither local nor cloud. GAIA never switches to another model by itself: messages you\nsend stop with the same explanation until you choose.",
+    ),
+    (
+        "agent_ui",
         "Models, control and privacy › Choose a model › Switching models",
         "Pick another model from the run-mode chip or **Settings → Models → Model provider**. On most PCs a local model starts loading right away, and you can type while it loads.",
     ),

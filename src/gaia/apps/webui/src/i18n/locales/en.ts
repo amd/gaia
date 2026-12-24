@@ -4402,6 +4402,15 @@ export const enMessages = {
     'banner.download.progress': 'Download progress',
     'banner.download.starting': 'Starting download…',
     'banner.download.downloading': 'Downloading…',
+    'model.lost.provider_gone': "{provider} isn't connected any more, so {name} can't run. Reconnect {provider}, or pick another model.",
+    'model.lost.provider_gone_local_only': "{provider} isn't connected any more, so {name} can't run, and Local only is on. Pick a model on this PC.",
+    'model.lost.not_offered': "{provider} no longer offers {name}. Pick another model.",
+    'model.lost.not_found': "GAIA can't find {name}. Its cloud provider may not be connected any more, or the model was removed from this PC. Pick another model.",
+    'model.lost.short.provider_gone': "Not connected",
+    'model.lost.short.not_offered': "No longer offered",
+    'model.lost.short.not_found': "Not found",
+    'model.lost.reconnect': "Reconnect {provider}",
+    'model.lost.connect': "Connect a provider",
     'model.restore.done': 'Restored your last model.',
     'model.restore.pick': 'Pick a model',
     'model.restore.failed': "Couldn't restore your last model, {model}: {reason}. Pick a model to continue.",
@@ -4566,6 +4575,7 @@ export const enMessages = {
     'settings.spend.how': 'Counts cloud chats in GAIA’s Agent UI at list price, with cached input at its cached rate, as each answer’s cost is. Your provider’s bill is the final word. Turns stopped before any reply aren’t counted, nor are turns that fail before any reply with no usage reported; an answer stopped partway still is, since your provider may bill it. Models with an unknown price, like the AMD LLM Gateway’s, add nothing to the total, but are stopped too once the limit is reached.',
 
     // Settings > Models > Model provider: the page itself
+    'settings.model.lastPickedTitle': "Last model picked",
     'settings.model.inUseTitle': 'Model in use',
     'settings.model.noneInUse': 'No model is chosen yet. Pick one below.',
     'settings.model.waitingServer': 'Waiting for the model server to answer. It may be busy loading a model; this page fills in once it does.',

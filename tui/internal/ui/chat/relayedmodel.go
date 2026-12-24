@@ -114,6 +114,9 @@ func checkRelayedSwitch(ctx context.Context, sw client.TurnModelSwitcher, base, 
 			return mdl.ID, nil
 		}
 	}
+	if provider == "local" && lemonade.CouldBeCloudID(target) {
+		return "", errors.New(lemonade.NotFoundReason)
+	}
 	if provider == "local" {
 		return "", errors.New("it is not downloaded — download it with /provider")
 	}
