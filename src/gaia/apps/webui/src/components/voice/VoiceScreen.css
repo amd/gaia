@@ -95,16 +95,21 @@
 
 .vs-center {
     display: grid;
-    place-items: center;
-    align-content: center;
+    grid-template-rows: minmax(0, 1fr) auto;
+    justify-items: center;
     gap: 4px;
     min-height: 0;
 }
 
+/* The shape gives way to the state word and the card below, so they never overlap. */
 .vs-viz {
-    width: 260px;
-    height: 260px;
+    align-self: end;
+    height: 100%;
+    max-height: 260px;
+    min-height: 0;
+    width: auto;
     max-width: 100%;
+    aspect-ratio: 1;
 }
 
 /* The state word; while a state is live a highlight in its colour sweeps across it:
@@ -552,8 +557,7 @@
 }
 
 .is-phone .vs-viz {
-    width: 236px;
-    height: 236px;
+    max-height: 236px;
 }
 
 .is-phone .vs-caps {
@@ -664,8 +668,7 @@
     }
 
     .voice-screen:not(.is-phone) .vs-viz {
-        width: 132px;
-        height: 132px;
+        max-height: 132px;
     }
 
     .voice-screen:not(.is-phone) .vs-caps {

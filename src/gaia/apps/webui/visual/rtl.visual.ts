@@ -9879,6 +9879,37 @@ const PYTHON_PROMPT = [{
     args: { code: 'p = r"C:\\Users\\you\\notes.txt"\nt = open(p, encoding="utf-8").read()\nprint(len(t))' },
 }];
 
+for (const locale of ['en', 'ar']) {
+    test(`voice mode keeps its state word clear of the permission card at 1280x800 (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.addInitScript(streamThenWait, PYTHON_PROMPT);
+        await page.addInitScript(() => {
+            // A silent microphone: the test never needs a real device.
+            navigator.mediaDevices.getUserMedia = async () => {
+                const ctx = new AudioContext();
+                return ctx.createMediaStreamDestination().stream;
+            };
+        });
+        await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+            ws.onMessage((raw) => {
+                if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+                ws.send(JSON.stringify({ type: 'ready', speech: true }));
+                ws.send(JSON.stringify({ type: 'final', text: 'count the characters in my notes' }));
+            });
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, 'dark');
+        await page.getByRole('button', { name: locale === 'ar' ? 'وضع الصوت' : 'Voice mode' }).click();
+        const card = page.locator('.voice-screen .perm-card');
+        await expect(card).toBeVisible();
+        const state = page.locator('.voice-screen .vs-state');
+        await expect(state).toHaveText(locale === 'ar' ? 'بانتظارك' : 'Waiting for you');
+        const [a, b] = await Promise.all([state.boundingBox(), card.boundingBox()]);
+        const apart = a!.y + a!.height <= b!.y || b!.y + b!.height <= a!.y || a!.x + a!.width <= b!.x || b!.x + b!.width <= a!.x;
+        expect(apart, `state ${JSON.stringify(a)} overlaps card ${JSON.stringify(b)}`).toBe(true);
+        await shot(page, `voice-permission-${locale}`);
+    });
+}
+
 for (const locale of ['ar', 'en']) {
     test(`a permission prompt's code reads left to right (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, PYTHON_PROMPT);
