@@ -49,6 +49,8 @@ export interface StreamEvent {
     message_id?: number;
     /** On `done`: the user's Stop ended this run (absent when it completed normally). */
     cancelled?: boolean;
+    /** On `done`: `content` is the reason the question was refused, not an answer. */
+    no_answer?: boolean;
     /** On `done`: a model failure ended this run. */
     failed?: boolean;
     /** On a failed `done`: a cause the UI offers a fix for. */
@@ -140,6 +142,8 @@ export interface StreamEvent {
     documents_added?: Document[];
     /** Notices explaining files that were kept or could not be added (done events). */
     library_notices?: string[];
+    /** Why the reply couldn't be saved; it then has no `message_id` (for done events). */
+    not_saved?: string;
     /** MCP server statuses (for mcp_status events). */
     servers?: MCPServerStatus[];
     /** Structured command output (for tool_result of run_shell_command). */

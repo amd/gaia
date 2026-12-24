@@ -163,9 +163,20 @@ Under each answer, a line says how long it took and where it ran, for example "A
 
 ## Type while GAIA works
 
-You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running.
+You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running. You can also type as soon as the window opens: a message sent while GAIA is still starting waits the same way.
 
 <AccordionGroup>
+
+<Accordion title="Typing while GAIA starts">
+
+The message box works from the moment it appears, in a new chat or an open one.
+Press Enter while GAIA is still starting and the message waits above the box,
+marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes
+it back into the box and **Remove** drops it. It is still there if the window
+reloads or GAIA restarts while it waits. If GAIA can't start, the message stays
+and the bar at the top says why. The **+** menu turns on once GAIA is ready.
+
+</Accordion>
 
 <Accordion title="How the queue behaves">
 
@@ -195,7 +206,8 @@ queued messages when the delete commits; they stay queued through the
 <Accordion title="Stopped answers: Continue and Try again">
 
 A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
-from there, and **Try again** asks the question afresh.
+from there, and **Try again** asks the question afresh. The stopped answer goes away only
+once the new one is finished.
 
 If the model server stops while GAIA is answering, the reply also keeps what it
 wrote, with a line under it saying the model server stopped. Send your message
@@ -216,15 +228,22 @@ fault is shown in the connection's own words.
 
 ## Edit a message or try again
 
-Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again.
+Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.
 
 <Accordion title="Edit shortcuts and what gets replaced">
 
 To fix a sent message, hover it and choose **Edit message**, or press the up
 arrow in an empty message box to open your last one. Change the text and press
-Enter: GAIA answers the edited message, and the turns after it are replaced.
-Escape leaves the message as it was. **Try again** on the latest answer asks
-the same question again with the same model.
+Enter: once GAIA has answered the edited message, that answer replaces the old
+one and the turns after it. Escape leaves the message as it was. **Try again** on
+the latest answer asks the same question again with the same model.
+
+If the new answer never finishes, nothing is lost: your spending limit was
+reached, the provider or your connection failed, you pressed Stop, or GAIA
+closed. The earlier answer and the turns after it come back, with their file
+changes still undoable, and the failed try is shown under them with the reason
+and "Your earlier answer is still above." Press **Try again** there to ask once
+more. An answer you stop partway is kept too, below the earlier one.
 
 </Accordion>
 

@@ -209,7 +209,7 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
     model server that refused the connection (an address and socket error).
     """
     from gaia.llm.providers.lemonade import LemonadeEngineStartError
-    from gaia.llm.surface_hints import MEMORY_REPAIR_HINT, surface_wording
+    from gaia.llm.surface_hints import surface_wording
 
     if detail.startswith(LemonadeEngineStartError.headline):
         logger.warning(
@@ -218,8 +218,8 @@ def _augment_error_detail(detail: str, profile: RelayProfile = GAIA_PROFILE) -> 
             detail,
         )
         return ENGINE_START_FAILED_MESSAGE
-    if MEMORY_REPAIR_HINT in detail:
-        return surface_wording(detail, "agent_ui")
+    # The sidecar words its remedies for the TUI; this app has its own screens.
+    detail = surface_wording(detail, "agent_ui")
     if (
         profile.lemonade_hint
         and not _ALREADY_ADVISED_RE.search(detail)
@@ -757,7 +757,7 @@ def _dispatch_one(
             tool = called[1]
         else:
             tool, _ = as_flagship_call(sent_tool, None)
-        data = normalize_native_result(sent_tool, event.get("data"))
+        data = normalize_native_result(event.get("data"))
         was_sensitive = getattr(handler, "relay_sensitive_memory", False)
         handler.relay_sensitive_memory = False
         if was_sensitive:

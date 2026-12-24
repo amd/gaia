@@ -403,6 +403,7 @@ class World:
             argv,
             env=self.env(**env),
             cwd=cwd or self.work,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             encoding="utf-8",

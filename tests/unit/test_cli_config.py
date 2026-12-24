@@ -703,7 +703,7 @@ class TestLastModelSetting:
         path = tmp_path / "config.json"
         path.write_text(
             '{"last_provider": "fireworks", '
-            '"last_model": "fireworks.deepseek-v4p1-flash"}',
+            '"last_model": "fireworks.deepseek-v4p1-flash-1214"}',
             encoding="utf-8",
         )
         config = self._cfg().load(path)
@@ -711,4 +711,4 @@ class TestLastModelSetting:
         config.save(path)
         reloaded = self._cfg().load(path)
         assert reloaded.last_provider == "fireworks"
-        assert reloaded.last_model == "fireworks.deepseek-v4p1-flash"
+        assert reloaded.last_model == "fireworks.deepseek-v4p1-flash-1214"

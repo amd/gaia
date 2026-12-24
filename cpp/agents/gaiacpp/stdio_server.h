@@ -49,10 +49,11 @@ struct StdioOptions {
     std::string memoryPath;              // empty = MemoryStore::defaultPath()
     // What --native-tools asked for; a model switch falls back to it.
     NativeToolCalls nativeTools = NativeToolCalls::Auto;
-    // Effort set explicitly at launch; empty means read config.json's thinking_levels per model.
+    // Effort set explicitly at launch; empty means read config.json's per model (applySavedEffort).
     std::string launchEffort;
     // The window each model starts from when nobody set one; 0 = one was set at launch
-    // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it.
+    // (--ctx-size, GAIA_CONTEXT_SIZE, the settings file) and every model keeps it. A local
+    // model's own size (localWindowFor) replaces it.
     int unsetWindow = 0;
     std::ostream* log = nullptr;  // diagnostics; null = std::cerr
     // Whether anyone can still read stdout. Asked once stdin has closed, so a
@@ -70,7 +71,7 @@ struct StdioOptions {
 std::string cloudProviderOf(const std::string& modelId);
 
 /// Point `cfg` at `modelId` the way this transport runs it: cloud models call
-/// tools natively, and the answer streams only when tool calls are native.
+/// tools natively, and the answer streams only on a turn whose tool calls are native.
 void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
 
 /// Ids of the chat models this agent's server can run now.

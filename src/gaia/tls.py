@@ -19,7 +19,6 @@ process's ``ssl`` module patched behind their back.
 
 from __future__ import annotations
 
-import asyncio
 import functools
 import ssl
 import sys
@@ -70,6 +69,8 @@ async def client_ssl_context() -> ssl.SSLContext:
     Each client otherwise loads the CA bundle itself, blocking every other
     request for half a second, or seconds on a slow PC.
     """
+    import asyncio
+
     return await asyncio.to_thread(_client_ssl_context)
 
 
