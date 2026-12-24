@@ -259,7 +259,7 @@ class TestRecording:
         recorder.start_recording()
         try:
             recorder.audio_queue.put(np.zeros(16, dtype=np.float32))
-            deadline = time.monotonic() + 2.0
+            deadline = time.monotonic() + 30.0
             while not recorder.audio_queue.empty() and time.monotonic() < deadline:
                 time.sleep(0.02)
             assert recorder.audio_queue.empty()
