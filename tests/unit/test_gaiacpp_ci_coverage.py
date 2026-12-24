@@ -299,12 +299,29 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
         assert {p.relative_to(REPO_ROOT).as_posix() for p in services} <= paths
 
 
+def test_chat_eviction_runs_above_the_default_skip_threshold():
+    job = _job("build_cpp.yml", "build-and-test")
+    step = job["steps"][_running(job, "RedTeam2SidecarEvents.AQueuedEventSurvives")]
+    _loud(job, step)
+    assert "ubuntu-latest" in _matrix_values(job, "os")
+    assert step.get("if") == "runner.os == 'Linux'"
+    assert int(step["env"]["GAIA_REDTEAM_ITERS"]) >= 2
+    assert "--gtest_output=json:" in step["run"]
+    assert "jq -e" in step["run"] and "COMPLETED" in step["run"]
+
+
 def test_the_stx_runner_gets_the_live_suite_built_by_this_run():
     build = _job("build_cpp.yml", "integration-build")
     assert build["runs-on"] == "windows-latest"
     compile_it = _running(build, "--target tests_integration")
     upload = next(s for s in build["steps"] if "upload-artifact@" in s.get("uses", ""))
-    assert build["steps"].index(upload) > compile_it
+    discover = _running(build, "cpp/tests/integration/prebuilt")
+    assert compile_it < discover < build["steps"].index(upload)
+    step = build["steps"][discover]
+    _loud(build, step)
+    assert "ctest --test-dir $stage" in step["run"]
+    assert "-N --no-tests=error" in step["run"]
+    assert "Release/tests_integration.exe" in step["run"] and "*.dll" in step["run"]
     assert "Release/tests_integration.exe" in upload["with"]["path"]
     assert "Release/*.dll" in upload["with"]["path"]
     assert upload["with"]["if-no-files-found"] == "error"

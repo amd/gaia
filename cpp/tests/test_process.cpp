@@ -1441,7 +1441,7 @@ TEST(BashToolsTest, OutputPastWhatTheToolKeepsIsMarkedAndStillEndsWithItsLastLin
         << out.substr(out.size() > 131400 ? out.size() - 131400 : 0, 400);
     EXPECT_TRUE(endsWith(trimmedEnd(out), kLastLine)) << out.substr(out.size() > 200 ? out.size() - 200 : 0);
     EXPECT_LT(out.size(), 300000u);
-    EXPECT_TRUE(r.value("stderr", "x").empty());
+    EXPECT_TRUE(r.value("stderr", "x").empty()) << r.value("stderr", "").substr(0, 512);
 }
 
 #ifndef _WIN32

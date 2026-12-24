@@ -192,6 +192,18 @@ jobs:
       - name: Test
         run: ctest --test-dir cpp/build -C Release --output-on-failure --no-tests=error
 
+      # This 257-chat case opts out at the default scale. A skip is a
+      # successful CTest exit, so check that the case ran as well.
+      - name: Keep queued events across native chat eviction
+        if: runner.os == 'Linux'
+        working-directory: cpp/build
+        env:
+          GAIA_REDTEAM_ITERS: '2'
+        run: |
+          ./tests_mock --gtest_filter=RedTeam2SidecarEvents.AQueuedEventSurvivesItsChatBeingTheOldestWhenRoomIsMade \
+            --gtest_output=json:chat-eviction.json
+          jq -e '.tests == 1 and .failures == 0 and .testsuites[0].testsuite[0].result == "COMPLETED"' chat-eviction.json
+
       # The real binary against a model server that misbehaves on purpose
       # (errors, dropped connections, garbage bodies, malformed tool calls): it
       # must never hang, crash, or report success without an answer.
@@ -317,6 +329,17 @@ jobs:
           cmake --build cpp/build-integration --config Release --target tests_integration --parallel 4
           if ($LASTEXITCODE) { throw "CMake build failed" }
           if (!(Test-Path cpp/build-integration/Release/tests_integration.exe)) { throw "Missing test executable" }
+      - name: Check live test discovery with only the files sent to STX
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "stx-discovery"
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item cpp/build-integration/Release/tests_integration.exe -Destination $stage
+          Get-ChildItem cpp/build-integration/Release -File -Filter *.dll | Copy-Item -Destination $stage
+          cmake -S cpp/tests/integration/prebuilt -B $stage
+          if ($LASTEXITCODE) { throw "Prebuilt test registration failed on the build host" }
+          ctest --test-dir $stage -C Release -N --no-tests=error
+          if ($LASTEXITCODE) { throw "Prebuilt test discovery failed on the build host" }
       - uses: actions/upload-artifact@v7
         with:
           name: cpp-stx-integration
