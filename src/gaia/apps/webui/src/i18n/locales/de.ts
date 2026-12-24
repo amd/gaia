@@ -3180,7 +3180,6 @@ const messages: Messages = {
     'setup.agent.compare': 'Die beiden vergleichen',
     'setup.agent.gaiapyMore': 'Der Agent mit vollem Funktionsumfang ({name}) bietet den Entwicklermodus. Er braucht mehr Speicher und startet langsamer.',
     'setup.agent.gaiacppMore': 'Der schnelle Agent ({name}) unterstützt Windows-Desktopsteuerung und Sprachbefehle. Er startet schnell und braucht wenig Speicher.',
-    'setup.agent.diff.undo': 'Dateiänderungen, die es vornimmt, lassen sich im Chat nicht rückgängig machen.',
     'setup.agent.diff.search': 'Die Dokumentsuche vergleicht Wörter, nicht Bedeutungen.',
     'setup.agent.diff.media': 'Es kann kein Audio transkribieren, kein Dokument in Sprache umwandeln, keine Musik erzeugen und keine E-Mails lesen.',
     'setup.agent.diff.context': 'Bei einem lokalen Modell zeigt die Kontextanzeige nur auf einem Lemonade Server, der jede Anfrage zählt, wie voll die Unterhaltung ist.',

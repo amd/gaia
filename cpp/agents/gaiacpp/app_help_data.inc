@@ -384,9 +384,8 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
-     "**Compare the two** under the choice lists what changes on Fast and light: its\n"
-         "file changes can't be undone from the\n"
-         "chat, document search matches words and not meaning, it can't\n"
+     "**Compare the two** under the choice lists what changes on Fast and light:\n"
+         "document search matches words and not meaning, it can't\n"
          "transcribe audio, turn a document into speech, make music or read your mail,\n"
          "and with a local model the context meter shows\n"
          "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
@@ -1991,12 +1990,11 @@ constexpr SectionEntry kSections[] = {
          "that later change. Undo the later turn first to keep it. To undo every turn at once, use\n"
          "**Undo all** in the session panel's Changes section.\n"
          "\n"
-         "Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\n"
-         "changes yet, so its answers show no Undo or Review changes buttons. For the\n"
-         "same kind of reason, **Context & performance** says that Fast\n"
-         "and light doesn't report what fills its context, unless its requests were\n"
-         "counted, by Lemonade for a local model or by the provider for an online one:\n"
-         "then it shows that count.\n"
+         "Undo works with both agents, Fast and light and Full-featured.\n"
+         "\n"
+         "On Fast and light, **Context & performance** says that the agent doesn't report\n"
+         "what fills its context, unless its requests were counted, by Lemonade for a\n"
+         "local model or by the provider for an online one: then it shows that count.\n"
          "\n"
          "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
          "permission, separate from the one the agent got for making the change. If macOS\n"
@@ -2019,10 +2017,19 @@ constexpr SectionEntry kSections[] = {
          "A plain shell delete of named files in your workspace, such as `del notes.txt`,\n"
          "`rm notes.txt` or `powershell Remove-Item notes.txt`, is the exception: GAIA copies those\n"
          "files first, so they show as deleted files with a diff and Undo puts them back.\n"
-         "A delete with a wildcard, a variable, a folder or a file outside the workspace\n"
-         "is still listed as a command Undo can't reverse.\n"
+         "On Full-featured, a delete with a wildcard, a variable, a folder or a file\n"
+         "outside the workspace is still listed as a command Undo can't reverse.\n"
          "\n"
-         "A Python snippet or script that may change files gets the same care for the\n"
+         "Fast and light copies more: files a plain command deletes, moves, renames,\n"
+         "copies over or writes with `>` can be undone too, wildcards and folders\n"
+         "included, up to 64 MB a file and 1,000 files or 128 MB of folders for one\n"
+         "command. That needs Git Bash on Windows; without it, every command that may\n"
+         "write is listed.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Undo a turn \342\200\272 Commands and code Undo can't reverse",
+     "A Python snippet or script that may change files gets the same care for the\n"
          "folders its code names by full path, such as a \"tidy my inbox folder\" snippet\n"
          "that moves and renames files into subfolders: GAIA copies the files in those\n"
          "folders before it runs, so Undo puts each file back under its old name and\n"
@@ -3801,7 +3808,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
      "The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.\n"
          "\n"
-         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music or read your mail, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music or read your mail, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
      "settings.agent",
      "settings.agent"},
     {"agent_ui",

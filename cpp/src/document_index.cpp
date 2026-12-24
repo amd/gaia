@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string_view>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1420,6 +1421,10 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
             it.disable_recursion_pending();
             continue;
         }
+        if (dir && p.filename() == "snapshots" && isUndoStore(p.u8string())) {
+            it.disable_recursion_pending();
+            continue;
+        }
         const bool skipDir = dir && skipDirs.count(p.filename().string()) != 0;
         if (skipDir || (dir && ignore.isIgnored(p.u8string(), true))) {
             it.disable_recursion_pending();
@@ -1963,6 +1968,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         std::error_code ec;
         std::vector<std::string> targets;
         SkippedFiles skipped;
+        if (isUndoStore(path)) {
+            return {{"status", "error"}, {"error", path + " holds GAIA's own copies for undo, which are never indexed."}};
+        }
         if (fs::is_directory(path, ec)) {
             targets = indexableFiles(path, true, &skipped);
         } else {

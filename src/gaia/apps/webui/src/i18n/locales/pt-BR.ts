@@ -3443,7 +3443,6 @@ const messages: Messages = {
     'setup.agent.compare': 'Comparar os dois',
     'setup.agent.gaiapyMore': 'O agente completo ({name}) inclui o modo de desenvolvedor. Usa mais memória e demora mais para iniciar.',
     'setup.agent.gaiacppMore': 'O agente leve ({name}) permite controlar a área de trabalho do Windows e usar comandos de voz. Inicia rápido e usa pouca memória.',
-    'setup.agent.diff.undo': 'As alterações de arquivos que ele faz não podem ser desfeitas pela conversa.',
     'setup.agent.diff.search': 'A pesquisa em documentos encontra palavras, não significados.',
     'setup.agent.diff.media': 'Ele não consegue transcrever áudio, transformar um documento em fala, criar música nem ler seus e-mails.',
     'setup.agent.diff.context': 'Com um modelo local, o medidor de contexto mostra quão cheia está a conversa apenas em um Lemonade Server que conta cada solicitação.',

@@ -3491,7 +3491,6 @@ export const enMessages = {
     'setup.agent.compare': 'Compare the two',
     'setup.agent.gaiapyMore': 'Full-featured ({name}) includes developer mode. It uses more memory and starts more slowly.',
     'setup.agent.gaiacppMore': 'Fast and light ({name}) supports Windows desktop control and voice commands. It starts quickly and uses little memory.',
-    'setup.agent.diff.undo': "File changes it makes can't be undone from the chat.",
     'setup.agent.diff.search': 'Document search matches words, not meaning.',
     'setup.agent.diff.media': "It can't transcribe audio, turn a document into speech, make music or read your mail.",
     'setup.agent.diff.context': 'With a local model, the context meter shows how full the conversation is only on a Lemonade Server that counts each request.',

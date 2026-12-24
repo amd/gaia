@@ -75,6 +75,12 @@ if sys.platform == "win32":
 #: The hub agents run as their own binaries; the core must not carry them.
 NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]
 HEALTH_TIMEOUT_S = 90
+#: Waits of 0.5, 1, 2, 4, 8 and 16 s between tries, 31.5 s in all.
+UNLINK_ATTEMPTS = 7
+ERROR_ACCESS_DENIED = 5
+ERROR_SHARING_VIOLATION = 32
+#: Windows refuses to delete an exe that just exited with either error for a while.
+UNLINK_RETRIED = (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION)
 
 #: One MCP ``initialize`` request; a stdio server answers it, then exits at EOF.
 MCP_INITIALIZE = json.dumps(
@@ -344,6 +350,27 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+def unlink_when_released(path: Path) -> None:
+    """Delete *path*; a virus scan can hold an exe open just after it has run."""
+    for attempt in range(1, UNLINK_ATTEMPTS + 1):
+        try:
+            path.unlink()
+            return
+        except PermissionError as e:
+            if (
+                getattr(e, "winerror", None) not in UNLINK_RETRIED
+                or attempt == UNLINK_ATTEMPTS
+            ):
+                raise
+            wait = 0.5 * 2 ** (attempt - 1)
+            print(
+                f"      {path} is in use (try {attempt} of {UNLINK_ATTEMPTS}); "
+                f"trying again in {wait:g}s",
+                flush=True,
+            )
+            time.sleep(wait)
+
+
 def throwaway_env(home: Path) -> dict:
     env = {
         k: v
@@ -359,19 +386,6 @@ def throwaway_env(home: Path) -> dict:
         PYTHONIOENCODING="utf-8",
     )
     return env
-
-
-def remove_program(path: Path, wait_s: float = 30.0) -> None:
-    """Delete a program that has just exited; Windows can hold its file a moment longer."""
-    deadline = time.monotonic() + wait_s
-    while True:
-        try:
-            path.unlink()
-            return
-        except PermissionError:
-            if time.monotonic() >= deadline:
-                raise
-            time.sleep(0.5)
 
 
 class Smoke:
@@ -573,7 +587,7 @@ class Smoke:
                 check=False,
             )
         finally:
-            remove_program(mcp)
+            unlink_when_released(mcp)
         self.check(
             "runs as gaia-mcp under that name",
             result.returncode == 0 and "MCP Bridge" in result.stdout,

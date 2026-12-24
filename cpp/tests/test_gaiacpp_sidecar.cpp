@@ -5197,6 +5197,9 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":"very high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
+        {R"({"query":"hi","run_id":"r1","context":[],"changes_turn_id":"20260102030405-0123abcd"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"session_id":"s","changes_turn_id":"../../elsewhere"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"session_id":"a:b","changes_turn_id":"20260102030405-0123abcd"})", 422},
     };
     for (const auto& [body, want] : queries) {
         auto r = send("POST", "/v1/gaia/query", bearer(), body);
