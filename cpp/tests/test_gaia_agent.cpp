@@ -845,6 +845,12 @@ TEST(GaiaAgentTest, CodeExplanationDistinguishesBareIdentifiersFromMixedInstruct
     EXPECT_TRUE(explanationOnly("What does parse_header do with an invalid date?"));
     EXPECT_TRUE(explanationOnly("Could you explain query.lookup(id)?"));
     EXPECT_TRUE(explanationOnly("How does storage.py handle permission errors?"));
+    EXPECT_TRUE(explanationOnly("Working directory: /home/user/my app. How does store.py handle a missing file?"));
+    EXPECT_TRUE(explanationOnly("Workspace: /tmp/abc.def\nExplain store.py."));
+    EXPECT_TRUE(explanationOnly(R"(You are in C:\Work\Test Folder. What does parse_user do here?)"));
+    EXPECT_FALSE(explanationOnly("Fix parser.py. What does parse_user do?"));
+    EXPECT_FALSE(explanationOnly("You are in /src/code. Patch cli.py. How does parse_user work?"));
+    EXPECT_FALSE(explanationOnly("Workspace: /src/code. Summarize cli.py into README.md."));
     EXPECT_FALSE(explanationOnly("What does that word mean?"));
     EXPECT_FALSE(explanationOnly("What does parse_header do? Now fix the bug."));
     EXPECT_FALSE(explanationOnly("Explain app.py and write the answer to summary.md."));
@@ -891,7 +897,8 @@ TEST(GaiaAgentTest, CodeExplanationKeepsVerificationFilesOutOfTheProject) {
     mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo probe > \"" + probe.u8string() + "\""}}, "sh"));
     mock.pushResponse(answer("read_limit raises ValueError when the text is not an integer."));
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
-    const std::string request = "What does read_limit in this project do with a non-numeric string?";
+    const auto request = "You are working in " + w.path.u8string() +
+                         ". What does read_limit in this project do with a non-numeric string?";
     EXPECT_NE(task_checks::guidance(request, true).find("Leave the project unchanged"), std::string::npos);
     agent.processQuery(request);
     EXPECT_FALSE(fs::exists(probe));

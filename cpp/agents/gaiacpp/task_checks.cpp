@@ -515,7 +515,14 @@ bool explanationOnly(const std::string& request) {
     // Only a standalone question about source. A second instruction, even
     // a request to demonstrate the behaviour, keeps the normal tool policy.
     if (request.empty() || request.size() > 512) return false;
-    const auto text = detail::lowerAscii(detail::trimAllSpace(request));
+    auto text = detail::lowerAscii(detail::trimAllSpace(request));
+    // Clients can prefix the question with the current working directory.
+    // Treat only a location as context, never discard a preceding action.
+    static const std::regex location(
+        R"(^(?:(?:you are|we are|i am) (?:working )?in |(?:the |your )?(?:work(?:ing )?(?:space|folder|directory)|)"
+        R"(project|repository|cwd)(?: is|:) )`?(?:[a-z]:[\\/]|/)[^;\n]{1,360}?`?(?:\.\s+|\n+))");
+    std::smatch prefix;
+    if (std::regex_search(text, prefix, location)) text.erase(0, prefix.length());
     // Imperatives can give a destination ("summarize x.py into notes.md").
     // Only take the read-only path for a single, unqualified subject.
     static const std::regex subject(
