@@ -791,6 +791,53 @@ TEST(ToolRegistryCoercion, OnlyWholeValuesAreCoerced) {
     EXPECT_EQ(bad["b"], "yes");
 }
 
+// Models fill in every argument a tool lists, writing "nothing" as null, "" or "none".
+TEST(ToolRegistryCoercion, AnOptionalArgumentSentEmptyIsLeftOut) {
+    ToolRegistry reg;
+    json got;
+    reg.registerTool("t", "", [&got](const json& a) -> json { got = a; return json{{"status", "success"}}; },
+                     {{"path", ToolParamType::STRING, true, ""},
+                      {"n", ToolParamType::INTEGER, false, ""},
+                      {"f", ToolParamType::NUMBER, false, ""},
+                      {"b", ToolParamType::BOOLEAN, false, ""},
+                      {"s", ToolParamType::STRING, false, ""},
+                      {"list", ToolParamType::ARRAY, false, ""}});
+    for (const json& empty : {json(nullptr), json(""), json("none"), json("None"), json(" null ")}) {
+        const json r = reg.executeTool("t", {{"path", "a"}, {"n", empty}, {"f", empty}, {"b", empty}});
+        EXPECT_EQ(r["status"], "success") << empty << r.dump();
+        EXPECT_EQ(got, (json{{"path", "a"}})) << empty;
+    }
+    EXPECT_EQ(reg.executeTool("t", {{"path", "a"}, {"s", nullptr}, {"list", nullptr}})["status"], "success");
+    EXPECT_EQ(got, (json{{"path", "a"}}));
+}
+
+TEST(ToolRegistryCoercion, EmptyTextAndRequiredArgumentsAreNeverLeftOut) {
+    ToolRegistry reg;
+    json got;
+    reg.registerTool("t", "", [&got](const json& a) -> json { got = a; return json{{"status", "success"}}; },
+                     {{"content", ToolParamType::STRING, true, ""}, {"quiet", ToolParamType::STRING, false, ""}});
+    // An empty file, and '' to clear a setting; "none" is a word like any other in a text argument.
+    EXPECT_EQ(reg.executeTool("t", {{"content", ""}, {"quiet", ""}})["status"], "success");
+    EXPECT_EQ(got, (json{{"content", ""}, {"quiet", ""}}));
+    reg.executeTool("t", {{"content", "none"}, {"quiet", "none"}});
+    EXPECT_EQ(got, (json{{"content", "none"}, {"quiet", "none"}}));
+
+    reg.registerTool("n", "", [](const json&) -> json { return json{{"status", "success"}}; },
+                     {{"n", ToolParamType::INTEGER, true, ""}});
+    for (const json& empty : {json(nullptr), json(""), json("none")}) {
+        const json r = reg.executeTool("n", {{"n", empty}});
+        EXPECT_EQ(r["status"], "error") << empty;
+        EXPECT_NE(r["error"].get<std::string>().find("'n' should be integer"), std::string::npos) << r.dump();
+    }
+}
+
+TEST(ToolRegistryCoercion, ANullTheSchemaAllowsIsPassedOn) {
+    // An MCP server's nullable field: null there can mean "clear it".
+    const std::vector<ToolParameter> params = {
+        {"due", ToolParamType::STRING, false, "", json{{"anyOf", {{{"type", "string"}}, {{"type", "null"}}}}}}};
+    EXPECT_EQ(ToolRegistry::coerceArgsToSchema(params, json{{"due", nullptr}}), (json{{"due", nullptr}}));
+}
+
 TEST(WebToolsTest, RefusesLocalAndPrivateAddresses) {
     ToolRegistry reg;
     WebTools::registerAll(reg);
