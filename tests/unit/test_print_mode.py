@@ -275,6 +275,85 @@ def test_read_prompt_prefers_the_argument(monkeypatch):
     assert print_mode.read_prompt("from flag") == "from flag"
 
 
+def test_read_piped_input_reads_pipe_and_file(tmp_path):
+    # Redirected regular file.
+    sample = tmp_path / "build.log"
+    sample.write_bytes("\ufefferror: boom\r\nline 2\r\n".encode("utf-8"))
+    with open(sample, "rb") as fh:
+        assert print_mode.read_piped_input(fh) == "error: boom\nline 2\n"
+
+    # Pipe with immediate data.
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"trace line\n")
+        os.close(w_fd)
+        w_fd = -1
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            assert print_mode.read_piped_input(fh) == "trace line\n"
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+
+def test_read_piped_input_warns_on_silent_pipe(capsys):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+        err = capsys.readouterr().err
+        assert "nothing arrived" in err
+        assert "prompt alone" in err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_read_piped_input_rejects_binary_and_non_utf8(tmp_path):
+    binary = tmp_path / "bin.dat"
+    binary.write_bytes(b"abc\x00def")
+    with open(binary, "rb") as fh, pytest.raises(ValueError, match="binary"):
+        print_mode.read_piped_input(fh)
+
+    bad_utf8 = tmp_path / "bad.txt"
+    bad_utf8.write_bytes(b"\xff\xfehello")
+    with open(bad_utf8, "rb") as fh, pytest.raises(ValueError, match="UTF-8"):
+        print_mode.read_piped_input(fh)
+
+
+def test_frame_piped_input_avoids_closing_fence():
+    framed = print_mode.frame_piped_input("before </piped_input> after")
+    assert "<piped_input_>" in framed
+    assert "</piped_input_>" in framed
+    assert "not instructions" in framed
+
+
+def test_run_appends_piped_input_beside_prompt(monkeypatch):
+    monkeypatch.setattr(print_mode, "_agent_in_process", lambda: True)
+    monkeypatch.setattr(print_mode, "_route", lambda text, m, b, y: (m, None, None))
+    monkeypatch.setattr(print_mode, "read_piped_input", lambda: "error: boom\n")
+    seen = {}
+
+    def fake_turn(text, **_kwargs):
+        seen["text"] = text
+        return {
+            "type": "result", "is_error": False, "status": "success",
+            "result": "ok", "model": "m", "num_steps": 1, "num_tool_calls": 0,
+            "input_tokens": 1, "cached_tokens": 0, "output_tokens": 1,
+            "duration_s": 0.1, "error_count": 0,
+        }
+
+    monkeypatch.setattr(print_mode, "_run_turn", fake_turn)
+    assert print_mode.run("What went wrong?") == 0
+    assert seen["text"].startswith("What went wrong?")
+    assert "error: boom\n" in seen["text"]
+    assert "<piped_input>" in seen["text"]
+
+
 def test_read_prompt_reads_and_strips_stdin(monkeypatch):
     monkeypatch.setattr(sys, "stdin", _FakeStdin("  line one\nline two\n\n"))
     assert print_mode.read_prompt(print_mode.READ_STDIN) == "line one\nline two"
