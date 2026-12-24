@@ -3,10 +3,9 @@
 
 """Per-chat permission state for the Agent UI: the permission mode and grants.
 
-A fresh ``SSEOutputHandler`` is built for every turn, so whatever the user
-decided about permissions has to live somewhere that outlives a turn. This is
-the Agent UI's counterpart of ``PermissionState`` in the flagship's stdio host
-(``hub/agents/gaia/python/gaiapy/stdio.py``), with the same semantics:
+Each turn gets a fresh ``SSEOutputHandler``. The UI keeps permission decisions
+here across turns. The native GAIA agent owns its session grants and reports
+them to the UI through the sidecar relay.
 
 - **ask** (the default): every confirmation-gated tool call asks.
 - **auto**: GAIA decides which gated calls need the person

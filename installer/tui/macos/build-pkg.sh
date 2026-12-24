@@ -7,7 +7,7 @@
 #   ./build-pkg.sh --version <x.y.z> --arch <arm64|x64> --payload <dir> --out <dir>
 #
 # Produces <out>/gaia-<version>-darwin-<arch>.pkg, installing gaia-cli,
-# gaia-agent and, when the payload holds it, gaiacpp to /usr/local/bin, plus
+# gaia-agent and gaiacpp to /usr/local/bin, plus
 # LICENSE.md to /usr/local/share/doc/gaia-cli.
 #
 # Signing and notarization are opt-in via the environment — see README.md.
@@ -28,7 +28,7 @@ readonly DOCS_COMPONENT_PKG="gaia-terminal-hub-docs-component.pkg"
 readonly CORE_IDENTIFIER="ai.amd.gaia.terminal-hub.core"
 readonly CORE_COMPONENT_PKG="gaia-terminal-hub-core-component.pkg"
 readonly CORE_INSTALL_LOCATION="/usr/local/lib/gaia"
-readonly MIN_OS_VERSION="11.0"
+readonly MIN_OS_VERSION="12.0"
 
 # Separate components so that /usr/local* is only ever an --install-location, never a
 # payload entry: `--ownership recommended` would stamp such an entry root:wheel,
@@ -40,11 +40,7 @@ readonly DOC_INSTALL_LOCATION="/usr/local/share/doc/gaia-cli"
 readonly LICENSE_NAME="LICENSE.md"
 # Not `readonly`: bash 3.2, which is what /bin/bash still is on macOS, rejects
 # `readonly name=(...)`.
-PAYLOAD_BINARIES=(gaia-cli gaia-agent)
-# gaiacpp, the native agent a user can switch gaia-cli to, is packaged
-# when the payload holds it: only Apple silicon has a build. tui_installers.yml
-# stages it wherever one is built, and its smoke test checks both packages.
-readonly NATIVE_AGENT="gaiacpp"
+SHIPPED_BINARIES=(gaia-cli gaia-agent gaiacpp)
 readonly AGENT_RECORD="gaia-agent.install.json"
 PKG_SCRIPTS=(postinstall)
 
@@ -59,7 +55,7 @@ Usage: build-pkg.sh --version <x.y.z> --arch <arm64|x64> --payload <dir> --out <
   --version         Release version, e.g. 1.4.0. Embedded in the package and filename.
   --arch            Architecture of the staged binaries: arm64 or x64.
   --payload         Directory containing the executables gaia-cli and gaia-agent, plus LICENSE.md.
-                    A gaiacpp there is packaged beside them.
+                    Include the matching gaiacpp for this architecture.
   --out             Directory to write gaia-<version>-darwin-<arch>.pkg into (created if absent).
   --allow-unsigned  Proceed without Apple credentials. Required to build an
                     unsigned package, so that shipping one is always a decision
@@ -124,21 +120,14 @@ esac
 # ── Inputs ──────────────────────────────────────────────────────────────────
 
 [ -d "$PAYLOAD_DIR" ] || die "--payload directory does not exist: ${PAYLOAD_DIR}" \
-    "Stage the inputs there first; the directory must contain gaia-cli, gaia-agent and LICENSE.md."
+    "Stage the inputs there first; the directory must contain gaia-cli, gaia-agent, gaiacpp and LICENSE.md."
 
-for binary in "${PAYLOAD_BINARIES[@]}"; do
+for binary in "${SHIPPED_BINARIES[@]}"; do
     [ -f "${PAYLOAD_DIR}/${binary}" ] || die \
         "payload is missing '${binary}': ${PAYLOAD_DIR}/${binary} not found." \
-        "The staging directory must contain both gaia-cli and gaia-agent (no extension)." \
+        "The staging directory must contain gaia-cli, gaia-agent and gaiacpp (no extension)." \
         "Check the build step that copies the Go binaries into ${PAYLOAD_DIR}."
 done
-
-SHIPPED_BINARIES=("${PAYLOAD_BINARIES[@]}")
-if [ -f "${PAYLOAD_DIR}/${NATIVE_AGENT}" ]; then
-    SHIPPED_BINARIES+=("$NATIVE_AGENT")
-else
-    echo "build-pkg.sh: the payload has no ${NATIVE_AGENT}, so the package ships gaia-agent alone" >&2
-fi
 
 if [ -f "${PAYLOAD_DIR}/${AGENT_RECORD}" ]; then
     check_agent_record

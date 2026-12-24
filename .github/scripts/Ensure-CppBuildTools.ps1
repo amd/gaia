@@ -20,6 +20,9 @@
 .PARAMETER W64DevkitVersion
     Pinned w64devkit (MinGW-w64) version downloaded when MSVC and g++ are absent.
 
+.PARAMETER CMakeOnly
+    Prepare CMake and CTest to run a prebuilt test suite. No compiler is needed.
+
 .EXAMPLE
     .\.github\scripts\Ensure-CppBuildTools.ps1 -CMakeVersion 3.31.4 -W64DevkitVersion 2.5.0
 #>
@@ -27,7 +30,8 @@
 [CmdletBinding()]
 param(
     [string]$CMakeVersion = '3.31.4',
-    [string]$W64DevkitVersion = '2.5.0'
+    [string]$W64DevkitVersion = '2.5.0',
+    [switch]$CMakeOnly
 )
 
 Set-StrictMode -Version Latest
@@ -98,6 +102,7 @@ if (-not $cmakeBin) {
 }
 
 Add-PathEntry -Directory $cmakeBin
+if ($CMakeOnly) { return }
 
 # ---------------------------------------------------------------------------
 # C++ compiler: MSVC -> g++ on PATH -> previous download -> fresh download

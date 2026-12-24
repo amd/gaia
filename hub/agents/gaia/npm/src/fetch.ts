@@ -103,11 +103,8 @@ function recordGaiacpp(lock: BinaryLock, outDir: string, sha256: string): Promis
 /**
  * Record a completed install the way `gaia.hub.installer` does.
  *
- * Staging a verified binary is only half the job the CLI claims to do. Without
- * this file the daemon's `_hub_installed_binary` sees no install, and the TUI
- * treats `gaia-agent` as its own stdio child — spawning our REST sidecar over
- * stdio and filling the chat with uvicorn's startup log. With it, the TUI uses
- * daemon transport and the daemon supervises the process and mints its token.
+ * Hub clients use this record to discover the optional compatibility wrapper.
+ * Native terminal sessions use the separate gaiacpp record.
  *
  * Field names and `artifact_kind`/`executable`/`artifact_sha256` are a
  * cross-repo contract with `InstalledAgent.to_dict()`; the daemon re-hashes the
@@ -573,7 +570,7 @@ function fetchEngine(
 }
 
 export interface FetchForRunResult {
-  /** The agent program the daemon starts here, by GAIA's name for it. */
+  /** GAIA's configured program, with legacy gaiapy normalized to gaiacpp. */
   program: string;
   /** Its binary, or null when this package does not ship that program. */
   agent: FetchResult | null;
@@ -582,8 +579,8 @@ export interface FetchForRunResult {
 }
 
 /**
- * Fetch + verify what `gaia` launches: the agent program the daemon will start,
- * and the TUI. For another platform the default program is staged beside the TUI.
+ * Fetch and verify the TUI and native engine. For another platform the
+ * engine is staged beside the TUI.
  */
 export async function fetchForRun(opts: FetchAllOptions = {}): Promise<FetchForRunResult> {
   const lock = opts.lock ?? loadLock(opts.lockPath ?? defaultLockPath());

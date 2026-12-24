@@ -298,6 +298,60 @@ def test_an_empty_prompt_is_refused_before_gaiacpp_starts(
     assert started == []
 
 
+@pytest.mark.parametrize(
+    "harness", [[], ["--harness", "gaiacpp"], ["--harness", "gaiapy"]]
+)
+@pytest.mark.parametrize("flags", [["--attempts", "2"], ["--model", "hybrid"]])
+@pytest.mark.parametrize(
+    "permission",
+    [[], ["--deny-gated"], ["--dangerously-skip-permissions"], ["--full-access"]],
+)
+def test_routed_permissions_reach_every_native_turn(
+    monkeypatch, gaiacpp, tmp_path, harness, flags, permission
+):
+    calls = []
+    monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
+    monkeypatch.setattr(print_mode, "_route", lambda *a, **kw: ("m1", None, None))
+    monkeypatch.setattr(print_mode, "_model_on_disk", lambda *a, **kw: "m1")
+
+    def drafts(text, count, argv):
+        calls.append(argv)
+        scratch = tmp_path / "drafts"
+        scratch.mkdir()
+        return text, [], scratch
+
+    def final(argv, **kw):
+        assert argv[0] == str(gaiacpp)
+        calls.append(argv)
+        record = dict.fromkeys(print_mode._SUMMED, 0)
+        return SimpleNamespace(record=record, exit_code=0, answer="ok")
+
+    monkeypatch.setattr("gaia.attempts.run_attempts", drafts)
+    monkeypatch.setattr("gaia.gaiacpp_client.oneshot.run_record", final)
+    assert _main(monkeypatch, ["-p", "hi", *harness, *flags, *permission]) == 0
+    assert len(calls) == (2 if "--attempts" in flags else 1)
+    for argv in calls:
+        grant = (
+            "--full-access" in permission
+            or "--dangerously-skip-permissions" in permission
+        )
+        assert argv.count("--deny-gated") == int(not grant)
+        assert ("--dangerously-skip-permissions" in argv) == grant
+        assert ("--full-access" in argv) == ("--full-access" in permission)
+        if "--dangerously-skip-permissions" in permission:
+            assert argv[argv.index("--allow-dir") + 1] == "."
+
+
+@pytest.mark.parametrize("grant", ["--dangerously-skip-permissions", "--full-access"])
+def test_routed_print_rejects_contradictory_grants(
+    monkeypatch, gaiacpp, python_run, grant
+):
+    assert (
+        _main(monkeypatch, ["-p", "hi", "--attempts", "2", "--deny-gated", grant]) == 2
+    )
+    python_run.assert_not_called()
+
+
 @pytest.mark.parametrize("flags", [["--attempts", "2"], ["--model", "hybrid"]])
 def test_routed_print_runs_native_and_preserves_restrictions(
     monkeypatch, gaiacpp, started, python_run, flags

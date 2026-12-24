@@ -6,7 +6,7 @@
   ],
   "default": {
     "harness": "gaiacpp",
-    "native_platforms": ["win32-x64", "linux-x64", "darwin-arm64"],
+    "native_platforms": ["win32-x64", "linux-x64", "darwin-arm64", "darwin-x64"],
     "elsewhere": "gaiacpp"
   }
 }

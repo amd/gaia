@@ -131,6 +131,35 @@ def test_release_binaries_are_tested_on_every_platform_they_ship_to():
         assert _running(job, check) < package, f"{check} runs after packaging"
 
 
+def test_both_mac_architectures_are_built_verified_and_exercised_before_packaging():
+    job = _job("build_agents.yml", "build")
+    mac = {
+        row["platform"]: (row["mac_arch"], row["triplet"], row["lemonade_arch"])
+        for row in job["strategy"]["matrix"]["include"]
+        if row["lemonade_os"] == "darwin"
+    }
+    assert mac == {
+        "darwin-arm64": ("arm64", "arm64-osx-static", "arm64"),
+        "darwin-x64": ("x86_64", "x64-osx-static", "x64"),
+    }
+    configure = _running(job, "CMAKE_OSX_ARCHITECTURES")
+    verify = _running(job, "lipo -verify_arch")
+    assert configure < _running(job, "cmake --build cpp/build") < verify
+    assert verify < _running(job, "--mcp < init.json")
+    assert "matrix.mac_arch" in job["steps"][configure]["run"]
+    assert "matrix.mac_arch" in job["steps"][verify]["run"]
+    assert "MACOSX_DEPLOYMENT_TARGET=12.0" in job["steps"][configure]["run"]
+    assert "otool -l" in job["steps"][verify]["run"]
+    assert "12.0|12.0.0)" in job["steps"][verify]["run"]
+    for _, triplet, _ in mac.values():
+        path = REPO_ROOT / "cpp" / "triplets" / f"{triplet}.cmake"
+        assert 'VCPKG_OSX_DEPLOYMENT_TARGET "12.0"' in path.read_text("utf-8")
+    installer = REPO_ROOT / "installer" / "tui" / "macos"
+    assert 'min="12.0"' in (installer / "distribution.xml").read_text("utf-8")
+    assert 'MIN_OS_VERSION="12.0"' in (installer / "build-pkg.sh").read_text("utf-8")
+    _loud(job, job["steps"][verify])
+
+
 def test_the_unit_and_chaos_tests_cover_every_desktop_os():
     job = _job("build_cpp.yml", "build-and-test")
     assert {
@@ -249,6 +278,33 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
         } <= paths
         services = (REPO_ROOT / "src/gaia").glob("*_service.py")
         assert {p.relative_to(REPO_ROOT).as_posix() for p in services} <= paths
+
+
+def test_the_stx_runner_gets_the_live_suite_built_by_this_run():
+    build = _job("build_cpp.yml", "integration-build")
+    assert build["runs-on"] == "windows-latest"
+    compile_it = _running(build, "--target tests_integration")
+    upload = next(s for s in build["steps"] if "upload-artifact@" in s.get("uses", ""))
+    assert build["steps"].index(upload) > compile_it
+    assert "Release/tests_integration.exe" in upload["with"]["path"]
+    assert "Release/*.dll" in upload["with"]["path"]
+    assert upload["with"]["if-no-files-found"] == "error"
+
+    stx = _job("build_cpp.yml", "integration-test")
+    assert stx["needs"] == "integration-build"
+    assert "strix-point" in stx["runs-on"]
+    download = next(
+        s for s in stx["steps"] if "download-artifact@" in s.get("uses", "")
+    )
+    assert download["with"] == {
+        "name": upload["with"]["name"],
+        "path": "cpp/build-integration",
+    }
+    register = _running(stx, "cpp/tests/integration/prebuilt")
+    assert stx["steps"].index(download) < register < _running(stx, "ctest @common")
+    assert "--no-tests=error" in stx["steps"][register]["run"]
+    assert "-CMakeOnly" in str(stx["steps"])
+    assert "cmake --build" not in str(stx["steps"])
 
 
 def test_stx_runs_the_live_tool_suite_and_the_rest_without_skipping_either():

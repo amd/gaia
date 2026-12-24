@@ -282,18 +282,6 @@ jobs:
         shell: bash
         run: python "${PACKAGING}/stamp_version.py" --check
 
-      - name: Verify the minimum published core contains the native Python client
-        shell: bash
-        run: |
-          set -euo pipefail
-          floor="$(python -c 'import os, yaml; print(yaml.safe_load(open(os.environ["MANIFEST"]))["min_gaia_version"])')"
-          target="$(mktemp -d)"
-          python -m pip install --no-deps --only-binary=:all: --target "$target" "amd-gaia==$floor"
-          if [[ ! -f "$target/gaia/gaiacpp_client/__init__.py" ]]; then
-            echo "::error::amd-gaia $floor lacks gaia.gaiacpp_client. Publish a compatible core and update the Hub and Python dependency floors before releasing gaiapy."
-            exit 1
-          fi
-
       # Neither the TUI nor gaiacpp is built here. Resolve the newest published
       # version of each now; the lock this release ships is generated from them.
       - name: Resolve the newest terminal-hub and gaiacpp
@@ -307,6 +295,31 @@ jobs:
             --lock "${PKG_DIR}/binaries.lock.json" > pins.env
           cat pins.env
           cat pins.env >> "$GITHUB_OUTPUT"
+
+      - name: Verify the minimum core wheel contains the native Python client
+        shell: bash
+        env:
+          PUBLISHED_CORE: ${{ steps.tui.outputs.gaiacpp_version }}
+        run: |
+          set -euo pipefail
+          floor="$(python -c 'import os, yaml; print(yaml.safe_load(open(os.environ["MANIFEST"]))["min_gaia_version"])')"
+          target="$(mktemp -d)"
+          # A final requires the matching flagship first. When this commit
+          # introduces the minimum core, verify the exact wheel built here.
+          # Never substitute local sources for a failed published download.
+          current="$(python -c 'import runpy; print(runpy.run_path("src/gaia/version.py")["__version__"])')"
+          if [[ "$current" == "$floor" && "$PUBLISHED_CORE" != "$floor" &&
+                "$(printf '%s\n' "$PUBLISHED_CORE" "$floor" | sort -V | head -n1)" == "$PUBLISHED_CORE" ]]; then
+            echo "::notice::The flagship precedes core $floor. Verifying the wheel from this checkout."
+            python -m pip install --no-deps --only-binary=:all: --target "$target" .
+            test -d "$target/amd_gaia-$floor.dist-info"
+          else
+            python -m pip install --no-deps --only-binary=:all: --target "$target" "amd-gaia==$floor"
+          fi
+          if [[ ! -f "$target/gaia/gaiacpp_client/__init__.py" ]]; then
+            echo "::error::amd-gaia $floor lacks gaia.gaiacpp_client. Publish a compatible core and update the Hub and Python dependency floors before releasing gaiapy."
+            exit 1
+          fi
 
       # `npm ci` (used by both the test gate and the publish job) requires a
       # committed lockfile — a release must install exactly the resolved
@@ -732,6 +745,8 @@ jobs:
 
   gaiacpp:
     name: Verify gaiacpp ${{ needs.version.outputs.gaiacpp_version }}
+    outputs:
+      intel: ${{ steps.metas.outputs.intel }}
     runs-on: ubuntu-latest
     needs: [version]
     steps:
@@ -743,10 +758,18 @@ jobs:
           python-version: '3.12'
 
       - name: Fetch + verify the release's gaiacpp binaries
+        id: metas
         shell: bash
         env:
           GAIACPP_VERSION: ${{ needs.version.outputs.gaiacpp_version }}
-        run: python "${PACKAGING}/release_pins.py" gaiacpp-metas --version "${GAIACPP_VERSION}" --out staging
+        run: |
+          set -euo pipefail
+          python "${PACKAGING}/release_pins.py" gaiacpp-metas --version "${GAIACPP_VERSION}" --out staging
+          if [[ -f staging/gaiacpp-darwin-x64.meta.json ]]; then
+            echo "intel=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "intel=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload gaiacpp metas
         uses: actions/upload-artifact@v7
@@ -1023,6 +1046,8 @@ jobs:
           path: artifacts/gaiacpp
 
       - name: Collect binaries + assert required platforms present
+        env:
+          INTEL_PIN: ${{ needs.gaiacpp.outputs.intel }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1063,10 +1088,17 @@ jobs:
           # Every lock entry is built from a meta, so a missing meta silently
           # drops that platform. The tui and gaiacpp metas come from their verify
           # jobs, not from a build here.
+          # Only the previous core can lack Intel. Losing a verified Intel
+          # meta in artifact transfer must fail like any other required pin.
+          case "$INTEL_PIN" in
+            true) intel=(gaiacpp-darwin-x64) ;;
+            false) intel=() ;;
+            *) echo "::error::The verification job did not report Intel support"; exit 1 ;;
+          esac
           for m in sidecar-win32-x64 sidecar-darwin-arm64 sidecar-linux-x64 \
                    tui-win32-x64 tui-win32-arm64 tui-darwin-arm64 \
                    tui-darwin-x64 tui-linux-x64 tui-linux-arm64 \
-                   gaiacpp-win32-x64 gaiacpp-darwin-arm64 gaiacpp-linux-x64; do
+                   gaiacpp-win32-x64 gaiacpp-darwin-arm64 gaiacpp-linux-x64 "${intel[@]}"; do
             if [ ! -f "metas/${m}.meta.json" ]; then
               echo "::error::missing artifact meta metas/${m}.meta.json — binaries.lock.json would ship without an entry for it. Re-run the job that produces it (freeze for sidecar-*, the verify jobs for tui-* and gaiacpp-*)."
               exit 1

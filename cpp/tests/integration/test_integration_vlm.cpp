@@ -74,7 +74,8 @@ gaia::AgentConfig baseVlmConfig(int ctxSize) {
 }
 
 std::string fixturePath(const std::string& name) {
-    return std::string(GAIA_TEST_FIXTURES_DIR) + "/" + name;
+    // The STX runner receives a binary built elsewhere and uses its own checkout.
+    return gaia::getEnvVar("GAIA_CPP_FIXTURES_DIR", GAIA_TEST_FIXTURES_DIR) + "/" + name;
 }
 
 // AC-23 version-pin guard — report a mismatch against GAIA_PINNED_LEMONADE_VERSION.

@@ -31,11 +31,7 @@ readonly DOC_DIR="usr/share/doc/gaia-cli"
 readonly ICON_DIR="usr/share/icons/hicolor/256x256/apps"
 readonly SUMMARY="AMD GAIA Terminal UI - local AI assistant"
 # Not `readonly`: bash 3.2 rejects `readonly name=(...)`.
-PAYLOAD_BINARIES=(gaia-cli gaia-agent)
-# gaiacpp, the native agent a user can switch gaia-cli to, is packaged
-# when the payload holds it. tui_installers.yml stages it wherever one is built,
-# and its smoke test fails a package that should carry it and does not.
-readonly NATIVE_AGENT="gaiacpp"
+SHIPPED_BINARIES=(gaia-cli gaia-agent gaiacpp)
 readonly AGENT_RECORD="gaia-agent.install.json"
 # The frozen `gaia` core (installer/core/freeze.py): an executable and its
 # _internal folder, installed together and linked onto PATH.
@@ -55,7 +51,7 @@ Usage: build-packages.sh --version <x.y.z|x.y.z-rc.N> --payload <dir> --out <dir
               The candidate's packages carry 1.4.0~rc.2, which sorts before 1.4.0.
   --payload   Directory containing the executables gaia-cli and gaia-agent, and
               core/, the frozen gaia (its executable and _internal folder).
-              A gaiacpp there is packaged beside them.
+              Include the matching gaiacpp for this architecture.
   --out       Directory to write the .deb and .rpm into (created if absent).
   --without-core
               Build a package with no gaia core, as releases before it shipped
@@ -127,21 +123,14 @@ fi
 # ── Inputs ──────────────────────────────────────────────────────────────────
 
 [ -d "$PAYLOAD_DIR" ] || die "--payload directory does not exist: ${PAYLOAD_DIR}" \
-    "Stage the built binaries there first; the directory must contain gaia-cli and gaia-agent."
+    "Stage the built binaries there first; the directory must contain gaia-cli, gaia-agent and gaiacpp."
 
-for binary in "${PAYLOAD_BINARIES[@]}"; do
+for binary in "${SHIPPED_BINARIES[@]}"; do
     [ -f "${PAYLOAD_DIR}/${binary}" ] || die \
         "payload is missing '${binary}': ${PAYLOAD_DIR}/${binary} not found." \
-        "The staging directory must contain both gaia-cli and gaia-agent (no extension)." \
+        "The staging directory must contain gaia-cli, gaia-agent and gaiacpp (no extension)." \
         "Check the build step that copies the binaries into ${PAYLOAD_DIR}."
 done
-
-SHIPPED_BINARIES=("${PAYLOAD_BINARIES[@]}")
-if [ -f "${PAYLOAD_DIR}/${NATIVE_AGENT}" ]; then
-    SHIPPED_BINARIES+=("$NATIVE_AGENT")
-else
-    echo "build-packages.sh: the payload has no ${NATIVE_AGENT}, so the package ships gaia-agent alone" >&2
-fi
 
 if [ -f "${PAYLOAD_DIR}/${AGENT_RECORD}" ]; then
     check_agent_record

@@ -61,7 +61,7 @@ while :; do
   # whole pipeline under pipefail, and back off longer for shared runners.
   if tr -s '[:space:]' ' ' < "${init_log}" | grep -E 'Hugging Face API returned status 429([^0-9]|$)' > /dev/null; then
     wait_s=$((attempt * 90))
-  elif grep -Eq "Failed to download|dropped mid-transfer" "${init_log}"; then
+  elif tr -s '[:space:]' ' ' < "${init_log}" | grep -E 'Failed to download|dropped mid-transfer|Download failed for [^ ]+: CURL error: (Timeout was reached|Could not resolve host|Could not connect to server)' > /dev/null; then
     wait_s=$((attempt * 30))
   else
     fail "gaia init could not set up the real Lemonade from the frozen gaia"

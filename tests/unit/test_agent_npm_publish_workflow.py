@@ -224,7 +224,10 @@ def test_version_check_runs_before_any_publish_step(name):
 
 
 @pytest.mark.parametrize("compatible", [True, False])
-def test_flagship_release_checks_the_minimum_core_wheel(tmp_path, compatible):
+@pytest.mark.parametrize("published", ["1.2.2", "1.2.3", "1.2.4"])
+def test_flagship_release_checks_the_minimum_core_wheel(
+    tmp_path, compatible, published
+):
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("bash not available")
@@ -232,10 +235,13 @@ def test_flagship_release_checks_the_minimum_core_wheel(tmp_path, compatible):
         step
         for _, step in _all_steps("release_agent_gaia.yml")
         if step.get("name")
-        == "Verify the minimum published core contains the native Python client"
+        == "Verify the minimum core wheel contains the native Python client"
     ]
     manifest = tmp_path / "gaia-agent.yaml"
     manifest.write_text('min_gaia_version: "1.2.3"\n', encoding="utf-8")
+    version = tmp_path / "src" / "gaia" / "version.py"
+    version.parent.mkdir(parents=True)
+    version.write_text('__version__ = "1.2.3"\n', encoding="utf-8")
     # Exercise the workflow without installing a package or contacting PyPI.
     stub = tmp_path / "python"
     stub.write_text(
@@ -243,7 +249,12 @@ def test_flagship_release_checks_the_minimum_core_wheel(tmp_path, compatible):
 set -eu
 if [[ "$1" == "-c" ]]; then exec python3 "$@"; fi
 [[ "$*" == "-m pip install --no-deps --only-binary=:all: --target "* ]]
-[[ "$8" == "amd-gaia==1.2.3" ]]
+if [[ "$PUBLISHED_CORE" == "1.2.2" ]]; then
+    [[ "$8" == "." ]]
+    mkdir -p "$7/amd_gaia-1.2.3.dist-info"
+else
+    [[ "$8" == "amd-gaia==1.2.3" ]]
+fi
 if [[ "$COMPATIBLE" == 1 ]]; then
     mkdir -p "$7/gaia/gaiacpp_client"
     touch "$7/gaia/gaiacpp_client/__init__.py"
@@ -260,7 +271,9 @@ fi
             "TMPDIR": str(tmp_path),
             "MANIFEST": str(manifest),
             "COMPATIBLE": str(int(compatible)),
+            "PUBLISHED_CORE": published,
         },
+        cwd=tmp_path,
         capture_output=True,
         text=True,
         check=False,

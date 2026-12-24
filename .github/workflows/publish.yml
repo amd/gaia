@@ -1358,7 +1358,7 @@ jobs:
 
           The GAIA agent itself is attached as `gaia-agent-<os>-<arch>`, built from this candidate's commit. This candidate's `gaia init` and `gaia hub install gaia` install it from here rather than from the Agent Hub, and say so if it is missing.
 
-          On Windows x64, Linux x64 and Apple Silicon, the terminal installers and the one-line installer also put `gaiacpp`, the native GAIA agent attached as `gaiacpp-<os>-<arch>`, beside `gaia-cli`. The terminal runs `gaiacpp` unless you switch with `/agent gaiapy`; elsewhere it always runs `gaia-agent`.
+          On Windows x64, Linux x64, Apple Silicon and Intel Macs, the terminal installers and one-line installer put `gaiacpp`, the required native GAIA chat engine, beside `gaia-cli`. The optional `gaia-agent` compatibility launcher uses the same engine.
 
           ### One-line installer
 

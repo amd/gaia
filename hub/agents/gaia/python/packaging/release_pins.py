@@ -99,12 +99,30 @@ def gaiacpp_metas(version: str, get=_get) -> list[dict]:
     _key(version)
     base = f"{RELEASES_DOWNLOAD_URL}/v{version}"
     sums = {}
-    for line in get(f"{base}/{SUMS_NAME}").decode("utf-8").splitlines():
+    listing = get(f"{base}/{SUMS_NAME}").decode("utf-8")
+    for line in listing.splitlines():
         m = _SUM_RE.match(line.strip())
         if m:
-            sums[m.group(2)] = m.group(1)
+            name = m.group(2)
+            if name in sums:
+                raise SystemExit(f"error: duplicate {name} in {SUMS_NAME}.")
+            sums[name] = m.group(1)
     metas = []
     for platform, filename in sorted(GAIACPP_ARTIFACT_NAMES.items()):
+        # The first native flagship must precede the final carrying Intel.
+        # Only an absent Intel entry on a known older release is optional.
+        # A malformed or advertised entry still has to verify.
+        if (
+            platform == "darwin-x64"
+            and _key(version) <= (0, 28, 1)
+            and filename not in listing
+        ):
+            print(
+                f"::notice::Core {version} predates Intel gaiacpp. No Intel pin "
+                "will be generated. Regenerate the lock after the core release.",
+                file=sys.stderr,
+            )
+            continue
         data = get(f"{base}/{filename}")
         actual = hashlib.sha256(data).hexdigest()
         if actual != sums.get(filename):

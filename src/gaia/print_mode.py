@@ -412,6 +412,22 @@ _SUMMED = (
 )
 
 
+def _routed_permission_flags(*, skip_permissions: bool, full_access: bool) -> List[str]:
+    """Hybrid turns, drafts and merges all require explicit consent.
+
+    Unlike direct native print, routing can choose a different model or run
+    multiple independent turns. Both harness spellings keep this restriction.
+    """
+    if full_access:
+        return ["--full-access", "--dangerously-skip-permissions"]
+    if not skip_permissions:
+        return ["--deny-gated"]
+    flags = ["--dangerously-skip-permissions"]
+    if not os.getenv("GAIA_ALLOWED_PATHS"):
+        flags += ["--allow-dir", "."]
+    return flags
+
+
 def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
     """Independent attempts in copies of the folder, then the combining turn here."""
     from gaia.attempts import run_attempts, try_remove
@@ -426,14 +442,9 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
         flags += ["--model", model]
     if turn["max_steps"]:
         flags += ["--max-steps", str(turn["max_steps"])]
-    if turn["full_access"]:
-        flags += ["--full-access", "--dangerously-skip-permissions"]
-    elif turn["skip_permissions"]:
-        flags.append("--dangerously-skip-permissions")
-        if not os.getenv("GAIA_ALLOWED_PATHS"):
-            flags += ["--allow-dir", "."]
-    else:
-        flags.append("--deny-gated")
+    flags += _routed_permission_flags(
+        skip_permissions=turn["skip_permissions"], full_access=turn["full_access"]
+    )
     if turn["base_url"]:
         flags += ["--base-url", turn["base_url"]]
     if turn["disallowed_tools"]:
@@ -850,13 +861,9 @@ def _run_turn(
         argv.append("--quiet")
     if full_access:
         _warn_full_access()
-        argv += ["--full-access", "--dangerously-skip-permissions"]
-    elif skip_permissions:
-        argv.append("--dangerously-skip-permissions")
-        if not os.getenv("GAIA_ALLOWED_PATHS"):
-            argv += ["--allow-dir", "."]
-    else:
-        argv.append("--deny-gated")
+    argv += _routed_permission_flags(
+        skip_permissions=skip_permissions, full_access=full_access
+    )
     for path in extra_paths or ():
         argv += ["--allow-dir", path]
 

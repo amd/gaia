@@ -119,6 +119,17 @@ describe("contract constants", () => {
     expect(API_VERSION).toBe(match[1]);
   });
 
+  it.each(["README.md", "SPEC.md", "SKILL.md"])(
+    "%s documents the native contract and Intel Mac engine",
+    (file) => {
+      const guide = fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+      expect(guide).toContain(`apiVersion: "${API_VERSION}"`);
+      expect(guide).toContain("gaiacpp-darwin-x64");
+      expect(guide).toMatch(/^\| `darwin-x64`\s*\|\s*(?:yes|✅)\s*\|/m);
+      expect(guide).not.toMatch(/gaiapy\.server|provider:\s*"claude"/i);
+    },
+  );
+
   /** Read a caller-auth name from Python, so a rename on one side fails here. */
   function callerAuthEnvVar(name: string): string {
     const callerAuthPy = fs.readFileSync(

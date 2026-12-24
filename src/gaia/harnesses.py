@@ -27,7 +27,7 @@ DEFAULT_HARNESS = "gaiacpp"
 #: Legacy spelling accepted by saved configurations and older clients.
 PYTHON_HARNESS = "gaiapy"
 #: Platform keys (``gaia.daemon.sidecars.platform``) each release attaches a gaiacpp for.
-NATIVE_DEFAULT_PLATFORMS = ("win32-x64", "linux-x64", "darwin-arm64")
+NATIVE_DEFAULT_PLATFORMS = ("win32-x64", "linux-x64", "darwin-arm64", "darwin-x64")
 
 UNPROVEN_HARNESS_ENV = "GAIA_UNPROVEN_HARNESS"
 

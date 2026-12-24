@@ -33,7 +33,7 @@ import gaiacpp_release_assets as gra  # noqa: E402
 
 TAG = "v0.25.4-rc1"
 VERSION = "0.25.4-rc.1"
-LEGS = (("windows", "x64"), ("linux", "x64"), ("darwin", "arm64"))
+LEGS = (("windows", "x64"), ("linux", "x64"), ("darwin", "arm64"), ("darwin", "x64"))
 VALID_SOURCES = {"artifact", "release", "stub"}
 
 
@@ -53,20 +53,20 @@ def _bundle(pkg, tmp_path: Path, version: str = VERSION) -> Path:
     """A bundle the way build_agents.yml builds one: a leg per platform, merged."""
     pins = []
     for os_name, arch in LEGS:
-        build = tmp_path / f"build-{os_name}"
+        build = tmp_path / f"build-{os_name}-{arch}"
         build.mkdir(parents=True)
         exe = "gaiacpp.exe" if os_name == "windows" else "gaiacpp"
         (build / exe).write_bytes(
-            f"\x7fELF {os_name} gaiacpp {version}\n\0".encode("latin-1")
+            f"\x7fELF {os_name}-{arch} gaiacpp {version}\n\0".encode("latin-1")
         )
-        leg = tmp_path / f"leg-{os_name}"
+        leg = tmp_path / f"leg-{os_name}-{arch}"
         args = ["--build-dir", str(build), "--os", os_name, "--arch", arch]
         assert pkg.main(args + ["--version", TAG, "--out", str(leg)]) == 0
         pins.append(str(leg / gra.PINS_NAME))
     bundle = tmp_path / "bundle"
     bundle.mkdir()
-    for os_name, _ in LEGS:
-        for archive in (tmp_path / f"leg-{os_name}").glob("gaiacpp-*"):
+    for os_name, arch in LEGS:
+        for archive in (tmp_path / f"leg-{os_name}-{arch}").glob("gaiacpp-*"):
             (bundle / archive.name).write_bytes(archive.read_bytes())
     assert pkg.main(["--out", str(bundle), "--merge", *pins]) == 0
     return bundle
@@ -99,9 +99,10 @@ def test_the_bundle_stages_each_platforms_own_binary(verified, tmp_path):
 
 
 def test_a_platform_with_no_build_is_exit_3_not_an_error(verified, tmp_path):
-    assert fg.main(["has", "--platform", "darwin-x64"]) == 3
+    assert fg.main(["has", "--platform", "linux-arm64"]) == 3
+    assert fg.main(["has", "--platform", "darwin-x64"]) == 0
     assert fg.main(["has", "--platform", "darwin-arm64"]) == 0
-    argv = ["stage", "--dir", str(verified), "--platform", "darwin-x64"]
+    argv = ["stage", "--dir", str(verified), "--platform", "linux-arm64"]
     argv += ["--version", VERSION, "--dest", str(tmp_path / "s")]
     assert fg.main(argv) == fg.EXIT_NO_GAIACPP_FOR_PLATFORM
     assert not (tmp_path / "s").exists()
@@ -168,13 +169,14 @@ def _serve(monkeypatch, assets: dict[str, bytes]) -> list[str]:
     return fetched
 
 
-def test_a_published_release_stages_like_a_bundle(monkeypatch, tmp_path):
+@pytest.mark.parametrize("platform", ["darwin-arm64", "darwin-x64"])
+def test_a_published_release_stages_like_a_bundle(monkeypatch, tmp_path, platform):
     _serve(monkeypatch, _release_assets())
     out = tmp_path / "gaiacpp"
     written = fg.from_release("amd/gaia", TAG, VERSION, out)
     assert written == sorted([gra.SUMS_NAME, *fg.PLATFORM_BINARIES.values()])
-    target = fg.stage(out, "darwin-arm64", VERSION, tmp_path / "s")
-    assert target.read_bytes() == _release_assets()["gaiacpp-darwin-arm64"]
+    target = fg.stage(out, platform, VERSION, tmp_path / "s")
+    assert target.read_bytes() == _release_assets()[f"gaiacpp-{platform}"]
 
 
 def test_a_release_without_gaiacpp_says_what_to_do(monkeypatch, tmp_path):
@@ -335,8 +337,9 @@ def test_each_payload_stages_gaiacpp_where_one_is_built(tui_jobs):
     run = _step(tui_jobs["tui-installers"], "Stage payloads")["run"]
     assert "fetch_gaiacpp.py has --platform" in run
     assert "fetch_gaiacpp.py stage --dir gaiacpp" in run
-    # Exit 3 is the one tolerated outcome; any other failure fails the leg.
-    assert '[ "${rc}" -eq 3 ]' in run and 'exit "${rc}"' in run
+    # A missing native build can no longer fall back to the Python wrapper.
+    assert 'fetch_gaiacpp.py has --platform "${p}"\n' in run
+    assert "ships gaia-agent alone" not in run
 
 
 def test_each_smoke_test_runs_the_installed_gaiacpp(tui_jobs):
@@ -344,7 +347,9 @@ def test_each_smoke_test_runs_the_installed_gaiacpp(tui_jobs):
     mac = _step(smoke, "macOS — install, verify, uninstall")["run"]
     assert '[ "${got}" = "gaiacpp ${VERSION}" ]' in mac
     assert "command -v gaiacpp" in mac
-    assert "gaiacpp_built darwin-x64" in mac
+    assert 'lipo -verify_arch x86_64 "${x64_gaiacpp}"' in mac
+    assert "lipo -verify_arch arm64 /usr/local/bin/gaiacpp" in mac
+    assert '"${x64_gaiacpp}" --version' in mac
     assert "/usr/local/bin/gaiacpp /usr/local/bin/gaia\n" in mac
     assert "gaiacpp survived removal" in mac
     linux = _step(smoke, "Linux — install, verify, uninstall in clean containers")[
@@ -356,8 +361,9 @@ def test_each_smoke_test_runs_the_installed_gaiacpp(tui_jobs):
     )
     # Both the .deb and the .rpm run it, and both remove it.
     assert len(re.findall(r"^\s*native_agent$", linux, re.M)) == 2
-    # Twice after removal; the third is native_agent's own "none built" branch.
-    assert len(re.findall(r"^\s*absent /usr/bin/gaiacpp$", linux, re.M)) == 3
+    assert "GAIACPP_SHIPPED" not in linux
+    assert "executable /usr/bin/gaiacpp" in linux
+    assert len(re.findall(r"^\s*absent /usr/bin/gaiacpp$", linux, re.M)) == 2
 
 
 def test_the_windows_setup_stages_and_smoke_tests_gaiacpp():
@@ -375,8 +381,8 @@ def test_the_windows_setup_stages_and_smoke_tests_gaiacpp():
 @pytest.mark.parametrize("script", ["linux/build-packages.sh", "macos/build-pkg.sh"])
 def test_the_unix_packages_carry_gaiacpp_from_the_payload(script):
     text = (INSTALLER_TUI / script).read_text(encoding="utf-8")
-    assert 'readonly NATIVE_AGENT="gaiacpp"' in text
-    assert 'SHIPPED_BINARIES+=("$NATIVE_AGENT")' in text
+    assert "SHIPPED_BINARIES=(gaia-cli gaia-agent gaiacpp)" in text
+    assert "package ships gaia-agent alone" not in text
     assert 'for binary in "${SHIPPED_BINARIES[@]}"; do' in text
 
 
@@ -423,7 +429,7 @@ def test_the_one_line_installers_fetch_gaiacpp_from_the_tuis_release():
     )
     assert f'GAIACPP_SUMS_FILE="{gra.SUMS_NAME}"' in sh
     assert f'$GAIACPP_SUMS_FILE = "{gra.SUMS_NAME}"' in ps1
-    for platform in ("linux-x64", "darwin-arm64"):
+    for platform in ("linux-x64", "darwin-arm64", "darwin-x64"):
         assert f"'{fg.PLATFORM_BINARIES[platform]}\\n'" in sh
     assert f'$filename = "{fg.PLATFORM_BINARIES["win-x64"]}"' in ps1
     # In main, the optional launcher cannot decide whether native chat is ready.

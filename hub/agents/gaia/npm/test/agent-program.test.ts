@@ -26,7 +26,13 @@ import {
   gaiacppExecutableName,
   savedAgentProgram,
 } from "../src/gaiacpp.js";
-import { type BinaryLock, currentPlatformKey, loadLock } from "../src/platform.js";
+import {
+  type BinaryLock,
+  GAIACPP_ARTIFACT_NAMES,
+  currentPlatformKey,
+  isPlaceholderSha,
+  loadLock,
+} from "../src/platform.js";
 import { GAIACPP_VERSION, makeLock } from "./helpers.js";
 
 const repo = (p: string): string =>
@@ -41,25 +47,35 @@ describe("the shipped lock against the daemon's own tables", () => {
   const lock = loadLock();
 
   for (const key of ["win32-x64", "linux-x64", "darwin-arm64", "darwin-x64"]) {
-    it(`selects the daemon default on ${key} even where a build is missing`, () => {
+    it(`uses the native engine for both current and migrated settings on ${key}`, () => {
       const daemon = pyStr(harnesses, "DEFAULT_HARNESS");
+      expect(daemon).toBe("gaiacpp");
       expect(agentProgramFor(undefined)).toBe(daemon);
       expect(agentProgramFor(pyStr(harnesses, "PYTHON_HARNESS"))).toBe(daemon);
-      expect(Boolean(lock.components[daemon]!.platforms[key])).toBe(native.includes(key));
+      expect(native).toContain(key);
+      expect(GAIACPP_ARTIFACT_NAMES).toHaveProperty(key);
     });
   }
 
-  it("pins gaiacpp for exactly the platforms and files the daemon downloads", () => {
+  it("matches the daemon's release targets and verifies every published pin", () => {
     const source = repo("src/gaia/daemon/sidecars/gaiacpp_fetch.py");
     const flat = pyStrings(/^ASSETS = \{([^}]*)\}/m.exec(source)![1]!);
     const assets = Object.fromEntries(
       flat.flatMap((v, i) => (i % 2 === 0 ? [[v, flat[i + 1]]] : [])),
     );
+    expect(GAIACPP_ARTIFACT_NAMES).toEqual(assets);
+    expect(Object.keys(assets).sort()).toEqual([...native].sort());
+    const engine = lock.components["gaiacpp"]!;
     const pinned = Object.fromEntries(
-      Object.entries(lock.components["gaiacpp"]!.platforms).map(([k, e]) => [k, e.filename]),
+      Object.entries(engine.platforms).map(([k, e]) => [k, e.filename]),
     );
+    // Before the first Intel release, this source checkout still pins the
+    // real 0.28.1 assets. A release lock must cover all four native targets.
+    const staging = Object.values(lock.components["sidecar"]!.platforms)
+      .every((entry) => isPlaceholderSha(entry.sha256));
+    if (staging && engine.componentVersion === "0.28.1") delete assets["darwin-x64"];
     expect(pinned).toEqual(assets);
-    expect(lock.components["gaiacpp"]!.baseUrl).toContain(pyStr(source, "RELEASES_DOWNLOAD_URL"));
+    expect(engine.baseUrl).toContain(pyStr(source, "RELEASES_DOWNLOAD_URL"));
   });
 
   it("uses the record name and override variable the daemon reads", () => {
@@ -158,6 +174,27 @@ describe("fetchForRun", () => {
     delete lock.components["gaiacpp"]!.platforms[HOST];
     await expect(run()).rejects.toThrow(/GAIA_GAIACPP_PATH/);
     expect(urls).toEqual([]);
+  });
+
+  it("fetches Intel Mac gaiacpp and its matching TUI without the wrapper", async () => {
+    saveConfig('{"flagship_agent": "gaiapy"}');
+    const got = await run({ platformKey: "darwin-x64" });
+    expect(got.program).toBe("gaiacpp");
+    expect(got.agent?.component).toBe("gaiacpp");
+    expect(urls).toEqual([
+      `${lock.components["gaiacpp"]!.baseUrl}/gaiacpp-darwin-x64`,
+      `${lock.components["tui"]!.baseUrl}/gaia-darwin-x64`,
+    ]);
+    expect(fs.readFileSync(got.agent!.binaryPath)).toEqual(PINNED);
+    expect(fs.readFileSync(got.tui.binaryPath)).toEqual(TUI);
+    expect(fs.existsSync(daemonSidecarCacheDir())).toBe(false);
+  });
+
+  it("stops before installing a TUI when Intel Mac engine verification fails", async () => {
+    served["gaiacpp"] = Buffer.from("corrupt download");
+    await expect(run({ platformKey: "darwin-x64" })).rejects.toBeInstanceOf(IntegrityError);
+    expect(urls).toEqual([`${lock.components["gaiacpp"]!.baseUrl}/gaiacpp-darwin-x64`]);
+    expect(fs.existsSync(path.join(home, "tui", "gaia-cli"))).toBe(false);
   });
 
   it("downloads no agent for a program it does not ship, and says which", async () => {

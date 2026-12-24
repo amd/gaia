@@ -12,12 +12,18 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Changed
 
-- Chat, terminal and Python sessions now run on gaiacpp. Upgrade the core and
-  agent together. Python callers can use `gaiapy.Session` or `gaiapy.run`.
-  The package no longer ships the legacy `gaiapy.agent` implementation.
-- **The terminal UI is 0.28.1, up from 0.25.0.** Each release of this package now
-  pins the newest published terminal UI and `gaiacpp` instead of repeating the last
-  pin.
+- **One native engine.** Chat, terminal and Python sessions now run on
+  `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
+  Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
+  package is a compatibility wrapper.
+- **Direct native HTTP.** `gaia serve` launches the native sidecar.
+  `--sidecar-dir` requests the wrapper around that same engine. The current
+  native contract reports `apiVersion: "2.27"`. Check `/version` capabilities
+  before opting into one-shot flags, workspace grants or complete history.
+- **Intel Mac release target.** Native locks now include
+  `gaiacpp-darwin-x64` on releases that supply it. The pre-release checkout
+  still pins core 0.28.1, before that asset existed. Use a release that
+  contains the asset or set `GAIA_GAIACPP_PATH` to a local build.
 - **`gaia fetch` installs the native agent for terminal sessions.** Its JSON
   reports `gaiacpp`, with `kept` when an installed binary was left in place.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
@@ -36,12 +42,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Fixed
 
-- **`npx @amd-gaia/gaia` installs the agent GAIA starts.** It downloaded only the
-  150 MB Python agent, while GAIA starts `gaiacpp` on Windows x64, Linux x64 and
-  Apple-silicon macOS, so setup stopped at "gaiacpp, which is not installed on this
-  PC". It now installs `gaiacpp` into `~/.gaia/bin`, never over a newer one, and
-  skips the Python agent. With `flagship_agent` set to `gaiapy`, and on an Intel Mac,
-  it installs the Python agent as before.
+- **`npx @amd-gaia/gaia` installs the agent GAIA starts.** The launcher
+  installs `gaiacpp` in the GAIA home under `bin`, preserves a newer
+  installation and skips the wrapper for terminal sessions. Missing or
+  invalid native downloads stop the launch.
 - **With `GAIA_HOME` set, the agent is installed where GAIA looks for it.** The
   sidecar and its `.installed` record always went to `~/.gaia/agents/gaia`, so
   the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no

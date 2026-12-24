@@ -2268,8 +2268,17 @@ def test_developer_tools_require_opt_in_and_the_evaluated_model(pc, monkeypatch)
 
     _, common = pc
     common["args"] = ["--no-memory"]
+    # An isolated SDK profile must never inherit the parent's consent, even
+    # for the evaluated model. Explicitly opt this child in below.
+    home = Path(common["env"]["GAIA_HOME"])
+    common["env"]["GAIA_CONFIG_FILE"] = str(home / "config.json")
     monkeypatch.setenv("GAIA_ENGINEERING_PYTHON", sys.executable)
     monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    with Session(**dict(common, model=developer_mode.RECOMMENDED_MODEL)) as agent:
+        assert "start_gaia_fix" not in agent.get_tools_info()
+    common["env"].update(
+        GAIA_ENGINEERING_PYTHON=sys.executable, GAIA_DEVELOPER_MODE="1"
+    )
     with Session(**common) as agent:
         assert "start_gaia_fix" not in agent.get_tools_info()
     common["model"] = developer_mode.RECOMMENDED_MODEL
@@ -2277,7 +2286,7 @@ def test_developer_tools_require_opt_in_and_the_evaluated_model(pc, monkeypatch)
         tools = agent.get_tools_info()
         assert tools["start_gaia_fix"]["requires_confirmation"]
         assert not tools["engineering_status"]["requires_confirmation"]
-    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "0")
+    common["env"]["GAIA_DEVELOPER_MODE"] = "0"
     with Session(**common) as agent:
         assert "start_gaia_fix" not in agent.get_tools_info()
 
@@ -2362,18 +2371,18 @@ def test_mail_reads_require_fresh_consent_even_with_full_access(
 
 
 @pytest.mark.parametrize("decision", ["deny", "allow"])
-def test_native_engineering_service_round_trip(
-    pc, monkeypatch, tmp_path, decision, service_python
-):
+def test_native_engineering_service_round_trip(pc, tmp_path, decision, service_python):
     from gaia import developer_mode
 
     python = service_python
     _, common = pc
     common["model"] = developer_mode.RECOMMENDED_MODEL
     common["args"] = ["--no-memory"]
-    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
-    monkeypatch.setenv("GAIA_ENGINEERING_PYTHON", str(python))
-    common["env"]["GAIA_ENGINEERING_HOME"] = str(tmp_path / "private")
+    common["env"].update(
+        GAIA_DEVELOPER_MODE="1",
+        GAIA_ENGINEERING_PYTHON=str(python),
+        GAIA_ENGINEERING_HOME=str(tmp_path / "private"),
+    )
     asked = []
 
     def approve(event):

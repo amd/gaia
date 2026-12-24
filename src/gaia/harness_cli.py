@@ -253,7 +253,12 @@ def native_only_print_flags(args) -> List[str]:
         ("--allowed-tools", bool(args.print_allowed_tools)),
         ("--max-turn-tokens", args.print_max_turn_tokens is not None),
     )
-    return [flag for flag, used in given if used] + passed_switch_names(args)
+    switches = passed_switch_names(args)
+    # Routed turns already enforce --deny-gated for either harness spelling.
+    # Reject a contradictory grant instead of silently overriding the denial.
+    if not (args.print_full_access or args.print_skip_permissions):
+        switches = [flag for flag in switches if flag != "--deny-gated"]
+    return [flag for flag, used in given if used] + switches
 
 
 def saved_hybrid_setting(args) -> Optional[str]:

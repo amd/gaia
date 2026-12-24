@@ -124,6 +124,15 @@ def _bash() -> str:
         ("Hugging Face API returned status 401 for model", 1, [], False),
         ("service returned status 429", 1, [], False),
         ("Failed to download Lemonade", 1, [30], True),
+        ("Download failed for Qwen: CURL error: Timeout was reached", 1, [30], True),
+        (
+            "Download failed for Qwen: CURL error:\nCould not resolve host",
+            3,
+            [30, 60],
+            False,
+        ),
+        ("Download failed for Qwen: CURL error: SSL certificate problem", 1, [], False),
+        ("Loading Qwen: CURL error: Timeout was reached", 1, [], False),
         ("model load failed", 1, [], False),
     ],
 )

@@ -857,7 +857,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia chat` - Interactive chat with RAG
 - `gaia chat --ui` - Launch Agent UI (browser-based, requires `[ui]` extras)
 - `gaia chat --ui --ui-port 8080` - Agent UI on custom port
-- `gaia -p "<prompt>"` runs a headless turn through gaiacpp. Use `--output-format json` for structured results or `stream-json` for events. The print command runs unattended. Restrict tool access with `--allow-dir`, `--accept-edits` or `--deny-gated` as appropriate.
+- `gaia -p "<prompt>"` runs a headless turn through gaiacpp. Use `--output-format json` for structured results or `stream-json` for events. Plain `gaia -p` runs unattended with full access. Restrict it with `--allow-dir`, `--accept-edits` or `--deny-gated`. Hybrid routing, explicit `--attempts` (including `--attempts 1`) and the Python spelling deny gated tools by default.
 - `gaia talk` - Voice interaction
 - `gaia prompt "<text>"` - Single prompt to LLM (with system-prompt support)
 - `gaia llm "<text>"` - Simple LLM queries

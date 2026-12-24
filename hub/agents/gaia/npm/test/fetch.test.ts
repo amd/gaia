@@ -398,6 +398,7 @@ describe("the .installed sentinel", () => {
     "gaiacpp-windows-x64.exe": ENGINE_BYTES,
     "gaiacpp-linux-x64": ENGINE_BYTES,
     "gaiacpp-darwin-arm64": ENGINE_BYTES,
+    "gaiacpp-darwin-x64": ENGINE_BYTES,
     [`gaia-agent-${HOST_KEY}${WIN ? ".exe" : ""}`]: SIDECAR_BYTES,
     [TUI_ARTIFACT_NAMES[HOST_KEY]!]: TUI_BYTES,
   };
@@ -420,9 +421,7 @@ describe("the .installed sentinel", () => {
   }
 
   it("is written on a fresh install, in the shape the daemon requires", async () => {
-    // Staging a verified binary is only half an install: without this file the
-    // daemon sees nothing installed and the TUI runs the REST sidecar over
-    // stdio, filling the chat with uvicorn's startup log.
+    // Hub clients need the sentinel to discover the optional wrapper.
     const outDir = path.join(tmp, "agents", "gaia");
     await installSidecar(outDir);
     const s = readSentinel(outDir);

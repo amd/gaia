@@ -694,12 +694,9 @@ class SSEOutputHandler(OutputHandler):
     blocking_confirmation = True
     asks_past_preapproval = True
 
-    #: How long to wait for a decision. A host that can actually deliver one
-    #: raises this — a person reading a prompt routinely takes longer than a
-    #: minute — but must not set it to ``None``: an unanswerable question with
-    #: no bound is a turn that never ends, which reads as a hang rather than as
-    #: the refusal it effectively is. See ``gaiapy.stdio.PermissionState``,
-    #: whose backstop deliberately outlasts its client's own bound.
+    #: Keep a finite deadline so an unanswered prompt cannot stall a turn
+    #: indefinitely. The sidecar relay also uses this value to tell the UI
+    #: when a pending confirmation expires.
     #:
     #: Class-level so a handler built with ``__new__`` — which callers that only
     #: need the confirmation gate do, to skip the queue setup — still has a
@@ -3558,7 +3555,7 @@ def _truncate_summary(text: str, limit: int = 200) -> str:
 
 
 def _seen_text_summary(data: Dict[str, Any]) -> Optional[str]:
-    """What an image tool read: ``answer`` (gaiacpp) or ``description`` (gaiapy)."""
+    """Read the native image tool's ``answer`` or a legacy ``description``."""
     for key in ("answer", "description"):
         value = data.get(key)
         if isinstance(value, str) and value.strip():

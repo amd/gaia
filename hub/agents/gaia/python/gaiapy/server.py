@@ -9,9 +9,15 @@ authenticate here, and the daemon owns the native session and its credentials.
 import asyncio
 from contextlib import asynccontextmanager
 
+from gaiapy.entry import main
+
+# The legacy module command only launches gaiacpp. Import the optional UI
+# dependencies below solely for hosts importing the ASGI application.
+if __name__ == "__main__":
+    raise SystemExit(main())
+
 from fastapi import FastAPI, HTTPException, Request
 from gaiapy import caller_auth
-from gaiapy.entry import main
 
 from gaia.api.agent_proxy import authenticated_agent_router
 from gaia.daemon.sidecars.errors import SidecarError
@@ -78,8 +84,5 @@ def build_app() -> FastAPI:
     application.include_router(authenticated_agent_router(authorize))
     return application
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())
 
 app = build_app()

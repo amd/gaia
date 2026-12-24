@@ -62,7 +62,7 @@ page's decisions and commands, so you can ask it to do the integration.
 </Accordion>
 
 `gaiacpp` supports saved sessions and [direct Claude access](/reference/harnesses#direct-claude-sessions).
-[Document-to-speech](/guides/dictation) works on Windows and Linux. Release builds target Windows x64, Linux x64 and macOS on Apple Silicon. See
+[Document-to-speech](/guides/dictation) works on Windows and Linux. Release builds target Windows x64, Linux x64 and macOS on Apple silicon and Intel. See
 [the engine and its Python client](/reference/harnesses).
 
 ## Get gaiacpp
@@ -82,8 +82,14 @@ curl -L https://github.com/amd/gaia/releases/latest/download/gaiacpp-linux-x64.t
 ./gaiacpp --version
 ```
 
-```bash macOS
+```bash macOS (Apple silicon)
 curl -L https://github.com/amd/gaia/releases/latest/download/gaiacpp-darwin-arm64.tar.gz | tar xz
+./gaiacpp --version
+```
+
+```bash macOS (Intel)
+# Select a release containing this asset. Version 0.28.1 predates it.
+curl -fL https://github.com/amd/gaia/releases/latest/download/gaiacpp-darwin-x64.tar.gz | tar xz
 ./gaiacpp --version
 ```
 </CodeGroup>
@@ -214,26 +220,24 @@ target_link_libraries(my_app PRIVATE gaia::gaia_core)
 The desktop app talks to `gaiacpp` through the daemon. Use the
 [sidecar protocol](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse)
 when your app needs to show approval prompts and return the user's decisions.
-The npm `serve` command downloads the native engine and its Python wrapper.
+The npm `serve` command verifies and launches `gaiacpp` directly. Use
+`--sidecar-dir` only if you need a compatibility wrapper in a particular folder.
 
 ```bash
 npx @amd-gaia/gaia serve --port 8141
 curl http://127.0.0.1:8141/health
 ```
 
-From Node, use `fetchAll` to verify the binaries. Pass the engine path to the
-wrapper and use the returned address and token for the session. This example
-reads a complete response to a question without approvals.
+From Node, use `fetchGaiacpp` to verify the native binary. Use the returned
+address and token for requests to the local server. This example reads
+a complete response to a question without approvals.
 
 ```ts
 import { randomUUID } from "node:crypto";
-import { fetchAll, startSidecar, shutdown } from "@amd-gaia/gaia";
+import { fetchGaiacpp, startSidecar, shutdown } from "@amd-gaia/gaia";
 
-const { gaiacpp, sidecar } = await fetchAll();
-const proc = await startSidecar({
-  binaryPath: sidecar.binaryPath,
-  env: { GAIA_GAIACPP_PATH: gaiacpp.binaryPath },
-});
+const { binaryPath } = await fetchGaiacpp();
+const proc = await startSidecar({ binaryPath });
 
 try {
   const res = await fetch(`${proc.baseUrl}/v1/gaia/query`, {
@@ -264,14 +268,14 @@ Send non-sensitive answers to clarification questions through `/respond`.
 
 **What to know**
 
-- The wrapper requires the native binary. The wrapper alone cannot run a turn.
+- The optional wrapper also runs the native engine. Intel Macs need a package pinned to a release that includes `gaiacpp-darwin-x64`.
 - The sidecar binds to `127.0.0.1`. Except for health and version probes,
   requests require a bearer token minted at startup.
 - The contract is versioned. `GET /version` reports it; a change in the major
   number is a breaking change, and a higher minor only adds things. See
   [Releases and stability](/reference/stability#the-sidecar-contract).
 - Needs Node.js 18 or newer.
-- The native engine has builds for Windows x64, Linux x64 and macOS on Apple Silicon.
+- The native engine has builds for Windows x64, Linux x64 and macOS on Apple silicon and Intel.
 
 See the [npm package](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/README.md)
 and the [sidecar endpoint reference](/spec/gaiacpp-wire-protocol#daemon-sidecar-http-and-sse).
@@ -327,7 +331,7 @@ print(agent.process_query("Hello! What can you help me with?")["result"])
   and tested.
 - The agent must stay small: `gaiacpp` adds a few megabytes to your download and
   tens of megabytes of memory.
-- Your users are on Windows, macOS (Apple Silicon) or Linux PCs, and all the more
+- Your users are on Windows, macOS or Linux PCs, and all the more
   so on AMD Ryzen AI hardware, where the models run on the integrated GPU, or on
   the NPU when the user chooses it.
 - You need a permissive licence. GAIA is MIT.

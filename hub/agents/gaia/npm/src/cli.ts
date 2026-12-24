@@ -124,15 +124,13 @@ run options:
   --allow-insecure-base-url
                        Permit a non-https --base-url (a trusted local mirror)
   --cache-dir <dir>    Where to cache the TUI binary
-  --sidecar-dir <dir>  Where to install the optional Python wrapper
-                       (default ~/.gaia/agents/gaia, or $GAIA_HOME/agents/gaia).
-                       Use with fetch --component sidecar, or to run serve
-                       through the Python wrapper for compatibility.
   --force              Re-download even when a verified binary is already cached
                        (never replaces a newer gaiacpp)
   -- <tui args>        Forward everything after \`--\` to gaia-cli verbatim
 
 fetch options:
+  --sidecar-dir <dir>  Where to install the optional Python wrapper with
+                       --component sidecar (default $GAIA_HOME/agents/gaia).
   --component <name>   Fetch only one of: ${COMPONENTS.join(", ")}
                        (default: the agent this PC runs, and the TUI)
   --platform <key>     Override the platform key (e.g. linux-x64). Default: this host
@@ -140,8 +138,10 @@ fetch options:
 
 serve options:
   --port <n>           Bind port (default ${DEFAULT_PORT}; ${RESERVED_PORT} is reserved and refused)
-  --base-url, --sidecar-dir, --force as above. \`serve\` never downloads the TUI,
-  so --cache-dir is refused rather than ignored.
+  --sidecar-dir <dir>  Install the optional wrapper here and serve through it.
+                       Omit to launch the native engine directly.
+  --base-url, --allow-insecure-base-url and --force as above.
+  \`serve\` never downloads the TUI, so --cache-dir is refused.
 
 Notes:
   * No binaries are committed to the repo. Every download is SHA-256 verified
@@ -149,8 +149,8 @@ Notes:
   * A placeholder hash in the lock blocks the fetch outright, so an unverifiable
     binary can never be trusted.
   * GAIA runs gaiacpp, including for saved gaiapy preferences. Windows x64,
-    Linux x64 and Apple-silicon macOS have published native builds. Elsewhere
-    set GAIA_GAIACPP_PATH to your own build.
+    Linux x64 and macOS (Apple Silicon and Intel) are native engine targets.
+    A missing native build stops the launch. GAIA_GAIACPP_PATH names a local build.
     \`gaia version\` prints the exact per-component platform matrix.
   * The TUI is the published \`terminal-hub\` component — byte-identical to the
     \`gaia tui\` a core install runs, so its behaviour cannot drift from it.
@@ -184,7 +184,7 @@ const VALUE_FLAG_SCOPE: Record<string, { commands: readonly string[]; why: strin
   },
   port: {
     commands: ["serve"],
-    why: "only `serve` binds a port; `run` reaches the agent through the daemon, which picks its own",
+    why: "only `serve` binds a port. The TUI runs gaiacpp over stdio",
   },
   component: {
     commands: ["fetch"],
@@ -389,10 +389,8 @@ async function cmdRun(args: ParsedArgs): Promise<number> {
   const { program, agent, tui } = await fetchLaunchSet(opts);
   if (agent) process.stderr.write(`[gaia] ${program} ${describe(agent)}\n`);
   process.stderr.write(`[gaia] tui     ${describe(tui)}\n[gaia] starting the terminal UI ...\n`);
-  // The TUI owns the daemon handshake and the daemon owns the agent process —
-  // the TUI never holds a sidecar bearer token, so starting one here would only
-  // fight it for the port. Our job is to put a *verified* binary where the daemon
-  // looks, which fetchLaunchSet just did.
+  // The TUI starts gaiacpp over stdio and owns the daemon handshake.
+  // Only serve starts an HTTP listener here.
   const childPath = pathWithoutOwnShim();
   return runTui({
     binaryPath: tui.binaryPath,

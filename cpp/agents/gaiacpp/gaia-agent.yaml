@@ -21,7 +21,7 @@ models: [Gemma-4-E4B-it-GGUF, Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom]
 
 requirements:
   min_memory_gb: 8
-  platforms: [win-x64, linux-x64, darwin-arm64]
+  platforms: [win-x64, linux-x64, darwin-arm64, darwin-x64]
 
 cpp:
   static_linked: true
@@ -29,6 +29,7 @@ cpp:
     win-x64: gaia-win-x64.exe
     linux-x64: gaia-linux-x64
     darwin-arm64: gaia-darwin-arm64
+    darwin-x64: gaia-darwin-x64
 
 permissions:
   - filesystem:read

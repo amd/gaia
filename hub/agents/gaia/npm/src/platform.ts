@@ -12,9 +12,8 @@
  * they differ in three ways: platform coverage, version, and — since
  * schemaVersion 3.0 — where they are published:
  *
- *   gaiacpp  the core GAIA release on GitHub      the default agent program, on
- *                                                 the platforms it lists
- *   sidecar  agents/gaia/<agentVersion>/          built by this package's release
+ *   gaiacpp  the core GAIA release on GitHub      the native agent engine
+ *   sidecar  agents/gaia/<agentVersion>/          optional Python wrapper
  *   tui      agents/terminal-hub/<tuiVersion>/    the `terminal-hub` component,
  *                                                 published by the core release
  *
@@ -34,7 +33,7 @@ import fs from "node:fs";
 
 import { PlatformError } from "./errors.js";
 
-/** The binaries this package can install: two agent programs and the terminal UI. */
+/** The engine, its optional compatibility wrapper and the terminal UI. */
 export const COMPONENTS = ["gaiacpp", "sidecar", "tui"] as const;
 export type ComponentName = (typeof COMPONENTS)[number];
 
@@ -70,7 +69,19 @@ export interface BinaryLock {
 }
 
 /**
- * Platform keys the sidecar publishes for. PyInstaller freezes on the host it
+ * GAIA release assets, keyed by Node's platform and architecture. Like
+ * TUI_ARTIFACT_NAMES, this describes supported builds. Only a verified entry
+ * in the package's lock authorizes a download for a particular release.
+ */
+export const GAIACPP_ARTIFACT_NAMES = {
+  "win32-x64": "gaiacpp-windows-x64.exe",
+  "linux-x64": "gaiacpp-linux-x64",
+  "darwin-arm64": "gaiacpp-darwin-arm64",
+  "darwin-x64": "gaiacpp-darwin-x64",
+} as const;
+
+/**
+ * Platform keys the wrapper publishes for. PyInstaller freezes on the host it
  * runs on and there is no arm64 Linux/Windows CI runner for it, so this is a
  * strict subset of the TUI's coverage.
  */
@@ -152,7 +163,7 @@ export function loadLock(lockPath: string = defaultLockPath()): BinaryLock {
       `binaries.lock.json at ${lockPath} declares schemaVersion ` +
         `'${parsed.schemaVersion ?? "(absent)"}', but this package reads ` +
         `${SCHEMA_MAJOR}.x — where each component carries its own baseUrl ` +
-        "(the agent programs and the TUI are published separately). " +
+        "(the engine, wrapper and TUI are published separately). " +
         "Reinstall @amd-gaia/gaia so the lock and the code ship together.",
     );
   }
@@ -167,8 +178,7 @@ export function loadLock(lockPath: string = defaultLockPath()): BinaryLock {
     if (!lane || typeof lane !== "object") {
       throw new PlatformError(
         `binaries.lock.json at ${lockPath} has no "${component}" component. ` +
-          `All of ${COMPONENTS.join(", ")} are required — \`gaia\` launches the ` +
-          "TUI against one of the two agent programs.",
+          `All of ${COMPONENTS.join(", ")} are required by the package lock schema.`,
       );
     }
     if (!lane.platforms || typeof lane.platforms !== "object") {
@@ -237,7 +247,7 @@ export function resolveEntry(
         (component === "sidecar"
           ? "The Python wrapper is unavailable on this platform. Use a native gaiacpp build."
           : component === "gaiacpp"
-            ? "No gaiacpp release for this platform. Set GAIA_GAIACPP_PATH to your own build on the target host."
+            ? "This lock lacks a native pin. Upgrade to a release with this target or set GAIA_GAIACPP_PATH to your own build on the target host."
             : "Run `gaia` on one of the platforms above."),
     );
   }

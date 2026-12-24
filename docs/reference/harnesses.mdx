@@ -24,7 +24,9 @@ imports and the `gaiapy` and `gaia-agent` console scripts still belong to the
 wheel you installed.
 
 Run `gaia init` for setup, or `gaia agent-program download` for the native
-binary alone. Releases target Windows x64, Linux x64 and Apple silicon.
+binary alone. The release targets are Windows x64, Linux x64 and macOS
+on Apple silicon or Intel. On Intel, use a release that includes
+`gaiacpp-darwin-x64`. The macOS desktop app requires Apple silicon.
 For a checkout, [build the executable](/cpp/gaia-agent) in `cpp/build` or set
 `GAIA_GAIACPP_PATH` to a local build. Missing builds and failed download
 verification stop the launch. Installing the Python package alone is insufficient.

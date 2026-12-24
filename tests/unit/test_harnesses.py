@@ -48,12 +48,14 @@ def test_gaiacpp_is_the_recommended_default_and_not_beta():
     assert [h.name for h in HARNESSES if h.runnable] == ["gaiacpp"]
 
 
-@pytest.mark.parametrize("key", ["win32-x64", "linux-x64", "darwin-arm64"])
+@pytest.mark.parametrize(
+    "key", ["win32-x64", "linux-x64", "darwin-arm64", "darwin-x64"]
+)
 def test_the_default_is_gaiacpp_where_a_release_builds_it(key):
     assert default_harness(key) == "gaiacpp"
 
 
-@pytest.mark.parametrize("key", ["darwin-x64", "linux-arm64", "win32-arm64"])
+@pytest.mark.parametrize("key", ["linux-arm64", "win32-arm64"])
 def test_the_default_is_gaiacpp_where_no_gaiacpp_can_be_downloaded(key):
     assert default_harness(key) == "gaiacpp"
 

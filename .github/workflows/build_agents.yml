@@ -172,6 +172,15 @@ jobs:
             triplet: arm64-osx-static
             lemonade_os: darwin
             lemonade_arch: arm64
+            mac_arch: arm64
+          # Compile on the same Apple Silicon image and run the Intel binary
+          # through Rosetta. Publishing must not wait for an Intel runner.
+          - os: macos-latest
+            platform: darwin-x64
+            triplet: x64-osx-static
+            lemonade_os: darwin
+            lemonade_arch: x64
+            mac_arch: x86_64
 
     env:
       # vcpkg binary cache so static OpenSSL is built once and reused across runs.
@@ -242,9 +251,14 @@ jobs:
           OPENSSL_INSTALLED: ${{ steps.openssl.outputs.installed_dir }}
         run: |
           set -euo pipefail
+          if [ -n "${{ matrix.mac_arch }}" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=12.0
+          fi
+          mac_arch="${{ matrix.mac_arch }}"
           # A release stamps its own version; any other build keeps the project's.
           cmake -B cpp/build -S cpp ${GAIACPP_VERSION:+"-DGAIACPP_VERSION=${GAIACPP_VERSION}"} \
             ${OPENSSL_INSTALLED:+"-DVCPKG_INSTALLED_DIR=${OPENSSL_INSTALLED}"} \
+            ${mac_arch:+"-DCMAKE_OSX_ARCHITECTURES=${mac_arch}"} \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_SHARED_LIBS=OFF \
             -DGAIA_BUILD_TESTS=OFF \
@@ -273,6 +287,22 @@ jobs:
 
       - name: Build (Release)
         run: cmake --build cpp/build --config Release --parallel
+
+      - name: Verify the Mac executable architecture before running it
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f -name gaiacpp | head -n1)"
+          test -n "$bin"
+          lipo -verify_arch "${{ matrix.mac_arch }}" "$bin"
+          # Check the shipped Mach-O, not just CMake's requested target.
+          minos="$(otool -l "$bin" | awk '$1 == "minos" {print $2}')"
+          case "$minos" in
+            12.0|12.0.0) ;;
+            *) echo "::error::Expected the macOS 12.0 package minimum, found '$minos'"; exit 1 ;;
+          esac
+          arch -"${{ matrix.mac_arch }}" "$bin" --version
 
       - name: Check gaiacpp runs on glibc ${{ matrix.glibc_floor }}
         if: matrix.glibc_floor

@@ -94,8 +94,8 @@ jobs:
     # REQUIRED platforms. A miss is announced LOUDLY (::warning:: + job summary)
     # and Intel users still fail loudly at install — never silent.
     continue-on-error: ${{ !matrix.required }}
-    # About twice a healthy freeze, so a dead runner fails in minutes: the Intel
-    # Mac leg freezes in 10-12 minutes and has hung for 49 with no log.
+    # The wrapper now builds a native engine and exercises it after freezing.
+    # Keep a separate cap on a stalled PyInstaller process.
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
       # Never let one slow/stuck leg cancel the others — each platform freezes
@@ -139,7 +139,7 @@ jobs:
             artifact: gaia-agent-darwin-x64
             frozen: gaia-agent
             required: false
-            timeout: 25
+            timeout: 45
     steps:
       # Job-level `if` can't see the matrix, so each leg checks it was asked for.
       - name: Is this platform wanted
@@ -231,6 +231,7 @@ jobs:
             -e hub/agents/gaia/python
 
       - name: Freeze one-file binary
+        timeout-minutes: 25
         if: steps.want.outputs.build == 'true'
         shell: bash
         run: |

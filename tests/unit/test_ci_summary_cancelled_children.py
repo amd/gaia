@@ -123,6 +123,9 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
             },
             True,
         ),
+        # Compilation no longer depends on the availability of lab hardware.
+        ("build_cpp.yml", {"integration-build": "failure"}, False),
+        ("build_cpp.yml", {"integration-build": "cancelled"}, False),
         # The STX integration lane stays warn-only, as before.
         ("build_cpp.yml", {"integration-test": "failure"}, True),
     ],
@@ -146,13 +149,6 @@ def test_the_summary_verdict(workflow: str, results: dict[str, str], passes: boo
             "could not load Gemma-4-E4B-it-GGUF (llama-server failed to start)",
             "runner stxp-01 could not load Gemma-4-E4B-it-GGUF "
             "(llama-server failed to start). A runner fault, not this change",
-        ),
-        (
-            "build",
-            "could not build the integration tests: a compile error in this "
-            "change, or a toolchain the runner blocks",
-            "stxp-01 could not build the integration tests: a compile error in "
-            "this change, or a toolchain the runner blocks",
         ),
         ("", "", "failed on stxp-01 before it could say why"),
     ],

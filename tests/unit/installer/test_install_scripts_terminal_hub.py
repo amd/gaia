@@ -623,6 +623,7 @@ GAIACPP_ASSETS = (
     "gaiacpp-windows-x64.exe",
     "gaiacpp-linux-x64",
     "gaiacpp-darwin-arm64",
+    "gaiacpp-darwin-x64",
 )
 
 
@@ -1704,6 +1705,28 @@ def test_gaiacpp_installs_beside_gaia_tui_from_its_release(tmp_path, fake_hub, t
     assert os.access(installed, os.X_OK)
     want = _gaiacpp_version(tag or RELEASE_TAG)
     assert f'echo "gaiacpp {want}"' in installed.read_text(encoding="utf-8")
+
+
+@posix_only
+@needs_curl
+@pytest.mark.parametrize("machine,arch", [("x86_64", "x64"), ("arm64", "arm64")])
+def test_each_mac_installs_its_own_verified_native_engine(
+    tmp_path, fake_hub, machine, arch
+):
+    # Remove the other archive so selecting it would fail the installation.
+    release = fake_hub.root / "releases" / "download" / RELEASE_TAG
+    other = "arm64" if arch == "x64" else "x64"
+    (release / f"gaiacpp-darwin-{other}").unlink()
+    result, home = _run_sh_function(
+        tmp_path,
+        'uname() { case "$1" in -s) echo Darwin ;; -m) echo "$TEST_MACHINE" ;; *) return 1 ;; esac; }; '
+        'DOWNLOAD_CMD=curl; resolve_release_tag; mkdir -p "$GAIA_BIN"; install_gaiacpp',
+        {**_channel_env(fake_hub.base), "TEST_MACHINE": machine},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = home / ".gaia" / "bin" / "gaiacpp"
+    assert os.access(installed, os.X_OK)
+    assert installed.read_bytes() == (release / f"gaiacpp-darwin-{arch}").read_bytes()
 
 
 @posix_only

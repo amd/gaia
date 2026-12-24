@@ -123,7 +123,8 @@ The permission defaults depend on the command.
 
 | Command | Default behavior |
 |---|---|
-| `gaia -p` | Full access. Only run tasks you trust. Pass `--deny-gated` to refuse tools that require approval. |
+| Plain `gaia -p` | Full access. Only run tasks you trust. Pass `--deny-gated` to refuse tools that require approval. |
+| `gaia -p --model hybrid` or `gaia -p --attempts N` | Refuses gated tools, even with `--attempts 1`. |
 | `gaiapy -p` or `gaia -p --harness gaiapy` | Refuses gated tools, including file edits. |
 | `gaia chat -q` | Refuses gated tools. |
 | `gaia --cli` or `gaia chat` | Interactive session. You can answer approval requests. |
@@ -131,7 +132,7 @@ The permission defaults depend on the command.
 Use `--verbose --output-format json` to include the conversation, which may contain sensitive tool inputs and results.
 With `--model hybrid`, GAIA selects one model before starting the task.
 With `--attempts N`, GAIA runs independent drafts in temporary copies of the current folder and combines them in the original folder.
-Hybrid and multi-attempt runs refuse gated tools by default. Use `--dangerously-skip-permissions` only for trusted tasks.
+Hybrid and explicit `--attempts` runs accept `--deny-gated` and refuse gated tools by default. Use `--dangerously-skip-permissions` only for trusted tasks.
 These modes reject native-only switches. Multiple drafts cannot be combined with `--time-limit`.
 Both print spellings pass native switches through on a single, non-hybrid run.
 The legacy spelling refuses `--accept-edits` and `--yolo` when gated calls are denied.

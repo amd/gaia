@@ -44,6 +44,7 @@ ASSETS = {
     "win32-x64": "gaiacpp-windows-x64.exe",
     "linux-x64": "gaiacpp-linux-x64",
     "darwin-arm64": "gaiacpp-darwin-arm64",
+    "darwin-x64": "gaiacpp-darwin-x64",
 }
 
 _FINAL_RE = re.compile(r"^(?P<base>\d+\.\d+\.\d+)$")

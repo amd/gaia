@@ -651,6 +651,7 @@ gaiacpp_asset_name() {
     case "$(uname -s)/$(uname -m)" in
         Linux/x86_64|Linux/amd64)    printf 'gaiacpp-linux-x64\n' ;;
         Darwin/arm64|Darwin/aarch64) printf 'gaiacpp-darwin-arm64\n' ;;
+        Darwin/x86_64|Darwin/amd64) printf 'gaiacpp-darwin-x64\n' ;;
         *) return 1 ;;
     esac
 }
