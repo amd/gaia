@@ -993,6 +993,13 @@ void GaiaAgent::registerTools() {
                 }
             }
         }
+        if (tool.name == "wait_for_condition" && !options_.fullAccess && !options_.operatorApproved &&
+            !(fullAccessCheck_ && fullAccessCheck_())) {
+            // Checked before the card: one yes would cover every repeat.
+            if (const std::string why = onceOnlyWaitRefusal(args); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+        }
         if (!ws) return std::nullopt;
         const auto isSameOrUnder = [](const std::string& path, const std::string& refused) -> bool {
             if (path.empty() || refused.empty()) return false;

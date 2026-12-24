@@ -2096,15 +2096,13 @@ def main(argv: Optional[list] = None) -> int:
             if args.claude_model:
                 config_kwargs["claude_model"] = args.claude_model
         agent = GaiaAgent(config=GaiaAgentConfig(**config_kwargs))
-        from pathlib import Path
         from uuid import uuid4
 
         from gaia.agents.base.history import SessionHistory
+        from gaia.home import tui_home
 
         history_path = args.history_file or str(
-            Path(os.environ.get("GAIA_TUI_HOME", str(Path.home() / ".gaia" / "tui")))
-            / "history"
-            / f"{uuid4().hex}.sqlite3"
+            tui_home() / "history" / f"{uuid4().hex}.sqlite3"
         )
         agent.conversation_history = SessionHistory(history_path)
         logger.info("Session transcript: %s", history_path)
