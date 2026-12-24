@@ -16,24 +16,27 @@ export function yesOrNo(text: string): boolean | null {
 }
 
 const spokenWords = (text: string) =>
-    text.toLowerCase().replace(/\bokay\b/g, 'ok').split(/[\s.,!?;:¿¡"()—–-]+/).filter(Boolean);
+    text.toLowerCase().replace(/\bokay\b/g, 'ok').split(/[\s.,!?;:¿¡"()—–،؛؟-]+/).filter(Boolean);
 
-/** Whether `text` is only words the question or its follow-up is made of; a lone "yes" or "OK" is not. */
+/** Whether `text` is two or more words that stand together, in that order, in the question or its follow-up. */
 function repeatsQuestion(text: string, spokenLines: string[]): boolean {
-    const asked = new Set(spokenWords([tEn('voice.askYesNo'), tEn('voice.yesOrNo'), ...spokenLines].join(' ')));
     const said = spokenWords(text);
-    return new Set(said).size > 1 && said.every((word) => asked.has(word));
+    if (said.length < 2) return false;
+    const run = ` ${said.join(' ')} `;
+    return [tEn('voice.askYesNo'), tEn('voice.yesOrNo'), ...spokenLines].some((line) => ` ${spokenWords(line).join(' ')} `.includes(run));
 }
 
 /**
  * What an utterance does to an open permission question: allow, deny, ask again
- * (null) or nothing. A no counts at any moment; anything else only when it began
- * after GAIA finished asking. `spokenLines` are the lines as said in another language.
+ * (null) or nothing. Her own words do nothing; otherwise a no counts at any
+ * moment, and anything else only when it began after GAIA finished asking.
+ * `spokenLines` are the lines as said in another language.
  */
 export function spokenApproval(text: string, afterSpeech: boolean, spokenLines: string[] = []): boolean | null | 'ignore' {
+    if (repeatsQuestion(text, spokenLines)) return 'ignore';
     const answer = yesOrNo(text);
     if (answer === false) return false;
-    return afterSpeech && !repeatsQuestion(text, spokenLines) ? answer : 'ignore';
+    return afterSpeech ? answer : 'ignore';
 }
 
 const QUIET = /\b(don'?t|do not|stop|quit|no need to) (respond|answer|reply|talk|speak|listen)(ing)?\b|\bnot talking to you\b|\b(be|stay|keep) quiet\b|\bignore (us|me|this|that)\b|\bgo (?:back )?to sleep\b|\bstand ?by\b|\bavoid speaking\b|\bgood ?night\b|\bgood ?bye\b|\bthat'?s all(?: for now)?\b|\bwe'?re done\b/i;

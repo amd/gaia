@@ -373,22 +373,32 @@ describe('voice mode turn loop', () => {
     ])('%s never allows, and leaves the question open', async (_, text, after_speech) => {
         const h = await asked();
         serve({ type: 'final', text, after_speech });
-        expect(h.answerPermission).not.toHaveBeenCalledWith(true);
+        expect(h.answerPermission).not.toHaveBeenCalled();
         expect(socket().speak).not.toHaveBeenCalled();
-        if (!/\bno\b/i.test(text)) {
-            expect(state().waiting).toBe(true);
-            serve({ type: 'final', text: 'Yes.', after_speech: true });
-            expect(h.answerPermission).toHaveBeenCalledWith(true);
-        }
+        expect(state().waiting).toBe(true);
+        serve({ type: 'final', text: 'Yes.', after_speech: true });
+        expect(h.answerPermission).toHaveBeenCalledWith(true);
     });
 
-    it.each(['OK', 'Yes please.'])('"%s" after she finished allows', async (text) => {
+    it.each(['Yes or no?', 'or no', 'I need your OK for that. Yes or no?', 'Was that a yes or a no?', 'OK for that', 'need your OK'])(
+        '"%s" is ignored at any moment',
+        async (text) => {
+            const h = await asked();
+            serve({ type: 'final', text, after_speech: false });
+            serve({ type: 'final', text, after_speech: true });
+            expect(h.answerPermission).not.toHaveBeenCalled();
+            expect(socket().speak).not.toHaveBeenCalled();
+            expect(state().waiting).toBe(true);
+        },
+    );
+
+    it.each(['OK', 'Yes please.', 'Yes, OK.'])('"%s" after she finished allows', async (text) => {
         const h = await asked();
         serve({ type: 'final', text, after_speech: true });
         expect(h.answerPermission).toHaveBeenCalledWith(true);
     });
 
-    it.each(['No.', 'Stop.', 'Cancel that.'])('"%s" denies even while she speaks', async (text) => {
+    it.each(['No.', 'No, no.', 'No thanks.', 'Stop.', 'Cancel.', "No, don't."])('"%s" denies even while she speaks', async (text) => {
         const h = await asked();
         serve({ type: 'final', text, after_speech: false });
         expect(h.answerPermission).toHaveBeenCalledWith(false);
@@ -397,6 +407,8 @@ describe('voice mode turn loop', () => {
     it('words of a question spoken in another language never allow either', () => {
         expect(spokenApproval('OK to delete', true, ['Is it OK to delete that?'])).toBe('ignore');
         expect(spokenApproval('OK', true, ['Is it OK to delete that?'])).toBe(true);
+        expect(spokenApproval('أم لا؟', true, ['نعم أم لا؟'])).toBe('ignore');
+        expect(spokenApproval('un no', false, ['¿fue un sí o un no?'])).toBe('ignore');
     });
 
     it('a question card is still answered on screen', async () => {
