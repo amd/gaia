@@ -2775,6 +2775,26 @@ gaia eval memory --suite pr --gate tests/fixtures/eval_baselines/memory-bench/pr
 
 [→ Full Evaluation Guide](/reference/eval#memory-benchmark)
 
+Check that gaiacpp learns from corrections, and only from corrections:
+```bash
+gaia eval learning --suite pr
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--suite` | `pr` | `pr` (a scripted model, a few minutes; gates PRs) or `full` (the local model; needs Lemonade, takes the eval lock) |
+| `--case ID` | all | Run one case or journey; repeat for more |
+| `--part PART` | all | Run only `cases`, `journeys` or `cost` (`cost` is `full` only); repeat for more |
+| `--model` | GAIA's default chat model | `full` only: the model that reviews and chats |
+| `--everyday N` | `60` | `full` only: how many ordinary messages to take from the agent eval's scenarios |
+| `--trials N` | `3` | `full` only: answers asked for at each stage of a journey |
+| `--harness-binary PATH` | the one GAIA would run | The `gaiacpp` to test |
+| `--out` | `eval/results/learning-<suite>-<time>` | Where `results.json` and `report.md` go |
+| `--list` | off | List the cases and journeys and exit |
+| `--keep-work` | off | Keep the throwaway home, its memory and its log |
+
+[→ Full Evaluation Guide](/reference/eval#learning-benchmark)
+
 ---
 
 ### Agent Eval

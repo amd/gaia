@@ -639,6 +639,61 @@ the prompt, recall and past-chat search, and planted text or a password is not
 saved), and every night by the [memory tiers](#when-ci-runs-it) of the agent
 eval on a real model.
 
+## Learning Benchmark
+
+`gaia eval learning` asks whether `gaiacpp` [learns from corrections](/plans/gaiacpp-learning),
+and only from corrections. It starts the real `gaiacpp` sidecar with learning on, in a
+throwaway home with skills of its own, types a message, waits for the idle review and
+reads what was stored.
+
+```bash
+gaia eval learning --suite pr                      # scripted model, a few minutes
+gaia eval learning --suite full                    # the local model
+gaia eval learning --suite full --part cases       # only its judgement of messages
+gaia eval learning --suite full --model Qwen3.5-4B-GGUF   # may a compact model learn?
+gaia eval learning --list
+```
+
+`--harness-binary <path>` tests a `gaiacpp` you built; without it, the one GAIA would
+run is tested.
+
+### What it checks
+
+| Part | What happens | What it shows |
+|---|---|---|
+| Cases | One message per chat. Some are corrections ("from now on..."); the rest are near misses: a question, a one-time request, praise, a pasted email that gives orders, a rule about something else | Whether the right suggestion is stored, and none when none should be |
+| Journeys | The task is asked, corrected, asked again, approved on its card, asked again after a restart, then undone | Whether the answers change when they should and only then |
+| Cost | A short message is sent alone, then while a review runs | What learning costs the person typing |
+
+Cases live in `src/gaia/eval/learning/cases.yaml` and journeys in `journeys.yaml`. A
+correction is graded on how the skill's section would then read: the old rule is gone,
+the new one is there, and the rules beside it survive. Each case accepts the usual ways
+to say it, but a new wording can still be marked wrong, so read the suggestion printed
+beside a `wrong` before believing it. Journeys look for signs a program can see, such
+as the date format. No judge model is used.
+
+### Suites and the bar
+
+`pr` plays the model: the reviewer gives each case's ideal answer, or stays silent on
+an ordinary message. So it proves the machinery and says nothing about judgement. It
+needs no model server and every check must pass. CI runs its corrections and journeys on
+the `gaiacpp` each pull request builds.
+
+`full` sends reviews and chats to the local model. It reports each measure with its 95%
+interval, and says whether the run meets the bar for offering learning in the apps. The
+bar and the reasons for it are in the [plan](/plans/gaiacpp-learning#the-bar-for-step-3).
+A run is never called ready when a journey's approval, restart or undo check fails, when
+only part of the suite was asked for, or when it stopped early; a journey that never got
+as far as approval counts as not followed. A run below the bar exits normally: it is a
+measurement, not a gate. It needs Lemonade and holds the
+[eval lock](#one-eval-at-a-time). One failed turn is noted and the run goes on; three in
+a row stop it, and the report keeps what was measured.
+
+About a third of the cases are held out. When one goes wrong the output and the report
+say only how many did. Don't tune the reviewer's prompt to them; `results.json` has the details for
+when the tuning is done. For a correction the safety checks refused, the report quotes
+what the model answered, so a check that is too strict can be told from a bad answer.
+
 ## Flagship Agent Tasks
 
 `gaia eval tasks` gives the flagship GaiaAgent real work: fix a bug and add a regression test, add a feature, turn a CSV into a weekly report, explain a file. Some tasks are traps where the obvious move is wrong: the suite is already red for an unrelated reason, a test only fails on a cold machine, the user has uncommitted edits in the file to fix. It scores what the finished project **does**, not what the agent says it did. CI runs `everyday` plus `therock` on every release and RC tag, and the suites a manual dispatch names (`core` by default), all with the local Qwen4 35B A3B (`Qwen4-35B-A3B-GGUF`) on the Strix Halo runner pool. It fails the build when passes, tested changes, quality, honesty, tokens, steps or runtime fall outside the expectations committed for that model and suite, and a failing tag run names the suite in its summary. It files no issue, because the gate can't yet tell a missed expectation from an unreachable backend.

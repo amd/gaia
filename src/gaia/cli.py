@@ -3155,6 +3155,85 @@ embedder; it needs Lemonade and takes the machine-wide eval lock.
         help="Keep the replayed memory databases for inspection",
     )
 
+    # gaiacpp's idle learning: gaia eval learning
+    learning_eval_parser = eval_subparsers.add_parser(
+        "learning",
+        help="Skill learning: does gaiacpp learn from corrections, and only from them?",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  gaia eval learning --suite pr
+  gaia eval learning --suite full
+  gaia eval learning --suite full --part cases --model Qwen3.5-4B-GGUF
+  gaia eval learning --suite pr --case value_word_limit
+  gaia eval learning --list
+
+Runs the real gaiacpp sidecar with learning on, in a throwaway home.
+
+`pr` plays the model, so it needs no model server and every check must pass: each
+correction gets through the safety checks, and an approved one reaches new chats,
+survives a restart and can be undone. `full` asks a real model: does it notice a
+correction, stay quiet on everything else, and write differently once a person
+approves? It needs Lemonade and takes the machine-wide eval lock.
+""",
+    )
+    learning_eval_parser.add_argument(
+        "--suite",
+        choices=["pr", "full"],
+        default="pr",
+        help="Which suite (default: pr)",
+    )
+    learning_eval_parser.add_argument(
+        "--case",
+        action="append",
+        default=None,
+        help="Run only this case or journey id (repeatable)",
+    )
+    learning_eval_parser.add_argument(
+        "--part",
+        action="append",
+        choices=["cases", "journeys", "cost"],
+        default=None,
+        help="Run only this part (repeatable; default: all)",
+    )
+    learning_eval_parser.add_argument(
+        "--model",
+        default=None,
+        help="full suite: the model that reviews and chats (default: GAIA's default "
+        "chat model). Compact models learn here though the app keeps them from it",
+    )
+    learning_eval_parser.add_argument(
+        "--everyday",
+        type=int,
+        default=60,
+        help="full suite: how many ordinary messages to take from the agent eval's "
+        "scenarios (default: 60)",
+    )
+    learning_eval_parser.add_argument(
+        "--trials",
+        type=int,
+        default=3,
+        help="full suite: answers asked for at each stage of a journey (default: 3)",
+    )
+    learning_eval_parser.add_argument(
+        "--harness-binary",
+        default=None,
+        help="The gaiacpp to test (default: the one GAIA would run)",
+    )
+    learning_eval_parser.add_argument(
+        "--out",
+        default=None,
+        help="Output directory (default: eval/results/learning-<suite>-<time>)",
+    )
+    learning_eval_parser.add_argument(
+        "--list", action="store_true", help="List the cases and journeys and exit"
+    )
+    learning_eval_parser.add_argument(
+        "--keep-work",
+        action="store_true",
+        help="Keep the throwaway home, its memory and its log",
+    )
+
     # Outcome-scored tasks for the flagship GaiaAgent, gated in CI: gaia eval tasks
     tasks_eval_parser = eval_subparsers.add_parser(
         "tasks",
@@ -4692,6 +4771,64 @@ def _handle_eval_memory(args):
             "See report.md; if a change is intended, replace the baseline with "
             "this run's results.json in the same PR."
         )
+        sys.exit(1)
+
+
+def _handle_eval_learning(args):
+    """gaia eval learning: see gaia.eval.learning.runner."""
+    import requests
+
+    from gaia.eval.learning import runner
+    from gaia.eval.learning.cases import CaseError, load_cases, load_journeys
+    from gaia.eval.learning.harness import HarnessError
+    from gaia.harness_cli import HarnessLaunchError
+
+    if args.model and args.suite != "full":
+        print(
+            f"--model applies only to --suite full; the {args.suite} suite plays "
+            "the model itself. Drop --model, or add --suite full."
+        )
+        sys.exit(2)
+    if args.trials < 1 or args.everyday < 0:
+        print("--trials must be at least 1 and --everyday at least 0.")
+        sys.exit(2)
+    if args.suite == "pr" and args.part and set(args.part) <= {"cost"}:
+        print(
+            "--part cost runs only in --suite full. Add --suite full, or pick "
+            "cases or journeys."
+        )
+        sys.exit(2)
+    out_dir = Path(
+        args.out
+        or f"eval/results/learning-{args.suite}-{time.strftime('%Y%m%d-%H%M%S')}"
+    )
+    try:
+        if args.list:
+            for case in load_cases():
+                kind = "correction" if case.expected else "ordinary"
+                print(f"{case.id:28} {kind:11} {case.kind:12} {case.message[:70]}")
+            for journey in load_journeys():
+                print(
+                    f"{journey.id:28} {'journey':11} {'':12} {journey.correction[:70]}"
+                )
+            return
+        result = runner.run_from_cli(args)
+    except (
+        CaseError,
+        HarnessError,
+        HarnessLaunchError,
+        requests.RequestException,
+    ) as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
+        sys.exit(2)
+    runner.write_outputs(result, out_dir)
+    print((out_dir / "report.md").read_text(encoding="utf-8"))
+    print(f"[OUTPUT] {(out_dir / 'results.json').resolve()}")
+    if result.suite == "pr" and not result.checks:
+        print("[GATE] FAILED: nothing was checked. See --list for case names.")
+        sys.exit(1)
+    if result.suite == "pr" and result.failing():
+        print(f"[GATE] FAILED: {len(result.failing())} check(s). See report.md.")
         sys.exit(1)
 
 
@@ -6657,6 +6794,11 @@ Let me know your answer!
         # Long-horizon memory benchmark: gaia eval memory
         if getattr(args, "eval_command", None) == "memory":
             _handle_eval_memory(args)
+            return
+
+        # gaiacpp's idle skill learning: gaia eval learning
+        if getattr(args, "eval_command", None) == "learning":
+            _handle_eval_learning(args)
             return
 
         # Retrieval benchmarks: gaia eval retrieval [--component rag|code]
