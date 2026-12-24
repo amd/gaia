@@ -39,6 +39,7 @@ export function flyIntoChat(from: DOMRect, row: Element): () => void {
     copy.style.transform = `translate(${dx}px, ${from.top - to.top}px)`;
 
     let flight: Animation | null = null;
+    let duration = timing.duration;
     let aim = to;
     let frame = 0;
     const land = () => {
@@ -57,8 +58,14 @@ export function flyIntoChat(from: DOMRect, row: Element): () => void {
         ghost.style.top = `${now.top}px`;
         if (at) {
             aim = now;
-            const duration = timing.duration - Number(flight?.currentTime ?? 0);
-            flight?.cancel();
+            // A scroll can move the target after the animation's end but before
+            // the finish event. Each new aim gets only the time still unspent.
+            if (flight) {
+                duration -= Number(flight.currentTime ?? 0);
+                flight.onfinish = null;
+                flight.cancel();
+            }
+            if (duration <= 0) return land();
             copy.style.transform = '';
             flight = copy.animate([{ transform: `translate(${at.left - now.left}px, ${at.top - now.top}px)` }, { transform: 'none' }], { ...timing, duration });
             flight.onfinish = land;
