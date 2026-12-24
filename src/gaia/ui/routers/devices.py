@@ -188,7 +188,7 @@ async def _set_feature(request: Request, enabled: bool) -> Dict[str, Any]:
     except OSError as e:
         raise HTTPException(
             status_code=500,
-            detail=f"~/.gaia/config.json: {e.strerror or e}",
+            detail=f"{GaiaConfig.config_path()}: {e.strerror or e}",
         ) from e
     logger.info("Phones and tablets turned %s", "on" if enabled else "off")
     if enabled:
