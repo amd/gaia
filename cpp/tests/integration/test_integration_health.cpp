@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 //
 // Integration tests for System Health Agent use-cases.
-// Tests the full stack: LLM reasoning + MCP transport + windows-mcp Shell tool.
-// Mirrors the real health_agent architecture: connectMcpServer("windows", ...)
-// auto-discovers mcp_windows_Shell and the LLM calls it to run PowerShell.
+// Tests the full stack: LLM reasoning + MCP transport + windows-mcp PowerShell tool.
+// The health fixture calls connectMcpServer("windows", ...), which
+// auto-discovers mcp_windows_PowerShell and the LLM calls it to run PowerShell.
 //
 // Requires:
 //   - Windows (PowerShell + windows-mcp)
@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <regex>
 #include <string>
 
 #ifndef _WIN32
@@ -53,15 +54,23 @@ static gaia::AgentConfig healthTestConfig(int maxSteps = 3) {
     cfg.baseUrl    = testBaseUrl();
     cfg.modelId    = testModel();
     cfg.maxSteps   = maxSteps;
+    cfg.temperature = 0.0;
     cfg.silentMode = true;
     return cfg;
 }
 
 // ---------------------------------------------------------------------------
-// Health Test Agent — uses MCP (windows-mcp) just like the real health_agent
-// connectMcpServer auto-discovers mcp_windows_Shell, mcp_windows_Wait, etc.
-// The LLM calls mcp_windows_Shell with PowerShell commands.
+// Health Test Agent — uses windows-mcp
+// Expose PowerShell only. The approval callback limits it to read-only queries.
+// The LLM calls mcp_windows_PowerShell with PowerShell commands.
 // ---------------------------------------------------------------------------
+
+static constexpr const char* kMemory =
+    "Get-CimInstance Win32_OperatingSystem | Select-Object TotalVisibleMemorySize, FreePhysicalMemory | ConvertTo-Json";
+static constexpr const char* kCPU =
+    "Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores | ConvertTo-Json";
+static constexpr const char* kDisk =
+    "Get-CimInstance Win32_LogicalDisk | Select-Object DeviceID, FreeSpace | ConvertTo-Json";
 
 class HealthTestAgent : public gaia::Agent {
 public:
@@ -71,15 +80,22 @@ public:
 
         // MCP tools are CONFIRM-gated unless the server proves them read-only,
         // and a silentMode agent gets no confirm callback (fail-closed). This
-        // harness exists to exercise mcp_windows_Shell, so it opts in.
-        setToolConfirmCallback([](const std::string&, const gaia::json&) {
-            return gaia::ToolConfirmResult::ALLOW_ONCE;
+        // harness exists to exercise mcp_windows_PowerShell, so it opts in.
+        setToolConfirmCallback([](const std::string& name, const gaia::json& args) {
+            // Only approve the read-only command lines supplied by this fixture.
+            const auto command = args.value("command", std::string{});
+            if (name == "mcp_windows_PowerShell" &&
+                (command == kMemory || command == kCPU || command == kDisk)) {
+                return gaia::ToolConfirmResult::ALLOW_ONCE;
+            }
+            ADD_FAILURE() << "Unexpected diagnostic request: " << name << " " << command;
+            return gaia::ToolConfirmResult::DENY;
         });
 
-        // Connect to Windows MCP server — same as health_agent.cpp
+        // Connect to the pinned Windows MCP server.
         bool ok = connectMcpServer("windows", {
             {"command", "uvx"},
-            {"args", {"windows-mcp@0.8.2", "serve"}}
+            {"args", {"windows-mcp@0.8.2", "serve", "--tools", "PowerShell"}}
         });
         if (!ok) {
             throw std::runtime_error("Failed to connect to Windows MCP server (uvx windows-mcp)");
@@ -92,22 +108,15 @@ public:
 
 protected:
     std::string getSystemPrompt() const override {
-        return R"(You are a system health diagnostic assistant using the Windows MCP server.
-Use the mcp_windows_Shell tool to execute PowerShell commands and gather system information.
-IMPORTANT: You MUST call mcp_windows_Shell to get real data. Do not guess or make up system information.
-
-Available PowerShell commands:
-- Memory: Get-CimInstance Win32_OperatingSystem | Select-Object @{N='TotalGB';E={[math]::Round($_.TotalVisibleMemorySize/1MB,2)}}, @{N='FreeGB';E={[math]::Round($_.FreePhysicalMemory/1MB,2)}} | ConvertTo-Json
-- CPU: Get-CimInstance Win32_Processor | Select-Object Name, LoadPercentage, NumberOfCores | ConvertTo-Json
-- Disk: Get-PSDrive -PSProvider FileSystem | Where-Object {$_.Used -ne $null} | Select-Object Name, @{N='UsedGB';E={[math]::Round($_.Used/1GB,2)}}, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}} | ConvertTo-Json
-- GPU: Get-CimInstance Win32_VideoController | Select-Object Name, AdapterRAM, DriverVersion, VideoProcessor | ConvertTo-Json
-
-When asked to check something, call mcp_windows_Shell with the appropriate command, then summarize the result concisely.)";
+        return std::string("Use mcp_windows_PowerShell to get live system information. "
+                           "Copy the relevant command exactly into the command argument.\n")
+            + "Memory (KiB): " + kMemory + "\nCPU: " + kCPU + "\nDisk (bytes): " + kDisk
+            + "\nQuote the measured numbers in their original units without conversion. Do not guess.";
     }
 };
 
 // ---------------------------------------------------------------------------
-// Test fixture — skips all tests if MCP connection fails
+// Test fixture
 // ---------------------------------------------------------------------------
 
 class IntegrationHealthTest : public ::testing::Test {
@@ -116,10 +125,24 @@ protected:
 
     void SetUp() override {
         agent = std::make_unique<HealthTestAgent>();
+        ASSERT_TRUE(agent->tools().isEnabled("mcp_windows_PowerShell"));
+        EXPECT_FALSE(agent->tools().isEnabled("mcp_windows_Type"));
     }
 
-    void TearDown() override {
-        agent.reset();
+    // A refusal or the user's question can contain words like "memory".
+    // Require evidence from the corresponding command as well as the answer.
+    bool measured(const std::string& field, std::string answer) const {
+        // The JSON from ConvertTo-Json can be escaped inside an MCP result.
+        const std::regex value(field + R"(\\?"\s*:\s*([0-9]+))");
+        answer.erase(std::remove(answer.begin(), answer.end(), ','), answer.end());
+        const auto history = agent->history();
+        return std::any_of(history.begin(), history.end(), [&](const auto& message) {
+            std::smatch match;
+            return message.role == gaia::MessageRole::TOOL &&
+                   message.name == "mcp_windows_PowerShell" &&
+                   std::regex_search(message.content, match, value) &&
+                   std::regex_search(answer, std::regex("\\b" + match.str(1) + "\\b"));
+        });
     }
 };
 
@@ -129,11 +152,13 @@ protected:
 
 TEST_F(IntegrationHealthTest, CheckMemory) {
     auto result = agent->processQuery(
-        "Check the system memory using mcp_windows_Shell. "
+        "Check the system memory using mcp_windows_PowerShell. "
         "How much total RAM do I have and how much is free?");
 
     ASSERT_TRUE(result.contains("result"));
     std::string answer = result["result"].get<std::string>();
+    EXPECT_TRUE(measured("FreePhysicalMemory", answer)) << answer;
+    EXPECT_TRUE(measured("TotalVisibleMemorySize", answer)) << answer;
     EXPECT_FALSE(answer.empty()) << "Expected non-empty response";
     std::string lower = toLower(answer);
     bool hasMemInfo = lower.find("gb") != std::string::npos
@@ -144,11 +169,12 @@ TEST_F(IntegrationHealthTest, CheckMemory) {
 
 TEST_F(IntegrationHealthTest, CheckCpu) {
     auto result = agent->processQuery(
-        "Check the CPU information using mcp_windows_Shell. "
+        "Check the CPU information using mcp_windows_PowerShell. "
         "What processor do I have and how many cores?");
 
     ASSERT_TRUE(result.contains("result"));
     std::string answer = result["result"].get<std::string>();
+    EXPECT_TRUE(measured("NumberOfCores", answer)) << answer;
     EXPECT_FALSE(answer.empty()) << "Expected non-empty response";
     std::string lower = toLower(answer);
     bool hasCpuInfo = lower.find("core") != std::string::npos
@@ -162,11 +188,12 @@ TEST_F(IntegrationHealthTest, CheckCpu) {
 
 TEST_F(IntegrationHealthTest, CheckDisk) {
     auto result = agent->processQuery(
-        "Check the disk space using mcp_windows_Shell. "
+        "Check the disk space using mcp_windows_PowerShell. "
         "How much free space is on each drive?");
 
     ASSERT_TRUE(result.contains("result"));
     std::string answer = result["result"].get<std::string>();
+    EXPECT_TRUE(measured("FreeSpace", answer)) << answer;
     EXPECT_FALSE(answer.empty()) << "Expected non-empty response";
     std::string lower = toLower(answer);
     bool hasDiskInfo = lower.find("gb") != std::string::npos
