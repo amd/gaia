@@ -133,9 +133,9 @@ A control with a field of the wrong type changes nothing and is logged on stderr
 | `/model` | `final` listing the chat models the server has downloaded |
 | `/model <id>` | Switches model; the id may drop or add a `user.` prefix. A `status` with the new model, then `final`. An unknown id is an `error` and the model stays |
 | `/research <topic>` | A cited web research turn with the `research-report` skill; an `error` when that skill, the web tools or skills are off |
-| `"^@gaia:clear_conversation^@"` | `final` `conversation_cleared` |
-| `"^@gaia:memory_dump^@"` | `final` whose answer is JSON text: `available`, `stats`, `contexts`, `shown`, `total`, `items` (or `available: false` and `reason`) |
-| `"^@gaia:warm_up^@"` | `final` `warmed_up` once a local model is loaded, `warm_up_skipped` for a cloud model, `error` if it can't load |
+| `"\u0000gaia:clear_conversation\u0000"` | `final` `conversation_cleared` |
+| `"\u0000gaia:memory_dump\u0000"` | `final` whose answer is JSON text: `available`, `stats`, `contexts`, `shown`, `total`, `items` (or `available: false` and `reason`) |
+| `"\u0000gaia:warm_up\u0000"` | `final` `warmed_up` once a local model is loaded, `warm_up_skipped` for a cloud model, `error` if it can't load |
 
 ### Output
 
