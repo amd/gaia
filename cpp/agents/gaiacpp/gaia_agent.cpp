@@ -1597,13 +1597,16 @@ void GaiaAgent::registerTools() {
                 const auto& calls = turnToolCalls();
                 std::string source;
                 if (!write && (body->get_ref<const std::string&>().find('\n') != std::string::npos ||
+                               old->get_ref<const std::string&>().find("return ") != std::string::npos ||
                                task_checks::onlyPythonImports(old->get_ref<const std::string&>()))) {
                     for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
                         if (!it->succeeded || !it->args.contains("path") || it->args["path"] != args["path"]) continue;
                         if (it->name == "file_write" || it->name == "file_edit") break;
                         if (it->name != "file_read") continue;
                         const auto saved = json::parse(it->output, nullptr, false);
-                        if (saved.contains("content") && saved["content"].is_string())
+                        if (!it->args.contains("start_line") && !it->args.contains("end_line") &&
+                            saved.contains("content") && saved["content"].is_string() &&
+                            saved.contains("truncated") && saved["truncated"] == false)
                             source = saved["content"].get<std::string>();
                         break;
                     }
@@ -3436,6 +3439,7 @@ void GaiaAgent::onTurnStart() {
         helperTotals_ = HelperTotals{};
     }
     const auto priorTurns = fastMode() ? std::vector<Message>{} : history();
+    const auto previous = skillSuggester_->takePrevious(priorTurns);
     skillMatchNote_.clear();
     if (skills_) {
         const bool full = skillFullAccess();
@@ -3443,20 +3447,11 @@ void GaiaAgent::onTurnStart() {
         if (toolRegistry().isEnabled("load_skill") && !toolRegistry().isWithheld("load_skill")) {
             const bool localMemory = memory_ && !memOff && !memPrivate;
             std::set<std::string> roleBodies;
-            std::string previous;
             if (localMemory && skillSuggester_->settings.dynamic) {
                 const auto loaded = skillSetLoaded();
                 roleBodies.insert(loaded.begin(), loaded.end());
                 if (!roleBodies.empty()) {
                     for (const auto& ref : skillSets().always()) roleBodies.erase(ref.name);
-                }
-                if (!roleBodies.empty()) {
-                    for (auto it = priorTurns.rbegin(); it != priorTurns.rend(); ++it) {
-                        if (it->role != MessageRole::USER || isToolResultMessage(*it) ||
-                            EventInbox::isFramed(it->content)) continue;
-                        previous = textForChecks(it->content, 4096);
-                        break;
-                    }
                 }
             }
             skillMatchNote_ = skillSuggester_->match(turnRequest(), *skills_, config(), options_.embeddingModel,

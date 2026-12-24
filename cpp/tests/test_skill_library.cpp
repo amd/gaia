@@ -1375,6 +1375,33 @@ TEST(SkillMatchingTest, ImportedAndExperimentalInstallsAndMissingToolsStaySugges
     EXPECT_FALSE(blocked.loadMatched("coding", 65536, false));
 }
 
+TEST(SkillMatchingTest, ReopeningARoleCannotPinItsBinaryGrant) {
+    TempTree t;
+    tieredSkill(t.path() / "pack", "forge", "verified", {"shell:execute:gh"});
+    SkillLibrary lib({t.root("agent-bundled", "pack")});
+    lib.setBundleVerifier([](const Skill& skill) { return skill.name == "forge"; });
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    const auto open = [&] {
+        const auto result = tools.executeTool("load_skill", {{"name", "forge"}});
+        ASSERT_EQ(result.at("status"), "success") << result;
+        EXPECT_TRUE(lib.grantsBinary("gh", true));
+    };
+    open();
+    ASSERT_TRUE(lib.loadSkill("forge"));
+    for (int turn = 0; turn < 2; ++turn) {
+        lib.beginSkillTurn(true);
+        lib.deferBodies({"forge"});
+        EXPECT_FALSE(lib.grantsBinary("gh", true));
+        EXPECT_TRUE(lib.loadedDirectories().empty());
+        open();
+    }
+    lib.activateSkill("forge");
+    lib.beginSkillTurn(true);
+    lib.deferBodies({"forge"});
+    EXPECT_TRUE(lib.grantsBinary("gh", true));
+}
+
 TEST(SkillMatchingTest, ShellPermissionNeedsFullAccessAndCannotFollowItBackIntoAskMode) {
     TempTree t;
     tieredSkill(t.path() / "pack", "forge", "verified", {"shell:execute:gh"});
@@ -1539,8 +1566,16 @@ TEST_F(MatchingFixture, DynamicBodiesAreIndependentOfSuggestionsAndUserPins) {
     ASSERT_EQ(status.at("loaded_count"), 1);
     EXPECT_EQ(status.at("loaded").at(0).at("active_this_turn"), false);
     EXPECT_EQ(status.at("loaded").at(0).at("prompt_tokens_estimate"), 0);
+    const auto reopened = tools.executeTool("load_skill", {{"name", "slides"}});
+    ASSERT_EQ(reopened.at("status"), "success") << reopened;
+    EXPECT_NE(lib.renderPrompt().find("Write titles."), std::string::npos);
+    EXPECT_FALSE(lib.loadedDirectories().empty());
+    mock.setEmbeddingResponse(R"({"data":[{"embedding":[0,1]}]})");
+    EXPECT_TRUE(turn(true).empty());
+    EXPECT_EQ(lib.renderPrompt().find("Write titles."), std::string::npos);
+    EXPECT_TRUE(lib.loadedDirectories().empty());
     EXPECT_TRUE(turn(false).empty());
-    EXPECT_EQ(mock.embeddingRequests().size(), 1u);
+    EXPECT_EQ(mock.embeddingRequests().size(), 2u);
     EXPECT_NE(lib.renderPrompt().find("Write titles."), std::string::npos);
     lib.activateSkill("slides");
     mock.setEmbeddingResponse(R"({"data":[{"embedding":[0,1]}]})");
@@ -1614,12 +1649,15 @@ TEST_F(MatchingFixture, NativeRoleRetainsItsAlwaysOnSkillAndScoresOnlyTheRoleBod
     options.memoryPath = ":memory:";
     options.webTools = false;
     options.workspaceRoots = {tree.path().u8string()};
+    options.memoryPrivate = std::make_shared<std::atomic<bool>>(false);
+    options.memoryOff = std::make_shared<std::atomic<bool>>(false);
     GaiaAgent agent(cfg, options);
     agent.applyLaunchConfig();
     ASSERT_EQ(agent.skillSetLoaded().size(), 2u);
     const std::string answer = R"({"choices":[{"message":{"role":"assistant","content":"Done."}}]})";
     mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]},{"embedding":[0,1]}]})");
     mock.pushResponse(answer);
+    agent.setTurnMaterial("private piped records");
     agent.processQuery("Estimate the distance.");
     mock.setEmbeddingResponse(R"({"data":[{"embedding":[1,0]}]})");
     mock.pushResponse(answer);
@@ -1633,7 +1671,36 @@ TEST_F(MatchingFixture, NativeRoleRetainsItsAlwaysOnSkillAndScoresOnlyTheRoleBod
     EXPECT_NE(second.find("Body of rules."), std::string::npos);
     EXPECT_EQ(first.find("Body of notes."), std::string::npos);
     EXPECT_NE(second.find("Body of notes."), std::string::npos);
-    EXPECT_NE(mock.embeddingRequests().back().find("Estimate the distance"), std::string::npos);
+    EXPECT_NE(bodies.front().find("private piped records"), std::string::npos);
+    const auto expectQuery = [&](const std::string& expected) {
+        EXPECT_EQ(json::parse(mock.embeddingRequests().back()).at("input"),
+                  json::array({"task: classification | query: " + expected}));
+    };
+    expectQuery("Write notes about it.\nEstimate the distance.");
+    Message parts = Message::fromUser("");
+    parts.parts = std::vector<ContentPart>{ContentPart::makeText("Plan"), ContentPart::makeText("a walk.")};
+    agent.setTurnMaterial("private multipart data");
+    mock.pushResponse(answer);
+    agent.processQuery(std::vector<Message>{parts});
+    mock.pushResponse(answer);
+    agent.processQuery("List the stops.");
+    expectQuery("List the stops.\nPlan a walk.");
+    for (auto flag : {options.memoryPrivate, options.memoryOff}) {
+        const auto count = mock.embeddingRequests().size();
+        flag->store(true);
+        mock.pushResponse(answer);
+        agent.processQuery("Confidential travel plans.");
+        EXPECT_EQ(mock.embeddingRequests().size(), count);
+        flag->store(false);
+        mock.pushResponse(answer);
+        agent.processQuery("Start a fresh itinerary.");
+        ASSERT_EQ(mock.embeddingRequests().size(), count + 1);
+        expectQuery("Start a fresh itinerary.");
+    }
+    agent.clearHistory();
+    mock.pushResponse(answer);
+    agent.processQuery("A new topic.");
+    expectQuery("A new topic.");
 }
 
 TEST_F(MatchingFixture, EmbedsFirstLinesOnceAndRefreshesChangedDescriptions) {

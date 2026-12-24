@@ -1479,7 +1479,9 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         }
         if (!s.directory().empty()) {
             std::lock_guard<std::mutex> lock(loadedMutex_);
-            opened_.insert(s.directory());
+            // Reopening a filtered role enables its instructions and permissions
+            // for this turn only. A separate open grant would outlive the filter.
+            if (!loaded_.count(name)) opened_.insert(s.directory());
             deferred_.erase(name);
         }
         // Ahead of the instructions, so "call X first" is not read as an order to follow.
@@ -1963,6 +1965,7 @@ Skill SkillLibrary::loadIntoPrompt(const std::string& name, const Skill& meta, b
     autoLoaded_.erase(name);  // explicitly pinned, no longer releasable by the model
     deferred_.erase(name);
     if (userPin) userPins_.insert(name);
+    opened_.erase(s.directory());  // the prompt entry now owns this grant
     loaded_[name] = s;
     return s;
 }

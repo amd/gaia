@@ -45,7 +45,7 @@ struct SkillMatches {
 std::string localEmbeddingModel(LemonadeClient& client, const std::string& url,
                                 const std::string& model);
 
-/// A session caches the descriptions of its current catalogue, never queries.
+/// Only catalogue descriptions are cached as vectors.
 class SkillSuggester {
 public:
     static bool topicQuestion(const std::string& text);
@@ -62,11 +62,14 @@ public:
                       const std::function<bool()>& cancelled,
                       const std::set<std::string>& roleBodies = {}, const std::string& previous = {});
 
+    // Consume the previous eligible request once, even on a private or skipped turn.
+    std::string takePrevious(const std::vector<Message>& history);
     void warnInactive(const std::string& why);
     const SkillMatchSettings settings = SkillMatchSettings::read();
 
 private:
     std::string url_, model_;
+    std::string previousRequest_;
     std::map<std::string, std::vector<float>> descriptions_;
     std::chrono::steady_clock::time_point retryAfter_{};
     bool warnedInactive_ = false;

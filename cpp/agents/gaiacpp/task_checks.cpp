@@ -199,6 +199,34 @@ std::string displacedReturn(const std::string& before, const std::string& change
     return deeperReturn ? last : std::string{};
 }
 
+// A return moved into a branch may be an intentional repair when the
+// following code handles its other path. Only insist on a different edit
+// if the complete read shows this really is the last statement.
+std::optional<bool> exitAfterEdit(const std::string& source, const std::string& before, size_t depth) {
+    const auto at = source.find(before);
+    if (at == std::string::npos || (at && source[at - 1] != '\n') ||
+        source.find(before, at + 1) != std::string::npos) return {};
+    size_t end = at + before.size();
+    if (before.back() != '\n') {
+        const auto tail = source.find_first_not_of(" \t\r", end);
+        if (tail == std::string::npos) return false;
+        if (source[tail] != '\n' && source[tail] != '#') return {};
+        end = source.find('\n', tail);
+        if (end == std::string::npos) return false;
+    }
+    std::istringstream lines(source.substr(end));
+    std::string line;
+    while (std::getline(lines, line)) {
+        const auto pos = line.find_first_not_of(" \t\r");
+        if (pos == std::string::npos || line[pos] == '#') continue;
+        if (pos == 0) return false;
+        static const std::regex exitStatement(R"(^[ \t]*(?:return|raise)\b)");
+        if (pos <= depth && std::regex_search(line, exitStatement)) return true;
+        return {};
+    }
+    return false;
+}
+
 // A fix at the last return can accidentally append a second copy of
 // the branch immediately above it. Require both an identical condition
 // and a repeated call, with no intervening statement at this level.
@@ -276,6 +304,8 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
     if (!fileWrite && !std::regex_search(request, indentation) && !std::regex_search(request, literal)) {
         const auto displaced = displacedReturn(before, change);
         if (!displaced.empty() && asksForTestRepair(request)) {
+            const auto fallback = exitAfterEdit(source, before, displaced.find_first_not_of(" \t"));
+            if (fallback.value_or(repeated)) return {};
             std::string hint = repeated ? "The same edit still loses the outer return. " : "";
             hint += "The last return moved to a deeper indentation. Skipping the branch could now return None. "
                     "Keep the return at the original indentation and check both paths.";

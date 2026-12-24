@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include <gaia/agent_events.h>
+#include <gaia/context_eviction.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/local_only.h>
 
@@ -214,10 +215,33 @@ void SkillSuggester::warnInactive(const std::string& why) {
     }
 }
 
+std::string SkillSuggester::takePrevious(const std::vector<Message>& history) {
+    std::string request;
+    request.swap(previousRequest_);
+    if (request.empty()) return {};
+    // History may have been cleared, replaced, or extended by synthetic
+    // instructions. Use it only to check continuity. It also contains piped
+    // data and memory context, which must never enter the embedding query.
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        if (it->role != MessageRole::USER || isToolResultMessage(*it)) continue;
+        // Native history flattens text parts with newlines. The original
+        // request joins them with spaces. A restored multipart history does
+        // not belong to this turn.
+        if (it->parts || it->content.size() < request.size()) break;
+        const auto same = [](char typed, char stored) {
+            return typed == stored || (typed == ' ' && stored == '\n');
+        };
+        if (std::equal(request.begin(), request.end(), it->content.begin(), same)) return request;
+        break;
+    }
+    return {};
+}
+
 std::string SkillSuggester::match(const std::string& request, SkillLibrary& library, const AgentConfig& cfg,
                                   const std::string& model, bool fullAccess, bool memoryAvailable,
                                   const std::function<bool()>& cancelled,
                                   const std::set<std::string>& roleBodies, const std::string& previous) {
+    previousRequest_.clear();
     const bool filter = settings.dynamic && !roleBodies.empty();
     if ((!settings.enabled && !filter) || !memoryAvailable || !isLoopbackUrl(cfg.baseUrl)) {
         warnInactive(!settings.discovery ? "skill discovery disabled or fast mode enabled." :
@@ -285,6 +309,9 @@ std::string SkillSuggester::match(const std::string& request, SkillLibrary& libr
         }
         descriptions_.swap(cache);
         library.deferBodies(deferred);
+        // Long requests are already self-contained and may be clipped by
+        // textForChecks. Retain only a short, unaugmented topic for one turn.
+        if (filter && request.size() <= 4096) previousRequest_ = request;
         if (!suggest) return {};
         auto thresholds = settings;
         if (settings.autoload && !modelIdsMatch(selected, "user.embeddinggemma-300m-GGUF")) {

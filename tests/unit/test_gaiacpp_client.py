@@ -484,6 +484,16 @@ def test_sdk_rejects_a_stream_without_a_terminal_event(monkeypatch, events):
         agent.process_query("hello")
 
 
+def test_role_filters_leave_existing_positional_config_arguments_in_place():
+    from inspect import signature
+
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    names = list(signature(GaiaAgentConfig).parameters)
+    assert names[names.index("dynamic_tools") + 1] == "skill_discovery"
+    assert names.index("developer_mode") < names.index("dynamic_skills")
+
+
 def test_loaded_skill_filter_is_configured_on_the_sidecar_only(monkeypatch):
     from gaia.gaiacpp_client import GaiaAgentConfig
 

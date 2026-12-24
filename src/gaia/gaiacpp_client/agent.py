@@ -85,8 +85,6 @@ class GaiaAgentConfig:
     memory_incognito: bool = False
     chunk_overlap: Optional[int] = None
     dynamic_tools: Optional[bool] = None
-    dynamic_skills: Optional[bool] = None
-    dynamic_skills_threshold: Optional[float] = None
     skill_discovery: Optional[bool] = None
     skill_suggestions: Optional[bool] = None
     skill_autoload: Optional[bool] = None
@@ -110,6 +108,8 @@ class GaiaAgentConfig:
     enable_audio_generation_tools: bool = True
     step_list: bool = True
     developer_mode: Optional[bool] = None
+    dynamic_skills: Optional[bool] = None
+    dynamic_skills_threshold: Optional[float] = None
 
     def __post_init__(self) -> None:
         self._validate_options()
