@@ -2578,6 +2578,17 @@ int main(int argc, char** argv) {
                            "server --base-url names, which is sent as 'Authorization: Bearer <key>'");
             }
             gaia::SidecarOptions so;
+            if (!cli.nativeTools.empty()) {
+                try {
+                    so.nativeToolCalls = gaia::nativeToolCallsFromString(cli.nativeTools);
+                } catch (const std::exception& e) {
+                    usageError(std::string("--native-tools: ") + e.what());
+                }
+            }
+            if (const std::string v = gaia::getEnvVar("GAIA_RESEND_REASONING"); !v.empty()) {
+                if (v != "0" && v != "1") usageError("GAIA_RESEND_REASONING needs 0 or 1, got '" + v + "'");
+                so.resendReasoning = v == "1";
+            }
             so.host = cli.host;
             so.port = cli.port;
             so.baseUrl = cli.baseUrl;

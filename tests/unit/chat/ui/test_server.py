@@ -329,11 +329,11 @@ class TestSystemStatus:
 
         health_data = {
             "status": "ok",
-            "model_loaded": "fireworks.deepseek-v4p1-flash",
+            "model_loaded": "fireworks.deepseek-v4p1-flash-1214",
             "version": "2026.39.1",
             "all_models_loaded": [
                 {
-                    "model_name": "fireworks.deepseek-v4p1-flash",
+                    "model_name": "fireworks.deepseek-v4p1-flash-1214",
                     "recipe": "cloud",
                     "device": "none",
                     "recipe_options": {"ctx_size": 4096},
@@ -352,7 +352,7 @@ class TestSystemStatus:
         mock_httpx_cls.return_value = mock_client
 
         data = client.get("/api/system/status").json()
-        assert data["model_loaded"] == "fireworks.deepseek-v4p1-flash"
+        assert data["model_loaded"] == "fireworks.deepseek-v4p1-flash-1214"
         assert data["model_context_size"] is None
         assert data["context_size_sufficient"] is True
 
@@ -1175,7 +1175,7 @@ class TestCustomModelIsTheChosenModel:
 
         GaiaConfig.save_keys(
             {
-                "last_model": "fireworks.deepseek-v4p1-flash",
+                "last_model": "fireworks.deepseek-v4p1-flash-1214",
                 "last_provider": "fireworks",
             }
         )
@@ -1363,7 +1363,7 @@ class TestDeveloperModeSetting:
         assert data["developer_mode"] is False
         assert data["developer_mode_locked"] is False
         assert data["developer_mode_recommended_model"] == (
-            "fireworks.deepseek-v4p1-flash"
+            "fireworks.deepseek-v4p1-flash-1214"
         )
 
     def test_turning_it_on_saves_it_and_restarts_the_idle_agent(self, client, stopped):
@@ -1417,8 +1417,8 @@ class TestDeveloperModeSetting:
 
     def test_gaia_fixes_on_the_recommended_model_until_one_is_chosen(self, client):
         data = client.get("/api/settings").json()
-        assert data["developer_coder_model"] == "fireworks.deepseek-v4p1-flash"
-        assert data["developer_coder_models"] == ["fireworks.deepseek-v4p1-flash"]
+        assert data["developer_coder_model"] == "fireworks.deepseek-v4p1-flash-1214"
+        assert data["developer_coder_models"] == ["fireworks.deepseek-v4p1-flash-1214"]
 
     def test_a_coder_model_without_an_eval_result_is_refused(self, client):
         from gaia.config import GaiaConfig
@@ -1427,7 +1427,7 @@ class TestDeveloperModeSetting:
             "/api/settings", json={"developer_coder_model": "Gemma-4-E4B-it-GGUF"}
         )
         assert put.status_code == 422
-        assert "fireworks.deepseek-v4p1-flash" in put.json()["detail"]
+        assert "fireworks.deepseek-v4p1-flash-1214" in put.json()["detail"]
         assert GaiaConfig.load().developer_coder_model is None
 
     def test_a_proven_coder_model_is_saved(self, client):
@@ -1435,10 +1435,10 @@ class TestDeveloperModeSetting:
 
         client.put(
             "/api/settings",
-            json={"developer_coder_model": "fireworks.deepseek-v4p1-flash"},
+            json={"developer_coder_model": "fireworks.deepseek-v4p1-flash-1214"},
         )
         assert GaiaConfig.load().developer_coder_model == (
-            "fireworks.deepseek-v4p1-flash"
+            "fireworks.deepseek-v4p1-flash-1214"
         )
 
     def test_the_feature_tier_follows_the_model_until_one_is_forced(self, client):
@@ -1529,7 +1529,7 @@ class TestDeveloperModeSetting:
     def test_it_runs_on_deepseek_from_fireworks(self, client, stopped):
         from gaia.config import GaiaConfig
 
-        GaiaConfig.save_key("default_model", "fireworks.deepseek-v4p1-flash")
+        GaiaConfig.save_key("default_model", "fireworks.deepseek-v4p1-flash-1214")
         data = client.put("/api/settings", json={"developer_mode": True}).json()
         assert data["developer_mode_blocked_by"] == ""
 
@@ -1538,7 +1538,7 @@ class TestDeveloperModeSetting:
 
         GaiaConfig.save_keys(
             {
-                "default_model": "fireworks.deepseek-v4p1-flash",
+                "default_model": "fireworks.deepseek-v4p1-flash-1214",
                 "flagship_agent": "gaiacpp",
                 "developer_mode": True,
             }
@@ -2402,7 +2402,7 @@ class TestExportEndpoint:
 
     def test_export_reads_like_a_document_not_a_database_dump(self, client, db):
         sid = client.post(
-            "/api/sessions", json={"model": "fireworks.deepseek-v4p1-flash"}
+            "/api/sessions", json={"model": "fireworks.deepseek-v4p1-flash-1214"}
         ).json()["id"]
         db.add_message(
             sid,
@@ -2415,7 +2415,7 @@ class TestExportEndpoint:
             sid,
             "assistant",
             "Red.",
-            inference_stats={"model": "fireworks.deepseek-v4p1-flash"},
+            inference_stats={"model": "fireworks.deepseek-v4p1-flash-1214"},
         )
 
         content = client.get(f"/api/sessions/{sid}/export").json()["content"]
@@ -2424,8 +2424,8 @@ class TestExportEndpoint:
         assert re.search(
             r"\*Created: [A-Z][a-z]+ \d{1,2}, \d{4}, \d{1,2}:\d{2} [AP]M\*", content
         )
-        assert "*Model: deepseek-v4p1-flash*" in content
-        assert "**Assistant (deepseek-v4p1-flash):**" in content
+        assert "*Model: deepseek-v4p1-flash-1214*" in content
+        assert "**Assistant (deepseek-v4p1-flash-1214):**" in content
         assert "fireworks." not in content
         assert "/api/files/uploads" not in content
         assert "a23f365ad6b1" not in content
