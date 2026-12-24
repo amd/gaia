@@ -32,6 +32,7 @@
     ],
   };
 
+  const FADE_MS = 200;
   const reducedMotion =
     typeof window !== "undefined" &&
     typeof window.matchMedia === "function" &&
@@ -375,6 +376,7 @@
   let eyesAnim = null;
   let eyesStartedAt = 0;
   let eyesFrame = 0;
+  let fadeTimer = null;
 
   function setEyesCell(cell) {
     if (!eyesEl) return;
@@ -614,7 +616,14 @@
     ring.classList.remove("visible");
     ripple.classList.remove("active");
     if (rippleInner) rippleInner.classList.remove("active");
+    clearTimeout(fadeTimer);
     if (immediate) host.style.display = "none";
+    else {
+      // Looping animations keep the page drawing even at opacity 0, so drop the box after the fade.
+      fadeTimer = setTimeout(() => {
+        if (!shown) host.style.display = "none";
+      }, FADE_MS);
+    }
     return true;
   }
 
