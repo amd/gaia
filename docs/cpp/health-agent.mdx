@@ -140,3 +140,4 @@ The agent subclasses `gaia::Agent` and connects to the Windows MCP server at con
 
 <Note>
 `mcp_windows_PowerShell` runs PowerShell, so the framework asks for confirmation before each call — MCP tools are [CONFIRM-gated](/cpp/security#mcp-tools-are-confirm-gated-by-default) unless the server proves them read-only. Choose **[2] Always allow** to approve that connector tool for this chat; it is kept in memory for the session, never saved for every chat, since the same tool can do something different on its next call.
+</Note>
