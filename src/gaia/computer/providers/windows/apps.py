@@ -47,6 +47,7 @@ from gaia.computer.model import (
     split_address,
 )
 from gaia.computer.providers.windows import app_launch, libreoffice
+from gaia.computer.providers.windows._com import ComThread
 from gaia.computer.providers.windows.windows import add_hint
 from gaia.home import gaia_home
 from gaia.logger import get_logger
@@ -59,6 +60,9 @@ STALE_SECONDS = 24 * 3600
 #: Coalesce spelling retries and the engine's per-word searches after a miss.
 MISS_REFRESH_SECONDS = 5.0
 INDEX_BUILD_TIMEOUT = 60.0
+# Shell extensions can stall. Keep inventory off the UI Automation apartment,
+# with a single lazy worker even after an operation outlives its timeout.
+_INVENTORY = ComThread("gaia-start-menu", single_flight=True)
 LAUNCH_TIMEOUT = 20.0
 QUIT_TIMEOUT = 10.0
 FORCE_QUIT_TIMEOUT = 5.0
@@ -501,18 +505,14 @@ def _shell_rows(shell):
 
 def _read_start_apps() -> List[Dict[str, Any]]:
     """Read AppsFolder without a PowerShell process or a cross-thread COM proxy."""
-    from gaia.computer.providers.windows._com import ComThread
 
     def read():
         from comtypes.client import CreateObject
 
         return _shell_rows(CreateObject("Shell.Application", dynamic=True))
 
-    # Shell extensions can stall. Keep a refresh off the UI Automation
-    # apartment and release its thread after the scan, including on failure.
-    shell = ComThread("gaia-start-menu")
     try:
-        return shell.call(read, timeout=INDEX_BUILD_TIMEOUT)
+        return _INVENTORY.call(read, timeout=INDEX_BUILD_TIMEOUT)
     except ComputerError:
         raise
     except Exception as exc:
@@ -520,8 +520,6 @@ def _read_start_apps() -> List[Dict[str, Any]]:
         raise ComputerError(
             f"Windows could not read the installed apps ({type(exc).__name__})."
         ) from exc
-    finally:
-        shell.close()
 
 
 def build_rows(raw: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:

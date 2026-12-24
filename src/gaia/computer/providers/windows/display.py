@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from gaia.computer.errors import ComputerError, NotFound, NotSupported
@@ -44,6 +44,9 @@ EDD_GET_DEVICE_INTERFACE_NAME = 1
 _PER_MONITOR_V2 = -4
 #: How long a monitor's brightness support is trusted before asking again.
 SUPPORT_TTL = 60.0
+# One DDC round trip can take 60 ms. Let discovery and the immediate display
+# summary share the probe, without delaying live property reads or verification.
+DDC_SUMMARY_TTL = 0.100
 DDC_TIMEOUT = 5.0
 WMI_TIMEOUT = 5.0
 QDC_ONLY_ACTIVE_PATHS = 0x2
@@ -394,12 +397,30 @@ class DdcBrightness(Brightness):
     """An external monitor that answers DDC/CI."""
 
     handle: int
+    _sample: Optional[Tuple[float, int]] = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _lock: threading.RLock = field(
+        default_factory=threading.RLock, init=False, repr=False, compare=False
+    )
+
+    def summary(self) -> int:
+        with self._lock:
+            if self._sample is not None:
+                at, value = self._sample
+                if time.monotonic() - at < DDC_SUMMARY_TTL:
+                    return value
+            return self.read()
 
     def read(self) -> int:
         def work() -> int:
             return to_percent(*_with_physical(self.handle, _ddc_range))
 
-        return timed_call(work, "reading the monitor's brightness", DDC_TIMEOUT)
+        with self._lock:
+            self._sample = None
+            value = timed_call(work, "reading the monitor's brightness", DDC_TIMEOUT)
+            self._sample = time.monotonic(), value
+            return value
 
     def write(self, percent: int) -> int:
         def work() -> int:
@@ -415,7 +436,10 @@ class DdcBrightness(Brightness):
 
             return _with_physical(self.handle, apply)
 
-        return timed_call(work, "changing the monitor's brightness", DDC_TIMEOUT)
+        with self._lock:
+            # A refused or timed-out write can still change the monitor later.
+            self._sample = None
+            return timed_call(work, "changing the monitor's brightness", DDC_TIMEOUT)
 
 
 def _wmi_rows(query: str) -> List[Any]:
@@ -495,7 +519,9 @@ class DisplayProvider(Provider):
     def __init__(self) -> None:
         self._lock = threading.Lock()
         #: Per monitor: when checked, how to drive it (or None), and why not.
-        self._support: Dict[str, Tuple[float, Optional[Brightness], str]] = {}
+        self._support: Dict[
+            Tuple[str, int, bool], Tuple[float, Optional[Brightness], str]
+        ] = {}
 
     def available(self) -> bool:
         if sys.platform != "win32":
@@ -506,7 +532,7 @@ class DisplayProvider(Provider):
 
     def _support_of(self, display: Display) -> Tuple[Optional[Brightness], str]:
         """How to drive the display's brightness, or None and why not."""
-        key = display.interface or display.device
+        key = (display.interface or display.device, display.handle, display.built_in)
         with self._lock:
             cached = self._support.get(key)
         if cached and time.monotonic() - cached[0] < SUPPORT_TTL:
@@ -559,7 +585,11 @@ class DisplayProvider(Provider):
         properties = self._mode(display)
         brightness, note = self._support_of(display)
         if brightness is not None:
-            properties["brightness"] = brightness.read()
+            properties["brightness"] = (
+                brightness.summary()
+                if isinstance(brightness, DdcBrightness)
+                else brightness.read()
+            )
         return Resource(
             address=f"display:{display.number}",
             name=display.name,

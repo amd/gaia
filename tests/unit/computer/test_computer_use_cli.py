@@ -45,6 +45,7 @@ def fake_store(monkeypatch):
     # The suite itself may run inside GAIA: each test says who started the command.
     monkeypatch.delenv(origin.AGENT_SHELL_ENV, raising=False)
     monkeypatch.setattr(origin, "read_chain", lambda: OWN_TERMINAL)
+    monkeypatch.setattr(origin, "read_job_starters", lambda: [])
     return FakeStore
 
 
@@ -166,6 +167,7 @@ def test_enable_refuses_with_the_agent_shell_marker(monkeypatch, capsys):
         Process("gaiacpp.exe", None),
         Process("gaia-agent.exe", ["gaia-agent.exe"]),
         Process("GAIA Agent UI.exe", None),
+        Process("gaia-ui.exe", None),
         Process("gaia-cli.exe", ["gaia-cli.exe"]),
         Process("gaia.exe", ["gaia.exe", "chat", "--ui"]),
         Process("python.exe", ["python.exe", "-m", "gaia.ui.server"]),
@@ -235,3 +237,180 @@ def test_turning_it_off_works_from_inside_gaia(monkeypatch):
 def test_the_real_chain_reads_on_this_machine():
     chain = origin.read_chain()
     assert chain and all(process.name for process in chain)
+
+
+ENABLE = ["computer-use", "enable", "--level", "apps"]
+EXPLORER = Process("explorer.exe", None)
+PWSH = Process("pwsh.exe", ["pwsh.exe"])
+VENV = r"C:\work\.venv\Scripts"
+
+# Every way a person runs the command on Windows: none may be refused.
+PERSON_STARTS = {
+    "the installed gaia.exe, typed in PowerShell": [PWSH, EXPLORER],
+    "pip's gaia.exe, which starts Python": [
+        Process("gaia.exe", ["gaia"] + ENABLE),
+        PWSH,
+        Process("WindowsTerminal.exe", None),
+        EXPLORER,
+    ],
+    "pip's gaia.exe in a virtual environment": [
+        Process("python.exe", [VENV + r"\python.exe", VENV + r"\gaia.exe"] + ENABLE),
+        Process("gaia.exe", [VENV + r"\gaia.exe"] + ENABLE),
+        Process("cmd.exe", ["cmd.exe"]),
+        EXPLORER,
+    ],
+    "python -m gaia.cli in a virtual environment": [
+        Process("python.exe", ["python", "-m", "gaia.cli"] + ENABLE),
+        PWSH,
+        EXPLORER,
+    ],
+    "the py launcher": [
+        Process("py.exe", ["py", "-m", "gaia.cli"] + ENABLE),
+        PWSH,
+        EXPLORER,
+    ],
+    "uv run": [
+        Process("python.exe", [VENV + r"\python.exe", VENV + r"\gaia.exe"] + ENABLE),
+        Process("gaia.exe", ["gaia"] + ENABLE),
+        Process("uv.exe", ["uv", "run", "gaia"] + ENABLE),
+        PWSH,
+        EXPLORER,
+    ],
+    "VS Code's terminal": [
+        Process("gaia.exe", ["gaia"] + ENABLE),
+        PWSH,
+        Process("Code.exe", None),
+        Process("Code.exe", None),
+        EXPLORER,
+    ],
+    "another Electron app's terminal": [
+        PWSH,
+        Process("electron.exe", [r"C:\apps\hyper\electron.exe", "."]),
+        EXPLORER,
+    ],
+    "a shell a Python script opened": [
+        PWSH,
+        Process("python.exe", ["python.exe", r"tools\shell.py"]),
+        EXPLORER,
+    ],
+}
+
+# The same commands once GAIA is what started them.
+GAIA_STARTS = {
+    "the desktop app's terminal panel": [
+        Process("gaia.exe", ["gaia"] + ENABLE),
+        PWSH,
+        Process("gaia-ui.exe", None),
+        EXPLORER,
+    ],
+    "the desktop app's dev build": [
+        PWSH,
+        Process(
+            "electron.exe",
+            [
+                r"C:\src\gaia\src\gaia\apps\webui\node_modules\electron\dist\electron.exe",
+                ".",
+            ],
+        ),
+        EXPLORER,
+    ],
+    "the native agent's shell": [
+        Process("python.exe", [VENV + r"\python.exe", VENV + r"\gaia.exe"] + ENABLE),
+        Process("gaia.exe", ["gaia"] + ENABLE),
+        Process("bash.exe", ["bash", "-c", "gaia computer-use enable --level apps"]),
+        Process("gaiacpp.exe", None),
+        Process("gaia-cli.exe", ["gaia-cli.exe"]),
+        PWSH,
+    ],
+    "the Agent UI backend's shell": [
+        Process("gaia.exe", ["gaia"] + ENABLE),
+        Process("cmd.exe", ["cmd.exe", "/c", "gaia computer-use enable --level apps"]),
+        Process("python.exe", ["python.exe", "-m", "gaia.ui.server"]),
+        PWSH,
+    ],
+    "a shell under gaia chat": [
+        Process("cmd.exe", ["cmd.exe"]),
+        Process("python.exe", [VENV + r"\python.exe", VENV + r"\gaia.exe", "chat"]),
+        Process("gaia.exe", ["gaia", "chat"]),
+        PWSH,
+    ],
+    "the terminal app's own shell": [
+        Process("cmd.exe", ["cmd.exe"]),
+        Process("gaia-cli.exe", ["gaia-cli.exe"]),
+        PWSH,
+    ],
+    "an Electron that hides its path": [PWSH, Process("electron.exe", None), EXPLORER],
+}
+
+
+@pytest.mark.parametrize("name", sorted(PERSON_STARTS))
+def test_every_way_a_person_runs_the_command_may_turn_it_on(monkeypatch, name):
+    monkeypatch.setattr(sys, "argv", ["gaia"] + ENABLE)
+    monkeypatch.setattr(origin, "read_chain", lambda: PERSON_STARTS[name])
+    assert origin.started_inside_gaia() is None
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p: "enable")
+    assert computer_use_cli.handle(_args("enable", "apps")) == 0
+    assert FakeStore.saved == [Level.APPS]
+
+
+@pytest.mark.parametrize("name", sorted(GAIA_STARTS))
+def test_the_same_command_started_by_gaia_is_refused(monkeypatch, capsys, name):
+    monkeypatch.setattr(sys, "argv", ["gaia"] + ENABLE)
+    monkeypatch.setattr(origin, "read_chain", lambda: GAIA_STARTS[name])
+    _refused_enable(monkeypatch, capsys)
+
+
+def test_gaia_having_started_the_job_refuses_even_when_the_chain_was_cut(
+    monkeypatch, capsys
+):
+    # Git Bash can leave a command with no parent above its shell.
+    monkeypatch.setattr(origin, "read_chain", lambda: [Process("bash.exe", ["bash"])])
+    monkeypatch.setattr(
+        origin, "read_job_starters", lambda: [Process("gaiacpp.exe", None)]
+    )
+    assert "gaiacpp.exe" in _refused_enable(monkeypatch, capsys)
+
+
+def test_a_job_someone_else_started_does_not_refuse(monkeypatch):
+    starters = [Process("svchost.exe", None), Process("explorer.exe", None)]
+    monkeypatch.setattr(origin, "read_job_starters", lambda: starters)
+    assert origin.started_inside_gaia() is None
+
+
+def test_a_virtual_environments_own_job_is_not_gaia_starting_it(monkeypatch):
+    # A venv's python.exe runs the real one in a job, with the same arguments.
+    launcher = Process("python.exe", ["python", "-m", "gaia.cli"] + ENABLE)
+    monkeypatch.setattr(sys, "argv", ["cli.py"] + ENABLE)
+    monkeypatch.setattr(origin, "read_chain", lambda: [launcher] + OWN_TERMINAL)
+    monkeypatch.setattr(origin, "read_job_starters", lambda: [launcher])
+    assert origin.started_inside_gaia() is None
+
+
+def test_a_job_that_cannot_be_read_refuses(monkeypatch, capsys):
+    def unreadable():
+        raise OSError("QueryInformationJobObject failed")
+
+    monkeypatch.setattr(origin, "read_job_starters", unreadable)
+    assert "QueryInformationJobObject" in _refused_enable(monkeypatch, capsys)
+
+
+PS_TABLE = """\
+      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND
+    24485   24482   24482      23232  ?         197609 15:39:26 /usr/bin/bash
+S   24509   24485   24482      54676  pty0      197609 15:39:49 /usr/bin/ps
+    24482       1   24482      32144  ?         197609 15:39:26 /usr/bin/bash
+"""
+
+
+def test_git_bashs_own_list_says_who_started_a_shell_windows_lost_track_of():
+    assert origin.msys_parent(PS_TABLE, 23232) == 32144
+    assert origin.msys_parent(PS_TABLE, 54676) == 23232
+    # The first shell has no one above it in that list.
+    assert origin.msys_parent(PS_TABLE, 32144) is None
+    with pytest.raises(LookupError):
+        origin.msys_parent(PS_TABLE, 999)
+
+
+def test_the_real_job_reads_on_this_machine():
+    assert all(process.name for process in origin.read_job_starters())

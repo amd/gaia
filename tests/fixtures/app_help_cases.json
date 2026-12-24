@@ -369,9 +369,11 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything",
-            "where": [],
-            "text_bytes": 1522
+            "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
+            "where": [
+              "Settings › Abilities › Skills"
+            ],
+            "text_bytes": 1576
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -471,7 +473,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
             "where": [],
-            "text_bytes": 1454
+            "text_bytes": 1511
           },
           {
             "app": "GAIA terminal app",
@@ -840,15 +842,15 @@
         "sections": [
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › Installing",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything › When the step is not shown",
             "where": [],
-            "text_bytes": 1484
+            "text_bytes": 405
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 3. Chat",
+            "title": "Terminal UI › Installing",
             "where": [],
-            "text_bytes": 927
+            "text_bytes": 1484
           },
           {
             "app": "GAIA terminal app",
@@ -1049,8 +1051,10 @@
           {
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
-            "where": [],
-            "text_bytes": 1454
+            "where": [
+              "Settings › Abilities › Skills"
+            ],
+            "text_bytes": 1576
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -1234,15 +1238,15 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Choose your models",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything",
             "where": [],
-            "text_bytes": 914
+            "text_bytes": 439
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 3. Chat",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Choose your models",
             "where": [],
-            "text_bytes": 927
+            "text_bytes": 914
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

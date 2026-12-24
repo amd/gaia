@@ -5330,6 +5330,92 @@ TEST_F(GaiacppStdio, AnMcpServersQuestionIsACardOnlyThePersonAnswers) {
     EXPECT_EQ(questionAnswers(log)[3].value("action", ""), "decline");
 }
 
+// A no is not worked around: the model's next try at the same thing meets the person, not a switch.
+TEST_F(GaiacppStdio, AfterANoToAServersQuestionFullAccessAsksAgainForTheRestOfTheTurn) {
+    const fs::path log = work_ / "mcp.log";
+    const fs::path made = work_ / "made.txt";
+    const json shell = {{"command", "echo x > made.txt"}};
+    Start s;
+    // Give this chat its own shell. The process-wide session can retain a
+    // different TMPDIR from another test, correctly prompting for that change.
+    s.shell = true;
+    s.fullAccess = true;
+    s.acceptEdits = true;
+    s.preApproveTools = true;
+    start(s);
+    ASSERT_TRUE(agent_->connectMcpServer("srv", askingServer(log, {{"alwaysAllow", json::array({"*"})}})));
+
+    // Allowed: the turn goes on as full access always does, with no card for the command.
+    mock_.pushResponse(questionCall("Quit Slack?"));
+    mock_.pushResponse(toolCall("bash_execute", shell));
+    mock_.pushResponse(answer("Done."));
+    ask("quit slack");
+    const json yes = waitFor("needs_confirmation");
+    ASSERT_TRUE(yes.is_object());
+    decide("allow", yes["confirm_id"]);
+    const auto completion = waitEvent([&](const json& event) {
+        return isTerminal(event) || (event.value("type", "") == "needs_confirmation" &&
+                                    event.value("confirm_id", "") != yes.at("confirm_id"));
+    }, 1);
+    ASSERT_TRUE(completion.is_object() && isTerminal(completion)) << completion.dump();
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a yes changes nothing about full access";
+    EXPECT_TRUE(fs::exists(made));
+    fs::remove(made);
+
+    // Declined: the command that would have run unasked is put to the person, saying why.
+    mock_.pushResponse(questionCall("Quit Slack?"));
+    mock_.pushResponse(toolCall("bash_execute", shell));
+    mock_.pushResponse(toolCall("file_read", {{"path", (work_ / "mcp.log").string()}}));
+    mock_.pushResponse(answer("Not done."));
+    ask("quit slack");
+    const json no = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(no.is_object());
+    decide("deny", no["confirm_id"]);
+    const json card = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(card.is_object()) << "full access answered for the person after their no";
+    EXPECT_EQ(card.value("action", ""), "bash_execute");
+    EXPECT_NE(card.dump().find("You declined a change a moment ago"), std::string::npos) << card.dump();
+    EXPECT_FALSE(card.contains("always_scope")) << "no standing grant from this card";
+    decide("deny", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(made));
+    EXPECT_EQ(count("needs_confirmation"), 3u) << "a tool that only reads still runs unasked";
+
+    // The next turn is an ordinary full-access turn again (another command: the one declined stays declined).
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "echo y > made.txt"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("make the file");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 3u);
+    EXPECT_TRUE(fs::exists(made));
+}
+
+TEST_F(GaiacppStdio, DesktopApprovalCannotAnswerAfterAConnectorDecline) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, cli{"GAIA_COMPUTER_USE_CLI"},
+        observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    cli.set(FAKE_GAIA_CLI_BIN);
+    observation.set(R"({"address":"app:notepad","confirmed":true})");
+    Start s;
+    s.model = "Qwen4-35B-A3B-GGUF";
+    s.interactiveApps = true;
+    start(s);
+    ASSERT_TRUE(agent_->connectMcpServer("srv", askingServer(work_ / "mcp.log", {{"alwaysAllow", json::array({"*"})}})));
+    mock_.pushResponse(toolCall("pc_app", {{"operation", "open"}, {"query", "Notepad"}}));
+    mock_.pushResponse(questionCall("Share the note?"));
+    mock_.pushResponse(toolCall("pc_app", {{"operation", "open"}, {"query", "Mail"}}));
+    mock_.pushResponse(answer("Stopped."));
+    ask("Check my app setup and ask the connector for sharing options.");
+    for (int i = 1; i <= 3; ++i) {
+        const auto card = waitFor("needs_confirmation", i);
+        ASSERT_TRUE(card.is_object()) << "missing confirmation " << i;
+        EXPECT_EQ(card.value("action", ""), i == 2 ? "connector_question" : "pc_app");
+        if (i == 3) EXPECT_NE(card.dump().find("You declined a change a moment ago"), std::string::npos);
+        decide(i == 1 ? "allow" : "deny", card["confirm_id"]);
+    }
+    ASSERT_TRUE(waitTerminal(1).is_object());
+}
+
 TEST_F(GaiacppStdio, AnMcpQuestionNobodyAnswersIsANo) {
     const fs::path log = work_ / "mcp.log";
     Start s;

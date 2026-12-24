@@ -5,7 +5,7 @@
 
 Tool calls arrive on short-lived worker threads, but COM objects (audio
 endpoints, UI Automation elements) belong to the thread that created them.
-Every COM-backed provider runs its calls through one :class:`ComThread` so
+Each COM-backed provider runs its calls through a :class:`ComThread` so
 those objects are always used where they were made.
 """
 
@@ -28,7 +28,11 @@ DEFAULT_TIMEOUT = 15.0
 class ComThread:
     """Runs callables on a dedicated, COM-initialised thread."""
 
-    def __init__(self, name: str = "gaia-computer-com") -> None:
+    def __init__(
+        self, name: str = "gaia-computer-com", *, single_flight: bool = False
+    ) -> None:
+        self._single_flight = single_flight
+        self._pending: Optional[Future] = None
         self._name = name
         self._queue: "queue.Queue[Optional[tuple]]" = queue.Queue()
         self._thread: Optional[threading.Thread] = None
@@ -36,12 +40,26 @@ class ComThread:
 
     def _submit(self, fn: Callable[[], Any], future: Future) -> None:
         with self._lock:
+            # A timed-out COM call can still be running. Do not grow a queue
+            # or start replacement apartments behind a stalled shell extension.
+            if self._pending is not None and not self._pending.done():
+                raise ComputerError(
+                    "The previous Windows request is still running. Try again shortly."
+                )
             if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(
                     target=self._loop, args=(self._queue,), name=self._name, daemon=True
                 )
                 self._thread.start()
+            if self._single_flight:
+                self._pending = future
+                future.add_done_callback(self._finished)
             self._queue.put((fn, future))
+
+    def _finished(self, future: Future) -> None:
+        with self._lock:
+            if self._pending is future:
+                self._pending = None
 
     def _loop(self, jobs: queue.Queue) -> None:
         initialized = False
@@ -70,6 +88,9 @@ class ComThread:
                     BaseException
                 ) as e:  # noqa: BLE001 — handed to the caller's thread
                     future.set_exception(e)
+                finally:
+                    # Do not retain a private inventory while waiting for the next job.
+                    del item, fn, future
         finally:
             if initialized:
                 comtypes.CoUninitialize()
@@ -108,5 +129,5 @@ class ComThread:
             self._thread = None
 
 
-#: Shared by every COM-backed Windows provider.
+#: Shared by Windows providers except for the isolated app inventory.
 COM = ComThread()

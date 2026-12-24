@@ -53,3 +53,28 @@ func TestASwitchThatIsNotABoolIsAnErrorNotOn(t *testing.T) {
 		t.Fatalf("switches saved as a list were overwritten: %v", err)
 	}
 }
+
+func TestTheComputerUseOfferIsSeenOnlyOnceMarked(t *testing.T) {
+	useConfig(t, "")
+	if seen, err := ComputerUseOfferSeen(); err != nil || seen {
+		t.Fatalf("with no config: seen=%v err=%v", seen, err)
+	}
+	path := useConfig(t, `{"default_model":"x","harness_switches":{"computer_use":false}}`)
+	if seen, err := ComputerUseOfferSeen(); err != nil || seen {
+		t.Fatalf("before any launch showed it: seen=%v err=%v", seen, err)
+	}
+	if _, err := MarkComputerUseOfferSeen(); err != nil {
+		t.Fatal(err)
+	}
+	if seen, err := ComputerUseOfferSeen(); err != nil || !seen {
+		t.Fatalf("after marking: seen=%v err=%v", seen, err)
+	}
+	doc := readDoc(t, path)
+	if doc["default_model"] != "x" || doc["harness_switches"].(map[string]any)["computer_use"] != false {
+		t.Fatalf("marking did not keep config.json whole: %v", doc)
+	}
+	useConfig(t, `{not json`)
+	if seen, err := ComputerUseOfferSeen(); err == nil || seen {
+		t.Fatalf("an unreadable config read as seen=%v err=%v", seen, err)
+	}
+}

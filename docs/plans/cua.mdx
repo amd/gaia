@@ -42,8 +42,9 @@ and nine general `pc_` tools find, read and change any of them.
   needs a larger model.
 - **In the native agent.** `gaiacpp --computer-use` starts that server itself
   and offers its tools; the apps pass the flag when `harness_switches.computer_use`
-  is on. Its shell tool refuses commands that name the saved level's credential
-  or `computer-use enable`
+  is on. Its shell tool refuses commands that reach the saved level's credential
+  or `computer-use enable` however they are spelled, and what it starts carries
+  `GAIA_AGENT_SHELL=1`; a tripwire, not a sandbox
   ([how it is wired](/cpp/gaia-agent#computer-use)).
 
 ## Next

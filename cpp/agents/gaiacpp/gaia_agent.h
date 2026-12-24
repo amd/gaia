@@ -697,12 +697,15 @@ private:
     // from temporary verbs unlocked by inspecting a control.
     std::set<std::string> chatTools_;
     std::set<std::string> selectedTools_;
+    // Literal allow-list entries belong to the agent, not its conversation.
+    std::set<std::string> explicitlyListedTools_;
     std::set<std::string> deferredTools_;  // Search hits absent from this turn's native schemas.
     bool deferLocalSearchHits(json& result);
     void selectChatTools();
     json nativeToolSchemas() const override;
     const std::set<std::string>* nativeToolSelection() const override {
-        return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
+        return dynamicTools_ && tools().isEnabled("search_tools") && tools().isEnabled("call_tool")
+                   ? &selectedTools_ : nullptr;
     }
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
@@ -784,6 +787,7 @@ private:
     bool computerUseFitsModel() const;
     /// Starts, collects, offers or takes away the computer-use tools for the model this turn runs on.
     void applyComputerUseTier();
+    void syncComputerUseStatusTool();
     bool computerUseOffered() const;
     std::function<void()> resetDesktopWorker_;
     bool computerUseStarted_ = false;

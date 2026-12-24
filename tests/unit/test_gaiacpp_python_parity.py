@@ -26,6 +26,7 @@ from gaia.agents.base.memory_store import (
     CONFIDENCE_BUMP_PER_RECALL,
     MAX_FTS_QUERY_LENGTH,
 )
+from gaia.computer import names as computer_names
 from gaia.computer import store as computer_store
 from gaia.security import STARTUP_EXECUTION_FILE_NAMES
 from gaia.ui import whats_new
@@ -94,20 +95,79 @@ class Mirror:
     expected: Callable[[], Any]
 
 
-def _saved_level_pattern(body: str) -> str:
-    """The regex gaiacpp's three words make, as Python spells it."""
-    credential, command, verb = _strings(body)
-    return re.escape(credential) + "|" + command + r"\s+" + verb
+def _c_strings(body: str) -> tuple:
+    """Each C string literal in *body*, its escapes read, in order."""
+    return tuple(
+        s.encode("latin-1").decode("unicode_escape") for s in re.findall(_STRING, body)
+    )
+
+
+def _saved_level_words() -> tuple:
+    """Every word the Python shell guard matches on, in gaiacpp's order."""
+    s = computer_store
+    return (
+        s.KEYRING_SERVICE,
+        s.AGENT_SHELL_ENV.lower(),
+        *s._COMMAND_NAMES,
+        s._ENABLE,
+        s._ENABLE_START,
+        s._CLI_MODULE,
+        s._MAIN_MODULE,
+        s._PROGRAM,
+        s._PROGRAM_EXE,
+        s._SUBJECT,
+        s._SETTER,
+        *s._CODE_NAMES,
+        s._SLASH_COMMAND,
+        *s._DROPPED_PAIRS,
+        s._DROPPED_CHARS,
+        s._SPACES,
+        s._BUILT,
+        s._BEFORE_SLASH,
+        s._PATH_CHARS,
+    )
 
 
 MIRRORS = [
     Mirror(
-        "computer use: lines that name the saved level",
+        "computer use: the words the shell guard matches on",
         "cpp/src/security.cpp",
-        r"(const char kComputerUseCredential\[\].*?const char kComputerUseEnable\[\] = [^;]*;)",
-        _saved_level_pattern,
-        "gaia.computer.store._TOUCHES_LEVEL",
-        lambda: computer_store._TOUCHES_LEVEL.pattern,
+        r"// BEGIN saved-level words\n(.*?)// END saved-level words",
+        _c_strings,
+        "the guard's constants in gaia/computer/store.py",
+        _saved_level_words,
+    ),
+    Mirror(
+        "computer use: the built-in server's tool names",
+        "cpp/agents/gaiacpp/computer_use.cpp",
+        r"kTools\[\] = \{(.*?)\};",
+        string_tuple,
+        "gaia.computer.names.TOOL_NAMES and request_app_access",
+        lambda: computer_names.TOOL_NAMES + ("request_app_access",),
+    ),
+    Mirror(
+        "computer use: the built-in server's tools that only look",
+        "cpp/agents/gaiacpp/computer_use.cpp",
+        r"kReadTools\[\] = \{(.*?)\};",
+        string_set,
+        "gaia.computer.names.READ_ONLY_TOOLS",
+        lambda: computer_names.READ_ONLY_TOOLS,
+    ),
+    Mirror(
+        "computer use: what the shell guard says",
+        "cpp/src/security.cpp",
+        r"touchesSavedLevel\(command\) \?(" + _C_LITERALS + r")",
+        c_text,
+        "gaia.computer.store.SAVED_LEVEL_REFUSAL",
+        lambda: computer_store.SAVED_LEVEL_REFUSAL,
+    ),
+    Mirror(
+        "computer use: what the shell guard tells the model to do",
+        "cpp/agents/gaiacpp/gaia_agent.cpp",
+        r"kSavedLevelHint\[\] =(" + _C_LITERALS + r");",
+        c_text,
+        "gaia.computer.store.SAVED_LEVEL_HINT",
+        lambda: computer_store.SAVED_LEVEL_HINT,
     ),
     Mirror(
         "neutral programs",

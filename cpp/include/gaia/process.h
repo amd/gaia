@@ -84,6 +84,11 @@ private:
     const std::function<bool()>* previous_;
 };
 
+/// Set to "1" in every process started for the agent (ProcessRunner, ShellSession, an MCP stdio
+/// server), so a program can tell an agent started it. `env` with this name and an empty value
+/// leaves it out.
+inline constexpr char kAgentShellEnv[] = "GAIA_AGENT_SHELL";
+
 /// While one is alive, every process this thread starts through ProcessRunner or a
 /// ShellSession gets `vars` on top of its environment, whatever the call or an earlier
 /// command set for those names. A ShellSession never keeps them: a command can't export one
@@ -155,7 +160,8 @@ public:
     /// @param command         Shell command string to execute
     /// @param timeoutMs       Timeout in milliseconds (0 = no timeout, default 30000)
     /// @param cwd             Working directory (empty = inherit current)
-    /// @param env             Additional environment variables (merged with current). A name that is empty or holds
+    /// @param env             Additional environment variables (merged with current, over kAgentShellEnv=1).
+    ///                        A name that is empty or holds
     ///                        '=', or a NUL byte in a name or value, throws std::invalid_argument.
     /// @param maxOutputBytes  Maximum bytes to capture from the start of each stream (default 64 KB)
     /// @param maxTailBytes    Bytes to also keep from the end of a stream longer than that (default none).

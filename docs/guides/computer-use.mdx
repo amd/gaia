@@ -97,9 +97,10 @@ option, use a saved permission level. There are three levels.
     `/computer-use apps` says what the level allows, and `/computer-use confirm`
     then turns it on. `/computer-use off` turns it off, and `/computer-use help`
     says how it works.
-    First-run setup offers the same choice: on its last screen, press `c` to
-    see the levels, pick one and type `confirm`. Pressing Enter instead leaves
-    computer use off.
+    The first launch offers the same choice once, right after you pick a chat
+    model: press `c` to see the levels, pick one and type `confirm`. Pressing
+    Enter or Esc instead leaves computer use off and opens chat. `/setup`
+    offers it again on its last screen.
   </Tab>
   <Tab title="Command line">
     ```bash
@@ -146,7 +147,8 @@ Turning it on is always your own act, and GAIA has no way to do it for itself:
 
   GAIA tells its own commands apart two ways: it marks everything its agent
   starts with `GAIA_AGENT_SHELL=1`, and it looks at which programs started the
-  command, all the way up.
+  command, all the way up. Your own terminal, outside GAIA, is not refused, whether it is
+  Windows Terminal, PowerShell, Git Bash or the terminal in your editor.
 </Accordion>
 
 The level is kept in your operating system's credential store, not in a GAIA
@@ -191,8 +193,11 @@ The system tools use these approval rules.
   it asks for that app by name, with the same kind of card that only you answer.
   The permission ends with the chat.
 
-The chat's shell tool refuses any command that would turn computer use on or
-write its saved level, in every permission mode.
+The chat's shell tool refuses a command that would turn computer use on or
+write its saved level, in every permission mode. This stops the assistant's
+direct attempts; it is not a sandbox, and code you let run as you can still
+write your own credential store. To keep computer use off whatever is saved,
+set `GAIA_COMPUTER_USE=off`.
 
 The first message of a chat can take a few seconds longer while the tools
 start.
@@ -275,11 +280,16 @@ Over MCP:
   never raises it, and there is no tool to ask for it.
 - When computer use is off, the server answers the client's first request with
   an error that says so, then exits, so the client can show the reason.
+- A search that matches nothing lists the names there are to pick from, and
+  after several empty searches in a row the assistant is told to stop and ask you.
 - `request_app_access` asks you to allow one app; the permission ends when the
   server stops.
 - Anything that always asks you is confirmed through the client (MCP
   elicitation). A client that cannot ask is refused. The client relays your
   answer, so connect only clients you trust to put the question to you.
+- When you say no, the assistant is told the change was not made and not to
+  reach it another way. In a GAIA chat, anything else it tries that turn asks
+  you first, whatever permission mode is on.
 - `pc_look` has no vision model; read a window's controls as text with
   `pc_find` instead.
 

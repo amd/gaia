@@ -604,6 +604,8 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
             ? args["command"].get<std::string>()
             : "";
     const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
+    // After a no to a server's question, no switch answers for the person.
+    const bool personOnly = agent_.toolRegistry().askingPersonOnly();
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
@@ -613,15 +615,15 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
         if (fullAccess_ && !pathAccess && !agent_.fileCard().outside && !needsPersonToApprove(tool) &&
-            unchecked.empty()) {
+            unchecked.empty() && !personOnly) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
-        if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+        if (acceptEdits_ && acceptable && !personOnly) return ToolConfirmResult::ALLOW_ONCE;
         if (cancelled_ || inputClosed_ || hostGone_) {
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
             return ToolConfirmResult::UNATTENDED;
         }
-        if (tool == "pc_app" && desktopDecision_) return *desktopDecision_;
+        if (tool == "pc_app" && !personOnly && desktopDecision_) return *desktopDecision_;
         ++openCards_;
         answered_.clear();
     }
@@ -630,7 +632,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     const ToolConfirmResult result = ask();
     std::lock_guard<std::mutex> lock(mutex_);
     --openCards_;
-    if (tool == "pc_app" && result != ToolConfirmResult::ALWAYS_ALLOW) desktopDecision_ = result;
+    if (tool == "pc_app" && !personOnly && result != ToolConfirmResult::ALWAYS_ALLOW) desktopDecision_ = result;
     if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess && agent_.fileCard().grant.empty()) {
         note("'always' was not offered for " + tool + ": allowed this one call");
     } else if (result == ToolConfirmResult::UNATTENDED) {

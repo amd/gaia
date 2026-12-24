@@ -18,9 +18,9 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from gaia.computer.errors import NotFound, NotSupported
+from gaia.computer.errors import MUTE_NOT_VOLUME, NotFound, NotSupported
 from gaia.computer.model import (
     ActionSpec,
     Level,
@@ -200,6 +200,27 @@ def load_state(path: Path) -> Dict[str, Any]:
     return state
 
 
+#: Other words for a setting, as the Windows catalogue has them
+#: (tests/unit/computer keeps the two in step).
+SETTING_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "wallpaper": (
+        "wallpaper",
+        "background picture",
+        "desktop picture",
+        "desktop image",
+    ),
+    "volume": ("sound level", "speaker volume", "loudness", "audio"),
+    "mute": ("sound", "silence", "speaker mute", "audio"),
+    "do_not_disturb": (
+        "notifications",
+        "focus",
+        "quiet hours",
+        "dnd",
+        "silence notifications",
+    ),
+}
+
+
 def _match(query: str, *texts: Any) -> bool:
     if not query:
         return True
@@ -255,6 +276,8 @@ class SimPC(Provider):
                 )
             elif key != "firewall":
                 r.settable = ["value"]
+            if key == "volume":
+                r.note = MUTE_NOT_VOLUME
             return r
         if kind == "window":
             w = s["windows"].get(_num(key))
@@ -332,7 +355,8 @@ class SimPC(Provider):
         for key in keys:
             r = self._resource(kind, key)
             state = "running" if kind == "app" and r.properties.get("running") else ""
-            if _match(query, r.name, key, state, *r.properties.values()):
+            aliases = SETTING_ALIASES.get(key, ()) if kind == "setting" else ()
+            if _match(query, r.name, key, state, *aliases, *r.properties.values()):
                 out.append(r)
         return out
 

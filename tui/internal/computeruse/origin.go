@@ -6,6 +6,8 @@ package computeruse
 import (
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -30,12 +32,13 @@ var agentProcessNames = []string{
 	"gaia",
 	"gaia-cli",
 	"gaia-mcp",
+	"gaia-ui",
 	"gaia agent ui",
-	"electron",
 }
 
 // Interpreters run someone else's code: what they run is read off their command line.
-var interpreterNames = []string{"py", "uv", "uvx", "node"}
+// Electron is one: only an Electron running GAIA's desktop app counts, not every Electron app.
+var interpreterNames = []string{"py", "uv", "uvx", "node", "electron"}
 
 const interpreterPrefix = "python"
 
@@ -54,6 +57,8 @@ var agentCommandMarkers = []string{
 	"gaia-agent",
 	"gaia-script.py",
 	"@amd-gaia",
+	"gaia\\apps\\webui",
+	"gaia/apps/webui",
 }
 
 const whereInstead = "Turn it on in the desktop app under Settings > Permissions > Computer use, " +
@@ -70,12 +75,50 @@ type Process struct {
 var (
 	// Ancestors lists the processes that started this one, nearest first.
 	Ancestors = readAncestors
+	// JobStarters lists what started the Windows job this process runs in:
+	// each process outside the job that started one inside it. Nothing in a
+	// job can leave it, so this holds when the chain above was cut.
+	JobStarters = readJobStarters
 	// AgentShell reports whether the agent-shell marker is set.
 	AgentShell = func() bool {
 		value := strings.TrimSpace(os.Getenv(AgentShellEnv))
 		return value != "" && value != "0"
 	}
 )
+
+var psRow = regexp.MustCompile(`^\s*[A-Z]?\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s`)
+
+// msysParent reads `ps -el` from Cygwin or MSYS (Git Bash is one) for the
+// Windows process that started pid; 0 when pid is a root there. Starting a
+// program from Git Bash can leave Windows pointing at a parent that has gone,
+// and the shell's own table still knows.
+func msysParent(table string, pid uint32) (uint32, error) {
+	type row struct{ parent, windows uint64 }
+	rows := map[uint64]row{}
+	var mine *row
+	for _, line := range strings.Split(table, "\n") {
+		found := psRow.FindStringSubmatch(line)
+		if found == nil {
+			continue
+		}
+		own, _ := strconv.ParseUint(found[1], 10, 32)
+		parent, _ := strconv.ParseUint(found[2], 10, 32)
+		windows, _ := strconv.ParseUint(found[4], 10, 32)
+		r := row{parent, windows}
+		rows[own] = r
+		if windows == uint64(pid) && mine == nil {
+			mine = &r
+		}
+	}
+	if mine == nil {
+		return 0, fmt.Errorf("process %d is not in its shell's own process list", pid)
+	}
+	parent, ok := rows[mine.parent]
+	if !ok || parent.windows == uint64(pid) {
+		return 0, nil
+	}
+	return uint32(parent.windows), nil
+}
 
 func baseName(name string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(name)), ".exe")
@@ -131,7 +174,11 @@ func StartedInsideGAIA() string {
 	if err != nil {
 		return unreadable(err)
 	}
-	for _, p := range chain {
+	starters, err := JobStarters()
+	if err != nil {
+		return unreadable(err)
+	}
+	for _, p := range append(chain, starters...) {
 		found, err := gaiaProcess(p)
 		if err != nil {
 			return unreadable(err)

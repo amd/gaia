@@ -29,19 +29,34 @@ class CapabilityOff(ComputerError):
         )
 
 
-class AppNotGranted(ComputerError):
-    """The app this call touches has not been granted for this session."""
+#: How an app is asked for. Every refusal a grant would lift ends with it.
+ASK_FOR_APP = "To ask the user, call request_app_access with the app and a reason."
 
-    def __init__(self, app: str, reason: str = "") -> None:
+#: Shown with the volume setting, so "mute" is not done by losing the level.
+MUTE_NOT_VOLUME = "To silence the sound, set setting:mute to on; that keeps this level."
+
+#: How a refusal no grant would lift ends.
+NOT_FOR_ASKING = "Asking the user will not change that; tell them it was not done."
+
+
+class AppNotGranted(ComputerError):
+    """The app this call touches is not granted, or never can be.
+
+    *askable* says a grant would lift the refusal; a bare refusal always is.
+    """
+
+    def __init__(self, app: str, reason: str = "", askable: bool = False) -> None:
         self.app = app
+        self.askable = askable or not reason
         super().__init__(
             f"The app {app!r} is not available to control"
             + (
-                f": {reason}"
+                f": {reason}."
                 if reason
                 else ". The user has not granted it this session."
             )
-            + " Ask the user before trying again."
+            + " "
+            + (ASK_FOR_APP if self.askable else NOT_FOR_ASKING)
         )
 
 

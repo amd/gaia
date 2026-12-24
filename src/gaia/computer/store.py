@@ -16,10 +16,10 @@ dialog (``apps/webui/services/computer-use.cjs``), and the terminal app after a
 typed ``/computer-use confirm`` (``tui/internal/computeruse``). The Agent UI's
 HTTP API only lowers it (``gaia.ui.routers.computer_use``).
 
-GAIA's file tools cannot write the credential directly, and
-``gaia config set`` has no key for it. The helper ``touches_saved_level``
-recognizes literal references only. It does not enforce a shell or Python
-execution restriction.
+What is protected: it is not a file, so GAIA's file tools cannot write it, and
+``gaia config set`` has no key for it. The shell tool refuses a command line
+that reaches the credential or ``computer-use enable``, however it is quoted
+or split (:func:`touches_saved_level`).
 
 Programs running as this user can write the user's credential store, including
 code the user authorizes GAIA to run. Setting ``GAIA_COMPUTER_USE=off`` keeps
@@ -29,7 +29,6 @@ computer use disabled regardless of the saved level.
 from __future__ import annotations
 
 import os
-import re
 
 from gaia.computer.errors import ComputerError
 from gaia.computer.gate import CapabilityStore
@@ -46,20 +45,117 @@ KEYRING_LEVEL_KEY = "level"
 #: simulated PC is what this process drives; the real PC never sees it.
 SIM_LEVEL_ENV = "GAIA_COMPUTER_SIM_LEVEL"
 
-_TOUCHES_LEVEL = re.compile(
-    re.escape(KEYRING_SERVICE) + r"|computer-use\s+enable", re.IGNORECASE
-)
+# -- the shell guard -----------------------------------------------------------
+#
+# A tripwire against the model's own direct attempts, not a sandbox: code run as
+# the user can write the user's credential store however the line is spelled.
+# gaiacpp's shellComputerUseLevelRefusal is the same check, word for word; both
+# run tests/fixtures/computer_use_level_guard_cases.json.
+
+#: Marks a process an agent started; the CLI and the terminal app refuse under it.
+AGENT_SHELL_ENV = "GAIA_AGENT_SHELL"
+
+_COMMAND_NAMES = ("computer-use", "computer_use")
+_ENABLE = "enable"
+_ENABLE_START = "en"
+_CLI_MODULE = "computer_use_cli"
+_MAIN_MODULE = "gaia.cli"
+_PROGRAM = "gaia"
+_PROGRAM_EXE = "gaia.exe"
+_SUBJECT = "computer"
+_SETTER = "set_level"
+_CODE_NAMES = ("keyringcapabilitystore", "personapproval")
+_SLASH_COMMAND = "/computer-use"
+
+#: What a shell drops, or a caller can use to split a word.
+_DROPPED_PAIRS = ("\\\r\n", "\\\n", "^\r\n", "^\n", "`\r\n", "`\n", "$'", '$"')
+_DROPPED_CHARS = "'\"\\^`"
+_SPACES = " \t\n\v\f\r"
+#: Marks of a word put together when the line runs.
+_BUILT = "$%({"
+_BEFORE_SLASH = " =:"
+_PATH_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789._/-"
+_ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
 
 
-def touches_saved_level(text: str) -> bool:
-    """Whether a command line or a script names the saved level's credential."""
-    return bool(_TOUCHES_LEVEL.search(str(text or "")))
+def _plain(text: str) -> str:
+    """*text* as a shell would read its words: lower case, unquoted, one space apart."""
+    plain = text.translate(_ASCII_LOWER)
+    for pair in _DROPPED_PAIRS:
+        plain = plain.replace(pair, "")
+    out = []
+    for ch in plain:
+        if ch in _DROPPED_CHARS:
+            continue
+        if ch in _SPACES:
+            if out and out[-1] != " ":
+                out.append(" ")
+            continue
+        out.append(ch)
+    return "".join(out).strip(" ")
 
 
-#: Suggested refusal for callers that check literal references.
+def _built(word: str) -> bool:
+    return any(ch in _BUILT for ch in word)
+
+
+def _names_command(word: str) -> bool:
+    return any(name in word for name in _COMMAND_NAMES)
+
+
+def _slash_command(plain: str) -> bool:
+    at = plain.find(_SLASH_COMMAND)
+    while at != -1:
+        end = at + len(_SLASH_COMMAND)
+        before = at == 0 or plain[at - 1] in _BEFORE_SLASH
+        after = end == len(plain) or plain[end] not in _PATH_CHARS
+        if before and after:
+            return True
+        at = plain.find(_SLASH_COMMAND, at + 1)
+    return False
+
+
+def touches_saved_level(text: object) -> bool:
+    """Whether a command line, a script or typed input reaches the saved level."""
+    plain = _plain(text) if isinstance(text, str) else ""
+    if not plain:
+        return False
+    command = _names_command(plain)
+    if KEYRING_SERVICE in plain or AGENT_SHELL_ENV.lower() in plain:
+        return True
+    if command and (_ENABLE in plain or _MAIN_MODULE in plain):
+        return True
+    if _CLI_MODULE in plain or any(name in plain for name in _CODE_NAMES):
+        return True
+    if _SETTER in plain and (_PROGRAM in plain or _SUBJECT in plain):
+        return True
+    if _slash_command(plain):
+        return True
+    words = plain.split(" ")
+    for at, word in enumerate(words):
+        after = words[at + 1] if at + 1 < len(words) else ""
+        then = words[at + 2] if at + 2 < len(words) else ""
+        # A subcommand that is, or could become, "enable".
+        if _PROGRAM in plain and _names_command(word):
+            if after.startswith(_ENABLE_START) or _built(after):
+                return True
+        # gaia <built word> <enable, or another built word>
+        if word.endswith((_PROGRAM, _PROGRAM_EXE)) and _built(after):
+            if then.startswith(_ENABLE_START) or _built(then):
+                return True
+    return False
+
+
+#: What a shell tool says when it refuses such a line.
 SAVED_LEVEL_REFUSAL = (
     "Refused: this would change whether GAIA may control this PC, which only the "
-    "user decides. To ask, call request_computer_use."
+    "user decides. No approval changes that, and nothing ran."
+)
+#: What it tells the model to do next.
+SAVED_LEVEL_HINT = (
+    "Tell the user that only they can turn computer use on: in GAIA's Settings "
+    "under Computer use, or `/computer-use` in the terminal app. Don't reach it "
+    "another way."
 )
 
 

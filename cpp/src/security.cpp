@@ -882,27 +882,120 @@ std::string credentialWord(const std::string& word, const std::filesystem::path&
 }  // namespace
 
 namespace {
-// tests/unit/test_gaiacpp_python_parity.py pins these three to gaia.computer.store.
-const char kComputerUseCredential[] = "gaia-computer-use";
-const char kComputerUseCommand[] = "computer-use";
-const char kComputerUseEnable[] = "enable";
+// A tripwire against the model's own direct attempts, not a sandbox: code run as the user can
+// write the user's credential store however the line is spelled. gaia.computer.store's
+// touches_saved_level is the same check; tests/unit/test_gaiacpp_python_parity.py pins the words.
+// BEGIN saved-level words
+const char kLevelCredential[] = "gaia-computer-use";
+const char kLevelAgentShell[] = "gaia_agent_shell";
+const char* const kLevelCommandNames[] = {"computer-use", "computer_use"};
+const char kLevelEnable[] = "enable";
+const char kLevelEnableStart[] = "en";
+const char kLevelCliModule[] = "computer_use_cli";
+const char kLevelMainModule[] = "gaia.cli";
+const char kLevelProgram[] = "gaia";
+const char kLevelProgramExe[] = "gaia.exe";
+const char kLevelSubject[] = "computer";
+const char kLevelSetter[] = "set_level";
+const char* const kLevelCodeNames[] = {"keyringcapabilitystore", "personapproval"};
+const char kLevelSlashCommand[] = "/computer-use";
+const char* const kLevelDroppedPairs[] = {"\\\r\n", "\\\n", "^\r\n", "^\n", "`\r\n", "`\n", "$'", "$\""};
+const char kLevelDroppedChars[] = "'\"\\^`";
+const char kLevelSpaces[] = " \t\n\v\f\r";
+const char kLevelBuilt[] = "$%({";
+const char kLevelBeforeSlash[] = " =:";
+const char kLevelPathChars[] = "abcdefghijklmnopqrstuvwxyz0123456789._/-";
+// END saved-level words
+
+bool levelHas(const std::string& text, const std::string& word) { return text.find(word) != std::string::npos; }
+bool levelIn(const char* set, char c) { return c != '\0' && std::strchr(set, c) != nullptr; }
+
+// The line as a shell would read its words: lower case, unquoted, one space apart.
+std::string levelPlain(const std::string& text) {
+    std::string plain = lowerAscii(text);
+    for (const char* pair : kLevelDroppedPairs) {
+        const std::string drop = pair;
+        for (size_t at = plain.find(drop); at != std::string::npos; at = plain.find(drop, at)) plain.erase(at, drop.size());
+    }
+    std::string out;
+    for (const char c : plain) {
+        if (levelIn(kLevelDroppedChars, c)) continue;
+        if (levelIn(kLevelSpaces, c)) {
+            if (!out.empty() && out.back() != ' ') out.push_back(' ');
+            continue;
+        }
+        out.push_back(c);
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+bool levelBuilt(const std::string& word) {
+    return std::any_of(word.begin(), word.end(), [](char c) { return levelIn(kLevelBuilt, c); });
+}
+
+bool levelNamesCommand(const std::string& word) {
+    return std::any_of(std::begin(kLevelCommandNames), std::end(kLevelCommandNames),
+                       [&](const char* name) { return levelHas(word, name); });
+}
+
+bool levelStarts(const std::string& word, const std::string& start) { return word.compare(0, start.size(), start) == 0; }
+bool levelEnds(const std::string& word, const std::string& end) {
+    return word.size() >= end.size() && word.compare(word.size() - end.size(), end.size(), end) == 0;
+}
+
+bool levelSlashCommand(const std::string& plain) {
+    const std::string slash = kLevelSlashCommand;
+    for (size_t at = plain.find(slash); at != std::string::npos; at = plain.find(slash, at + 1)) {
+        const size_t end = at + slash.size();
+        const bool before = at == 0 || levelIn(kLevelBeforeSlash, plain[at - 1]);
+        const bool after = end == plain.size() || !levelIn(kLevelPathChars, plain[end]);
+        if (before && after) return true;
+    }
+    return false;
+}
+
+bool touchesSavedLevel(const std::string& text) {
+    const std::string plain = levelPlain(text);
+    if (plain.empty()) return false;
+    const bool command = levelNamesCommand(plain);
+    if (levelHas(plain, kLevelCredential) || levelHas(plain, kLevelAgentShell)) return true;
+    if (command && (levelHas(plain, kLevelEnable) || levelHas(plain, kLevelMainModule))) return true;
+    if (levelHas(plain, kLevelCliModule)) return true;
+    for (const char* name : kLevelCodeNames) {
+        if (levelHas(plain, name)) return true;
+    }
+    if (levelHas(plain, kLevelSetter) && (levelHas(plain, kLevelProgram) || levelHas(plain, kLevelSubject))) return true;
+    if (levelSlashCommand(plain)) return true;
+    std::vector<std::string> words;
+    for (size_t at = 0; at <= plain.size();) {
+        const size_t found = plain.find(' ', at);
+        const size_t space = found == std::string::npos ? plain.size() : found;
+        words.push_back(plain.substr(at, space - at));
+        at = space + 1;
+    }
+    const bool program = levelHas(plain, kLevelProgram);
+    for (size_t at = 0; at < words.size(); ++at) {
+        const std::string after = at + 1 < words.size() ? words[at + 1] : "";
+        const std::string then = at + 2 < words.size() ? words[at + 2] : "";
+        // A subcommand that is, or could become, "enable".
+        if (program && levelNamesCommand(words[at]) && (levelStarts(after, kLevelEnableStart) || levelBuilt(after))) {
+            return true;
+        }
+        // gaia <built word> <enable, or another built word>
+        if ((levelEnds(words[at], kLevelProgram) || levelEnds(words[at], kLevelProgramExe)) && levelBuilt(after) &&
+            (levelStarts(then, kLevelEnableStart) || levelBuilt(then))) {
+            return true;
+        }
+    }
+    return false;
+}
 }  // namespace
 
 std::string shellComputerUseLevelRefusal(const std::string& command) {
-    static const char kRefusal[] =
-        "Refused: this would change whether GAIA may control this PC, which only the user decides. No approval "
-        "changes that, and nothing ran.";
-    const std::string text = lowerAscii(command);
-    if (text.find(kComputerUseCredential) != std::string::npos) return kRefusal;
-    const std::string head = kComputerUseCommand, tail = kComputerUseEnable;
-    const auto isSpace = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
-    for (size_t at = text.find(head); at != std::string::npos; at = text.find(head, at + 1)) {
-        size_t next = at + head.size();
-        const size_t gap = next;
-        while (next < text.size() && isSpace(text[next])) ++next;
-        if (next > gap && text.compare(next, tail.size(), tail) == 0) return kRefusal;
-    }
-    return "";
+    return touchesSavedLevel(command) ? "Refused: this would change whether GAIA may control this PC, which only the "
+                                        "user decides. No approval changes that, and nothing ran."
+                                      : "";
 }
 
 std::string shellCredentialReadRefusal(const std::string& command, const std::string& cwd) {

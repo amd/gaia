@@ -48,6 +48,84 @@ const (
 	computerUseLede  = "Lets GAIA change this PC for you, within the level you choose. Only you can turn it on."
 )
 
+// computerUseOfferKeyHint is the footer's hint for the key that opens the levels.
+var computerUseOfferKeyHint = [2]string{"c", "computer use"}
+
+// NewComputerUse is the step alone, for chatModel: the line setup's Ready
+// screen shows, c for the levels, enter or esc to go on. It sends FinishedMsg.
+func NewComputerUse(step ComputerUseStep, chatModel string, motion Motion) Model {
+	m := New(nil, Options{Mode: ModeComputerUse, Motion: motion, ComputerUse: &step})
+	m.scr, m.busy, m.ticking = scrComputerUseOffer, "", false
+	m.sel.chat = chatModel
+	return m.loadComputerUse()
+}
+
+// OfferComputerUse says what a first launch does about the step for chatModel:
+// show it, or only say note (why it can't be turned on here), or neither.
+// It is not shown where it is already on, or could not be turned on anyway.
+func OfferComputerUse(step ComputerUseStep, chatModel string) (show bool, note string) {
+	m := NewComputerUse(step, chatModel, Motion{})
+	if m.cu.level != computeruse.Off {
+		return false, ""
+	}
+	line, open := m.computerUseOffer()
+	if !open {
+		return false, line
+	}
+	return true, ""
+}
+
+// offersComputerUse reports whether this mode has the step.
+func (m Model) offersComputerUse() bool {
+	return m.opts.Mode == ModeFirstRun || m.opts.Mode == ModeComputerUse
+}
+
+// computerUseHome is the screen the levels open from and return to.
+func (m Model) computerUseHome() screen {
+	if m.opts.Mode == ModeComputerUse {
+		return scrComputerUseOffer
+	}
+	return scrReady
+}
+
+// computerUseOfferLines is the step's line as its home screen draws it.
+func (m Model) computerUseOfferLines(width int) (lines []string, open bool) {
+	line, open := m.computerUseOffer()
+	if line == "" {
+		return nil, false
+	}
+	style := dimStyle
+	if m.cu.level != computeruse.Off {
+		style = warnStyle
+	}
+	return components.IndentAll(wrapStyled(style, line, width), indentW), open
+}
+
+func (m Model) computerUseOfferKey(k string) (Model, tea.Cmd) {
+	switch k {
+	case "c":
+		if _, open := m.computerUseOffer(); open {
+			return m.openComputerUse(), nil
+		}
+	case "enter", "esc":
+		changed := m.cu.changed
+		return m, func() tea.Msg { return FinishedMsg{ComputerUseChanged: changed} }
+	}
+	return m, nil
+}
+
+func (m Model) computerUseOfferView(w int) (body, foot []string) {
+	width := w - 2*indentW
+	body = components.IndentAll(wrapStyled(dimStyle, computerUseLede, width), indentW)
+	lines, open := m.computerUseOfferLines(width)
+	body = append(append(body, ""), lines...)
+	var keys [][2]string
+	if open {
+		keys = append(keys, computerUseOfferKeyHint)
+	}
+	return body, m.footer(w, append(keys, [2]string{"enter", "start chatting"}))
+}
+
 func (m Model) computerUseChatModel() string {
 	if m.opts.Cloud || m.sel.cloud {
 		return ""
@@ -66,7 +144,7 @@ func (m Model) computerUseBlocked() string {
 // Nothing is shown where computer use could not be turned on anyway, unless it is on.
 func (m Model) computerUseOffer() (line string, open bool) {
 	step := m.opts.ComputerUse
-	if step == nil || m.opts.Mode != ModeFirstRun || !m.cu.loaded {
+	if step == nil || !m.offersComputerUse() || !m.cu.loaded {
 		return "", false
 	}
 	if m.cu.level != computeruse.Off {
@@ -84,7 +162,7 @@ func (m Model) computerUseOffer() (line string, open bool) {
 
 // loadComputerUse reads the saved level once the Ready screen is reached.
 func (m Model) loadComputerUse() Model {
-	if m.opts.ComputerUse == nil || m.cu.loaded || m.scr != scrReady || m.opts.Mode != ModeFirstRun {
+	if m.opts.ComputerUse == nil || m.cu.loaded || m.scr != m.computerUseHome() || !m.offersComputerUse() {
 		return m
 	}
 	m.cu.loaded = true
@@ -145,7 +223,7 @@ func (m Model) computerUseKey(msg tea.KeyMsg) (Model, tea.Cmd) {
 	case "enter":
 		return m.chooseComputerUse(computeruse.Levels[m.cu.cursor]), nil
 	case "esc":
-		m.scr = scrReady
+		m.scr = m.computerUseHome()
 	}
 	return m, nil
 }
@@ -214,7 +292,7 @@ func (m Model) confirmComputerUse() Model {
 		return m
 	}
 	m.cu.level, m.cu.changed = wanted, true
-	m.scr = scrReady
+	m.scr = m.computerUseHome()
 	return m
 }
 

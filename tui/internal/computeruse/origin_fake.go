@@ -9,8 +9,9 @@ import "testing"
 // whatever started the test run. Tests then change Ancestors or AgentShell.
 func OwnTerminal(t testing.TB) {
 	t.Helper()
-	oldAncestors, oldShell := Ancestors, AgentShell
-	t.Cleanup(func() { Ancestors, AgentShell = oldAncestors, oldShell })
+	oldAncestors, oldJob, oldShell := Ancestors, JobStarters, AgentShell
+	t.Cleanup(func() { Ancestors, JobStarters, AgentShell = oldAncestors, oldJob, oldShell })
+	JobStarters = func() ([]Process, error) { return nil, nil }
 	Ancestors = func() ([]Process, error) {
 		return []Process{{Name: "pwsh.exe"}, {Name: "WindowsTerminal.exe"}, {Name: "explorer.exe"}}, nil
 	}

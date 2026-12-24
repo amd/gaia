@@ -8,8 +8,17 @@ import time
 
 import pytest
 
-from gaia.computer.engine import MAX_LIMIT, Computer, same_value
+from gaia.computer.engine import (
+    EMPTY_FINDS_BEFORE_STOP,
+    MAX_LIMIT,
+    NAMES_IN_A_MISS,
+    STOP_SEARCHING,
+    Computer,
+    same_value,
+)
 from gaia.computer.errors import (
+    ASK_FOR_APP,
+    NOT_FOR_ASKING,
     AppNotGranted,
     Cancelled,
     CapabilityOff,
@@ -800,8 +809,8 @@ def test_lookalike_addresses_neither_resolve_nor_spend_an_approval(address):
 @pytest.mark.parametrize(
     "query, first",
     [
-        ("wallpaper background", "setting:wallpaper"),
-        ("do not disturb focus notifications", "setting:do_not_disturb"),
+        ("wallpaper lockscreen", "setting:wallpaper"),
+        ("do not disturb weekends schedule", "setting:do_not_disturb"),
         ("night light warm screen", "setting:night_light"),
     ],
 )
@@ -859,3 +868,139 @@ def test_an_act_without_an_action_says_what_an_act_needs():
         ]
     )
     assert '"action"' in str(out)
+
+
+# -- a refusal says the one next step, and a miss says what there is -----------
+
+
+def test_every_not_granted_refusal_ends_with_how_to_ask_for_the_app():
+    computer, _ = make(level=Level.APPS, look_fn=_looker([]))
+    refusals = []
+    for call in (
+        lambda: computer.look("window:1"),
+        lambda: computer.gate.require_app("slack", acting=True),
+        lambda: computer.get("window:1", "title"),
+    ):
+        with pytest.raises(AppNotGranted) as e:
+            call()
+        refusals.append(str(e.value))
+    computer.gate.grant_app("settings", APPROVAL)
+    computer.act("app:settings", "launch")
+    computer.gate.deny_app("settings")
+    refusals.append(computer.find("control", "dark")["not_granted"])
+    for text in refusals:
+        assert text.endswith(ASK_FOR_APP), text
+        # The app grant is not the on/off level: nothing here sends anyone to Settings.
+        assert "Settings" not in text and "/computer-use" not in text
+
+
+def test_a_refusal_no_grant_would_lift_does_not_send_the_model_to_ask():
+    computer, _ = make(level=Level.APPS, grants=["chrome"])
+    with pytest.raises(AppNotGranted) as e:
+        computer.gate.require_app("chrome", acting=True)  # a browser is view-only
+    assert ASK_FOR_APP not in str(e.value)
+    assert NOT_FOR_ASKING in str(e.value)
+
+
+def test_a_level_too_low_names_the_level_and_never_the_app_grant():
+    how = "they raise it in GAIA's Settings under Computer use, or `/computer-use`."
+    gate = Gate(how_to_raise=how)
+    computer = Computer(sim_providers(), gate=gate)
+    with pytest.raises(CapabilityOff) as e:
+        computer.find("setting", "dark")
+    assert "Settings under Computer use" in str(e.value)
+    assert "request_app_access" not in str(e.value)
+
+
+def test_a_miss_lists_the_names_there_are_to_choose_from():
+    computer, _ = make()
+    out = computer.find("setting", "zzz")
+    assert out["results"] == []
+    for name in ("dark mode", "do not disturb", "wallpaper", "volume"):
+        assert name in out["note"]
+    assert "instead of guessing" in out["note"]
+
+
+def test_a_miss_lists_no_more_names_than_the_cap():
+    items = {f"n{i:03d}": {"value": i} for i in range(NAMES_IN_A_MISS + 12)}
+    computer, _ = make(providers=[FakeProvider(items=items)])
+    note = computer.find("thing", "zzz")["note"]
+    assert "n029" in note and "n030" not in note
+    assert "and 12 more" in note
+
+
+def test_a_miss_never_names_what_an_empty_search_would_not_show():
+    computer, _ = make(level=Level.APPS, grants=["settings"])
+    computer.act("app:settings", "launch")
+    listed = {
+        r["name"] for r in computer.find("window", "", limit=MAX_LIMIT)["results"]
+    }
+    note = computer.find("window", "zzz").get("note", "")
+    hidden = [w["title"] for w in computer._providers[0].state["windows"].values()]
+    for title in hidden:
+        if title not in listed:
+            assert title not in note
+    out = computer.find("control", "zzz")
+    assert "not_granted" not in out and "names here are" in out["note"]
+
+
+def test_an_ungranted_app_gets_no_list_of_its_controls():
+    computer, _ = make(level=Level.APPS)
+    out = computer.find("control", "zzz")
+    assert "names here are" not in out.get("note", "")
+
+
+@pytest.mark.parametrize(
+    "query, address",
+    [
+        ("dnd", "setting:do_not_disturb"),
+        ("notifications", "setting:do_not_disturb"),
+        ("focus", "setting:do_not_disturb"),
+        ("background", "setting:wallpaper"),
+        ("sound", "setting:volume"),
+        ("audio", "setting:volume"),
+        ("sound", "setting:mute"),
+        ("audio", "setting:mute"),
+    ],
+)
+def test_the_simulated_pc_knows_the_other_words_for_a_setting(query, address):
+    computer, _ = make()
+    found = {r["address"] for r in computer.find("setting", query)["results"]}
+    assert address in found
+
+
+def test_the_simulated_aliases_are_the_windows_catalogue_s():
+    from gaia.computer.providers.sim import SETTING_ALIASES
+    from gaia.computer.providers.windows.settings import CATALOGUE
+
+    real = {entry.id: entry.aliases for entry in CATALOGUE}
+    for setting, aliases in SETTING_ALIASES.items():
+        assert real[setting] == aliases, setting
+
+
+def test_searches_that_keep_finding_nothing_are_told_to_stop():
+    computer, _ = make()
+    for _ in range(EMPTY_FINDS_BEFORE_STOP - 1):
+        assert STOP_SEARCHING not in computer.find("setting", "zzz")["note"]
+    assert STOP_SEARCHING in computer.find("setting", "qqq")["note"]
+    assert STOP_SEARCHING in computer.find("setting", "www")["note"]
+
+
+def test_one_search_that_finds_something_starts_the_count_again():
+    computer, _ = make()
+    for _ in range(EMPTY_FINDS_BEFORE_STOP - 1):
+        computer.find("setting", "zzz")
+    assert computer.find("setting", "dark")["results"]
+    for _ in range(EMPTY_FINDS_BEFORE_STOP - 1):
+        assert STOP_SEARCHING not in computer.find("setting", "zzz")["note"]
+
+
+def test_the_volume_setting_points_at_mute_on_both_pcs():
+    from gaia.computer.errors import MUTE_NOT_VOLUME
+    from gaia.computer.providers.windows.settings import CATALOGUE
+
+    pc, _ = make()
+    assert pc.find("setting", "volume")["results"][0]["note"] == MUTE_NOT_VOLUME
+    volume = next(e for e in CATALOGUE if e.id == "volume")
+    assert volume.note_now() == MUTE_NOT_VOLUME
+    assert "setting:mute" in MUTE_NOT_VOLUME

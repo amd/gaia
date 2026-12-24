@@ -85,6 +85,9 @@ std::string memoryPrompt(MemoryStore& store) {
 
 }  // namespace
 
+// On the card, and in the refusal when nobody can answer one.
+const char kAfterDeclineNote[] = "You declined a change a moment ago, so GAIA is asking before it does this.";
+
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
@@ -104,10 +107,23 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     // An MCP server's question goes to the approval card, and only where a person reads cards.
-    setMcpQuestionPrompt([this](const std::string& prompt, const json& args) {
+    const auto askThePerson = [this](const std::string& prompt, const json& args) {
         if (options_.unattended || (unattendedCheck_ && unattendedCheck_())) return ToolConfirmResult::UNATTENDED;
         return toolRegistry().askPerson(prompt, args);
-    });
+    };
+    setMcpQuestionPrompt(askThePerson);
+    // A no to a server's question is not worked around: until the turn ends, what a switch or a
+    // saved grant would have answered goes back to the person.
+    toolRegistry().setPersonOnlyWindow(
+        [this](const ToolInfo& tool) -> std::string {
+            if (!mcpQuestionDeclinedThisTurn()) return "";
+            if (computerUseOwn_ && tool.mcpServer && *tool.mcpServer == kComputerUseServer &&
+                isComputerUseReadTool(tool.name)) {
+                return "";
+            }
+            return kAfterDeclineNote;
+        },
+        askThePerson);
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());
@@ -158,6 +174,11 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.computerUse && computerUseFitsModel()) startComputerUse();
 }
 
+// gaia.computer.store.SAVED_LEVEL_HINT, pinned by tests/unit/test_gaiacpp_python_parity.py.
+const char kSavedLevelHint[] =
+    "Tell the user that only they can turn computer use on: in GAIA's Settings under Computer use, or "
+    "`/computer-use` in the terminal app. Don't reach it another way.";
+
 // Mirrors COMPACT.computer_use in gaia/agents/base/model_features.py.
 bool GaiaAgent::computerUseFitsModel() const { return !config().compactFeatures(); }
 
@@ -186,6 +207,26 @@ void GaiaAgent::applyComputerUseTier() {
     }
     computerUseTierNotice_ = !fits && (options_.computerUse || !names.empty()) ? computerUseNeedsLargerModel() : "";
     if (changed) rebuildSystemPrompt();
+}
+
+// Asked for and not there: one tool that only answers stands where the missing ones would be, so
+// a request to change the PC meets "computer use is off" and not a guess at another tool.
+void GaiaAgent::syncComputerUseStatusTool() {
+    const bool wanted = options_.computerUse && !computerUseOffered() && !computerUseNotice().empty();
+    if (wanted == toolRegistry().hasTool(kComputerUseStatusTool)) return;
+    if (!wanted) {
+        toolRegistry().removeTool(kComputerUseStatusTool);
+    } else {
+        ToolInfo info;
+        info.name = kComputerUseStatusTool;
+        info.description = computerUseStatusDescription();
+        info.policy = ToolPolicy::ALLOW;
+        info.callback = [this](const json&) {
+            return json{{"status", "unavailable"}, {"changed", false}, {"message", computerUseNotice()}};
+        };
+        toolRegistry().registerTool(std::move(info));
+    }
+    rebuildSystemPrompt();
 }
 
 bool GaiaAgent::computerUseOffered() const {
@@ -330,6 +371,14 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         }
         rebuildSystemPrompt();
     };
+    // A computer-use tool is a known name even while a small model or a switched-off PC leaves it
+    // unregistered, so naming one is not a typo; the pattern still withholds it once it arrives.
+    const auto withholdNamed = [&](const std::vector<std::string>& patterns, const std::string& from) {
+        std::vector<std::string> known, rest;
+        for (const auto& pattern : patterns) (isComputerUseToolName(pattern) ? known : rest).push_back(pattern);
+        withhold(known, false, from);
+        withhold(rest, true, from);
+    };
     const std::string where = settingsFile.empty() ? std::string("the settings") : settingsFile;
     // The allow-lists first: each narrows what the next may name, and none is undone by a later one.
     // A config list may name nothing here when `unmatched` is set; a flag's must always match.
@@ -360,9 +409,9 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         }
         if (!cfg.disallowedTools.empty()) rebuildSystemPrompt();
     } else {
-        withhold(cfg.disallowedTools, true, fromConfig);
+        withholdNamed(cfg.disallowedTools, fromConfig);
     }
-    withhold(flagDisallowed, true, "--disallowed-tools");
+    withholdNamed(flagDisallowed, "--disallowed-tools");
     // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
     const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
                         !flagDisallowed.empty();
@@ -381,6 +430,11 @@ void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
     const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
     // Without both, nothing could ever find or call a held-back tool.
     const bool findable = usable("search_tools") && usable("call_tool");
+    // A wildcard narrows the available tools, but only literal names pin
+    // schemas in every native request. Never re-enable a withheld tool.
+    for (const auto& name : named) {
+        if (toolRegistry().isEnabled(name)) explicitlyListedTools_.insert(name);
+    }
     const std::vector<std::string> heldBack = heldBackTools_;
     for (const std::string& name : heldBack) {
         if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
@@ -2275,7 +2329,12 @@ void GaiaAgent::registerTools() {
             if (!pipe || !pipe->isConnected()) {
                 const auto cli = computerUseCli(realComputerUseHost());
                 if (cli.empty()) throw std::runtime_error("The GAIA desktop worker is missing.");
-                pipe = std::make_unique<StdioTransport>(cli, std::vector<std::string>{"--desktop-app-worker"});
+                // Only the private child of this harness can serve the desktop
+                // protocol. Ordinary agent shell and connector processes keep
+                // their marker and cannot open the worker themselves.
+                pipe = std::make_unique<StdioTransport>(
+                    cli, std::vector<std::string>{"--desktop-app-worker"},
+                    std::map<std::string, std::string>{{kAgentShellEnv, ""}});
                 pipe->setCancelCheck([this] { return isCancelled(); });
                 if (!pipe->connect()) throw std::runtime_error("Could not start GAIA desktop control.");
             }
@@ -2736,8 +2795,7 @@ void GaiaAgent::registerTools() {
                 return json{{"status", "error"},
                             {"error", level},
                             {"executed", false},
-                            {"hint", "Tell the user that only they can turn computer use on, by running `gaia "
-                                     "computer-use enable` in a terminal themselves. Don't reach it another way."}};
+                            {"hint", kSavedLevelHint}};
             }
 
             // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
@@ -5523,6 +5581,7 @@ void GaiaAgent::selectChatTools() {
         chatTools_.insert(name);
     }
     selectedTools_ = chatTools_;
+    selectedTools_.insert(explicitlyListedTools_.begin(), explicitlyListedTools_.end());
 }
 
 void GaiaAgent::onTurnStart() {
@@ -5555,6 +5614,7 @@ void GaiaAgent::onTurnStart() {
         mcpNoticeShown_ = mcpNotice_;
     }
     applyComputerUseTier();
+    syncComputerUseStatusTool();
     // Said once, and again only when it changes (a model switch).
     if (const std::string& notice = computerUseNotice(); notice != computerUseNoticeShown_) {
         if (!notice.empty()) console().printWarning(notice);
@@ -5686,6 +5746,7 @@ void GaiaAgent::onTurnStart() {
         } else {
             selectChatTools();
         }
+        selectedTools_.insert(explicitlyListedTools_.begin(), explicitlyListedTools_.end());
     }
     const fs::path here = fs::u8path(workingFolder());
     std::string listing = folderListing(here);

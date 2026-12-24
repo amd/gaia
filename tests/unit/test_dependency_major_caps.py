@@ -21,6 +21,7 @@ import ast
 from pathlib import Path
 
 import pytest
+from packaging.markers import UndefinedComparison, UndefinedEnvironmentName
 from packaging.requirements import Requirement
 from packaging.version import Version
 
@@ -76,8 +77,7 @@ def test_every_declaration_excludes_the_breaking_major(
 def test_pypdfium2_is_floored_at_5_and_capped_below_6() -> None:
     """5.0 renamed ``PdfImage.get_pos`` to ``get_bounds``, which pdf_utils calls.
 
-    No marker: ``gaia init`` refuses a platform marker on an extra's
-    requirement, and every supported platform has a 5.x wheel.
+    No marker: every supported platform has a 5.x wheel.
     """
     declared = _requirements("pypdfium2")
     assert {where for where, _ in declared} >= {"[rag]", "[ui]"}
@@ -102,9 +102,7 @@ def test_cryptography_is_capped_below_49_on_intel_mac_only(platform: str) -> Non
 
     48.0.1 is the last release with a universal2 wheel, so Intel Macs are
     capped there. Every other platform stays uncapped with a floor of 49, the
-    first release that fixes the published advisories. The marker is allowed
-    because this is a core requirement; ``gaia init`` only parses the extras'
-    markers.
+    first release that fixes the published advisories.
     """
     env = _PLATFORMS[platform]
     applies = [
@@ -124,15 +122,27 @@ def test_cryptography_is_capped_below_49_on_intel_mac_only(platform: str) -> Non
     ), f"{platform}: '{req}'"
 
 
-def test_extras_carry_only_supported_platform_markers() -> None:
-    """Keep wheel markers within the conditions gaia init can evaluate."""
+@pytest.mark.parametrize("platform", sorted(_PLATFORMS))
+def test_every_extras_marker_evaluates_on_every_platform(platform: str) -> None:
+    """``gaia init`` adds extras by reading these requirements back from the
+    installed metadata and evaluating each marker for the PC it runs on."""
     for extra, reqs in _setup_kwargs()["extras_require"].items():
         for raw in reqs:
             marker = Requirement(raw).marker
-            if extra == "computer":
-                assert str(marker) == 'sys_platform == "win32"'
+            if marker is None:
                 continue
-            assert marker is None, (
-                f"[{extra}] declares '{raw}'; `gaia init --profile ...` fails on "
-                "it (gaia.agents.install_hints.gaia_extra_requirements)"
-            )
+            try:
+                marker.evaluate({**_PLATFORMS[platform], "extra": extra})
+            except (UndefinedComparison, UndefinedEnvironmentName) as e:
+                raise AssertionError(
+                    f"[{extra}] declares '{raw}', which cannot be evaluated on "
+                    f"{platform}: {e} "
+                    "(gaia.agents.install_hints.gaia_extra_requirements)"
+                ) from e
+
+
+def test_packaging_is_a_core_requirement() -> None:
+    """install_hints imports it to evaluate those markers on every install."""
+    declared = _requirements("packaging")
+    assert [where for where, _ in declared] == ["install_requires"]
+    assert declared[0][1].marker is None

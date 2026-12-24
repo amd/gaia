@@ -634,6 +634,57 @@ def test_display_brightness_only_where_supported(monkeypatch):
     ]
 
 
+def test_display_summary_reuses_probe_but_brightness_and_reconnect_are_live(
+    monkeypatch,
+):
+    from types import SimpleNamespace
+
+    reads = []
+    now = [1.0]
+    external = dataclasses.replace(_displays()[1], handle=9)
+    provider = display.DisplayProvider()
+    monkeypatch.setattr(provider, "_displays", lambda: [external])
+    monkeypatch.setattr(display, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    def read(handle, fn):
+        assert fn is display._ddc_range
+        reads.append(handle)
+        return 0, len(reads), 100
+
+    monkeypatch.setattr(display, "_with_physical", read)
+    assert provider.find("display", "")[0].properties["brightness"] == 1
+    assert provider.describe("display:2").properties["brightness"] == 1
+    assert provider.get("display:2", "brightness") == 2
+    assert provider.describe("display:2").properties["brightness"] == 2
+    now[0] += display.DDC_SUMMARY_TTL + 0.001
+    assert provider.describe("display:2").properties["brightness"] == 3
+    external = dataclasses.replace(external, handle=12)
+    assert provider.describe("display:2").properties["brightness"] == 4
+    assert reads == [9, 9, 9, 12]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_ddc_write_discards_previous_summary_even_on_error(monkeypatch, fail):
+    values = iter([70, 30])
+
+    def physical(handle, fn):
+        if fn is display._ddc_range:
+            return 0, next(values), 100
+        if fail:
+            raise ComputerError("monitor busy")
+        return 30
+
+    monkeypatch.setattr(display, "_with_physical", physical)
+    monitor = display.DdcBrightness(9)
+    assert monitor.read() == 70
+    if fail:
+        with pytest.raises(ComputerError, match="monitor busy"):
+            monitor.write(30)
+    else:
+        assert monitor.write(30) == 30
+    assert monitor.summary() == 30
+
+
 def test_only_built_in_panels_ask_wmi_and_say_why_not(monkeypatch):
     asked = []
 
@@ -796,6 +847,7 @@ def test_numbers_refuse_non_finite_and_junk(value):
 
 
 def test_find_offers_the_closest_catalogue_entries_for_a_wordy_query(monkeypatch):
+    # The wallpaper entry asks the registry what kind of background is set.
     monkeypatch.setattr(settings, "background_type", lambda: 0)
     pc = _computer(
         SettingsProvider(

@@ -1200,18 +1200,62 @@ def test_missing_shell_folder_is_not_an_empty_inventory():
         A._shell_rows(shell)
 
 
-def test_stalled_shell_releases_worker_and_redacts_path(monkeypatch):
+def test_inventory_failure_redacts_private_paths(monkeypatch):
     from unittest.mock import Mock
-
-    from gaia.computer.providers.windows import _com
 
     shell = Mock()
     shell.call.side_effect = TimeoutError("private-shortcut.lnk")
-    monkeypatch.setattr(_com, "ComThread", lambda name: shell)
+    monkeypatch.setattr(A, "_INVENTORY", shell)
     with pytest.raises(ComputerError, match="TimeoutError") as exc:
         A._read_start_apps()
     assert "private" not in str(exc.value)
-    shell.close.assert_called_once()
+
+
+def test_stuck_inventory_bounds_retries_and_recovers_on_the_same_worker(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    entered = threading.Event()
+    release = threading.Event()
+    threads = []
+
+    def scan(shell):
+        threads.append(threading.current_thread())
+        entered.set()
+        assert release.wait(5)
+        return [{"name": "Example"}]
+
+    worker = A.ComThread("test-inventory", single_flight=True)
+    client = SimpleNamespace(CreateObject=lambda *a, **k: object())
+    com = SimpleNamespace(
+        CoInitialize=lambda: None, CoUninitialize=lambda: None, client=client
+    )
+    monkeypatch.setitem(sys.modules, "comtypes", com)
+    monkeypatch.setitem(sys.modules, "comtypes.client", client)
+    monkeypatch.setattr(A, "_INVENTORY", worker)
+    monkeypatch.setattr(A, "INDEX_BUILD_TIMEOUT", 0.25)
+    monkeypatch.setattr(A, "_shell_rows", scan)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            call = pool.submit(A._read_start_apps)
+            try:
+                assert entered.wait(2)
+                with pytest.raises(ComputerError, match="may still finish"):
+                    call.result()
+                for _ in range(20):
+                    with pytest.raises(ComputerError, match="still running"):
+                        A._read_start_apps()
+                assert len(threads) == 1
+                assert worker._queue.empty()
+            finally:
+                release.set()
+        deadline = A.time.monotonic() + 2
+        while worker._pending is not None and A.time.monotonic() < deadline:
+            A.time.sleep(0.005)
+        assert A._read_start_apps() == [{"name": "Example"}]
+        assert threads == [threads[0], threads[0]]
+    finally:
+        worker.close()
 
 
 @pytest.mark.parametrize("defer", [True, False])

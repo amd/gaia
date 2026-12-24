@@ -32,7 +32,12 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from gaia.computer.engine import same_value
-from gaia.computer.errors import ComputerError, NotFound, NotSupported
+from gaia.computer.errors import (
+    MUTE_NOT_VOLUME,
+    ComputerError,
+    NotFound,
+    NotSupported,
+)
 from gaia.computer.model import (
     Level,
     PropertySpec,
@@ -1130,6 +1135,7 @@ CATALOGUE: Tuple[Setting, ...] = (
         ("sound level", "speaker volume", "loudness", "audio"),
         Endpoint("output", "volume"),
         Number(0, 100, "%"),
+        note=MUTE_NOT_VOLUME,
         description="Volume of the default output device.",
     ),
     Setting(

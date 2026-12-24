@@ -25,3 +25,23 @@ func TestAProcessThatIsGoneHasNoCommandLine(t *testing.T) {
 		t.Fatal("read a command line for a process that does not exist")
 	}
 }
+
+func TestTheJobIsReadFromWindows(t *testing.T) {
+	starters, err := readJobStarters()
+	if err != nil {
+		t.Fatalf("readJobStarters: %v", err)
+	}
+	for _, p := range starters {
+		if p.Name == "" {
+			t.Fatalf("a job starter has no name: %+v", starters)
+		}
+	}
+	t.Logf("job starters: %+v", starters)
+}
+
+func TestAProgramThatIsNotFromGitBashHasNoOtherParent(t *testing.T) {
+	// This test binary is a Windows program, not a Cygwin or MSYS one.
+	if pid, err := msysStarter(uint32(os.Getpid())); err != nil || pid != 0 {
+		t.Fatalf("msysStarter(self) = %d, %v", pid, err)
+	}
+}

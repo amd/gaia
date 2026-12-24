@@ -51,9 +51,11 @@ func TestGAIAAmongTheProcessesThatStartedItRefusesAtAnyDepth(t *testing.T) {
 		{Name: "gaiacpp.exe"},
 		{Name: "gaia-agent.exe"},
 		{Name: "GAIA Agent UI.exe"},
+		{Name: "gaia-ui.exe"},
 		{Name: "gaia-cli.exe"},
 		{Name: "gaia.exe"},
-		{Name: "electron.exe"},
+		{Name: "electron.exe", Command: `"C:\src\gaia\apps\webui\node_modules\electron\dist\electron.exe" .`},
+		{Name: "electron", Command: `/home/me/gaia/src/gaia/apps/webui/node_modules/electron/dist/electron .`},
 		{Name: "python.exe", Command: `python.exe -m gaia.ui.server --port 4200`},
 		{Name: "Python3.12.exe", Command: `python3.12.exe -m gaia.daemon`},
 		{Name: "pythonw.exe", Command: `pythonw.exe C:\venv\Scripts\gaia.exe chat --ui`},
@@ -64,6 +66,55 @@ func TestGAIAAmongTheProcessesThatStartedItRefusesAtAnyDepth(t *testing.T) {
 		why := StartedInsideGAIA()
 		if !strings.Contains(why, ancestor.Name) || !strings.Contains(why, "outside GAIA") {
 			t.Errorf("%s: not refused by name: %q", ancestor.Name, why)
+		}
+	}
+}
+
+// Every way a person starts the terminal app on Windows. None may be refused:
+// a refusal here leaves them no way to turn computer use on in the terminal app.
+func TestEveryWayAPersonStartsTheTerminalAppMayRaise(t *testing.T) {
+	explorer := Process{Name: "explorer.exe"}
+	for name, chain := range map[string][]Process{
+		"the installer's shortcut, in Windows Terminal":    {{Name: "WindowsTerminal.exe"}, explorer},
+		"the installer's shortcut, in the default console": {explorer},
+		"the installer's Finish page":                      {{Name: "gaia-0.25.4-win-x64-setup.exe"}, explorer},
+		"typed in PowerShell in Windows Terminal":          {{Name: "pwsh.exe"}, {Name: "WindowsTerminal.exe"}, explorer},
+		"typed in Command Prompt":                          {{Name: "cmd.exe"}, {Name: "conhost.exe"}, explorer},
+		"typed in Git Bash":                                {{Name: "bash.exe"}, {Name: "bash.exe"}, {Name: "mintty.exe"}, explorer},
+		"VS Code's terminal":                               {{Name: "pwsh.exe"}, {Name: "Code.exe"}, {Name: "Code.exe"}, explorer},
+		"another Electron app's terminal": {{Name: "pwsh.exe"},
+			{Name: "electron.exe", Command: `"C:\apps\hyper\node_modules\electron\dist\electron.exe" .`}, explorer},
+		"a shell a Python script opened": {{Name: "pwsh.exe"}, {Name: "python.exe", Command: `python.exe tools\shell.py`}, explorer},
+		"an npm script":                  {{Name: "cmd.exe"}, {Name: "node.exe", Command: `node.exe C:\npm\npm-cli.js run chat`}, explorer},
+		"uv run":                         {{Name: "uv.exe", Command: `uv run --no-project some-tool`}, {Name: "pwsh.exe"}, explorer},
+		"over SSH":                       {{Name: "pwsh.exe"}, {Name: "sshd.exe"}, {Name: "sshd.exe"}, {Name: "services.exe"}},
+	} {
+		OwnTerminal(t)
+		Ancestors = chainOf(chain...)
+		if why := StartedInsideGAIA(); why != "" {
+			t.Errorf("%s: refused: %s", name, why)
+		}
+	}
+}
+
+// The same shells, once GAIA is what opened them.
+func TestTheSameShellsUnderGAIAAreRefused(t *testing.T) {
+	explorer := Process{Name: "explorer.exe"}
+	for name, chain := range map[string][]Process{
+		"the desktop app's terminal panel": {{Name: "pwsh.exe"}, {Name: "gaia-ui.exe"}, explorer},
+		"an older desktop app's panel":     {{Name: "pwsh.exe"}, {Name: "GAIA Agent UI.exe"}, explorer},
+		"the desktop app's dev build": {{Name: "pwsh.exe"},
+			{Name: "electron.exe", Command: `"C:\src\gaia\src\gaia\apps\webui\node_modules\electron\dist\electron.exe" .`}, explorer},
+		"the native agent's shell":        {{Name: "bash.exe"}, {Name: "gaiacpp.exe"}, {Name: "gaia-cli.exe"}, {Name: "pwsh.exe"}, explorer},
+		"the Python agent's shell":        {{Name: "cmd.exe"}, {Name: "gaia-agent.exe"}, {Name: "gaia-agent.exe"}, explorer},
+		"the Agent UI backend's shell":    {{Name: "cmd.exe"}, {Name: "python.exe", Command: `python.exe -m gaia.ui.server --port 4200`}, explorer},
+		"a shell under `gaia chat`":       {{Name: "cmd.exe"}, {Name: "python.exe", Command: `python.exe C:\venv\Scripts\gaia.exe chat`}, {Name: "gaia.exe"}, explorer},
+		"an Electron that hides its path": {{Name: "pwsh.exe"}, {Name: "electron.exe", CommandErr: errors.New("no access")}, explorer},
+	} {
+		OwnTerminal(t)
+		Ancestors = chainOf(chain...)
+		if why := StartedInsideGAIA(); why == "" {
+			t.Errorf("%s: allowed", name)
 		}
 	}
 }
@@ -127,3 +178,39 @@ type recordingStore struct {
 
 func (s *recordingStore) Load() (Level, error) { return s.level, nil }
 func (s *recordingStore) Save(l Level) error   { s.saved = append(s.saved, l); s.level = l; return nil }
+
+func TestGAIAHavingStartedTheJobRefusesEvenWhenTheChainWasCut(t *testing.T) {
+	OwnTerminal(t)
+	// Git Bash can leave a program with no parent above its shell.
+	Ancestors = chainOf(Process{Name: "bash.exe"})
+	JobStarters = chainOf(Process{Name: "gaiacpp.exe"})
+	if why := StartedInsideGAIA(); !strings.Contains(why, "by gaiacpp.exe") {
+		t.Fatalf("a job GAIA started: %q", why)
+	}
+	// A job someone else started, as Windows Terminal's is, refuses nothing.
+	JobStarters = chainOf(Process{Name: "svchost.exe"}, Process{Name: "explorer.exe"})
+	if why := StartedInsideGAIA(); why != "" {
+		t.Fatalf("a job the desktop started: %q", why)
+	}
+	JobStarters = func() ([]Process, error) { return nil, errors.New("QueryInformationJobObject failed") }
+	if why := StartedInsideGAIA(); !strings.Contains(why, "could not check") {
+		t.Fatalf("a job that cannot be read: %q", why)
+	}
+}
+
+const psTable = `      PID    PPID    PGID     WINPID   TTY         UID    STIME COMMAND
+    24485   24482   24482      23232  ?         197609 15:39:26 /usr/bin/bash
+S   24509   24485   24482      54676  pty0      197609 15:39:49 /usr/bin/ps
+    24482       1   24482      32144  ?         197609 15:39:26 /usr/bin/bash
+`
+
+func TestGitBashsOwnListSaysWhoStartedAShellWindowsLostTrackOf(t *testing.T) {
+	for pid, want := range map[uint32]uint32{23232: 32144, 54676: 23232, 32144: 0} {
+		if got, err := msysParent(psTable, pid); err != nil || got != want {
+			t.Errorf("msysParent(%d) = %d, %v; want %d", pid, got, err, want)
+		}
+	}
+	if _, err := msysParent(psTable, 999); err == nil {
+		t.Error("a process that is not in the list was given a parent")
+	}
+}

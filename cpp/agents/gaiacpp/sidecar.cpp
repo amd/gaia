@@ -1248,7 +1248,9 @@ private:
         }
         // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
         const std::string shownTool = visible(tool, Shown::Name);
-        if (s.bypass.load() && !needsPersonToApprove(tool)) {
+        // After a no to a server's question, no switch answers for the person.
+        const bool personOnly = s.agent && s.agent->toolRegistry().askingPersonOnly();
+        if (s.bypass.load() && !needsPersonToApprove(tool) && !personOnly) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1259,13 +1261,13 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (run->unattended && s.temporary && s.scheduledDesktop && tool == "pc_app")
+        if (run->unattended && s.temporary && s.scheduledDesktop && tool == "pc_app" && !personOnly)
             return ToolConfirmResult::ALLOW_ONCE;
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !needsPersonToApprove(tool)) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !needsPersonToApprove(tool) && !personOnly) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1277,7 +1279,8 @@ private:
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
         }
-        if (tool == "pc_app" && run->desktopDecision) return *run->desktopDecision;
+        // A prior desktop decision cannot answer a fresh question after a decline.
+        if (tool == "pc_app" && !personOnly && run->desktopDecision) return *run->desktopDecision;
         const std::string confirmId = randomHex(16);
         {
             std::lock_guard<std::mutex> lock(run->mu);
@@ -1424,7 +1427,7 @@ private:
             std::error_code ec;
             if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
         }
-        if (tool == "pc_app" && d != "always") {
+        if (tool == "pc_app" && !personOnly && d != "always") {
             run->desktopDecision = d == "allow" ? ToolConfirmResult::ALLOW_ONCE
                                  : d == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
             return *run->desktopDecision;

@@ -158,6 +158,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",
         "GAIA's `config.json`, read for the model picked in GAIA",
     ),
+    "GAIA_AGENT_SHELL": EnvVar(
+        "-",
+        "Not read by gaiacpp: set to `1` in every command and MCP server it starts, "
+        "so a program can tell an agent started it",
+    ),
     "GAIA_COMPUTER_BACKEND": EnvVar(
         "platform default",
         "Set to `sim` for tests with a simulated desktop. Leave unset for real apps",

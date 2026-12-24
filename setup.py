@@ -210,6 +210,9 @@ setup(
         # sidecar. Distinct from keyring's pywin32-ctypes, which has no
         # win32security module.
         'pywin32; sys_platform == "win32"',
+        # `gaia init` evaluates the extras' platform markers with it. 22 is the
+        # first release that normalizes extra names when evaluating a marker.
+        "packaging>=22.0",
     ],
     extras_require={
         # Live-browser automation (BrowserUseToolsMixin). Deliberately an

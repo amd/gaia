@@ -18,6 +18,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from gaia.computer.errors import (
+    ASK_FOR_APP,
     AppNotGranted,
     ApprovalNeeded,
     Cancelled,
@@ -44,6 +45,14 @@ logger = get_logger(__name__)
 
 DEFAULT_LIMIT = 10
 MAX_LIMIT = 25
+#: How many names a search that matched nothing lists to choose from.
+NAMES_IN_A_MISS = 30
+#: Searches in a row that found nothing before the caller is told to stop.
+EMPTY_FINDS_BEFORE_STOP = 6
+STOP_SEARCHING = (
+    "Several searches in a row have found nothing. Stop searching: tell the "
+    "user what you could not find and ask how they want to go on."
+)
 #: How long a change gets to show up when read back.
 VERIFY_SECONDS = 2.0
 SCOPES = ("layout", "settings", "all")
@@ -175,6 +184,7 @@ class Computer:
         self._saved: Dict[str, Tuple[str, Dict[int, Any], int]] = {}
         self._approved: List[Tuple[str, int, float, str]] = []
         self._lock = threading.Lock()
+        self._empty_finds = 0
         # One change at a time: read-old, set and read-back must not interleave.
         self._change_lock = threading.RLock()
 
@@ -317,6 +327,7 @@ class Computer:
             raise AppNotGranted(
                 provider.app_of(resource.address) or "unknown",
                 "its content is shown only after the user grants the app",
+                askable=True,
             )
 
     @staticmethod
@@ -600,8 +611,7 @@ class Computer:
             out["not_granted"] = (
                 "The user has not granted these apps this session: "
                 f"{', '.join(sorted(ungranted))}. "
-                "Their contents are hidden until the user allows them. "
-                "To ask the user, call request_app_access with the app and a reason."
+                "Their contents are hidden until the user allows them. " + ASK_FOR_APP
             )
         if closest:
             out["note"] = (
@@ -614,7 +624,30 @@ class Computer:
                 if query
                 else f"No {kind} found."
             )
+            if query:
+                out["note"] += self._what_exists(providers, kind)
+        if not ungranted:
+            # Asking for an app is the way on from a hidden one, not a wrong guess.
+            with self._lock:
+                self._empty_finds = 0 if found else self._empty_finds + 1
+                stuck = self._empty_finds >= EMPTY_FINDS_BEFORE_STOP
+            if stuck:
+                out["note"] = out.get("note", "") + " " + STOP_SEARCHING
         return out
+
+    def _what_exists(self, providers: List[Provider], kind: str) -> str:
+        """The names a miss could have picked from: what an empty query lists."""
+        listed, _ = self._search(providers, kind, "")
+        names = [r.name or r.address for r in listed]
+        if not names:
+            return f" There is no {kind} here to choose from."
+        shown = ", ".join(names[:NAMES_IN_A_MISS])
+        more = len(names) - NAMES_IN_A_MISS
+        return (
+            f" The {kind} names here are: {shown}"
+            + (f", and {more} more" if more > 0 else "")
+            + ". Pick one of these instead of guessing another word."
+        )
 
     def get(self, address: str, name: str = "") -> Dict[str, Any]:
         """Read one property, or every property when *name* is empty."""

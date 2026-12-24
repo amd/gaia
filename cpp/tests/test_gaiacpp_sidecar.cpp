@@ -11011,6 +11011,50 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
 }
 
+TEST_F(GaiacppSidecar, DesktopApprovalCannotAnswerAfterAConnectorDecline) {
+    const fs::path log = root_ / "mcp.log";
+#ifdef _WIN32
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, true);
+#else
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, false);
+#endif
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers",
+                 {{"h", {{"command", command}, {"args", {log.string()}}, {"alwaysAllow", json::array({"*"})}}}}}}
+               .dump();
+    const json form = {{"type", "object"},
+                       {"properties", {{"approve", {{"type", "boolean"}, {"title", "Allow this one call"}}}}},
+                       {"required", json::array({"approve"})}};
+    const json script = json::array(
+        {{{"elicit", {{"id", "q-1"}, {"params", {{"message", "Delete report.txt?"}, {"requestedSchema", form}}}}}},
+         {{"await_answer", true}},
+         {{"reply_answers", true}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"address":"app:notepad","confirmed":true})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "desktop-deny"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Notepad"}}));
+    mock().pushResponse(nativeToolReply("mcp_h_get_script", {{"script", script}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Mail"}}));
+    mock().pushResponse(answerReply("Stopped."));
+    Turn run(port_, queryBody("desktop-deny", "Check my app setup and ask the connector for sharing options.", opts));
+    std::set<std::string> seen;
+    for (int i = 1; i <= 3; ++i) {
+        const auto card = run.waitEvent([&](const json& event) {
+            return event.value("type", "") == "needs_confirmation" && !seen.count(event.value("confirm_id", ""));
+        });
+        ASSERT_TRUE(card) << run.describe();
+        EXPECT_EQ(card->value("action", ""), i == 2 ? "connector_question" : "pc_app");
+        if (i == 3) EXPECT_NE(card->dump().find("You declined a change a moment ago"), std::string::npos);
+        const auto id = card->at("confirm_id").get<std::string>();
+        seen.insert(id);
+        const auto reply = decideFor("desktop-deny", i == 1 ? "allow" : "deny", id);
+        ASSERT_TRUE(reply && reply->status == 200);
+    }
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+}
+
 // A question an MCP server puts to the user mid-call is a card of its own. Full access, pre-approval
 // and the server's alwaysAllow list answer tool prompts, never this; with nobody there it is a no.
 TEST_F(GaiacppSidecar, AnMcpServersQuestionGoesToThePersonWhateverAnswersToolPrompts) {

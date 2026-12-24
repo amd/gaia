@@ -254,6 +254,27 @@ func switchOn(t *testing.T, dir string) bool {
 // own, saving the level to a throwaway entry, and waits for chat.
 func launch(t *testing.T, extraEnv ...string) (term *Terminal, home, argsFile, realBefore string) {
 	t.Helper()
+	return launchVia(t, nil, extraEnv...)
+}
+
+// standIn builds a program called name that runs the script in FAKEGAIACPP_MOCK:
+// a parent with a chosen name, for the rule that reads who started a command.
+func standIn(t *testing.T, name string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if folder := filepath.Dir(name); folder != "." {
+		dir = filepath.Join(dir, folder)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return build(t, dir, filepath.Base(name), "./test/ptye2e/fakegaiacpp")
+}
+
+// launchVia is launch with the app started the way via says: via gets the
+// app's command line and returns the one to run, with any environment it needs.
+func launchVia(t *testing.T, via func(command string) (string, []string), extraEnv ...string) (term *Terminal, home, argsFile, realBefore string) {
+	t.Helper()
 	bin, home := t.TempDir(), tempDir(t)
 	app := build(t, bin, "gaia-cli.exe", "./cmd/gaia", "computerusetest")
 	mock := build(t, bin, "mock-agent.exe", "./test/mockagent")
@@ -283,7 +304,23 @@ func launch(t *testing.T, extraEnv ...string) (term *Terminal, home, argsFile, r
 		"FAKEGAIACPP_MOCK=" + mock,
 		"FAKEGAIACPP_ARGS=" + argsFile,
 	}, extraEnv...)...)
-	term, err := Start(fmt.Sprintf(`"%s" --agent-program "%s"`, app, agent), env, 120, 40)
+	command := fmt.Sprintf(`"%s" --agent-program "%s"`, app, agent)
+	if via != nil {
+		var more []string
+		command, more = via(command)
+		// A name given twice keeps its first value on Windows: the later one replaces it here.
+		for _, kv := range more {
+			name := strings.SplitN(kv, "=", 2)[0] + "="
+			kept := env[:0]
+			for _, old := range env {
+				if !strings.HasPrefix(old, name) {
+					kept = append(kept, old)
+				}
+			}
+			env = append(kept, kv)
+		}
+	}
+	term, err := Start(command, env, 120, 40)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,5 +480,111 @@ func TestTheCommandStartedByGAIARefusesOnARealTerminal(t *testing.T) {
 	}
 	if after := realEntry(t); after != realBefore {
 		t.Fatalf("the real saved level changed.\nbefore:\n%s\nafter:\n%s", realBefore, after)
+	}
+}
+
+// underStandIn starts the app as the child of a program called name. The
+// app's own agent stand-in reads the same variable, so the script tells the
+// two apart: the first run starts the app, the next one the mock agent.
+func underStandIn(t *testing.T, name string) func(string) (string, []string) {
+	return underStandInVia(t, name, func(_ *testing.T, command string) string { return command })
+}
+
+const gitBash = `C:\Program Files\Git\usr\bin\bash.exe`
+
+// throughGitBash runs command as the last line of a script a second Git Bash
+// runs, with a second command after it so the first Git Bash has to fork. Git
+// Bash's fork then replaces itself, and Windows then points the new
+// shell at a parent that is gone: the chain above the app is cut.
+func throughGitBash(t *testing.T, command string) string {
+	t.Helper()
+	dir := t.TempDir()
+	script := filepath.Join(dir, "start.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+strings.ReplaceAll(command, `\`, "/")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf(`"%s" -c "bash '%s'; true"`, gitBash, filepath.ToSlash(script))
+}
+
+func underStandInVia(t *testing.T, name string, inner func(*testing.T, string) string) func(string) (string, []string) {
+	return func(command string) (string, []string) {
+		parent := standIn(t, name)
+		mock := build(t, t.TempDir(), "mock-agent.exe", "./test/mockagent")
+		script := filepath.Join(t.TempDir(), "start.cmd")
+		body := fmt.Sprintf("@if defined PTYE2E_INNER (\"%s\") else (set PTYE2E_INNER=1& set FAKEGAIACPP_CONSOLE=& %s)\r\n",
+			mock, inner(t, command))
+		if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return `"` + parent + `"`, []string{"FAKEGAIACPP_MOCK=" + script, "FAKEGAIACPP_CONSOLE=1"}
+	}
+}
+
+// The real terminal app, started the ways a person starts it. Each may ask
+// for a level; a refusal would leave them no way to turn computer use on here.
+func TestTheWaysAPersonStartsTheTerminalAppMayAskForALevel(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the terminal app")
+	}
+	system := os.Getenv("SystemRoot")
+	for name, via := range map[string]func(string) (string, []string){
+		"Command Prompt": func(c string) (string, []string) {
+			return `"` + filepath.Join(system, "System32", "cmd.exe") + `" /c "` + c + `"`, nil
+		},
+		"PowerShell": func(c string) (string, []string) {
+			quoted := strings.ReplaceAll(c, `"`, `'`)
+			return `"` + filepath.Join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") +
+				`" -NoProfile -Command "& ` + quoted + `"`, nil
+		},
+		"VS Code's terminal":        underStandIn(t, "Code.exe"),
+		"another Electron app":      underStandIn(t, "electron.exe"),
+		"a program named like ours": underStandIn(t, "gaia-helper.exe"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			term, home, _, realBefore := launchVia(t, via)
+			say(t, term, "/computer-use apps", "Apps too would let")
+			if level, on := savedLevel(t), switchOn(t, home); level != computeruse.Off || on {
+				t.Fatalf("asking alone saved level %q, switch %v", level, on)
+			}
+			if after := realEntry(t); after != realBefore {
+				t.Fatalf("the real saved level changed.\nbefore:\n%s\nafter:\n%s", realBefore, after)
+			}
+		})
+	}
+}
+
+// The real terminal app with GAIA among the programs that started it, and no marker.
+func TestTheTerminalAppUnderGAIARefusesByWhoStartedIt(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the terminal app")
+	}
+	for name, parent := range map[string]string{
+		"the native agent":            "gaiacpp.exe",
+		"the desktop app":             "gaia-ui.exe",
+		"the desktop app's dev build": filepath.Join("gaia", "apps", "webui", "node_modules", "electron", "dist", "electron.exe"),
+		// The chain is cut above the app; Git Bash's own list and the job still lead to the agent.
+		"the native agent, through Git Bash": "gaiacpp.exe|bash",
+	} {
+		t.Run(name, func(t *testing.T) {
+			via := underStandIn(t, parent)
+			if base, found := strings.CutSuffix(parent, "|bash"); found {
+				if _, err := os.Stat(gitBash); err != nil {
+					t.Skip("Git Bash is not installed at " + gitBash)
+				}
+				parent, via = base, underStandInVia(t, base, throughGitBash)
+			}
+			term, home, _, _ := launchVia(t, via)
+			say(t, term, "/computer-use apps", "was started inside GAIA")
+			// The screen wraps the sentence, so read it with the line breaks taken out.
+			if shown := strings.Join(strings.Fields(term.Screen.Text()), " "); !strings.Contains(shown, "(by "+filepath.Base(parent)+")") {
+				t.Fatalf("the refusal does not name %s:\n%s", filepath.Base(parent), term.Screen.Text())
+			}
+			if strings.Contains(term.Screen.Text(), "would let") {
+				t.Fatalf("the level was explained as if it could be confirmed:\n%s", term.Screen.Text())
+			}
+			if level, on := savedLevel(t), switchOn(t, home); level != computeruse.Off || on {
+				t.Fatalf("raised under %s: level %q, switch %v", parent, level, on)
+			}
+		})
 	}
 }

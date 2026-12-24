@@ -119,7 +119,7 @@ BAD_CALLS = [
     ("pc_wait", {"address": "nope:1", "property": "x", "equals": "y"}, "Kinds"),
     ("pc_save", {"scope": "everything"}, "layout"),
     ("pc_restore", {"handle": "saved:77"}, "pc_save"),
-    ("pc_look", {"address": "setting:dark_mode"}, "Ask the user"),
+    ("pc_look", {"address": "setting:dark_mode"}, "tell them it was not done"),
 ]
 
 

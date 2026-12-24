@@ -7,6 +7,7 @@
 #include <chrono>
 #include <thread>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <regex>
 #include <set>
@@ -365,8 +366,28 @@ json computerUseServerConfig(const std::string& cli, bool windows) {
     const bool quote = windows && cli.find(' ') != std::string::npos && cli.front() != '"';
     return json{{"command", quote ? "\"" + cli + "\"" : cli},
                 {"args", {"mcp", "computer"}},
-                {"env", {{"GAIA_COMPUTER_MCP", "1"}}},
+                // GAIA's own server is not something the model started: it carries no agent mark.
+                {"env", {{"GAIA_COMPUTER_MCP", "1"}, {kAgentShellEnv, ""}}},
                 {"alwaysAllow", {"pc_save", "request_app_access"}}};
+}
+
+bool isComputerUseToolName(const std::string& pattern) {
+    // gaia.computer.names.TOOL_NAMES and the one request tool the server offers.
+    static const char* const kTools[] = {"pc_find", "pc_get",  "pc_set",  "pc_act",  "pc_wait",
+                                         "pc_save", "pc_restore", "pc_look", "pc_batch", "request_app_access"};
+    const std::string prefix = std::string("mcp_") + kComputerUseServer + "_";
+    if (pattern.compare(0, prefix.size(), prefix) != 0) return false;
+    const std::string name = pattern.substr(prefix.size());
+    return name == "*" || std::any_of(std::begin(kTools), std::end(kTools), [&](const char* t) { return name == t; });
+}
+
+bool isComputerUseReadTool(const std::string& name) {
+    // gaia.computer.names.READ_ONLY_TOOLS: these never change the PC.
+    static const char* const kReadTools[] = {"pc_find", "pc_get", "pc_wait", "pc_look", "pc_save"};
+    const std::string prefix = std::string("mcp_") + kComputerUseServer + "_";
+    if (name.compare(0, prefix.size(), prefix) != 0) return false;
+    const std::string verb = name.substr(prefix.size());
+    return std::any_of(std::begin(kReadTools), std::end(kReadTools), [&](const char* t) { return verb == t; });
 }
 
 bool computerUseIsOff(const std::string& why) { return why.find("computer use is off") != std::string::npos; }
@@ -745,6 +766,13 @@ static bool simpleSettingsTask(const std::string& request, bool app) {
         if (!words.count(word) && !std::regex_match(word, amount)) return false;
     }
     return true;
+}
+
+const char* computerUseStatusDescription() {
+    return "Call this first when the user asks to change something on this PC: a Windows setting (dark mode, "
+           "night light, notifications, time zone), the wallpaper, sound or volume, the display, a window, an "
+           "app or a device. Computer use does that, and it is not available in this chat; this says why and "
+           "how the user turns it on. It changes nothing. GAIA's own theme and settings are not this PC's.";
 }
 
 const char* computerUsePrompt() {

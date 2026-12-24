@@ -4775,6 +4775,26 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate \342\200\272 Testing everything",
+     "The first time you pick a chat model at the gate (press **p**), GAIA shows one\n"
+         "optional step before chat opens: computer use, which\n"
+         "lets GAIA change this PC's settings for you. It is off. Press `c` to see the\n"
+         "levels, pick one and type `confirm` to turn it on, or press `Enter` or `Esc` to\n"
+         "leave it off and start chatting. GAIA shows this step once; after that,\n"
+         "`/computer-use` in chat and the last screen of `/setup` offer the same choice.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate \342\200\272 Testing everything \342\200\272 When the step is not shown",
+     "It is skipped where computer use could not be turned on anyway: on the\n"
+         "smallest chat models, on Linux and macOS, with the Full-featured agent, when\n"
+         "`GAIA_COMPUTER_USE=off` locks it, and when it is already on. Started with the\n"
+         "control API (`--control` or `--dev`), GAIA does not stop at the step: chat\n"
+         "opens and says computer use can't be turned on there, because only a person\n"
+         "at the keyboard can do that.",
+     "",
+     ""},
+    {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 2. The readiness gate \342\200\272 When something is actually broken",
      "A real failure is marked `[!]` and says what to do. For example, a model that\n"
          "downloaded but will not load:\n"
@@ -5171,7 +5191,7 @@ constexpr SectionEntry kSections[] = {
          "|---|---|\n"
          "| `/help` | Show the shortcut overlay (scrolls with `\342\206\221`/`\342\206\223`/`PgUp`/`PgDn` if it doesn't fit) |\n"
          "| `/clear` | Clear the conversation, and forget every \"always\" you answered in it |\n"
-         "| `/setup` | Re-run first-time setup for the flagship agent: choose the models, download them, then test them |\n"
+         "| `/setup` | Re-run first-time setup for the flagship agent: choose the models, download them, then test them. Its last screen offers computer use as an optional step |\n"
          "| `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |\n"
          "| `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |\n"
          "| `/memory` | See what the agent has stored about you \342\200\224 read-only, `Esc` to dismiss |\n"

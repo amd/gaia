@@ -573,31 +573,37 @@ struct StdioTransport::Impl {
             return false;
         }
 
-        // Build merged environment block if overrides provided
-        std::string envBlock;
-        LPVOID lpEnv = nullptr;
-        if (!envVars.empty()) {
-            // Enumerate current process environment and merge overrides
-            LPCH envStrings = GetEnvironmentStrings();
-            std::map<std::string, std::string> merged;
-            if (envStrings) {
-                LPCH p = envStrings;
-                while (*p) {
-                    std::string entry(p);
-                    size_t eq = entry.find('=');
-                    if (eq != std::string::npos && eq > 0)
-                        merged[entry.substr(0, eq)] = entry.substr(eq + 1);
-                    p += strlen(p) + 1;
-                }
-                FreeEnvironmentStrings(envStrings);
+        // This process's variables with the entry's own over them, as wide text: names and values
+        // (a home folder, a token) are UTF-8 here and not always in the code page.
+        struct NoCase {
+            bool operator()(const std::wstring& a, const std::wstring& b) const {
+                return _wcsicmp(a.c_str(), b.c_str()) < 0;
             }
-            for (const auto& kv : envVars)
-                merged[kv.first] = kv.second;
-            for (const auto& kv : merged)
-                envBlock += kv.first + "=" + kv.second + '\0';
-            envBlock += '\0';
-            lpEnv = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
+        };
+        std::map<std::wstring, std::wstring, NoCase> merged;
+        if (LPWCH block = GetEnvironmentStringsW()) {
+            for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+                const std::wstring entry(p);
+                // From 1: cmd.exe's per-drive folders are kept as "=C:=C:\\dir".
+                const size_t eq = entry.find(L'=', 1);
+                if (eq != std::wstring::npos) merged[entry.substr(0, eq)] = entry.substr(eq + 1);
+            }
+            FreeEnvironmentStringsW(block);
         }
+        // A server the agent starts is marked as such, unless its entry asks to be left out.
+        const std::wstring agentShell = detail::widen(kAgentShellEnv);
+        merged[agentShell] = L"1";
+        for (const auto& kv : envVars) merged[detail::widen(kv.first)] = detail::widen(kv.second);
+        if (auto it = merged.find(agentShell); it != merged.end() && it->second.empty()) merged.erase(it);
+        std::wstring envBlock;
+        for (const auto& kv : merged) {
+            envBlock += kv.first;
+            envBlock += L'=';
+            envBlock += kv.second;
+            envBlock.push_back(L'\0');
+        }
+        envBlock.push_back(L'\0');
+        LPVOID lpEnv = static_cast<LPVOID>(envBlock.data());
 
         // A bare name is resolved on PATH only: CreateProcess would look in the working folder
         // first, and it only adds .exe while npx, npm and yarn ship as .cmd files.
@@ -637,7 +643,7 @@ struct StdioTransport::Impl {
                 nullptr,
                 wideCmd.data(),
                 nullptr, nullptr,
-                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                 lpEnv, nullptr,
                 &si, &procInfo
             );
@@ -805,7 +811,10 @@ struct StdioTransport::Impl {
             const size_t eq = entry.find('=');
             if (eq != std::string::npos && eq > 0) merged[entry.substr(0, eq)] = entry.substr(eq + 1);
         }
+        // A server the agent starts is marked as such, unless its entry asks to be left out.
+        merged[kAgentShellEnv] = "1";
         for (const auto& kv : envVars) merged[kv.first] = kv.second;
+        if (auto it = merged.find(kAgentShellEnv); it != merged.end() && it->second.empty()) merged.erase(it);
         std::vector<std::string> envStrings;
         for (const auto& kv : merged) envStrings.push_back(kv.first + "=" + kv.second);
         std::vector<char*> envp;

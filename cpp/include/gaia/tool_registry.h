@@ -247,6 +247,14 @@ public:
     /// UNATTENDED when no callback is set.
     ToolConfirmResult askPerson(const std::string& prompt, const json& args) const;
 
+    /// While `why` returns text for a tool, a call that needs approval is put to `ask` with that
+    /// text as its `_risk_note`: no saved grant, pre-approval or switch answers for the person.
+    /// Tools that run without approval are untouched. UNATTENDED from `ask` refuses the call.
+    void setPersonOnlyWindow(std::function<std::string(const ToolInfo&)> why, ToolConfirmCallback ask);
+
+    /// True while `ask` above is waiting: a confirm callback must then show its card, not answer it.
+    bool askingPersonOnly() const { return askingPersonOnly_; }
+
     /// Set the default policy for tools registered without an explicit policy.
     void setDefaultPolicy(ToolPolicy policy);
 
@@ -304,6 +312,11 @@ private:
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
     ToolConfirmCallback confirmCallback_;
     ToolConfirmRoute confirmRoute_;
+
+    std::function<std::string(const ToolInfo&)> personOnlyWhy_;
+    ToolConfirmCallback personOnlyAsk_;
+    // Read only inside the confirm callback, on the thread that set it.
+    bool askingPersonOnly_ = false;
     ToolPolicy defaultPolicy_ = ToolPolicy::ALLOW;
     std::shared_ptr<AllowedToolsStore> allowedStore_;
     std::vector<std::string> withheldPatterns_;  // kept so a tool registered later is dropped too

@@ -99,7 +99,8 @@ def test_the_command_and_the_terminal_app_agree_on_what_counts_as_gaia():
         ("var interpreterNames = []string{", origin.INTERPRETER_NAMES),
         ("var agentCommandMarkers = []string{", origin.AGENT_COMMAND_MARKERS),
     ):
-        assert tuple(_strings(go, opening)) == python, opening
+        listed = tuple(word.replace("\\\\", "\\") for word in _strings(go, opening))
+        assert listed == python, opening
     # Names and markers are matched in lower case on both sides.
     for word in origin.AGENT_PROCESS_NAMES + origin.AGENT_COMMAND_MARKERS:
         assert word == word.lower()

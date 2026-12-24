@@ -220,6 +220,10 @@ public:
     /// Unset (the default), servers are not told they may ask. Set it before connecting one.
     void setMcpQuestionPrompt(ToolConfirmCallback ask) { mcpQuestionAsk_ = std::move(ask); }
 
+    /// True from an MCP server's question being answered no (by the person, or because nobody
+    /// could be asked) until the next turn starts.
+    bool mcpQuestionDeclinedThisTurn() const { return mcpQuestionDeclined_.load(); }
+
     /// Give up the NPU until this agent's next model call. A confirm callback calls it
     /// before it waits on a person, so other agents aren't held up meanwhile.
     void releaseNpu() { npuTurnLock_.reset(); }
@@ -1133,6 +1137,7 @@ private:
     std::map<std::string, json> mcpServerConfigs_;
     std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
     ToolConfirmCallback mcpQuestionAsk_;
+    std::atomic<bool> mcpQuestionDeclined_{false};
     /// Routes a server's question to mcpQuestionAsk_; a no-op while that is unset.
     void answerMcpQuestions(MCPClient& client);
     // The client for `name`, its server started again if it was paused; null when unknown.

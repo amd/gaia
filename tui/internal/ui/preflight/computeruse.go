@@ -4,9 +4,11 @@
 package preflight
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/ui/modelsetup"
@@ -51,9 +53,38 @@ func WriteComputerUseSwitch(on bool) (string, error) {
 	})
 }
 
-// computerUseStep is first-run setup's optional computer-use step, for the
+// ComputerUseOfferSeenKey is the config.json key set once a first launch has
+// shown the optional computer-use step, so no later launch shows it again.
+const ComputerUseOfferSeenKey = "computer_use_offer_seen"
+
+// ComputerUseOfferSeen reports whether a first launch already showed the step.
+func ComputerUseOfferSeen() (bool, error) {
+	path := configPath(realHostProbe())
+	if path == "" {
+		return false, nil
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(strings.TrimSpace(string(raw))) == 0) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("cannot read %s: %w", path, err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	return string(doc[ComputerUseOfferSeenKey]) == "true", nil
+}
+
+// MarkComputerUseOfferSeen saves that the step was shown, leaving every other key as it was.
+func MarkComputerUseOfferSeen() (string, error) {
+	return writeConfigKeys(map[string]any{ComputerUseOfferSeenKey: true})
+}
+
+// ComputerUseStep is first-run setup's optional computer-use step, for the
 // agent program that will answer.
-func computerUseStep() *modelsetup.ComputerUseStep {
+func ComputerUseStep() *modelsetup.ComputerUseStep {
 	agent, err := ReadFlagshipAgent()
 	if err != nil {
 		// The launch that follows reports an unreadable agent choice; setup offers nothing it cannot back.

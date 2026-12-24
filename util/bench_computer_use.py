@@ -43,14 +43,18 @@ def timed(fn: Callable[[], object]) -> Tuple[float, object]:
     return (time.perf_counter() - start) * 1000, out
 
 
-def measure(label: str, verb: str, fn: Callable[[], object], runs: int, rows: List[tuple]) -> None:
+def measure(
+    label: str, verb: str, fn: Callable[[], object], runs: int, rows: List[tuple]
+) -> None:
     cold, out = timed(fn)
     warm = [timed(fn)[0] for _ in range(runs)]
     median = statistics.median(warm) if warm else cold
     budget_warm, budget_cold = BUDGETS[verb]
     failed = isinstance(out, ComputerError)
     over = median > budget_warm or cold > budget_cold
-    rows.append((label, cold, median, max(warm) if warm else cold, budget_warm, failed, over))
+    rows.append(
+        (label, cold, median, max(warm) if warm else cold, budget_warm, failed, over)
+    )
 
 
 def main() -> int:
@@ -68,42 +72,99 @@ def main() -> int:
     rows: List[tuple] = []
 
     for kind in computer.kinds():
-        if any(p.level is Level.APPS for p in computer._by_kind[kind]):  # pylint: disable=protected-access
+        if any(
+            p.level is Level.APPS for p in computer._by_kind[kind]
+        ):  # pylint: disable=protected-access
             continue
-        measure(f"find {kind}", "find", lambda k=kind: computer.find(k), args.runs, rows)
+        measure(
+            f"find {kind}", "find", lambda k=kind: computer.find(k), args.runs, rows
+        )
         first = computer.find(kind, limit=1)["results"]
         if first:
             address = first[0]["address"]
-            measure(f"get  {kind}", "get", lambda a=address: computer.get(a), args.runs, rows)
-    measure("find setting 'dark'", "find", lambda: computer.find("setting", "dark"), args.runs, rows)
-    measure("find app 'note'", "find", lambda: computer.find("app", "note"), args.runs, rows)
+            measure(
+                f"get  {kind}",
+                "get",
+                lambda a=address: computer.get(a),
+                args.runs,
+                rows,
+            )
+    measure(
+        "find setting 'dark'",
+        "find",
+        lambda: computer.find("setting", "dark"),
+        args.runs,
+        rows,
+    )
+    measure(
+        "find app 'note'", "find", lambda: computer.find("app", "note"), args.runs, rows
+    )
     measure("save layout", "save", lambda: computer.save("layout"), args.runs, rows)
     handle = computer.save("layout").get("handle")
     if handle:
-        measure("restore layout (nothing moved)", "restore", lambda: computer.restore(handle), 2, rows)
+        measure(
+            "restore layout (nothing moved)",
+            "restore",
+            lambda: computer.restore(handle),
+            2,
+            rows,
+        )
 
     if args.changes:
-        for address, flip in (("setting:mute", None), ("setting:volume", "37"), ("setting:transparency", None)):
+        for address, flip in (
+            ("setting:mute", None),
+            ("setting:volume", "37"),
+            ("setting:transparency", None),
+        ):
             try:
                 current = computer.get(address, "value")["value"]
             except ComputerError:
                 continue
-            new = flip or ("off" if str(current).lower() in ("on", "true", "1") else "on")
+            new = flip or (
+                "off" if str(current).lower() in ("on", "true", "1") else "on"
+            )
             try:
                 ms, _ = timed(lambda a=address, v=new: computer.set(a, "value", v))
-                rows.append((f"set  {address}", ms, ms, ms, BUDGETS["set"][0], False, ms > BUDGETS["set"][1]))
+                rows.append(
+                    (
+                        f"set  {address}",
+                        ms,
+                        ms,
+                        ms,
+                        BUDGETS["set"][0],
+                        False,
+                        ms > BUDGETS["set"][1],
+                    )
+                )
             finally:
                 ms, out = timed(lambda: computer.restore("last"))
-                rows.append((f"undo {address}", ms, ms, ms, BUDGETS["undo"][0],
-                             isinstance(out, ComputerError), ms > BUDGETS["undo"][1]))
+                rows.append(
+                    (
+                        f"undo {address}",
+                        ms,
+                        ms,
+                        ms,
+                        BUDGETS["undo"][0],
+                        isinstance(out, ComputerError),
+                        ms > BUDGETS["undo"][1],
+                    )
+                )
 
     computer.close()
-    print(f"\nstart-up (load and probe {len(providers)} providers): {startup_ms:.0f} ms"
-          + (f"   withdrawn: {', '.join(computer.unavailable)}" if computer.unavailable else ""))
+    print(
+        f"\nstart-up (load and probe {len(providers)} providers): {startup_ms:.0f} ms"
+        + (
+            f"   withdrawn: {', '.join(computer.unavailable)}"
+            if computer.unavailable
+            else ""
+        )
+    )
     print(f"\n{'operation':34} {'first':>8} {'median':>8} {'worst':>8} {'budget':>8}")
     for label, cold, median, worst, budget, failed, over in rows:
         flag = "  ERROR" if failed else ("  OVER BUDGET" if over else "")
-        print(f"{label:34} {cold:7.0f}  {median:7.0f}  {worst:7.0f}  {budget:7.0f}{flag}")
+        print(
+            f"{label:34} {cold:7.0f}  {median:7.0f}  {worst:7.0f}  {budget:7.0f}{flag}"
+        )
     bad = [r for r in rows if r[5] or r[6]]
     print(f"\n{len(rows) - len(bad)}/{len(rows)} within budget")
     return 1 if bad else 0

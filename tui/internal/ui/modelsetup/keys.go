@@ -33,6 +33,9 @@ func (m Model) key(msg tea.KeyMsg) (Model, tea.Cmd) {
 	if m.scr == scrComputerUse {
 		return m.computerUseKey(msg)
 	}
+	if m.scr == scrComputerUseOffer {
+		return m.computerUseOfferKey(k)
+	}
 	if k == "d" && m.scr != scrGuide {
 		m.details = !m.details
 		return m, nil
