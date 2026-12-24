@@ -10,12 +10,13 @@
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
-    ChevronRight, Cpu, File, Folder, FolderLock, FolderPlus, Gauge, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
+    ChevronRight, Cpu, File, Folder, FolderLock, FolderPlus, Gauge, Globe, HelpCircle, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
     Smartphone, X,
 } from 'lucide-react';
 import * as api from '../../services/api';
 import { expectShape } from '../../utils/responseShape';
 import { requestErrorText } from '../../utils/requestErrors';
+import { lostModelShort, lostModelText } from '../../utils/lostModel';
 import { log } from '../../utils/logger';
 import { useInferencePlace, useModelStore, selectChipModel, displayModelName, UNKNOWN_PLACE_TITLE } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -217,6 +218,15 @@ function RunsOn({ sessionId, busy, usage }: { sessionId: string; busy: boolean; 
         return () => clearInterval(timer);
     }, [warming, load]);
 
+    if (active?.lost && chatModel === active.model) {
+        const LostIcon = active.place === 'cloud' ? MODE_ICONS.cloud : HelpCircle;
+        return (
+            <>
+                <Row icon={<LostIcon size={ICON} />} label={lostModelShort(t, active.lost)} title={lostModelText(t, active.lost)} />
+                <Row icon={<Cpu size={ICON} />} label={<bdi dir="ltr">{active.lost.name}</bdi>} title={active.model ?? undefined} />
+            </>
+        );
+    }
     if (remote) {
         const RemoteIcon = MODE_ICONS[place?.gateway ? 'gateway' : 'cloud'];
         return (
