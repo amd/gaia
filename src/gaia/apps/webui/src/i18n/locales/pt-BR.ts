@@ -3279,7 +3279,7 @@ const messages: Messages = {
     'setup.agent.gaiacppMore': 'O Rápido e leve ({name}) inicia em uma fração de segundo e usa poucos megabytes de memória. Comparado com a versão Completa, ele altera estas coisas:',
     'setup.agent.diff.undo': 'As alterações de arquivos que ele faz não podem ser desfeitas pela conversa.',
     'setup.agent.diff.search': 'A pesquisa em documentos encontra palavras, não significados.',
-    'setup.agent.diff.media': 'Ele não consegue transcrever áudio, transformar um documento em fala, criar música, ler seus e-mails nem usar páginas no painel do navegador.',
+    'setup.agent.diff.media': 'Ele não consegue transcrever áudio, transformar um documento em fala, criar música nem ler seus e-mails.',
     'setup.agent.diff.context': 'Com um modelo local, o medidor de contexto mostra quão cheia está a conversa apenas em um Lemonade Server que conta cada solicitação.',
     'setup.agent.notInstalledMore': 'Ele não está instalado neste PC, então não pode ser escolhido.',
     'setup.agent.cantDownload': 'Ele não está neste PC e não pode ser baixado aqui: {reason}',

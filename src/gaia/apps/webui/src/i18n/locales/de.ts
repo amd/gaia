@@ -3016,7 +3016,7 @@ const messages: Messages = {
     'setup.agent.gaiacppMore': '„Schnell und schlank“ ({name}) startet in einem Bruchteil einer Sekunde und braucht nur wenige Megabyte Speicher. Im Vergleich zu „Voll ausgestattet“ ändert sich Folgendes:',
     'setup.agent.diff.undo': 'Dateiänderungen, die es vornimmt, lassen sich im Chat nicht rückgängig machen.',
     'setup.agent.diff.search': 'Die Dokumentsuche vergleicht Wörter, nicht Bedeutungen.',
-    'setup.agent.diff.media': 'Es kann kein Audio transkribieren, kein Dokument in Sprache umwandeln, keine Musik erzeugen, keine E-Mails lesen und keine Seiten im Browserbereich bedienen.',
+    'setup.agent.diff.media': 'Es kann kein Audio transkribieren, kein Dokument in Sprache umwandeln, keine Musik erzeugen und keine E-Mails lesen.',
     'setup.agent.diff.context': 'Bei einem lokalen Modell zeigt die Kontextanzeige nur auf einem Lemonade Server, der jede Anfrage zählt, wie voll die Unterhaltung ist.',
     'setup.agent.notInstalledMore': 'Es ist auf diesem PC nicht installiert und kann daher nicht gewählt werden.',
     'setup.agent.cantDownload': 'Es ist nicht auf diesem PC und kann hier nicht heruntergeladen werden: {reason}',
