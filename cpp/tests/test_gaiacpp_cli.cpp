@@ -310,6 +310,27 @@ TEST_F(GaiacppCli, QuietStillPrintsWhyAModelErrorFailedTheRun) {
     }
 }
 
+// The library's error carries the TUI's advice; a -p user has --model, not /model.
+TEST_F(GaiacppCli, AnUnknownModelNamesTheModelFlagNotTheTuiCommand) {
+    const std::string cliHint = "Pick another model with --model, or change the default with "
+                                "`gaia config set default_model <model-id>`.";
+    for (const std::string format : {"text", "json"}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model 'mock-model' was not found.",)"
+                          R"("type":"model_not_found"}})");
+        const gaia::ProcessResult r = run(mock, "", " --output-format " + format + " --no-final-check");
+        ASSERT_EQ(r.exitCode, 1) << format << ": " << r.stderr_output;
+        const std::string answer =
+            format == "json" ? json::parse(r.stdout_output).value("result", "") : r.stdout_output;
+        EXPECT_NE(answer.find("There is no model called `mock-model`"), std::string::npos) << format << ": " << answer;
+        EXPECT_NE(answer.find(cliHint), std::string::npos) << format << ": " << answer;
+        for (const std::string& stream : {r.stdout_output, r.stderr_output}) {
+            EXPECT_EQ(stream.find("/model in the TUI"), std::string::npos) << format << ": " << stream;
+        }
+    }
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");

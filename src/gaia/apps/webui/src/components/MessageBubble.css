@@ -581,6 +581,15 @@
     border-top: 1px solid var(--border);
 }
 
+/* An answer nested too deep to format. */
+.md-as-written {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 /* ── Tables (GFM) ────────────────────────────────────────────── */
 .md-table-wrap {
     --thumb: var(--text-muted);
