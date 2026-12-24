@@ -326,6 +326,14 @@ ENV_VARS: dict[str, EnvVar] = {
         "Reply limit in tokens, as `--max-tokens`",
     ),
     "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),
+    "GAIA_PROJECT_CONTEXT": EnvVar(
+        "auto",
+        "Include trusted repository guidance for hosted Claude (`auto`), for any model (`full`), or for none (`off`). Folder trust and read access still apply.",
+    ),
+    "GAIA_PROJECT_ROOT": EnvVar(
+        "-",
+        "Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder.",
+    ),
     "GAIA_DYNAMIC_TOOLS": EnvVar(
         "on",
         "Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable.",

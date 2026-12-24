@@ -28,6 +28,8 @@ constexpr SettingInfo kSettings[] = {
     {Setting::MaxHelpers, "GAIA_MAX_HELPERS", "", false, "Most helpers a turn may start, 0 to 64"},
     {Setting::GaiaCtxSize, "GAIA_CTX_SIZE", "", false, "Context window for local models; GAIA_CONTEXT_SIZE wins"},
     {Setting::MemoryDisabled, "GAIA_MEMORY_DISABLED", "", false, "1 turns memory off"},
+    {Setting::ProjectContext, "GAIA_PROJECT_CONTEXT", "auto", false, "Trusted project guidance: auto, full or off"},
+    {Setting::ProjectRoot, "GAIA_PROJECT_ROOT", "", false, "Folder for trusted project instructions and skills"},
     {Setting::DynamicTools, "GAIA_DYNAMIC_TOOLS", "", false, "0 lists all eligible tools in each new session"},
     {Setting::TurnLog, "GAIA_TURN_LOG", "", false, "File gaiacpp appends one line per turn to"},
     {Setting::StepLog, "GAIA_STEP_LOG", "", false, "File gaiacpp appends one line per step to"},

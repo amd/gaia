@@ -140,6 +140,14 @@ Omit `rag_documents` and `watch_directories` in that case. Set
 `enable_vision=False` to disable image analysis and attachments independently
 of media generation.
 
+Set `feature_tier` to `"auto"`, `"compact"` or `"full"` to select the native
+tool and prompt tier. `project_root` selects an existing folder. To include
+its `AGENTS.md`, `CLAUDE.md` and skill catalog with a local model, first
+run `gaia trust add /path/to/project` yourself and pass `project_context="full"`.
+The directory must be readable in this session. See the
+[project guide](/guides/project-map#project-instructions-and-skills) for
+`auto` and `off`.
+
 `resend_reasoning_within_turn` controls whether the engine sends reasoning
 back to the model between tool calls during one request. Leave it unset to
 use the native `GAIA_RESEND_REASONING` setting. The engine clears this state

@@ -29,6 +29,7 @@
 #include "replace_file.h"
 #include "sha256.h"
 #include "text_util.h"
+#include "gaia/secrets.h"
 #include "settings.h"
 
 #ifdef _WIN32
@@ -432,6 +433,18 @@ std::string SkillLibrary::projectFolder(const std::string& cwd) {
     return target.u8string();
 }
 
+std::string SkillLibrary::projectRoot(const std::string& cwd) {
+    const auto selected = paths::trim(getEnvVar(settingName(Setting::ProjectRoot)));
+    if (selected.empty()) return projectFolder(cwd);
+    const fs::path path = fs::u8path(paths::expandUser(selected));
+    std::error_code ec;
+    const auto root = fs::canonical(path.is_absolute() ? path : fs::u8path(cwd) / path, ec);
+    if (ec || !fs::is_directory(root, ec)) {
+        throw std::invalid_argument("GAIA_PROJECT_ROOT must name an existing directory: " + selected);
+    }
+    return root.u8string();
+}
+
 bool SkillLibrary::projectTrusted(const std::string& folder) {
     const fs::path store = projectTrustStore();
     if (store.empty()) return false;
@@ -453,6 +466,21 @@ bool SkillLibrary::projectTrusted(const std::string& folder) {
     return false;
 }
 
+namespace {
+// Check the target of a link as well as the path in the trusted folder.
+bool withinProject(const fs::path& root, const fs::path& target) {
+    std::error_code ec;
+    const auto resolved = fs::canonical(target, ec);
+    if (ec || !credentialFileReason(resolved.u8string()).empty()) return false;
+    const auto relative = resolved.lexically_relative(root.lexically_normal());
+    return !relative.empty() && *relative.begin() != "..";
+}
+bool withinProjectSkills(const fs::path& skills, const fs::path& target) {
+    const fs::path parent = skills.parent_path();
+    return withinProject(parent.filename() == ".claude" ? parent.parent_path() : skills, target);
+}
+}  // namespace
+
 std::vector<SkillRoot> SkillLibrary::claudePluginSkillRoots(const std::string& projectDir) {
     const std::string home = paths::homeDir();
     if (home.empty()) return {};
@@ -470,9 +498,18 @@ std::vector<SkillRoot> SkillLibrary::claudePluginSkillRoots(const std::string& p
     json enabled = json::object();
     std::vector<fs::path> settingsFiles = {claude / "settings.json"};
     if (!projectDir.empty()) {
-        const fs::path projClaude = fs::u8path(projectDir) / ".claude";
-        settingsFiles.push_back(projClaude / "settings.json");
-        settingsFiles.push_back(projClaude / "settings.local.json");
+        const fs::path root = fs::u8path(projectDir);
+        for (const char* name : {"settings.json", "settings.local.json"}) {
+            const fs::path file = root / ".claude" / name;
+            std::error_code ec;
+            if (!fs::exists(file, ec) && !ec) continue;
+            if (!withinProject(root, file)) {
+                warnOnce("Not listing Claude Code plugin skills: " + file.u8string(),
+                         "cannot resolve a permitted project settings file");
+                return {};
+            }
+            settingsFiles.push_back(file);
+        }
     }
     for (const auto& where : settingsFiles) {
         json chunk = json::object();
@@ -555,7 +592,7 @@ std::vector<SkillRoot> SkillLibrary::claudePluginSkillRoots(const std::string& p
     return roots;
 }
 
-std::vector<SkillRoot> SkillLibrary::defaultRoots() {
+std::vector<SkillRoot> SkillLibrary::defaultRoots(std::optional<std::string> sessionProject) {
     std::vector<SkillRoot> roots;
     const std::string exe = executableDir();
     if (!exe.empty()) roots.push_back({"agent-bundled", (fs::u8path(exe) / "skills").u8string(), true, false, ""});
@@ -566,13 +603,13 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     }
     std::error_code ec;
     const fs::path cwd = fs::current_path(ec);
-    const fs::path projectSkills = cwd / ".claude" / "skills";
-    // A cloned repository's skills are its author's instructions: they load once the user trusts it.
-    const std::string project = ec ? "" : projectFolder(cwd.u8string());
+    // Resolve the same root for the skill catalog and the trust decision, even in a subdirectory.
+    const std::string project = sessionProject ? *sessionProject : (ec ? "" : projectRoot(cwd.u8string()));
+    const fs::path projectSkills = fs::u8path(project) / ".claude" / "skills";
     const bool trustedProject = !project.empty() && projectTrusted(project);
     if (trustedProject) {
         roots.push_back({"claude-project", projectSkills.u8string(), false, true, ""});
-    } else if (fs::is_directory(projectSkills, ec)) {
+    } else if (!project.empty() && fs::is_directory(projectSkills, ec)) {
         static std::atomic<bool> told{false};
         if (!told.exchange(true)) {
             std::cerr << "gaiacpp: not loading the skills in " << projectSkills.u8string()
@@ -582,7 +619,7 @@ std::vector<SkillRoot> SkillLibrary::defaultRoots() {
     }
     if (!home.empty()) {
         roots.push_back({"claude-import", (fs::u8path(home) / ".claude" / "skills").u8string(), false, true, ""});
-        for (auto& pluginRoot : claudePluginSkillRoots(trustedProject ? cwd.u8string() : "")) {
+        for (auto& pluginRoot : claudePluginSkillRoots(trustedProject ? project : "")) {
             roots.push_back(std::move(pluginRoot));
         }
     }
@@ -604,6 +641,11 @@ void SkillLibrary::refresh() {
         std::error_code ec;
         const fs::path rootPath = fs::u8path(root.path);
         if (!fs::is_directory(rootPath, ec)) continue;
+        const bool project = root.label == "claude-project";
+        if (project && !withinProjectSkills(rootPath, rootPath)) {
+            failures_.push_back(root.path + ": project skills must remain inside the trusted folder");
+            continue;
+        }
         std::vector<fs::path> dirs;
         const bool oneSkill = !root.plugin.empty() && fs::is_regular_file(rootPath / SKILL_FILENAME, ec);
         if (oneSkill) {
@@ -612,6 +654,11 @@ void SkillLibrary::refresh() {
             for (const auto& entry : fs::directory_iterator(rootPath, ec)) {
                 if (isInstallLeftover(entry.path().filename().u8string())) continue;
                 if (entry.is_directory(ec) && fs::is_regular_file(entry.path() / "SKILL.md", ec)) {
+                    if (project && (!withinProjectSkills(rootPath, entry.path()) ||
+                                    !withinProjectSkills(rootPath, entry.path() / SKILL_FILENAME))) {
+                        failures_.push_back(entry.path().u8string() + ": project skill source is not permitted");
+                        continue;
+                    }
                     dirs.push_back(entry.path());
                 }
             }
@@ -639,8 +686,13 @@ void SkillLibrary::refresh() {
     }
     std::lock_guard<std::mutex> lock(loadedMutex_);
     for (auto it = loaded_.begin(); it != loaded_.end();) {
-        if (skills_.find(it->first) == skills_.end()) {
+        // A different project or a formerly shadowed skill can have
+        // the same name. Its predecessor's body and grants must retire.
+        const auto current = skills_.find(it->first);
+        if (current == skills_.end() || current->second.path != it->second.path ||
+            current->second.root != it->second.root) {
             autoLoaded_.erase(it->first);
+            collapsed_.erase(it->first);
             it = loaded_.erase(it);
         } else ++it;
     }
@@ -1264,6 +1316,13 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
                          (known.empty() ? "none" : known) + ".");
     }
     const Skill& s = it->second;
+    if (s.root == "claude-project") {
+        const fs::path dir = fs::u8path(s.directory());
+        const auto skills = dir.parent_path();
+        if (!withinProjectSkills(skills, dir) || !withinProjectSkills(skills, dir / SKILL_FILENAME)) {
+            throw SkillError("Cannot load '" + name + "': project skill source is not permitted.");
+        }
+    }
     const bool isPlugin = s.name.find(':') != std::string::npos;
     Skill full = isPlugin ? parseProjectSkillFile(s.directory(), s.root, /*readOnly=*/true,
                                                   /*checkDirectoryName=*/false)

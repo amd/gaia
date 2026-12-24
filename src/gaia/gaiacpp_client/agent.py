@@ -97,6 +97,8 @@ class GaiaAgentConfig:
     enable_documents: bool = True
     enable_vision: bool = True
     resend_reasoning_within_turn: Optional[bool] = None
+    project_context: Optional[str] = None
+    feature_tier: Optional[str] = None
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -135,6 +137,22 @@ class GaiaAgentConfig:
             raise ValueError("settings_file needs a nonempty path")
         if not self.enable_documents and (self.rag_documents or self.watch_directories):
             raise ValueError("Indexing and watching require enable_documents=True")
+        if self.project_context is not None:
+            if not isinstance(self.project_context, str):
+                raise TypeError("project_context must be a string")
+            from gaia.project_context import normalize_project_context
+
+            normalize_project_context(
+                self.project_context, "project_context", "Pass auto, full or off."
+            )
+        if self.project_root is not None and not os.fspath(self.project_root).strip():
+            raise ValueError("project_root needs a nonempty path")
+        if self.feature_tier is not None and self.feature_tier not in (
+            "auto",
+            "compact",
+            "full",
+        ):
+            raise ValueError("feature_tier must be auto, compact or full")
         _validate_tool_patterns("allowed_tools", self.allowed_tools)
         _validate_tool_patterns("disallowed_tools", self.disallowed_tools)
 
@@ -153,6 +171,7 @@ class GaiaAgentConfig:
             args.append("--use-claude")
         for flag, value in (
             ("--config", self.settings_file),
+            ("--feature-tier", self.feature_tier),
             ("--claude-model", self.claude_model),
             ("--max-steps", self.max_steps),
             ("--max-tokens", self.max_output_tokens),
@@ -202,6 +221,15 @@ class GaiaAgentConfig:
         if self.disallowed_tools is not None:
             args.extend(["--disallowed-tools", ",".join(self.disallowed_tools)])
         env = self.env.copy()
+        cwd = self.working_directory
+        if self.project_context is not None:
+            env["GAIA_PROJECT_CONTEXT"] = self.project_context.strip().lower() or "auto"
+        if self.project_root is not None:
+            root = Path(self.project_root).expanduser().resolve(strict=True)
+            if not root.is_dir():
+                raise ValueError("project_root must be a directory")
+            env["GAIA_PROJECT_ROOT"] = str(root)
+            cwd = cwd or root
         if self.resend_reasoning_within_turn is not None:
             value = "1" if self.resend_reasoning_within_turn else "0"
             if env.setdefault("GAIA_RESEND_REASONING", value) != value:
@@ -271,7 +299,7 @@ class GaiaAgentConfig:
             binary=self.binary,
             model=self.model_id,
             base_url=self.base_url,
-            cwd=self.working_directory or self.project_root,
+            cwd=cwd,
             env=env,
             args=args,
             on_confirmation=self.on_confirmation,

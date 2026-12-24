@@ -39,6 +39,7 @@ namespace gaia {
 
 class TurnMarker;
 class SkillSuggester;
+class ProjectContext;
 
 class GaiaAgent : public Agent {
 public:
@@ -764,6 +765,10 @@ private:
     std::shared_ptr<BrowserPaneSession> browserPane_;
     std::unique_ptr<SkillLibrary> skills_;
     std::unique_ptr<SkillSuggester> skillSuggester_;
+    std::unique_ptr<ProjectContext> projectContext_;
+    void syncSkillTools();
+    void syncProjectContext();
+    std::vector<SkillRoot> sessionSkillRoots() const;
     std::string skillMatchNote_;
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;

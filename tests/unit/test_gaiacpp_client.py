@@ -653,6 +653,38 @@ def test_sdk_optional_reasoning_switch_selects_the_native_setting():
             config.session()
 
 
+def test_sdk_project_context_and_feature_tier_are_per_session(tmp_path, monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kwargs: kwargs)
+    child = tmp_path / "child"
+    child.mkdir()
+    config = GaiaAgentConfig(
+        working_directory=child,
+        project_root=tmp_path,
+        project_context=" OFF ",
+        feature_tier="compact",
+        env={"GAIA_PROJECT_CONTEXT": "full"},
+    )
+    session = config.session()
+    assert session["cwd"] == child
+    assert session["env"]["GAIA_PROJECT_ROOT"] == str(tmp_path.resolve())
+    assert session["env"]["GAIA_PROJECT_CONTEXT"] == "off"
+    assert config.env == {"GAIA_PROJECT_CONTEXT": "full"}
+    assert session["args"] == ["--feature-tier", "compact"]
+    assert GaiaAgentConfig(project_root=tmp_path).session()["cwd"] == tmp_path.resolve()
+    with pytest.raises(ValueError, match="project_context"):
+        GaiaAgentConfig(project_context="almost")
+    with pytest.raises(ValueError, match="feature_tier"):
+        GaiaAgentConfig(feature_tier="half")
+    with pytest.raises(ValueError, match="project_root"):
+        GaiaAgentConfig(project_root="")
+    file = tmp_path / "not-a-folder"
+    file.touch()
+    with pytest.raises(ValueError, match="project_root"):
+        GaiaAgentConfig(project_root=file).session()
+
+
 def test_sdk_forwards_native_tool_options(tmp_path, monkeypatch):
     gaiapy = pytest.importorskip("gaiapy")
 

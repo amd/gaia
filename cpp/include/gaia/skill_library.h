@@ -85,7 +85,9 @@ GAIA_API std::string skillCommandMessage(const SkillCommand& command, bool ok,
 class GAIA_API SkillLibrary : public SkillLoader {
 public:
     /// The default roots for this process (see the file comment).
-    static std::vector<SkillRoot> defaultRoots();
+    // A host with several workspaces supplies its scoped project folder.
+    // An explicit empty folder prevents discovery from another chat's cwd.
+    static std::vector<SkillRoot> defaultRoots(std::optional<std::string> project = std::nullopt);
 
     /// Skill folders of enabled Claude Code plugins from ~/.claude/plugins/installed_plugins.json
     /// and enabledPlugins in ~/.claude/settings.json (plus projectDir's .claude/settings*.json when non-empty).
@@ -94,6 +96,8 @@ public:
     /// The project folder `cwd` belongs to: the nearest folder below the home folder that holds a
     /// .git/.hg/.svn folder or a project manifest, else `cwd` itself. gaiapy's resolve_project_folder.
     static std::string projectFolder(const std::string& cwd);
+    /// An explicit GAIA_PROJECT_ROOT takes precedence over the enclosing repository.
+    static std::string projectRoot(const std::string& cwd);
     /// Whether project_trust.json (beside GAIA's config.json) marks `folder` "trusted". A missing,
     /// unreadable or declined entry is not: a cloned repository's skills never load unasked.
     static bool projectTrusted(const std::string& folder);

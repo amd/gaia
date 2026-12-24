@@ -676,6 +676,53 @@ def test_run_returns_the_real_result_record(pc):
     assert "conversation" not in result.record
 
 
+@pytest.mark.parametrize("decision", [None, "declined", "trusted"])
+def test_native_project_context_requires_trust_and_stays_in_the_project(pc, decision):
+    work, common = pc
+    project = work / "checkout"
+    (project / ".git").mkdir(parents=True)
+    child = project / "code"
+    child.mkdir()
+    env = dict(os.environ, **common["env"], GAIA_PROJECT_CONTEXT="full")
+    env.pop("GAIA_PROJECT_ROOT", None)
+    (project / "AGENTS.md").write_text("Custom project convention.", encoding="utf-8")
+    outside = work / "outside.md"
+    outside.write_text("Unrelated sibling content.", encoding="utf-8")
+    if os.name != "nt":
+        (project / "CLAUDE.md").symlink_to(outside)
+    if decision:
+        (Path(env["GAIA_HOME"]) / "project_trust.json").write_text(
+            json.dumps({str(project): {"decision": decision}}), encoding="utf-8"
+        )
+    result = subprocess.run(
+        [
+            common["binary"],
+            "--model",
+            MODEL,
+            "--base-url",
+            env["LEMONADE_BASE_URL"],
+            "--allow-dir",
+            str(work),
+            "--show-prompts",
+            *common["args"],
+            "--output-format",
+            "json",
+            "-p",
+            "please say hello",
+        ],
+        env=env,
+        cwd=child,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "[LLM messages]" in result.stderr
+    assert ("Custom project convention." in result.stderr) == (decision == "trusted")
+    assert "Unrelated sibling content." not in result.stderr
+    assert "Custom project convention." not in result.stdout
+
+
 @pytest.mark.parametrize("interactive", [False, True])
 def test_native_diagnostics_keep_output_and_trace_separate(pc, interactive):
     work, common = pc

@@ -2066,7 +2066,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `image_model` | _(unset = `SDXL-Turbo`)_ | The Lemonade model GAIA creates images with when a request names none — see [Settings → Models → Image creation](/guides/agent-ui/settings#settings) |
 | `image_size` | _(unset = auto)_ | `WIDTHxHEIGHT` for those images, or `auto` for the model's own default. Sizes differ per model, so set it to `auto` when you change `image_model` here (Settings and `/image` do that for you) |
 | `image_steps` | _(unset = auto)_ | Generation steps (1–100), or `auto` for the model's own default |
-| `project_context` | _(unset = auto)_ | Whether the agent puts a repository's `CLAUDE.md`, `AGENTS.md` and `.claude/skills` in its prompt: `full`, `off`, or `auto` to decide per model (Claude gets them, other models don't), after you trust the folder when asked. `GAIA_PROJECT_CONTEXT` overrides it — see [Project instructions and skills](/guides/project-map#project-instructions-and-skills) |
+| `project_context` | _(unset = auto)_ | Whether the agent puts a repository's `CLAUDE.md`, `AGENTS.md` and `.claude/skills` in its prompt: `full`, `off`, or `auto` to decide per model (Claude gets them, other models don't), after you record trust with `gaia trust add`. `GAIA_PROJECT_CONTEXT` overrides it — see [Project instructions and skills](/guides/project-map#project-instructions-and-skills) |
 | `read_aloud_voice` | _(unset = `af_bella`)_ | The Kokoro voice the Agent UI and the TUI read replies in, such as `bm_george`; any other value is refused — see [Read aloud](/guides/agent-ui/chat#read-aloud) |
 | `read_aloud_speed` | `100` | Read-aloud speed, as a percentage of normal (50–200) |
 | `read_aloud_auto` | `false` | Read each finished reply aloud without being asked |
@@ -2293,7 +2293,7 @@ Only you can trust a folder. The agent cannot run `gaia trust` or `gaia project 
 | `list` | List saved folder trust decisions with timestamps (`--json` for machine-readable output; marks missing folders) |
 | `add [folder]` | Trust a folder or repository root ahead of time (defaults to the current working directory / enclosing project) |
 | `decline [folder]` | Decline a folder ahead of time (defaults to the current working directory / enclosing project) |
-| `forget [folder]` | Remove a saved answer so GAIA asks again; `--missing` to prune gone folders, or `--all` (`-y` / `--yes` to skip prompt) to clear all saved answers |
+| `forget [folder]` | Remove a saved answer so the folder is untrusted again. Use `--missing` to prune gone folders, or `--all` (`-y` / `--yes` to skip prompt) to clear all saved answers |
 
 **Examples:**
 

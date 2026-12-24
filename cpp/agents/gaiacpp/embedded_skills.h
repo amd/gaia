@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,7 @@ bool isEmbeddedSkill(const Skill& skill);
 /// run without skills when the pack can't be unpacked. `configuredSetOnly` is
 /// for a run with skills already off that loads a configured skill set: the
 /// error then says how to start without that set.
-std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly = false);
+std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly = false,
+                                        std::optional<std::string> project = std::nullopt);
 
 }  // namespace gaia

@@ -2176,7 +2176,9 @@ private:
 
     void skillsList(httplib::Response& res) {
         try {
-            SkillLibrary lib(gaiacppSkillRoots());
+            // This endpoint has no session or workspace. Another chat may
+            // temporarily own the process working directory.
+            SkillLibrary lib(gaiacppSkillRoots(false, std::string{}));
             json skills = json::array();
             for (const auto& [name, s] : lib.skills()) {
                 skills.push_back({{"name", s.name}, {"description", s.description},

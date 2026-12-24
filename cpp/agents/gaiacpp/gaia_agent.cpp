@@ -53,6 +53,7 @@
 #include "data_tool.h"
 #include "python_service.h"
 #include "path_utils.h"
+#include "project_context.h"
 #include "task_checks.h"
 #include "skill_suggester.h"
 #include "tool_search.h"
@@ -99,6 +100,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     setPinsConversationSlot(true);
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
+    projectContext_ = std::make_unique<ProjectContext>();
     skillSuggester_ = std::make_unique<SkillSuggester>();
     // Match the small conversational profile. Keep the normal workspace,
     // approval and offline checks on the tools it does expose. An allow-list
@@ -121,7 +123,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     }
     if (!options_.skills) skillSuggester_->warnInactive(fastMode() ? "fast mode enabled." : "skills disabled.");
     if (options_.skills) {
-        skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
+        skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
         skills_->setBundleVerifier(isEmbeddedSkill);
         skills_->setCatalogEnabled(skillSuggester_->settings.discovery);
         setSkillLoader(skills_.get());
@@ -173,6 +175,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
     }
     init();
+    syncProjectContext();
 }
 
 bool GaiaAgent::fastMode() const { return skillSuggester_->settings.fast; }
@@ -208,9 +211,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         if (fastMode()) throw SkillError("A skill set requires a full session. Set GAIA_FAST=0 and retry.");
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
-            std::vector<SkillRoot> roots = gaiacppSkillRoots(/*configuredSetOnly=*/true);
-            for (SkillRoot& root : roots) root.listed = false;
-            skills_ = std::make_unique<SkillLibrary>(std::move(roots));
+            skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
             setSkillLoader(skills_.get());
         }
         loadSkillSet();
@@ -270,6 +271,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     if (listed && !unmatched && toolRegistry().size() == 0) {
         std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
     }
+    syncProjectContext();
     return {withheld.begin(), withheld.end()};
 }
 
@@ -304,12 +306,48 @@ void GaiaAgent::inheritSkillUnloads(const GaiaAgent& previous) {
     if (skills_ && previous.skills_) skills_->inheritUnloads(*previous.skills_, skillFullAccess());
 }
 
+std::vector<SkillRoot> GaiaAgent::sessionSkillRoots() const {
+    auto roots = gaiacppSkillRoots(!options_.skills, projectContext_->folder());
+    for (auto& root : roots) {
+        if (!options_.skills) root.listed = false;
+        else if (root.label == "claude-project") root.listed = projectContext_->listSkills();
+    }
+    return roots;
+}
+
+// A project can supply the only skills. Register their tools before checking
+// launch allow/deny lists as well as when a chat changes folders.
+void GaiaAgent::syncSkillTools() {
+    // With skills off the library holds only the configured set: no skill tools to offer.
+    const bool hasSkills = options_.skills && !skills_->skills().empty();
+    if (hasSkills && !skillToolsRegistered_) {
+        skills_->registerTools(toolRegistry());
+        skillToolsRegistered_ = true;
+    }
+    for (const char* name : {"list_skills", "skill_status", "load_skill", "unload_skill"}) {
+        if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != hasSkills) {
+            toolRegistry().setEnabled(name, hasSkills);
+        }
+    }
+}
+
+void GaiaAgent::syncProjectContext() {
+    if (projectContext_->refresh(config(), workingFolder(), workspace_, !fastMode() && featureAvailable("file_read"))) {
+        if (skills_) {
+            skills_->setRoots(sessionSkillRoots());
+            syncSkillTools();
+        }
+        rebuildSystemPrompt();
+    }
+}
+
 void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
+    syncProjectContext();
     if (!options_.skills || !skills_ || toolRegistry().isWithheld("load_skill")) {
         throw std::runtime_error("Skills are disabled for this run.");
     }
     if (enabled) {
-        skills_->setRoots(gaiacppSkillRoots());
+        skills_->setRoots(sessionSkillRoots());
         skills_->activateSkill(name);
     } else {
         const auto required = skillSetLoaded();
@@ -391,7 +429,9 @@ ResolvedSkill GaiaAgent::learnedSkillBody(const Skill& authored) const {
 }
 
 bool GaiaAgent::learningAllowed() const {
-    return options_.learning && skills_ && learnedSkillsApply() && !config().compactFeatures();
+    // A lesson can outlive the repository whose instructions influenced the turn.
+    return options_.learning && skills_ && learnedSkillsApply() && !config().compactFeatures() &&
+           projectContext_->prompt().empty();
 }
 
 std::vector<std::string> GaiaAgent::skillsInPlay() const {
@@ -1252,10 +1292,7 @@ void GaiaAgent::registerTools() {
         };
         toolRegistry().registerTool(std::move(watch));
     }
-    if (skills_ && !skills_->skills().empty()) {
-        skills_->registerTools(toolRegistry());
-        skillToolsRegistered_ = true;
-    }
+    if (skills_) syncSkillTools();
     if (memory_) {
         memory_->registerTools(
             toolRegistry(), [this] { return turnRequest(); },
@@ -2516,7 +2553,7 @@ Lead with the result. Name files you actually created or changed this turn. Omit
                       "run bash_execute to open a browser or use external MCP browser or GUI-control tools.")
                 : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
-           turnResearchBrief_ +
+           turnResearchBrief_ + projectContext_->prompt() +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
            (memory_ && !memoryOff() ? "\n" + memoryPrompt(*memory_) : std::string());
 }
@@ -2911,6 +2948,9 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
 
 void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     if (fastMode()) return;
+    // Before interpreting slash commands or loading skills, check the
+    // current chat's folder rather than the process's last working folder.
+    syncProjectContext();
     turnMarker_ = std::make_shared<TurnMarker>();
     turnResearchBrief_.clear();
     turnBrowserBrief_.clear();
@@ -2970,7 +3010,7 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
             return;
         }
         if (!skills_ || !options_.skills || !namesASkill(*textField)) return;
-        skills_->setRoots(gaiacppSkillRoots());
+        skills_->setRoots(sessionSkillRoots());
         std::set<std::string> installed;
         for (const auto& [name, _] : skills_->skills()) installed.insert(name);
         auto cmd = parseSkillCommand(*textField, installed);
@@ -3298,17 +3338,7 @@ void GaiaAgent::onTurnStart() {
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
-        // With skills off the library holds only the configured set: no skill tools to offer.
-        const bool hasSkills = options_.skills && !skills_->skills().empty();
-        if (hasSkills && !skillToolsRegistered_) {
-            skills_->registerTools(toolRegistry());
-            skillToolsRegistered_ = true;
-        }
-        for (const char* name : {"list_skills", "skill_status", "load_skill", "unload_skill"}) {
-            if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != hasSkills) {
-                toolRegistry().setEnabled(name, hasSkills);
-            }
-        }
+        syncSkillTools();
     }
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();

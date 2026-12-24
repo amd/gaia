@@ -1,22 +1,99 @@
 ---
 title: "Project Map"
-description: "The orientation pass the agent runs at task start, so it stops guessing paths and commands."
+description: "Choose a project folder, trust its instructions and control what the GAIA agent reads at startup."
 icon: "map"
 ---
 
-<Info>
-  **Source Code:** [`src/gaia/agents/base/project_map.py`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/project_map.py)
-</Info>
+The [GAIA agent](/guides/gaia) uses the same native engine in the desktop app,
+terminal, CLI and Python SDK. It tells the model which folder it is working in
+and can list that folder's contents. You can also give the model repository
+instructions and a catalog of the project's skills.
 
-Without a project map the agent opens every task blind. It guesses directory
-names, guesses which programs are installed, and guesses which shell it is
-talking to — and every wrong guess costs a full round trip to learn something
-one orientation pass establishes once.
+## Choosing the root
 
-The [GAIA agent](/guides/gaia) now runs that pass at the start of every task and
-puts the result in the session context at the start of the first user message.
+The Python SDK accepts `project_root` as a path to an existing directory. It
+takes precedence over `GAIA_PROJECT_ROOT`. The native engine resolves a
+relative environment path from the session's working directory.
 
-## What it contains
+Without an override, GAIA looks for the nearest repository above or at the
+working directory. The search stops before the home directory or the root
+of the filesystem. Outside a repository, only the working directory itself
+is eligible. Choosing a root does not add it to the folders a chat can read.
+
+```bash
+export GAIA_PROJECT_ROOT=/home/me/Work/my-service
+```
+
+## Project instructions and skills
+
+After [trusting a folder](#trusting-a-folder), choose how much of the project
+the engine should include automatically.
+
+| `project_context` | What the model receives automatically |
+|---|---|
+| `auto` (default) | Instructions and skill descriptions for hosted Claude models, including `--use-claude`, `amd.Claude-*`, `anthropic/claude-*` and Bedrock's `us.anthropic.claude-*`. A local model with Claude in its name does not qualify. |
+| `full` | Instructions and skill descriptions for all models. |
+| `off` | Neither instructions nor project skill descriptions. |
+
+```bash
+gaia config set project_context full
+```
+
+`GAIA_PROJECT_CONTEXT` overrides the preference. An explicit `project_context`
+in the Python SDK takes precedence over both. Invalid values stop startup.
+When switching models, the engine reevaluates `auto` before the next turn.
+
+The native engine reads `AGENTS.md` first, then `CLAUDE.md` at the chosen
+root. Identical instructions appear once. The prompt labels the source so
+the model can distinguish repository guidance from the user's request.
+Project rules cannot override required approvals. GAIA suspends skill
+learning while the prompt contains repository instructions.
+
+The two files share a 60,000-byte maximum. For local models the cap is also
+limited to half the numeric context size in bytes. For example, a 32,768-token
+window permits 16,384 bytes. If the files are longer, the model receives
+complete lines and a location where it can continue with `file_read`. Start a
+new session to pick up edits to an instruction file.
+
+A project's `.claude/skills/<name>/SKILL.md` provides instructions. GAIA keeps
+its executable tools and command grants disabled. In `off` mode, or when `auto`
+omits the catalog, a trusted project skill can still be loaded by name if
+skills are enabled. Personal skills and built-in skills have their own sources.
+
+### Trusting a folder
+
+Review the checkout before trusting it. Record your choice from your own terminal.
+
+```bash
+gaia project trust add /home/me/Work/my-service
+gaia project trust list
+gaia project trust decline /home/me/Work/my-service
+gaia project trust forget /home/me/Work/my-service
+```
+
+`gaia trust` is an alias for [`gaia project trust`](/reference/cli#project-trust).
+Omit the path to select the current repository. Decisions live in
+`project_trust.json` next to GAIA's configuration. Trust applies to the resolved
+folder, including future changes in the same checkout. A separate clone needs
+its own decision.
+
+The native engine requires a saved approval even with `project_context=full`
+or Full access. A missing, declined or forgotten decision keeps project
+instructions and skills out of the chat. Fast mode, withholding `file_read` or
+moving the project outside the chat's read scope also prevents them from
+loading. The engine checks the folder and trust decision before each turn.
+Changing either removes the previous project's guidance and skill grants.
+It does not erase prior messages from the conversation.
+
+## Project maps for custom Python agents
+
+The following sections describe the optional
+[Python project map helper](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/project_map.py)
+for custom agents. The native GAIA agent has its own folder context and
+[code search tools](/reference/harnesses). It does not insert this Python
+helper's map or start its background indexing thread.
+
+### What it contains
 
 ```text
 ==== PROJECT MAP ====
@@ -53,7 +130,7 @@ Code index: not built — call index_codebase to enable semantic code search
 | Commands | `probe_binaries()` — the same PATH probe that backs [day-0 memory](/guides/memory), crossed with the shell tool's read-only list (anything else installed is listed as running once you approve it) |
 | Code index | [`CodeIndexSDK.is_indexed()`](/guides/code-index) — a presence check, so it is cheap enough to run on every render |
 
-## The token budget
+### The token budget
 
 **600 tokens.** That is 1.8% of the NPU profile's 32,768-token window
 (`NPU_CTX_SIZE`) and 0.9% of the GPU profile's 65,536. It is sized against the
@@ -68,7 +145,7 @@ priority order and the directory listing carries its own sub-cap, so on a
 2,000-directory monorepo the platform quirks and the command list still survive
 while the tree is what gets trimmed.
 
-## Which directories count as a code repository
+### Which directories count as a code repository
 
 The predicate is testable, not a judgement call. **`is_code_repository(path)` is
 true when a version-control directory or a recognised manifest sits at the
@@ -87,7 +164,7 @@ one.
   </Accordion>
 </AccordionGroup>
 
-## Platform quirks
+### Platform quirks
 
 Three, and only three — the differences that change the *text* of a command the
 model emits. A contributor can check the list off:
@@ -96,7 +173,7 @@ model emits. A contributor can check the list off:
 2. **Path quoting for spaces** — double quotes on Windows, single quotes on POSIX.
 3. **Shell dialect** — `cmd.exe` or PowerShell on Windows; `$SHELL`'s basename otherwise.
 
-## Automatic code indexing
+### Automatic code indexing
 
 By default the [code index](/guides/code-index) is built on the first
 `search_code_index`, not at task start, and the map says the index is not built
@@ -106,180 +183,3 @@ per session:
 ```bash
 export GAIA_PROJECT_MAP_AUTO_INDEX=1
 ```
-
-## Choosing the root
-
-Resolution order:
-
-1. `project_root` on `GaiaAgentConfig`
-2. the `GAIA_PROJECT_ROOT` environment variable
-3. the session's working directory, or the nearest repository above it — searching upward until the home directory or the filesystem root, whichever comes first
-
-The session's working directory is the folder the client said it was started
-in — the terminal app sends its start folder with every request (`/query`'s
-`working_directory`) — and otherwise the agent process's own working directory.
-The daemon starts the agent in its own folder, so without the client's folder
-the map would describe the daemon's folder, not your project. Sending the start
-folder changes only where relative paths and the map resolve; it does not change
-which folders the agent may read.
-
-A working directory anywhere inside **GAIA's own source tree** is rejected — in
-dev mode the agent sidecar is launched from its package directory inside the
-GAIA checkout, and mapping (and auto-indexing) its own source is never what the
-user asked for. An explicitly configured root is exempt: pointing GAIA at GAIA
-is fine when you mean it.
-
-Only a source or editable checkout counts as GAIA's own tree. Installing GAIA
-into a virtualenv inside your own project — the embedded-SDK layout — leaves
-your project mapped normally.
-
-If none of those is a repository the agent gets **no map at all**. That is the
-right answer, not a degraded one — an agent answering questions from a home
-directory is not in a project, and a map of `~` would spend tokens describing
-nothing.
-
-```bash
-export GAIA_PROJECT_ROOT=/home/me/Work/my-service
-```
-
-A `GAIA_PROJECT_ROOT` that does not exist raises at startup rather than being
-quietly ignored.
-
-## Project instructions and skills
-
-With a model that gets the full project context, the agent reads the project's
-own instructions the way Claude Code does. Which models get it is a per-model
-choice, because the payoff is: on repository work Claude scores higher with
-them, while a smaller model such as DeepSeek V4.1 Flash scores the same and
-spends about half again as many input tokens.
-
-| `project_context` | What the model gets |
-|-------------------|---------------------|
-| `auto` (default) | Claude served by Anthropic (`--use-claude`, the gateway's `amd.Claude-*`, `anthropic/claude-*` or Bedrock's `us.anthropic.claude-*`) gets everything below, once you trust the folder (see [Trusting a folder](#trusting-a-folder)). A local model merely named after Claude, such as `user.Claude-3.7-Sonnet-Reasoning-Gemma3-12B-GGUF`, does not. Every other model, including any GAIA does not recognise, gets none of it: its prompt is the same as in a folder with no `CLAUDE.md`, `AGENTS.md` or `.claude/skills` |
-| `full` | Every model gets everything below |
-| `off` | No model gets any of it |
-
-```bash
-gaia config set project_context full     # or off, or auto
-```
-
-`GAIA_PROJECT_CONTEXT` set in the agent's environment overrides the config
-value. A value other than these three fails at startup. Switching models mid-session
-applies the new model's level. With the full context:
-
-- **`AGENTS.md` and `CLAUDE.md`** at the project root go into the system prompt
-  whole, under `==== PROJECT INSTRUCTIONS ====`, as the project's rules for how
-  to work in it. They are marked as coming from the repository, not the user:
-  they never override the user's request, the agent's safety rules, or when a
-  tool must ask before it runs. Both are read when both exist (`AGENTS.md`
-  first); an identical copy is shown once. A hosted model gets up to 60,000
-  characters; a local model you set to `full` gets half of what it allows one
-  tool result (about 15,000 on NPU, 30,000 on GPU), so a long file cannot crowd
-  a small window.
-  Past the cap, the agent gets the first whole lines and the line to continue
-  from with `read_file`; the rest of the file is never read into memory.
-- **`.claude/skills/<name>/SKILL.md`** under the project root are listed in the
-  skill catalogue, so the agent can load one by name when the work matches. A
-  Claude Code skill GAIA's own format would reject — an uppercase or underscored
-  name, a name that differs from its folder, a missing or very long description
-  — still loads, with a warning in the log saying what was relaxed. Skills in
-  `~/.claude/skills` stay loadable by name but unlisted. Without the full
-  context, project skills are loadable by name but unlisted too, once you trust
-  the folder (see [Trusting a folder](#trusting-a-folder)).
-
-Both come from the root chosen below. Outside a project, a working directory
-that holds an `AGENTS.md` or `CLAUDE.md` still has it read, but the agent never
-searches upward for one, and never reads one from the home directory or from
-GAIA's own source tree. An `AGENTS.md` or `CLAUDE.md` that is a link to a file
-outside the project is named in the prompt but not read. The instructions are
-read once per session, so editing the file mid-session takes effect in the next
-session. A session whose prompt carries the instructions stores no skill lessons: a lesson
-outlives the repository, and nothing else would mark repository text as content
-the user did not write.
-
-A project skill never grants itself anything when loaded: a `.claude/skills`
-folder arrives with a clone, so its tools and shell-binary permissions stay
-deferred. A tool-providing one is refused when the agent asks to load it. To
-trust one, copy it into your own skills, which take precedence over the
-project's copy, then promote it:
-
-```bash
-gaia skill import .claude/skills/<name>   # add --allow-experimental if it ships tools.py
-gaia skill promote <name>
-```
-
-With the full context, when the session has a mapped project (its root, found
-from any subfolder; never GAIA's own source), the flagship also gets a short
-**working in a code repository** section: ground every claim in code read this
-session and search the whole repository before saying something is missing or
-counting it; follow a change across callers, tests, docs and its inverse path; verify
-commands and paths a change documents; fix root causes rather than the reported example and run only
-the tests that cover the change; and check the deliverable against the task's
-and project's rules before finishing. It is general practice, not any one
-repository's rules, and is left out in fast mode.
-
-### Trusting a folder
-
-A cloned repository can carry its own `CLAUDE.md`, `AGENTS.md` and
-`.claude/skills`, so under `auto` GAIA asks once per folder before putting them
-in a prompt, as Claude Code does. The question names the files it would read.
-The terminal UI, the Agent UI and `gaia chat` show it the first time a session
-with a Claude model starts in that folder; the answer is kept in
-`~/.gaia/project_trust.json`, beside `config.json`, and applies to every later
-session there.
-
-- **Trust:** the folder behaves as before.
-- **Don't trust:** the folder is treated as `off`: its files stay out of the
-  prompt, and GAIA does not ask again.
-- **Nobody to ask** (`gaia -p`, a pipe, a script): an unanswered folder is not
-  loaded and nothing waits. A one-line note on stderr names the folder; run
-  `gaia project trust add` there once to load it in later runs. `--full-access`, and
-  Full access in the apps, count as trusting every folder without asking.
-- **`project_context full`** is your own choice, so it never asks, and
-  **`off`** never loads. Only `auto` consults the saved answers.
-
-The agent loads a project's skills only from a trusted folder, whatever the
-model and setting: in a folder you declined or never answered for, its
-`list_skills` and `load_skill` tools do not see the project's `.claude/skills`,
-including the `.claude/skills` of a working directory outside any repository,
-and the folder's `.claude/settings.json` does not turn Claude Code plugins on.
-Asked for one of those skills, the agent names the folder and the command that
-trusts it, `gaia trust add <folder>`, which takes effect in the same chat.
-`project_context full` and Full access count as trusting the folder here too.
-Your own skills, GAIA's built-in skills, and `~/.claude/skills` are not the
-folder's, so its answer does not affect them. `gaia skill list` and Settings ›
-Abilities › Skills still show every project skill, since you are the one looking.
-
-The answer belongs to the folder, not to what is in it. GAIA saves it under the
-folder's path, with links resolved, and not against the files themselves, so a
-`git pull` that adds or changes a `CLAUDE.md`, an `AGENTS.md` or a skill brings
-no new question: a trusted folder loads the new files from its next session on,
-and a declined one stays off. Working in a subfolder of a repository uses the
-repository's answer. A moved or renamed folder, or a second clone, is a new path,
-so GAIA asks about it again.
-
-A folder with none of these files is never asked about until one appears.
-
-Use `gaia project trust` (or `gaia trust`) to inspect and manage saved answers:
-
-- **List answers:** `gaia project trust list` (or `--json` for scripts) shows every saved folder, its decision and timestamp, and flags folders no longer on disk.
-- **Trust or decline ahead of time:** `gaia project trust add [folder]` or `gaia project trust decline [folder]` records an answer in advance (defaulting to the enclosing repository), allowing headless runs (`gaia -p`) to load trusted guidance without `--full-access`. Only you can trust a folder: the agent cannot run these commands, and a `trusted` answer it tries to save is refused.
-- **Forget answers:** `gaia project trust forget [folder]` clears an entry so GAIA asks again next time. Use `--missing` to prune deleted folders, or `--all` (`-y` to skip confirmation) to clear the entire store.
-
-## Caching
-
-The map is built once per root and reused. It is rebuilt when a fingerprint over
-four things changes: the top-level directory listing, every manifest's size and
-mtime, the VCS head, and `PATH`. Between changes, repeated queries reuse one
-walk.
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Code Index" icon="folder-magnifying-glass" href="/guides/code-index">
-    The semantic index the map triggers.
-  </Card>
-  <Card title="Memory" icon="brain" href="/guides/memory">
-    Day-0 system facts, from the same binary probe.
-  </Card>
-</CardGroup>

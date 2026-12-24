@@ -795,6 +795,18 @@ TEST(SkillLibraryTest, ProjectSettingsOverrideClaudePluginsAndBrokenJsonFailsSaf
 
     writeTextFile(project / ".claude" / "settings.local.json", "[");
     EXPECT_TRUE(SkillLibrary::claudePluginSkillRoots(project.u8string()).empty());
+
+    testsupport::EnvGuard selected("GAIA_PROJECT_ROOT");
+    selected.set("project");
+    EXPECT_EQ(SkillLibrary::projectRoot(t.path().u8string()), fs::canonical(project).u8string());
+#ifndef _WIN32
+    const auto linked = project / ".claude" / "settings.local.json";
+    const auto outside = t.path() / "unrelated.json";
+    writeTextFile(outside, R"({"enabledPlugins": {"garden-kit@market": true}})");
+    fs::remove(linked);
+    fs::create_symlink(outside, linked);
+    EXPECT_TRUE(SkillLibrary::claudePluginSkillRoots(project.u8string()).empty());
+#endif
 }
 
 TEST(SkillLibraryTest, MissingOrBrokenPluginRegistryDoesNotBreakOtherSkills) {

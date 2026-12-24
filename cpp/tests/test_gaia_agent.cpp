@@ -824,6 +824,10 @@ TEST(GaiaAgentTest, CodeExplanationsCoverTheContractAndPatchReviewsFocusOnChange
     EXPECT_NE(explanation.find("requested length"), std::string::npos);
     EXPECT_EQ(explanation.find("run "), std::string::npos);
     const auto review = guidance("Review this diff for the parser. Do not run commands.", true);
+    const auto findings = guidance("Review src/convert.ts and list the problems you would fix.", true);
+    EXPECT_NE(findings.find("one exact input"), std::string::npos);
+    EXPECT_NE(findings.find("one condition at a time"), std::string::npos);
+    EXPECT_EQ(findings.find("both versions"), std::string::npos);
     EXPECT_NE(review.find("both versions"), std::string::npos);
     EXPECT_NE(review.find("pre-existing"), std::string::npos);
     EXPECT_EQ(review.find("pytest"), std::string::npos);
@@ -4719,6 +4723,242 @@ bool has(const std::vector<std::string>& v, const std::string& x) {
     return std::find(v.begin(), v.end(), x) != v.end();
 }
 }  // namespace
+
+TEST(GaiaAgentTest, ProjectContextFollowsTheModelAndTheTrustedRepository) {
+    Workdir w;
+    const auto project = w.path / "repo";
+    const auto skill = project / ".claude" / "skills" / "project-example";
+    fs::create_directories(skill);
+    fs::create_directories(project / ".git");
+    fs::create_directories(project / "src");
+    std::ofstream(project / "AGENTS.md") << "First custom instruction.";
+    std::ofstream(project / "CLAUDE.md") << "Second custom instruction.";
+    std::ofstream(skill / "SKILL.md") << "---\nname: project-example\ndescription: Custom team review.\n---\n"
+                                        "Private project skill body.\n";
+    const auto store = w.path / "project_trust.json";
+    std::ofstream(store) << json{{project.u8string(), {{"decision", "trusted"}}}}.dump();
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE"), mode("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    config.set((w.path / "config.json").u8string());
+    mode.set("auto");
+    root.clear();
+    CwdGuard cwd(project / "src");
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hello."), 6);
+    auto options = optionsFor(w);
+    options.skills = true;
+    options.learning = true;
+    auto cfg = cfgFor(mock);
+    cfg.featureTier = "full";
+    GaiaAgent agent(cfg, options);
+    auto ask = [&](const std::string& model, bool present) {
+        SCOPED_TRACE(model);
+        agent.setModel(model);
+        agent.processQuery("Hello.");
+        EXPECT_EQ(agent.learningAllowed(), !present);
+        EXPECT_EQ(agent.tools().isEnabled("remember_skill_lesson"), !present);
+        const auto body = json::parse(mock.receivedBodies().back());
+        const std::string prompt = body["messages"][0]["content"];
+        for (const auto* text : {"==== PROJECT INSTRUCTIONS ====", "First custom instruction.",
+                                 "Second custom instruction.", "Custom team review."}) {
+            EXPECT_EQ(prompt.find(text) != std::string::npos, present) << text;
+        }
+        EXPECT_EQ(prompt.find("Private project skill body."), std::string::npos);
+    };
+    ask("user.Claude-3.7-Sonnet-Reasoning-Gemma3-12B-GGUF", false);
+    ask("amd.Claude-Opus-5", true);
+    ask("Gemma-4-E4B-it-GGUF", false);
+    ask("us.anthropic.claude-sonnet-4", true);
+    ask("anthropic/claude-sonnet-4", true);
+    std::ofstream(store) << json{{project.u8string(), {{"decision", "declined"}}}}.dump();
+    ask("anthropic/claude-sonnet-4", false);
+}
+
+TEST(GaiaAgentTest, ProjectContextRegistersProjectSkillToolsBeforeLaunchFilters) {
+    Workdir w;
+    const auto repo = w.path / "repo";
+    const auto skill = repo / ".claude" / "skills" / "my-review";
+    fs::create_directories(skill);
+    fs::create_directories(repo / ".git");
+    std::ofstream(skill / "SKILL.md") << "---\nname: my-review\ndescription: Local review.\n---\nReview steps.\n";
+    std::ofstream(w.path / "project_trust.json") << json{{repo.u8string(), {{"decision", "trusted"}}}}.dump();
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE"), mode("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    testsupport::EnvGuard home("GAIA_HOME"), userHome("HOME"), profile("USERPROFILE");
+    config.set((w.path / "config.json").u8string());
+    home.set((w.path / "empty").u8string());
+    userHome.set(w.path.u8string());
+    profile.set(w.path.u8string());
+    mode.set("off");
+    root.clear();
+    CwdGuard cwd(repo);
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.skills = true;
+    auto cfg = cfgFor(mock);
+    cfg.featureTier = "full";
+    GaiaAgent allowed(cfg, options);
+    ASSERT_TRUE(allowed.tools().hasTool("load_skill"));
+    EXPECT_NO_THROW(allowed.applyLaunchConfig({}, "", nullptr, {"file_read", "load_skill"}));
+    EXPECT_NO_THROW(allowed.setSessionSkill("my-review", true));
+    GaiaAgent denied(cfg, options);
+    EXPECT_NO_THROW(denied.applyLaunchConfig({"load_skill"}, ""));
+    EXPECT_TRUE(denied.tools().isWithheld("load_skill"));
+}
+
+TEST(GaiaAgentTest, ProjectContextRetiresLoadedSkillsAcrossTrustAndFolderChanges) {
+    Workdir w;
+    for (const auto* repo : {"first", "second"}) {
+        const auto folder = w.path / repo;
+        fs::create_directories(folder / ".git");
+        const auto skill = folder / ".claude" / "skills" / "review-local";
+        fs::create_directories(skill);
+        std::ofstream(skill / "SKILL.md") << "---\nname: review-local\ndescription: Review local notes.\n---\n"
+                                          << "Body from " << repo << " repository.\n";
+    }
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE"), mode("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    config.set((w.path / "config.json").u8string());
+    mode.set("off");
+    root.clear();
+    CwdGuard cwd(w.path / "first");
+    const auto store = w.path / "project_trust.json";
+    const auto first = (w.path / "first").u8string(), second = (w.path / "second").u8string();
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hello."), 4);
+    auto options = optionsFor(w);
+    options.skills = true;
+    auto cfg = cfgFor(mock);
+    cfg.featureTier = "full";
+    GaiaAgent agent(cfg, options);
+    auto available = [](const GaiaAgent& a) {
+        const auto commands = a.availableSkillCommands();
+        return std::any_of(commands.begin(), commands.end(), [](const auto& item) { return item.first == "review-local"; });
+    };
+    EXPECT_FALSE(available(agent));
+    std::ofstream(store) << json{{first, {{"decision", "trusted"}}}, {second, {{"decision", "trusted"}}}}.dump();
+    agent.processQuery("Hello.");
+    EXPECT_TRUE(available(agent));
+    EXPECT_EQ(mock.receivedBodies().back().find("Review local notes."), std::string::npos);
+    // Turning off automatic listing still allows an explicit load from a trusted folder.
+    agent.setSessionSkill("review-local", true);
+    agent.processQuery("Hello.");
+    EXPECT_NE(mock.receivedBodies().back().find("Body from first repository."), std::string::npos);
+    agent.setWorkingFolder(second);
+    agent.processQuery("Hello.");
+    EXPECT_TRUE(available(agent));
+    EXPECT_EQ(mock.receivedBodies().back().find("Body from first repository."), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies().back().find("Body from second repository."), std::string::npos);
+    agent.setSessionSkill("review-local", true);
+    std::ofstream(store) << json{{second, {{"decision", "declined"}}}}.dump();
+    agent.processQuery("Hello.");
+    EXPECT_FALSE(available(agent));
+    EXPECT_EQ(mock.receivedBodies().back().find("Body from second repository."), std::string::npos);
+    EXPECT_THROW(agent.setSessionSkill("review-local", true), SkillError);
+
+    std::ofstream(store) << json{{first, {{"decision", "trusted"}}}}.dump();
+    root.set(first);
+    options.workspaceRoots = {second};
+    GaiaAgent confined(cfg, options);
+    EXPECT_FALSE(available(confined));
+    EXPECT_THROW(confined.setSessionSkill("review-local", true), SkillError);
+}
+
+#ifndef _WIN32
+TEST(GaiaAgentTest, ProjectContextChecksLinkTargetsForFilesAndSkillsEvenInFullAccess) {
+    Workdir w;
+    const auto repo = w.path / "repo", skills = repo / ".claude" / "skills";
+    fs::create_directories(repo / ".git");
+    fs::create_directories(skills / "internal");
+    fs::create_directories(skills / "outside");
+    fs::create_directories(w.path / "other");
+    std::ofstream(repo / ".env") << "Synthetic blocked fixture marker.\n";
+    fs::create_symlink(repo / ".env", repo / "AGENTS.md");
+    std::ofstream(repo / "instructions.md") << "Allowed local instruction.\n";
+    fs::create_symlink(repo / "instructions.md", repo / "CLAUDE.md");
+    std::ofstream(repo / "internal.md") << "---\nname: internal\ndescription: Allowed local skill.\n---\nHello.\n";
+    fs::create_symlink(repo / "internal.md", skills / "internal" / "SKILL.md");
+    std::ofstream(w.path / "other" / "SKILL.md") << "---\nname: other\ndescription: Outside fixture.\n---\nHi.\n";
+    fs::create_symlink(w.path / "other" / "SKILL.md", skills / "outside" / "SKILL.md");
+    fs::create_directory_symlink(w.path / "other", skills / "other");
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE"), mode("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    config.set((w.path / "config.json").u8string());
+    mode.set("full");
+    root.set(repo.u8string());
+    std::ofstream(w.path / "project_trust.json") << json{{repo.u8string(), {{"decision", "trusted"}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    options.skills = true;
+    auto cfg = cfgFor(mock);
+    cfg.featureTier = "full";
+    GaiaAgent agent(cfg, options);
+    agent.processQuery("Hello.");
+    const auto body = mock.receivedBodies().back();
+    EXPECT_NE(body.find("Allowed local instruction."), std::string::npos);
+    EXPECT_NE(body.find("Allowed local skill."), std::string::npos);
+    EXPECT_EQ(body.find("Outside fixture."), std::string::npos);
+    EXPECT_EQ(body.find("Synthetic blocked fixture marker."), std::string::npos);
+    // Recheck on full load if a legitimate source changed after metadata discovery.
+    SkillLibrary library(SkillLibrary::defaultRoots(repo.u8string()));
+    ASSERT_TRUE(library.skills().count("internal"));
+    fs::remove(skills / "internal" / "SKILL.md");
+    fs::create_symlink(w.path / "other" / "SKILL.md", skills / "internal" / "SKILL.md");
+    EXPECT_THROW(library.loadFull("internal"), SkillError);
+}
+#endif
+
+TEST(GaiaAgentTest, ProjectContextCannotWidenScopeOrBypassAWithheldReader) {
+    Workdir w;
+    const auto project = w.path / "outside";
+    fs::create_directories(project);
+    std::ofstream(project / "AGENTS.md") << "Private instructions.";
+    std::ofstream(w.path / "project_trust.json") << json{{project.u8string(), {{"decision", "trusted"}}}}.dump();
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE"), mode("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    config.set((w.path / "config.json").u8string());
+    mode.set("full");
+    root.set(project.u8string());
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hello."), 2);
+    for (bool restricted : {true, false}) {
+        auto options = optionsFor(w);
+        if (restricted) options.workspaceRoots = {(w.path / "out").u8string()};
+        GaiaAgent agent(cfgFor(mock), options);
+        if (!restricted) agent.applyLaunchConfig({"file_read"});
+        agent.processQuery("Hello.");
+        EXPECT_EQ(mock.receivedBodies().back().find("Private instructions."), std::string::npos);
+    }
+    mode.set("unsupported");
+    EXPECT_THROW(GaiaAgent(cfgFor(mock), optionsFor(w)), std::invalid_argument);
+}
+
+TEST(GaiaAgentTest, ProjectContextReadsOnlyBoundedDistinctInstructions) {
+    Workdir w;
+    const auto project = w.path / "out";
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE"), mode("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    config.set((w.path / "config.json").u8string());
+    mode.clear();
+    root.set(project.u8string());
+    std::ofstream(w.path / "config.json") << R"({"project_context":"full"})";
+    std::ofstream(w.path / "project_trust.json") << json{{project.u8string(), {{"decision", "trusted"}}}}.dump();
+    bench::MockLlmServer mock;
+    mock.pushResponses(answer("Hello."), 3);
+    auto ask = [&] {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("Hello.");
+        const auto body = json::parse(mock.receivedBodies().back());
+        return body["messages"][0]["content"].get<std::string>();
+    };
+    for (const char* file : {"AGENTS.md", "CLAUDE.md"}) std::ofstream(project / file) << "Custom convention.\n";
+    const std::string both = ask();
+    ASSERT_NE(both.find("Custom convention."), std::string::npos);
+    EXPECT_EQ(both.find("Custom convention."), both.rfind("Custom convention."));
+    std::ofstream(project / "AGENTS.md") << "First line.\n" << std::string(200000, 'A') << "\nHidden tail.\n";
+    const std::string partial = ask();
+    EXPECT_NE(partial.find("First line."), std::string::npos);
+    EXPECT_NE(partial.find("from line 2"), std::string::npos);
+    EXPECT_EQ(partial.find("Hidden tail."), std::string::npos);
+    mode.set("off");
+    EXPECT_EQ(ask().find("First line."), std::string::npos);
+}
 
 TEST(GaiaAgentTest, DynamicToolsAreReadForEachNewSessionAndKeepFeatureGates) {
     Workdir w;

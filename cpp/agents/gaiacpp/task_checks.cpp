@@ -562,7 +562,9 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
     const bool feedbackOnly = reviewOnly(request);
     if (feedbackOnly) {
         note += "\nReview only. Leave the files unchanged. Read the original, then report your findings. "
-                "Do not implement or apply the proposal.";
+                "Do not implement or apply the proposal. For each bug, trace one exact input to its actual result. "
+                "Compare related functions on the same input. Vary one condition at a time to isolate the cause. "
+                "Check for information lost even on success. An exception alone is not proof of a crash.";
     }
     if (std::regex_search(text, review) && std::regex_search(text, patch)) {
         note += "\nCompare the proposed code with the original. Prioritize behavior changed by the patch. "

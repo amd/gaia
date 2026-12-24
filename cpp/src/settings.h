@@ -39,6 +39,8 @@ enum class Setting : std::size_t {
     MaxHelpers,
     GaiaCtxSize,
     MemoryDisabled,
+    ProjectContext,
+    ProjectRoot,
     DynamicTools,
     TurnLog,
     StepLog,

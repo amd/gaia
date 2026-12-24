@@ -206,8 +206,8 @@ bool isEmbeddedSkill(const Skill& skill) {
     return matchesSkillPack(skill, pack.u8string(), files, count);
 }
 
-std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly) {
-    std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly, std::optional<std::string> project) {
+    std::vector<SkillRoot> roots = SkillLibrary::defaultRoots(std::move(project));
     if (!hasEmbeddedSkills()) return roots;
 
     const std::string home = gaiaHome();
