@@ -286,7 +286,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_RESEND_REASONING": EnvVar(
         "`1` under `-p`",
-        "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+        "`1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off",
     ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",

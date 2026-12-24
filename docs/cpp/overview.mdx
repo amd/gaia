@@ -108,12 +108,12 @@ graph TB
     LLM -->|"plan + tool calls"| Agent
     Agent -->|"JSON-RPC 2.0 stdio"| MCP
 
-    MCP --> Shell1("mcp_windows_Shell<br/>Get-CimInstance (Memory)")
-    MCP --> Shell2("mcp_windows_Shell<br/>Get-PSDrive (Disk)")
-    MCP --> Shell3("mcp_windows_Shell<br/>Get-CimInstance (CPU)")
-    MCP --> Shell4("mcp_windows_Shell<br/>Get-CimInstance (GPU)")
-    MCP --> FileWrite("mcp_windows_Shell<br/>Out-File report.txt")
-    MCP --> Notepad("mcp_windows_Shell<br/>Start-Process notepad")
+    MCP --> Shell1("mcp_windows_PowerShell<br/>Get-CimInstance (Memory)")
+    MCP --> Shell2("mcp_windows_PowerShell<br/>Get-PSDrive (Disk)")
+    MCP --> Shell3("mcp_windows_PowerShell<br/>Get-CimInstance (CPU)")
+    MCP --> Shell4("mcp_windows_PowerShell<br/>Get-CimInstance (GPU)")
+    MCP --> FileWrite("mcp_windows_PowerShell<br/>Out-File report.txt")
+    MCP --> Notepad("mcp_windows_PowerShell<br/>Start-Process notepad")
 
     style User fill:#A87B2D,stroke:#E2A33E,stroke-width:2px,color:#fff
     style Agent fill:#E2A33E,stroke:#EFC480,stroke-width:3px,color:#1a1a1a
