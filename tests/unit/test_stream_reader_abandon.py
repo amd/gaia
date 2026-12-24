@@ -19,10 +19,10 @@ import psutil
 import pytest
 
 from gaia.llm.retry import StreamCancelledError, StreamStalledError, model_retry_notices
+from gaia.llm.stream_http import activity_http_client
 from gaia.llm.stream_watchdog import (
     ByteActivity,
     StallLimits,
-    activity_http_client,
     watch_stream,
 )
 
