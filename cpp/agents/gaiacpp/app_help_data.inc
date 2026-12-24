@@ -3674,13 +3674,12 @@ constexpr SectionEntry kSections[] = {
          "|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n"
          "| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n"
          "|  | **Messaging** | Discord | Discord |\n"
-         "|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
+         "|  | **Phones and tablets** | Turn on the GAIA phone app, then pair, allow and remove phones; shown only on the PC | Phone App |",
      "",
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings",
-     "|  | **Phones and tablets** | Turn on the GAIA phone app, then pair, allow and remove phones; shown only on the PC | Phone App |\n"
-         "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
+     "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
          "| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n"
          "| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n"
          "|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
