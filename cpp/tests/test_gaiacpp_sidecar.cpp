@@ -7648,6 +7648,42 @@ json pageElement(const std::string& ref, const std::string& role, const std::str
 
 } // namespace
 
+TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
+    const std::string denied = "or open pages in the browser pane";
+    const fs::path skill = root_ / "home" / "skills" / "read-the-page";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md")
+        << "---\nname: read-the-page\ndescription: Read the open page.\nmetadata:\n  gaia:\n    tools_required:\n"
+           "      - browser_open\n---\n\nOpen the page and sum it up.\n";
+    for (int i = 0; i < 2; ++i) {
+        mock().pushResponse(toolReply("load_skill", {{"name", "read-the-page"}}));
+        mock().pushResponse(answerReply("Hello."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto messages = [&](const std::string& chat) {
+        const size_t sent = mock().receivedBodies().size();
+        Turn t(port_, queryBody("run-" + chat, "hi", {{"session_id", chat}}));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        const auto bodies = mock().receivedBodies();
+        return bodies.size() > sent + 1 ? json::parse(bodies[sent + 1])["messages"] : json::array({json::object()});
+    };
+    const std::string onlyFull = "browser_open, which only GAIA's Full-featured agent";
+
+    const json without = messages("chat-no-pane");
+    EXPECT_NE(without[0].dump().find(denied), std::string::npos);
+    EXPECT_EQ(without[0].dump().find("## GAIA Browser"), std::string::npos);
+    EXPECT_NE(without.back().dump().find(onlyFull), std::string::npos) << without.back().dump();
+
+    // A chat in the desktop app, where the pane answers.
+    FakePane pane(root_ / "home", {json::array()});
+    const json with = messages("chat-pane");
+    EXPECT_NE(with[0].dump().find("## GAIA Browser"), std::string::npos);
+    EXPECT_EQ(with[0].dump().find("the browser pane:"), std::string::npos) << "it can: the same prompt offers browser_open";
+    EXPECT_NE(with[0].dump().find("or make music or sound effects: only"), std::string::npos);
+    EXPECT_EQ(with.back().dump().find(onlyFull), std::string::npos) << with.back().dump();
+    EXPECT_NE(with.back().dump().find("Open the page and sum it up"), std::string::npos) << with.back().dump();
+}
+
 class GaiacppBrowserCards : public GaiacppSidecar {
 protected:
     /// The next card this turn has not shown yet.

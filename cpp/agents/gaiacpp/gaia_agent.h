@@ -664,6 +664,8 @@ private:
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     /// True when a connected tool (an MCP mail server) reads or sends mail.
     bool hasMailTool() const;
+    /// Whether the browser pane's tools are on, as in a desktop chat.
+    bool hasBrowserPane() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
