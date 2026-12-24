@@ -379,7 +379,7 @@ const CLOUD_MODELS = {
     provider: 'fireworks',
     models: [
         { id: 'accounts/fireworks/models/qwen3p6-35b-a3b', context_length: 262144, downloaded: true, labels: [], rank: 1, note: null, evidence: null },
-        { id: 'accounts/fireworks/models/deepseek-v4p1-flash', context_length: 131072, downloaded: true, labels: [], rank: 2, note: null, evidence: null },
+        { id: 'accounts/fireworks/models/deepseek-v4p1-flash-1214', context_length: 131072, downloaded: true, labels: [], rank: 2, note: null, evidence: null },
     ],
 };
 const CONNECT_REFUSED = 'Fireworks AI did not accept this key (401 Unauthorized). Check the key and try again.';

@@ -45,7 +45,7 @@ def add_parser(subparsers) -> None:
     )
     fix.add_argument(
         "--model",
-        help="The coder's model (default: fireworks.deepseek-v4p1-flash for gaia, "
+        help="The coder's model (default: fireworks.deepseek-v4p1-flash-1214 for gaia, "
         "claude-opus-5-5 for claude-code)",
     )
     fix.add_argument(
