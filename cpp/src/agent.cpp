@@ -834,6 +834,41 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
+/// A cloud provider's refusal relayed inside the stream (HTTP 403 or 429), already worded for the user.
+struct ProviderRefusal : HttpError {
+    using HttpError::HttpError;
+};
+
+/// When the cloud provider behind `modelId` refused it inside the stream with a 404, 403 or 429, throws
+/// that in plain words for the user (ModelNotListed for the 404, else ProviderRefusal); returns otherwise.
+void throwProviderRefusal(const std::exception& e, const std::string& provider, const std::string& modelId) {
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    if (!http || provider.empty()) return;
+    const int status = http->status();
+    if (status != 404 && status != 403 && status != 429) return;
+    // Only Lemonade's relayed stream event, which names no reason; a direct HTTP error keeps the provider's words.
+    const json relayed = json::parse(http->body(), nullptr, false);
+    if (!relayed.is_object() || !relayed.contains("error") || !relayed["error"].is_object() ||
+        !relayed["error"].contains("status_code")) {
+        return;
+    }
+    std::string who = provider == "cloud" ? "The cloud provider" : cloudProviderPhrase(provider);
+    if (who.rfind("the ", 0) == 0) who[0] = 'T';
+    const auto dot = modelId.find('.');
+    const std::string model = dot == std::string::npos ? modelId : modelId.substr(dot + 1);
+    // The TUI's hint sentence, which the Agent UI and the CLI swap for their own (surface_hints.py).
+    const std::string pick = "Pick another model with /model in the TUI.";
+    if (status == 404) throw ModelNotListed(who + " doesn't offer " + model + " any more. " + pick);
+    // A streamed 403 can be a denied account or a content filter: the event doesn't say which.
+    const std::string said = status == 403
+                                 ? who + " refused this request for " + model +
+                                       ": your account may not have access to it, or its content filter blocked "
+                                       "the message. Resending it is refused again; reword the message if it may "
+                                       "have been filtered. " + pick
+                                 : who + " is over its rate limit for " + model + ", so try again shortly. " + pick;
+    throw ProviderRefusal(said, http->url(), status, http->body(), false, http->retryAfter());
+}
+
 /// Whether the server lists another model under `modelId`'s provider prefix, which means
 /// it still holds the provider. An unreadable list counts as no.
 bool providerListsOtherModels(LemonadeClient& client, const std::string& modelId) {
@@ -2278,12 +2313,18 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                                               : std::string();
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
             const bool transient = isTransientLlmFailure(e) || (fault && fault->retries > 0) || (cfg.headless && partial);
-            if (!transient) throw;
+            if (!transient) {
+                throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
+                throw;
+            }
             // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
             const int allowed = fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
-            if (attempt >= allowed) throw;
+            if (attempt >= allowed) {
+                throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
+                throw;
+            }
             ++attempt;
             ++turnLlmRetries_;
             std::optional<int> retryAfter;
@@ -4958,14 +4999,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     std::string llmErrorKind;   // its errorKindOf, "" when none applies
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     bool contextFull = false;   // the server answered: the request is larger than the window
-    // The server has no model by that name.
-    bool modelNotListed = false;
+    // The failure is already a sentence for the user: no such model, or the provider refused it.
+    bool saidPlainly = false;
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
     bool connectionLost = false;  // no reply arrived: the connection to the model broke
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
     const auto llmFailure = [&] {
         if (!droppedBy.empty()) return droppedBy + " " + kReplyTryAgain;
-        return atReplyLimit || modelNotListed || contextFull ? llmError : "Unable to complete task due to LLM error: " + llmError;
+        return atReplyLimit || saidPlainly || contextFull ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
     // A reply that broke off with someone watching: the text they saw stands, and the turn says why it ends there.
     json replyCut;
@@ -5480,7 +5521,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             llmErrorKind = errorKindOf(e);
             atReplyLimit = limit != nullptr;
             contextFull = dynamic_cast<const ContextFull*>(&e) != nullptr;
-            modelNotListed = dynamic_cast<const ModelNotListed*>(&e) != nullptr;
+            saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e);
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"},
                              {"step", stepsTaken},
@@ -5493,7 +5534,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             const bool gathered = std::any_of(messages.begin(), messages.end(), [](const Message& m) {
                 return m.role == MessageRole::TOOL;
             });
-            const bool closing = gathered && !modelNotListed && !dynamic_cast<const HttpError*>(&e) &&
+            const bool closing = gathered && !saidPlainly && !dynamic_cast<const HttpError*>(&e) &&
                                  !dynamic_cast<const PartialStreamError*>(&e) &&
                                  (droppedBy.empty() || relayedConnectionDrop(e)) &&
                                  !contextFull;

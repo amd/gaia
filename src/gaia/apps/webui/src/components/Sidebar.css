@@ -243,12 +243,12 @@
 }
 .sb-row.is-active .sb-row-title { font-weight: var(--fw-title); }
 
-/* Hidden, they leave the title the whole row; shown, they take room from it rather
-   than cover it, since a Latin title in an Arabic row starts on their side. */
+/* Always out of the row's flow, on its first line, so showing them moves nothing. */
 .sb-row-actions {
     position: absolute;
-    inset-block: 0;
+    inset-block-start: 0;
     inset-inline-end: 0;
+    height: calc(1.4 * var(--fs-body) + 18px); /* .sb-row-main's line and padding */
     display: flex;
     flex: none;
     align-items: center;
@@ -258,9 +258,18 @@
 
 .sb-row:hover .sb-row-actions,
 .sb-row:focus-within .sb-row-actions {
-    position: static;
     opacity: 1;
     pointer-events: auto;
+}
+
+/* The title gives them room (69px past the row's padding, and an 8px gap; 18px more beside
+   the private mark), since a Latin title in an Arabic row starts on their side. The 100%
+   keeps this cap out of line breaking, so the time stays on its line. */
+.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-title {
+    max-width: min(100%, 100cqi - 77px);
+}
+.sb-row:is(:hover, :focus-within) .sb-row-main:has(+ .sb-row-actions) .sb-row-icon + .sb-row-title {
+    max-width: min(100%, 100cqi - 95px);
 }
 
 .sb-row-actions.is-editing {
@@ -351,6 +360,7 @@
 @keyframes sb-title-in { from { opacity: 0.2; } to { opacity: 1; } }
 
 .sb-row-text {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -382,7 +392,7 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* The row's buttons take the time's place, and the row keeps its height. */
+/* The row's buttons take the time's place. */
 .sb-row:hover .sb-row-time,
 .sb-row:focus-within .sb-row-time {
     visibility: hidden;
@@ -777,12 +787,13 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--text-muted);
 }
 
+/* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
     overflow: hidden;
-    white-space: nowrap;
-    text-overflow: clip;
-    animation: fade-cut-inline both;
-    animation-timeline: scroll(self inline);
+    overflow-wrap: anywhere;
 }
 
 .sb-location:hover {
