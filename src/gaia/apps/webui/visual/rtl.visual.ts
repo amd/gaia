@@ -10829,6 +10829,7 @@ for (const locale of ['ar', 'en']) {
         await expect(page.locator('.perm-card-title')).toBeVisible();
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
@@ -14222,5 +14223,17 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.sb-location')).toHaveAttribute('title', /amd\.DeepSeek-V4\.1-Flash/);
         expect(await audit(page)).toEqual([]);
         await shot(page, `footer-long-model-${locale}`);
+        // A name on several lines raises the bell; its panel must stay clear of it.
+        await name.evaluate((el) => { el.textContent = 'DeepSeek-V4.1-Flash-Instruct-Preview-1214-Extended'; });
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        const panel = page.locator('.notification-center');
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+        const bell = (await page.locator('.sb-bottom-actions .sb-icon-btn').first().boundingBox())!;
+        const box = (await panel.boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the bell').toBeLessThanOrEqual(bell.y);
+        const label = (await page.locator('.sb-location').boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the model name').toBeLessThanOrEqual(label.y);
+        expect(box.y, 'the panel runs off the top').toBeGreaterThanOrEqual(0);
+        await shot(page, `footer-long-model-panel-${locale}`);
     });
 }
