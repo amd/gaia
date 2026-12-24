@@ -294,6 +294,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_LEARNING` | gaiacpp | off | `1`, `true`, `yes` or `on` turns on skill learning, as `--learning` |
 | `GAIA_LEARNING_IDLE_SECONDS` | gaiacpp | `60` | Daemon sidecar: quiet seconds before a skill-learning review starts |
 | `GAIA_LEMONADE_EMBEDDED` | library, gaiacpp | - | `1` marks `LEMONADE_BASE_URL` and `LEMONADE_API_KEY` as GAIA's own export, so gaiacpp follows GAIA's saved server instead |
+| `GAIA_LLM_STREAM_IDLE_TIMEOUT` | library | `120` | Seconds a hosted model's streamed reply may send nothing, keep-alives included, before gaiacpp gives up on it. A local model is not held to it. The Python agent reads it too |
 | `GAIA_MAX_HELPERS` | gaiacpp | Sized to the model | Helpers `delegate_task` may run, as `--max-helpers` |
 | `GAIA_MAX_STEPS` | library, gaiacpp | gaiacpp `1000`, library `50` | Steps per request, as `--max-steps`; 0 = no limit |
 | `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp sized from the window, library `4096` | Reply limit in tokens, as `--max-tokens` |
