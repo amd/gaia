@@ -20,6 +20,7 @@ import { ConnectionBanner } from './components/ConnectionBanner';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
+import { NotificationPopover } from './components/NotificationPopover';
 import { FlagshipAgentNotice } from './components/FlagshipAgentNotice';
 import { HarnessNotice } from './components/HarnessNotice';
 import { WhatsNew } from './components/WhatsNew';
@@ -30,6 +31,8 @@ import { useChatStore } from './stores/chatStore';
 import { useUiAuthStore } from './stores/uiAuthStore';
 import { useModelStore } from './stores/modelStore';
 import { restoreFailedText } from './utils/restoreNotice';
+import { lostModelText } from './utils/lostModel';
+import { LostModelActions } from './components/LostModelActions';
 import { useNotificationStore } from './stores/notificationStore';
 import { handleDeviceEvent, useDeviceStore } from './stores/deviceStore';
 import { useScheduleStore } from './stores/scheduleStore';
@@ -1097,10 +1100,14 @@ function App() {
                 )}
                 {restoreNotice && !restoreNotice.ok && (
                     <div className="app-notice is-warning" role="status">
-                        <span>{restoreFailedText(t, restoreNotice)}</span>
-                        <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
-                            {t('model.restore.pick')}
-                        </button>
+                        <span>{restoreNotice.lost ? lostModelText(t, restoreNotice.lost) : restoreFailedText(t, restoreNotice)}</span>
+                        {restoreNotice.lost ? (
+                            <LostModelActions lost={restoreNotice.lost} className="link-btn" onUse={dismissRestoreNotice} onPick={() => openSettings('model')} />
+                        ) : (
+                            <button type="button" className="link-btn" onClick={() => { dismissRestoreNotice(); openSettings('model'); }}>
+                                {t('model.restore.pick')}
+                            </button>
+                        )}
                         <button type="button" className="app-notice-close" onClick={dismissRestoreNotice} aria-label={t('banner.dismiss')}>
                             <X size={14} />
                         </button>
@@ -1121,9 +1128,9 @@ function App() {
             {showDocLibrary && <Suspense fallback={null}><DocumentLibrary /></Suspense>}
             {showFileBrowser && <Suspense fallback={null}><FileBrowser onStartChat={startChatOrHold} /></Suspense>}
             {showNotificationPanel && (
-                <div className="notification-center-popover">
+                <NotificationPopover>
                     <NotificationCenter onClose={() => setShowNotificationPanel(false)} onOpenChat={openChatFromNotification} />
-                </div>
+                </NotificationPopover>
             )}
             {showMobileAccess && (
                 <Suspense fallback={null}>

@@ -471,7 +471,7 @@ a:hover { text-decoration: underline; }
 /* Opens upward from the bell in the sidebar's footer, not across the window from it. */
 .notification-center-popover {
     position: fixed;
-    bottom: 56px;
+    bottom: var(--bell-gap, 56px);
     inset-inline-start: 12px;
     z-index: 120;
 }
