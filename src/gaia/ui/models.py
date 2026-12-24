@@ -297,7 +297,7 @@ class ExperimentalBackendsRequest(BaseModel):
 
 
 class WarmUpStatus(BaseModel):
-    """Whether a new chat's first turn will find its prompt already read."""
+    """Whether a new chat's local model is ready for its first turn."""
 
     state: str  # idle | warming | ready | failed | skipped
     elapsed_seconds: Optional[float] = None
@@ -1003,7 +1003,7 @@ class MessageResponse(BaseModel):
     stopped: bool = False
     # A model failure ended this reply's turn; its content says why.
     failed: bool = False
-    # The flagship program that answered this turn (gaiapy or gaiacpp), if any.
+    # The native program that answered, or the recorded id on a historical turn.
     agent_program: Optional[str] = None
     # The named cause of a failed turn (``model_server_down``), when one was named.
     failure: Optional[str] = None

@@ -2177,7 +2177,23 @@ TEST(GaiacppStdioEdits, AnEditInTheHomeFolderIsJudgedThere) {
     const std::string project = fs::canonical(home.path() / "project").u8string();
     const json args = {{"path", "~/project/notes.txt"}};
     EXPECT_TRUE(acceptsEdit("file_write", args, {project}));
-    EXPECT_FALSE(acceptsEdit("file_write", args, {fs::current_path().u8string()}));
+    // A build may put its temp directory below the process working directory.
+    const auto sibling = home.path() / "other";
+    fs::create_directories(sibling);
+    EXPECT_FALSE(acceptsEdit("file_write", args, {fs::canonical(sibling).u8string()}));
+}
+
+TEST(GaiacppStdioEdits, CanonicalizeTheFolderOnceWhenAcceptingEdits) {
+    testsupport::ScopedHome home;
+    const auto project = home.path() / "project";
+    fs::create_directories(project);
+    const auto alias = (project / ".." / "project").u8string();
+    const auto root = workspaceGrantRoot(alias);
+    EXPECT_EQ(root, fs::canonical(project).u8string());
+    const json args = {{"path", (project / "report.txt").u8string()}};
+    EXPECT_TRUE(acceptsEdit("file_write", args, {root}));
+    EXPECT_FALSE(acceptsEdit("file_write", args, {alias}));
+    EXPECT_TRUE(workspaceGrantRoot((project / "..").u8string()).empty());
 }
 
 TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {

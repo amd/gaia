@@ -48,11 +48,20 @@ from gaia.daemon.sidecars.errors import (
     PlatformError,
     SidecarError,
 )
+from gaia.env import child_env
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+# Metadata probes never authenticate to the API listener or a model server.
+_PROBE_DENY = (
+    "GAIA_API_KEY",
+    "LEMONADE_API_KEY",
+    "FIREWORKS_API_KEY",
+    "ANTHROPIC_API_KEY",
+)
 
 
 def sha256_hex(data: bytes) -> str:
@@ -402,6 +411,7 @@ def native_flagship_stamp(binary: Path) -> str:
     try:
         done = subprocess.run(
             [str(binary), "--version"],
+            env=child_env(deny=_PROBE_DENY),
             capture_output=True,
             text=True,
             timeout=20,
@@ -439,6 +449,7 @@ def native_flagship_flags(binary: Path) -> frozenset:
         try:
             done = subprocess.run(
                 [str(binary), "--help"],
+                env=child_env(deny=_PROBE_DENY),
                 capture_output=True,
                 text=True,
                 timeout=20,

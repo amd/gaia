@@ -271,6 +271,37 @@ TEST(Context7Test, BothCallsGoThroughTheConfiguredServerAndItsPermissions) {
     }
 }
 
+TEST(GaiaAgentTest, ApprovedPrintBrowserIsFreshAndCannotReadASavedLogin) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    testsupport::EnvGuard helper("GAIA_BROWSER_PYTHON");
+    helper.set((w.path / "unused-interpreter").u8string());
+    auto options = optionsFor(w);
+    options.webTools = true;
+    options.unattended = true;
+    GaiaAgent denied(cfgFor(mock), options);
+    EXPECT_FALSE(denied.toolRegistry().hasTool("browser_open"));
+    options.operatorApproved = true;
+    GaiaAgent approved(cfgFor(mock), options);
+    auto& tools = approved.toolRegistry();
+    ASSERT_TRUE(tools.hasTool("browser_open"));
+    EXPECT_TRUE(tools.isListed("browser_click"));
+    EXPECT_FALSE(tools.hasTool("browser_login"));
+    EXPECT_FALSE(tools.hasTool("browser_sessions"));
+    tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = tools.executeTool("browser_open", {{"url", "https://example.org"}, {"use_saved_login", true}});
+    EXPECT_EQ(result.value("status", ""), "error") << result.dump();
+    EXPECT_NE(result.dump().find("Saved sign-ins"), std::string::npos) << result.dump();
+    options.webOff = true;
+    GaiaAgent offline(cfgFor(mock), options);
+    EXPECT_FALSE(offline.toolRegistry().hasTool("browser_open"));
+    // --bare permits shell networking but withholds web tools.
+    options.webOff = false;
+    options.webTools = false;
+    GaiaAgent bare(cfgFor(mock), options);
+    EXPECT_FALSE(bare.toolRegistry().hasTool("browser_open"));
+}
+
 TEST(GaiaAgentTest, Context7UsesAnActivatedServerAndFollowsTheInternetSwitch) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -542,13 +573,78 @@ TEST(GaiaAgentTest, ConditionalOptionsPreserveTheMissingInputError) {
     EXPECT_TRUE(conditionalOption(request));
     EXPECT_FALSE(conditionalOption("Make --host optional and use an environment variable if defined."));
     EXPECT_FALSE(conditionalOption("Make --host optional when the environment variable is set. Otherwise use a default."));
-    EXPECT_NE(guidance(request, false).find("neither"), std::string::npos);
+    const auto advice = guidance(request, false);
+    EXPECT_NE(advice.find("neither"), std::string::npos);
+    EXPECT_NE(advice.find("default=env_value, required=not env_value"), std::string::npos);
+    EXPECT_EQ(advice.find("fallback="), std::string::npos);
     EXPECT_TRUE(removedRequirement("p.add_argument('--host', required = True)", "p.add_argument('--host')"));
     EXPECT_FALSE(removedRequirement("required=True", "required=False"));
     EXPECT_TRUE(validatesMissingInput("p.add_argument('--host', default=v, required=not v)"));
     EXPECT_TRUE(validatesMissingInput("if not host: p.error('host is required')"));
     EXPECT_FALSE(validatesMissingInput("p.add_argument('--host', required = False)"));
     EXPECT_FALSE(validatesMissingInput("if host is None: return {}"));
+}
+
+TEST(GaiaAgentTest, PythonEditsExplainWeekBoundariesAndParserKeywordsOnlyWhenRelevant) {
+    using task_checks::pythonEditNote;
+    const std::string monday = "Compute an ISO week report.";
+    const std::string code = "frame['week'] = dates.dt.to_period('W-MON').dt.start_time";
+    const auto issue = pythonEditNote(monday, code);
+    ASSERT_TRUE(issue);
+    EXPECT_NE(issue->find("change W-MON to W-SUN"), std::string::npos);
+    EXPECT_FALSE(pythonEditNote("Weeks starting Tuesday", code));
+    EXPECT_FALSE(pythonEditNote("Weeks starting Tuesday or Monday", code));
+    EXPECT_FALSE(pythonEditNote(monday, "# " + code));
+    EXPECT_FALSE(pythonEditNote(monday, code + " - pd.Timedelta(days=1)"));
+    EXPECT_FALSE(pythonEditNote("Explain a distribution.", code));
+    const auto saturday = pythonEditNote("Make a chart, weeks beginning on Saturday.", code);
+    ASSERT_TRUE(saturday);
+    EXPECT_NE(saturday->find("W-FRI"), std::string::npos);
+    const std::string host = "Make --host optional when its environment variable is defined.";
+    const std::string option = "    parser.add_argument('--host', fallback=os.getenv('HOST'))";
+    const auto invalid = pythonEditNote(host, option);
+    ASSERT_TRUE(invalid);
+    EXPECT_NE(invalid->find("default=env_value"), std::string::npos);
+    EXPECT_FALSE(pythonEditNote("Change --host help.", option));
+    EXPECT_FALSE(pythonEditNote(host, "# " + option));
+    EXPECT_FALSE(pythonEditNote(host, "parser.add_argument('--host', default=v, required=not v)"));
+}
+
+TEST(GaiaAgentTest, CalendarAndOptionHintsHonorExecutionRestrictions) {
+    const std::string calendar = "Write a Python script for ISO weeks.";
+    const std::string doNotRun = calendar + " Do not run it.";
+    const std::string script = "week = dates.dt.to_period('W-MON').dt.start_time";
+    const auto edit = task_checks::pythonEditNote(doNotRun, script);
+    ASSERT_TRUE(edit);
+    for (const auto& hint : {task_checks::guidance(doNotRun, true), task_checks::guidance(calendar, false), *edit}) {
+        EXPECT_NE(hint.find("W-SUN"), std::string::npos);
+        EXPECT_EQ(hint.find("run"), std::string::npos);
+        EXPECT_EQ(hint.find("Run"), std::string::npos);
+    }
+    const auto option = task_checks::pythonEditNote(
+        "Make --host optional when its environment variable is defined. Do not execute it.",
+        "parser.add_argument('--host', fallback=os.getenv('HOST'))");
+    ASSERT_TRUE(option);
+    EXPECT_EQ(option->find("Exercise"), std::string::npos);
+    EXPECT_NE(option->find("default="), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ACalendarHintReachesTheModelWithoutRewritingItsScript) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const std::string code = "week = dates.dt.to_period('W-FRI').dt.start_time";
+    const auto file = w.path / "weekly.py";
+    mock.pushResponse(toolCallResponse("file_write", {{"path", file.u8string()}, {"content", code}}));
+    mock.pushResponse(answer("The sample needs a calendar correction."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Write a Python example for weeks starting on Wednesday.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u) << result.dump();
+    EXPECT_NE(bodies[1].find("change W-FRI to W-TUE"), std::string::npos);
+    std::string saved;
+    ASSERT_TRUE(std::getline(std::ifstream(file), saved));
+    EXPECT_EQ(saved, code);
 }
 
 TEST(GaiaAgentTest, ASourceChangeDoesNotProveTheRequestedTestWasAdded) {
@@ -558,6 +654,7 @@ TEST(GaiaAgentTest, ASourceChangeDoesNotProveTheRequestedTestWasAdded) {
     std::ofstream(test) << "from parser import parse\n";
     mock.pushResponse(toolCallResponse("file_write", {{"path", src.u8string()}, {"content", "def parse(x): return x"}}));
     mock.pushResponse(toolCallResponse("file_read", {{"path", test.u8string()}}, "c2"));
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python -m pytest -q"}}, "run"));
     mock.pushResponse(answer("I fixed the parser and added a new regression test."));
     mock.pushResponse(toolCallResponse("file_edit", {{"path", test.u8string()}, {"old_string", "from parser import parse"},
         {"new_string", "from parser import parse\n\ndef test_blank(): assert parse('') == ''"}}, "c3"));
@@ -565,11 +662,21 @@ TEST(GaiaAgentTest, ASourceChangeDoesNotProveTheRequestedTestWasAdded) {
     auto cfg = cfgFor(mock);
     cfg.maxSteps = 9;
     GaiaAgent agent(cfg, optionsFor(w));
+    ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
+    ToolInfo runner;
+    runner.name = "bash_execute";
+    runner.description = "Report the result of the existing suite.";
+    runner.policy = ToolPolicy::ALLOW;
+    runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+    runner.callback = [](const json&) {
+        return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "1 passed in 0.03s"}, {"stderr", ""}};
+    };
+    agent.toolRegistry().registerTool(std::move(runner));
     agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
     const auto result = agent.processQuery("Fix the parser and add a regression test for blank input.");
     const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 5u) << result.dump();
-    EXPECT_NE(bodies[3].find("edits show no test change"), std::string::npos);
+    ASSERT_EQ(bodies.size(), 6u) << result.dump();
+    EXPECT_NE(bodies[4].find("edits show no test change"), std::string::npos);
     EXPECT_EQ(result["result"], "I added a regression test for blank input.");
     EXPECT_FALSE(task_checks::requestsNewTests("Fix it without adding tests."));
     EXPECT_FALSE(task_checks::requestsNewTests("Do not add a new test."));

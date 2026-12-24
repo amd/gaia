@@ -42,6 +42,11 @@ class TestPrJourney:
             "src/gaia/llm/lemonade_embedded.py",
             "src/gaia/llm/gpu_memory.py",
             "src/gaia/ui/setup*",
+            "src/gaia/daemon/sidecars/gaiacpp_fetch.py",
+            "src/gaia/daemon/sidecars/native_launch.py",
+            "src/gaia/ui/_chat_helpers.py",
+            "src/gaia/daemon/sidecars/manager.py",
+            "src/gaia/ui/sidecar/relay.py",
             "src/gaia/apps/webui/**",
             "tests/setup_journey/**",
         ):
@@ -63,9 +68,20 @@ class TestPrJourney:
         journeys = (
             REPO / "src" / "gaia" / "apps" / "webui" / "e2e" / "setup.journey.ts"
         ).read_text(encoding="utf-8")
-        assert "Customize picks gaiacpp" in journeys
+        # A different installed copy must not satisfy the native check.
+        assert "journey.agentExecutable()" in journeys
+        assert "realpathSync(GAIACPP)" in journeys
         # On CI a missing gaiacpp fails those journeys; it never skips them.
         assert "test.skip(!GAIACPP && !process.env.CI" in journeys
+
+    def test_the_journeys_are_type_checked_before_running(self):
+        steps = self.job["steps"]
+        names = [s.get("name", "") for s in steps]
+        walk = names.index("Walk first-run setup")
+        assert any(
+            "tsc --noEmit -p e2e/tsconfig.json" in step.get("run", "")
+            for step in steps[:walk]
+        )
 
     def test_nothing_hides_a_failure(self):
         assert "continue-on-error" not in (

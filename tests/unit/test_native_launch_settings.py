@@ -41,6 +41,8 @@ def saved(monkeypatch, tmp_path):
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("APPDATA", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
     monkeypatch.setenv("GAIA_HOME", str(config.GAIA_CONFIG_DIR))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     config.GAIA_CONFIG_FILE.write_text(
@@ -48,6 +50,7 @@ def saved(monkeypatch, tmp_path):
             {
                 "harness_mode": "full",
                 "harness_parts": {
+                    "memory": False,
                     "helpers": False,
                     "web": False,
                     "image_reading": False,
@@ -71,20 +74,29 @@ def saved(monkeypatch, tmp_path):
     monkeypatch.setattr(
         native_launch.fetch,
         "native_flagship_flags",
-        lambda _: {"--no-web", "--no-vision", "--max-helpers"},
+        lambda _: {
+            "--no-web",
+            "--no-vision",
+            "--max-helpers",
+            "--no-memory",
+            "--no-skills",
+        },
     )
     return calls
 
 
-@pytest.mark.parametrize("surface", ["cli", "session", "run", "stdio", "http", "exec"])
+@pytest.mark.parametrize(
+    "surface", ["cli", "session", "run", "stdio", "http", "exec", "api"]
+)
 def test_every_launch_uses_saved_settings_and_a_private_key(
     surface, monkeypatch, tmp_path
 ):
-    from gaiapy import entry
-
     from gaia.gaiacpp_client import oneshot, session
 
-    binary = tmp_path / "gaiacpp"
+    if surface in ("exec", "stdio", "http"):
+        entry = pytest.importorskip("gaiapy.entry")
+
+    binary = tmp_path / "gaiacpp-bin"
     binary.touch()
     monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: binary)
     monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "sidecar-token")
@@ -112,6 +124,12 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
             Session(binary=binary).start()
         elif surface == "run":
             run("--base-url", binary=binary)
+        elif surface == "api":
+            from gaia.api.native_agent import NativeApiAgent
+
+            monkeypatch.setenv("GAIA_API_KEY", "listener-only")
+            monkeypatch.setattr(session, "find_gaiacpp", lambda _: binary)
+            NativeApiAgent(output_handler=None).start()
         elif surface == "exec":
             monkeypatch.setattr(sys, "argv", ["gaia-agent"])
             monkeypatch.setattr(
@@ -133,11 +151,31 @@ def test_every_launch_uses_saved_settings_and_a_private_key(
     assert "--no-web" in argv and "--no-vision" in argv
     assert KEY not in " ".join(argv)
     assert env["LEMONADE_BASE_URL"] == URL and env["LEMONADE_API_KEY"] == KEY
+    if surface == "api":
+        assert "--api-request" in argv
+        assert env["GAIA_API_KEY"] == ""
+        assert "listener-only" not in env.values()
+        assert "listener-only" not in " ".join(argv)
+        assert os.environ["GAIA_API_KEY"] == "listener-only"
     assert env["GAIA_DATA_PYTHON"] == sys.executable
     assert env["GAIA_DEVELOPER_MODE"] == "1"
     assert "GAIA_HOST_CUSTODY_SECRET" not in env
     assert ("GAIA_GAIA_SIDECAR_TOKEN" in env) is (surface == "http")
     assert "LEMONADE_API_KEY" not in os.environ
+
+
+def test_api_listener_does_not_authorize_an_unrelated_model_server(monkeypatch, saved):
+    from gaia.api.native_agent import NativeApiAgent
+
+    monkeypatch.setenv("GAIA_API_KEY", "listener-only")
+    monkeypatch.setenv("GAIA_BASE_URL", "http://127.0.0.1:5432/v1")
+    agent = NativeApiAgent(output_handler=None)
+    _, env = native_launch.prepare_launch(
+        ["gaiacpp", "--stdio", "--api-request"], agent._env
+    )
+    assert not saved
+    assert env["GAIA_API_KEY"] == ""
+    assert "LEMONADE_API_KEY" not in env
 
 
 @pytest.mark.parametrize(
@@ -170,7 +208,10 @@ def test_never_copy_a_saved_key_to_another_target_or_profile(args, extra, saved)
     assert all(env[key] == value for key, value in extra.items())
 
 
-def test_sdk_home_override_keeps_helpers_without_importing_parent_permissions():
+def test_sdk_home_override_keeps_helpers_without_importing_parent_permissions(
+    monkeypatch,
+):
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "8")
     argv, env = native_launch.prepare_launch(
         ["gaiacpp", "--stdio"], {"GAIA_HOME": "isolated"}
     )
@@ -180,13 +221,66 @@ def test_sdk_home_override_keeps_helpers_without_importing_parent_permissions():
     assert env["GAIA_DATA_PYTHON"] == sys.executable
 
 
+def test_profile_loaded_from_an_explicit_file_outside_the_config_dir(
+    monkeypatch, tmp_path
+):
+    path = tmp_path / "settings.json"
+    path.write_bytes(config.GAIA_CONFIG_FILE.read_bytes())
+    monkeypatch.setattr(config, "GAIA_CONFIG_FILE", path)
+    monkeypatch.setenv("GAIA_CONFIG_FILE", str(path))
+    argv, env = native_launch.prepare_launch(["gaiacpp", "--stdio"])
+    assert "--no-memory" in argv
+    assert env["LEMONADE_API_KEY"] == KEY
+    assert env["GAIA_DEVELOPER_MODE"] == "1"
+
+
 @pytest.mark.parametrize("name", ["GAIA_HOME", "GAIA_CONFIG_DIR", "GAIA_CONFIG_FILE"])
-def test_parent_switching_profiles_after_import_gets_no_stale_key(
+def test_parent_switching_profiles_after_import_gets_no_stale_settings_or_key(
     name, monkeypatch, tmp_path, saved
 ):
     monkeypatch.setenv(name, str(tmp_path / "another-profile"))
-    _, env = native_launch.prepare_launch(["gaiacpp", "--stdio"])
+    argv, env = native_launch.prepare_launch(["gaiacpp", "--stdio"])
     assert not saved and "LEMONADE_API_KEY" not in env
+    assert argv == ["gaiacpp", "--stdio"]
+    assert "GAIA_DEVELOPER_MODE" not in env and "GAIA_ENGINEERING_PYTHON" not in env
+
+
+@pytest.mark.parametrize("location", ["home", "directory", "file", "cwd", "variable"])
+def test_an_isolated_child_keeps_its_own_feature_restrictions(
+    location, monkeypatch, tmp_path, saved
+):
+    child = tmp_path / "child"
+    child.mkdir()
+    path = child / "config.json"
+    path.write_text(
+        json.dumps(
+            {
+                "harness_mode": "full",
+                "harness_parts": {"memory": False, "skills": False},
+                "lemonade_mode": "external",
+                "lemonade_base_url": URL,
+                "lemonade_api_key_stored": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GAIA_API_KEY", "parent-token")
+    monkeypatch.setenv("LEMONADE_API_KEY", "parent-token")
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    monkeypatch.setenv("GAIA_AUTO_APPROVE_TOOLS", "1")
+    overrides = {
+        "home": {"GAIA_HOME": str(child)},
+        "directory": {"GAIA_CONFIG_DIR": str(child)},
+        "file": {"GAIA_CONFIG_FILE": str(path)},
+        "cwd": {"GAIA_CONFIG_FILE": "config.json"},
+        "variable": {"GAIA_HOME": "$PROFILE_DIR", "PROFILE_DIR": str(child)},
+    }[location]
+    args = ["gaiacpp", "--stdio", "--cwd", str(child)]
+    argv, env = native_launch.prepare_launch(args, overrides)
+    assert argv == [*args, "--no-memory", "--no-skills"]
+    assert not saved and "parent-token" not in env.values()
+    assert "GAIA_AUTO_APPROVE_TOOLS" not in env
+    assert "GAIA_DEVELOPER_MODE" not in env and "GAIA_ENGINEERING_PYTHON" not in env
 
 
 def test_relative_profile_under_another_working_directory_gets_no_key(
@@ -231,6 +325,69 @@ def test_native_config_target_is_checked_before_reading_a_key(source, saved, tmp
     assert "--max-helpers" not in argv and "--feature-tier" not in argv
 
 
+@pytest.mark.parametrize("mode", ["default", "explicit", "broken"])
+def test_unavailable_native_settings_never_lift_saved_restrictions(
+    mode, tmp_path, saved
+):
+    path = tmp_path / "missing.json"
+    args = ["gaiacpp", "--stdio"]
+    extra = {}
+    if mode == "explicit":
+        args += ["--config", str(path)]
+    else:
+        extra["GAIACPP_CONFIG"] = str(path)
+    if mode == "broken":
+        path.write_text("{", encoding="utf-8")
+    argv, env = native_launch.prepare_launch(args, extra)
+    assert "--no-memory" in argv and "--no-web" in argv
+    if mode == "default":
+        assert env["LEMONADE_API_KEY"] == KEY
+    else:
+        assert not saved and "LEMONADE_API_KEY" not in env
+
+
+def test_authenticated_sidecar_ignores_terminal_endpoint_and_tier(tmp_path):
+    path = tmp_path / "native.json"
+    path.write_text(
+        json.dumps({"baseUrl": "http://localhost:1234", "featureTier": "full"}),
+        encoding="utf-8",
+    )
+    argv, env = native_launch.prepare_launch(
+        ["gaiacpp", "--host", "127.0.0.1", "--port", "0", "--config", str(path)],
+        {"GAIA_GAIA_SIDECAR_TOKEN": "fixture-token"},
+    )
+    assert argv[argv.index("--feature-tier") + 1] == "compact"
+    assert env["LEMONADE_API_KEY"] == KEY
+    assert env["LEMONADE_BASE_URL"] == URL
+
+
+@pytest.mark.parametrize(
+    "saved_mode,overrides,want_tier",
+    [
+        (False, {}, False),
+        (True, {}, True),
+        (False, {"GAIA_DEVELOPER_MODE": "1"}, True),
+        (True, {"GAIA_DEVELOPER_MODE": "0"}, False),
+        (True, {"GAIA_FEATURE_TIER": "auto"}, False),
+    ],
+)
+def test_isolated_feature_tier_respects_the_childs_developer_mode(
+    tmp_path, saved_mode, overrides, want_tier
+):
+    path = tmp_path / "child.json"
+    path.write_text(
+        json.dumps({"feature_tier": "full", "developer_mode": saved_mode}),
+        encoding="utf-8",
+    )
+    extra = {"GAIA_CONFIG_FILE": str(path), **overrides}
+    argv, _ = native_launch.prepare_launch(["gaiacpp", "--stdio"], extra)
+    assert ("--feature-tier" in argv) == want_tier
+    if want_tier:
+        assert argv[argv.index("--feature-tier") + 1] == "full"
+    options = ["gaiacpp", "--stdio", "--feature-tier", "compact"]
+    assert native_launch.prepare_launch(options, extra)[0] == options
+
+
 def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
     monkeypatch.setenv("LEMONADE_BASE_URL", URL)
     args = [
@@ -243,6 +400,7 @@ def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
         "--max-helpers",
         "3",
         "--no-web",
+        "--no-memory",
         "--vision-model",
         "reader",
         "--",
@@ -251,6 +409,36 @@ def test_explicit_flags_win_and_prompts_cannot_change_the_target(monkeypatch):
     argv, env = native_launch.prepare_launch(args)
     assert argv == args
     assert env["LEMONADE_API_KEY"] == KEY
+
+
+@pytest.mark.parametrize(
+    "option", ["--append-system-prompt", "--model", "-m", "--history-file"]
+)
+@pytest.mark.parametrize(
+    "literal", ["--no-memory", "--base-url", "--api-key", "--use-claude", "--"]
+)
+def test_option_operands_never_override_real_flags_or_credentials(option, literal):
+    args = ["gaiacpp", "-p", option, literal]
+    argv, env = native_launch.prepare_launch([*args, "--", "--api-key"])
+    assert argv[: len(args)] == args
+    assert argv[-2:] == ["--", "--api-key"]
+    assert argv[len(args) : -2].count("--no-memory") == 1
+    assert env["LEMONADE_API_KEY"] == KEY
+
+
+def test_endpoint_looking_operand_cannot_send_a_key_to_a_different_server(saved):
+    argv, env = native_launch.prepare_launch(
+        [
+            "gaiacpp",
+            "--stdio",
+            "--base-url",
+            "http://127.0.0.1:6543",
+            "--append-system-prompt",
+            "--base-url=" + URL,
+        ]
+    )
+    assert "--no-memory" in argv
+    assert not saved and "LEMONADE_API_KEY" not in env
 
 
 def test_per_session_env_overrides_saved_flags():

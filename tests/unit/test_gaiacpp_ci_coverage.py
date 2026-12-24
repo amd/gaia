@@ -251,6 +251,24 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
         assert {p.relative_to(REPO_ROOT).as_posix() for p in services} <= paths
 
 
+def test_stx_runs_the_live_tool_suite_and_the_rest_without_skipping_either():
+    job = _job("build_cpp.yml", "integration-test")
+    step = job["steps"][_running(job, "ctest @common")]
+    _loud(job, step)
+    run = step["run"]
+    assert "model_name = $env:GAIA_CPP_TOOL_MODEL" in run
+    assert 'llamacpp_backend = "cpu"' in run and "save_options = $false" in run
+    assert "ctx_size = 16384" in run and "--no-tests=error" in run
+    assert '$otherTests = "ToolCallsIntegrationTest"' in run
+    assert run.index('ctest @common -R "ToolCallsIntegrationTest"') < run.index(
+        "ctest @common -E $otherTests"
+    )
+    groups = run.split("ctest @common ")[1:]
+    assert len(groups) == 2
+    for group in groups:
+        assert "if ($LASTEXITCODE -ne 0) { throw" in group
+
+
 def test_native_unit_lane_fails_if_ctest_discovers_nothing():
     job = _job("build_cpp.yml", "build-and-test")
     step = job["steps"][_running(job, "ctest --test-dir cpp/build ")]
@@ -359,6 +377,46 @@ def test_the_tui_tests_refuse_to_stand_the_mock_agent_in_for_gaiacpp():
 
 
 # ── setup, and the real model ──
+
+
+def test_the_live_relay_runs_the_engine_built_from_this_checkout():
+    workflow = "test_gaia_agent.yml"
+    job = _job(workflow, "test-gaia-agent")
+    build = _running(job, "cmake --build cpp/build --target gaiacpp")
+    live = _running(job, "test_gaia_sidecar_relay_live.py")
+    assert build < live
+    steps = job["steps"]
+    for index in (build, live):
+        _loud(job, steps[index])
+    assert (
+        steps[live]["env"]["GAIA_TEST_GAIACPP"]
+        == "${{ github.workspace }}/cpp/build/gaiacpp"
+    )
+    for event in ("pull_request", "push"):
+        paths = _triggers(workflow)[event]["paths"]
+        assert "cpp/**" in paths
+        assert "tests/integration/harness_contract/world.py" in paths
+        assert "tests/integration/test_gaia_sidecar_relay_live.py" in paths
+
+
+def test_live_windows_browser_uses_this_build():
+    workflow = "test_gaia_cli_windows.yml"
+    job = _job(workflow, "test-gaia-cli-windows")
+    build = _running(job, "cmake --build cpp/build")
+    browser = _running(job, "test_browser_use_agent_live.py")
+    assert build < browser
+    step = job["steps"][build]
+    assert "--target gaiacpp" in step["run"]
+    assert "GAIA_GAIACPP_PATH=$bin" in step["run"]
+    assert "$env:GITHUB_ENV" in step["run"]
+    _loud(job, step)
+    _loud(job, job["steps"][browser])
+    for event in ("pull_request", "push"):
+        assert "cpp/**" in _triggers(workflow)[event]["paths"]
+    source = (REPO_ROOT / "tests/integration/test_browser_use_agent_live.py").read_text(
+        encoding="utf-8"
+    )
+    assert re.search(r'"--harness",\s*"gaiacpp"', source)
 
 
 def test_the_setup_journey_chooses_gaiacpp_on_every_os():
@@ -692,6 +750,12 @@ def test_npm_launchers_exercise_the_matching_engine():
         and step["with"]["path"] == "test-engine"
         for step in frozen["steps"][: _running(frozen, "npm run test:real-sidecar")]
     )
+    consumer = source["steps"][_running(source, "node dist/cli.js fetch")]
+    _loud(source, consumer)
+    assert 'uv venv "$RUNNER_TEMP/consumer"' in consumer["run"]
+    assert 'export PATH="$RUNNER_TEMP/consumer/bin:$PATH"' in consumer["run"]
+    assert "assert not fetch.checkout_native_flagships()" in consumer["run"]
+    assert "assert fetch.native_install_record(binary)" in consumer["run"]
     draft = _job("build_agents.yml", "draft-contract")
     assert _running(draft, CONTRACT_SUITE) < _running(
         draft, "npm run test:real-sidecar"

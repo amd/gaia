@@ -5,6 +5,7 @@
 from datetime import datetime
 from urllib.parse import urlsplit
 
+from gaia.agents.tools.browser_use_tools import browser_allows_private
 from gaia.browser import session
 from gaia.browser.driver import PlaywrightDriver
 from gaia.browser.snapshot import render
@@ -17,8 +18,12 @@ def _validate(url):
     parts = urlsplit(url)
     if parts.username is not None or parts.password is not None:
         raise ValueError("Use browser_login instead of a URL containing credentials")
-    WebClient().validate_url(url)
-    return session.origin_of(url)
+    WebClient().validate_url(url, allow_private=browser_allows_private())
+    # Credentials are stored per site, but a page operation must match
+    # the exact origin, including the port of a local development server.
+    origin = session.origin_of(url)
+    default = 443 if parts.scheme == "https" else 80
+    return origin if parts.port in (None, default) else f"{origin}:{parts.port}"
 
 
 def _allowed(url):

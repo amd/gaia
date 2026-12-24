@@ -176,7 +176,7 @@ class QueryRequest(_Strict):
         description=(
             "Whether this turn may reach the internet (contract >= 2.23). True "
             "refuses web search, page fetches, the browser, connector, mailbox "
-            "and Agent Hub tools and commands that contact another host, with a "
+            "and third-party tools and commands that contact another host, with a "
             "plain message the model relays; false allows them. Send it every "
             "turn: a retained session keeps the last value. Omit it to leave the "
             "agent as it is."
@@ -325,8 +325,8 @@ class QueryRequest(_Strict):
         default=None,
         ge=1,
         description=(
-            "Seconds this one-shot run may take (contract >= 2.32), as `gaia -p "
-            "--time-limit`: the agent wraps up before it, a stop ends the turn "
+            "Seconds this one-shot run may take (contract >= 2.32). "
+            "The agent wraps up before it, a stop ends the turn "
             "at it, and a model call still running a few seconds later is "
             "abandoned. `final.time_limit_reached` is true when it stopped the "
             "turn. Needs a request with no session_id."
@@ -336,7 +336,7 @@ class QueryRequest(_Strict):
         default=None,
         description=(
             "Tool-name globs this one-shot run never offers or runs (contract "
-            ">= 2.32), as `gaia -p --disallowed-tools`. A glob that matches no "
+            ">= 2.32). A glob that matches no "
             "tool is a 400. `final.withheld_tools` lists what was withheld. "
             "Needs a request with no session_id."
         ),
@@ -346,22 +346,22 @@ class QueryRequest(_Strict):
         description=(
             "Withhold GAIA's web search, fetch, browser and download tools for "
             "this one-shot run and tell the model web access is off (contract "
-            ">= 2.32), as `gaia -p --no-web`. Needs a request with no session_id."
+            ">= 2.32). Needs a request with no session_id."
         ),
     )
     no_skills: bool = Field(
         default=False,
         description=(
             "Run this one-shot with no skills: none suggested, found, loaded or "
-            "learned, and tell the model skills are off (contract >= 2.32), as "
-            "`gaia -p --no-skills`. Needs a request with no session_id."
+            "learned, and tell the model skills are off (contract >= 2.32). "
+            "Needs a request with no session_id."
         ),
     )
     skip_permissions: bool = Field(
         default=False,
         description=(
             "Run confirmation-gated tools in this one-shot run without asking "
-            "(contract >= 2.32), as `gaia -p --dangerously-skip-permissions`. "
+            "(contract >= 2.32). "
             "The shell guardrails stay on and paths outside the run's scope are "
             "still refused. Applies to this run only; needs a request with no "
             "session_id."
@@ -370,8 +370,8 @@ class QueryRequest(_Strict):
     full_access: bool = Field(
         default=False,
         description=(
-            "Full access for this one-shot run (contract >= 2.32), as `gaia -p "
-            "--full-access`: gated tools run without asking, the shell "
+            "Full access for this one-shot run (contract >= 2.32). "
+            "Gated tools run without asking, the shell "
             "guardrails are off, and paths outside the run's scope are granted. "
             "Applies to this run only; needs a request with no session_id. A "
             "chat's full access is /sessions/{id}/bypass."

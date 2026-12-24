@@ -1365,7 +1365,9 @@ def log_path() -> "Path":
     override = os.environ.get(LOG_PATH_ENV, "").strip()
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".gaia" / "logs" / "gaia-agent.log"
+    from gaia.config import gaia_home
+
+    return gaia_home() / "logs" / "gaia-agent.log"
 
 
 def _configure_logging(real_stdout, *, dev: bool) -> "Path":
@@ -2100,9 +2102,10 @@ def main(argv: Optional[list] = None) -> int:
         from uuid import uuid4
 
         from gaia.agents.base.history import SessionHistory
+        from gaia.config import gaia_home
 
         history_path = args.history_file or str(
-            Path(os.environ.get("GAIA_TUI_HOME", str(Path.home() / ".gaia" / "tui")))
+            Path(os.environ.get("GAIA_TUI_HOME", str(gaia_home() / "tui")))
             / "history"
             / f"{uuid4().hex}.sqlite3"
         )

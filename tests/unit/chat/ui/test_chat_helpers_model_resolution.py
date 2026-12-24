@@ -11,12 +11,17 @@ Covers the three-branch precedence chain introduced by the #841 fix:
 
 Also pins: streaming vs non-streaming silent_mode values, static source-grep
 guard against reintroduction of the antipattern, post-construction pre-flight
-contract, and built-in ChatAgent (agent_type="chat") behavior unchanged.
+contract, and the native relay behind the legacy "chat" id.
 """
 
 import asyncio
+import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
 
 from gaia.ui.database import SESSION_DEFAULT_MODEL as _DB_DEFAULT
 
@@ -441,18 +446,15 @@ class TestDeviceModelOverride:
 
 
 class TestChatAgentGoesThroughTheRegistry:
-    """`chat` lost its hardcoded direct-import branch on this path: it is an
-    in-process agent like any other, so dispatch consults the registry.
+    """A distinct registration under `chat` wins over the legacy GAIA alias."""
 
-    This is the seam that makes hiding the id mean something — a hidden
-    registration only changes what runs if dispatch reads the registry at all.
-    """
-
-    def test_chat_agent_type_is_created_through_the_registry(self):
-        registry, captured = _make_registry()
-        # ``chat`` resolves to the flagship (#6099), which has a relay profile,
-        # so dispatch reads is_sidecar: answer as an in-process registration.
-        registry.get.return_value = MagicMock(is_sidecar=False)
+    def test_a_distinct_chat_agent_is_created_through_the_registry(self):
+        registry, _ = _make_registry()
+        registrations = {
+            "chat": MagicMock(is_sidecar=False),
+            "gaia": MagicMock(is_sidecar=True),
+        }
+        registry.get.side_effect = registrations.get
         db = _make_db(custom_model=None)
         session = _make_session(model=_DB_DEFAULT, agent_type="chat")
 
@@ -460,10 +462,127 @@ class TestChatAgentGoesThroughTheRegistry:
             patch("gaia.ui._chat_helpers._agent_registry", registry),
             patch("gaia.ui._chat_helpers._maybe_load_expected_model"),
         ):
-            _call_non_streaming(session, db, agent_type_override=None)
+            answer = _call_non_streaming(session, db)
 
+        assert answer == "ok"
         registry.create_agent.assert_called_once()
         assert registry.create_agent.call_args.args[0] == "chat"
+
+    @pytest.mark.parametrize("agent_type", ["gaia", "chat"])
+    def test_a_native_wheel_still_requires_streaming(self, agent_type):
+        registry, _ = _make_registry()
+        # Both names resolve to the same wheel registration on an upgrade.
+        registry.get.return_value = MagicMock(is_sidecar=False)
+        with (
+            patch("gaia.ui._chat_helpers._agent_registry", registry),
+            pytest.raises(HTTPException) as error,
+        ):
+            _call_non_streaming(_make_session(agent_type=agent_type), _make_db())
+        assert error.value.status_code == 400
+        assert "stream=true" in error.value.detail
+        registry.create_agent.assert_not_called()
+
+    @pytest.mark.parametrize("agent_type", ["gaia", "chat"])
+    def test_omitting_the_native_id_still_refuses_before_saving(
+        self, agent_type, monkeypatch
+    ):
+        from gaia.agents.registry import AgentRegistry
+        from gaia.ui import _chat_helpers as chat
+        from gaia.ui.server import create_app
+
+        client = TestClient(create_app(db_path=":memory:"))
+        db = client.app.state.db
+        sid = db.create_session(agent_type=agent_type, title="New Task")["id"]
+        registry = AgentRegistry()
+        registry.register_sidecar("gaia", "GAIA", [])
+        monkeypatch.setattr(chat, "_agent_registry", registry)
+        with patch("gaia.ui.server._get_chat_response") as reply:
+            response = client.post(
+                "/api/chat/send",
+                json={"session_id": sid, "message": "hello", "stream": False},
+            )
+        assert response.status_code == 400
+        assert "stream=true" in response.json()["detail"]
+        assert db.get_messages(sid) == []
+        assert db.get_session(sid)["title"] == "New Task"
+        assert db.turns_in_progress() == []
+        reply.assert_not_called()
+
+    @pytest.mark.parametrize("agent_type", ["gaia", "chat"])
+    @pytest.mark.parametrize("init_status", [200, 503])
+    def test_native_stream_checks_readiness_and_relays_the_picked_model(
+        self, agent_type, init_status, monkeypatch
+    ):
+        from gaia.agents.registry import AgentRegistry
+        from gaia.ui import _chat_helpers as chat
+        from gaia.ui.server import create_app
+
+        client = TestClient(create_app(db_path=":memory:"))
+        db = client.app.state.db
+        db.set_setting("custom_model", "Picked-GGUF")
+        sid = db.create_session(agent_type=agent_type)["id"]
+        # The previous registry had a distinct in-process 'chat' agent.
+        # Refreshing to the native alias must evict that stale session.
+        stale = MagicMock()
+        monkeypatch.setattr(chat, "_agent_cache", {})
+        with patch.object(chat, "_agent_registry", None):
+            chat._store_agent(sid, "Picked-GGUF", [], stale, "chat")
+        registry = AgentRegistry()
+        registry.register_sidecar("gaia", "GAIA", [])
+        monkeypatch.setattr(chat, "_agent_registry", registry)
+        monkeypatch.setattr(chat, "_maybe_update_session_title", AsyncMock())
+        handle = MagicMock(api_version="2.13")
+        proxy = handle.proxy.return_value
+        proxy.capabilities.return_value = {}
+        proxy.init.return_value = (init_status, {"hint": "setup incomplete"})
+
+        def answer(handler, proxy, **kwargs):
+            handler._emit({"type": "answer", "content": "Native reply"})
+
+        with (
+            patch.object(registry, "create_agent") as create,
+            patch(
+                "gaia.ui.sidecar.daemon_client.acquire_handle", return_value=handle
+            ) as acquire,
+            patch("gaia.ui.sidecar.relay.relay_query", side_effect=answer) as relay,
+        ):
+            response = client.post(
+                "/api/chat/send",
+                json={"session_id": sid, "message": "hello", "stream": True},
+            )
+
+        assert response.status_code == 200
+        events = [
+            json.loads(line[6:])
+            for line in response.iter_lines()
+            if line.startswith("data: {")
+        ]
+        stale.process_query.assert_not_called()
+        stale.close.assert_called_once()
+        create.assert_not_called()
+        acquire.assert_called_once_with("gaia")
+        proxy.init.assert_called_once_with()
+        saved = db.get_messages(sid)[-1]
+        assert saved["role"] == "assistant" and saved["agent_program"] == "gaiacpp"
+        if init_status == 503:
+            relay.assert_not_called()
+            assert any(
+                e["type"] == "agent_error" and "setup incomplete" in e["content"]
+                for e in events
+            ), events
+            assert any(e["type"] == "done" and e.get("failed") for e in events), events
+            assert "setup incomplete" in saved["content"]
+            assert "Settings > Models > Setup" in saved["content"]
+            assert saved["failure"] == "agent_failed"
+            assert db.get_session(sid)["last_run_status"] == "failed"
+        else:
+            relay.assert_called_once()
+            assert relay.call_args.kwargs["model_id"] == "Picked-GGUF"
+            assert relay.call_args.kwargs["query"] == "hello"
+            assert any(
+                e["type"] == "answer" and e["content"] == "Native reply" for e in events
+            ), events
+            assert saved["content"] == "Native reply"
 
     def test_a_missing_chat_registration_is_not_silently_substituted(self):
         """No direct `from gaia_reference.chat_agent import ChatAgent` left to fall

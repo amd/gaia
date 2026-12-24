@@ -14,6 +14,7 @@
  *   GAIA_E2E_PYTHON      Python with GAIA installed (default: python)
  *   GAIA_E2E_PYTHONPATH  checkout's src and hub agent, when GAIA is installed elsewhere
  *   GAIA_E2E_UI_DIST     built UI to serve (default: this checkout's dist)
+ *   GAIA_E2E_GAIACPP    built native executable, required for the native journeys
  *   GAIA_E2E_BASE_URL    run only installed.journey.ts, against an app already running
  *   GAIA_E2E_HUB_MIRROR  a folder from installer/headless/hub_mirror.py, served as the
  *                        hub so no test downloads the assistant live (unset: the live hub)

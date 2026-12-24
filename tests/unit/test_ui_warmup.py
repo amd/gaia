@@ -1,17 +1,14 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The Agent UI's warm-up primes exactly the prefix a new chat's first turn sends."""
+"""The Agent UI loads the model a new native chat will use."""
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import threading
 import time
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 from gaia.ui import warmup
@@ -295,7 +292,7 @@ def test_a_turn_on_another_model_waits_out_a_load_under_way(monkeypatch):
         waited = _turn("Gemma-4-E4B-it-GGUF")
         assert not waited.wait(0.3), "the turn raced the warm-up's model load"
         assert warmer.cancel.is_set(), "the warm-up must still stop after the load"
-        warmer.set_phase("priming")
+        release.set()
         assert waited.wait(5)
     finally:
         release.set()
@@ -468,7 +465,7 @@ def test_a_catalog_cloud_model_is_never_warmed(monkeypatch):
 
 
 def test_a_sidecar_flagship_is_loaded_but_never_built(monkeypatch, caplog):
-    """The Hub-installed flagship runs in its daemon sidecar; chat relays to it.
+    """The flagship runs in its daemon sidecar; chat relays to it.
 
     Building it here raised from the registry's stand-in factory and logged a
     traceback on every boot and every new chat. Its model is still loaded:
@@ -493,6 +490,13 @@ def test_a_sidecar_flagship_is_loaded_but_never_built(monkeypatch, caplog):
         lambda self, name: {"id": name, "downloaded": True},
     )
     monkeypatch.setattr(warmup, "_device_for", lambda client, model: "gpu")
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "get_status",
+        lambda self, **kw: lemonade_client.LemonadeStatus(
+            running=True, loaded_models=[]
+        ),
+    )
     loaded, targets = [], []
     monkeypatch.setattr(
         chat,
@@ -583,165 +587,6 @@ def test_the_eval_cloud_provider_is_never_warmed(monkeypatch):
     assert warmup._warm_new_chat_prefix(_EmptyDb()) is None
 
 
-# ── Exact prefix ────────────────────────────────────────────────────────────
-
-_DIM = 768
-
-
-def _fake_embedding(text):
-    vec = np.zeros(_DIM, dtype=np.float32)
-    for word in str(text).lower().split():
-        vec[int(hashlib.md5(word.encode()).hexdigest(), 16) % _DIM] += 1.0
-    norm = np.linalg.norm(vec)
-    return vec / norm if norm else vec
-
-
-def _dump(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False)
-
-
-def _prefix(messages, tools):
-    """System message and tool schemas: what a warm-up leaves in the cache."""
-    return _dump(messages[:1]) + _dump(tools)
-
-
-@pytest.fixture
-def ui_flagship(monkeypatch, tmp_path):
-    pytest.importorskip("gaiapy")
-    pytest.importorskip("gaiapy")
-    from gaia_reference.chat_agent import ChatAgent
-
-    from gaia.agents.base.memory import MemoryMixin
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-    from gaia.agents.registry import AgentRegistry
-    from gaia.llm import lemonade_client
-    from gaia.ui import _chat_helpers as chat
-
-    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("GAIA_DAEMON_HOME", str(tmp_path / "daemon"))
-    monkeypatch.setenv("GAIA_PROJECT_MAP_AUTO_INDEX", "0")
-    monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:9/api/v1")
-    monkeypatch.delenv("GAIA_DYNAMIC_TOOLS", raising=False)
-    # The unit lanes disable memory, which turns dynamic tools off; embeddings are faked below.
-    monkeypatch.delenv("GAIA_MEMORY_DISABLED", raising=False)
-    monkeypatch.setattr(MemoryMixin, "_embed_text", lambda self, t: _fake_embedding(t))
-    monkeypatch.setattr(
-        ChatAgent,
-        "_embed_texts_batch",
-        lambda self, texts: np.stack([_fake_embedding(t) for t in texts]),
-    )
-    monkeypatch.setattr(
-        lemonade_client.LemonadeClient,
-        "get_model_info",
-        lambda self, name: {"id": name, "downloaded": True},
-    )
-    monkeypatch.setattr(chat, "_maybe_load_expected_model", lambda *a, **k: None)
-    work = tmp_path / "work"
-    work.mkdir()
-    monkeypatch.chdir(work)
-
-    saved = dict(_TOOL_REGISTRY)
-    registry = AgentRegistry()
-    registry.discover()
-    monkeypatch.setattr(chat, "_agent_registry", registry)
-
-    requests = []
-    agents = []
-    real_create = registry.create_agent
-
-    def create_and_capture(*args, **kwargs):
-        agent = real_create(*args, **kwargs)
-        agents.append(agent)
-
-        def fake_chat(messages, model=None, stream=False, **kw):
-            if kw.get("tools"):
-                requests.append(
-                    (
-                        json.loads(json.dumps(messages)),
-                        json.loads(json.dumps(kw["tools"])),
-                    )
-                )
-            reply = "OK"
-            return iter([reply]) if stream else reply
-
-        client = agent.chat.llm_client
-        monkeypatch.setattr(client, "chat", fake_chat)
-        monkeypatch.setattr(client._backend, "slot_count", lambda _model: 3)
-        for name, value in (
-            ("get_last_usage", None),
-            ("get_last_ttft_seconds", None),
-            ("get_last_finish_reason", "stop"),
-            ("get_last_reasoning", None),
-        ):
-            monkeypatch.setattr(client, name, lambda *a, _v=value, **k: _v)
-        monkeypatch.setattr(agent.chat, "get_stats", lambda: {})
-        return agent
-
-    monkeypatch.setattr(registry, "create_agent", create_and_capture)
-
-    class _Db:
-        def get_setting(self, key, default=None):
-            return default
-
-    try:
-        yield chat, registry, requests, agents, _Db()
-    finally:
-        for agent in agents:
-            agent.close()
-        _TOOL_REGISTRY.clear()
-        _TOOL_REGISTRY.update(saved)
-
-
-def test_ui_warm_up_primes_a_new_chats_first_turn(ui_flagship, monkeypatch):
-    """The warm-up's prefix equals what a new chat's first turn sends.
-
-    The new chat is built the way the streaming chat path builds a registered
-    agent on a cache miss, under its own session id. On the jump loader, which
-    also primes the full list it may move to.
-    """
-    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
-    chat, registry, requests, agents, db = ui_flagship
-    from gaia.ui.database import resolved_default_model
-
-    result = warmup._warm_new_chat_prefix(db)
-    assert result is not None and len(requests) == 2
-    warm, full = requests
-    assert len(warm[1]) < len(full[1])
-
-    session = {"model": resolved_default_model(), "agent_type": "gaia", "device": "gpu"}
-    model_id, device_ctx = chat.resolve_session_model(session, "gaia", None, registry)
-    agent = registry.create_agent(
-        "gaia",
-        **chat._build_create_kwargs(
-            custom_model=None,
-            model_id=model_id,
-            streaming=True,
-            device="gpu",
-            min_context_size=device_ctx,
-        ),
-        **chat._session_agent_kwargs(
-            rag_file_paths=[],
-            library_paths=[],
-            allowed=chat._compute_allowed_paths([]),
-            session_id="0f6c2d0e-real-session",
-            memory_incognito=chat._memory_off(session, db),
-        ),
-    )
-    agent.process_query("hello")
-    first = requests[-1]
-
-    before, after = _prefix(*warm), _prefix(*first)
-    at = next(
-        (i for i, (a, b) in enumerate(zip(before, after)) if a != b),
-        min(len(before), len(after)),
-    )
-    assert before == after, (
-        f"warm-up prefix diverges from a new chat's first turn at char {at}:\n"
-        f"  warm: {before[max(0, at - 60): at + 120]!r}\n"
-        f"  turn: {after[max(0, at - 60): at + 120]!r}"
-    )
-
-
 def test_a_turn_never_races_a_warm_up_that_overruns(monkeypatch):
     import threading
 
@@ -758,57 +603,123 @@ def test_a_turn_never_races_a_warm_up_that_overruns(monkeypatch):
         release.set()
 
 
-def test_a_stopped_warm_up_loads_and_primes_nothing(ui_flagship, monkeypatch):
-    """A turn on another model named while the agent was built stops it."""
-    chat, _registry, requests, _agents, db = ui_flagship
-    loads = []
-    monkeypatch.setattr(chat, "_maybe_load_expected_model", loads.append)
-    cancel = threading.Event()
+@pytest.fixture
+def local_model(monkeypatch):
+    """A local catalog with no resident model and a wheel registration.
 
-    result = warmup._warm_new_chat_prefix(
-        db, lambda model, device: cancel.set(), cancel
+    The wheel used to provide a Python agent. Neither it nor MCP servers
+    should be started by warm-up, even when that registration still exists.
+    """
+    from gaia.llm import lemonade_client
+    from gaia.ui import _chat_helpers as chat
+
+    model = "Gemma-4-E4B-it-GGUF"
+    monkeypatch.setattr(chat, "_agent_registry", _NoAgentsRegistry())
+    monkeypatch.setattr("gaia.ui.database.resolved_default_model", lambda: model)
+    monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+    monkeypatch.setattr(warmup, "_device_for", lambda *_: "gpu")
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "get_model_info",
+        lambda self, name: {"id": name, "downloaded": True},
     )
-    assert result is None
-    assert loads == [] and requests == []
+    status = lemonade_client.LemonadeStatus(running=True, loaded_models=[])
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient, "get_status", lambda self, **kw: status
+    )
+    return model, status
 
 
-def test_a_warm_up_stopped_mid_prompt_is_skipped(ui_flagship, monkeypatch):
-    from gaia.chat.sdk import LLMCallCancelled
+@pytest.mark.sidecar_preload
+def test_first_native_turn_reuses_the_warm_up_model(local_model, monkeypatch):
+    """Use the real warm-up and first-turn preflights against the same server."""
+    from gaia.ui import _chat_helpers as chat
 
-    chat, _registry, _requests, agents, db = ui_flagship
-    real_create = _registry.create_agent
+    model, status = local_model
+    db = _EmptyDb()
+    loaded = []
 
-    def create(*args, **kwargs):
-        agent = real_create(*args, **kwargs)
+    def load(name, *args, loads=None, **kwargs):
+        loaded.append(name)
+        if loads is not None:
+            loads.append({"model": name})
+        status.loaded_models.append({"model_name": "user." + name.lower()})
 
-        def stopped(cancel=None, progress=None):
-            assert cancel is not None, "the warm-up must be stoppable"
-            raise LLMCallCancelled("stopped mid-prompt")
+    monkeypatch.setattr(chat, "_maybe_load_expected_model", load)
+    result = warmup._warm_new_chat_prefix(db)
+    assert result["loaded"] is True and result["primed"] is False
+    assert loaded == [model]
 
-        monkeypatch.setattr(agent, "warm_up", stopped)
-        return agent
+    first, _ = chat.resolve_session_model(
+        warmup.new_chat_session(),
+        "gaia",
+        db.get_setting("custom_model"),
+        chat.get_agent_registry(),
+    )
+    assert first == model
+    chat._load_for_sidecar_turn(first, None, threading.Event())
+    assert loaded == [model]
 
-    monkeypatch.setattr(_registry, "create_agent", create)
-    assert warmup._warm_new_chat_prefix(db, None, threading.Event()) is None
+
+def test_warm_up_preserves_a_resident_models_window(local_model, monkeypatch):
+    from gaia.ui import _chat_helpers as chat
+
+    model, status = local_model
+    status.loaded_models.append({"id": model, "ctx_size": 4096})
+    monkeypatch.setattr(
+        chat,
+        "_maybe_load_expected_model",
+        lambda *a, **kw: pytest.fail("unexpected reload"),
+    )
+    result = warmup._warm_new_chat_prefix(_EmptyDb())
+    assert result["loaded"] is False and result["primed"] is False
+    assert status.loaded_models == [{"id": model, "ctx_size": 4096}]
 
 
-def test_the_warm_up_does_not_wait_for_mcp_servers_to_exit(ui_flagship, monkeypatch):
-    """A first turn waits on the warm-up, so its agent's MCP servers stop in the background."""
-    chat, _registry, _requests, _agents, db = ui_flagship
-    real_create = _registry.create_agent
-    closes = []
+def test_warm_up_never_downloads_a_missing_model(local_model, monkeypatch):
+    from gaia.llm.lemonade_client import LemonadeClient
 
-    def create(*args, **kwargs):
-        agent = real_create(*args, **kwargs)
-        real_close = agent.close
+    monkeypatch.setattr(
+        LemonadeClient,
+        "get_model_info",
+        lambda self, name: {"id": name, "downloaded": False},
+    )
+    monkeypatch.setattr(
+        LemonadeClient, "get_status", lambda *a, **kw: pytest.fail("unexpected load")
+    )
+    assert warmup._warm_new_chat_prefix(_EmptyDb()) is None
 
-        def close(*, wait_for_mcp=True):
-            closes.append({"wait_for_mcp": wait_for_mcp})
-            real_close(wait_for_mcp=wait_for_mcp)
 
-        monkeypatch.setattr(agent, "close", close)
-        return agent
+def test_a_stop_when_the_target_is_named_prevents_loading(local_model, monkeypatch):
+    from gaia.llm.lemonade_client import LemonadeClient
 
-    monkeypatch.setattr(_registry, "create_agent", create)
-    warmup._warm_new_chat_prefix(db)
-    assert closes == [{"wait_for_mcp": False}]
+    monkeypatch.setattr(
+        LemonadeClient, "get_status", lambda *a, **kw: pytest.fail("unexpected load")
+    )
+    cancel = threading.Event()
+    result = warmup._warm_new_chat_prefix(
+        _EmptyDb(), lambda model, device: cancel.set(), cancel
+    )
+    assert cancel.is_set() and result is None
+
+
+def test_a_cancelled_model_load_is_skipped_instead_of_reported_ready(
+    local_model, monkeypatch
+):
+    from gaia.ui import _chat_helpers as chat
+
+    def stopped(name, *, cancel_event, loads):
+        assert name == local_model[0]
+        # The preflight can return without loading after waiting on the lease.
+        cancel_event.set()
+
+    monkeypatch.setattr(chat, "_maybe_load_expected_model", stopped)
+    monkeypatch.setattr(warmup, "_warmer", None)
+    warmer = warmup.configure(_EmptyDb())
+    assert warmer.request("model pick")
+    assert warmer.wait(5)
+    assert warmer.cancel.is_set()
+    assert warmer.snapshot()["state"] == warmup.SKIPPED
+    # A skipped request must not debounce a subsequent model pick.
+    assert warmer.request("retry")
+    assert warmer.wait(5)

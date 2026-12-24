@@ -79,12 +79,35 @@ def test_saved_login_requires_an_explicit_request_and_operations_check_site(
     ["http://127.0.0.1/page", "file:///tmp/log", "https://user:pass@example.org/"],
 )
 def test_blocked_urls_never_launch_and_are_also_blocked_on_redirect(monkeypatch, url):
+    monkeypatch.delenv("GAIA_BROWSER_ALLOW_PRIVATE", raising=False)
     launch = Mock()
     monkeypatch.setattr(service, "PlaywrightDriver", launch)
     with pytest.raises(ValueError):
         service.BrowserService().dispatch("browser_open", {"url": url})
     assert not service._allowed(url)
     launch.assert_not_called()
+
+
+def test_local_browser_opt_in_applies_to_open_and_redirect_only_within_policy(
+    monkeypatch,
+):
+    monkeypatch.setenv("GAIA_BROWSER_ALLOW_PRIVATE", "1")
+    assert service._validate("http://127.0.0.1:9876/page") == "http://127.0.0.1:9876"
+    assert service._allowed("http://127.0.0.1:9876/next")
+    assert not service._allowed("http://169.254.169.254/")
+    assert not service._allowed("file:///tmp/log")
+    assert not service._allowed("http://user:secret@127.0.0.1:9876/")
+    monkeypatch.delenv("GAIA_BROWSER_ALLOW_PRIVATE")
+    assert not service._allowed("http://127.0.0.1:9876/page")
+
+
+def test_action_cannot_follow_a_redirect_to_another_port(browser):
+    host, window, _ = browser
+    opened = host.dispatch("browser_open", {"url": "https://example.org/home"})
+    window.current_url.return_value = "https://example.org:8443/home"
+    with pytest.raises(ValueError, match="site changed"):
+        host.dispatch("browser_click", {"site": opened["site"], "ref": "e1"})
+    window.click.assert_not_called()
 
 
 def test_browser_service_is_advertised_only_with_playwright(monkeypatch):

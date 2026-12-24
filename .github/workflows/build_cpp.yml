@@ -487,7 +487,8 @@ jobs:
               if ($health.status -ne "ok") { throw "Lemonade health check failed" }
               Write-Host "[OK] Lemonade Server ready with Qwen3-4B-Instruct-2507-GGUF"
 
-              # Native tool-call tests need Gemma; keep Qwen loaded for the rest of the suite.
+              # Run the tool-call suite in a single Gemma window, then hand the
+              # server back to the remaining tests (Qwen, vision and MCP).
               $pullOutput = & lemonade pull $env:GAIA_CPP_TOOL_MODEL 2>&1
               $pullExit = $LASTEXITCODE
               if ($pullOutput) { $pullOutput | ForEach-Object { Write-Host "  $_" } }
@@ -499,18 +500,33 @@ jobs:
               # Health and MCP integration tests require a working `uvx windows-mcp`.
               # Exclude them when the functional probe failed so the LLM/VLM/WiFi
               # suites (which don't need windows-mcp) still gate the build.
-              $excludeArg = @()
+              $otherTests = "ToolCallsIntegrationTest"
               if ("${{ steps.uvx_check.outputs.windows_mcp_available }}" -ne "true") {
                   Write-Host "=== Running C++ Integration Tests (LLM + VLM + WiFi; Health + MCP excluded - windows-mcp unavailable) ==="
-                  $excludeArg = @("-E", "IntegrationHealthTest|IntegrationMCP")
+                  $otherTests += "|IntegrationHealthTest|IntegrationMCP"
               } else {
                   Write-Host "=== Running C++ Integration Tests (LLM + MCP + WiFi + Health + VLM) ==="
               }
 
+              # STX has shared RAM. Gemma's token table alone can exhaust the Vulkan
+              # allocation budget before the first completion. Use the CPU backend
+              # just for these live calls. Leave the runner's saved recipe untouched.
+              $gemma = @{
+                  model_name = $env:GAIA_CPP_TOOL_MODEL
+                  ctx_size = 16384
+                  llamacpp_backend = "cpu"
+                  llamacpp_args = "--parallel 1 --no-warmup"
+                  save_options = $false
+              } | ConvertTo-Json
+              Invoke-RestMethod -Method Post -Uri "$env:GAIA_CPP_BASE_URL/load" -Body $gemma -ContentType "application/json" -TimeoutSec 180
               Set-Content -Path integration-phase.txt -Value "tests" -Encoding ascii
-              # -j 1: run tests sequentially so they don't compete for the single LLM server
-              ctest --test-dir cpp/build-integration -C Release --output-on-failure --no-tests=error -j 1 @excludeArg |
+              # Both groups must discover and pass real tests, one at a time.
+              $common = @("--test-dir", "cpp/build-integration", "-C", "Release", "--output-on-failure", "--no-tests=error", "-j", "1")
+              ctest @common -R "ToolCallsIntegrationTest" |
                   Tee-Object -FilePath cpp-integration-ctest.log
+              if ($LASTEXITCODE -ne 0) { throw "Gemma tool-call tests failed" }
+              ctest @common -E $otherTests |
+                  Tee-Object -FilePath cpp-integration-ctest.log -Append
               if ($LASTEXITCODE -ne 0) { throw "C++ integration tests failed" }
               Write-Host "[SUCCESS] All C++ integration tests passed!"
 

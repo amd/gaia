@@ -1159,7 +1159,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
 
 @router.post("/api/system/warm-up", response_model=WarmUpStatus)
 async def request_warm_up(fresh: bool = False):
-    """Prime the prompt a new chat's first turn sends; returns the warm-up state.
+    """Load a new chat's local model and return the warm-up state.
 
     The UI calls it only with ``?fresh=true``. Debounced and single-flight, so
     a repeat call while one runs, or just after one finished, changes nothing.

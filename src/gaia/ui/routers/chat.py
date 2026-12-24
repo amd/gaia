@@ -35,6 +35,7 @@ from .._chat_helpers import (
     _set_provisional_title,
     _spawn_background,
     _sse,
+    eval_provider_problem,
     model_context_messages,
     refuse_unstreamed_sidecar_chat,
     stuck_producer,
@@ -132,11 +133,12 @@ async def send_message(
     session = db.get_session(request.session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    request.agent_type = flagship_only(
-        http_request, request.agent_type, session.get("agent_type") or "chat"
-    )
+    stored = session.get("agent_type") or "chat"
+    request.agent_type = flagship_only(http_request, request.agent_type, stored)
+    if problem := eval_provider_problem(request.agent_type or stored):
+        raise HTTPException(status_code=400, detail=problem)
     if not request.stream:
-        refuse_unstreamed_sidecar_chat(request.agent_type)
+        refuse_unstreamed_sidecar_chat(request.agent_type, stored=stored)
     if request.replace_from is not None:
         replaced = db.get_message_record(request.session_id, request.replace_from)
         if replaced is None or replaced["role"] != "user":

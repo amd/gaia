@@ -72,7 +72,7 @@ def print_main(argv: List[str]) -> int:
 
 
 def _discard_keychain_credential() -> None:
-    """Delete a keychain credential this amd-gaia cannot use.
+    """Delete an older daemon's keychain credential before native launch.
 
     Left behind, the file and its path in the environment would reach every
     command the agent runs.
@@ -83,13 +83,19 @@ def _discard_keychain_credential() -> None:
     try:
         os.unlink(path)
     except FileNotFoundError:
-        pass
+        return
     except OSError as e:
         raise RuntimeError(
             f"Could not delete the keychain credential the GAIA daemon left at "
             f"{path}: {e}. Delete it, then restart the agent with "
             "`gaia daemon restart`."
         ) from e
+    print(
+        "WARNING: the native launcher cannot read the keychain through the GAIA daemon. "
+        "The unused keychain credential was deleted.",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -139,11 +145,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     if selects_print(args):
         return print_main(args)
 
-    try:
-        from gaia.harness_cli import HarnessLaunchError, resolve_gaiacpp, run_program
-    except ImportError as exc:
-        print(f"gaia-agent needs a newer amd-gaia. Update GAIA. {exc}", file=sys.stderr)
-        return 1
+    # The compatibility launcher owns its process. Keep diagnostics off the
+    # native stdio wire and configure the file logger only at launch time.
+    from gaia import logger
+
+    configure = getattr(logger, "configure", None)  # older cores configure on import
+    if configure is not None:
+        configure()
+    logger.route_console_logging_to_stderr()
 
     if selects_http(args):
         parser = argparse.ArgumentParser(prog="gaia-agent --serve", allow_abbrev=False)
@@ -164,7 +173,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "gaia-agent refuses to start without a caller-auth token. "
                 "Set GAIA_GAIA_SIDECAR_TOKEN_FILE or GAIA_GAIA_SIDECAR_TOKEN"
             )
-        _discard_keychain_credential()
+        # A daemon may launch us against a core too old to dispatch gaiacpp.
+        # Consume its one-shot credential even when the import below fails.
+        try:
+            _discard_keychain_credential()
+        except RuntimeError as exc:
+            print(f"gaia-agent: {exc}", file=sys.stderr)
+            return 1
         native = ["--host", bind.host, "--port", str(bind.port)]
     else:
         if any(arg in ("-h", "--help") for arg in args):
@@ -198,6 +213,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             native.extend(["--history-file", options.history_file])
         if options.session_kind:
             native.extend(["--session-kind", options.session_kind])
+
+    try:
+        from gaia.harness_cli import HarnessLaunchError, resolve_gaiacpp, run_program
+    except ImportError as exc:
+        print(f"gaia-agent needs a newer amd-gaia. Update GAIA. {exc}", file=sys.stderr)
+        return 1
 
     try:
         binary = str(resolve_gaiacpp())

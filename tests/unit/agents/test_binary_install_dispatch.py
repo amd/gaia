@@ -19,13 +19,21 @@ what the user would see, without a wheel anywhere in the picture.
 """
 
 import json
+import sys
+from dataclasses import replace
 
 import pytest
 
 from gaia.agents.registry import AgentRegistry
 from gaia.daemon.sidecars.spec import builtin_specs
+from gaia.hub import installer
 from gaia.hub.installer import register_installed_sidecars
 from gaia.ui._chat_helpers import _should_relay_to_sidecar
+from tests.fixtures.wheel_builder import (
+    build_chat_shaped_fixture_wheel,
+    build_wheel_fetcher,
+    build_wheel_manifest,
+)
 
 
 @pytest.fixture
@@ -99,9 +107,43 @@ def test_it_is_marked_as_a_sidecar(binary_installed_registry):
     assert binary_installed_registry.get("gaia").is_sidecar is True
 
 
-def test_a_wheel_install_is_not_clobbered_into_a_sidecar(tmp_path, monkeypatch):
-    """The idempotence guard: a real registration must survive the bridge, or
-    the dev/source path would be forced through the daemon."""
+def test_a_nonflagship_wheel_keeps_its_in_process_factory(tmp_path, monkeypatch):
+    """The bridge must leave another Hub agent's installed entry point intact."""
+    agent_id = "relayfixture"
+    root = tmp_path / "agents"
+    url = "https://hub.example"
+    wheel = build_chat_shaped_fixture_wheel(agent_id)
+    manifest, path = build_wheel_manifest(agent_id, "0.1.0", wheel)
+    monkeypatch.setenv("UV_OFFLINE", "1")
+    monkeypatch.setenv("PIP_NO_INDEX", "1")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(installer, "default_install_root", lambda: root)
+    # Give the fixture a matching sidecar spec so the bridge really does
+    # attempt to register it, even though GAIA is the only built-in today.
+    spec = replace(builtin_specs()["gaia"], agent_id=agent_id)
+    monkeypatch.setattr(installer, "builtin_specs", lambda: {agent_id: spec})
+    registry = AgentRegistry()
+    result = installer.install(
+        agent_id,
+        manifest=manifest,
+        base_url=url,
+        fetcher=build_wheel_fetcher(url, path, wheel, agent_id),
+        install_root=root,
+        active_env_site_packages=tmp_path / "active",
+        registry=registry,
+    )
+    assert result.hot_registered
+    registration = registry.get(agent_id)
+    assert registration.name == "Fixture Test Agent"
+    register_installed_sidecars(registry)
+    assert registry.get(agent_id) is registration
+    assert not registration.is_sidecar
+    assert not _should_relay_to_sidecar(agent_id, registry)
+    assert registry.create_agent(agent_id) is not None
+
+
+def test_an_old_flagship_wheel_cannot_bypass_native_dispatch(tmp_path, monkeypatch):
+    """An upgrade may still have a real GAIA registration from the old wheel."""
     root = tmp_path / "agents"
     (root / "gaia").mkdir(parents=True)
     (root / "gaia" / ".installed").write_text(
@@ -132,7 +174,7 @@ def test_a_wheel_install_is_not_clobbered_into_a_sidecar(tmp_path, monkeypatch):
 
     assert registry.get("gaia").description == "real one"
     assert registry.get("gaia").is_sidecar is False
-    assert _should_relay_to_sidecar("gaia", registry) is False
+    assert _should_relay_to_sidecar("gaia", registry) is True
 
 
 def test_a_flagship_installed_after_startup_opens_a_chat(tmp_path, monkeypatch):

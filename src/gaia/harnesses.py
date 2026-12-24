@@ -58,6 +58,7 @@ HARNESSES: Tuple[Harness, ...] = (
 
 def default_harness(platform_key: Optional[str] = None) -> str:
     """Platform availability affects installation, never engine selection."""
+    del platform_key  # Retained for callers that supply a platform by keyword.
     return DEFAULT_HARNESS
 
 

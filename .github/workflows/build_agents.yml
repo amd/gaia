@@ -426,6 +426,11 @@ jobs:
       !contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      npm_config_fetch_retries: '5'
+      npm_config_fetch_retry_mintimeout: '10000'
+      npm_config_fetch_retry_maxtimeout: '60000'
+      npm_config_fetch_timeout: '60000'
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -450,7 +455,13 @@ jobs:
           GAIA_REAL_SIDECAR_PYTHON: python
         run: |
           set -euo pipefail
-          npx -y npm@11 ci
+          # npm retries connection errors, but a stalled response needs a fresh install.
+          for attempt in 1 2 3; do
+            npx -y npm@11 ci && break
+            [ "$attempt" -lt 3 ] || exit 1
+            echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
+            sleep $((attempt * 30))
+          done
           npm run build
           npm test
           npm run test:real-sidecar

@@ -5244,6 +5244,16 @@ TEST_F(GaiacppSidecar, AModelServerThatRefusesTheKeyIsNotReportedAsStopped) {
 
 // ---- 11. bad requests ----
 
+TEST_F(GaiacppSidecar, NullableModelAndProviderKeepTheServerDefaults) {
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(contentPieces({"Server defaults."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("defaults", "hello", {{"model", nullptr}, {"provider", nullptr},
+                                                 {"vision_model", nullptr}, {"reasoning_effort", nullptr}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(t.events().back().value("answer", ""), "Server defaults.") << t.describe();
+}
+
 TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsServing) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::vector<std::pair<std::string, int>> queries = {

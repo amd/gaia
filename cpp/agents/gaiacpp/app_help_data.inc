@@ -5349,20 +5349,21 @@ constexpr SectionEntry kSections[] = {
          "|---|---|\n"
          "| `y` | Run it this once |\n"
          "| `a`, then `Enter` | Run it, and stop asking about that kind of command for the rest of the session. `a` highlights the choice and `Enter` confirms it; `Backspace` takes the highlight back. The prompt names exactly what `a` covers: `pytest (runs the test code it finds)` covers every spelling of a test run (`python -m pytest`, `cd proj && pytest 2>&1 \\| tail`), never a different program. A command that runs code it does not show says so \342\200\224 `make (runs the Makefile's commands)`, `pip install (runs the package's setup code)`, `python -m explore (runs that Python module)` \342\200\224 and `python (any script)` and `Python snippets (run_python)` cover any Python code. Anything that runs code from the agent's own scratch folder never offers `a`: a script there, a shell command run there or naming a path there, or a script handed one. Writing there never asks, so each run is answered on its own. Deletes never offer `a` |\n"
+         "| `c`, then `Enter` | When the prompt offers it, allow changes to files in the named folder for this session. Files outside the chat still need permission to open. |\n"
          "| `n` / `Esc` | Don't run it. The agent is told you said no |\n"
-         "| `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |\n"
-         "\n"
-         "The prompt never reads an answer out of a message you are typing. Anything typed\n"
-         "while it is up stays in the message box. With text there, `y`, `a` and `n` are\n"
-         "typed like any other letter, and `Tab` then `Enter` (or `Esc` to deny) answers.\n"
-         "With the box empty, a `y` or `n` that starts a word is typed too; pressed on its\n"
-         "own it answers a moment later, or at once with `Enter`. Send the message once\n"
-         "you have answered.",
+         "| `Tab`, then `Enter` | Move through the choices and confirm the highlighted one, without a letter |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
-     "A prompt too long for the screen, such as a multi-line script, scrolls with\n"
+     "The prompt never reads an answer out of a message you are typing. Anything typed\n"
+         "while it is up stays in the message box. With text there, `y`, `a`, `c` and `n` are\n"
+         "typed like any other letter, and `Tab` then `Enter` (or `Esc` to deny) answers.\n"
+         "With the box empty, a `y` or `n` that starts a word is typed too; pressed on its\n"
+         "own it answers a moment later, or at once with `Enter`. Send the message once\n"
+         "you have answered.\n"
+         "\n"
+         "A prompt too long for the screen, such as a multi-line script, scrolls with\n"
          "`\342\206\221`/`\342\206\223`/`PgUp`/`PgDn`: it shows which lines are on screen and keeps the answer\n"
          "keys in view. For an email, `y` only works once its last line has been on\n"
          "screen, because you are approving exactly what goes out. `n` and `Esc` work\n"
@@ -5525,9 +5526,15 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The first line is a risk badge \342\200\224 `READ`, `WRITE`, `RUNS CODE` or\n"
          "`DESTRUCTIVE` \342\200\224 and the question. A prompt to let GAIA into a file or folder\n"
-         "outside the chat's folders is headed `ACCESS`. Saving files there is one `WRITE`\n"
-         "prompt for the files of one step, listing each one; **a** then covers new files\n"
-         "directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run\n"
+         "outside the chat's folders is headed `ACCESS`. When GAIA saves new files there,\n"
+         "one `WRITE` prompt lists the files from that step. **a** then **Enter** covers\n"
+         "new files directly in that folder for this session. When a daemon prompt also\n"
+         "offers **c**, choose **c** then **Enter** to allow changes in that folder.\n"
+         "Outside the chat's folders, that covers new files and files you approved for\n"
+         "changes. Opening or changing another file already there still asks. **Backspace**\n"
+         "clears the highlight before you confirm either grant.\n"
+         "\n"
+         "Tools GAIA knows get a plain question (`Run\n"
          "this command\?`, `Write this file\?`, `Install this skill\?`); any other tool reads\n"
          "`Allow <tool>\?`. A `DESTRUCTIVE` prompt adds a warning line under the call.",
      "",

@@ -1852,6 +1852,29 @@ def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(saved_memory_
     legacy.close()
 
 
+def test_sdk_config_file_alone_can_disable_saved_tables(saved_memory_pc, monkeypatch):
+    from gaia import config
+
+    work, common = saved_memory_pc
+    home = Path(common["env"]["GAIA_HOME"])
+    for name, value in common["env"].items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("GAIA_CONFIG_FILE", str(home / "config.json"))
+    monkeypatch.setattr(config, "GAIA_CONFIG_DIR", home)
+    monkeypatch.setattr(config, "GAIA_CONFIG_FILE", home / "config.json")
+    profile = work / "private.json"
+    profile.write_text(
+        json.dumps({"harness_parts": {"memory": False}}), encoding="utf-8"
+    )
+    common["env"] = {"GAIA_CONFIG_FILE": str(profile)}
+    asked = []
+    with Session(on_confirmation=asked.append, **common) as agent:
+        turn = agent.ask("read the saved ledger", timeout=120)
+    assert "memory enabled" in turn.answer, turn.answer
+    assert not asked
+
+
 def test_recent_reports_use_native_search(pc):
     work, common = pc
     (work / "latest.txt").write_text("new", encoding="utf8")

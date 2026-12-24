@@ -480,6 +480,17 @@ jobs:
 
       - uses: actions/download-artifact@v8
         if: steps.want.outputs.run == 'true'
+        id: download_engine
+        continue-on-error: true
+        timeout-minutes: 3
+        with:
+          name: ${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}
+          path: ${{ runner.temp }}/engine-check
+
+      - name: Download the test engine (second try)
+        uses: actions/download-artifact@v8
+        if: steps.want.outputs.run == 'true' && steps.download_engine.outcome == 'failure'
+        timeout-minutes: 3
         with:
           name: ${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}
           path: ${{ runner.temp }}/engine-check

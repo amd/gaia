@@ -26,6 +26,39 @@
         "title": "AgentEvent",
         "type": "object"
       },
+      "AgentVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "agent": {
+            "const": "gaia",
+            "title": "Agent",
+            "type": "string"
+          },
+          "apiVersion": {
+            "title": "Apiversion",
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "harness_settings": {
+            "$ref": "#/components/schemas/HarnessSettings"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "capabilities",
+          "harness_settings",
+          "version",
+          "agent"
+        ],
+        "title": "AgentVersion",
+        "type": "object"
+      },
       "BypassRequest": {
         "additionalProperties": false,
         "description": "Body of ``POST /v1/gaia/sessions/{session_id}/bypass``.",
@@ -58,6 +91,70 @@
           "enabled"
         ],
         "title": "BypassResponse",
+        "type": "object"
+      },
+      "Capabilities": {
+        "additionalProperties": true,
+        "properties": {
+          "ctx_size": {
+            "title": "Ctx Size",
+            "type": "boolean"
+          },
+          "end_session": {
+            "title": "End Session",
+            "type": "boolean"
+          },
+          "one_shot_fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "One Shot Fields",
+            "type": "array"
+          },
+          "reasoning_effort": {
+            "title": "Reasoning Effort",
+            "type": "boolean"
+          },
+          "turns_complete": {
+            "title": "Turns Complete",
+            "type": "boolean"
+          },
+          "vision_model": {
+            "title": "Vision Model",
+            "type": "boolean"
+          },
+          "workspace_commands_ask": {
+            "anyOf": [
+              {
+                "enum": [
+                  "blocked",
+                  "not_installed",
+                  "unsupported_os"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Commands Ask"
+          },
+          "workspace_folders": {
+            "title": "Workspace Folders",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "one_shot_fields",
+          "vision_model",
+          "reasoning_effort",
+          "ctx_size",
+          "workspace_folders",
+          "workspace_commands_ask",
+          "turns_complete",
+          "end_session"
+        ],
+        "title": "Capabilities",
         "type": "object"
       },
       "EventReceipt": {
@@ -144,6 +241,62 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HarnessSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "ctx_size": {
+            "title": "Ctx Size",
+            "type": "integer"
+          },
+          "documents": {
+            "title": "Documents",
+            "type": "boolean"
+          },
+          "max_helpers": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Helpers"
+          },
+          "media": {
+            "title": "Media",
+            "type": "boolean"
+          },
+          "memory": {
+            "title": "Memory",
+            "type": "boolean"
+          },
+          "skills": {
+            "title": "Skills",
+            "type": "boolean"
+          },
+          "vision": {
+            "title": "Vision",
+            "type": "boolean"
+          },
+          "web": {
+            "title": "Web",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "memory",
+          "web",
+          "skills",
+          "documents",
+          "vision",
+          "media",
+          "max_helpers",
+          "ctx_size"
+        ],
+        "title": "HarnessSettings",
         "type": "object"
       },
       "InternetRequest": {
@@ -343,11 +496,17 @@
           "run_id": {
             "title": "Run Id",
             "type": "string"
+          },
+          "tracks_taken": {
+            "const": true,
+            "title": "Tracks Taken",
+            "type": "boolean"
           }
         },
         "required": [
           "run_id",
-          "delivered"
+          "delivered",
+          "tracks_taken"
         ],
         "title": "QueryFollowUpResponse",
         "type": "object"
@@ -445,7 +604,7 @@
                 "type": "null"
               }
             ],
-            "description": "Tool-name globs this one-shot run never offers or runs (contract >= 2.32), as `gaia -p --disallowed-tools`. A glob that matches no tool is a 400. `final.withheld_tools` lists what was withheld. Needs a request with no session_id.",
+            "description": "Tool-name globs this one-shot run never offers or runs (contract >= 2.32). A glob that matches no tool is a 400. `final.withheld_tools` lists what was withheld. Needs a request with no session_id.",
             "title": "Disallowed Tools"
           },
           "documents": {
@@ -465,7 +624,7 @@
           },
           "full_access": {
             "default": false,
-            "description": "Full access for this one-shot run (contract >= 2.32), as `gaia -p --full-access`: gated tools run without asking, the shell guardrails are off, and paths outside the run's scope are granted. Applies to this run only; needs a request with no session_id. A chat's full access is /sessions/{id}/bypass.",
+            "description": "Full access for this one-shot run (contract >= 2.32). Gated tools run without asking, the shell guardrails are off, and paths outside the run's scope are granted. Applies to this run only; needs a request with no session_id. A chat's full access is /sessions/{id}/bypass.",
             "title": "Full Access",
             "type": "boolean"
           },
@@ -478,7 +637,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether this turn may reach the internet (contract >= 2.23). True refuses web search, page fetches, the browser, connector, mailbox and Agent Hub tools and commands that contact another host, with a plain message the model relays; false allows them. Send it every turn: a retained session keeps the last value. Omit it to leave the agent as it is.",
+            "description": "Whether this turn may reach the internet (contract >= 2.23). True refuses web search, page fetches, the browser, connector, mailbox and third-party tools and commands that contact another host, with a plain message the model relays; false allows them. Send it every turn: a retained session keeps the last value. Omit it to leave the agent as it is.",
             "title": "Internet Off"
           },
           "max_steps": {
@@ -520,31 +679,35 @@
                 "type": "null"
               }
             ],
-            "description": "Model id for this turn. A Claude model id implies provider 'claude' when provider is omitted; otherwise it is served by the local Lemonade backend. Omit to keep a retained session's current model, or to use the backend's default on a new session.",
+            "description": "Model ID on the configured server for this turn.",
             "title": "Model"
           },
           "no_skills": {
             "default": false,
-            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned, and tell the model skills are off (contract >= 2.32), as `gaia -p --no-skills`. Needs a request with no session_id.",
+            "description": "Run this one-shot with no skills: none suggested, found, loaded or learned, and tell the model skills are off (contract >= 2.32). Needs a request with no session_id.",
             "title": "No Skills",
             "type": "boolean"
           },
           "no_web": {
             "default": false,
-            "description": "Withhold GAIA's web search, fetch, browser and download tools for this one-shot run and tell the model web access is off (contract >= 2.32), as `gaia -p --no-web`. Needs a request with no session_id.",
+            "description": "Withhold GAIA's web search, fetch, browser and download tools for this one-shot run and tell the model web access is off (contract >= 2.32). Needs a request with no session_id.",
             "title": "No Web",
             "type": "boolean"
           },
           "provider": {
             "anyOf": [
               {
+                "enum": [
+                  "lemonade",
+                  "local"
+                ],
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Inference backend for this turn: 'lemonade' (local) or 'claude' (Anthropic's API). Omit to leave a retained session on its current backend, or to infer it from 'model' on a new session.",
+            "description": "Use the configured Lemonade backend.",
             "title": "Provider"
           },
           "query": {
@@ -558,6 +721,19 @@
             "description": "Stream the model's reasoning as `reasoning` events with a `delta` (contract >= 2.22), for a client that shows it apart from status lines. Without it, reasoning folds into `status` lines as before.",
             "title": "Reasoning",
             "type": "boolean"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model-specific effort such as low or high. Omit or send null to use the launch setting.",
+            "title": "Reasoning Effort"
           },
           "run_id": {
             "description": "Unique run identifier. Use a UUID for compatibility with older clients.",
@@ -579,7 +755,7 @@
           },
           "skip_permissions": {
             "default": false,
-            "description": "Run confirmation-gated tools in this one-shot run without asking (contract >= 2.32), as `gaia -p --dangerously-skip-permissions`. The shell guardrails stay on and paths outside the run's scope are still refused. Applies to this run only; needs a request with no session_id.",
+            "description": "Run confirmation-gated tools in this one-shot run without asking (contract >= 2.32). The shell guardrails stay on and paths outside the run's scope are still refused. Applies to this run only; needs a request with no session_id.",
             "title": "Skip Permissions",
             "type": "boolean"
           },
@@ -610,7 +786,7 @@
                 "type": "null"
               }
             ],
-            "description": "Seconds this one-shot run may take (contract >= 2.32), as `gaia -p --time-limit`: the agent wraps up before it, a stop ends the turn at it, and a model call still running a few seconds later is abandoned. `final.time_limit_reached` is true when it stopped the turn. Needs a request with no session_id.",
+            "description": "Seconds this one-shot run may take (contract >= 2.32). The agent wraps up before it, a stop ends the turn at it, and a model call still running a few seconds later is abandoned. `final.time_limit_reached` is true when it stopped the turn. Needs a request with no session_id.",
             "title": "Time Limit"
           },
           "turns": {
@@ -637,6 +813,32 @@
             "description": "`turns` is the whole chat, its first turn first, not a window of it (contract >= 2.34). With chat summaries on (the default), the agent then summarizes older turns that no longer fit instead of dropping them, and keeps that summary for later turns. Needs `turns` and `session_id`, else 422.",
             "title": "Turns Complete",
             "type": "boolean"
+          },
+          "vision_model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Model ID for image analysis this turn.",
+            "title": "Vision Model"
+          },
+          "vision_unavailable": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Reason image analysis is unavailable, in place of vision_model.",
+            "title": "Vision Unavailable"
           },
           "working_directory": {
             "anyOf": [
@@ -676,40 +878,24 @@
       },
       "QueryRespondRequest": {
         "additionalProperties": false,
-        "description": "Body of ``POST /v1/gaia/query/{run_id}/respond`` (spec §5.1).",
         "properties": {
           "request_id": {
-            "description": "The 'request_id' from the needs_input event being answered. An answer for a question that is no longer pending is rejected rather than silently dropped.",
+            "minLength": 1,
             "title": "Request Id",
             "type": "string"
           },
-          "response": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Deprecated spelling of 'value'. Send exactly one of the two.",
-            "title": "Response"
-          },
           "value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The answer: an option's 'value' (or its 'label'), or free text when the question set allow_free_text. The spec §5.1 name, shared with the Agent UI and the TUI.",
-            "title": "Value"
+            "description": "Non-sensitive answer to the pending question, up to 8192 UTF-8 bytes.",
+            "maxLength": 8192,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Value",
+            "type": "string"
           }
         },
         "required": [
-          "request_id"
+          "request_id",
+          "value"
         ],
         "title": "QueryRespondRequest",
         "type": "object"
@@ -736,6 +922,33 @@
           "delivered"
         ],
         "title": "QueryRespondResponse",
+        "type": "object"
+      },
+      "ServerVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "agentVersion": {
+            "title": "Agentversion",
+            "type": "string"
+          },
+          "apiVersion": {
+            "title": "Apiversion",
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/Capabilities"
+          },
+          "harness_settings": {
+            "$ref": "#/components/schemas/HarnessSettings"
+          }
+        },
+        "required": [
+          "apiVersion",
+          "capabilities",
+          "harness_settings",
+          "agentVersion"
+        ],
+        "title": "ServerVersion",
         "type": "object"
       },
       "SessionDeletedResponse": {
@@ -1098,6 +1311,30 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "description": "Keyword search",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Keyword search",
+              "title": "Q",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only include this memory category",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Only include this memory category",
+              "title": "Category",
+              "type": "string"
             }
           }
         ],
@@ -1927,11 +2164,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Agent Version V1 Gaia Version Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/AgentVersion"
                 }
               }
             },
@@ -1950,11 +2183,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Version Version Get",
-                  "type": "object"
+                  "$ref": "#/components/schemas/ServerVersion"
                 }
               }
             },

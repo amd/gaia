@@ -1733,7 +1733,7 @@ private:
             if (!run) return sendDetail(res, 404, "No run " + id);
             json body = parseBoundedJsonOrDiscarded(req.body);
             const std::string decision = body.is_object() ? body.value("decision", "") : "";
-            const std::string confirmId = body.is_object() ? body.value("confirm_id", "") : "";
+            const std::string confirmId = body.is_object() ? stringField(body, "confirm_id") : "";
             if (decision != "allow" && decision != "deny" && decision != "always" && decision != "always_changes" &&
                 decision != "timeout") {
                 return sendDetail(res, 422, "decision must be allow, deny, always, always_changes or timeout");
@@ -2246,7 +2246,7 @@ private:
         if (hasTurns && !body["turns"].is_array()) throw BadRequest(422, "turns must be a list of turns");
         if (hasTurns && !body["context"].empty()) throw BadRequest(422, "send turns or context, not both");
         const bool turnsComplete = flagField(body, "turns_complete");
-        const std::string provider = body.value("provider", "");
+        const std::string provider = stringField(body, "provider");
         if (!provider.empty() && provider != "lemonade" && provider != "local") {
             throw BadRequest(400, "gaiacpp runs models through Lemonade only; provider '" + provider + "' isn't supported");
         }
@@ -2300,7 +2300,7 @@ private:
                                   "with its session");
         }
         const bool reasoning = body.value("reasoning", false);
-        const std::string model = body.value("model", "");
+        const std::string model = stringField(body, "model");
         // How analyze_image reads pictures this turn; both "" = as launched.
         const auto textField = [&](const char* key, const char* what) -> std::string {
             if (!body.contains(key) || body[key].is_null()) return "";

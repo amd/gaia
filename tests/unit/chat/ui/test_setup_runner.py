@@ -2578,9 +2578,11 @@ def test_the_last_model_retest_rechecks_setup_before_marking_ready(
     assert (gaia_home / "chat" / "initialized").exists()
 
 
+@pytest.mark.parametrize("installed", [True, False])
 def test_a_retest_keeps_setup_failed_when_final_verification_fails(
-    monkeypatch, gaia_home
+    monkeypatch, gaia_home, installed
 ):
+    from gaia.daemon.sidecars import fetch
     from gaia.installer import init_command
 
     runner = _failed_run_waiting_on_one_model_retest(only_test_failure=True)
@@ -2597,12 +2599,34 @@ def test_a_retest_keeps_setup_failed_when_final_verification_fails(
             "models": [{"id": VOICE, "loaded": True}],
         },
     )
+    monkeypatch.setattr(
+        fetch,
+        "verified_native_flagship",
+        lambda: gaia_home / "gaiacpp" if installed else None,
+    )
     monkeypatch.setattr(sr, "_agent_turn_problem", lambda _model_id: "no answer")
 
     runner.download_model(_NoPullClient(), VOICE)
 
-    assert _wait_until(lambda: runner.status()["state"] == "failed")
-    assert "got no answer" in runner.status()["error"]
+    # The run was already failed. Wait for this retest's final chat to finish.
+    assert _wait_until(
+        lambda: any(
+            row["job"] == "agent" and row["state"] == "failed"
+            for row in runner.status()["tests"]
+        )
+        and runner.status()["state"] == "failed"
+    )
+    view = runner.status()
+    agent = next(row for row in view["tests"] if row["job"] == "agent")
+    assert agent["agent"] == "gaiacpp"
+    assert view["error"] == agent["error"]
+    if installed:
+        assert agent["agent_error"] == "no answer"
+        assert "no answer" in view["error"]
+        assert "agent_problem" not in agent
+    else:
+        assert agent["agent_problem"]["code"] == "gaiacpp_missing"
+        assert "Download gaiacpp again" in view["error"]
     assert not (gaia_home / "chat" / "initialized").exists()
 
 

@@ -245,13 +245,22 @@ def get_agent_registry():
 _SIDECAR_AGENT_TYPES = SIDECAR_AGENT_IDS
 
 
-def refuse_unstreamed_sidecar_chat(agent_type: str) -> None:
+def refuse_unstreamed_sidecar_chat(
+    agent_type: str | None, *, stored: str | None = None
+) -> None:
     """Refuse a ``stream=false`` turn for an agent served by its sidecar.
 
     #2109: the sidecar's ``/query`` loop is a streaming-only SSE contract, so
     there is no non-streaming shape to relay. Callers run this before saving
     anything, so a refused turn leaves no message behind.
     """
+    if not agent_type:
+        # Non-UI clients can omit the id. Honor a registered session agent
+        # before saving anything. A missing installation gets its own error
+        # when dispatch refreshes the registry.
+        if not stored or _agent_registry is None or not _agent_registry.get(stored):
+            return
+        agent_type = stored
     if not _should_relay_to_sidecar(agent_type, _agent_registry):
         return
     named = (profile_for(agent_type) or _NO_PROFILE).display_name
@@ -261,6 +270,28 @@ def refuse_unstreamed_sidecar_chat(agent_type: str) -> None:
             f"The {named} agent requires streaming (stream=true); "
             f"non-streaming {named} chat is not supported."
         ),
+    )
+
+
+def eval_provider_problem(agent_type: str) -> str | None:
+    """Explain a malformed eval provider or one the daemon cannot honor.
+
+    The eval provider is an in-process factory argument. Forwarding just a
+    model id would let the daemon answer on its configured server while the
+    UI attributed the answer to Claude.
+    """
+    try:
+        provider = _eval_provider_kwargs()
+    except ValueError as exc:
+        # Startup also validates this setting. Embedded servers and changes
+        # after startup still need a useful client error before a turn starts.
+        return str(exc)
+    if not provider or not _should_relay_to_sidecar(agent_type, _agent_registry):
+        return None
+    return (
+        f"{_EVAL_PROVIDER_ENV}=claude is unavailable for the {agent_type} "
+        "agent over the daemon. Use gaiacpp --use-claude for direct Claude "
+        f"chat, or unset {_EVAL_PROVIDER_ENV} to use the configured server."
     )
 
 
@@ -1564,10 +1595,9 @@ async def _maybe_update_session_title(
         )
 
 
-# Eval-only provider opt-in (plan §5c): lets `gaia eval agent` drive a
-# Claude-backed agent on machines that must never start Lemonade. Explicit by
-# design — no value means exactly the current Lemonade behaviour, and a bad
-# value is a construction-time error, never a silent fallback.
+# Eval-only opt-in for in-process registry agents. Native GAIA takes its
+# provider from the daemon, so eval_provider_problem refuses this
+# override before a chat can contact the wrong server.
 _EVAL_PROVIDER_ENV = "GAIA_EVAL_AGENT_PROVIDER"
 _EVAL_CLAUDE_MODEL_ENV = "GAIA_EVAL_CLAUDE_MODEL"
 _VALID_EVAL_PROVIDERS = ("claude",)
@@ -2047,7 +2077,10 @@ def _get_cached_agent(
                 "Agent cache miss (model change) for session %s", session_id[:8]
             )
             return None
-        if _canonical_agent_type(entry.get("agent_type", "chat")) != canonical:
+        # _store_agent recorded the canonical id at construction. A registry
+        # refresh can turn that id into a native alias. Resolving the old id
+        # a second time would make the previous agent look like a hit.
+        if entry["agent_type"] != canonical:
             old_entry = _agent_cache.pop(session_id)
             _disconnect_cached_agent(old_entry)
             logger.debug(
@@ -3476,7 +3509,7 @@ MODEL_UNAVAILABLE = "model_unavailable"
 #: The model server's doing; the answer keeps what was written.
 REPLY_CUT = "reply_cut"
 
-#: Causes that switching to the other agent would not fix.
+#: Causes outside the agent, which should offer their own recovery.
 _NOT_THE_AGENTS_FAULT = frozenset(
     {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL}
 )
@@ -3706,6 +3739,11 @@ def _dispatch_sidecar_query(
     # A legacy id (``chat``) relays as the sidecar it resolves to.
     agent_type = profile.agent_id
 
+    # Background prompts also reach this dispatcher without /api/chat/send.
+    if problem := eval_provider_problem(agent_type):
+        sse_handler._emit({"type": "agent_error", "content": problem, "fatal": True})
+        return
+
     if _refuse_cloud_under_local_only(sse_handler, model_id):
         return
 
@@ -3837,7 +3875,14 @@ def _dispatch_sidecar_query(
     try:
         status_code, init_body = proxy.init()
     except SidecarError as exc:
-        sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
+        sse_handler._emit(
+            {
+                "type": "agent_error",
+                "content": plain_error(exc),
+                "fatal": True,
+                "failure": AGENT_FAILED,
+            }
+        )
         return
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
         # The agent stopped answering (crashed, hung or shutting down): not the model server.
@@ -3873,6 +3918,7 @@ def _dispatch_sidecar_query(
             {
                 "type": "agent_error",
                 "content": _missing_local_model_text(init_body),
+                "fatal": True,
                 "failure": MODEL_UNAVAILABLE,
             }
         )
@@ -3882,11 +3928,19 @@ def _dispatch_sidecar_query(
         if profile.readiness_is_blocking or not _probe_is_only_unreachable(init_body):
             msg = (
                 f"The {profile.display_name} agent isn't ready yet"
-                + (f": {hint}." if hint else ".")
-                + f" Finish setup from the {profile.display_name} agent card, "
-                "then retry."
+                + (f": {str(hint).rstrip('.')}." if hint else ".")
+                + f" {AGENT_UI_SETUP_HINT}"
             )
-            sse_handler._emit({"type": "agent_error", "content": msg})
+            # A readiness failure ends the turn. Persist its reason with
+            # the reply, so reopening the chat cannot leave a blank message.
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": msg,
+                    "fatal": True,
+                    "failure": AGENT_FAILED,
+                }
+            )
             return
         # Advisory only: the probe is documented as unreliable (see
         # RelayProfile.readiness_is_blocking), so it is recorded and framed as
@@ -4890,7 +4944,11 @@ def _turn_program(agent_type: str) -> Optional[str]:
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import SidecarError
 
-    if agent_type != FLAGSHIP_AGENT_ID:
+    if agent_type != FLAGSHIP_AGENT_ID and not (
+        agent_type in LEGACY_FLAGSHIP_AGENT_IDS
+        and _agent_registry is not None
+        and _should_relay_to_sidecar(agent_type, _agent_registry)
+    ):
         return None
     try:
         program = fetch.pinned_flagship() or fetch.saved_flagship()
@@ -4910,9 +4968,8 @@ def _failed_turn_program(
 ) -> Optional[str]:
     """``gaiacpp`` when a failed turn ran on the native agent, else None.
 
-    The UI then says which agent the chat runs on and how to switch; it never
-    switches by itself. A model-server outage or a model that can't be used is
-    not the agent's fault, so it names no program.
+    The UI offers agent recovery for a native failure. A server outage or
+    an unavailable model has its own remedy, so it names no program.
     """
     from gaia.daemon.sidecars import fetch
 
@@ -5452,6 +5509,13 @@ def _preflight_load(
         ) from exc
 
 
+def _sidecar_model_loaded(client, model_id: str) -> bool:
+    """A warm-up and a turn both leave a resident model at its current window."""
+    status = client.get_status(include_catalog=False)
+    # pylint: disable=protected-access
+    return bool(status.running and client._find_loaded_entry(status, model_id))
+
+
 def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -> None:
     """Load a local model the sidecar turn needs, showing the load in the chat.
 
@@ -5461,12 +5525,15 @@ def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -
     from gaia.llm.lemonade_client import LemonadeClient
 
     # Hybrid picks its model per turn inside the sidecar.
-    if not model_id or _ui_cloud_provider(model_id) or is_hybrid_model(model_id):
+    if (
+        not model_id
+        or _eval_provider_kwargs()
+        or _ui_cloud_provider(model_id)
+        or is_hybrid_model(model_id)
+    ):
         return
     client = LemonadeClient(verbose=False)
-    status = client.get_status(include_catalog=False)
-    # pylint: disable=protected-access
-    if status.running and client._find_loaded_entry(status, model_id):
+    if _sidecar_model_loaded(client, model_id):
         return
     _maybe_load_expected_model(model_id, sse_handler, cancel_event)
 
@@ -5507,10 +5574,7 @@ async def _get_chat_response(
     model_messages: list | None = None,
     turn_box: dict | None = None,
 ) -> str:
-    """Get a non-streaming chat response from the ChatAgent.
-
-    Uses the full ChatAgent (with tools) instead of plain AgentSDK
-    so non-streaming mode also has agentic capabilities.
+    """Get a non-streaming response from an in-process registry agent.
 
     Runs the synchronous agent in a thread pool executor
     to avoid blocking the async event loop.
@@ -5650,7 +5714,7 @@ async def _get_chat_response(
         elif _should_relay_to_sidecar(agent_type, _agent_registry):
             refuse_unstreamed_sidecar_chat(agent_type)
         else:
-            # Every in-process agent, chat included, is created via the registry.
+            # Every in-process agent is created via the registry.
             registry = _agent_registry
             if registry is None or registry.get(agent_type) is None:
                 # Registry unavailable or agent_type unknown — return a user-friendly
@@ -6264,9 +6328,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             session_id[:8],
                         )
                         t_construct = _time.monotonic()
-                        # Session-scoped kwargs: agents backed by ChatAgent
-                        # (the flagship) need these so session docs are
-                        # reachable and PathValidator accepts absolute paths.
+                        # In-process agents need the session's document paths
+                        # so PathValidator accepts their absolute paths.
                         #
                         # IMPORTANT: pass ``rag_file_paths=[]`` so ChatAgent
                         # doesn't silently auto-index in ``__init__`` — we do

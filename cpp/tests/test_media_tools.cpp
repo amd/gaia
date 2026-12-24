@@ -538,9 +538,16 @@ TEST(MediaToolsTest, APathInTheHomeFolderIsJudgedAndOpenedThere) {
         return std::string("Refused");
     });
     shot.callback(json{{"output_path", "~/shot.png"}});
-    ASSERT_EQ(judged.size(), 3u);
-    const char* const names[] = {"standup.wav", "cat.png", "shot.png"};
-    for (size_t i = 0; i < 3; ++i) EXPECT_EQ(fs::u8path(judged[i]), home.path() / names[i]);
+    // On macOS the temporary home often starts at /var, a symlink to
+    // /private/var. The reader must also check a distinct resolved target.
+    const auto audio = home.path() / "standup.wav";
+    const auto resolved = fs::canonical(audio);
+    std::vector<fs::path> expected{audio};
+    if (resolved != audio) expected.push_back(resolved);
+    expected.push_back(home.path() / "cat.png");
+    expected.push_back(home.path() / "shot.png");
+    ASSERT_EQ(judged.size(), expected.size());
+    for (size_t i = 0; i < expected.size(); ++i) EXPECT_EQ(fs::u8path(judged[i]), expected[i]);
 }
 
 TEST(MediaToolsTest, GenerateImageWritesTheDecodedPng) {

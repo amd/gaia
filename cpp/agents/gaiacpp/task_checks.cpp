@@ -43,7 +43,7 @@ std::optional<int> requestedStart(const std::string& request) {
 
 std::string weekRule(int start) {
     return std::string("Weeks start on ") + kDays[start] + ". Pandas weekly periods name the END day. Use "
-           "to_period('W-" + kEnds[start] + "').dt.start_time and verify the weekday of the saved dates.";
+           "to_period('W-" + kEnds[start] + "').dt.start_time for that boundary.";
 }
 
 // Only accept a real date. At local noon the weekday is independent of the DST
@@ -123,17 +123,27 @@ bool validatesMissingInput(const std::string& code) {
 std::string guidance(const std::string& request, bool canRun) {
     if (request.size() > 4096) return {};
     std::string note;
-    if (const auto start = requestedStart(request)) note = "\n" + weekRule(*start);
+    const bool execute = canRun && !noRun(request);
+    if (const auto start = requestedStart(request)) {
+        note = "\n" + weekRule(*start);
+        if (execute) {
+            note += " Verify the weekday of the saved dates. If the dates are wrong, "
+                    "correct the same script, rerun it and read the saved table.";
+        }
+    }
     if (conditionalOption(request)) {
         note += "\nAn alternative source for a required option must preserve the error when neither source is "
                 "set. Check three cases: explicit flag plus environment, environment alone, and neither. "
-                "With argparse use fallback = os.getenv(name), then default=fallback, required=not fallback.";
+                "For Python argparse keep the option name, import os and use this pattern (adapt names):\n"
+                "    env_value = os.getenv('APP_PATH')\n"
+                "    parser.add_argument('--path', default=env_value, required=not env_value)\n"
+                "Use default= for the environment value. Preserve unrelated arguments.";
     }
     if (requestsNewTests(request)) {
         note += "\nThe request includes adding tests. Save a test that exercises the new behavior. Reading an "
                 "existing test or changing only the implementation does not add coverage.";
     }
-    if (!canRun || noRun(request)) return note;
+    if (!execute) return note;
     static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
                                      R"(\b(?:pass\w*|green|working)\b)", std::regex::icase);
     if (asksForTestRepair(request)) {
@@ -149,6 +159,39 @@ std::string guidance(const std::string& request, bool canRun) {
                 "Running one file or collecting zero tests cannot verify the suite.";
     }
     return note;
+}
+
+std::optional<std::string> pythonEditNote(const std::string& request, const std::string& change) {
+    if (change.empty() || change.size() > 65536 || request.size() > 4096) return {};
+    const auto start = requestedStart(request);
+    const bool checkOption = conditionalOption(request);
+    if (!start && !checkOption) return {};
+    // Limit matches to a single executable line. A date adjusted after extracting
+    // the period start may already account for the desired day.
+    static const std::regex period(
+        R"(\.to_period\(\s*['"]W-(MON|TUE|WED|THU|FRI|SAT|SUN)['"]\s*\)\.dt\.start_time\s*(?:#.*)?$)");
+    static const std::regex keyword(
+        R"(\.add_argument\([^#\n]{0,240}\b(fallback|default_value|envvar|optional)\s*=(?!=))");
+    std::istringstream lines(change);
+    std::string line;
+    while (std::getline(lines, line)) {
+        if (line.size() > 512) continue;
+        const auto first = line.find_first_not_of(" \t");
+        if (first == std::string::npos || line[first] == '#') continue;
+        std::smatch match;
+        if (start && std::regex_search(line, match, period) && match[1].str() != kEnds[*start]) {
+            return "Check this script. W-" + match[1].str() +
+                   " ends the week on that weekday. For a " + kDays[*start] +
+                   " start, use file_edit on this same script to change W-" + match[1].str() + " to W-" +
+                   kEnds[*start] + ".";
+        }
+        if (checkOption && std::regex_search(line, match, keyword)) {
+            return "If this uses argparse, add_argument does not accept " + match[1].str() +
+                   "=. Use default=env_value, required=not env_value with env_value read from the environment. "
+                   "The unit tests may not invoke the parser.";
+        }
+    }
+    return {};
 }
 
 std::optional<std::string> weekStartMismatch(const std::string& request, const std::string& text) {

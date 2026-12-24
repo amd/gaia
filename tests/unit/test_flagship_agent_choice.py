@@ -284,7 +284,7 @@ def test_an_unproven_harness_with_no_launcher_is_not_run_as_the_python_agent(
 
 
 @pytest.mark.parametrize("saved", ["gaiacode", "gaiazzz"])
-def test_an_unrunnable_harness_names_the_native_recovery_command(monkeypatch, saved):
+def test_an_unrunnable_harness_names_the_native_setting_in_the_app(monkeypatch, saved):
     from gaia.ui.sidecar import daemon_client
     from gaia.ui.sidecar.profiles import GAIA_PROFILE
 
@@ -309,7 +309,8 @@ def test_an_unrunnable_harness_names_the_native_recovery_command(monkeypatch, sa
     _chat_helpers._dispatch_sidecar_query(_Handler(), request, [], "m", "gaia")
 
     [error] = [e["content"] for e in events if e["type"] == "agent_error"]
-    assert "gaia config set flagship_agent gaiacpp" in error
+    assert "flagship_agent" in error and "gaiacpp" in error and "config.json" in error
+    assert "gaia config set" not in error
     assert "Choose another" not in error
     for word in ("reinstall", "restart", "send your message again. if"):
         assert word not in error.lower(), word

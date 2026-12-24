@@ -152,3 +152,87 @@ def test_native_query_supports_short_ids_and_one_shot_allowlist():
         export_openapi.QueryRequest(**request, ctx_size=512)
     with pytest.raises(ValueError):
         export_openapi.QueryRequest(**request, session_id="chat")
+
+
+def test_native_query_uses_local_provider_and_turn_controls(spec):
+    request = dict(query="hello", run_id="r1", context=[])
+    model = export_openapi.QueryRequest
+    for provider in ("local", "lemonade", None):
+        parsed = model(
+            **request, provider=provider, vision_model="image", reasoning_effort="high"
+        )
+        assert parsed.vision_model == "image"
+    for extra in (
+        {"provider": "claude"},
+        {"reasoning_effort": "two words"},
+        {"reasoning_effort": ""},
+        {"vision_model": ""},
+        {"vision_unavailable": ""},
+        {"vision_model": "vlm", "vision_unavailable": "offline"},
+    ):
+        with pytest.raises(ValueError):
+            model(**request, **extra)
+    props = spec["components"]["schemas"]["QueryRequest"]["properties"]
+    assert {"vision_model", "vision_unavailable", "reasoning_effort"} <= props.keys()
+    assert props["provider"]["anyOf"][0]["enum"] == ["lemonade", "local"]
+    assert "claude" not in str(props["model"]).lower()
+
+
+def test_native_reply_and_followup_bodies(spec):
+    schemas = spec["components"]["schemas"]
+    assert set(schemas["QueryRespondRequest"]["required"]) == {"request_id", "value"}
+    assert "response" not in schemas["QueryRespondRequest"]["properties"]
+    with pytest.raises(ValueError):
+        export_openapi.QueryRespondRequest(request_id="ask", response="answer")
+    reply = {"run_id": "r", "delivered": True, "tracks_taken": True}
+    assert export_openapi.QueryFollowUpResponse(**reply).model_dump() == reply
+    assert "tracks_taken" in schemas["QueryFollowUpResponse"]["required"]
+    filters = spec["paths"]["/v1/gaia/memory"]["get"]["parameters"]
+    assert {field["name"] for field in filters} == {"q", "category", "limit"}
+
+
+@pytest.mark.parametrize("reason", [None, "blocked", "not_installed", "unsupported_os"])
+def test_native_version_objects_describe_the_advertised_controls(spec, reason):
+    # Payloads from the native /version and /v1/gaia/version handlers.
+    capabilities = dict(
+        one_shot_fields=["no_web"],
+        vision_model=True,
+        reasoning_effort=True,
+        ctx_size=True,
+        workspace_folders=True,
+        workspace_commands_ask=reason,
+        turns_complete=True,
+        end_session=True,
+    )
+    settings = dict(
+        memory=True,
+        web=True,
+        skills=True,
+        documents=True,
+        vision=False,
+        media=True,
+        max_helpers=None,
+        ctx_size=8192,
+    )
+    for path, model, fields in (
+        ("/version", export_openapi.ServerVersion, dict(agentVersion="1")),
+        (
+            "/v1/gaia/version",
+            export_openapi.AgentVersion,
+            dict(version="1", agent="gaia"),
+        ),
+    ):
+        body = dict(
+            apiVersion=spec["info"]["version"],
+            capabilities=capabilities,
+            harness_settings=settings,
+            **fields,
+        )
+        assert model.model_validate(body).model_dump() == body
+        content = spec["paths"][path]["get"]["responses"]["200"]["content"]
+        assert content["application/json"]["schema"]["$ref"].endswith(
+            "/" + model.__name__
+        )
+        props = spec["components"]["schemas"][model.__name__]["properties"]
+        assert props["capabilities"]["$ref"].endswith("/Capabilities")
+        assert props["harness_settings"]["$ref"].endswith("/HarnessSettings")

@@ -154,6 +154,7 @@ def lemonade(monkeypatch, tmp_path):
     """Point init and the setup plan at a :class:`FakeLemonade`."""
     # These tests exercise model selection; keep the independent flagship
     # installation prerequisite satisfied unless a readiness test opts into it.
+    monkeypatch.setattr("gaia.installer.init_command._native_agent_ready", lambda: True)
     monkeypatch.setattr(InitCommand, "_is_hub_agent_available", lambda *_: True)
     store = tmp_path / "hub"
     store.mkdir()

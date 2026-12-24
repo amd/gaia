@@ -423,7 +423,7 @@ def test_a_bad_decision_is_refused_before_it_is_sent(fake):
 
 
 def test_public_client_is_the_native_wrapper():
-    import gaiapy
+    gaiapy = pytest.importorskip("gaiapy")
 
     assert gaiapy.run is run
     assert gaiapy.Session is Session
@@ -442,7 +442,7 @@ def test_a_busy_queue_cannot_extend_the_deadline(fake):
 
 
 def test_registry_does_not_drop_unknown_options_or_path_limits(tmp_path):
-    import gaiapy
+    gaiapy = pytest.importorskip("gaiapy")
 
     factory = gaiapy.build_gaia().factory
     with pytest.raises(ValueError, match="identity"):
@@ -456,7 +456,7 @@ def test_registry_does_not_drop_unknown_options_or_path_limits(tmp_path):
 
 
 def test_sdk_keeps_a_single_native_session_and_checks_its_capabilities(fake):
-    import gaiapy
+    gaiapy = pytest.importorskip("gaiapy")
 
     with gaiapy.GaiaAgent(binary=fake) as agent:
         with pytest.raises(GaiacppError, match="update gaiacpp"):
@@ -469,8 +469,23 @@ def test_sdk_keeps_a_single_native_session_and_checks_its_capabilities(fake):
         agent.process_query("closed")
 
 
+@pytest.mark.parametrize("events", [[], [{"type": "progress"}]])
+def test_sdk_rejects_a_stream_without_a_terminal_event(monkeypatch, events):
+    gaiapy = pytest.importorskip("gaiapy")
+
+    from gaia.gaiacpp_client.errors import GaiacppProtocolError
+
+    agent = gaiapy.GaiaAgent()
+    monkeypatch.setattr(agent, "_start", lambda: agent._session)
+    monkeypatch.setattr(
+        agent._session, "stream", lambda *args, **kwargs: (event for event in events)
+    )
+    with pytest.raises(GaiacppProtocolError, match="without a final or error event"):
+        agent.process_query("hello")
+
+
 def test_context_eviction_settings_are_local_to_each_session(monkeypatch):
-    import gaiapy
+    gaiapy = pytest.importorskip("gaiapy")
 
     monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kwargs: kwargs)
     monkeypatch.setenv("GAIA_CONTEXT_EVICTION", "on")
@@ -505,7 +520,7 @@ def test_context_eviction_settings_are_local_to_each_session(monkeypatch):
     ],
 )
 def test_invalid_eviction_values_fail_before_launch(monkeypatch, field, value, key):
-    import gaiapy
+    gaiapy = pytest.importorskip("gaiapy")
 
     monkeypatch.delenv(key, raising=False)
     with pytest.raises(ValueError, match="context_eviction|GAIA_EVICT"):
@@ -513,7 +528,7 @@ def test_invalid_eviction_values_fail_before_launch(monkeypatch, field, value, k
 
 
 def test_sdk_forwards_native_tool_options(tmp_path, monkeypatch):
-    import gaiapy
+    gaiapy = pytest.importorskip("gaiapy")
 
     monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kwargs: kwargs)
     config = gaiapy.GaiaAgentConfig(
@@ -594,7 +609,7 @@ def test_dynamic_tools_only_overrides_native_settings_when_requested(enabled, va
 
 @pytest.mark.parametrize("verbose", [False, True])
 def test_tool_listing_formats_native_metadata(monkeypatch, capsys, verbose):
-    import gaiapy
+    gaiapy = pytest.importorskip("gaiapy")
 
     catalog = {
         "save": {

@@ -12,7 +12,7 @@ from typing import Deque, Dict, List, Optional, Sequence, Tuple, Union
 
 from gaia.gaiacpp_client.errors import GaiacppError, GaiacppNotFoundError
 
-PathLike = Union[str, "os.PathLike[str]"]
+PathLike = Union[str, os.PathLike[str]]
 
 #: How much of gaiacpp's stderr is kept for an error message.
 STDERR_TAIL_LINES = 40

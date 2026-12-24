@@ -4709,7 +4709,7 @@ export interface SystemStatus {
   warm_up?: WarmUpStatus | null;
 }
 /**
- * Whether a new chat's first turn will find its prompt already read.
+ * Whether a new chat's local model is ready for its first turn.
  */
 export interface WarmUpStatus {
   cached_tokens?: number | null;

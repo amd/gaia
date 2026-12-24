@@ -786,7 +786,7 @@ jobs:
     name: Offline Integration Tests
     needs: select
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     # Skipped, not failed, when the merge-queue group touches nothing in the paths filter.
     if: >-
       !cancelled() && needs.select.result == 'success' &&
@@ -830,7 +830,16 @@ jobs:
       - name: Check no test file skips wholesale
         run: python util/check_module_skips.py --workflow test_unit.yml --job offline-integration
 
+      - name: Build the native engine for the TUI control test
+        run: |
+          cmake -S cpp -B "$RUNNER_TEMP/control-engine" -DCMAKE_BUILD_TYPE=Release \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/control-engine" --target gaiacpp --parallel 3
+
       - name: Run offline integration tests
+        env:
+          GAIA_TEST_GAIACPP: ${{ runner.temp }}/control-engine/gaiacpp
         # No GAIA_MEMORY_DISABLED: test_memory_eval.py exercises the memory mixin.
         run: |
           pytest \

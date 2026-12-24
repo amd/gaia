@@ -2222,10 +2222,14 @@ int runPrint(const Cli& cli) {
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
-    agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, folder,
+    // Capture the real directory once, just as stdio does. A Windows short
+    // name is not the canonical grant, and resolving it again at approval
+    // time could follow a replaced directory to a different target.
+    const auto editRoot = cli.acceptEdits ? gaia::workspaceGrantRoot(folder) : std::string();
+    agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, editRoot,
                                   &refusedTool](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
-        if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        if (!editRoot.empty() && gaia::acceptsEdit(tool, args, {editRoot})) return gaia::ToolConfirmResult::ALLOW_ONCE;
         std::cerr << "[gaiacpp] denied " << tool
                   << " (headless run started with " << (acceptEdits ? "--accept-edits" : "--deny-gated") << ")\n";
         if (refusedTool.empty()) refusedTool = tool;

@@ -1321,15 +1321,15 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › When the agent asks first",
-            "where": [],
-            "text_bytes": 1562
-          },
-          {
-            "app": "GAIA terminal app",
             "title": "Terminal UI › Installing › Building from source",
             "where": [],
             "text_bytes": 273
+          },
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
+            "where": [],
+            "text_bytes": 1454
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from gaia.gaiacpp_client._binary import PathLike
+from gaia.gaiacpp_client.errors import GaiacppProtocolError
 from gaia.gaiacpp_client.session import ConfirmationHandler, Session
 
 
@@ -215,28 +216,37 @@ class GaiaAgent:
         """Return an SDK result. Launch and protocol failures raise GaiacppError."""
         start = time.monotonic()
         events = []
+        terminal = None
         stream = self._start().stream(user_input, timeout=timeout)
         try:
             for event in stream:
+                if event.get("type") in ("final", "error"):
+                    terminal = event
                 if trace:
                     events.append(event)
                 if self.config.on_event:
                     self.config.on_event(event)
         finally:
             stream.close()
-        usage = event.get("usage", {})
-        detail = event.get("detail") if event["type"] == "error" else None
+        if terminal is None:
+            raise GaiacppProtocolError(
+                "agent stream closed without a final or error event"
+            )
+        usage = terminal.get("usage", {})
+        detail = terminal.get("detail") if terminal["type"] == "error" else None
         result = {
             "status": (
-                "error" if event["type"] == "error" else event.get("status", "success")
+                "error"
+                if terminal["type"] == "error"
+                else terminal.get("status", "success")
             ),
-            "result": detail or event.get("answer", ""),
+            "result": detail or terminal.get("answer", ""),
             "steps_taken": usage.get("steps", 0),
             "usage": usage,
             "duration": time.monotonic() - start,
         }
-        if event.get("stop_reason"):
-            result["stop_reason"] = event["stop_reason"]
+        if terminal.get("stop_reason"):
+            result["stop_reason"] = terminal["stop_reason"]
         if detail:
             result["error"] = detail
         if trace:

@@ -218,7 +218,13 @@ jobs:
           set -euo pipefail
           mkdir -p "$HOME"
           node dist/cli.js fetch
-          cd "$HOME"   # outside the checkout, whose agent the daemon would pick
+          # An editable core finds cpp/build relative to its package, regardless
+          # of cwd. Install the consumer wheels in a fresh, isolated environment.
+          uv venv "$RUNNER_TEMP/consumer" --python "$(command -v python)"
+          uv pip install --python "$RUNNER_TEMP/consumer" \
+            "${GITHUB_WORKSPACE}[api,rag]" "$GITHUB_WORKSPACE/hub/agents/gaia/python"
+          export PATH="$RUNNER_TEMP/consumer/bin:$PATH"
+          cd "$HOME"
           trap 'gaia daemon stop' EXIT
           gaia daemon start
           gaia daemon start-agent gaia
@@ -227,6 +233,7 @@ jobs:
           from gaia.home import gaia_home
 
           assert fetch.chosen_flagship() == "gaiacpp", fetch.chosen_flagship()
+          assert not fetch.checkout_native_flagships(), "expected a non-editable install"
           binary = fetch.verified_native_flagship()
           assert binary == gaia_home() / "bin" / "gaiacpp", binary
           assert fetch.native_install_record(binary), "no install record"

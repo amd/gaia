@@ -21,6 +21,10 @@ bool validatesMissingInput(const std::string& code);
 // Short guidance beside the request. This never starts a command or changes permissions.
 std::string guidance(const std::string& request, bool canRun);
 
+// Give targeted feedback before the model runs or copies a changed script.
+// Only the proposed text is inspected, never loaded or run.
+std::optional<std::string> pythonEditNote(const std::string& request, const std::string& change);
+
 // Check only a named week-start column of a saved delimited table. Empty if
 // the user did not specify a boundary or the table cannot be read confidently.
 std::optional<std::string> weekStartMismatch(const std::string& request, const std::string& text);

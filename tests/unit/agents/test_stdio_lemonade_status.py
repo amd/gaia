@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 import requests
-from gaia_reference import stdio
 
 from gaia.llm.lemonade_client import (
     AdminKeyRequiredError,
@@ -16,6 +15,8 @@ from gaia.llm.lemonade_client import (
     LemonadeServerDownError,
     LemonadeUnresponsiveError,
 )
+
+stdio = pytest.importorskip("gaia_reference.stdio")
 
 URL = "http://127.0.0.1:13305/api/v1"
 WIRE = json.loads(

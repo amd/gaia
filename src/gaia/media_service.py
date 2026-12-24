@@ -128,7 +128,7 @@ class Decoder:
         if not path.is_absolute() or not path.is_file() or path.is_symlink():
             raise ValueError("Expected a local recording at an absolute path")
         count = params.get("speakers", 1)
-        if type(count) is not int or count < 0:
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             raise ValueError("Expected a nonnegative speaker count")
         if count != 1:
             from gaia.audio import diarize

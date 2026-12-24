@@ -40,6 +40,14 @@ _SCRIPT = [
         "then": "Greeting turn finished.",
         "echo_results": True,
     },
+    {
+        "when": "draw a greeting",
+        "tool_calls": _call(
+            "generate_image", prompt="A blue tulip", output_path="{work}/flower.png"
+        ),
+        "then": "Drawing turn finished.",
+        "echo_results": True,
+    },
     {"when": "say hello", "then": "Hello from the scripted model."},
     {
         "when": "write the report",
@@ -173,7 +181,7 @@ def _stop_daemon():
 
 
 @pytest.fixture
-def chat(tmp_path, binary, monkeypatch):
+def chat(tmp_path, binary, monkeypatch, request):
     """GAIA set up with gaiacpp as its agent, and a Slack conversation with it."""
     home, work, logs = (tmp_path / name for name in ("home", "work", "logs"))
     gaia_home = home / ".gaia"
@@ -184,6 +192,7 @@ def chat(tmp_path, binary, monkeypatch):
         "USERPROFILE": home,
         "GAIA_HOME": gaia_home,
         "GAIA_CONFIG_DIR": gaia_home,
+        "GAIA_CONFIG_FILE": gaia_home / "config.json",
         "GAIA_DAEMON_HOME": gaia_home,
         "GAIA_GAIACPP_PATH": binary,
         "GAIA_MEMORY_DISABLED": "1",
@@ -192,6 +201,12 @@ def chat(tmp_path, binary, monkeypatch):
         monkeypatch.setenv(name, str(value))
     for name in ("LEMONADE_API_KEY", "GAIA_AUTO_APPROVE_TOOLS", "GAIA_ALLOWED_PATHS"):
         monkeypatch.delenv(name, raising=False)
+    # Gemma's compact tier withholds image generation. Exercise the full
+    # tool list only for the explicitly requested drawing.
+    if getattr(request, "param", "") == "image":
+        monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
+    else:
+        monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
     settings = gaia_home / "config.json"
     settings.write_text(
         json.dumps({"flagship_agent": "gaiacpp", "default_model": MODEL}), "utf-8"
@@ -223,6 +238,7 @@ def chat(tmp_path, binary, monkeypatch):
                 "--catalog",
                 "--model",
                 "kokoro-v1",
+                *("--model", "SDXL-Turbo"),
                 *("--model", MODEL),
             ],
             stdout=subprocess.DEVNULL,
@@ -319,19 +335,59 @@ def test_stop_ends_the_turn_and_a_cleared_chat_goes_on(chat):
     talk.wait_for("Hello from the scripted model.")
 
 
+_UPLOADS = [
+    (
+        "image",
+        "draw a greeting",
+        "Drawing turn finished.",
+        "flower.png",
+        b"\x89PNG\r\n\x1a\n",
+    )
+]
+if sys.platform in ("win32", "linux"):
+    _UPLOADS.append(
+        (
+            "speech",
+            "record my greeting",
+            "Greeting turn finished.",
+            "hello.wav",
+            b"RIFF",
+        )
+    )
+else:
+
+    def test_unsupported_speech_cannot_offer_an_upload(chat):
+        talk, work = chat
+        talk.say("record my greeting")
+        talk.wait_for("Greeting turn finished.")
+        talk.wait_for("Tool 'text_to_speech' not found")
+        assert "Allow sending the generated file" not in talk.web.said()
+        assert not (work / "hello.wav").exists()
+        assert talk.web.uploads == []
+
+
 @pytest.mark.parametrize("decision", [slack.ACTION_ALLOW, slack.ACTION_DENY])
-def test_speech_upload_needs_explicit_permission(chat, decision):
+@pytest.mark.parametrize(
+    "chat,request_text,finished,filename,signature",
+    _UPLOADS,
+    indirect=["chat"],
+    ids=[case[0] for case in _UPLOADS],
+)
+def test_media_upload_needs_explicit_permission(
+    chat, decision, request_text, finished, filename, signature
+):
     talk, work = chat
-    talk.say("record my greeting")
+    output = work / filename
+    talk.say(request_text)
     talk.wait_for("Allow sending the generated file")
     assert talk.web.uploads == []
     talk.press(decision)
-    talk.wait_for("Greeting turn finished.")
+    talk.wait_for(finished)
     if decision == slack.ACTION_ALLOW:
-        assert [Path(u["file"]) for u in talk.web.uploads] == [
-            work / "hello.wav"
-        ], talk.web.said()[-1400:]
-        assert (work / "hello.wav").read_bytes().startswith(b"RIFF")
+        assert [Path(u["file"]) for u in talk.web.uploads] == [output], talk.web.said()[
+            -1400:
+        ]
+        assert output.read_bytes().startswith(signature)
     else:
-        assert not (work / "hello.wav").exists()
+        assert not output.exists()
         assert talk.web.uploads == []

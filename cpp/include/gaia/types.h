@@ -109,7 +109,7 @@ private:
 };
 
 /// RFC 4648 standard-alphabet base64 encoder (with '=' padding).
-std::string base64Encode(const std::uint8_t* data, std::size_t size);
+GAIA_API std::string base64Encode(const std::uint8_t* data, std::size_t size);
 inline std::string base64Encode(const std::vector<std::uint8_t>& v) {
     return base64Encode(v.data(), v.size());
 }

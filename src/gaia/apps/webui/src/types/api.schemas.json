@@ -20760,7 +20760,7 @@
     "type": "object"
   },
   "WarmUpStatus": {
-    "description": "Whether a new chat's first turn will find its prompt already read.",
+    "description": "Whether a new chat's local model is ready for its first turn.",
     "properties": {
       "cached_tokens": {
         "anyOf": [

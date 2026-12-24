@@ -33,7 +33,7 @@ from gaia.daemon.sidecars.errors import (
     KIND_SERVICE_OUTDATED,
     KIND_SERVICE_UNREACHABLE,
 )
-from gaia.harnesses import PYTHON_HARNESS, Harness, harness
+from gaia.harnesses import Harness, harness
 from gaia.llm.failure_record import RECORD_ID_RE, record_note
 
 #: The last output the agent left before it died: the log tail a daemon start
@@ -76,7 +76,7 @@ def _agent_ran(detail: str) -> bool:
 
 
 def _chosen_program(agent_id: str) -> Optional[Harness]:
-    """The flagship's program when it isn't the full-featured Python one; else ``None``.
+    """The selected engine for the flagship, or ``None`` for a different agent.
 
     A terminal's pin wins over the saved choice, as it does when the daemon starts it.
     """
@@ -90,14 +90,13 @@ def _chosen_program(agent_id: str) -> Optional[Harness]:
     except SidecarError:
         # The start failure itself names the unreadable pin; this only names a program.
         pinned = None
-    name = pinned or fetch.saved_flagship()
-    return None if name == PYTHON_HARNESS else harness(name)
+    return harness(pinned or fetch.saved_flagship())
 
 
 #: The saved agent program is one this version can't run; retrying won't help.
 HARNESS_UNAVAILABLE_MESSAGE = (
-    "GAIA is set to use an agent program this version of GAIA can't run. "
-    "Run `gaia config set flagship_agent gaiacpp`, then send your message again."
+    "This version of GAIA can't run the selected agent. "
+    "Set flagship_agent to gaiacpp in your GAIA config.json file, then send your message again."
 )
 
 #: What to tell the user when the agent can't start for a reason of GAIA's own,

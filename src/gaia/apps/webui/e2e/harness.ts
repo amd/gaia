@@ -8,7 +8,7 @@
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, type WriteStream } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer, type Server } from 'node:net';
@@ -29,7 +29,7 @@ const JOURNEY_PYTHON = join(REPO, 'src', 'gaia', 'apps', 'webui', 'e2e', 'python
 const PYTHON = process.env.GAIA_E2E_PYTHON || 'python';
 const UI_DIST = process.env.GAIA_E2E_UI_DIST || resolve(HERE, '..', 'dist');
 const SCREENS = process.env.GAIA_E2E_SCREENS || join(HERE, 'test-results', 'screens');
-/** A built gaiacpp for the journeys that choose it; unset, those journeys cannot run. */
+/** A built gaiacpp for the journeys that verify native setup and chat. */
 export const GAIACPP = process.env.GAIA_E2E_GAIACPP || '';
 const START_TIMEOUT_MS = 120_000;
 /** How long one setup step may take. Real downloads on real hardware set GAIA_E2E_STEP_MINUTES. */
@@ -408,24 +408,13 @@ export class Journey {
     }
 
     /** The program the daemon runs as the GAIA agent, by its command line; null when none runs. */
-    agentProgram(): 'gaiapy' | 'gaiacpp' | null {
+    agentExecutable(): string | null {
         const sidecars = readJson(join(this.home, '.gaia', 'host', 'sidecars.json'));
         for (const entry of Array.isArray(sidecars) ? (sidecars as Array<{ agent_id?: string; pid?: number; argv?: string[] }>) : []) {
             if (entry.agent_id !== 'gaia' || typeof entry.pid !== 'number' || !alive(entry.pid)) continue;
-            return /(^|[\\/])gaiacpp(\.exe)?$/i.test(entry.argv?.[0] ?? '') ? 'gaiacpp' : 'gaiapy';
+            return entry.argv?.[0] ? realpathSync(entry.argv[0]) : null;
         }
         return null;
-    }
-
-    /** A stand-in gaiacpp that runs the real one where it cannot see GAIA's home. POSIX only. */
-    blindGaiacpp(): string {
-        const folder = join(this.root, 'blind');
-        mkdirSync(join(folder, 'home'), { recursive: true });
-        const wrapper = join(folder, 'gaiacpp');
-        const home = join(folder, 'home');
-        writeFileSync(wrapper, `#!/bin/sh\nHOME="${home}" GAIA_HOME="${join(home, '.gaia')}" exec "${resolve(GAIACPP)}" "$@"\n`);
-        chmodSync(wrapper, 0o755);
-        return wrapper;
     }
 
     /** The backend's and fake's logs, for a failure's report. */

@@ -18,7 +18,6 @@ from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, FastAPI, Query
 from fastapi.responses import StreamingResponse
-from gaiapy import __version__
 from gaiapy import _api_models as models
 from gaiapy import caller_auth
 from pydantic import Field, field_validator, model_validator
@@ -34,6 +33,25 @@ OPENAPI_DESCRIPTION = (
 
 
 class QueryRequest(models.QueryRequest):
+    model: Optional[str] = Field(
+        default=None, description="Model ID on the configured server for this turn."
+    )
+    provider: Optional[Literal["lemonade", "local"]] = Field(
+        default=None, description="Use the configured Lemonade backend."
+    )
+    vision_model: Optional[str] = Field(
+        default=None, min_length=1, description="Model ID for image analysis this turn."
+    )
+    vision_unavailable: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        description="Reason image analysis is unavailable, in place of vision_model.",
+    )
+    reasoning_effort: Optional[str] = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9_-]{0,31}$",
+        description="Model-specific effort such as low or high. Omit or send null to use the launch setting.",
+    )
     run_id: str = Field(
         pattern=r"^[A-Za-z0-9_.:-]{1,128}$",
         description="Unique run identifier. Use a UUID for compatibility with older clients.",
@@ -57,10 +75,67 @@ class QueryRequest(models.QueryRequest):
         return v
 
     @model_validator(mode="after")
-    def _no_persistent_allowlist(self):
+    def _per_turn_constraints(self):
+        if self.vision_model and self.vision_unavailable:
+            raise ValueError("send vision_model or vision_unavailable, not both")
         if self.allowed_tools and self.session_id:
             raise ValueError("allowed_tools applies only to one-shot requests")
         return self
+
+
+class QueryRespondRequest(models._Strict):
+    request_id: str = Field(min_length=1)
+    value: str = Field(
+        min_length=1,
+        max_length=8192,
+        pattern=r"\S",
+        description="Non-sensitive answer to the pending question, up to 8192 UTF-8 bytes.",
+    )
+
+
+class QueryFollowUpResponse(models.QueryFollowUpResponse):
+    tracks_taken: Literal[True]
+
+
+class Capabilities(models._Strict):
+    # New capabilities may be advertised independently of the contract version.
+    model_config = {"extra": "allow"}
+    one_shot_fields: List[str]
+    vision_model: bool
+    reasoning_effort: bool
+    ctx_size: bool
+    workspace_folders: bool
+    workspace_commands_ask: Optional[
+        Literal["blocked", "not_installed", "unsupported_os"]
+    ]
+    turns_complete: bool
+    end_session: bool
+
+
+class HarnessSettings(models._Strict):
+    memory: bool
+    web: bool
+    skills: bool
+    documents: bool
+    vision: bool
+    media: bool
+    max_helpers: Optional[int]
+    ctx_size: int
+
+
+class VersionInfo(models._Strict):
+    apiVersion: str
+    capabilities: Capabilities
+    harness_settings: HarnessSettings
+
+
+class ServerVersion(VersionInfo):
+    agentVersion: str
+
+
+class AgentVersion(VersionInfo):
+    version: str
+    agent: Literal["gaia"]
 
 
 class ToolDecisionRequest(models._Strict):
@@ -145,7 +220,11 @@ async def init() -> Dict[str, Any]:
 
 
 @router.get("/memory")
-async def memory(limit: int = Query(300, ge=1, le=1000)) -> Dict[str, Any]:
+async def memory(
+    limit: int = Query(300, ge=1, le=1000),
+    q: str = Query("", description="Keyword search"),
+    category: str = Query("", description="Only include this memory category"),
+) -> Dict[str, Any]:
     """The ``/memory`` view's snapshot, for the daemon transport."""
     raise RuntimeError("Schema only")
 
@@ -172,16 +251,16 @@ async def cancel_query(run_id: str) -> models.QueryCancelResponse:
 
 @router.post("/query/{run_id}/respond", response_model=models.QueryRespondResponse)
 async def respond_to_query(
-    run_id: str, body: models.QueryRespondRequest
+    run_id: str, body: QueryRespondRequest
 ) -> models.QueryRespondResponse:
     """Deliver a user's answer to a mid-run ``needs_input`` question."""
     raise RuntimeError("Schema only")
 
 
-@router.post("/query/{run_id}/followup", response_model=models.QueryFollowUpResponse)
+@router.post("/query/{run_id}/followup", response_model=QueryFollowUpResponse)
 async def followup_to_query(
     run_id: str, body: models.QueryFollowUpRequest
-) -> models.QueryFollowUpResponse:
+) -> QueryFollowUpResponse:
     """Hand a live run something the user typed after it started."""
     raise RuntimeError("Schema only")
 
@@ -269,10 +348,10 @@ def native_operations(source: str):
 
 def build_app():
     """Build the schema with no daemon, model, credentials or live handlers."""
-    version = native_version(NATIVE_SOURCE.read_text(encoding="utf-8"))
+    api_version = native_version(NATIVE_SOURCE.read_text(encoding="utf-8"))
     app = FastAPI(
         title=OPENAPI_TITLE,
-        version=version,
+        version=api_version,
         description=OPENAPI_DESCRIPTION,
         docs_url=None,
     )
@@ -282,12 +361,12 @@ def build_app():
         return {"status": "ok", "service": f"gaia-agent-{AGENT_ID}", "active_runs": 0}
 
     @app.get("/version", include_in_schema=True)
-    async def version() -> Dict[str, str]:
-        return {"apiVersion": version, "agentVersion": __version__}
+    async def version() -> ServerVersion:
+        raise RuntimeError("Schema only")
 
     @app.get(f"/v1/{AGENT_ID}/version", include_in_schema=True)
-    async def agent_version() -> Dict[str, str]:
-        return {"apiVersion": version, "version": __version__, "agent": AGENT_ID}
+    async def agent_version() -> AgentVersion:
+        raise RuntimeError("Schema only")
 
     app.include_router(router, prefix=f"/v1/{AGENT_ID}")
 

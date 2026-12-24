@@ -38,6 +38,9 @@ def home(tmp_path, monkeypatch):
     # Use a stable full profile for argv tests. The stand-in binary cannot
     # answer a --help probe on machines that auto-select a smaller profile.
     monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("GAIA_CONFIG_FILE", str(gaia_home / "config.json"))
+    monkeypatch.setattr("gaia.config.GAIA_CONFIG_DIR", gaia_home)
     monkeypatch.setattr("gaia.config.GAIA_CONFIG_FILE", gaia_home / "config.json")
     monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
     monkeypatch.delenv("GAIA_MODEL_ID", raising=False)
@@ -1099,8 +1102,8 @@ def test_base_url_wins_over_the_other_ways_to_name_a_server(
     server.assert_called_once()
 
 
-def _gaiacpp_switches():
-    """Every ``--switch`` gaiacpp's argument loop reads, and whether it takes a value."""
+def _gaiacpp_switches(*, include_short=False):
+    """Switches in gaiacpp's argument loop and whether they take a value."""
     source = Path(__file__).resolve().parents[2] / "cpp/agents/gaiacpp/main.cpp"
     text = source.read_text(encoding="utf-8")
     start = text.index("Cli parseArgs(int argc, char** argv) {")
@@ -1115,10 +1118,20 @@ def _gaiacpp_switches():
         if branch.strip() == "||":
             continue
         for name in group:
-            if name.startswith("--") and name != "--":
+            if name != "--" and (include_short or name.startswith("--")):
                 switches[name] = "need(i, a)" in branch
         group = []
     return switches
+
+
+def test_launch_settings_skip_the_same_operands_as_the_native_parser():
+    from gaia.daemon.sidecars import native_launch
+
+    switches = _gaiacpp_switches(include_short=True)
+    assert switches["-m"] and switches["--append-system-prompt"]
+    assert native_launch._TAKES_VALUE == {
+        name for name, takes_value in switches.items() if takes_value
+    }
 
 
 def test_every_gaiacpp_switch_is_gaias_passed_on_or_left_out_on_purpose():

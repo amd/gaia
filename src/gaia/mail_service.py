@@ -25,6 +25,7 @@ READS = frozenset(
 class MailService(EmailToolsMixin):
     def __init__(self):
         self.config = SimpleNamespace(surface="cli")
+        self._turn_seq = 0
         self._tools = {}
         self.register_email_tools(registry=self._tools)
 

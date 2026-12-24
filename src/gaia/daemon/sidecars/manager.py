@@ -728,6 +728,10 @@ class AgentSidecarManager:
             self._atexit_registered = True
 
     def _binary_reads_keychain_file(self) -> bool:
+        # gaiacpp only deletes credentials supplied by older daemons. Its
+        # version must never be compared with the Python agent's cutoff.
+        if self.program == fetch.NATIVE_FLAGSHIP:
+            return False
         minimum = self.spec.keychain_file_min_version
         # Dev mode runs ``uvicorn server:app``, which never reaches entry.main()
         # to read and delete the file. Its interpreter doesn't change on update.
