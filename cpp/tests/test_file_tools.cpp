@@ -1644,6 +1644,34 @@ TEST_F(FileToolsHardeningTest, FileEdit_WhitespaceMismatchIsNamed) {
               std::string::npos);
 }
 
+TEST_F(FileToolsHardeningTest, FileEdit_IdentifiesWrongBlankLineCountsWithoutFuzzyWriting) {
+    const auto edit = FileIOTools::fileEdit();
+    const std::string before = "start\r\n\r\n\r\nmiddle\r\nend\r\n";
+    const auto path = writeFile("parts.txt", before);
+    const auto attempt = [&](const std::string& old) {
+        return edit.callback({{"path", path}, {"old_string", old}, {"new_string", "updated"}});
+    };
+    const auto missed = attempt("start\n\nmiddle\n\nend");
+    const auto message = missed.at("error").get<std::string>();
+    EXPECT_NE(message.find("line 3 of old_string use 3 consecutive line breaks"), std::string::npos);
+    EXPECT_NE(message.find("line 5 of old_string use 1 line break"), std::string::npos);
+    EXPECT_EQ(missed.at("replacements"), 0);
+    EXPECT_EQ(readFile(path), before);
+    EXPECT_EQ(attempt("start\n    middle\nend").dump().find("blank line counts"), std::string::npos);
+    EXPECT_EQ(attempt("start\n\n\nmiddle\nend").at("replacements"), 1);
+    EXPECT_EQ(readFile(path), "updated\r\n");
+}
+
+TEST_F(FileToolsHardeningTest, FileEdit_DoesNotGuessBlankLinesFromAnAmbiguousAnchor) {
+    const std::string before = "start\n\nend\nstart\n\n\nend\n";
+    const auto path = writeFile("blocks.txt", before);
+    const auto missed = FileIOTools::fileEdit().callback(
+        {{"path", path}, {"old_string", "start\nend"}, {"new_string", "updated"}});
+    EXPECT_TRUE(missed.contains("error"));
+    EXPECT_EQ(missed.dump().find("blank line counts"), std::string::npos);
+    EXPECT_EQ(readFile(path), before);
+}
+
 TEST_F(FileToolsHardeningTest, FileWrite_RecreatesADeletedFile) {
     // Read, then the file goes away (git checkout, rm, a build clean). Writing
     // it again is a create, not a conflict — a leftover anchor must not block

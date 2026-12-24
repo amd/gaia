@@ -280,6 +280,39 @@ std::string collapseWhitespace(const std::string& s) {
     return out;
 }
 
+/// Diagnose changed runs of blank lines only. Never use this comparison to
+/// choose a replacement site. Require a unique starting line and otherwise
+/// identical text, including indentation, before suggesting line counts.
+std::string blankLineHint(const std::string& text, const std::string& needle) {
+    const size_t first = needle.find('\n');
+    if (!first || first == std::string::npos || needle.back() == '\n' || needle.size() > 4096 ||
+        text.size() > 1024 * 1024) return {};
+    const auto anchor = needle.substr(0, first + 1);
+    const auto start = text.find(anchor);
+    if (start == std::string::npos || text.find(anchor, start + 1) != std::string::npos) return {};
+
+    std::string hint;
+    size_t i = first, j = start + first, line = 1;
+    while (i < needle.size()) {
+        if (j == text.size() || needle[i] != text[j]) return {};
+        if (needle[i] != '\n') {
+            ++i;
+            ++j;
+            continue;
+        }
+        const auto a = i, b = j;
+        while (i < needle.size() && needle[i] == '\n') ++i;
+        while (j < text.size() && text[j] == '\n') ++j;
+        line += i - a;
+        if (i - a != j - b) {
+            if (hint.size() > 320) return {};
+            hint += " Before line " + std::to_string(line) + " of old_string use " +
+                    std::to_string(j - b) + (j - b == 1 ? " line break." : " consecutive line breaks.");
+        }
+    }
+    return hint;
+}
+
 /// A file in the same folder whose name is within two edits of the missing one, or "".
 std::string nearNamedFile(const std::string& path) {
     std::error_code ec;
@@ -2228,9 +2261,14 @@ json FileIOTools::doFileEdit(const json& args) {
             std::string hint;
             if (collapseWhitespace(content).find(collapseWhitespace(oldLf)) !=
                 std::string::npos) {
-                hint = " A whitespace-insensitive match does exist, so the "
-                       "indentation, tabs-vs-spaces, or line endings in "
-                       "old_string differ from the file. Use a smaller unique edit instead of replacing the whole file.";
+                const auto blanks = blankLineHint(shown, oldLf);
+                hint = " A whitespace-insensitive match does exist.";
+                if (!blanks.empty()) {
+                    hint += " Only the blank line counts differ." + blanks;
+                } else {
+                    hint += " Check indentation, tabs, spaces and line endings in old_string.";
+                }
+                hint += " Use a smaller unique edit instead of replacing the whole file.";
             }
             // A second layer of JSON escaping can turn a whole source
             // file into one line. Diagnose it, but never unescape edits:
