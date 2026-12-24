@@ -895,7 +895,7 @@ export interface AutomationOrigin {
  */
 export interface AwayRouteStatus {
   error_code?: string | null;
-  kind: "tailnet" | "relay";
+  kind: "tailnet";
   on: boolean;
   origin?: string | null;
 }
@@ -1607,7 +1607,7 @@ export interface DeviceChangeList {
  * One origin a paired device may reach this PC at.
  */
 export interface DeviceOrigin {
-  kind: "home" | "tailnet" | "relay";
+  kind: "home" | "tailnet";
   origin: string;
 }
 /**
