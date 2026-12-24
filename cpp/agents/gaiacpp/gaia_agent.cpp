@@ -5670,6 +5670,19 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
         R"(\b(?:web_fetch|web_search|browser_(?:open|browse|snapshot|click|type|scroll|find)|gaia\s+browser)"
         R"(|(?:these|those|the|each|top)\s+(?:web\s+)?(?:pages?|threads?|posts?|links?|urls?|sites?|articles?|results?))\b)",
         std::regex::icase);
+    // Directory names are often quoted, and a model may announce a first
+    // step in the gerund ("start by listing ..."). Require a concrete local
+    // target and a read, not an optional or conditional follow-up.
+    static const std::regex namedDirectory(
+        R"(\b(?:the|this|my|your)\s+[`'"]?[a-z0-9_./\\-]{1,96}[`'"]?\s+(?:directory|folder|repository)\b)",
+        std::regex::icase);
+    static const std::regex firstRead(
+        R"((?:^|[.!?\n])\s*(?:i will|i'll|i am going to|i'm going to|let me)\s+(?:(?:now|first|then)\s+)?)"
+        R"((?:start|begin|continue)\s+by\s+(?:reading|opening|looking|checking|searching|listing|inspecting|examining)\b)"
+        R"(((?:[^.!?\n]|\.(?!\s)){1,256})\.?\s*(?![\s\S]))", std::regex::icase);
+    static const std::regex later(
+        R"(\b(?:if|once|unless|after|tomorrow|later|when|approval|permission|authorized|next time)\b)",
+        std::regex::icase);
     const std::string plain = plainPunctuation(answer, "-");
     const std::string tail = plain.size() > 600 ? plain.substr(plain.size() - 600) : plain;
     std::smatch m;
@@ -5682,6 +5695,16 @@ std::optional<std::string> GaiaAgent::announcedStepNote(const std::string& answe
     if (!calls.empty() && std::regex_search(tail, m, prerequisite)) {
         return "You stopped before a local read you identified as necessary. If it is within the user's request "
                "and permitted, do that read and finish the requested work. If blocked, explain the blocker.";
+    }
+    if (!calls.empty() && std::regex_search(tail, m, firstRead)) {
+        const std::string target = m[1].str();
+        if (!std::regex_search(target, later) &&
+            (std::regex_search(target, namesFile) || std::regex_search(target, namesLocalScope) ||
+             std::regex_search(target, namedDirectory))) {
+            return "The local inspection you just announced has not happened. Use a read-only tool for that "
+                   "step now if permitted. Then finish the requested work and verify the result. If the "
+                   "inspection is blocked, explain why.";
+        }
     }
     // "I will read orders.csv." as the last line: the turn ends there, so the read never happens.
     static const std::regex announces(

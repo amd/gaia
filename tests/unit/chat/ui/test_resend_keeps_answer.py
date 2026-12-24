@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from gaia.agents.base import file_snapshots
 from gaia.agents.base.memory_store import MemoryStore
-from gaia.agents.registry import AgentRegistration
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui import spending
 from gaia.ui.database import ChatDatabase
@@ -316,7 +315,7 @@ def test_a_memory_that_cannot_be_written_is_tried_again(db, store):
 
 
 @pytest.fixture
-def client(tmp_path, store):
+def client(tmp_path, store, register_in_process_agent):
     app = create_app(db_path=str(tmp_path / "app.db"))
     with (
         patch.object(helpers, "_maybe_update_session_title", AsyncMock()),
@@ -325,18 +324,7 @@ def client(tmp_path, store):
     ):
         # These tests drive the same cached agent in both response modes.
         # The native flagship and its aliases only accept streamed turns.
-        helpers.get_agent_registry()._register(
-            AgentRegistration(
-                id=_TEST_AGENT,
-                name="Resend test",
-                description="",
-                source="installed",
-                conversation_starters=[],
-                factory=lambda **kw: pytest.fail("expected a cached agent"),
-                agent_dir=None,
-                models=[],
-            )
-        )
+        register_in_process_agent(_TEST_AGENT)
         yield client
 
 

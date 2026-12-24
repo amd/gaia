@@ -483,8 +483,9 @@ class TestChatAgentGoesThroughTheRegistry:
         registry.create_agent.assert_not_called()
 
     @pytest.mark.parametrize("agent_type", ["gaia", "chat"])
+    @pytest.mark.parametrize("installed_at_startup", [True, False])
     def test_omitting_the_native_id_still_refuses_before_saving(
-        self, agent_type, monkeypatch
+        self, agent_type, installed_at_startup, monkeypatch
     ):
         from gaia.agents.registry import AgentRegistry
         from gaia.ui import _chat_helpers as chat
@@ -494,9 +495,19 @@ class TestChatAgentGoesThroughTheRegistry:
         db = client.app.state.db
         sid = db.create_session(agent_type=agent_type, title="New Task")["id"]
         registry = AgentRegistry()
-        registry.register_sidecar("gaia", "GAIA", [])
+        if installed_at_startup:
+            registry.register_sidecar("gaia", "GAIA", [])
+        else:
+            # First-run setup can install GAIA after the server has started.
+            monkeypatch.setattr(
+                registry,
+                "refresh_installed",
+                lambda: registry.register_sidecar("gaia", "GAIA", []),
+            )
         monkeypatch.setattr(chat, "_agent_registry", registry)
-        with patch("gaia.ui.server._get_chat_response") as reply:
+        with patch(
+            "gaia.ui.server._get_chat_response", return_value="unexpected"
+        ) as reply:
             response = client.post(
                 "/api/chat/send",
                 json={"session_id": sid, "message": "hello", "stream": False},

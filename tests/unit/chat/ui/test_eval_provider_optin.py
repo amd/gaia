@@ -242,7 +242,7 @@ def test_registry_receives_no_claude_kwargs_by_default(monkeypatch):
     [
         ("claude", "claude-haiku-4-5", "--use-claude"),
         ("claude", None, _EVAL_CLAUDE_MODEL_ENV),
-        ("unknown", None, "Valid values: claude"),
+        ("misplaced-private-value", None, "Set it to claude"),
     ],
 )
 def test_native_chat_refuses_an_unsupported_eval_provider_before_saving(
@@ -276,6 +276,7 @@ def test_native_chat_refuses_an_unsupported_eval_provider_before_saving(
     assert response.status_code == 400
     detail = response.json()["detail"]
     assert _EVAL_PROVIDER_ENV in detail and reason in detail
+    assert "misplaced-private-value" not in detail
     assert db.get_messages(sid) == []
     assert db.turns_in_progress() == []
     load.assert_not_called()

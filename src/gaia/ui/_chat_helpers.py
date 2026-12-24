@@ -255,10 +255,14 @@ def refuse_unstreamed_sidecar_chat(
     anything, so a refused turn leaves no message behind.
     """
     if not agent_type:
-        # Non-UI clients can omit the id. Honor a registered session agent
-        # before saving anything. A missing installation gets its own error
-        # when dispatch refreshes the registry.
-        if not stored or _agent_registry is None or not _agent_registry.get(stored):
+        # Setup can install the session's agent after startup. Resolve it
+        # exactly as dispatch will, before saving a turn it can't serve.
+        if (
+            not stored
+            or _agent_registry is None
+            or profile_for(stored) is None
+            or _agent_type_unknown(stored, _agent_registry)
+        ):
             return
         agent_type = stored
     if not _should_relay_to_sidecar(agent_type, _agent_registry):
@@ -1619,11 +1623,11 @@ def _eval_provider_kwargs() -> dict:
     if not provider:
         return {}
     if provider not in _VALID_EVAL_PROVIDERS:
+        # This diagnostic also reaches API clients. Do not echo an arbitrary
+        # value from the server's environment.
         raise ValueError(
-            f"{_EVAL_PROVIDER_ENV}={provider!r} is not a supported eval agent "
-            f"provider. Valid values: {', '.join(_VALID_EVAL_PROVIDERS)} (or unset "
-            "the variable for the default Lemonade backend). Refusing to guess a "
-            "backend."
+            f"Invalid {_EVAL_PROVIDER_ENV}. Set it to {', '.join(_VALID_EVAL_PROVIDERS)} "
+            "for a compatible agent, or unset it to use the configured server."
         )
     claude_model = os.environ.get(_EVAL_CLAUDE_MODEL_ENV, "").strip()
     if not claude_model:

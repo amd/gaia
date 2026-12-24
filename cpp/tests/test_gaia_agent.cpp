@@ -4999,6 +4999,37 @@ TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
         "I found two policies. To answer I need to check their content. Which policy should I check?", listed));
 }
 
+TEST(GaiaAgentTest, AFirstReadAnnouncedAfterATestFailureIsStillPending) {
+    const std::vector<GaiaAgent::CallSeen> ran = {
+        {"bash_execute", {{"command", "python -m pytest -q"}}, "one failed", false}};
+    const auto pending = [&](const std::string& text) { return GaiaAgent::handBackNote(text, ran).has_value(); };
+    EXPECT_TRUE(pending("A test failed. I will start by listing the files in the `src` directory."));
+    EXPECT_TRUE(pending("I'll begin by inspecting parser.py."));
+    EXPECT_TRUE(pending("Let me continue by examining the current working directory."));
+    EXPECT_FALSE(pending("I will start by deleting files in the src directory."));
+    EXPECT_FALSE(pending("I'll start by reading parser.py once you authorize it."));
+    EXPECT_FALSE(pending("If you approve, I will start by reading parser.py."));
+    EXPECT_FALSE(pending("I will start by listing the files in the `src` directory. The fix passed."));
+    EXPECT_FALSE(pending("I'll begin by inspecting the proposal."));
+    EXPECT_FALSE(GaiaAgent::handBackNote("I will start by reading parser.py.", {}));
+}
+
+TEST(GaiaAgentTest, AnAnnouncedReadContinuesTheTurnWithFinalCheckOff) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    writeText(w.path / "details.txt", "The shipment number is 827.");
+    mock.pushResponse(toolCallResponse("file_search", {{"pattern", "*.txt"}, {"path", w.path.u8string()}}));
+    mock.pushResponse(answer("I will start by reading details.txt."));
+    mock.pushResponse(toolCallResponse("file_read", {{"path", (w.path / "details.txt").u8string()}}));
+    mock.pushResponse(answer("The shipment number is 827."));
+    auto cfg = cfgFor(mock);
+    cfg.finalCheck = false;
+    GaiaAgent agent(cfg, optionsFor(w));
+    const auto result = agent.processQuery("Look in the text files for the shipment number.");
+    EXPECT_EQ(result["result"], "The shipment number is 827.") << result.dump();
+    EXPECT_EQ(mock.receivedBodies().size(), 4u);
+}
+
 TEST(GaiaAgentTest, AnAdmissionThatStartsWithTheFileNameCounts) {
     const auto none = [](const std::string&) { return false; };
     const std::string ask = "read todo.txt and write a summary to summary.md";
