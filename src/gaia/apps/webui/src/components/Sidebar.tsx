@@ -939,6 +939,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     <button
                         type="button"
                         className={`sb-icon-btn${showNotifications ? ' is-active' : ''}`}
+                        data-notification-bell
                         onClick={() => setShowNotifications(!showNotifications)}
                         aria-label={unread > 0 ? t('sidebar.notificationsUnread', { n: unread }) : t('sidebar.notifications')}
                         aria-expanded={showNotifications}

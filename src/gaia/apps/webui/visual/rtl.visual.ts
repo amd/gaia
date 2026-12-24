@@ -768,6 +768,26 @@ for (const locale of ['en', 'ar']) {
         expect(await audit(page)).toEqual([]);
     });
 
+    test(`an open skill list follows the message box when something loads above it (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 420 });
+        const skills = Array.from({ length: 24 }, (_, i) => ({ ...SKILL_LIST[0], name: `skill-${String(i).padStart(2, '0')}` }));
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
+            route.fulfill({ json: { skills, invalid: {} } })));
+        await page.locator('.new-chat textarea').first().fill('/');
+        const menu = page.locator('.skill-menu');
+        await expect(menu.getByRole('option')).toHaveCount(24);
+        const composer = page.locator('.new-chat .composer');
+        const before = (await composer.boundingBox())!.y;
+        await page.evaluate(() => {
+            const late = document.createElement('div');
+            late.style.height = '60px';
+            document.querySelector('.new-chat-inner')!.prepend(late);
+        });
+        await expect.poll(async () => (await composer.boundingBox())!.y, 'the message box did not move').toBeGreaterThan(before + 5);
+        await expect.poll(async () => { const m = (await menu.boundingBox())!; return m.y + m.height; }, 'the list runs off the bottom of the window').toBeLessThanOrEqual(420);
+        await expect.poll(async () => (await menu.boundingBox())!.y, 'the list runs off the top of the window').toBeGreaterThanOrEqual(0);
+    });
+
     for (const [width, height] of [[1280, 800], [390, 844], [1280, 420]]) {
         test(`a long skill list stays inside a ${width}x${height} window (${locale})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
@@ -8422,7 +8442,7 @@ const LOCAL_STATUS = {
 
 const POPOVER_STATES: Array<[string, Record<string, unknown>]> = [
     ['local', LOCAL_STATUS],
-    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
+    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash-1214', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
 ];
 
 for (const locale of ['ar', 'en']) {
@@ -8510,7 +8530,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-const FLASH = 'fireworks.deepseek-v4p1-flash';
+const FLASH = 'fireworks.deepseek-v4p1-flash-1214';
 
 /** The answer chat on DeepSeek on Fireworks, with three priced answers and a stopped one. */
 async function withCloudSpending(page: Page): Promise<void> {
@@ -11702,6 +11722,7 @@ for (const locale of ['ar', 'en']) {
         await expect(page.locator('.perm-card-title')).toBeVisible();
         await bell.click();
         await expect(panel.locator('.notification-item')).toHaveCount(3);
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
         // Anchored to the bell (#7416): it opens beside it, not across the window.
         const b = (await bell.boundingBox())!;
         const p = (await panel.boundingBox())!;
@@ -11954,7 +11975,7 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']]
         const counted = {
             ...MEASURED_CONTEXT, window: 200000, history: 98000, other: 9000, used: 142000, estimated_used: 133000,
             at_risk: [], at_risk_tokens: 0, history_budget: 0, history_used: 0,
-            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash', prompt_tokens: 141000, completion_tokens: 1000 },
+            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash-1214', prompt_tokens: 141000, completion_tokens: 1000 },
         };
         await open(page, `#${ANSWER_SESSION}`, locale, (p) =>
             p.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: counted })), theme);
@@ -13818,6 +13839,20 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `restore-warning-dismissed-${locale}`);
     });
 
+    test(`a model moved off one its provider is retiring says so (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'fireworks', model: 'fireworks.deepseek-v4p1-flash-1214', label: 'deepseek-v4p1-flash-1214 · Fireworks AI', remote: true, is_default: false,
+                restore: { status: 'restored', message: null, moved_from: 'deepseek-v4p1-flash', moved_to: 'deepseek-v4p1-flash-1214' },
+            } })));
+        const notice = page.locator('.app-notice').filter({ hasText: 'deepseek-v4p1-flash-1214' });
+        await expect(notice).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `retired-model-${locale}`);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+    });
+
     // A cloud model whose provider was removed once read "Local" everywhere, and "Not downloaded" in Settings.
     for (const known of [true, false]) test(`a cloud model that is gone is never called local (${known ? 'provider known' : 'not found'}, ${locale})`, async ({ page }) => {
         const id = 'venice.deepseek-v4-1-flash';
@@ -13857,6 +13892,45 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `lost-model-settings-${known ? 'known' : 'unknown'}-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.model-in-use', 'bdi')).toEqual([]);
+    });
+
+    // Beside a side panel, "Pick a model" and the X once dropped to a second row, away from "Reconnect".
+    for (const theme of ['light', 'dark'] as const) test(`the lost-model notice keeps its actions together and its X in the corner (${locale}, ${theme})`, async ({ page }) => {
+        const provider_name = 'Openrouter';
+        const name = 'qwen-test-model';
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withPanelOpen(p);
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: `openrouter.${name}`, display_name: name, label: name, remote: true, is_default: false, downloaded: null,
+                provider_name, place: 'cloud', inference_remote: true,
+                lost: { reason_code: 'provider_gone', message: 'Openrouter is gone.', name, provider_name },
+                restore: { status: 'none', message: null },
+            } }));
+        }, theme);
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice.getByRole('button')).toHaveCount(3);
+        for (const width of [1400, 1200, 1000, 900, 800, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await nextFrames(page);
+            await shot(page, `lost-model-notice-${width}-${locale}-${theme}`);
+            const m = await notice.evaluate((el) => {
+                const rtl = getComputedStyle(el).direction === 'rtl';
+                const box = el.getBoundingClientRect();
+                const [first, second, close] = [...el.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+                return {
+                    together: Math.abs(first.top - second.top) < 2
+                        || Math.abs(rtl ? first.right - second.right : first.left - second.left) < 2,
+                    closeFromTop: close.top - box.top,
+                    closeFromEnd: rtl ? close.left - box.left : box.right - close.right,
+                    clear: [first, second].every((b) => (rtl ? b.left >= close.right : b.right <= close.left)),
+                };
+            });
+            expect.soft(m.together, `the two actions share a row, or a column when too wide, at ${width}px`).toBe(true);
+            expect.soft(m.closeFromTop, `the X is at the top at ${width}px`).toBeLessThan(14);
+            expect.soft(m.closeFromEnd, `the X is at the end at ${width}px`).toBeLessThan(16);
+            expect.soft(m.clear, `the X is clear of the actions at ${width}px`).toBe(true);
+        }
     });
 
     // A config error has no model to blame; the framing translates, the detail stays (#9189).
@@ -15095,5 +15169,17 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.sb-location')).toHaveAttribute('title', /amd\.DeepSeek-V4\.1-Flash/);
         expect(await audit(page)).toEqual([]);
         await shot(page, `footer-long-model-${locale}`);
+        // A name on several lines raises the bell; its panel must stay clear of it.
+        await name.evaluate((el) => { el.textContent = 'DeepSeek-V4.1-Flash-Instruct-Preview-1214-Extended'; });
+        await page.locator('.sb-bottom-actions .sb-icon-btn').first().click();
+        const panel = page.locator('.notification-center');
+        await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+        const bell = (await page.locator('.sb-bottom-actions .sb-icon-btn').first().boundingBox())!;
+        const box = (await panel.boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the bell').toBeLessThanOrEqual(bell.y);
+        const label = (await page.locator('.sb-location').boundingBox())!;
+        expect(box.y + box.height, 'the panel covers the model name').toBeLessThanOrEqual(label.y);
+        expect(box.y, 'the panel runs off the top').toBeGreaterThanOrEqual(0);
+        await shot(page, `footer-long-model-panel-${locale}`);
     });
 }

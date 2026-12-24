@@ -455,6 +455,19 @@ TEST_F(GaiaSetup, ModelIsLastModelThenDefaultModelThenGemma) {
     EXPECT_EQ(resolveGaiaModel(), "fireworks.glm-5p3-flash");
 }
 
+TEST_F(GaiaSetup, ARetiredSavedModelRunsItsReplacement) {
+    for (const char* saved :
+         {"fireworks.deepseek-v4p1-flash", "fireworks.accounts/fireworks/models/deepseek-v4p1-flash"}) {
+        writeConfig({{"last_model", saved}});
+        EXPECT_EQ(resolveGaiaModel(), "fireworks.deepseek-v4p1-flash-1214") << saved;
+        EXPECT_EQ(resolveFireworksModel(), "accounts/fireworks/models/deepseek-v4p1-flash-1214") << saved;
+    }
+    writeConfig({{"last_model", "hybrid"}, {"hybrid_cheap_model", "fireworks.deepseek-v4p1-flash"}});
+    EXPECT_EQ(resolveGaiaModel(), "fireworks.deepseek-v4p1-flash-1214");
+    writeConfig({{"last_model", "amd.DeepSeek-V4.1-Flash"}});
+    EXPECT_EQ(resolveGaiaModel(), "amd.DeepSeek-V4.1-Flash") << "the gateway's own copy stays";
+}
+
 TEST_F(GaiaSetup, FireworksIdsMapToFireworksOwn) {
     EXPECT_EQ(fireworksModelId("fireworks.deepseek-v4p1-flash"), "accounts/fireworks/models/deepseek-v4p1-flash");
     EXPECT_EQ(fireworksModelId("fireworks.accounts/fireworks/models/glm-5p3-flash"),

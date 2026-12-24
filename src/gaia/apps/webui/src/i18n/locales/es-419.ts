@@ -4530,6 +4530,7 @@ const messages: Messages = {
     'banner.download.progress': 'Progreso de la descarga',
     'banner.download.starting': 'Iniciando la descarga…',
     'banner.download.downloading': 'Descargando…',
+    'model.retired.moved': "Fireworks va a retirar {from}, así que GAIA ahora usa su reemplazo, {to}.",
     'model.lost.provider_gone': "{provider} ya no está conectado, así que {name} no se puede ejecutar. Vuelve a conectar {provider} o elige otro modelo.",
     'model.lost.provider_gone_local_only': "{provider} ya no está conectado, así que {name} no se puede ejecutar, y Solo local está activado. Elige un modelo de esta PC.",
     'model.lost.not_offered': "{provider} ya no ofrece {name}. Elige otro modelo.",
