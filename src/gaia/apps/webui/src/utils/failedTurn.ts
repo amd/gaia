@@ -4,6 +4,7 @@
 import type { MessageKey } from '../i18n/registry';
 import type { Translate } from '../i18n/useT';
 import type { SettingsSection } from '../stores/chatStore';
+import { diskFullRef, localizeDiskFull } from './diskFull.core';
 
 /** What a failed turn's card is headed with. */
 export type FailedTurnKind = 'modelUnavailable' | 'modelLoad' | 'context' | 'memoryDamaged' | 'unknown';
@@ -88,8 +89,9 @@ export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
     ["Voice mode needs the Full-featured agent: Fast and light doesn't give spoken replies yet. Switch to Full-featured in Settings › Models › Agent, then try again.", 'server.voiceNeedsFullFeatured'], // english: matched against the backend's text
 ];
 
-/** *text* in the app's language when it is only the backend's outage sentences, else as written. */
+/** *text* in the app's language when it is only the backend's outage sentences or names a full disk, else as written. */
 export function serverMessageText(t: Translate, text: string): string {
+    if (diskFullRef(text)) return localizeDiskFull(t, text);
     const said: string[] = [];
     let rest = text.trim();
     while (rest) {

@@ -142,6 +142,8 @@ export interface StreamEvent {
     documents_added?: Document[];
     /** Notices explaining files that were kept or could not be added (done events). */
     library_notices?: string[];
+    /** Why the reply couldn't be saved; it then has no `message_id` (for done events). */
+    not_saved?: string;
     /** MCP server statuses (for mcp_status events). */
     servers?: MCPServerStatus[];
     /** Structured command output (for tool_result of run_shell_command). */

@@ -11,7 +11,6 @@ import (
 
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -32,6 +31,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/theme"
 	"github.com/amd/gaia/tui/internal/voice"
+	"github.com/amd/gaia/tui/third_party/textarea"
 )
 
 // eventMsg and doneMsg carry the channel they came from. Bubble Tea cannot
@@ -609,7 +609,7 @@ func NewChatModel(c client.AgentClient, agentName string, initialQuery string) C
 	ti := textarea.New()
 	ti.Placeholder = "Ask anything — Enter to send, Alt+Enter for a new line"
 	ti.Focus()
-	ti.CharLimit = 4096
+	ti.CharLimit = 0 // a message is never cut
 	ti.SetHeight(1)
 	ti.ShowLineNumbers = false
 	// The default "┃ " prompt sits beside the block cursor and reads as a second one.
@@ -1154,11 +1154,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// composer must not stay hostage to a cancel that will never see its
 		// happy-path settlement message (the guards in handleKey key off
 		// this alongside m.streaming).
+		m.keepUnfinishedTurn()
 		m.settleTurn()
-		m.question = nil
-		m.confirmation = nil
 		m.err = msg.err
-		m.commitWork()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(msg.err.Error()),
@@ -2562,7 +2560,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		return m, waitForEvent(m.events)
 
 	case event.AgentErrorEvent:
-		m.commitWork()
+		m.keepUnfinishedTurn()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(e.Content),
@@ -2574,7 +2572,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case event.ErrorEvent:
-		m.commitWork()
+		m.keepUnfinishedTurn()
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: sanitizeErrorText(e.Content),
@@ -2598,9 +2596,19 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 	return m, waitForEvent(m.events)
 }
 
+// keepUnfinishedTurn commits what a failed turn had already shown — its steps
+// and the text streamed so far — and closes any prompt it left open.
+func (m *ChatModel) keepUnfinishedTurn() {
+	m.resolveConfirmationOnTurnEnd()
+	m.question = nil
+	m.commitWork()
+	m.flushBuffer()
+}
+
 func (m *ChatModel) flushBuffer() {
-	content := m.buffer
-	if content == "" {
+	content := withoutThinking(m.buffer)
+	if strings.TrimSpace(content) == "" {
+		m.buffer = ""
 		return
 	}
 	rendered := components.RenderMarkdown(content)
@@ -3143,7 +3151,12 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		indent := strings.Repeat(" ", displayWidth(prefix))
 		body := msg.Content
 		if m.width > 0 {
-			body = components.WrapText(body, m.answerWidth()-displayWidth(prefix))
+			// Cached: every redraw comes through here, and a pasted log is long.
+			if wrap := m.answerWidth() - displayWidth(prefix); msg.renderedWrap != wrap {
+				msg.Rendered = components.WrapText(body, wrap)
+				msg.renderedWrap = wrap
+			}
+			body = msg.Rendered
 		}
 		return userStyle.Render(prefix + strings.ReplaceAll(body, "\n", "\n"+indent))
 
