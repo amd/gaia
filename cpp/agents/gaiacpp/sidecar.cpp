@@ -29,6 +29,7 @@
 #include <gaia/console.h>
 #include <gaia/context_load.h>
 #include <gaia/document_index.h>
+#include <gaia/file_changes.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
 #include <gaia/json_event_handler.h>
@@ -2094,6 +2095,18 @@ private:
         }
         const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
         if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        std::shared_ptr<TurnRecorder> changes;
+        if (undoRequested) {
+            const std::string turnId = body["changes_turn_id"].get<std::string>();
+            if (!TurnRecorder::validTurnId(turnId)) {
+                throw BadRequest(422, "changes_turn_id must be 14 digits, a dash and 8 hex digits");
+            }
+            try {
+                changes = std::make_shared<TurnRecorder>(sid, turnId);
+            } catch (const FileChangeError& e) {
+                throw BadRequest(422, e.what());
+            }
+        }
         if (turnsComplete && (!hasTurns || sid.empty())) {
             throw BadRequest(422, "turns_complete needs turns and session_id: the agent keeps a chat's summary "
                                   "with its session");
@@ -2285,7 +2298,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, hasTurns, turnsComplete, workdir]() mutable {
+                     reasoning, hasTurns, turnsComplete, workdir, changes]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2569,6 +2582,7 @@ private:
                         }
                     }
                 } clearFollowupHook{*run, liveAgent};
+                liveAgent->toolRegistry().setChangeRecorder(changes);
                 json r = s->agent->processQuery(text, maxSteps);
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
@@ -2675,6 +2689,16 @@ private:
             } catch (...) {
                 // Anything else would end the process and every other chat with it.
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
+            }
+            // Before the terminal event: the host reads the record once the turn has ended.
+            if (changes) {
+                if (s->agent) s->agent->toolRegistry().setChangeRecorder(nullptr);
+                try {
+                    changes->finish();
+                } catch (const std::exception& e) {
+                    run->push({{"type", "status"},
+                               {"message", std::string("Undo may not work for this turn: ") + e.what()}});
+                }
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
             if (!routedModel.empty() && terminal.value("type", "") == "final") {

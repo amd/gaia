@@ -590,9 +590,7 @@ The daemon's agent takes its model and server from GAIA, so from the settings fi
 
 `--native-tools auto|always|never` on the daemon's command line chooses the tool protocol for every chat and turn; any other value stops the launch with a usage error. `always` sends OpenAI `tools` and parses the reply's native `tool_calls` even when GAIA's model table, the server's metadata and `/props` don't recognize the model; `never` keeps the text JSON protocol; `auto` asks those sources. Without the flag the old choice stands: `fireworks.*` uses `always`, every other model `auto`. The settings file's `nativeToolCalls` is not read in the daemon. With `GAIA_RESEND_REASONING=1` the daemon sends a reply's `reasoning_content` back with its `tool_calls` for the rest of the turn, as `-p` does by default.
 
-One thing answers the way an older flagship would, and the UI copes with it:
-
-- Undo isn't offered, because file changes aren't recorded yet.
+A turn that changes files can be reviewed and undone from the Agent UI, as with the Python agent. When the host sends `changes_turn_id`, `gaiacpp` copies each file before it changes it into `<GAIA home>/snapshots/<session>/<turn>`, in the format the Agent UI already reads; a copy that can't be saved stops the change. Plain shell deletes, moves, copies and redirects are covered too. Any other command that may write, an MCP tool that isn't read-only and an install are noted, and the answer says undo may not cover them. Without `changes_turn_id`, as in every `gaiacpp -p` run, nothing is recorded. The copies are never searched or indexed.
 
 Some things differ from the Python agent, and the Agent UI lists them under **Compare the two**:
 
