@@ -875,7 +875,7 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
     // cancellation was already requested while assembling the body.
     if (check()) {
         const auto url = impl->resolve(path).url;
-        throw HttpError(std::string(method) + " " + url + " was cancelled before sending.", url);
+        throw HttpCancelledError(std::string(method) + " " + url + " was cancelled before sending.", url);
     }
 
     auto state = std::make_shared<CancelState>();
@@ -919,9 +919,8 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
         lock.unlock();
         if (back) worker.join();
         else worker.detach();
-        throw HttpError(std::string(method) + " " + impl->resolve(path).url +
-                            " was cancelled before the server answered.",
-                        impl->resolve(path).url);
+        const auto url = impl->resolve(path).url;
+        throw HttpCancelledError(std::string(method) + " " + url + " was cancelled before the server answered.", url);
     }
     lock.unlock();
     worker.join();

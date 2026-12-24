@@ -809,12 +809,14 @@ TEST(HttpClientTest, ACancelCheckEndsARequestStillWaitingForItsReply) {
         http.get("/test/slow");  // answers after 2 s
         ADD_FAILURE() << "expected the request to be cancelled";
     } catch (const HttpError& e) {
+        EXPECT_NE(dynamic_cast<const HttpCancelledError*>(&e), nullptr);
         EXPECT_NE(std::string(e.what()).find("cancelled"), std::string::npos) << e.what();
     }
     const auto waited = std::chrono::steady_clock::now() - t0;
     later.join();
     EXPECT_LT(waited, std::chrono::milliseconds(1500));
 
+    EXPECT_THROW(http.get("/api/v1/health"), HttpCancelledError);
     stop = false;
     EXPECT_TRUE(http.get("/api/v1/health").ok()) << "the client must work again after a cancel";
 }

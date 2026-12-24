@@ -129,6 +129,13 @@ private:
     TransportFailure transport_;
 };
 
+/// The caller's cancel check stopped this request before it started or
+/// while waiting for a response. Server and transport failures stay HttpError.
+class GAIA_API HttpCancelledError : public HttpError {
+public:
+    using HttpError::HttpError;
+};
+
 // ---- Config ----
 
 struct GAIA_API HttpClientConfig {
@@ -185,7 +192,7 @@ struct GAIA_API HttpClientConfig {
     std::size_t maxResponseBytes = 0;
 
     /// Asked about ten times a second while a request is in flight. Once it
-    /// returns true the caller gets HttpError at once, so it is never held for a
+    /// returns true the caller gets HttpCancelledError without waiting for a
     /// whole read timeout; the request itself is closed, or left to end alone
     /// where a blocked read can't be interrupted (Windows).
     std::function<bool()> cancelCheck;
