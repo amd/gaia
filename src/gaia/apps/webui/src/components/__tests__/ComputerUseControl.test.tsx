@@ -82,7 +82,7 @@ describe('where it cannot be turned on', () => {
     it.each([
         ['unsupported', 'Computer use works on Windows only for now.'],
         ['locked', 'Locked off on this PC by GAIA_COMPUTER_USE.'],
-        ['agent', 'Computer use needs the Fast and light agent. Choose it under Settings › Agent.'],
+        ['agent', 'Computer use needs the Fast and light agent. Choose it under Settings › Models.'],
         ['compact_model', 'Gemma 4 E4B is too small for computer use. Choose a larger chat model to use it.'],
     ] as const)('%s: says so and offers no level', async (unavailable, text) => {
         await shown(view('off', { unavailable, chat_model: 'Gemma 4 E4B' }));

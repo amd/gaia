@@ -61,7 +61,7 @@ var agentCommandMarkers = []string{
 	"gaia/apps/webui",
 }
 
-const whereInstead = "Turn it on in the desktop app under Settings > Permissions > Computer use, " +
+const whereInstead = "Turn it on in the desktop app under Settings > Safety and privacy > Computer use, " +
 	"or start GAIA from your own terminal, outside GAIA."
 
 // Process is one process that started this one. CommandErr says why Command could not be read.

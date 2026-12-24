@@ -1,7 +1,7 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Settings › Computer use: what is on, and the changes an HTTP caller may make.
+"""Read computer access and handle the changes available to an HTTP caller.
 
 Nothing here can turn computer use on or raise its level. The agent's own
 shell can reach this API (the token is a file it can read), so the routes only

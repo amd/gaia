@@ -156,12 +156,14 @@ TEST(LaunchRole, TheAlwaysOnSkillsAndTheNamedSetReachTheModelOnEveryTurn) {
 namespace {
 
 std::set<std::string> toolsSent(const std::vector<std::string>& flagAllowed,
-                                const std::vector<std::string>& flagDisallowed = {}) {
+                                const std::vector<std::string>& flagDisallowed = {},
+                                const std::string& tier = "compact") {
     Home home;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("one"));
     AgentConfig cfg = cfgFor(mock);
     cfg.nativeToolCalls = NativeToolCalls::Always;
+    cfg.featureTier = tier;
     GaiaAgent agent(cfg, optionsFor(home));
     agent.applyLaunchConfig(flagDisallowed, "", nullptr, flagAllowed);
     agent.processQuery("Hello there.");
@@ -186,8 +188,18 @@ TEST(LaunchRole, EveryToolAnAllowListNamesIsOfferedToTheModel) {
     const Names all = toolsSent({"*"});
     EXPECT_TRUE(all.count("search_tools"));
     EXPECT_FALSE(all.count("get_system_info")) << "a glob over everything still keeps the prompt short";
-    EXPECT_TRUE(toolsSent({}, {"search_tools"}).count("get_system_info"));
-    EXPECT_TRUE(toolsSent({}, {"call_tool"}).count("get_system_info"));
+    for (const std::string tier : {"compact", "full"}) {
+        SCOPED_TRACE(tier);
+        auto noSearch = toolsSent({}, {"search_tools"}, tier);
+        auto noWrapper = toolsSent({}, {"call_tool"}, tier);
+        EXPECT_FALSE(noSearch.count("search_tools"));
+        EXPECT_FALSE(noWrapper.count("call_tool"));
+        EXPECT_TRUE(noSearch.erase("call_tool"));
+        EXPECT_TRUE(noWrapper.erase("search_tools"));
+        EXPECT_TRUE(noWrapper.count("get_system_info"));
+        EXPECT_EQ(noWrapper.count("git_status"), tier == "full" ? 1u : 0u);
+        EXPECT_EQ(noSearch, noWrapper);
+    }
     EXPECT_FALSE(toolsSent({"get_system_info", "search_tools", "call_tool"}, {"get_system_info"})
                      .count("get_system_info"));
 }

@@ -3973,7 +3973,7 @@ const messages: Messages = {
     'computerUse.level.apps.what': 'وكذلك الأزرار والحقول داخل التطبيقات التي تسمح بها، تطبيقًا واحدًا في كل مرة.',
     'computerUse.unavailable.unsupported': 'يعمل استخدام الحاسوب على Windows فقط حاليًا.',
     'computerUse.unavailable.locked': 'مقفل على هذا الحاسوب بواسطة {name}.',
-    'computerUse.unavailable.agent': 'يحتاج استخدام الحاسوب إلى الوكيل {agent}. اختره من الإعدادات › الوكيل.',
+    'computerUse.unavailable.agent': 'يحتاج استخدام الحاسوب إلى الوكيل {agent}. اختره من الإعدادات › النماذج.',
     'computerUse.unavailable.compactModel': '{model} أصغر من أن يستخدم الحاسوب. اختر نموذج محادثة أكبر لاستخدامه.',
     'computerUse.unavailable.compactModelAny': 'نموذج المحادثة أصغر من أن يستخدم الحاسوب. اختر نموذجًا أكبر لاستخدامه.',
     'computerUse.desktopOnly': 'لتشغيله أو رفع مستواه استخدم تطبيق GAIA لسطح المكتب. يمكنك هنا إيقافه أو خفض مستواه.',

@@ -151,7 +151,7 @@ def _refused_enable(monkeypatch, capsys) -> str:
     assert FakeStore.saved == []
     err = capsys.readouterr().err
     assert "Nothing changed" in err
-    assert "Settings > Permissions > Computer use" in err
+    assert "Settings > Safety and privacy > Computer use" in err
     assert "your own terminal, outside GAIA" in err
     return err
 

@@ -282,6 +282,9 @@ TEST(SearchToolsTest, WithoutCallToolNativeSearchAddsSchemaAndRefitsHistory) {
     EXPECT_NE(schemas(0).find("search_tools"), std::string::npos);
     EXPECT_EQ(bodies[0].find("zebra_inventory"), std::string::npos);
     EXPECT_NE(schemas(1).find("zebra_inventory"), std::string::npos);
+    EXPECT_EQ(schemas(0).find(R"("name":"call_tool")"), std::string::npos);
+    EXPECT_EQ(schemas(1).find(R"("name":"call_tool")"), std::string::npos);
+    EXPECT_EQ(bodies[1].find("through call_tool"), std::string::npos);
     EXPECT_NE(bodies[0].find("prior_history_marker"), std::string::npos);
     EXPECT_EQ(bodies[1].find("prior_history_marker"), std::string::npos);
 

@@ -3639,7 +3639,7 @@ const messages: Messages = {
     'computerUse.level.apps.what': 'Zusätzlich die Schaltflächen und Felder in Apps, die du erlaubst, eine App nach der anderen.',
     'computerUse.unavailable.unsupported': 'Die Computersteuerung gibt es vorerst nur unter Windows.',
     'computerUse.unavailable.locked': 'Auf diesem PC durch {name} gesperrt.',
-    'computerUse.unavailable.agent': 'Die Computersteuerung braucht den Agenten „{agent}“. Wähle ihn unter Einstellungen › Agent.',
+    'computerUse.unavailable.agent': 'Die Computersteuerung braucht den Agenten „{agent}“. Wähle ihn unter Einstellungen › Modelle.',
     'computerUse.unavailable.compactModel': '{model} ist zu klein für die Computersteuerung. Wähle dafür ein größeres Chatmodell.',
     'computerUse.unavailable.compactModelAny': 'Das Chatmodell ist zu klein für die Computersteuerung. Wähle dafür ein größeres.',
     'computerUse.desktopOnly': 'Einschalten oder erweitern kannst du sie in der GAIA-Desktop-App. Hier kannst du sie ausschalten oder einschränken.',

@@ -704,8 +704,9 @@ private:
     void selectChatTools();
     json nativeToolSchemas() const override;
     const std::set<std::string>* nativeToolSelection() const override {
-        return dynamicTools_ && tools().isEnabled("search_tools") && tools().isEnabled("call_tool")
-                   ? &selectedTools_ : nullptr;
+        // Search can add the discovered native schemas directly. The wrapper
+        // is only needed to keep a local model's prompt prefix unchanged.
+        return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
     }
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet

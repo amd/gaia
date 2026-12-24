@@ -428,7 +428,8 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
 
 void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
     const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
-    // Without both, nothing could ever find or call a held-back tool.
+    // Preserve the launch role's static list when either discovery tool is
+    // withheld. This also covers models that use text instead of native calls.
     const bool findable = usable("search_tools") && usable("call_tool");
     // A wildcard narrows the available tools, but only literal names pin
     // schemas in every native request. Never re-enable a withheld tool.
@@ -440,6 +441,13 @@ void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
         if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
         toolRegistry().setListed(name, true);
         heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
+    }
+    if (!findable) {
+        // A launch policy that removes a discovery tool promises the full
+        // remaining list, including schemas already visible in static mode.
+        for (const auto& name : toolRegistry().enabledTools()) {
+            if (toolRegistry().isListed(name)) explicitlyListedTools_.insert(name);
+        }
     }
     rebuildSystemPrompt();
 }
@@ -4446,6 +4454,8 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         const bool wasSettings = settingsLookup_.exchange(false);
         if (desktopLookup_.exchange(false) || wasSettings) selectChatTools();
         if (!deferLocalSearchHits(result)) {
+            if (!tools().isEnabled("call_tool") && !result.at("tools").empty())
+                result["next_step"] = "Call the matching tool directly using its available schema.";
             for (const auto& hit : result.at("tools")) {
                 const auto tool = hit.get<std::string>();
                 selectedTools_.insert(tool);
