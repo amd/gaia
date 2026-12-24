@@ -510,7 +510,7 @@ struct AgentConfig {
     /// (localMaxOutputTokens) instead of using the fixed value.
     bool maxTokensFromWindow = false;
     /// The window the model is really loaded with, when larger than contextSize (or any
-    /// size on the user's own server); 0 = unknown.
+    /// size on the user's own server), limited to the user's context cap; 0 = unknown.
     int loadedContextSize = 0;
     /// Evict old tool results from the request once it passes half the loaded window:
     /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
