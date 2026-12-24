@@ -28,6 +28,7 @@
 #include <string>
 #include <vector>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1969,6 +1970,7 @@ json FileIOTools::doFileWrite(const json& args) {
             tracker.forget(path);
         }
 
+        beforeFileChange(path, "file_write");
         // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
         if (filePath.has_parent_path()) {
@@ -2174,6 +2176,7 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        beforeFileChange(path, "file_edit");
         const std::string writeError = replaceFileContents(path, content);
         if (!writeError.empty()) return json{{"error", writeError}};
 
@@ -2419,6 +2422,9 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // Rules governing the root are resolved up front; each subdirectory's
         // own .gitignore is folded in as the walk reaches it. Rules are scoped
         // to their own directory, so a nested file cannot affect a sibling.
+        if (isUndoStore(walkDir.u8string())) {
+            return json{{"error", walkDir.u8string() + " holds GAIA's own copies for undo, which are never searched."}};
+        }
         GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
 
         std::error_code rootEc;
@@ -2468,7 +2474,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 // .git is never interesting and is huge; it is pruned always
                 // and is not counted as an ignore-rule skip, or the counter
                 // would be non-zero on every repository and say nothing.
-                if (filename == ".git") {
+                if (filename == ".git" || (filename == "snapshots" && isUndoStore(entryPath.u8string()))) {
                     it.disable_recursion_pending();
                     continue;
                 }

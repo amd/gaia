@@ -145,7 +145,7 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     # whose summary was not recorded.
     for (mid, _), recorded in list(changes.items()):
         add_file(recorded["path"], mid, times.get(mid) if mid else recorded["at"])
-    # Files written during a still-running turn by harnesses without file snapshots.
+    # Files written during a still-running turn, before its record is finished.
     from ._chat_helpers import active_turn_written_files
 
     active_paths = active_turn_written_files(session_id)

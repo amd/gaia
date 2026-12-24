@@ -3277,7 +3277,6 @@ const messages: Messages = {
     'setup.agent.compare': 'Comparar os dois',
     'setup.agent.gaiapyMore': 'O Completo ({name}) tem todas as ferramentas e recursos e é o mais testado. Ele usa mais memória e inicia mais devagar.',
     'setup.agent.gaiacppMore': 'O Rápido e leve ({name}) inicia em uma fração de segundo e usa poucos megabytes de memória. Comparado com a versão Completa, ele altera estas coisas:',
-    'setup.agent.diff.undo': 'As alterações de arquivos que ele faz não podem ser desfeitas pela conversa.',
     'setup.agent.diff.search': 'A pesquisa em documentos encontra palavras, não significados.',
     'setup.agent.diff.media': 'Ele não consegue transcrever áudio, transformar um documento em fala, criar música nem ler seus e-mails.',
     'setup.agent.diff.context': 'Com um modelo local, o medidor de contexto mostra quão cheia está a conversa apenas em um Lemonade Server que conta cada solicitação.',
