@@ -326,6 +326,7 @@ protected:
                 {"GAIA_MODEL_ID", std::string("mock-model")},
                 {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
                 {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
+                {"GAIA_RESEND_REASONING", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"GAIA_DAEMON_HOME", std::nullopt},
@@ -1716,6 +1717,198 @@ TEST_F(GaiacppSidecar, GaiaMaxTokensStillSetsTheReplyLimit) {
     EXPECT_EQ(sent[0].value("max_tokens", 0), 5000);
 }
 
+// ---- native tool calls: --native-tools for the daemon's agent ----
+
+// A model request that declares the OpenAI tools (with a tool that takes the call) for the model to choose from.
+bool offersNativeTools(const json& request) {
+    if (!request.contains("tools") || !request["tools"].is_array() || request["tools"].empty()) return false;
+    if (request.value("tool_choice", "") != "auto") return false;
+    for (const auto& tool : request["tools"]) {
+        if (tool.is_object() && tool.value("type", "") == "function" && tool.contains("function") &&
+            tool["function"].is_object() && tool["function"].value("name", "") == "file_read") {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string sseDelta(const json& delta, const json& finish = nullptr) {
+    return "data: " + json{{"choices", json::array({{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}})}}.dump() +
+           "\n\n";
+}
+
+// --native-tools always: tools go to the model even though mock-model isn't a known native caller,
+// the streamed native tool call runs for real, and the next step carries the call, its result and reasoning.
+TEST_F(GaiacppSidecar, NativeToolsAlwaysSendsToolsAndRunsStreamedNativeCalls) {
+    const fs::path note = work_ / "note.txt";
+    const std::string args = json{{"path", note.string()}}.dump();
+    const size_t half = args.size() / 2;
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(sseDelta({{"reasoning_content", "I should read the note first."}}) +
+                         sseDelta({{"tool_calls", json::array({{{"index", 0}, {"id", "call_native_1"}, {"type", "function"},
+                                                               {"function", {{"name", "file_read"},
+                                                                             {"arguments", args.substr(0, half)}}}}})}}) +
+                         sseDelta({{"tool_calls", json::array({{{"index", 0},
+                                                               {"function", {{"arguments", args.substr(half)}}}}})}}) +
+                         sseDelta(json::object(), "tool_calls") + "data: [DONE]\n\n");
+    mock().pushSseStream(sseDelta({{"content", "The note says hello."}}, "stop") + "data: [DONE]\n\n");
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({{"GAIA_RESEND_REASONING", std::string("1")}}, "", {"--native-tools", "always"}));
+
+    const std::string chat = "chat-native-always";
+    Turn t(port_, queryBody("run-native-always", "What does note.txt say?",
+                            {{"session_id", chat}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_EQ(events[call]["tool"], "file_read");
+    EXPECT_EQ(events[call]["args"]["path"], note.string());
+    const int result = indexOf(events, "tool_result", call);
+    ASSERT_GT(result, call) << t.describe();
+    EXPECT_EQ(events[result]["tool"], "file_read");
+    EXPECT_NE(events[result]["data"].dump().find("hello from the work folder"), std::string::npos)
+        << events[result].dump();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << "a read inside the chat's folder needs no approval";
+    EXPECT_EQ(events.back()["answer"], "The note says hello.") << t.describe();
+    EXPECT_EQ(events.back()["usage"]["tools_used"], 1) << t.describe();
+    EXPECT_EQ(events.back()["usage"]["steps"], 2) << t.describe();
+
+    auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    for (const auto& req : sent) {
+        EXPECT_TRUE(offersNativeTools(req)) << req.dump().substr(0, 800);
+        EXPECT_EQ(req.value("stream", false), true) << req.dump().substr(0, 400);
+    }
+    const json* assistant = nullptr;
+    const json* toolMsg = nullptr;
+    for (const auto& m : sent[1]["messages"]) {
+        if (m.value("role", "") == "assistant" && m.contains("tool_calls")) assistant = &m;
+        if (m.value("role", "") == "tool" && m.value("tool_call_id", "") == "call_native_1") toolMsg = &m;
+    }
+    ASSERT_NE(assistant, nullptr) << sent[1]["messages"].dump();
+    ASSERT_NE(toolMsg, nullptr) << sent[1]["messages"].dump();
+    ASSERT_EQ((*assistant)["tool_calls"].size(), 1u) << assistant->dump();
+    EXPECT_EQ((*assistant)["tool_calls"][0]["id"], "call_native_1");
+    EXPECT_EQ((*assistant)["tool_calls"][0]["type"], "function");
+    EXPECT_EQ((*assistant)["tool_calls"][0]["function"]["name"], "file_read");
+    EXPECT_EQ((*assistant).value("reasoning_content", ""), "I should read the note first.") << assistant->dump();
+    EXPECT_NE(toolMsg->dump().find("hello from the work folder"), std::string::npos) << toolMsg->dump();
+
+    // A second chat of the same process gets the same policy.
+    mock().pushSseStream(sseDelta({{"content", "Another chat."}}, "stop") + "data: [DONE]\n\n");
+    Turn other(port_, queryBody("run-native-always-other", "hello", {{"session_id", "chat-native-other"}}));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(other.events(), "final")) << other.describe();
+    EXPECT_EQ(other.events().back()["answer"], "Another chat.") << other.describe();
+    sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_TRUE(offersNativeTools(sent[2])) << sent[2].dump().substr(0, 800);
+}
+
+// --native-tools never: fireworks.* would normally get native tools; this forces the text JSON protocol.
+TEST_F(GaiacppSidecar, NativeToolsNeverOverridesFireworksAndUsesTheTextProtocol) {
+    const fs::path note = work_ / "note.txt";
+    mock().pushResponse(toolReply("file_read", {{"path", note.string()}}));
+    mock().pushResponse(answerReply("The note says hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "never"}));
+
+    Turn t(port_, queryBody("run-never", "What does note.txt say?",
+                            {{"session_id", "chat-never"},
+                             {"model", "fireworks.some-model"},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_EQ(events[call]["tool"], "file_read");
+    const int result = indexOf(events, "tool_result", call);
+    ASSERT_GT(result, call) << t.describe();
+    EXPECT_NE(events[result]["data"].dump().find("hello from the work folder"), std::string::npos)
+        << events[result].dump();
+    EXPECT_EQ(events.back()["answer"], "The note says hello.") << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    for (const auto& req : sent) {
+        EXPECT_FALSE(req.contains("tools")) << req.dump().substr(0, 600);
+        EXPECT_FALSE(req.contains("tool_choice")) << req.dump().substr(0, 600);
+    }
+}
+
+// --native-tools auto: explicitly back to probing, even for fireworks.* which otherwise defaults to always.
+TEST_F(GaiacppSidecar, NativeToolsAutoOverridesFireworksDefault) {
+    mock().pushResponse(answerReply("No tools needed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "auto"}));
+
+    Turn t(port_, queryBody("run-auto", "hello", {{"session_id", "chat-auto"}, {"model", "fireworks.some-model"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "No tools needed.") << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 1u);
+    EXPECT_FALSE(sent[0].contains("tools")) << sent[0].dump().substr(0, 600);
+    EXPECT_FALSE(sent[0].contains("tool_choice")) << sent[0].dump().substr(0, 600);
+}
+
+// Without the flag, a fireworks.* model still gets native tool calls as before.
+TEST_F(GaiacppSidecar, OmittedNativeToolsFlagKeepsFireworksOnNativeToolCalls) {
+    const fs::path note = work_ / "note.txt";
+    mock().pushResponse(nativeToolReply("file_read", {{"path", note.string()}}));
+    mock().pushResponse(reply("The note says hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-default-fireworks", "What does note.txt say?",
+                            {{"session_id", "chat-default-fireworks"},
+                             {"model", "fireworks.some-model"},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_EQ(events[call]["tool"], "file_read");
+    EXPECT_GT(indexOf(events, "tool_result", call), call) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "The note says hello.") << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    for (const auto& req : sent) EXPECT_TRUE(offersNativeTools(req)) << req.dump().substr(0, 800);
+    EXPECT_NE(sent[1]["messages"].dump().find("\"tool_calls\""), std::string::npos)
+        << sent[1]["messages"].dump();
+}
+
+// An unrecognized --native-tools value stops the daemon sidecar before it listens, naming the choices.
+TEST_F(GaiacppSidecar, ANonNativeToolsModeStopsTheSidecarWithTheChoices) {
+    ASSERT_NO_THROW(spawn(baseEnv(mock().baseUrl()), {"--native-tools", "sometimes"}));
+    ASSERT_TRUE(child_->waitExit(30000)) << "the sidecar served anyway";
+    EXPECT_NE(child_->exitCode(), 0);
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_NE(log.find("--native-tools"), std::string::npos) << log;
+    EXPECT_NE(log.find("sometimes"), std::string::npos) << log;
+    for (const char* choice : {"auto", "always", "never"}) {
+        EXPECT_NE(log.find(choice), std::string::npos) << log;
+    }
+    EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+}
+
+// The daemon reads GAIA_RESEND_REASONING as strictly as -p does.
+TEST_F(GaiacppSidecar, ABadResendReasoningValueStopsTheSidecar) {
+    auto env = baseEnv(mock().baseUrl());
+    env["GAIA_RESEND_REASONING"] = std::string("maybe");
+    ASSERT_NO_THROW(spawn(env));
+    ASSERT_TRUE(child_->waitExit(30000)) << "the sidecar served anyway";
+    EXPECT_NE(child_->exitCode(), 0);
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_NE(log.find("GAIA_RESEND_REASONING needs 0 or 1"), std::string::npos) << log;
+    EXPECT_NE(log.find("maybe"), std::string::npos) << log;
+    EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+}
+
 // ---- 4. a tool turn ----
 
 TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
@@ -1831,6 +2024,11 @@ TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {
     ASSERT_EQ(sent.size(), 2u);
     EXPECT_NE(sent[1]["messages"].dump().find("hello from the work folder"), std::string::npos)
         << "the tool's result goes back to the model";
+    for (const auto& req : sent) {
+        EXPECT_FALSE(req.contains("tools")) << "Auto kept the text protocol for an unknown model: "
+                                            << req.dump().substr(0, 600);
+        EXPECT_FALSE(req.contains("tool_choice")) << req.dump().substr(0, 600);
+    }
 }
 
 // ---- 5. approvals ----
