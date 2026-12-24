@@ -28,6 +28,7 @@ enum class Setting : std::size_t {
     BaseUrl,
     CppBaseUrl,
     ModelId,
+    DynamicTools,
     FeatureTier,
     ReasoningEffort,
     ContextSize,

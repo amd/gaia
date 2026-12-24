@@ -357,9 +357,14 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
+    return buildOpenAiToolSchemas(nullptr);
+}
+
+json ToolRegistry::buildOpenAiToolSchemas(const std::set<std::string>* selection) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled || !tool.listed) continue;
+        // Native per-turn projection replaces the static listing, never the enabled check.
+        if (!tool.enabled || (selection ? !selection->count(name) : !tool.listed)) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(

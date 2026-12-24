@@ -46,6 +46,7 @@
 #include "wait_condition.h"
 #include "text_regex.h"
 #include "text_util.h"
+#include "gaia_config.h"
 #include "settings.h"
 #include "shell_words.h"
 
@@ -83,6 +84,17 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
+    std::string overrideValue;
+    if (readEnvVar(settingName(Setting::DynamicTools), overrideValue)) {
+        const auto value = detail::lowerAscii(detail::trim(overrideValue));
+        dynamicTools_ = value == "1" || value == "true" || value == "yes" || value == "on";
+    } else {
+        const auto settings = detail::readGaiaConfig();
+        if (settings.contains("dynamic_tools") && !settings.at("dynamic_tools").is_boolean()) {
+            throw std::invalid_argument("dynamic_tools must be true or false in " + detail::gaiaConfigPath().u8string());
+        }
+        dynamicTools_ = settings.value("dynamic_tools", true);
+    }
     setPinsConversationSlot(true);
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
@@ -231,13 +243,26 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
 
 void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
     const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
-    // Without both, nothing could ever find or call a held-back tool.
+    // Preserve the launch role's static list when either discovery tool is
+    // withheld. This also covers models that use text instead of native calls.
     const bool findable = usable("search_tools") && usable("call_tool");
+    // A wildcard narrows the available tools, but only literal names pin
+    // schemas in every native request. Never re-enable a withheld tool.
+    for (const auto& name : named) {
+        if (toolRegistry().isEnabled(name)) explicitlyListedTools_.insert(name);
+    }
     const std::vector<std::string> heldBack = heldBackTools_;
     for (const std::string& name : heldBack) {
         if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
         toolRegistry().setListed(name, true);
         heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
+    }
+    if (!findable) {
+        // A launch policy that removes a discovery tool promises the full
+        // remaining list, including schemas already visible in static mode.
+        for (const auto& name : toolRegistry().enabledTools()) {
+            if (toolRegistry().isListed(name)) explicitlyListedTools_.insert(name);
+        }
     }
     rebuildSystemPrompt();
 }
@@ -850,7 +875,7 @@ void GaiaAgent::registerTools() {
     }
     if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
     if (automations_) automations_->registerTools(toolRegistry());
-    toolRegistry().registerTool(callToolTool(toolRegistry()));
+    toolRegistry().registerTool(callToolTool(toolRegistry(), &deferredTools_));
     toolRegistry().registerTool(searchToolsTool(
         toolRegistry(),
         [this] {
@@ -2316,7 +2341,36 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     rebuildSystemPrompt();
 }
 
+bool GaiaAgent::deferLocalSearchHits(json& result) {
+    // A schema change forces local inference to prefill the entire chat.
+    // Keep the native list stable when the wrapper is actually available.
+    if (!selectedTools_.count("call_tool") || !tools().isEnabled("call_tool")) return false;
+    const auto cfg = config();
+    if (!cfg.useNativeToolCalls() || isHostedModel(cfg.modelId, cfg.baseUrl) ||
+        !cachedCloudProvider(cfg).empty()) return false;
+    json deferred = json::array();
+    for (const auto& hit : result.at("tools")) {
+        const auto& name = hit.get_ref<const std::string&>();
+        if (selectedTools_.count(name) || !tools().isEnabled(name)) continue;
+        deferredTools_.insert(name);
+        deferred.push_back(name);
+    }
+    if (!deferred.empty()) {
+        result["via_call_tool"] = std::move(deferred);
+        result["next_step"] = "For names in via_call_tool, use call_tool with name and arguments ({} if none). "
+                              "Call other tools directly. Use load_skill for a skill.";
+    }
+    return true;
+}
+
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
+        if (!deferLocalSearchHits(result)) {
+            if (!tools().isEnabled("call_tool") && !result.at("tools").empty())
+                result["next_step"] = "Call the matching tool directly using its available schema.";
+            for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
+        }
+    }
     // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,
     // and the tool result says so, so the reply's claim about it is backed by the removal.
     if ((name == "file_write" || name == "file_edit") && args.is_object() && args.contains("path") &&
@@ -2432,6 +2486,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 }
 
 void GaiaAgent::onTurnStart() {
+    deferredTools_.clear();
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
@@ -2538,6 +2593,14 @@ void GaiaAgent::onTurnStart() {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
     }
+    const std::vector<Message> past = history();
+    // The list only grows within a chat: the tools lead the prompt, so a change re-reads the whole chat.
+    if (nativeToolSelection()) {
+        if (past.empty()) selectedTools_.clear();
+        const auto wanted = selectTurnTools(tools(), turnRequest(), !selectedTools_.empty());
+        selectedTools_.insert(wanted.begin(), wanted.end());
+        selectedTools_.insert(explicitlyListedTools_.begin(), explicitlyListedTools_.end());
+    }
     const fs::path here = fs::u8path(workingFolder());
     std::string listing = folderListing(here);
     // Only an agent that can hand work out needs to know how much reading there is.
@@ -2545,7 +2608,7 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(here)
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
-    const std::string stated = lastFolderNote(history());
+    const std::string stated = lastFolderNote(past);
     // A folder with nothing to list still has to take back the listing the chat last stated.
     if (listing.empty() && stated.find(kFolderHolds) != std::string::npos) listing = kNothingListed;
     std::string note;

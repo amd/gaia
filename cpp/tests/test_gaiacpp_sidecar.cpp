@@ -6080,6 +6080,14 @@ TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
     ASSERT_TRUE(blocker.waitDone()) << blocker.describe();
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     EXPECT_GT(waited, 5.0) << "call_tool ran a folder-using tool without taking the working folder";
+    const auto events = victim.events();
+    const int call = indexOf(events, "tool_call");
+    const int result = indexOf(events, "tool_result");
+    ASSERT_GE(call, 0);
+    ASSERT_GT(result, call);
+    EXPECT_EQ(events[call]["tool"], "check_cli_setup");
+    EXPECT_EQ(events[call]["args"], json({{"binary", "gh"}}));
+    EXPECT_EQ(events[result]["tool"], "check_cli_setup");
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
@@ -7301,9 +7309,11 @@ TEST_F(GaiacppSidecar, FeatureTierEnvWithholdsCompactTools) {
 }
 
 TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
+    // Inspect everything enabled by the tier, without per-request filtering.
     mock().pushResponse(answerReply("ok"));
     ASSERT_NO_FATAL_FAILURE(
-        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}, "", {"--feature-tier", "full"}));
+        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")},
+                      {"GAIA_DYNAMIC_TOOLS", "0"}}, "", {"--feature-tier", "full"}));
     Turn t(port_, queryBody("run-tier-full", "hi", {{"session_id", "chat-tier-full"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_GE(mock().requestCount(), 1);
@@ -7320,6 +7330,26 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     }
     EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
     EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
+}
+
+TEST_F(GaiacppSidecar, DynamicFullTierOffersRequestedToolsOnCompactModel) {
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")},
+                      {"GAIA_DYNAMIC_TOOLS", "1"}}, "", {"--feature-tier", "full"}));
+    for (const bool specific : {false, true}) {
+        mock().pushResponse(answerReply("ok"));
+        const std::string id = specific ? "full-index" : "full-greeting";
+        Turn t(port_, queryBody(id, specific ? "Use index_codebase to index this codebase." : "hi",
+                                {{"session_id", id}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        ASSERT_GE(mock().requestCount(), specific ? 2u : 1u);
+        const auto body = json::parse(mock().receivedBodies().back());
+        std::set<std::string> offered;
+        for (const auto& tool : body.at("tools"))
+            offered.insert(tool.at("function").at("name").get<std::string>());
+        EXPECT_TRUE(offered.count("search_tools"));
+        EXPECT_EQ(offered.count("index_codebase"), specific ? 1u : 0u);
+    }
 }
 
 TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
