@@ -562,6 +562,97 @@ def test_invalid_eviction_values_fail_before_launch(monkeypatch, field, value, k
         gaiapy.GaiaAgentConfig(**{field: value}).session()
 
 
+@pytest.mark.parametrize("name", ["allowed_tools", "disallowed_tools"])
+@pytest.mark.parametrize(
+    "bad,error",
+    [
+        ([], ValueError),
+        ([""], ValueError),
+        (["file_read,file_write"], ValueError),
+        (["file_read *"], ValueError),
+        (["--yolo"], ValueError),
+        (["file\0read"], ValueError),
+        ("file_read", TypeError),
+        ([None], TypeError),
+    ],
+)
+def test_sdk_invalid_tool_filters_never_become_unrestricted(name, bad, error):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    with pytest.raises(error, match=name):
+        GaiaAgentConfig(**{name: bad})
+    config = GaiaAgentConfig()
+    setattr(config, name, bad)
+    with pytest.raises(error, match=name):
+        config.session()
+
+
+@pytest.mark.parametrize("option", ["rag_documents", "watch_directories"])
+def test_sdk_disabled_documents_cannot_request_indexing(option, tmp_path):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    with pytest.raises(ValueError, match="enable_documents"):
+        GaiaAgentConfig(enable_documents=False, **{option: [tmp_path]})
+
+
+def test_sdk_uses_the_filesystem_protocol_for_native_paths(tmp_path):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    class CustomPath:
+        def __fspath__(self):
+            return str(tmp_path / "project folder")
+
+        def __str__(self):
+            raise AssertionError("an object description is not a filename")
+
+    path = CustomPath()
+    args = (
+        GaiaAgentConfig(
+            settings_file=path,
+            working_directory=path,
+            history_file=path,
+            skill_manifest=path,
+            mcp_config=path,
+            rag_documents=[path],
+            watch_directories=[path],
+        )
+        .session()
+        ._argv_tail
+    )
+    for flag in (
+        "--config",
+        "--cwd",
+        "--history-file",
+        "--skill-manifest",
+        "--mcp-config",
+        "--index",
+        "--watch",
+    ):
+        assert args[args.index(flag) + 1] == path.__fspath__()
+
+
+def test_sdk_empty_settings_path_is_not_a_request_for_defaults():
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    with pytest.raises(ValueError, match="settings_file"):
+        GaiaAgentConfig(settings_file=" ")
+
+
+def test_sdk_optional_reasoning_switch_selects_the_native_setting():
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    key = "GAIA_RESEND_REASONING"
+    with pytest.raises(TypeError, match="resend_reasoning_across_requests"):
+        GaiaAgentConfig(resend_reasoning_across_requests=True)
+    assert key not in GaiaAgentConfig().session()._env
+    for enabled in (True, False):
+        config = GaiaAgentConfig(resend_reasoning_within_turn=enabled)
+        assert config.session()._env[key] == str(int(enabled))
+        config.env[key] = str(int(not enabled))
+        with pytest.raises(ValueError, match=key):
+            config.session()
+
+
 def test_sdk_forwards_native_tool_options(tmp_path, monkeypatch):
     gaiapy = pytest.importorskip("gaiapy")
 
@@ -614,6 +705,9 @@ def test_permission_switches_require_real_booleans(monkeypatch, name):
         "enable_memory",
         "enable_web",
         "enable_media",
+        "enable_documents",
+        "enable_vision",
+        "resend_reasoning_within_turn",
         "enable_skills",
         "debug",
         "memory_incognito",

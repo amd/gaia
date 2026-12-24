@@ -15,6 +15,23 @@ from gaia.gaiacpp_client.errors import GaiacppProtocolError
 from gaia.gaiacpp_client.session import ConfirmationHandler, Session
 
 
+def _validate_tool_patterns(name: str, patterns: Optional[List[str]]) -> None:
+    # Native flags split on commas and whitespace. An empty allow-list must not grant access.
+    if patterns is None:
+        return
+    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+        raise TypeError(f"{name} must be a list of tool names or patterns")
+    if not patterns or any(
+        not p
+        or p.startswith("-")
+        or "," in p
+        or "\0" in p
+        or any(c.isspace() for c in p)
+        for p in patterns
+    ):
+        raise ValueError(f"{name} needs one nonempty tool name or pattern per item")
+
+
 @dataclass
 class GaiaAgentConfig:
     """Native launch options. Unset limits use the engine's settings."""
@@ -74,17 +91,25 @@ class GaiaAgentConfig:
     skill_autoload_threshold: Optional[float] = None
     skill_autoload_margin: Optional[float] = None
     fast: bool = False
+    settings_file: Optional[PathLike] = None
+    allowed_tools: Optional[List[str]] = None
+    disallowed_tools: Optional[List[str]] = None
+    enable_documents: bool = True
+    enable_vision: bool = True
+    resend_reasoning_within_turn: Optional[bool] = None
 
     def __post_init__(self) -> None:
-        self._validate_switches()
+        self._validate_options()
 
-    def _validate_switches(self) -> None:
+    def _validate_options(self) -> None:
         for name in (
             "use_claude",
             "workspace_access",
             "enable_memory",
             "enable_web",
             "enable_media",
+            "enable_documents",
+            "enable_vision",
             "enable_skills",
             "debug",
             "memory_incognito",
@@ -93,6 +118,7 @@ class GaiaAgentConfig:
             "skill_discovery",
             "skill_suggestions",
             "skill_autoload",
+            "resend_reasoning_within_turn",
         ):
             value = getattr(self, name)
             if value is None and name in (
@@ -100,15 +126,22 @@ class GaiaAgentConfig:
                 "skill_discovery",
                 "skill_suggestions",
                 "skill_autoload",
+                "resend_reasoning_within_turn",
             ):
                 continue
             if not isinstance(value, bool):
                 raise TypeError(f"{name} must be a boolean")
+        if self.settings_file is not None and not os.fspath(self.settings_file).strip():
+            raise ValueError("settings_file needs a nonempty path")
+        if not self.enable_documents and (self.rag_documents or self.watch_directories):
+            raise ValueError("Indexing and watching require enable_documents=True")
+        _validate_tool_patterns("allowed_tools", self.allowed_tools)
+        _validate_tool_patterns("disallowed_tools", self.disallowed_tools)
 
     def session(self) -> Session:
         """Build the client without starting a process during registry discovery."""
         # A caller can edit this mutable config between sessions.
-        self._validate_switches()
+        self._validate_options()
         args = []
         if self.claude_model is not None and not self.use_claude:
             raise ValueError("claude_model requires use_claude=True")
@@ -119,6 +152,7 @@ class GaiaAgentConfig:
                 )
             args.append("--use-claude")
         for flag, value in (
+            ("--config", self.settings_file),
             ("--claude-model", self.claude_model),
             ("--max-steps", self.max_steps),
             ("--max-tokens", self.max_output_tokens),
@@ -141,18 +175,39 @@ class GaiaAgentConfig:
             ("--history-file", self.history_file),
         ):
             if value is not None:
-                args.extend([flag, str(value)])
+                args.extend(
+                    [
+                        flag,
+                        (
+                            os.fspath(value)
+                            if isinstance(value, os.PathLike)
+                            else str(value)
+                        ),
+                    ]
+                )
         for flag, enabled in (
             ("--workspace", self.workspace_access),
             ("--no-memory", self.memory_incognito or not self.enable_memory),
             ("--no-web", not self.enable_web),
             ("--no-media", not self.enable_media),
+            ("--no-documents", not self.enable_documents),
+            ("--no-vision", not self.enable_vision),
             ("--no-skills", not self.enable_skills),
             ("--dev", self.debug),
         ):
             if enabled:
                 args.append(flag)
+        if self.allowed_tools is not None:
+            args.extend(["--allowed-tools", ",".join(self.allowed_tools)])
+        if self.disallowed_tools is not None:
+            args.extend(["--disallowed-tools", ",".join(self.disallowed_tools)])
         env = self.env.copy()
+        if self.resend_reasoning_within_turn is not None:
+            value = "1" if self.resend_reasoning_within_turn else "0"
+            if env.setdefault("GAIA_RESEND_REASONING", value) != value:
+                raise ValueError(
+                    "resend_reasoning_within_turn conflicts with GAIA_RESEND_REASONING"
+                )
         if self.dynamic_tools is not None:
             env.setdefault("GAIA_DYNAMIC_TOOLS", "1" if self.dynamic_tools else "0")
         # Keep the SDK's historical precedence. Per-session env overrides the
@@ -209,9 +264,9 @@ class GaiaAgentConfig:
             for root in roots:
                 args.extend(["--allow-dir", root])
         for path in self.rag_documents:
-            args.extend(["--index", str(path)])
+            args.extend(["--index", os.fspath(path)])
         for path in self.watch_directories:
-            args.extend(["--watch", str(path)])
+            args.extend(["--watch", os.fspath(path)])
         return Session(
             binary=self.binary,
             model=self.model_id,

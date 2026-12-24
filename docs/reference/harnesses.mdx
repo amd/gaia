@@ -122,6 +122,30 @@ with GaiaAgent(working_directory=".", enable_web=False) as agent:
     print(result["status"], result["result"])
 ```
 
+To restrict a session to two native tools, pass
+`allowed_tools=["file_read", "list_files"]`. Use `disallowed_tools` to exclude
+tools by name or `*` pattern. For example, `disallowed_tools=["git_*"]`
+withholds Git tools. Each list item is a single name or pattern. Empty
+lists and unmatched names raise errors. The engine applies the intersection
+of allowed tools with its saved settings, then removes disallowed tools.
+Pass `settings_file` to require a specific native `--config` file. For example,
+a file containing `{"allowedTools":["file_read"]}` limits `allowed_tools=["file_*"]`
+to `file_read`. The native settings file is separate from GAIA's shared
+`GAIA_CONFIG_FILE` preferences. A missing explicit file stops startup.
+A tool restriction governs calls to that tool. Other tools, including
+`bash_execute`, may provide access to the same files or programs.
+
+Set `enable_documents=False` to turn off document indexing and search.
+Omit `rag_documents` and `watch_directories` in that case. Set
+`enable_vision=False` to disable image analysis and attachments independently
+of media generation.
+
+`resend_reasoning_within_turn` controls whether the engine sends reasoning
+back to the model between tool calls during one request. Leave it unset to
+use the native `GAIA_RESEND_REASONING` setting. The engine clears this state
+before the next user turn. The old Python `resend_reasoning_across_requests`
+option is unsupported and raises `TypeError`.
+
 Use `agent.list_tools(verbose=False)` for a compact listing.
 Call `agent.get_tools_info()` between turns to inspect the tools enabled in
 that native session. The result includes descriptions, parameter metadata
@@ -670,8 +694,18 @@ threshold. This version still needs a repeat of the
 
 ### Migration limits
 
-The shared launcher does not establish feature parity. Some Python skill,
-media, data and connector operations still need native equivalents or a tool
-host. Unsupported switches fail before a turn starts. Track feature coverage,
-model evaluation and clean-install checks in
-[issue #9727](https://github.com/amd/gaia/issues/9727).
+Use the [capability matrix](https://github.com/amd/gaia/blob/main/hub/agents/gaia/CAPABILITY_MATRIX.md)
+to translate older tool names. Check parameters, permissions and results in
+the target session. A tool can have a different schema or need a host service.
+
+- A Python mixin registered on a custom agent does not automatically join the
+  native registry. Expose custom tools through MCP or a reviewed skill package.
+- Python skill tools require an interpreter and per-call approval. Unattended
+  runs cannot approve them. Media tools depend on the available model services.
+- Connected mail is read-only. Browser sign-in requires an interactive surface.
+  Private chats cannot read or write saved scratchpad tables.
+- Legacy options without a native counterpart fail before a turn starts.
+  Only the current user turn can reuse model reasoning across tool calls.
+
+[Issue #9727](https://github.com/amd/gaia/issues/9727) tracks the model-quality,
+platform and installation checks required for release.

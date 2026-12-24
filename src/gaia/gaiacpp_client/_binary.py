@@ -93,7 +93,7 @@ def common_argv(
     if base_url:
         argv += ["--base-url", base_url]
     if cwd is not None:
-        argv += ["--cwd", str(cwd)]
+        argv += ["--cwd", os.fspath(cwd)]
     argv += [str(a) for a in args]
     return argv
 

@@ -595,6 +595,11 @@ def pc(tmp_path, binary, model_server):
     work.mkdir()
     env = {
         "GAIA_HOME": str(home),
+        # A running desktop or CI job can export more specific config paths.
+        # Keep all native preferences and generated files in the test profile.
+        "GAIA_CONFIG_DIR": str(home),
+        "GAIA_CONFIG_FILE": str(home / "config.json"),
+        "GAIACPP_CONFIG": str(home / "native.json"),
         "HOME": str(home),
         "USERPROFILE": str(home),
         "LEMONADE_BASE_URL": model_server,
@@ -2014,6 +2019,104 @@ def test_sdk_dynamic_tools_uses_saved_setting_unless_overridden(
         assert any(not tool["listed"] for tool in tools.values()) is dynamic
 
 
+def test_sdk_tool_filters_apply_to_native_calls_even_when_approved(pc):
+    import gaiapy
+
+    work, common = pc
+    asked = []
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        env=dict(common["env"], GAIA_FEATURE_TIER="full"),
+        working_directory=work,
+        allowed_tools=["file_read", "file_write", "file_edit"],
+        disallowed_tools=["file_w*", "file_edit"],
+        on_confirmation=lambda request: asked.append(request) or "allow",
+    ) as agent:
+        assert set(agent.get_tools_info()) == {"file_read"}
+        result = agent.process_query("please write the note", timeout=60, trace=True)
+        assert "file_write" in str(result["trace"])
+        assert not asked
+        assert not (work / NOTE).exists()
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_sdk_tool_filters_cannot_expand_saved_permissions(pc, explicit):
+    import gaiapy
+
+    work, common = pc
+    config = Path(common["env"]["GAIA_HOME"]) / "native settings.json"
+    config.write_text(
+        json.dumps({"allowedTools": ["file_read", "file_write"]}), encoding="utf-8"
+    )
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        env=dict(
+            common["env"],
+            GAIACPP_CONFIG="" if explicit else str(config),
+            GAIA_FEATURE_TIER="full",
+        ),
+        settings_file=config if explicit else None,
+        working_directory=work,
+        allowed_tools=["file_*"],
+    ) as agent:
+        assert set(agent.get_tools_info()) == {"file_read", "file_write"}
+
+
+def test_sdk_missing_settings_file_cannot_launch_with_defaults(pc):
+    import gaiapy
+
+    work, common = pc
+    with pytest.raises(gaiapy.GaiacppError, match="absent.json"):
+        with gaiapy.GaiaAgent(
+            binary=common["binary"],
+            model_id=MODEL,
+            env=common["env"],
+            working_directory=work,
+            settings_file=work / "absent.json",
+        ):
+            pytest.fail("the engine must require the requested settings file")
+
+
+def test_sdk_unmatched_tool_filter_fails_startup(pc):
+    import gaiapy
+
+    work, common = pc
+    with pytest.raises(gaiapy.GaiacppError, match="misspelled_tool"):
+        with gaiapy.GaiaAgent(
+            binary=common["binary"],
+            model_id=MODEL,
+            env=common["env"],
+            working_directory=work,
+            disallowed_tools=["misspelled_tool"],
+        ):
+            pytest.fail("the engine must reject unknown tool restrictions")
+
+
+@pytest.mark.parametrize("documents", [True, False])
+@pytest.mark.parametrize("vision", [True, False])
+def test_sdk_document_and_vision_controls_reach_the_native_registry(
+    pc, documents, vision
+):
+    import gaiapy
+
+    work, common = pc
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        env=dict(common["env"], GAIA_FEATURE_TIER="full"),
+        working_directory=work,
+        enable_documents=documents,
+        enable_vision=vision,
+    ) as agent:
+        tools = agent.get_tools_info()
+        assert "file_read" in tools
+        for name in ("index_document", "query_documents"):
+            assert (name in tools) is documents, name
+        assert ("analyze_image" in tools) is vision
+
+
 def test_public_sdk_and_registry_use_the_native_session(pc, monkeypatch):
     import gaiapy
 
@@ -2220,13 +2323,17 @@ def test_sdk_scopes_native_media_and_helpers(pc):
     "query,prefix",
     [("narrate a greeting", "speech"), ("read my report aloud", "dictation")],
 )
-def test_native_speech_writes_playable_audio_from_sdk(pc, query, prefix):
+def test_native_speech_writes_playable_audio_from_sdk(pc, query, prefix, monkeypatch):
     import wave
 
     import gaiapy
 
     work, common = pc
     home = Path(common["env"]["GAIA_HOME"])
+    inherited = work.parent / "parent-profile"
+    inherited.mkdir()
+    monkeypatch.setenv("GAIA_CONFIG_DIR", str(inherited))
+    monkeypatch.setenv("GAIA_CONFIG_FILE", str(inherited / "config.json"))
     (work / "report.txt").write_text(
         "| RevenueTable | Year |\n| Profit | 2026 |", encoding="utf8"
     )
@@ -2246,6 +2353,7 @@ def test_native_speech_writes_playable_audio_from_sdk(pc, query, prefix):
         assert answer["status"] == "success"
         files = list((home / "cache/audio/generations").glob(f"{prefix}_*.wav"))
         assert len(files) == 1, answer
+        assert not (inherited / "cache").exists()
         progress = [
             event["message"]
             for event in answer["trace"]
