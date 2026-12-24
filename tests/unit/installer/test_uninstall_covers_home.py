@@ -57,6 +57,7 @@ _NOT_IN_THE_HOME = {
     ".gaia": "the home itself",
     ".claude": "Claude Code's own folder",
     "gaiacpp-no-folders": "a folder that is never made: it stands for no access",
+    "git": "the git program, looked up in each folder on PATH",
 }
 
 
