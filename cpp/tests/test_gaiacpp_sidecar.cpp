@@ -11011,6 +11011,49 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
 }
 
+TEST_F(GaiacppSidecar, DesktopAlwaysIsImmediatelyListedAndRevocableWithAnotherChatRunning) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"address":"app:notepad","confirmed":true})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "desktop-always"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "open"}, {"query", "Notepad"}}));
+    Turn first(port_, queryBody("desktop-first", "Open Notepad.", opts));
+    auto card = first.waitEvent([](const json& ev) { return ev.value("type", "") == "needs_confirmation"; });
+    ASSERT_TRUE(card) << first.describe();
+    ASSERT_EQ(card->value("always_scope", ""), "pc_app:desktop") << *card;
+    const auto id = card->value("confirm_id", "");
+
+    // Agent UI reads grants immediately after the decision returns. Keep a
+    // different chat live as well to check the grant stays in this session.
+    Hold& busy = hold();
+    mock().pushResponse(answerReply("Opened."));
+    Turn other(port_, queryBody("desktop-other", "Hello", {{"session_id", "desktop-neighbor"}}));
+    EXPECT_TRUE(waitUntil([&] { return mock().requestCount() >= 2; }, seconds(20))) << other.describe();
+    auto wrong = decideFor("desktop-first", "always", id + "-stale");
+    auto approval = decideFor("desktop-first", "always", id);
+    const std::string grants = "/v1/gaia/sessions/desktop-always/grants";
+    auto listed = send("GET", grants, bearer());
+    auto neighbor = send("GET", "/v1/gaia/sessions/desktop-neighbor/grants", bearer());
+    auto revoke = send("DELETE", grants + "?key=pc_app:desktop", bearer());
+    busy.release();
+
+    ASSERT_TRUE(approval && approval->status == 200);
+    ASSERT_TRUE(listed && listed->status == 200);
+    EXPECT_EQ(grantKeys(json::parse(listed->body)), json::array({"pc_app:desktop"})) << listed->body;
+    ASSERT_TRUE(neighbor && neighbor->status == 200);
+    EXPECT_EQ(grantKeys(json::parse(neighbor->body)), json::array()) << neighbor->body;
+    EXPECT_TRUE(wrong && wrong->status == 409);
+    EXPECT_TRUE(revoke && revoke->status == 200);
+    auto duplicate = decideFor("desktop-first", "always", id);
+    EXPECT_TRUE(duplicate && (duplicate->status == 409 || duplicate->status == 404));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    auto after = send("GET", grants, bearer());
+    ASSERT_TRUE(after && after->status == 200);
+    EXPECT_EQ(grantKeys(json::parse(after->body)), json::array()) << "a revoked grant came back";
+}
+
 TEST_F(GaiacppSidecar, DesktopApprovalCannotAnswerAfterAConnectorDecline) {
     const fs::path log = root_ / "mcp.log";
 #ifdef _WIN32

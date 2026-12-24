@@ -166,7 +166,11 @@ struct Run {
     std::deque<std::string> frames;
     bool finished = false;
     std::atomic<bool> cancelled{false};
-    std::map<std::string, std::string> decisions;  // confirm_id -> decision ("" while waiting)
+    struct PendingApproval {
+        std::string answer;
+        std::function<void()> rememberDesktop;
+    };
+    std::map<std::string, PendingApproval> decisions;  // confirm_id -> live approval card
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
@@ -1282,10 +1286,6 @@ private:
         // A prior desktop decision cannot answer a fresh question after a decline.
         if (tool == "pc_app" && !personOnly && run->desktopDecision) return *run->desktopDecision;
         const std::string confirmId = randomHex(16);
-        {
-            std::lock_guard<std::mutex> lock(run->mu);
-            run->decisions[confirmId] = "";
-        }
         const bool pathAccess = tool == kPathAccessPrompt;
         // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
@@ -1389,6 +1389,14 @@ private:
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
         }
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
+        const bool desktopGrant = tool == "pc_app" && !personOnly && !key.empty();
+        {
+            std::lock_guard<std::mutex> lock(run->mu);
+            auto& pending = run->decisions[confirmId];
+            if (desktopGrant) {
+                pending.rememberDesktop = [store = s.grants, key] { store->addAlwaysAllowed(key); };
+            }
+        }
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
@@ -1398,8 +1406,8 @@ private:
         {
             std::unique_lock<std::mutex> lock(run->mu);
             answered = run->cv.wait_for(lock, opts_.confirmTimeout,
-                                        [&] { return run->cancelled.load() || !run->decisions[confirmId].empty(); });
-            d = run->decisions[confirmId];
+                                        [&] { return run->cancelled.load() || !run->decisions.at(confirmId).answer.empty(); });
+            d = run->decisions.at(confirmId).answer;
             run->decisions.erase(confirmId);
         }
         if (!answered) {
@@ -1427,6 +1435,9 @@ private:
             std::error_code ec;
             if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
         }
+        // The approval endpoint already saved this grant. Do not recreate it
+        // if the person revoked it while this turn was resuming.
+        if (desktopGrant && d == "always") return ToolConfirmResult::ALLOW_ONCE;
         if (tool == "pc_app" && !personOnly && d != "always") {
             run->desktopDecision = d == "allow" ? ToolConfirmResult::ALLOW_ONCE
                                  : d == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
@@ -1607,19 +1618,22 @@ private:
                 if (confirmId.empty()) {
                     // Without an id, the answer is for the one approval waiting.
                     for (auto d = run->decisions.begin(); d != run->decisions.end(); ++d) {
-                        if (d->second.empty()) it = d;
+                        if (d->second.answer.empty()) it = d;
                     }
                 } else {
                     it = run->decisions.find(confirmId);
                 }
-                if (it == run->decisions.end() || !it->second.empty()) {
+                if (it == run->decisions.end() || !it->second.answer.empty() || run->cancelled) {
                     return sendDetail(res, 409, "No pending approval" + (confirmId.empty() ? "" : " " + confirmId));
                 }
                 // A late yes for an approval that already closed must not approve the next one.
                 if (confirmId.empty() && decision != "deny" && decision != "timeout") {
                     return sendDetail(res, 422, "Approving needs the confirm_id of the approval card");
                 }
-                it->second = decision;
+                // Agent UI lists grants as soon as this request returns. Publish
+                // the chat's own offered scope before waking a possibly blocked turn.
+                if (decision == "always" && it->second.rememberDesktop) it->second.rememberDesktop();
+                it->second.answer = decision;
             }
             run->cv.notify_all();
             sendJson(res, 200, {{"run_id", id}, {"decision", decision}, {"delivered", true}});
