@@ -513,8 +513,8 @@ struct AgentConfig {
     /// size on the user's own server), limited to the user's context cap; 0 = unknown.
     int loadedContextSize = 0;
     /// Evict old tool results from the request once it passes half the loaded window:
-    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
-    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    /// "off", "on", or "auto" (on for a local model; a hosted one whose cached input is too
+    /// cheap for a cache break to pay waits until the window is full). GAIA_CONTEXT_EVICTION wins.
     std::string contextEviction = "auto";
     /// The latest step's results always stay whole; the ones before, back this many steps,
     /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
