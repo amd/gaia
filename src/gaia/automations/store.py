@@ -296,7 +296,7 @@ def _quiet(item: Automation, local: datetime) -> bool:
 def _clock(item: Automation) -> str:
     """The local time *item*'s whole-day repeat keeps, derived from
     ``next_at`` for a record written before the field existed."""
-    if item.clock:
+    if item.clock != "":
         try:
             parse_clock(item.clock)
         except TimingError as e:
