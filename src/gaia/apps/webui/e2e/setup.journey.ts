@@ -239,15 +239,15 @@ test('a server that already has the models still gets setup, which installs the 
 // offers GAIA's tested Loom model but no other chat model on that engine.
 test('Skip for now on Reading images skips its test, and an untested engine is not offered', async ({ page, journey, say, shot, open }) => {
     const LOOM = 'Qwen3-8B-Loom';
+    // Setup offers it only on a GPU that holds the 68 GiB it grows to.
     const TESTED_LOOM = 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom';
-    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM, TESTED_LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
+    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM, TESTED_LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL, FAKE_LEMONADE_GPU_GB: '96' } });
     await journey.startBackend();
     await open();
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.customize') }).click();
     await expect(stepTitle(page)).toHaveText(say('setup.models.title'));
-    // Everything is on the server already, so the model list starts folded away.
-    await page.getByRole('button', { name: say('setup.models.change') }).click();
+    // A GPU this size is recommended Qwen4, not on the server yet, so the model list is open.
 
     const chat = page.locator('.mc-job').first();
     const row = (id: string) => chat.locator('li.mc-row', { has: page.locator(`[title="${id}"]`) });

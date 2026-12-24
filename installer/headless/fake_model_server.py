@@ -60,6 +60,7 @@ labelled vision accepts an image. Environment:
     FAKE_LEMONADE_GPU              discrete (default) | igpu | igpu+dgpu, what
                                    /system-info reports; with two GPUs a load naming
                                    Vulkan0 fails, as llama-server can on such a PC
+    FAKE_LEMONADE_GPU_GB           the discrete card's memory (default 16)
     FAKE_LEMONADE_LLAMACPP_BACKEND llama.cpp's default backend (default cpu)
     FAKE_LEMONADE_DISK_FREE_GB     free space in the model store (default 500)
     FAKE_LEMONADE_MAX_LLM          chat models kept loaded; a load past it unloads
@@ -374,8 +375,9 @@ def _gpu_devices() -> Dict[str, Any]:
                 }
             ]
         }
+    vram_gb = float(os.environ.get("FAKE_LEMONADE_GPU_GB", "16"))
     return {
-        "nvidia_gpu": [{"available": True, "name": "Fake GeForce", "vram_gb": 16.0}]
+        "nvidia_gpu": [{"available": True, "name": "Fake GeForce", "vram_gb": vram_gb}]
     }
 
 
