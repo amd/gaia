@@ -12,8 +12,9 @@
       "id": "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
       "provider": "local",
       "label": "Qwen4 35B A3B on Loom",
-      "note": "experimental, never a default: may crash mid-chat. Offered where Lemonade runs Loom and it fits, such as a 128 GB Strix Halo (~50 GB for models); Qwen4 on AMD's Loom runtime, with vision",
+      "note": "experimental, never a default: may crash mid-chat. Offered where Lemonade runs Loom and it fits, such as a 128 GB Strix Halo (~68 GiB for models); Qwen4 on AMD's Loom runtime, with vision",
       "size_gb": 39.2,
+      "running_gb": 68.3,
       "engine": "loom",
       "loom_gpu": "strix_halo",
       "experimental": true
@@ -100,9 +101,10 @@
       "id": "Qwen4-35B-A3B-Loom",
       "provider": "local",
       "label": "Qwen4 35B A3B on Loom (Q4_K_M)",
-      "note": "experimental, never a default: may crash mid-chat. The Loom build of Qwen4 that also runs on a Radeon gfx120X (~49 GB for models), with vision",
+      "note": "experimental, never a default: may crash mid-chat. The Loom build of Qwen4 that also runs on a Radeon gfx120X (~52 GiB for models), with vision",
       "option": true,
       "size_gb": 38.2,
+      "running_gb": 51.6,
       "engine": "loom",
       "loom_gpu": "radeon",
       "experimental": true

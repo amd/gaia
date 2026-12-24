@@ -744,6 +744,7 @@ class TestTuiDrift:
             mr = lc.find_model_requirement(entry["id"])
             if mr is not None and mr.recipe and not mr.model_id.startswith("user."):
                 assert entry.get("engine") == mr.recipe, entry["id"]
+                assert entry.get("running_gb") == mr.running_gb, entry["id"]
 
     def test_the_previous_default_is_an_option_not_the_first_pick(self, doc):
         local = [m["id"] for m in doc["models"] if m["provider"] == "local"]
@@ -1155,7 +1156,7 @@ def _with_loom(info, state):
 @pytest.mark.parametrize(
     "info, loom_fits",
     [
-        # Loom runs here and its ~50 GB fits beside other apps.
+        # Loom runs here and its ~68 GiB fits beside other apps.
         (_with_loom(STRIX_HALO_128, "installable"), True),
         # Loom runs, but 48 GB is left once other apps get theirs.
         (_with_loom(STRIX_HALO_64, "installable"), False),

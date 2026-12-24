@@ -14,11 +14,13 @@ import pytest
 import responses
 
 from gaia import config as config_mod
+from gaia.installer.model_choice import memory_fit
 from gaia.llm import lemonade_client as lc
 from gaia.llm import model_fit
 from gaia.llm.model_fit import GpuMemoryUse, OsMemory
 from gaia.llm.providers.lemonade import LemonadeProvider
 from gaia.llm.thinking_choice import save_thinking_level
+from gaia.ui import local_models
 from gaia.ui import setup_plan as sp
 from gaia.ui.local_models import friendly_name
 from gaia.ui.routers import providers
@@ -153,13 +155,62 @@ def test_a_load_with_too_little_free_memory_is_refused(monkeypatch, model):
         client._check_free_memory(model, None)
 
 
-@pytest.mark.parametrize("model, size, need", [(UD, 39.2, 50.0), (Q4_K_M, 38.2, 48.75)])
-def test_each_build_is_charged_its_own_size_and_a_64k_window(model, size, need):
+@pytest.mark.parametrize("model, size, need", [(UD, 39.2, 68.3), (Q4_K_M, 38.2, 51.6)])
+def test_each_build_is_charged_the_memory_it_was_measured_to_take(model, size, need):
     mr = lc.find_model_requirement(model)
     capacity = model_fit.capacity_from_system_info(STRIX_HALO)
     assert (mr.size_gb, mr.min_ctx_size, mr.recipe) == (size, 65536, "loom")
     charged = model_fit.required_memory_gb(size, lc.kv_cache_for(mr, capacity))
     assert charged == pytest.approx(need, abs=0.05)
+    gauge = providers._memory_view(STRIX_HALO, model, None)
+    assert gauge["model_gb"] == pytest.approx(need, abs=0.05)
+
+
+def test_an_unmeasured_loom_build_keeps_the_estimate():
+    assert model_fit.runtime_extra_gb("loom", 55.1) == pytest.approx(55.1 * 0.2)
+
+
+def test_leaving_the_build_gives_back_only_what_it_surely_holds():
+    # 52 GiB just after loading, so counting its peak would overfill the GPU.
+    assert lc._footprint_gb(lc.find_model_requirement(UD), 65536) < 52
+
+
+def _halo(ram, carve_out):
+    """A Windows Strix Halo, whose GPU also reaches half the remaining RAM."""
+    gpu = STRIX_HALO["devices"]["amd_gpu"][0]
+    shared = (ram - carve_out) / 2
+    return {
+        **STRIX_HALO,
+        "OS Version": "Windows 11 Pro",
+        "Physical Memory": f"{ram} GB",
+        "devices": {
+            "amd_gpu": [{**gpu, "vram_gb": carve_out, "virtual_mem_gb": shared}]
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "ram, carve_out, fits, tight",
+    [
+        (128, 96, True, False),
+        (128, 64, True, False),
+        (128, 32, True, False),
+        (128, 0.5, False, False),
+        (96, 64, True, False),
+        (96, 48, True, False),
+        (96, 32, False, False),
+        (64, 48, False, False),
+    ],
+)
+def test_which_strix_halo_pcs_hold_it(ram, carve_out, fits, tight):
+    info = _halo(ram, carve_out)
+    capacity = model_fit.capacity_from_system_info(info)
+    setup = memory_fit(UD, 39.2, capacity, "loom")
+    assert (setup["fits"], setup["tight"]) == (fits, tight)
+    row = {"id": UD, "recipe": "loom", "size_gb": 39.2, "downloaded": False}
+    assert (local_models._fit(row, 39.2, capacity) == "") == fits
+    if fits:
+        assert local_models._tight(row, 39.2, capacity) == tight
 
 
 # ── what is offered ───────────────────────────────────────────────────────

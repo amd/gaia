@@ -74,13 +74,12 @@ func TestQwen4OnLoomIsNoOptionWhereLoomCannotRun(t *testing.T) {
 	}
 }
 
-// A 64 GB Strix Halo runs Loom, but the ~50 GB it is charged leaves other apps too
-// little, so the row is offered and marked tight or not fitting, never a quiet fit.
-func TestQwen4OnLoomIsNoQuietFitOnA64GBStrixHalo(t *testing.T) {
+// A 64 GB Strix Halo runs Loom but can't hold the ~68 GiB this build grows to.
+func TestQwen4OnLoomDoesNotFitA64GBStrixHalo(t *testing.T) {
 	halo64 := `{"Physical Memory":"64 GB","OS Version":"Windows 11 Pro","devices":{"amd_gpu":[{"available":true,"integrated":true,"vram_gb":32.0,"virtual_mem_gb":16.0}]},"model_storage":{"free_bytes":500e9},"recipes":{"loom":{"backends":{"hrx":{"state":"installable"}}}}}`
 	listed := []Model{{ID: loomUDQ4, Recipe: "loom", Size: 39.2}}
 	row := loomRow(BuildEntries("local", listed, capacityOf(t, halo64), nil, NPUVerdict{}))
-	if row == nil || (row.Fits && !row.Tight) {
+	if row == nil || row.Fits || !strings.Contains(row.Reason, "~68 GB") {
 		t.Fatalf("64 GB Strix Halo: %+v", row)
 	}
 }

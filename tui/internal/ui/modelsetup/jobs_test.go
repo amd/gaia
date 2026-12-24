@@ -674,7 +674,7 @@ func TestAModelOnAnUntestedBackendIsTagged(t *testing.T) {
 // Qwen4 on Loom carries an Experimental mark in place of Verified.
 func TestAnExperimentalModelIsMarked(t *testing.T) {
 	p := bigPC()
-	loom := f.Entry("Qwen4-35B-A3B-UD-Q4_K_XL-Loom", chat, 39.2, true, false, false, f.Bool(true), 50, 96)
+	loom := f.Entry("Qwen4-35B-A3B-UD-Q4_K_XL-Loom", chat, 39.2, true, false, false, f.Bool(true), 73.3, 103.1)
 	loom.Support = f.Str(setupapi.SupportVerified)
 	loom.Name = "Qwen4 Loom"
 	loom.Experimental = true

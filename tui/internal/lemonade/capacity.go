@@ -390,11 +390,15 @@ func RequiredMemoryGB(sizeGB, kvCacheGB float64) float64 {
 
 // RuntimeExtraGB is what an engine holds beyond RequiredMemoryGB's charge:
 // Loom sizes its own cache and pool, so its download size undercounts it.
-func RuntimeExtraGB(recipe string, sizeGB float64) float64 {
-	if strings.EqualFold(recipe, "loom") {
-		return sizeGB * fitRule.LoomRuntimeFraction
+// runningGB is the peak measured for this build; 0 estimates from the download.
+func RuntimeExtraGB(recipe string, sizeGB, runningGB float64) float64 {
+	if !strings.EqualFold(recipe, "loom") {
+		return 0
 	}
-	return 0
+	if runningGB > 0 {
+		return max(0, runningGB-RequiredMemoryGB(sizeGB, 0))
+	}
+	return sizeGB * fitRule.LoomRuntimeFraction
 }
 
 // Fit reports whether a local model of sizeGB fits, and if not why — in the

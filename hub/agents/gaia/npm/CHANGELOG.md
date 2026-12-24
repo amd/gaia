@@ -10,7 +10,7 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Changed
 
-- **Qwen4 on Loom is now `Qwen4-35B-A3B-UD-Q4_K_XL-Loom`** (39.2 GB, about 50 GB
+- **Qwen4 on Loom is now `Qwen4-35B-A3B-UD-Q4_K_XL-Loom`** (39.2 GB, about 68 GiB
   running), offered on a Strix Halo in place of `Qwen4-35B-A3B-Loom` and still
   experimental: never picked by `gaia init`. `Qwen4-35B-A3B-Loom` keeps working where
   it is already downloaded or saved as `default_model`, and is the build listed on a

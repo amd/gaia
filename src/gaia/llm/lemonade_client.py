@@ -477,8 +477,8 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
 # The same Qwen4 weights compiled for Loom, AMD's HRX runtime, offered on a
-# Strix Halo where Lemonade runs Loom and the ~50 GB GAIA charges it fits beside
-# other apps, which takes a 128 GB PC. Experimental: offered with a warning,
+# Strix Halo where Lemonade runs Loom and the ~68 GiB it grows to fits beside
+# other apps, such as a 128 GB PC. Experimental: offered with a warning,
 # never picked for the user (EXPERIMENTAL_CHAT_MODELS). Lemonade 2026.50.10 is
 # the first to serve it.
 LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-UD-Q4_K_XL-Loom"
@@ -2060,12 +2060,14 @@ def _free_memory_snapshot(url: str):
 
 
 def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
-    """Memory *requirement*'s model holds when loaded with a *ctx* window."""
-    from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
+    """Memory unloading *requirement*'s model, loaded at *ctx* tokens, gives back."""
+    from gaia.llm.model_fit import kv_cache_gb, required_memory_gb, runtime_extra_gb
 
+    # Not ``running_gb``: a Loom model just loaded holds far less than its peak.
+    engine = runtime_extra_gb(requirement.recipe, requirement.size_gb or 0.0)
     return required_memory_gb(
         requirement.loaded_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, ctx) + requirement.engine_extra_gb,
+        kv_cache_gb(requirement.kv_bytes_per_token, ctx) + engine,
     )
 
 
@@ -2858,6 +2860,9 @@ class ModelRequirement:
     # RAM the loaded model holds, where it is less than the download (part of
     # the model is read from disk). Unset: ``size_gb``.
     ram_gb: Optional[float] = None
+    # Peak memory measured while a Loom build works, in Lemonade's GiB. Loom
+    # sizes its own cache and pool, so this is charged instead of an estimate.
+    running_gb: Optional[float] = None
     # The model's native context. With ``kv_bytes_per_token`` and ``size_gb``
     # it makes the window grow from ``min_ctx_size`` toward this as memory
     # allows (``context_for_capacity``). None keeps the window at the floor.
@@ -2895,7 +2900,7 @@ class ModelRequirement:
         """Memory the engine holds beyond the weights and window (Loom's runtime)."""
         from gaia.llm.model_fit import runtime_extra_gb
 
-        return runtime_extra_gb(self.recipe, self.size_gb or 0.0)
+        return runtime_extra_gb(self.recipe, self.size_gb or 0.0, self.running_gb)
 
     @property
     def loaded_gb(self) -> Optional[float]:
@@ -3121,8 +3126,7 @@ MODELS = {
     # --- Qwen4 35B A3B on Loom: experimental, offered where Loom runs and it fits ---
     # The same model as above, compiled for Loom and pulled by name. Its bundle
     # fixes the window (1M) and Loom sizes its own cache: Lemonade ignores the
-    # ctx_size GAIA sends, and the fit check charges Loom's runtime instead
-    # (model_fit.runtime_extra_gb).
+    # ctx_size GAIA sends, and the fit check charges ``running_gb`` instead.
     "qwen4-35b-a3b-loom": ModelRequirement(
         model_type=ModelType.LLM,
         model_id=LOOM_DEFAULT_MODEL_NAME,
@@ -3134,6 +3138,8 @@ MODELS = {
         recipe="loom",
         # As Lemonade lists it.
         size_gb=39.2,
+        # Highest of 3 runs on a 128 GB Strix Halo; 52 GiB just after loading.
+        running_gb=68.3,
         # Its native window, so a larger size saved in Settings still loads.
         max_ctx_size=1048576,
     ),
@@ -3359,6 +3365,8 @@ MODELS["qwen4-35b-a3b-q4-k-m-loom"] = replace(
     model_id=LOOM_Q4_K_M_MODEL_NAME,
     display_name="Qwen4 35B A3B on Loom (Q4_K_M) (Multimodal)",
     size_gb=38.2,
+    # After the same work as the build above, 1 run.
+    running_gb=51.6,
     max_ctx_size=None,
 )
 

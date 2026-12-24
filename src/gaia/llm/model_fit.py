@@ -50,9 +50,9 @@ logger = get_logger(__name__)
 MEMORY_OVERHEAD_FACTOR = 1.05
 #: Fixed headroom for compute buffers and a small KV cache.
 MEMORY_OVERHEAD_GB = 1.0
-#: What a Loom model holds beyond the weights, as a share of its download:
-#: loom-serve's draft head, memory pool and KV cache. Qwen4-35B-A3B-Loom
-#: (38.2 GB) held 48.4 GB through agent tasks on a Strix Halo.
+#: What a Loom model nobody has measured holds beyond the weights, as a share of
+#: its download: loom-serve's draft head, memory pool and KV cache. A measured
+#: one is charged its own peak (``ModelRequirement.running_gb``).
 LOOM_RUNTIME_FRACTION = 0.2
 #: Share of RAM WDDM lets an integrated GPU use beyond its BIOS carve-out.
 WINDOWS_IGPU_SHARED_RAM_FRACTION = 0.5
@@ -201,13 +201,20 @@ def required_memory_gb(size_gb: float, kv_cache_gb: float = 0.0) -> float:
     return size_gb * MEMORY_OVERHEAD_FACTOR + MEMORY_OVERHEAD_GB + kv_cache_gb
 
 
-def runtime_extra_gb(recipe: Optional[str], size_gb: float) -> float:
+def runtime_extra_gb(
+    recipe: Optional[str], size_gb: float, running_gb: Optional[float] = None
+) -> float:
     """Memory an engine holds beyond what :func:`required_memory_gb` charges.
 
     Loom takes no window from GAIA and sizes its own cache and pool, so its
-    download size alone undercounts it.
+    download size alone undercounts it. ``running_gb`` is the peak measured for
+    this build; without one it is estimated from the download.
     """
-    return size_gb * LOOM_RUNTIME_FRACTION if recipe == "loom" else 0.0
+    if recipe != "loom":
+        return 0.0
+    if running_gb:
+        return max(0.0, running_gb - required_memory_gb(size_gb))
+    return size_gb * LOOM_RUNTIME_FRACTION
 
 
 def kv_cache_gb(kv_bytes_per_token: int, ctx_size: int) -> float:
