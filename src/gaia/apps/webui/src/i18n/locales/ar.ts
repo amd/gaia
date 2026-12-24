@@ -2557,6 +2557,7 @@ const messages: Messages = {
     'chat.mcpUnavailable': "خوادم MCP الخاصة بك غير متاحة في هذه الجلسة. {detail}",
     'chat.mcpOverLimit': "لم تُحمّل خوادم MCP: {servers}. مجموعها يضيف {total} أداة، بما يتجاوز حد {limit}. أوقف بعضها لهذا الوكيل في الإعدادات > الموصلات حتى تناسب الباقية.",
     'chat.mcpLoadFailed': "لم تُحمّل خوادم MCP{namesSuffix}. فشل تحميلها: {error}",
+    'chat.contextOverCap': "يبلغ هذا الطلب نحو {size} رمزًا، أي أكثر من {room} التي تتركها نافذة سياق من {window} رمزًا بجانب الرد، حتى بعد مسح نتائج الأدوات الأقدم. سيُرسَل على أي حال، لذا قد يرفضه النموذج أو يفوته جزء منه. ارفع حد السياق من الإعدادات › النماذج › الوكيل (max_context_tokens) إن كنت قد ضبطته، أو ابدأ محادثة جديدة.",
     'chat.mcpUnavailableCorrupt': "خوادم MCP الخاصة بك غير متاحة في هذه الجلسة: تعذر قراءة إعدادات MCP. {detail}",
     'chat.mcpUnavailableMissing': "خوادم MCP الخاصة بك غير متاحة في هذه الجلسة: مكوّن مطلوب غير مثبّت. {detail}",
     'chat.mcpFailedConnectors': "خوادم MCP لم تستطع البدء: {reasons}. تحقق من {connectors} في الإعدادات > الموصلات.",

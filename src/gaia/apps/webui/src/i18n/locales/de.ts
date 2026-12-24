@@ -2269,6 +2269,7 @@ const messages: Messages = {
     'chat.mcpUnavailable': "Deine MCP-Server sind in dieser Sitzung nicht verfügbar. {detail}",
     'chat.mcpOverLimit': "MCP-Server nicht geladen: {servers}. Zusammen fügen sie {total} Tools hinzu, über dem Limit von {limit}. Schalte einige für diesen Agenten unter Einstellungen › Connectors aus, damit der Rest passt.",
     'chat.mcpLoadFailed': "MCP-Server nicht geladen{namesSuffix}. Das Laden ist fehlgeschlagen: {error}",
+    'chat.contextOverCap': "Diese Anfrage hat etwa {size} Tokens, mehr als die {room}, die ein Kontextfenster von {window} Tokens neben der Antwort lässt, auch nachdem ältere Tool-Ergebnisse entfernt wurden. Sie wird trotzdem gesendet, daher kann das Modell sie ablehnen oder Teile übersehen. Erhöhe die Kontextobergrenze unter Einstellungen › Modelle › Agent (max_context_tokens), falls du eine gesetzt hast, oder starte einen neuen Chat.",
     'chat.mcpUnavailableCorrupt': "Deine MCP-Server sind in dieser Sitzung nicht verfügbar: Die MCP-Konfiguration konnte nicht gelesen werden. {detail}",
     'chat.mcpUnavailableMissing': "Deine MCP-Server sind in dieser Sitzung nicht verfügbar: Eine erforderliche Komponente ist nicht installiert. {detail}",
     'chat.mcpFailedConnectors': "MCP-Server, die nicht gestartet werden konnten: {reasons}. Prüfe {connectors} unter Einstellungen › Connectors.",
