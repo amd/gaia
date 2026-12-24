@@ -231,7 +231,7 @@ def not_offered(chat_model: Optional[str], harness: str) -> Dict[str, str]:
 
     Part -> ``all`` (it never runs on this model) or ``pictures`` (it runs
     without creating pictures). Follows the model's feature tier, including a
-    tier forced with ``GAIA_FEATURE_TIER`` or Settings › Developer. No
+    tier forced with ``GAIA_FEATURE_TIER`` or Settings › Advanced. No
     ``chat_model`` means the one an agent runs when none is saved.
     """
     from gaia.agents.base.model_features import tier_for_model

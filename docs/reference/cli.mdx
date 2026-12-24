@@ -197,7 +197,7 @@ gaia -p --prompt-file task.md --cwd ./project --mcp-config mcp.json
 
 | Flag | Description |
 |------|-------------|
-| `-p`, `--print [prompt]` | The prompt. With no text after it, the prompt is read from stdin; an empty stdin or an interactive terminal is an error. On `gaiacpp`, text piped in beside a prompt or `--prompt-file` [goes to the model with it](/cpp/gaia-agent#piping-text-in); an open pipe with nothing on it is waited on for up to 3 seconds. The Python agent reads stdin only when there is no prompt |
+| `-p`, `--print [prompt]` | The prompt. With no text after it, the prompt is read from stdin; an empty stdin or an interactive terminal is an error. On both `gaiacpp` and the Python agent, text piped in beside a prompt (or `--prompt-file` on `gaiacpp`) [goes to the model with it](/cpp/gaia-agent#piping-text-in); an open pipe with nothing on it is waited on for up to 3 seconds before continuing with a warning on stderr. On the Python agent that wait starts once the model is chosen; its piped text is read as UTF-8 only (other bytes are an error, not repaired) and is sent untrimmed, unlike `gaiacpp`, which also decodes UTF-16 and Windows-1252 and leaves out the middle of text too long for the model's context window |
 | `--model <id>` | Model to run (local or cloud, e.g. `amd.DeepSeek-V4.1-Flash`), or `hybrid` to pick a cheap or strong model for the turn ([Hybrid model](/guides/llm-gateway#hybrid-model)). Default: the model the Agent UI and TUI reopen on (`last_model`), else `default_model` from `gaia config`, else the agent's own default. A local model that is not downloaded is downloaded first, once you confirm it (see Model download above), including one added with `gaia model add` |
 | `--yes`, `-y` | Download the run's model without asking when it is not downloaded yet. Needed where nobody can answer the question: a script, a piped prompt, redirected stderr |
 | `--output-format text\|json\|stream-json` | `text` (default) prints the answer alone; `json` prints one JSON object (below); `stream-json` prints one JSON line per step as the run happens, then that same object as the last line (below) |
@@ -3117,6 +3117,8 @@ Manage agent memory: run day-zero onboarding, view memory statistics, and erase 
     gaia memory bootstrap --reset-system
     gaia memory bootstrap --infer
     ```
+
+    `--infer` runs only on a local model that is already downloaded: the one chat uses, or your default. It never downloads one or sends what it read to a cloud model; without one it exits 1 before reading anything. It asks before reading browser history and doesn't look through your personal files.
   </Tab>
 
   <Tab title="forget">
