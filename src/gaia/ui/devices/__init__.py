@@ -5,8 +5,8 @@
 
 GAIA serves its API over TLS with its own certificate, which a device pins
 when it pairs; the PC shows a single-use invitation as a QR code; and every
-device gets a revocable token, stored only as a hash. Hidden behind
-``device_pairing`` in ``~/.gaia/config.json`` until it is proven. See
+device gets a revocable token, stored only as a hash. Off until the PC
+turns it on in Settings (``device_pairing`` in ``~/.gaia/config.json``). See
 ``docs/spec/agent-ui-server.mdx`` for the security model.
 
 Every limit and fixed set of values the feature uses is defined here, once.

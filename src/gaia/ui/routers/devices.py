@@ -7,13 +7,15 @@ allowed device may also list and unpair devices and close the pairing window;
 opening it and allowing a device stay at the PC.
 
 Every route answers 403 while ``device_pairing`` is off in
-``~/.gaia/config.json``. Responses are never cached. The invitation appears
+``~/.gaia/config.json``, except ``/api/devices/feature``: there the PC, and
+only the PC, reads and sets that switch. Responses are never cached. The invitation appears
 only in the response that opens the pairing window, and a device's token only
 in the response that pairs it.
 """
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator
@@ -59,6 +61,7 @@ from ..devices.storage import DeviceCertificateError, UnsafeDeviceFolderError
 from ..models import (
     DeviceAccessStatus,
     DeviceChangeList,
+    DeviceFeature,
     DevicePairingOffer,
     DevicePairRequest,
     DevicePairResponse,
@@ -95,8 +98,9 @@ def require_device_pairing() -> None:
     if not enabled:
         raise HTTPException(
             status_code=403,
-            detail="Device pairing is off: it is still in development. Set "
-            '"device_pairing": true in ~/.gaia/config.json to try it.',
+            detail="Phones and tablets are off on this PC (device_pairing). Turn "
+            'on "Use the GAIA app on phones and tablets" in Settings › '
+            "Connectors › Phones and tablets on the PC.",
         )
 
 
@@ -108,6 +112,13 @@ router = APIRouter(
     prefix="/api/devices",
     tags=["devices"],
     dependencies=[Depends(require_device_pairing), Depends(_no_store)],
+)
+
+#: The feature switch itself: never behind ``require_device_pairing``, and the PC only.
+feature_router = APIRouter(
+    prefix="/api/devices",
+    tags=["devices"],
+    dependencies=[Depends(require_local_pc), Depends(_no_store)],
 )
 
 _AT_THE_PC = [Depends(require_local_pc)]
@@ -153,6 +164,59 @@ def _status_for(request: Request) -> Dict[str, Any]:
     if status["error_detail"] and not from_local_pc(request):
         status["error_detail"] = DEVICE_ACCESS_ERROR
     return status
+
+
+def _feature_enabled() -> bool:
+    try:
+        return GaiaConfig.load().device_pairing
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+
+
+@feature_router.get("/feature", response_model=DeviceFeature)
+def device_feature() -> Dict[str, Any]:
+    """Whether phones and tablets may be used with this PC at all."""
+    return {"enabled": _feature_enabled()}
+
+
+async def _set_feature(request: Request, enabled: bool) -> Dict[str, Any]:
+    access = _access(request)
+    try:
+        await asyncio.to_thread(GaiaConfig.save_key, "device_pairing", enabled)
+    except GaiaConfigError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except OSError as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"GAIA couldn't save ~/.gaia/config.json ({e.strerror or e}).",
+        ) from e
+    logger.info("Phones and tablets turned %s", "on" if enabled else "off")
+    if enabled:
+        await access.resume()
+    else:
+        with _folder_checked(request):
+            await access.disable()
+    return {"enabled": enabled}
+
+
+@feature_router.post("/feature", response_model=DeviceFeature)
+async def turn_on_feature(request: Request) -> Dict[str, Any]:
+    """Turn phones and tablets on, without a restart.
+
+    Opens no port: the listener starts only if the PC left "Allow paired
+    devices to connect" on.
+    """
+    return await _set_feature(request, True)
+
+
+@feature_router.delete("/feature", response_model=DeviceFeature)
+async def turn_off_feature(request: Request) -> Dict[str, Any]:
+    """Turn phones and tablets off, without a restart.
+
+    Stops the listener, ends open device requests, voids the pairing code and
+    denies devices waiting for the PC's OK; paired devices stay paired.
+    """
+    return await _set_feature(request, False)
 
 
 @router.get("/status", response_model=DeviceAccessStatus, dependencies=_PC_OR_DEVICE)

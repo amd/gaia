@@ -100,6 +100,7 @@ export interface ApiSchemas {
   DeviceAccessStatus: DeviceAccessStatus;
   DeviceChange: DeviceChange;
   DeviceChangeList: DeviceChangeList;
+  DeviceFeature: DeviceFeature;
   DeviceOrigin: DeviceOrigin;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
@@ -1587,6 +1588,12 @@ export interface DeviceChange {
 export interface DeviceChangeList {
   changes: DeviceChange[];
   total: number;
+}
+/**
+ * Whether phones and tablets may be used with this PC (``device_pairing``).
+ */
+export interface DeviceFeature {
+  enabled: boolean;
 }
 /**
  * One origin a paired device may reach this PC at.

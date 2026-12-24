@@ -872,6 +872,8 @@ def create_app(
     app.include_router(documents_router_mod.router)
     app.include_router(files_router_mod.router)
     app.include_router(tunnel_router_mod.router)
+    # Before the device routes: DELETE /api/devices/{device_id} would match it.
+    app.include_router(devices_router_mod.feature_router)
     app.include_router(devices_router_mod.router)
     app.include_router(goals_router_mod.router)
     app.include_router(memory_router_mod.router)

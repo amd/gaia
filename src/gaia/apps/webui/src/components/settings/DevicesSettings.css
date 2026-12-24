@@ -140,3 +140,10 @@
     font-family: var(--font-mono);
     font-size: 12px;
 }
+
+/* What shows under the phones and tablets switch keeps the pane's own spacing. */
+.devices-access {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}

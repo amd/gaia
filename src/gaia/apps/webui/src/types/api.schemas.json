@@ -4622,6 +4622,20 @@
     "title": "DeviceChangeList",
     "type": "object"
   },
+  "DeviceFeature": {
+    "description": "Whether phones and tablets may be used with this PC (``device_pairing``).",
+    "properties": {
+      "enabled": {
+        "title": "Enabled",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "enabled"
+    ],
+    "title": "DeviceFeature",
+    "type": "object"
+  },
   "DeviceOrigin": {
     "description": "One origin a paired device may reach this PC at.",
     "properties": {

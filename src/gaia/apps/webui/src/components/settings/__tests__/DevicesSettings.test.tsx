@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Connectors > Phones and tablets: the pairing code never outlives its window, and the section stays hidden while pairing is off. */
+/** Settings > Connectors > Phones and tablets: the on/off switch, and the pairing code never outlives its window. */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,8 +27,9 @@ let replies: Record<string, { status?: number; body: unknown }>;
 beforeEach(() => {
     document.documentElement.style.setProperty('--text-primary', '#111111');
     document.documentElement.style.setProperty('--bg-primary', '#FFFFFF');
-    useDeviceStore.setState({ available: null, status: null, devices: [], loadError: null });
+    useDeviceStore.setState({ available: null, enabled: null, status: null, devices: [], loadError: null });
     replies = {
+        'GET /devices/feature': { body: { enabled: true } },
         'GET /devices/status': { body: STATUS },
         'GET /devices': { body: { devices: [] } },
         'POST /devices/pairing': { body: OFFER },
@@ -62,10 +63,24 @@ describe('DevicesSettings', () => {
         await waitFor(() => expect(screen.queryByAltText('Pairing code for the GAIA app')).not.toBeInTheDocument());
     });
 
-    it('marks pairing unavailable on a 403, which hides the section and the indicator', async () => {
-        replies['GET /devices/status'] = { status: 403, body: { detail: 'Device pairing is off.' } };
+    it('marks the section unavailable when the switch itself is refused (not the PC), which hides it and the indicator', async () => {
+        replies['GET /devices/feature'] = { status: 403, body: { detail: 'Do this on the PC running GAIA.' } };
         await useDeviceStore.getState().refresh();
-        expect(useDeviceStore.getState()).toMatchObject({ available: false, status: null, loadError: null });
+        expect(useDeviceStore.getState()).toMatchObject({ available: false, enabled: null, status: null, loadError: null });
+        expect(sentKeys()).toEqual(['GET /devices/feature']);
+    });
+
+    it('keeps the section on the PC when the switch is off, and asks nothing else', async () => {
+        replies['GET /devices/feature'] = { body: { enabled: false } };
+        await useDeviceStore.getState().refresh();
+        expect(useDeviceStore.getState()).toMatchObject({ available: true, enabled: false, status: null, loadError: null });
+        expect(sentKeys()).toEqual(['GET /devices/feature']);
+    });
+
+    it('reads a 403 after the switch said on as turned off in between, not as another caller', async () => {
+        replies['GET /devices/status'] = { status: 403, body: { detail: 'Phones and tablets are off.' } };
+        await useDeviceStore.getState().refresh();
+        expect(useDeviceStore.getState()).toMatchObject({ available: true, enabled: false, status: null });
     });
 
     it('copies the pairing link and says so, or shows why it could not', async () => {
@@ -243,25 +258,26 @@ describe('DevicesSettings', () => {
         expect(await screen.findByRole('button', { name: 'Pair a phone or tablet' })).toBeInTheDocument();
     });
 
-    it('turns connecting off and on with the switch, and will not pair while it is off', async () => {
+    it('turns connecting off and on with the switch, and still offers Pair while it is off', async () => {
         const off = { ...STATUS, listening: false };
         replies['DELETE /devices/listener'] = { body: off };
         replies['POST /devices/listener'] = { body: STATUS };
         render(<DevicesSettings />);
-        const toggle = await screen.findByRole('switch');
+        const connect = { name: 'Allow paired devices to connect' };
+        const toggle = await screen.findByRole('switch', connect);
         expect(toggle).toBeChecked();
 
         replies['GET /devices/status'] = { body: off };
         fireEvent.click(toggle);
         await waitFor(() => expect(sentKeys()).toContain('DELETE /devices/listener'));
-        await waitFor(() => expect(screen.getByRole('switch')).not.toBeChecked());
-        expect(screen.getByRole('button', { name: 'Pair a phone or tablet' })).toBeDisabled();
+        await waitFor(() => expect(screen.getByRole('switch', connect)).not.toBeChecked());
+        expect(screen.getByRole('button', { name: 'Pair a phone or tablet' })).toBeEnabled();
         expect(screen.queryByText(/to pair a device/)).toBeNull();
 
         replies['GET /devices/status'] = { body: STATUS };
-        fireEvent.click(screen.getByRole('switch'));
+        fireEvent.click(screen.getByRole('switch', connect));
         await waitFor(() => expect(sentKeys()).toContain('POST /devices/listener'));
-        await waitFor(() => expect(screen.getByRole('switch')).toBeChecked());
+        await waitFor(() => expect(screen.getByRole('switch', connect)).toBeChecked());
     });
 
     it('says why devices cannot connect: a taken port by number, anything else by its detail', async () => {
@@ -270,7 +286,7 @@ describe('DevicesSettings', () => {
         expect(await screen.findByRole('alert')).toHaveTextContent("Port 4243 is in use by another app, so devices can't connect.");
         unmount();
 
-        useDeviceStore.setState({ available: null, status: null, devices: [], loadError: null });
+        useDeviceStore.setState({ available: null, enabled: null, status: null, devices: [], loadError: null });
         replies['GET /devices/status'] = { body: { ...STATUS, listening: false, error_code: 'tls_failed', error_detail: 'certificate unreadable' } };
         render(<DevicesSettings />);
         expect(await screen.findByRole('alert')).toHaveTextContent("Devices can't connect: certificate unreadable");
@@ -284,7 +300,7 @@ describe('DevicesSettings', () => {
         expect(screen.queryByAltText('Pairing code for the GAIA app')).not.toBeInTheDocument();
         unmount();
 
-        useDeviceStore.setState({ available: null, status: null, devices: [], loadError: null });
+        useDeviceStore.setState({ available: null, enabled: null, status: null, devices: [], loadError: null });
         replies['GET /devices/status'] = { status: 500, body: { detail: 'The device list could not be read.' } };
         render(<DevicesSettings />);
         expect(await screen.findByRole('alert')).toHaveTextContent('The device list could not be read.');
@@ -320,5 +336,118 @@ describe('DevicesSettings', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Pair a phone or tablet' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('--text-primary/--bg-primary');
         expect(screen.queryByAltText('Pairing code for the GAIA app')).not.toBeInTheDocument();
+    });
+});
+
+describe('DevicesSettings while the listener is off', () => {
+    it('pairs anyway: Pair turns connecting on first, then shows the code and says so', async () => {
+        const off = { ...STATUS, listening: false };
+        replies['GET /devices/status'] = { body: off };
+        replies['POST /devices/listener'] = { body: STATUS };
+        render(<DevicesSettings />);
+        const pair = await screen.findByRole('button', { name: 'Pair a phone or tablet' });
+        expect(pair).toBeEnabled();
+        expect(screen.queryByText(/turn on this switch/)).toBeNull();
+
+        replies['GET /devices/status'] = { body: { ...STATUS, pairing_open: true } };
+        fireEvent.click(pair);
+        expect(await screen.findByAltText('Pairing code for the GAIA app')).toBeInTheDocument();
+        expect(sentKeys().filter((k) => k.startsWith('POST'))).toEqual(['POST /devices/listener', 'POST /devices/pairing']);
+        expect(screen.getByText('Allow paired devices to connect is now on, so the phone can reach this PC.')).toBeInTheDocument();
+    });
+
+    it('says nothing about connecting when it was already on', async () => {
+        render(<DevicesSettings />);
+        replies['GET /devices/status'] = { body: { ...STATUS, pairing_open: true } };
+        fireEvent.click(await screen.findByRole('button', { name: 'Pair a phone or tablet' }));
+        expect(await screen.findByAltText('Pairing code for the GAIA app')).toBeInTheDocument();
+        expect(sentKeys()).not.toContain('POST /devices/listener');
+        expect(screen.queryByText(/is now on, so the phone/)).toBeNull();
+    });
+});
+
+describe('DevicesSettings: the phones and tablets switch', () => {
+    const feature = { name: 'Use the GAIA app on phones and tablets' };
+    const paired = (id: string) => ({ id, name: `Phone ${id}`, platform: 'ios', status: 'allowed', created_at: new Date().toISOString(), last_seen_at: null, expires_at: null });
+
+    it('shows the lede and the switch alone while off, with no other device call', async () => {
+        replies['GET /devices/feature'] = { body: { enabled: false } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', feature);
+        expect(toggle).not.toBeChecked();
+        expect(screen.getByText(/Nothing can connect until you also allow it below/)).toBeInTheDocument();
+        expect(screen.getAllByRole('switch')).toHaveLength(1);
+        expect(screen.queryByRole('button', { name: 'Pair a phone or tablet' })).toBeNull();
+        expect(sentKeys()).toEqual(['GET /devices/feature']);
+    });
+
+    it('turns on, then shows connect off and Pair, without opening the listener', async () => {
+        replies['GET /devices/feature'] = { body: { enabled: false } };
+        replies['POST /devices/feature'] = { body: { enabled: true } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', feature);
+
+        replies['GET /devices/feature'] = { body: { enabled: true } };
+        replies['GET /devices/status'] = { body: { ...STATUS, listening: false } };
+        fireEvent.click(toggle);
+        expect(await screen.findByRole('button', { name: 'Pair a phone or tablet' })).toBeEnabled();
+        expect(screen.getByRole('switch', feature)).toBeChecked();
+        expect(screen.getByRole('switch', { name: 'Allow paired devices to connect' })).not.toBeChecked();
+        expect(sentKeys()).toContain('POST /devices/feature');
+        expect(sentKeys()).not.toContain('POST /devices/listener');
+    });
+
+    it('springs back off and says why when turning on fails', async () => {
+        replies['GET /devices/feature'] = { body: { enabled: false } };
+        replies['POST /devices/feature'] = { status: 500, body: { detail: "GAIA couldn't save ~/.gaia/config.json (Permission denied)." } };
+        render(<DevicesSettings />);
+        fireEvent.click(await screen.findByRole('switch', feature));
+        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't turn this on: GAIA couldn't save ~/.gaia/config.json (Permission denied). Try again, or restart GAIA.");
+        await waitFor(() => expect(screen.getByRole('switch', feature)).not.toBeChecked());
+        expect(screen.queryByRole('button', { name: 'Pair a phone or tablet' })).toBeNull();
+    });
+
+    it('turns off at once when nothing is paired', async () => {
+        replies['DELETE /devices/feature'] = { body: { enabled: false } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', feature);
+        await screen.findByRole('button', { name: 'Pair a phone or tablet' });
+
+        replies['GET /devices/feature'] = { body: { enabled: false } };
+        fireEvent.click(toggle);
+        await waitFor(() => expect(sentKeys()).toContain('DELETE /devices/feature'));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        await waitFor(() => expect(screen.getByRole('switch', feature)).not.toBeChecked());
+    });
+
+    it('asks first when devices are paired, with Cancel focused, and keeps it on after Cancel', async () => {
+        replies['GET /devices'] = { body: { devices: [paired('a'), paired('b')] } };
+        replies['DELETE /devices/feature'] = { body: { enabled: false } };
+        render(<DevicesSettings />);
+        await screen.findByText('Phone a');
+        fireEvent.click(screen.getByRole('switch', feature));
+
+        const dialog = await screen.findByRole('alertdialog');
+        expect(dialog).toHaveTextContent('Stop using the GAIA app on phones and tablets?');
+        expect(dialog).toHaveTextContent("Your 2 paired devices can't connect while this is off. They stay paired");
+        expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+        expect(sentKeys()).not.toContain('DELETE /devices/feature');
+        expect(screen.getByRole('switch', feature)).toBeChecked();
+
+        fireEvent.click(screen.getByRole('switch', feature));
+        replies['GET /devices/feature'] = { body: { enabled: false } };
+        fireEvent.click(await screen.findByRole('button', { name: 'Turn off' }));
+        await waitFor(() => expect(sentKeys()).toContain('DELETE /devices/feature'));
+        await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    });
+
+    it('uses the one-device wording for a single paired device', async () => {
+        replies['GET /devices'] = { body: { devices: [paired('a')] } };
+        render(<DevicesSettings />);
+        await screen.findByText('Phone a');
+        fireEvent.click(screen.getByRole('switch', feature));
+        expect(await screen.findByRole('alertdialog')).toHaveTextContent("Your 1 paired device can't connect while this is off. It stays paired");
     });
 });

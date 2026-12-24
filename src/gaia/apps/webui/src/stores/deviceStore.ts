@@ -5,14 +5,16 @@
 
 import { create } from 'zustand';
 import { ApiError } from '../services/api';
-import { getDeviceStatus, listDevices, type DeviceAccessStatus, type PairedDevice } from '../services/devicesApi';
+import { getDeviceFeature, getDeviceStatus, listDevices, type DeviceAccessStatus, type PairedDevice } from '../services/devicesApi';
 import { log } from '../utils/logger';
 import { getT, type Translate } from '../i18n/useT';
 import { useNotificationStore } from './notificationStore';
 
 interface DeviceState {
-    /** null until the first read; false when pairing is off or this isn't the PC, which hides every trace of it. */
+    /** null until the first read; false when this isn't the PC, which hides every trace of it. The PC always has the page. */
     available: boolean | null;
+    /** Whether phones and tablets are turned on (`device_pairing`); null until the PC has read it. */
+    enabled: boolean | null;
     status: DeviceAccessStatus | null;
     devices: PairedDevice[];
     loadError: string | null;
@@ -22,19 +24,29 @@ interface DeviceState {
     setStatus: (status: DeviceAccessStatus) => void;
 }
 
+const OFF = { status: null, devices: [], loadError: null };
+
 export const useDeviceStore = create<DeviceState>((set, get) => ({
     available: null,
+    enabled: null,
     status: null,
     devices: [],
     loadError: null,
     refresh: async () => {
+        let enabled: boolean | null = null;
         try {
+            // Only the PC gets an answer here, on or off; anyone else gets a 403.
+            enabled = (await getDeviceFeature()).enabled;
+            if (!enabled) {
+                set({ available: true, enabled: false, ...OFF });
+                return;
+            }
             const [status, devices] = await Promise.all([getDeviceStatus(), listDevices()]);
-            set({ available: true, status, devices, loadError: null });
+            set({ available: true, enabled: true, status, devices, loadError: null });
         } catch (err) {
-            // 403: device_pairing is off in ~/.gaia/config.json, or the caller isn't the PC.
             if (err instanceof ApiError && err.httpStatus === 403) {
-                set({ available: false, status: null, devices: [], loadError: null });
+                // After the PC's answer, a 403 means it was turned off in between.
+                set(enabled === null ? { available: false, enabled: null, ...OFF } : { available: true, enabled: false, ...OFF });
                 return;
             }
             log.api.error('Reading paired devices failed', err);

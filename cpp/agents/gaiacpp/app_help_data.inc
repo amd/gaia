@@ -866,11 +866,11 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Connect and extend \342\200\272 On your phone",
-     "The GAIA phone app pairs with your PC on your home network: chat, approve what GAIA asks, and check on tasks. Or scan a QR code to open your PC's GAIA in the phone's browser.\n"
+     "The GAIA phone app pairs with your PC on your home network: chat, approve what GAIA asks, and check on tasks. Turn it on in **Settings \342\200\272 Connectors \342\200\272 Phones and tablets**. Or scan a QR code to open your PC's GAIA in the phone's browser.\n"
          "\n"
          "**Good for:** checking on a long task from another room. \302\267 Phone App \302\267 Mobile access",
      "",
-     ""},
+     "settings.devices"},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Guided setup",
      "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works.\n"
@@ -3679,7 +3679,8 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings",
-     "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
+     "|  | **Phones and tablets** | Turn on the GAIA phone app, then pair, allow and remove phones; shown only on the PC | Phone App |\n"
+         "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n"
          "| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n"
          "| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n"
          "|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n"
@@ -3810,7 +3811,7 @@ constexpr SectionEntry kSections[] = {
      "settings.messaging"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Phones and tablets",
-     "The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. See the Phone App guide.",
+     "Use the GAIA phone app with this PC. The tab shows only on the PC, never to a phone or over mobile access. While **Use the GAIA app on phones and tablets** is off, it shows only that switch; turning it on shows the rest, with nothing able to connect yet. Turning it off asks first when phones are paired, and they stay paired for when it's back on. While **Allow paired devices to connect** is off, the Tailscale switch is dimmed and a line under it says to turn that switch on first; **Pair a phone or tablet** still works, turns that switch on for you and says so. See the Phone App guide.",
      "settings.devices",
      "settings.devices"},
     {"agent_ui",

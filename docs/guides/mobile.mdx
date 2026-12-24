@@ -19,13 +19,14 @@ are on the same home network, or anywhere if you turn on the Tailscale option
 
 <Steps>
   <Step title="Turn on phone access on the PC">
-    Phone access is off until you enable it. Add `"device_pairing": true` to
-    `~/.gaia/config.json` and restart GAIA. **Settings → Connectors → Phones and tablets** then appears
-    (the setting is honored only from this file, so nothing else can switch it on).
+    Phone access is off until you turn it on. On the PC, open **Settings › Connectors › Phones
+    and tablets** and turn on **Use the GAIA app on phones and tablets**. It takes effect at
+    once, with no restart. On its own it lets nothing connect: it shows the controls below.
+    Only the PC can turn it on; a phone, mobile access or another computer can't.
   </Step>
   <Step title="Allow connections">
-    In **Settings → Connectors → Phones and tablets**, turn on **Allow paired devices to connect**.
-    While it is off, nothing can connect, paired or not.
+    Turn on **Allow paired devices to connect**. While it is off, nothing can connect,
+    paired or not. **Pair a phone or tablet** turns it on for you if it is off, and says so.
   </Step>
   <Step title="Scan the code">
     Choose **Pair a phone or tablet** and open the GAIA app on the phone. Scan the code
@@ -87,6 +88,14 @@ phone stay at the PC.
 If a phone is lost, or you're not sure who paired, choose **Reset pairing**. It removes every
 phone and tablet, gives the PC a new security certificate, and each device has to pair again.
 The same section lists failed pairing attempts, so you can see if someone tried.
+
+## Turn phone access off
+
+Turn off **Use the GAIA app on phones and tablets** in the same place. If phones are paired,
+GAIA asks first. Turning it off disconnects every phone at once, cancels a pairing code on
+screen and turns away any phone still waiting for your OK. Paired phones stay paired, and GAIA
+remembers **Allow paired devices to connect** and the Tailscale switch, so turning it back on
+lets them connect again. To remove a phone for good, use **Remove** or **Reset pairing**.
 
 ## Troubleshooting
 

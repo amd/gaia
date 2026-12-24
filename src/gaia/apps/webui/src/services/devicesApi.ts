@@ -4,9 +4,14 @@
 /** Settings > Connectors > Phones and tablets: paired devices (`/api/devices`), PC-only. */
 
 import { apiFetch } from './api';
-import type { AwayRouteStatus, DeviceAccessStatus, DeviceChange, DeviceChangeList, DevicePairingOffer, PairedDevice, PairedDeviceList } from '../types/api.gen';
+import type { AwayRouteStatus, DeviceAccessStatus, DeviceChange, DeviceChangeList, DeviceFeature, DevicePairingOffer, PairedDevice, PairedDeviceList } from '../types/api.gen';
 
 export type { DeviceAccessStatus, DeviceChange, DeviceChangeList, DevicePairingOffer, PairedDevice };
+
+/** Whether phones and tablets may be used at all; answers the PC even while off, and 403s anyone else. */
+export const getDeviceFeature = (): Promise<DeviceFeature> => apiFetch('GET', '/devices/feature');
+
+export const setDeviceFeature = (enabled: boolean): Promise<DeviceFeature> => apiFetch(enabled ? 'POST' : 'DELETE', '/devices/feature');
 
 export const getDeviceStatus = (): Promise<DeviceAccessStatus> => apiFetch('GET', '/devices/status');
 

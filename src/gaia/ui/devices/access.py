@@ -217,8 +217,9 @@ class DeviceAccess:
         if not enabled:
             raise ListenerError(
                 "start_failed",
-                'Device pairing is off. Set "device_pairing": true in '
-                "~/.gaia/config.json to try it.",
+                'Phones and tablets are off (device_pairing). Turn on "Use the '
+                'GAIA app on phones and tablets" in Settings › Connectors › '
+                "Phones and tablets on the PC.",
             )
         async with self._lock:
             await self._start()
@@ -326,6 +327,36 @@ class DeviceAccess:
             self._listener = None
         if remember and self._store is not None:
             self._store.set_setting(_LISTENER_SETTING, "off")
+
+    async def disable(self) -> List[str]:
+        """``device_pairing`` turned off: stop serving devices now.
+
+        The listener and away routes stop, the pairing code stops working,
+        every open device request ends, and each device still waiting for the
+        PC's OK is denied; their ids are returned. Allowed devices, their
+        change log, and the connect and away-route choices are kept, so
+        turning the feature back on restores them.
+
+        Raises:
+            ListenerError: The device table can't be read; the listener is
+                already off.
+            sqlite3.Error: Denying a waiting device failed.
+        """
+        async with self._lock:
+            await self._stop(remember=False)
+            self.requests.end_all()
+            store = self._existing_store()
+            if store is None:
+                return []
+            denied = [d.id for d in store.devices() if not d.allowed]
+            for device_id in denied:
+                store.revoke(device_id)
+            if denied:
+                self._retire(denied)
+                logger.info(
+                    "Denied %d waiting device(s): pairing turned off", len(denied)
+                )
+        return denied
 
     async def resume(self) -> None:
         """At startup: turn the listener back on if the PC left it on."""

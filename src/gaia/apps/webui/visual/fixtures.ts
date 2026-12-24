@@ -517,8 +517,8 @@ const ROUTES: Record<string, unknown> = {
  */
 /** Server-sent event streams the app subscribes to; each opens quiet. */
 const STREAMS = new Set(['GET /sessions/events', 'GET /connectors/events']);
-/** Device pairing is off unless a scene turns it on (`withDevices`): the backend answers 403, which hides it. */
-const PAIRING_OFF = new Set(['GET /devices/status', 'GET /devices']);
+/** Phones and tablets stay hidden unless a scene shows them (`withDevices`, `withDevicesOff`): the backend answers 403, as it does a caller that isn't the PC. */
+const PAIRING_OFF = new Set(['GET /devices/feature', 'GET /devices/status', 'GET /devices']);
 
 /** A tenth of a second of silence: what POST /speech answers when a reply is read aloud. */
 function silentWav(): Buffer {
@@ -870,12 +870,26 @@ export const DEVICE_OFFER = {
 
 export async function withDevices(page: Page, state: { status: Record<string, unknown>; devices: unknown[] }): Promise<void> {
     let status = state.status;
+    await page.route('**/api/devices/feature', (route) => route.fulfill({ json: { enabled: true } }));
+    await page.route('**/api/devices/listener', (route) => {
+        status = { ...status, listening: route.request().method() === 'POST', error_code: null, error_detail: null };
+        return route.fulfill({ json: status });
+    });
     await page.route('**/api/devices/status', (route) => route.fulfill({ json: status }));
     await page.route('**/api/devices', (route) => route.fulfill({ json: { devices: state.devices } }));
     await page.route('**/api/devices/pairing', (route) => {
         const opening = route.request().method() === 'POST';
         status = { ...status, pairing_open: opening, pairing_expires_at: opening ? new Date(DEVICE_OFFER.exp * 1000).toISOString() : null };
         return route.fulfill({ json: opening ? DEVICE_OFFER : status });
+    });
+}
+
+/** Phones and tablets turned off on the PC; with `failTurnOn`, saving the switch fails as an unwritable config would. */
+export async function withDevicesOff(page: Page, { failTurnOn = false } = {}): Promise<void> {
+    await page.route('**/api/devices/feature', (route) => {
+        if (route.request().method() !== 'POST') return route.fulfill({ json: { enabled: false } });
+        if (failTurnOn) return route.fulfill({ status: 500, json: { detail: "GAIA couldn't save ~/.gaia/config.json (Permission denied)." } });
+        return route.fulfill({ json: { enabled: true } });
     });
 }
 

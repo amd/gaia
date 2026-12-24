@@ -1434,6 +1434,12 @@ class DeviceAccessStatus(BaseModel):
     routes: List[AwayRouteStatus] = Field(default_factory=list)
 
 
+class DeviceFeature(BaseModel):
+    """Whether phones and tablets may be used with this PC (``device_pairing``)."""
+
+    enabled: bool
+
+
 class DeviceOrigin(BaseModel):
     """One origin a paired device may reach this PC at."""
 

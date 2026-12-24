@@ -448,7 +448,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Connect and extend › On your phone",
-        "The GAIA phone app pairs with your PC on your home network: chat, approve what GAIA asks, and check on tasks. Or scan a QR code to open your PC's GAIA in the phone's browser.\n\n**Good for:** checking on a long task from another room. · Phone App · Mobile access",
+        "The GAIA phone app pairs with your PC on your home network: chat, approve what GAIA asks, and check on tasks. Turn it on in **Settings › Connectors › Phones and tablets**. Or scan a QR code to open your PC's GAIA in the phone's browser.\n\n**Good for:** checking on a long task from another room. · Phone App · Mobile access",
     ),
     (
         "agent_ui",
@@ -1583,7 +1583,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings",
-        "| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n\n**Models** also has rows straight to cloud keys, cloud spending, the models on this PC, adding one from Hugging Face, GPU memory, the model server and the embedding model. **Abilities** has one to **Summarize long chats**.",
+        "|  | **Phones and tablets** | Turn on the GAIA phone app, then pair, allow and remove phones; shown only on the PC | Phone App |\n| **Memory** | **Memory** | Turn memory on or off, and **Summarize long chats** | Memory |\n| **Notifications** | **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | Notifications |\n| **Safety and privacy** | **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | Permissions |\n|  | **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | Privacy |\n| **Advanced** | **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | The model server, Logs |\n|  | **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | Improve GAIA while using it |\n\n**Models** also has rows straight to cloud keys, cloud spending, the models on this PC, adding one from Hugging Face, GPU memory, the model server and the embedding model. **Abilities** has one to **Summarize long chats**.",
     ),
     (
         "agent_ui",
@@ -1653,7 +1653,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Phones and tablets",
-        "The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. See the Phone App guide.",
+        "Use the GAIA phone app with this PC. The tab shows only on the PC, never to a phone or over mobile access. While **Use the GAIA app on phones and tablets** is off, it shows only that switch; turning it on shows the rest, with nothing able to connect yet. Turning it off asks first when phones are paired, and they stay paired for when it's back on. While **Allow paired devices to connect** is off, the Tailscale switch is dimmed and a line under it says to turn that switch on first; **Pair a phone or tablet** still works, turns that switch on for you and says so. See the Phone App guide.",
     ),
     (
         "agent_ui",
