@@ -776,6 +776,33 @@ created as `expenses` is queried as `SELECT SUM(amount) FROM scratch_expenses`.
 The five tools default to `scope="chat"`. Clearing history or closing the agent
 discards those tables. Resuming a transcript does not restore them.
 
+### Existing bookmark and table databases
+
+A Python application can keep using its own GAIA databases across sessions.
+Pass separate absolute paths when you create the agent.
+
+```python
+from pathlib import Path
+from gaiapy import GaiaAgentConfig
+
+data = Path.home() / "project-data"
+config = GaiaAgentConfig(
+    filesystem_index_path=data / "file_index.db",
+    scratchpad_db_path=data / "scratchpad.db",
+)
+```
+
+For interactive or `--stdio` sessions the equivalent flags are
+`--filesystem-index-path FILE` and `--scratchpad-db-path FILE`. Omitting
+either path keeps its default under `GAIA_HOME`. The file index supplies
+bookmarks. This setting does not start a scan or expand workspace access.
+
+Use dedicated local `.db`, `.sqlite` or `.sqlite3` files in a private directory.
+The engine checks the selected database after you approve each operation.
+It rejects unrelated schemas and linked database or journal files. The model
+cannot select a database through tool arguments. Private chats, sessions with
+memory disabled and unattended jobs cannot use either store.
+
 ### Saved tables
 
 To keep rows across chats, ask GAIA to **save the table for future chats**.

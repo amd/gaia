@@ -91,6 +91,8 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--resend-reasoning-across-requests": "requires a live --stdio conversation",
     "--dev": "goes with --stdio",
     "--workspace": "goes with --stdio",
+    "--filesystem-index-path": "bookmarks require an interactive chat or --stdio",
+    "--scratchpad-db-path": "saved tables require an interactive chat or --stdio",
     "--history-file": "goes with --stdio",
     "--session-kind": "goes with --stdio",
     "--host": "goes with serve",

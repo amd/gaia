@@ -114,6 +114,8 @@ class GaiaAgentConfig:
     resend_reasoning_across_requests: bool = False
     enable_sd_edit_tools: bool = False
     library_documents: List[PathLike] = field(default_factory=list)
+    filesystem_index_path: Optional[PathLike] = None
+    scratchpad_db_path: Optional[PathLike] = None
 
     def __post_init__(self) -> None:
         self._validate_options()
@@ -163,6 +165,30 @@ class GaiaAgentConfig:
                 continue
             if not isinstance(value, bool):
                 raise TypeError(f"{name} must be a boolean")
+        stores = set()
+        for name in ("filesystem_index_path", "scratchpad_db_path"):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            raw = os.fspath(value)
+            if not isinstance(raw, str):
+                raise TypeError(f"{name} requires a text path")
+            path = Path(raw)
+            if (
+                not path.is_absolute()
+                or raw[:2].replace("\\", "/") == "//"
+                or any(c in raw[len(path.anchor) :] for c in "\r\n\0:")
+                or ".." in path.parts
+                or path.suffix.lower() not in {".db", ".sqlite", ".sqlite3"}
+            ):
+                raise ValueError(
+                    f"{name} needs an absolute local .db, .sqlite or .sqlite3 file"
+                )
+            if path in stores:
+                raise ValueError(
+                    "filesystem_index_path and scratchpad_db_path must be different"
+                )
+            stores.add(path)
         if self.settings_file is not None and not os.fspath(self.settings_file).strip():
             raise ValueError("settings_file needs a nonempty path")
         if not self.enable_documents and (
@@ -216,6 +242,8 @@ class GaiaAgentConfig:
             args.append("--use-claude")
         for flag, value in (
             ("--config", self.settings_file),
+            ("--filesystem-index-path", self.filesystem_index_path),
+            ("--scratchpad-db-path", self.scratchpad_db_path),
             ("--feature-tier", self.feature_tier),
             ("--claude-model", self.claude_model),
             ("--max-steps", self.max_steps),

@@ -721,6 +721,42 @@ def test_sdk_uses_the_filesystem_protocol_for_native_paths(tmp_path):
         assert args[args.index(flag) + 1] == path.__fspath__()
 
 
+@pytest.mark.parametrize("option", ["filesystem_index_path", "scratchpad_db_path"])
+def test_saved_database_paths_are_explicit_and_checked_again_at_launch(
+    option, tmp_path
+):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    flag = "--" + option.replace("_", "-")
+    assert flag not in GaiaAgentConfig().session()._argv_tail
+    target = tmp_path / "personal store.sqlite3"
+    config = GaiaAgentConfig(**{option: target})
+    args = config.session()._argv_tail
+    assert args[args.index(flag) + 1] == str(target)
+    assert not target.exists()
+    for invalid in (
+        "",
+        "relative.db",
+        r"\/host.invalid\share\private.db",
+        r"/\host.invalid\share\private.db",
+        tmp_path / "data.csv",
+        tmp_path / ".." / "shared.db",
+    ):
+        with pytest.raises(ValueError, match=option):
+            GaiaAgentConfig(**{option: invalid})
+        setattr(config, option, invalid)
+        with pytest.raises(ValueError, match=option):
+            config.session()
+
+
+def test_saved_databases_cannot_share_a_file(tmp_path):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    same = tmp_path / "store.db"
+    with pytest.raises(ValueError, match="different"):
+        GaiaAgentConfig(filesystem_index_path=same, scratchpad_db_path=str(same))
+
+
 def test_sdk_empty_settings_path_is_not_a_request_for_defaults():
     from gaia.gaiacpp_client import GaiaAgentConfig
 

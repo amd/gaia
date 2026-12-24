@@ -6,6 +6,7 @@
 #include "gaia/database.h"
 #include "gaia/json_utils.h"
 #include "gaia/security.h"
+#include "saved_database.h"
 #include "sqlite3.h"
 
 #include <algorithm>
@@ -245,10 +246,16 @@ struct ChatScratchpad {
             if (!savedPath) throw std::runtime_error("Saved tables require an interactive chat with memory enabled");
             const auto path = savedPath();
             const auto file = std::filesystem::u8path(path);
-            if (!file.is_absolute() || std::filesystem::is_symlink(file) ||
-                (std::filesystem::exists(file) && (!std::filesystem::is_regular_file(file) ||
-                                                  std::filesystem::hard_link_count(file) != 1)))
-                throw std::runtime_error("Saved tables require a regular, unlinked scratchpad.db file");
+            detail::checkSavedDatabasePath(path);
+            if (std::filesystem::exists(file)) {
+                // Refuse an unrelated database before tightening its permissions.
+                Database::Options options;
+                options.readOnly = true;
+                options.walMode = false;
+                Database existing(path, options);
+                existing.execute("PRAGMA trusted_schema=OFF");
+                checkSchema(existing);
+            }
             if (!std::filesystem::exists(file.parent_path())) makePrivateDir(file.parent_path().u8string());
             makePrivateFile(path);
             saved = open(path);

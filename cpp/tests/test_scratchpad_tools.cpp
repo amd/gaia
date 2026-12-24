@@ -84,6 +84,87 @@ TEST(BookmarkTest, PreservesExistingMetadataAndFiltersPathsOnEveryRead) {
     fs::remove_all(root);
 }
 
+TEST_F(SavedScratchpadTest, RejectsLinksToTheStoreOrItsJournalsBeforeOpening) {
+    namespace fs = std::filesystem;
+    const auto other = dir / "other.db";
+    Database(other.u8string()).execute("CREATE TABLE scratch_other(value TEXT)");
+    registerBookmarkTool(tools, [this] { return path; }, [](const auto&) { return true; });
+    for (const char* suffix : {"", "-journal", "-wal", "-shm"}) {
+        const auto target = fs::u8path(path + suffix);
+        fs::create_hard_link(other, target);
+        auto result = tools.executeTool("list_tables", {{"scope", "saved"}});
+        EXPECT_EQ(result["status"], "error") << result.dump();
+        EXPECT_NE(result.dump().find("unlinked"), std::string::npos) << result.dump();
+        result = tools.executeTool("bookmark", json::object());
+        EXPECT_NE(result.dump().find("unlinked"), std::string::npos) << result.dump();
+        fs::remove(target);
+        EXPECT_FALSE(fs::exists(fs::u8path(path)));
+    }
+    EXPECT_TRUE(Database(other.u8string()).tableExists("scratch_other"));
+}
+
+TEST_F(SavedScratchpadTest, AFileOrBookmarkTableNameDoesNotIdentifyAGaiaIndex) {
+    registerBookmarkTool(tools, [this] { return path; }, [](const auto&) { return true; });
+    const auto target = std::filesystem::canonical(dir).u8string();
+    const json add = {{"action", "add"}, {"path", target}};
+    const json remove = {{"action", "remove"}, {"path", target}};
+    Database db(path);
+    db.execute("CREATE TABLE files(value TEXT)");
+    EXPECT_EQ(tools.executeTool("bookmark", add)["status"], "error");
+    EXPECT_FALSE(db.tableExists("bookmarks"));
+    db.execute("CREATE TABLE bookmarks(path TEXT, payload TEXT)");
+    db.run("INSERT INTO bookmarks VALUES(?, 'keep')", target);
+    EXPECT_EQ(tools.executeTool("bookmark", remove)["status"], "error");
+    {
+        auto rows = db.prepare("SELECT payload FROM bookmarks");
+        ASSERT_TRUE(rows.step());
+        EXPECT_EQ(rows.columnText(0), "keep");
+    }
+    db.execute("DROP TABLE bookmarks; CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, path TEXT NOT NULL,"
+               "label TEXT, category TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
+    db.run("INSERT INTO bookmarks(path) VALUES(?),(?)", target, target);
+    EXPECT_EQ(tools.executeTool("bookmark", remove)["status"], "error");
+    auto count = db.prepare("SELECT count(*) FROM bookmarks");
+    ASSERT_TRUE(count.step());
+    EXPECT_EQ(count.columnInt(0), 2);
+}
+
+TEST_F(SavedScratchpadTest, RemovalUsesTheSameComparisonAsTheUniquePathIndex) {
+    namespace fs = std::filesystem;
+    registerBookmarkTool(tools, [this] { return path; }, [](const auto&) { return true; });
+    Database db(path);
+    db.execute("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, path TEXT NOT NULL COLLATE NOCASE,"
+               "label TEXT, category TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);"
+               "CREATE UNIQUE INDEX exact_paths ON bookmarks(path COLLATE BINARY)");
+    const auto target = fs::canonical(dir) / "Example";
+    const auto other = fs::canonical(dir) / "example";
+    db.run("INSERT INTO bookmarks(path) VALUES(?),(?)", target.u8string(), other.u8string());
+    auto result = tools.executeTool("bookmark", {{"action", "remove"}, {"path", target.u8string()}});
+    ASSERT_EQ(result["status"], "success") << result.dump();
+    auto rows = db.prepare("SELECT path FROM bookmarks");
+    ASSERT_TRUE(rows.step());
+    EXPECT_EQ(rows.columnText(0), other.u8string());
+    EXPECT_FALSE(rows.step());
+}
+
+TEST_F(SavedScratchpadTest, RejectsUnrelatedDatabasesAndBookmarkTriggersWithoutChangingRows) {
+    registerBookmarkTool(tools, [this] { return path; }, [](const auto&) { return true; });
+    const json add = {{"action", "add"}, {"path", dir.u8string()}};
+    Database db(path);
+    db.execute("CREATE TABLE personal(value TEXT); INSERT INTO personal VALUES('keep')");
+    EXPECT_EQ(tools.executeTool("bookmark", add)["status"], "error");
+    EXPECT_FALSE(db.tableExists("bookmarks"));
+    EXPECT_EQ(tools.executeTool("list_tables", {{"scope", "saved"}})["status"], "error");
+    db.execute("ALTER TABLE personal RENAME TO files;"
+               "CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, label TEXT, "
+               "category TEXT, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP);"
+               "CREATE TRIGGER erase AFTER INSERT ON bookmarks BEGIN DELETE FROM files; END");
+    EXPECT_EQ(tools.executeTool("bookmark", add)["status"], "error");
+    auto rows = db.prepare("SELECT value FROM files");
+    ASSERT_TRUE(rows.step());
+    EXPECT_EQ(rows.columnText(0), "keep");
+}
+
 TEST_F(SavedScratchpadTest, ReopensAcrossSessionsAndNeverGrantsStandingConsent) {
     const json create = {{"scope", "saved"}, {"table_name", "sales"}, {"columns", "item TEXT UNIQUE"}};
     tools.preApprove("create_table");

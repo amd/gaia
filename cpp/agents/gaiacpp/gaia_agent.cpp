@@ -1389,6 +1389,7 @@ void GaiaAgent::registerTools() {
         registerBookmarkTool(toolRegistry(), [this, home] {
             if (memoryOff() || memoryPrivate() || (unattendedCheck_ && unattendedCheck_()))
                 throw std::runtime_error("Bookmarks require an interactive chat with memory enabled");
+            if (!options_.filesystemIndexPath.empty()) return options_.filesystemIndexPath;
             if (home.empty() || !fs::u8path(home).is_absolute())
                 throw std::runtime_error("Bookmarks require an absolute GAIA home");
             return (fs::u8path(home) / "file_index.db").u8string();
@@ -1396,6 +1397,7 @@ void GaiaAgent::registerTools() {
         savedTables = [this, home] {
             if (memoryOff() || memoryPrivate() || (unattendedCheck_ && unattendedCheck_()))
                 throw std::runtime_error("Saved tables require an interactive chat with memory enabled");
+            if (!options_.scratchpadDbPath.empty()) return options_.scratchpadDbPath;
             if (home.empty() || !fs::u8path(home).is_absolute())
                 throw std::runtime_error("Saved tables require an absolute GAIA home");
             return (fs::u8path(home) / "scratchpad.db").u8string();

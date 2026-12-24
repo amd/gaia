@@ -2143,6 +2143,100 @@ def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(saved_memory_
     legacy.close()
 
 
+def test_gaiapy_selects_existing_private_databases_after_consent(saved_memory_pc):
+    import gaiapy
+
+    from gaia.filesystem.index import FileSystemIndexService
+    from gaia.scratchpad.service import ScratchpadService
+
+    work, common = saved_memory_pc
+    home = Path(common["env"]["GAIA_HOME"])
+    stores = home.parent / "private stores"
+    stores.mkdir()
+    index = stores / "index.sqlite"
+    pad = stores / "tables.sqlite3"
+    (work / "notes.txt").write_text("do not read", encoding="utf8")
+    files = FileSystemIndexService(str(index))
+    files.add_bookmark(str(work), label="Personal archive")
+    tables = ScratchpadService(str(pad))
+    decisions = []
+
+    def confirm(event):
+        decisions.append(event["summary"])
+        return "allow"
+
+    def session(private=False):
+        return gaiapy.GaiaAgentConfig(
+            model_id=MODEL,
+            binary=common["binary"],
+            working_directory=work,
+            env=common["env"],
+            enable_web=False,
+            enable_skills=False,
+            memory_incognito=private,
+            filesystem_index_path=index,
+            scratchpad_db_path=pad,
+            on_confirmation=confirm,
+        ).session()
+
+    try:
+        tables.create_table("ledger", "item TEXT, amount REAL")
+        tables.insert_rows("ledger", [{"item": "paper", "amount": 20.25}])
+        with session() as agent:
+            agent.ask("bookmark my notes", timeout=60)
+            assert any(x["label"] == "My notes" for x in files.list_bookmarks())
+            # Each model script describes one request. Saved rows must survive a reset.
+            agent.clear_history()
+            turn = agent.ask("append to saved ledger", timeout=60)
+            assert tables.row_count("ledger") == 2, (turn.answer, decisions)
+        with session() as agent:
+            assert (
+                "Personal archive" in agent.ask("show my bookmarks", timeout=60).answer
+            )
+            agent.clear_history()
+            assert "32.75" in agent.ask("read the saved ledger", timeout=60).answer
+        assert len(decisions) == 4
+        with session(private=True) as agent:
+            assert (
+                "Personal archive"
+                not in agent.ask("show my bookmarks", timeout=60).answer
+            )
+            agent.clear_history()
+            assert "32.75" not in agent.ask("read the saved ledger", timeout=60).answer
+        assert len(decisions) == 4
+        assert not (home / "file_index.db").exists()
+        assert not (home / "scratchpad.db").exists()
+    finally:
+        tables.close()
+
+
+@pytest.mark.parametrize("flag", ["--scratchpad-db-path", "--filesystem-index-path"])
+def test_cli_rejects_ambiguous_saved_database_paths(pc, flag):
+    work, common = pc
+    for mode, value in (
+        ("--stdio", ""),
+        ("--stdio", "file.db"),
+        ("--stdio", r"\/host.invalid\share\private.db"),
+        ("--mcp", str(work / "file.db")),
+    ):
+        check = subprocess.run(
+            [str(common["binary"]), mode, flag, value],
+            cwd=work,
+            env={**os.environ, **common["env"]},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert check.returncode == 2, check.stderr
+        assert flag in check.stderr
+        assert (
+            "interactive run" if mode == "--mcp" else "absolute local"
+        ) in check.stderr
+        assert not (work / "file.db").exists()
+
+
 def test_sdk_config_file_alone_can_disable_saved_tables(saved_memory_pc, monkeypatch):
     from gaia import config
 

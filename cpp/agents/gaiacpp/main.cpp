@@ -207,6 +207,8 @@ struct Cli {
     bool noBrowser = false;
     bool noFileTools = false;
     bool noScratchpad = false;
+    std::string filesystemIndexPath;
+    std::string scratchpadDbPath;
     bool noStepList = false;
     bool noImageGeneration = false;
     bool enableImageEditing = false;
@@ -378,6 +380,8 @@ void printUsage() {
         "  --no-file-tools           Omit file read, edit, write, search, listing and bookmark tools.\n"
         "                            Shell, document and data tools still follow workspace permissions.\n"
         "  --no-scratchpad           Omit the scratchpad table tools\n"
+        "  --filesystem-index-path FILE  Bookmark database for an interactive or --stdio chat\n"
+        "  --scratchpad-db-path FILE     Saved table database for an interactive or --stdio chat\n"
         "  --no-step-list            Omit the task plan tool in stdio and desktop sessions\n"
         "  --enable-sd-edit-tools    Allow local image edits and upscaling with installed image models\n"
         "  --enable-3d-tools         Allow local image-to-GLB with installed TRELLIS and image tools\n"
@@ -614,6 +618,18 @@ Cli parseArgs(int argc, char** argv) {
         if (i + 1 >= argc) usageError(flag + " needs a value");
         return argv[++i];
     };
+    auto databasePath = [](const std::string& raw, const std::string& flag) {
+        const auto file = fs::path(raw);
+        const auto ext = gaia::detail::lowerAscii(file.extension().u8string());
+        const bool network = raw.size() >= 2 && raw.find_first_not_of("/\\") >= 2;
+        if (!file.is_absolute() || network ||
+            file.relative_path().u8string().find_first_of("\r\n:") != std::string::npos ||
+            std::find(file.begin(), file.end(), fs::path("..")) != file.end() ||
+            (ext != ".db" && ext != ".sqlite" && ext != ".sqlite3")) {
+            usageError(flag + " needs an absolute local .db, .sqlite or .sqlite3 file");
+        }
+        return file.lexically_normal().u8string();
+    };
     std::string modeFlag;
     auto setMode = [&](Cli::Mode mode, const std::string& flag) {
         if (cli.mode != Cli::Mode::Interactive && cli.mode != mode) {
@@ -725,6 +741,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-browser") cli.noBrowser = true;
         else if (a == "--no-file-tools") cli.noFileTools = true;
         else if (a == "--no-scratchpad") cli.noScratchpad = true;
+        else if (a == "--filesystem-index-path") cli.filesystemIndexPath = databasePath(need(i, a), a);
+        else if (a == "--scratchpad-db-path") cli.scratchpadDbPath = databasePath(need(i, a), a);
         else if (a == "--no-step-list") cli.noStepList = true;
         else if (a == "--enable-sd-edit-tools") cli.enableImageEditing = true;
         else if (a == "--enable-3d-tools") cli.enable3dTools = true;
@@ -806,6 +824,20 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--stats, --trace and --show-prompts need an interactive run or -p");
     }
     if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
+    if (!cli.filesystemIndexPath.empty() || !cli.scratchpadDbPath.empty()) {
+        if (cli.apiRequest || (cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Interactive))
+            usageError("--filesystem-index-path and --scratchpad-db-path need an interactive run or --stdio");
+        const auto home = fs::u8path(gaia::gaiaHome());
+        auto storeKey = [&](const std::string& choice, const char* fallback) {
+            auto key = (choice.empty() ? home / fallback : fs::u8path(choice)).lexically_normal().generic_u8string();
+#ifdef _WIN32
+            key = gaia::detail::lowerAscii(std::move(key));
+#endif
+            return key;
+        };
+        if (storeKey(cli.filesystemIndexPath, "file_index.db") == storeKey(cli.scratchpadDbPath, "scratchpad.db"))
+            usageError("--filesystem-index-path and --scratchpad-db-path must be different files");
+    }
     if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
         usageError("--history-file and --session-kind go with --stdio");
     }
@@ -1635,6 +1667,8 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.browser = !cli.noBrowser && !cli.noWeb;
     o.fileTools = !cli.noFileTools;
     o.scratchpad = !cli.noScratchpad;
+    o.filesystemIndexPath = cli.filesystemIndexPath;
+    o.scratchpadDbPath = cli.scratchpadDbPath;
     o.imageTools = !cli.noMedia && !cli.noImageGeneration;
     o.enable3dTools = o.imageTools && cli.enable3dTools;
     o.enableImageEditing = o.imageTools && cli.enableImageEditing;
