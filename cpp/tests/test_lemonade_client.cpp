@@ -1258,7 +1258,8 @@ TEST(LemonadeClientReplyEnd, AReplyTheCallerStoppedIsCancelledNotCutOff) {
     const Outcome out = runFor(server, 60000, [&] {
         client.chatCompletionsStreaming(kRequest, [&](const std::string&) { stop = true; }, 30);
     });
-    EXPECT_NE(out.error.find("the request was cancelled"), std::string::npos) << out.error;
+    // Whichever thread sees the stop first words it: "the request was cancelled" or "was cancelled before …".
+    EXPECT_NE(out.error.find("was cancelled"), std::string::npos) << out.error;
 }
 
 TEST(LemonadeClientReplyLimits, ASizeLimitOfZeroIsRefused) {

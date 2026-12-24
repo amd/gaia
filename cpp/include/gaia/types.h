@@ -510,7 +510,7 @@ struct AgentConfig {
     /// (localMaxOutputTokens) instead of using the fixed value.
     bool maxTokensFromWindow = false;
     /// The window the model is really loaded with, when larger than contextSize (or any
-    /// size on the user's own server); 0 = unknown.
+    /// size on the user's own server), limited to the user's context cap; 0 = unknown.
     int loadedContextSize = 0;
     /// Evict old tool results from the request once it passes half the loaded window:
     /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
@@ -537,6 +537,9 @@ struct AgentConfig {
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
+    /// Stream only on a turn whose model calls tools natively: a prompt-JSON model writes its
+    /// calls as text, which is not an answer. Set by the host, not JSON.
+    bool streamNativeOnly = false;
     bool silentMode = false;
     bool structuredEvents = false;  // Always emit structured events (thought, goal, answer)
                                     // even during streaming. Used by JsonEventOutputHandler

@@ -1320,7 +1320,16 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     parser.finish();
 
     if (parser.hasError()) {
-        throw std::runtime_error(describeServerError(parser.errorEvent()));
+        const json& event = parser.errorEvent();
+        // A provider's refusal comes as HTTP 200 with its status inside the event: keep it.
+        if (const json* err = findObject(event, "error")) {
+            const auto field = err->find("status_code");
+            const long long status = field != err->end() && field->is_number_integer() ? field->get<long long>() : 0;
+            if (status >= 400 && status < 500) {
+                throw HttpError(describeServerError(event), url, static_cast<int>(status), event.dump());
+            }
+        }
+        throw std::runtime_error(describeServerError(event));
     }
     if (parser.malformedEventCount() > 0) {
         throw std::runtime_error(

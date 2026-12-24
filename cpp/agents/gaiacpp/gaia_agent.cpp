@@ -218,10 +218,28 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
     const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
                         !flagDisallowed.empty();
+    if (listed) {
+        std::vector<std::string> named = cfg.allowedTools;
+        named.insert(named.end(), flagAllowed.begin(), flagAllowed.end());
+        offerListedTools(named);
+    }
     if (listed && !unmatched && toolRegistry().size() == 0) {
         std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
     }
     return {withheld.begin(), withheld.end()};
+}
+
+void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
+    const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
+    // Without both, nothing could ever find or call a held-back tool.
+    const bool findable = usable("search_tools") && usable("call_tool");
+    const std::vector<std::string> heldBack = heldBackTools_;
+    for (const std::string& name : heldBack) {
+        if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
+        toolRegistry().setListed(name, true);
+        heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
+    }
+    rebuildSystemPrompt();
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillCommands() const {
@@ -1834,7 +1852,7 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
     if (automations_->reachesDiscord()) return "";
-    return kDesktopAppOnlyNote;
+    return automations_->reachesDesktopApp() ? kDesktopAppOnlyNote : kNothingDeliversNote;
 }
 
 namespace {
@@ -2761,6 +2779,11 @@ std::string GaiaAgent::systemContext() const {
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
+    }
+    if (options_.maxHelpers == 0) {
+        out << "- Helper agents are off for this run. If the user asks for helpers, do the work yourself and tell "
+               "them helpers are turned off, and that Settings > Abilities in the app or /features in the "
+               "terminal UI turns them back on.\n";
     }
     if (!memory_ || memoryOff()) {
         out << "- Memory is off for this " << (memory_ ? "chat" : "run")
@@ -8520,6 +8543,8 @@ std::vector<fs::path> GaiaAgent::checkRoots() const {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::string& answer,
                                                                    const std::vector<CallSeen>& calls) const {
+    // With nothing run, "12 tests passed" reports the log the user piped in.
+    if (hasTurnMaterial() && calls.empty()) return std::nullopt;
     auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest());
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
@@ -8846,7 +8871,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     }
 
     bool lookedNote = false;
-    if (auto note = unlookedAbsentNote(turnRequest(), answer, seen)) {
+    // "Not found" about piped text needs no look at the disk.
+    if (auto note = hasTurnMaterial() ? std::nullopt : unlookedAbsentNote(turnRequest(), answer, seen)) {
         lookedNote = true;
         notes.push_back(*note);
     }

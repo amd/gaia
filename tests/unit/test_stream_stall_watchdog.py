@@ -32,7 +32,7 @@ from gaia.llm.retry import (
     retry_state_of,
     stream_idle_timeout,
 )
-from gaia.llm.stream_watchdog import stall_limits
+from gaia.llm.stream_watchdog import ByteActivity, stall_limits
 
 pytestmark = pytest.mark.allow_network
 
@@ -329,16 +329,32 @@ def test_trickle_just_under_the_idle_limit_is_not_killed(make_client):
     assert took > 2 * IDLE, "the trickle must have outlasted one idle limit"
 
 
+class _SilenceRecorder(ByteActivity):
+    """Records each stretch of silence the watchdog measured, on its own clock."""
+
+    silences: list = []
+
+    def touch(self) -> None:
+        now = self.clock()
+        _SilenceRecorder.silences.append(now - self.last)
+        self.last = now
+
+
 @pytest.mark.parametrize("behaviour", [prefill_after_headers, prefill_before_headers])
-def test_slow_local_prefill_is_not_killed(make_client, behaviour):
+def test_slow_local_prefill_is_not_killed(make_client, monkeypatch, behaviour):
     """Before its first token a local model gets the whole request budget, not
     the idle limit: a long prompt legitimately sends nothing for a while."""
+    monkeypatch.setattr(_SilenceRecorder, "silences", [])
+    monkeypatch.setattr("gaia.llm.lemonade_client.ByteActivity", _SilenceRecorder)
     with StallServer([behaviour]) as server:
         client = make_client(server, remote=False)
-        text, took = _run(client, timeout=IDLE * 5)
+        text, _ = _run(client, timeout=IDLE * 5)
     assert text == "Hello"
     assert server.requests == 1
-    assert took > IDLE * 2
+    # The watchdog sat through more than the idle limit, which would have
+    # ended a hosted stream. The server is silent for 2x it, so this has slack.
+    longest = max(_SilenceRecorder.silences)
+    assert longest > IDLE, f"longest silence was {longest:.2f}s"
 
 
 def test_local_prefill_past_its_budget_is_not_retried(make_client):
