@@ -41,6 +41,7 @@
 #include "gaia_voice.h"
 #include "embedded_skills.h"
 #include "learning.h"
+#include "lemonade_tools.h"
 #include "path_utils.h"
 #include "tool_search.h"
 #include "wait_condition.h"
@@ -848,6 +849,9 @@ void GaiaAgent::registerTools() {
         host.request = [this] { return turnRequest(); };
         toolRegistry().registerTool(installCliTool(std::move(host)));
     }
+    const LemonadeHost lemonadeHost{[this]() -> LemonadeClient& { return lemonade(); },
+                                    [this] { return config().modelId; }, [] { return BashTools::freeMemoryGb(); }};
+    for (ToolInfo& tool : lemonadeTools(lemonadeHost)) toolRegistry().registerTool(std::move(tool));
     registerLoopControlTools();
     if (options_.stepList) registerPlanTool();
     if (options_.documentsOff) {
@@ -895,10 +899,11 @@ void GaiaAgent::registerTools() {
         }
         args["command"] = keepScriptDollars(args["command"].get<std::string>(), ran);
     });
-    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
+    toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope, lemonadeHost](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         outsideFile_.reset();
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        if (auto stop = lemonadePreCheck(lemonadeHost, tool.name, args)) return stop;
         if (browserPane_ &&
             (tool.name == "browser_click" || tool.name == "browser_type" || tool.name == "browser_upload")) {
             // Checked before the card: a yes could not make it work.

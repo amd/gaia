@@ -8,6 +8,7 @@
 
 #include <memory>
 #include <functional>
+#include <optional>
 #include <string>
 
 #include "gaia/export.h"
@@ -84,6 +85,9 @@ public:
     ///           "memory_available_gb", "memory_used_pct", "disk_total_gb", "disk_free_gb",
     ///           "disk_used_pct"}, with "note" naming any figure this machine would not give.
     static ToolInfo systemInfo(std::function<json()> hardwareInfo = {});
+
+    /// Memory other programs could still use, in GB; empty when this machine does not say.
+    static std::optional<double> freeMemoryGb();
 
     /// get_shell_state: Read the shell session's working directory without running a command.
     /// Args: {} (no args)

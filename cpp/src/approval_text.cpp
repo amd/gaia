@@ -204,6 +204,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
         return to.empty() ? p : p + "\nSaved to " + to;
     }
+    if (tool == "lemonade_load") return "Load " + one("model") + " into the model server's memory";
     // An MCP server names its own tools, so the name is coded like any other field.
     std::string name = visible(tool, Shown::Name);
     std::replace(name.begin(), name.end(), '_', ' ');

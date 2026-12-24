@@ -397,6 +397,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › Stay in control › Ask about your models",
+        "Ask which AI models are on this PC, or have the **Fast and light** agent load one before you need it. It asks before loading, and won't push out a model you're using.\n\n**Try:** *\"Which AI models are downloaded on this PC?\"* · Ask about your models",
+    ),
+    (
+        "agent_ui",
         "What you can do › Stay in control › It asks first",
         "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
     ),
@@ -1019,6 +1024,16 @@ SECTIONS = (
         "agent_ui",
         "Models, control and privacy › Choose a model › The model in use › When the model you picked is gone",
         "If a cloud provider is no longer connected, its models can't run. A notice at the top\nsays which provider it was, and the card is titled **Last model picked** instead of\n**Model in use**. Choose **Reconnect** to add the provider again: the form opens on\nthat provider and asks for its key. If it isn't in the form's list, enter its address\ntoo; its name is already filled in. Or choose **Pick a model** to use another one. If\nthe provider is still connected but dropped that model, the notice says so and offers\nonly **Pick a model**.\n\nWhen GAIA has no record of who ran the model, it says it can't find it and calls it\nneither local nor cloud. GAIA never switches to another model by itself: messages you\nsend stop with the same explanation until you choose.",
+    ),
+    (
+        "agent_ui",
+        "Models, control and privacy › Choose a model › Ask about your models",
+        "Ask GAIA which AI models are downloaded or in memory, and it answers without asking you first. The **Fast and light** agent (gaiacpp) can also load one more downloaded model ahead of time, so its first use is quick.",
+    ),
+    (
+        "agent_ui",
+        "Models, control and privacy › Choose a model › Ask about your models › Loading a model from the chat, and grouping models",
+        "Say \"load Whisper so it's ready\" and GAIA asks before it loads anything. It doesn't change\nthe model you chat with. GAIA says no, and why, when the load could push another\nmodel out of memory: for example a second chat model, or a model too big for the free memory.\nIt never downloads or unloads a model this way.\n\nYou can also ask it to group downloaded models under one name, a collection. It asks\nbefore it saves one, and won't replace one you already have.",
     ),
     (
         "agent_ui",

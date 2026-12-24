@@ -210,6 +210,12 @@ public:
         modelsList_ = body;
     }
 
+    /// Body GET /api/v1/system-info answers with from now on (404 by default).
+    void setSystemInfo(const std::string& body) {
+        std::lock_guard<std::mutex> lk(mu_);
+        systemInfo_ = body;
+    }
+
     /// GET /api/v1/models answers after `ms`, as Lemonade takes about half a second to.
     void setModelsDelayMs(int ms) { modelsDelayMs_ = ms; }
 
@@ -242,6 +248,12 @@ public:
     std::vector<std::string> receivedLoadBodies() const {
         std::lock_guard<std::mutex> lk(mu_);
         return receivedLoadBodies_;
+    }
+
+    /// All captured request bodies posted to /api/v1/models/register, in order.
+    std::vector<std::string> receivedRegisterBodies() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return receivedRegisterBodies_;
     }
 
     /// All captured request bodies posted to /api/v1/chat/completions, in order.
@@ -320,6 +332,18 @@ private:
             receivedLoadBodies_.push_back(req.body);
             if (res.status == 200) reportModelLoaded_ = true;
             res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
+        });
+
+        server_->Get("/api/v1/system-info", [this](const httplib::Request&, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            res.status = systemInfo_.empty() ? 404 : 200;
+            res.set_content(systemInfo_, "application/json");
+        });
+
+        server_->Post("/api/v1/models/register", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            receivedRegisterBodies_.push_back(req.body);
+            res.set_content(R"({"status":"success"})", "application/json");
         });
 
         server_->Post("/api/v1/unload", [this](const httplib::Request&, httplib::Response& res) {
@@ -592,6 +616,8 @@ private:
     std::deque<std::string> sseQueue_;
     std::function<std::string(const std::string&)> responder_;
     std::vector<std::string> receivedLoadBodies_;
+    std::vector<std::string> receivedRegisterBodies_;
+    std::string systemInfo_;
     std::vector<std::string> receivedBodies_;
     std::vector<std::string> receivedAuth_;
     std::vector<httplib::Headers> receivedHeaders_;

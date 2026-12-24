@@ -364,7 +364,7 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 11, and `--bare` leaves out 17. MCP servers add their own.
+A default run on a full-tier model offers 47 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 11, and `--bare` leaves out 17. MCP servers add their own.
 
 **Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `--mcp` without `--dangerously-skip-permissions`, and in `-p` started with `--accept-edits`; a plain `-p` run approves them); **Free** tools just run.
 
@@ -375,6 +375,8 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check that names no dot-file | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
+| Models | `lemonade_models` (the model server's version, loaded and downloaded models, collections) | Free | Always |
+| Models | `lemonade_load`, `lemonade_make_collection` | Ask | Always |
 | Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
 | Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |

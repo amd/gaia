@@ -73,6 +73,9 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "git_log": "Reading git history",
     "git_show": "Reading a commit",
     "env_inspect": "Checking this machine",
+    "lemonade_models": "Checking AI models",
+    "lemonade_load": "Loading AI model",
+    "lemonade_make_collection": "Creating model collection",
     "delegate_task": "Handing work to helpers",
     "tasks": "Tracking progress",
     "list_mcp_prompts": "Listing a connector's prompts",
@@ -105,6 +108,8 @@ NATIVE_MUTATING_TOOLS = frozenset(
         "pause_automation",
         "resume_automation",
         "remove_automation",
+        "lemonade_load",
+        "lemonade_make_collection",
     }
 )
 
