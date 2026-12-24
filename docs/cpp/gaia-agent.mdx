@@ -463,6 +463,20 @@ Set `GAIA_STEP_LOG` to a file path to get one line per model call and tool call 
 
 Chats from the Agent UI and the TUI write the same lines without any setting, to the agent's log (`~/.gaia/agents/gaia/logs/sidecar-<port>.log`, which `gaia diagnostics` bundles). Each turn starts with a line naming its chat, folders, model and step limit; each call is a `step <turn id> {...}` line; and a `turn <turn id> end {...}` line says how it ended (`answered`, `cancelled`, `time_limit`, `stopped_before_start`, `failed`, `error` or `refused`, with the reason, masked, for the last three) and counts its model calls, tool calls, failed tools and tokens. A turn that is stopped partway still leaves every line up to that point.
 
+### Piping text in
+
+Text piped into a run that has a prompt goes to the model with it, after the prompt and marked as material to work on rather than instructions. A redirected file (`< build.log`) and `--prompt-file` work the same way.
+
+```bash
+cat build.log | gaiacpp -p "What went wrong?"
+git diff | gaiacpp -p "Review this change"
+```
+
+- **Encoding:** UTF-8, with or without a byte-order mark, and UTF-16 are read. Other bytes are read as Windows-1252, and stderr and the model are told how many. Binary data stops the run with an error: name the file in the prompt instead.
+- **Size:** text too long for the model's context window has its middle left out. Stderr says how much, and the model is told how to read the rest. Over 64 MB, the run stops with an error.
+- **An open pipe with nothing on it:** the run waits up to 3 seconds from its start, says so on stderr and goes on with the prompt alone. For a command that is slow to print, save its output to a file first. A program that starts `gaiacpp -p` should close its stdin or give it `/dev/null` (`NUL` on Windows). Once the first bytes arrive, the run waits for the end of the input, however long that takes.
+- **In a shell loop:** `while read f; do gaiacpp -p "..."; done < list.txt` hands the rest of `list.txt` to the first run. Add `< /dev/null` to the `gaiacpp` command.
+
 With `-p` and no prompt argument, the prompt is read from stdin until it closes. Pass `--` before a flag-shaped prompt (such as `--help`), and pass either an inline prompt or `--prompt-file`, not both.
 
 ### Adding instructions with `--append-system-prompt`

@@ -74,7 +74,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 | Flag | Values (default) | Modes | What it does |
 |---|---|---|---|
-| `-p`, `--print [PROMPT]` | A prompt, or none to read stdin | `-p` | One headless run. Put `--` before a prompt that looks like a flag |
+| `-p`, `--print [PROMPT]` | A prompt, or none to read stdin | `-p` | One headless run. Text piped in beside a prompt [goes to the model with it](/cpp/gaia-agent#piping-text-in). Put `--` before a prompt that looks like a flag |
 | `--prompt-file FILE` | A file | `-p` | Reads the prompt from a file. Implies `-p`; not with an inline prompt |
 | `--output-format FMT` | `text` (default), `json`, `stream-json` | `-p` | `json` prints one [result record](/spec/gaiacpp-wire-protocol#headless-p); `stream-json` prints one step line per model call and tool call as each finishes, then that record as the last line |
 | `--quiet` | | `-p` | No progress trace on stderr; stdout still carries the answer or record. A failed run still prints one line on stderr saying why |
