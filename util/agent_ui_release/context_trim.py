@@ -81,6 +81,7 @@ def run(binary: str, model: str, window: int, cwd: Path, home: Path, prompt: str
     if log.exists():
         steps = [json.loads(x) for x in log.read_text("utf-8").splitlines() if x]
     out = json.loads(lines[-1])
+    sent = [s["input_tokens"] for s in steps if s.get("input_tokens")]
     return {
         "exit": proc.returncode,
         "seconds": round(time.time() - start, 1),
@@ -88,7 +89,8 @@ def run(binary: str, model: str, window: int, cwd: Path, home: Path, prompt: str
         "session": out.get("session_id") or "",
         "trimmed": out.get("cleared_tool_results") or 0,
         "trimmed_tokens": out.get("cleared_tool_tokens") or 0,
-        "peak_prompt": max([s.get("input_tokens") or 0 for s in steps] or [0]),
+        "peak_prompt": max(sent or [0]),
+        "biggest_step": max([b - a for a, b in zip(sent, sent[1:])] or [0]),
         "model_calls": out.get("num_llm_calls"),
         "tool_errors": out.get("tool_errors"),
     }
@@ -97,6 +99,11 @@ def run(binary: str, model: str, window: int, cwd: Path, home: Path, prompt: str
 def problems(first: dict, second: dict, facts: dict, window: int) -> list[str]:
     """What went wrong in a run with trimming on; empty when it passed."""
     bad = []
+    if first.get("biggest_step", 0) > window // 2:
+        return [
+            f"one step added {first['biggest_step']} tokens: the model read the files all at "
+            "once, and the newest step is never trimmed. This run proves nothing; run it again"
+        ]
     asked = [facts["animals"][i] for i in (0, 4, 9)]
     missing = [a for a in asked if a not in first["answer"].lower()]
     if first["exit"] or missing:

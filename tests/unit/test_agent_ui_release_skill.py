@@ -798,6 +798,9 @@ def test_context_trim_fails_a_right_answer_that_trimmed_nothing(tmp_path):
     assert ct.problems({**good, "trimmed": 0}, {**good, "trimmed": 0}, facts, 32768)
     assert ct.problems({**good, "peak_prompt": 40000}, good, facts, 32768)
     assert ct.problems({**good, "answer": "no idea"}, good, facts, 32768)
+    # Every file read in one step: the newest step is never trimmed, so it isn't a trimming bug.
+    at_once = {**good, "biggest_step": 40000, "peak_prompt": 44000}
+    assert "proves nothing" in ct.problems(at_once, good, facts, 32768)[0]
 
 
 # ── prompt weight ────────────────────────────────────────────────────────

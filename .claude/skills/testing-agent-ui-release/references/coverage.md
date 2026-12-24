@@ -137,7 +137,11 @@ a power cut would; a tray quit doesn't test that.
 
 - gaiacpp drops old tool results once half the window is used, and keeps a note saying how to read
   them again. `context_trim.py` runs a job that can't fit without it. Read `trimmed` in the output:
-  a right answer with nothing trimmed means the job was too small and proves nothing.
+  a right answer with nothing trimmed means the job was too small and proves nothing. So does a
+  run where the model read every file in one step: the script says so, and that run doesn't count.
+- When a trimmed run gives a wrong answer, find out whose fault it is before filing: record the
+  requests, replay the last one 10 or more times, and compare turns where the model had written
+  the fact down with turns where it hadn't. Give counts for each.
 - It loads the model at 32K. Load it at its normal size before the next app test.
 
 ## Real files and the user's trust (REAL, TRUST)

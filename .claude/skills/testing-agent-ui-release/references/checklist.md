@@ -67,6 +67,12 @@ whenever a person finds a bug the pass missed.
 - GAIA behind another window, not only in front: run `cover_window.py --home <home>`, then
   have GAIA open a page and press a button on it. Clicks were lost in that state while
   every check on a freshly started, visible window passed.
+- Also reload the window while it is covered, with a message queued. The message goes out without
+  anyone looking at the window. GAIA reloads itself after a page crash, and rc16's hidden window
+  never learned that GAIA was ready. A whole test run can stall the same way: when every send
+  comes back empty, check `document.visibilityState` before blaming the feature.
+- Repeat a fix's check on every program that can answer: the Agent UI's own tool, gaiacpp's, and
+  the `gaia` command it can run instead. A reminder told the truth in one and not in the other.
 
 ## Model picker
 
