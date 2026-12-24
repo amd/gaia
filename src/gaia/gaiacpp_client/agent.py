@@ -73,6 +73,7 @@ class GaiaAgentConfig:
     skill_suggestion_threshold: Optional[float] = None
     skill_autoload_threshold: Optional[float] = None
     skill_autoload_margin: Optional[float] = None
+    fast: bool = False
 
     def __post_init__(self) -> None:
         self._validate_switches()
@@ -87,6 +88,7 @@ class GaiaAgentConfig:
             "enable_skills",
             "debug",
             "memory_incognito",
+            "fast",
             "dynamic_tools",
             "skill_discovery",
             "skill_suggestions",
@@ -156,6 +158,7 @@ class GaiaAgentConfig:
         # Keep the SDK's historical precedence. Per-session env overrides the
         # inherited environment, and both override the configuration fields.
         for key, value in (
+            ("GAIA_FAST", self.fast or None),
             ("GAIA_SKILL_DISCOVERY", self.skill_discovery),
             ("GAIA_SKILL_SUGGEST", self.skill_suggestions),
             ("GAIA_SKILL_AUTOLOAD", self.skill_autoload),
@@ -170,6 +173,7 @@ class GaiaAgentConfig:
             if value is None or key in env or key in os.environ:
                 continue
             if key in (
+                "GAIA_FAST",
                 "GAIA_SKILL_DISCOVERY",
                 "GAIA_SKILL_SUGGEST",
                 "GAIA_SKILL_AUTOLOAD",

@@ -1008,6 +1008,36 @@ def test_native_question_requires_opt_in_and_accepts_free_text(pc):
     assert "turquoise" in turn.answer, turn.answer
 
 
+@pytest.mark.parametrize("override, fast", [(None, True), ("0", True), ("1", False)])
+def test_gaiapy_fast_surface_is_selected_by_the_engine(pc, monkeypatch, override, fast):
+    import gaiapy
+
+    work, common = pc
+    if override is None:
+        monkeypatch.delenv("GAIA_FAST", raising=False)
+    else:
+        monkeypatch.setenv("GAIA_FAST", override)
+    with gaiapy.GaiaAgent(
+        model_id=MODEL,
+        working_directory=work,
+        binary=common["binary"],
+        env=common["env"],
+        enable_web=False,
+        fast=fast,
+        on_question=lambda card: "not requested",
+    ) as agent:
+        names = set(agent.get_tools_info())
+        assert {"bash_execute", "get_shell_state", "read_tool_output"} <= names
+        if override == "0":
+            assert {"file_read", "file_write", "request_user_input"} <= names
+        else:
+            assert len(names) <= 8
+            assert (
+                not {"file_read", "file_write", "request_user_input", "load_skill"}
+                & names
+            )
+
+
 def test_native_question_reaches_gaiapy_wrapper(pc):
     import gaiapy
 

@@ -34,7 +34,7 @@ constexpr SettingInfo kSettings[] = {
     {Setting::Learning, "GAIA_LEARNING", "", false, "1 turns skill learning on"},
     {Setting::LearningIdleSeconds, "GAIA_LEARNING_IDLE_SECONDS", "", false, "Idle seconds before learning runs"},
     {Setting::McpIdleSeconds, "GAIA_MCP_IDLE_SECONDS", "", false, "Idle seconds before a chat's MCP servers stop"},
-    {Setting::Fast, "GAIA_FAST", "", false, "Fast mode skips skill discovery and matching"},
+    {Setting::Fast, "GAIA_FAST", "", false, "Short conversational prompt with shell, CLI setup and optional searches"},
     {Setting::SkillDiscovery, "GAIA_SKILL_DISCOVERY", "", false, "0 hides the skill catalogue and disables matching"},
     {Setting::SkillSuggest, "GAIA_SKILL_SUGGEST", "", false, "1 enables local skill suggestions, 0 disables them"},
     {Setting::SkillSuggestTau, "GAIA_SKILL_SUGGEST_TAU", "", false, "Skill suggestion similarity floor (default 0.37)"},

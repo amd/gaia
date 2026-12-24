@@ -91,7 +91,17 @@ inline const ToolInfo* endpoint(const ToolRegistry& tools, const std::string& na
     return tool;
 }
 
-inline void registerSearch(ToolRegistry& tools) {
+inline constexpr const char* kSearchEndpoints[] = {
+    "mcp_context7_resolve-library-id", "mcp_context7_query-docs", "mcp_context7_get-library-docs"};
+
+inline void registerSearch(ToolRegistry& tools, bool hideEndpoints = false) {
+    // The wrapper still executes through the registry and its permission
+    // checks. Only the high-level search belongs in a fast session's prompt.
+    if (hideEndpoints) {
+        for (const auto* name : kSearchEndpoints) {
+            if (tools.hasTool(name)) tools.setListed(name, false);
+        }
+    }
     if (tools.hasTool("search_documentation")) return;
     const bool modern = endpoint(tools, "query-docs") != nullptr;
     if (!modern && !endpoint(tools, "get-library-docs")) return;

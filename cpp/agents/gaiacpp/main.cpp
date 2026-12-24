@@ -1545,7 +1545,7 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
 void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings, bool noWeb) {
     if (!settings.mcpConfig.empty()) {
         connectMcp(agent, settings.mcpConfig);
-        if (!noWeb) gaia::context7::registerSearch(agent.toolRegistry());
+        if (!noWeb) gaia::context7::registerSearch(agent.toolRegistry(), agent.fastMode());
         return;
     }
     agent.connectUserMcpServers();

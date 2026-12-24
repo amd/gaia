@@ -17,7 +17,11 @@ namespace gaia {
 
 class LemonadeClient;
 
+// Launch setting shared by the native agent and sidecar capabilities.
+bool fastModeEnabled();
+
 struct SkillMatchSettings {
+    bool fast = false;
     bool discovery = true;
     bool enabled = true;
     bool requested = false;

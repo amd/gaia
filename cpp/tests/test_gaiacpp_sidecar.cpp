@@ -6638,6 +6638,31 @@ TEST_F(GaiacppSidecar, SkillHintsAndDocumentEmbeddingsKeepTheirInputsSeparate) {
     EXPECT_EQ(classifications, 1u);
 }
 
+TEST_F(GaiacppSidecar, FastModeReportsItsCapabilitiesAndRejectsDocumentsBeforeEmbedding) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FAST", std::string("1")}}, "", {"--embedding-model", "missing-model"}));
+    const auto response = client().Get("/v1/gaia/version");
+    ASSERT_TRUE(response);
+    ASSERT_EQ(response->status, 200);
+    const auto settings = json::parse(response->body).at("harness_settings");
+    for (const auto* key : {"vision", "media", "skills", "documents", "memory"})
+        EXPECT_EQ(settings.at(key), false) << key;
+    EXPECT_EQ(settings.at("max_helpers"), 0);
+    const auto file = work_ / "sample.txt";
+    std::ofstream(file) << "A private note.";
+    const auto query = queryBody("run-fast-docs", "Summarize the file.",
+                                 {{"session_id", "fast"}, {"documents", json::array({file.string()})}});
+    const auto refused = client().Post("/v1/gaia/query", bearer(), query.dump(), "application/json");
+    ASSERT_TRUE(refused);
+    EXPECT_EQ(refused->status, 422) << refused->body;
+    EXPECT_NE(refused->body.find("GAIA_FAST=0"), std::string::npos);
+    EXPECT_TRUE(mock().receivedBodies().empty());
+    mock().pushResponse(answerReply("Hello."));
+    Turn turn(port_, queryBody("run-fast", "Hello.", {{"session_id", "fast"}}));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(turn.events(), "final")) << turn.describe();
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
 TEST_F(GaiacppSidecar, IndexDocumentsExplicitOverrideFailsWhenMissing) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--embedding-model", "missing-model"}));
     Turn t(port_, queryBody("run-missing", "check search", {{"session_id", "chat-missing"}}));

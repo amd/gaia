@@ -617,6 +617,7 @@ def test_permission_switches_require_real_booleans(monkeypatch, name):
         "enable_skills",
         "debug",
         "memory_incognito",
+        "fast",
         "dynamic_tools",
         "skill_discovery",
         "skill_suggestions",
@@ -632,6 +633,19 @@ def test_sdk_rejects_truthy_strings_in_config_switches(name):
     setattr(config, name, "false")
     with pytest.raises(TypeError, match=name):
         config.session()
+
+
+def test_fast_mode_is_opt_in_and_respects_both_environment_overrides(monkeypatch):
+    from gaia.gaiacpp_client import GaiaAgentConfig
+
+    monkeypatch.delenv("GAIA_FAST", raising=False)
+    assert not GaiaAgentConfig().fast
+    assert GaiaAgentConfig(fast=True).session()._env["GAIA_FAST"] == "1"
+    direct = GaiaAgentConfig(env={"GAIA_FAST": "on"})
+    assert direct.session()._env["GAIA_FAST"] == "on"
+    for value in ("0", "1"):
+        monkeypatch.setenv("GAIA_FAST", value)
+        assert "GAIA_FAST" not in GaiaAgentConfig(fast=value == "0").session()._env
 
 
 @pytest.mark.parametrize("enabled, value", [(None, None), (False, "0"), (True, "1")])

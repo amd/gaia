@@ -704,7 +704,14 @@ struct BadRequest : std::runtime_error {
 
 class Sidecar {
 public:
-    explicit Sidecar(SidecarOptions opts) : opts_(std::move(opts)) {}
+    explicit Sidecar(SidecarOptions opts) : opts_(std::move(opts)) {
+        if (fast_) {
+            opts_.noMemory = opts_.noSkills = opts_.noDocuments = true;
+            opts_.noMedia = opts_.noVision = true;
+            opts_.maxHelpers = 0;
+            opts_.learning = false;
+        }
+    }
 
     int run() {
         if (!loopbackName(opts_.host)) {
@@ -2245,6 +2252,9 @@ private:
         }
         const bool hasDocuments = body.contains("documents") && !body["documents"].is_null();
         const auto documents = absolutePaths(body, "documents");
+        if (fast_ && !documents.empty()) {
+            throw BadRequest(422, "Fast mode cannot index documents. Start a full session with GAIA_FAST=0.");
+        }
         const bool hasAllowed = body.contains("allowed_paths") && !body["allowed_paths"].is_null();
         const auto allowed = absolutePaths(body, "allowed_paths");
         std::string workdir;
@@ -2526,7 +2536,7 @@ private:
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
                         if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file", "search_documentation"});
-                        if ((s->noSkills || opts_.noSkills) &&
+                        if (!fast_ && (s->noSkills || opts_.noSkills) &&
                             (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                             withheld.insert(withheld.end(), {"list_skills", "skill_status", "load_skill", "unload_skill"});
                         }
@@ -2584,7 +2594,7 @@ private:
                     }
                     if (count > 0) {
                         throw UnreadableAttachment(names + (count == 1 ? " was" : " were") + " not read. " +
-                                                   GaiaAgent::visionOffNotice());
+                                                   (fast_ ? "Fast mode cannot read images. Set GAIA_FAST=0 and retry." : GaiaAgent::visionOffNotice()));
                     }
                 }
                 const std::string unreadable = indexDocuments(*s, documents, hasDocuments);
@@ -3351,6 +3361,7 @@ private:
     }
 
     SidecarOptions opts_;
+    const bool fast_ = fastModeEnabled();
     std::mutex unmatchedMu_;
     std::set<std::string> unmatchedSaid_;  // config globs already reported as matching nothing
     std::string token_;

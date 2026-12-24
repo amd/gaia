@@ -641,6 +641,118 @@ TEST(GaiaAgentTest, PytestGuidanceDistinguishesMissingTestsFromARefusal) {
     EXPECT_TRUE(guidance("Explain pytest fixtures.", true).empty());
 }
 
+TEST(GaiaAgentTest, FastConversationsKeepTheVoiceAndOnlyTheSmallToolSetOnEveryTurn) {
+    testsupport::EnvGuard mode("GAIA_FAST"), discovery("GAIA_DYNAMIC_TOOLS");
+    mode.set("yes");
+    discovery.set("1");
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    mock.pushResponse(answer("Happy to help."));
+    auto cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    auto opts = optionsFor(w);
+    opts.skills = true;
+    opts.desktop = true;
+    opts.webTools = true;
+    opts.stepList = true;
+    opts.appendSystemPrompt = "Use short sentences.";
+    opts.memoryPath = (w.path / "fast.db").u8string();
+    GaiaAgent agent(cfg, opts);
+    EXPECT_FALSE(fs::exists(fs::u8path(opts.memoryPath)));
+    EXPECT_TRUE(agent.availableSkillCommands().empty());
+    const std::set<std::string> allowed = {
+        "bash_execute", "get_shell_state", "reset_shell_session", "wait_for_condition",
+        "check_cli_setup", "install_cli", "sign_in_cli", "read_tool_output", "web_search"};
+    std::set<std::string> names;
+    for (const auto& entry : agent.toolRegistry().allTools()) names.insert(entry.first);
+    EXPECT_EQ(names, allowed);
+    const auto briefPrompt = agent.systemPrompt();
+    EXPECT_NE(briefPrompt.find("You are GAIA"), std::string::npos);
+    EXPECT_NE(briefPrompt.find("Honesty floor"), std::string::npos);
+    EXPECT_NE(briefPrompt.find("Use short sentences."), std::string::npos);
+    for (const auto* name : {"list_skills", "file_read", "query_documents", "web_fetch", "update_plan"}) {
+        EXPECT_EQ(briefPrompt.find(name), std::string::npos) << name;
+    }
+    agent.processQuery("Hello.");
+    agent.processQuery("Thanks.");
+    EXPECT_TRUE(mock.embeddingRequests().empty());
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), 2u);
+    for (const auto& body : requests) {
+        const auto req = json::parse(body);
+        ASSERT_TRUE(req.contains("tools"));
+        for (const auto& item : req["tools"]) {
+            const auto name = item.at("function").at("name").get<std::string>();
+            EXPECT_TRUE(allowed.count(name)) << name;
+        }
+        EXPECT_EQ(req["messages"][0]["content"], briefPrompt);
+    }
+    mode.set("0");
+    GaiaAgent normal(cfg, optionsFor(w));
+    EXPECT_TRUE(normal.tools().hasTool("file_read"));
+    EXPECT_LT(briefPrompt.size() * 3, normal.systemPrompt().size());
+    EXPECT_FALSE(agent.tools().hasTool("file_read"));
+}
+
+TEST(GaiaAgentTest, FastDocumentationSearchKeepsInternalCallsHiddenAndPolicyChecked) {
+    testsupport::EnvGuard mode("GAIA_FAST");
+    mode.set("1");
+    Workdir w;
+    bench::MockLlmServer mock;
+    bench::MockMcpToolsServer server({"query-docs", "get-library-docs", "resolve-library-id", "other"});
+    const auto config = w.path / "mcp_servers.json";
+    const auto ledger = w.path / "activations.json";
+    writeText(config, json{{"mcpServers", {{"context7", server.config()}}}}.dump());
+    auto opts = optionsFor(w);
+    opts.webTools = true;
+    opts.internetOff = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), opts);
+    ASSERT_EQ(agent.connectUserMcpServers(config.u8string(), ledger.u8string()), "");
+    auto& tools = agent.toolRegistry();
+    ASSERT_TRUE(tools.hasTool("search_documentation"));
+    EXPECT_TRUE(tools.isListed("search_documentation"));
+    EXPECT_FALSE(tools.hasTool("mcp_context7_other"));
+    for (const auto* name : {"query-docs", "get-library-docs", "resolve-library-id"}) {
+        const std::string endpoint = std::string("mcp_context7_") + name;
+        EXPECT_TRUE(tools.hasTool(endpoint));
+        EXPECT_FALSE(tools.isListed(endpoint));
+    }
+    tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json args{{"query", "examples"}, {"library", "/org/sample"}};
+    EXPECT_EQ(tools.executeTool("search_documentation", args).value("documentation", ""), "ran query-docs");
+    opts.internetOff->store(true);
+    EXPECT_TRUE(tools.executeTool("search_documentation", args).contains("error"));
+    opts.internetOff->store(false);
+    tools.withholdTools({"mcp_context7_query-docs"});
+    EXPECT_TRUE(tools.executeTool("search_documentation", args).contains("error"));
+    EXPECT_EQ(server.calls("query-docs"), 1);
+    opts.webOff = true;
+    GaiaAgent offline(cfgFor(mock), opts);
+    ASSERT_EQ(offline.connectUserMcpServers(config.u8string(), ledger.u8string()), "");
+    EXPECT_FALSE(offline.tools().hasTool("search_documentation"));
+    EXPECT_FALSE(offline.tools().hasTool("mcp_context7_query-docs"));
+}
+
+TEST(GaiaAgentTest, FastShellCommandsStillRequireApproval) {
+    testsupport::EnvGuard mode("GAIA_FAST");
+    mode.set("1");
+    Workdir w;
+    bench::MockLlmServer mock;
+    const auto path = w.path / "test.txt";
+    mock.pushResponse(toolCallResponse("bash_execute", {{"command", "echo hello > \"" + path.u8string() + "\""}}));
+    mock.pushResponse(answer("The command was declined."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int approvals = 0;
+    agent.toolRegistry().setConfirmCallback([&](const auto&, const auto&) {
+        ++approvals;
+        return ToolConfirmResult::DENY;
+    });
+    agent.processQuery("Write hello to test.txt.");
+    EXPECT_EQ(approvals, 1);
+    EXPECT_FALSE(fs::exists(path));
+}
+
 TEST(GaiaAgentTest, CodeExplanationsCoverTheContractAndPatchReviewsFocusOnChanges) {
     using task_checks::guidance;
     const auto explanation = guidance("What does src/convert.ts do? Keep it brief.", false);
@@ -735,6 +847,13 @@ TEST(GaiaAgentTest, PythonMultilineEditsCanAddImportsWithoutDroppingExistingDepe
     EXPECT_FALSE(check("Replace json with tomllib.", "import tomllib", source));
     EXPECT_FALSE(check("Update dependencies.", "import tomllib", "import json\nprint(1)\n"));
     EXPECT_FALSE(check("Add an option.", "import os", ""));
+    const std::string nested = "def parse(s):\n    import json\n    return json.loads(s)\n";
+    for (const auto* target : {"    import json", "import json"}) {
+        const auto local = task_checks::pythonEditProblem("Add an option.", target, "import os", false, "", nested);
+        ASSERT_TRUE(local);
+        EXPECT_NE(local->find("same indentation"), std::string::npos);
+        EXPECT_EQ(local->find("import json\nimport os"), std::string::npos);
+    }
 }
 
 TEST(GaiaAgentTest, PythonMultilineEditsProtectTheFollowingSiblingWithoutReindentingSource) {

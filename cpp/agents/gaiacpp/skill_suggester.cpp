@@ -83,9 +83,12 @@ double cosine(const std::vector<float>& a, const std::vector<float>& b) {
 
 }  // namespace
 
+bool fastModeEnabled() { return flag(Setting::Fast, false); }
+
 SkillMatchSettings SkillMatchSettings::read() {
     SkillMatchSettings cfg;
-    cfg.discovery = flag(Setting::SkillDiscovery, true) && !flag(Setting::Fast, false);
+    cfg.fast = fastModeEnabled();
+    cfg.discovery = !cfg.fast && flag(Setting::SkillDiscovery, true);
     cfg.enabled = cfg.discovery && flag(Setting::SkillSuggest, true);
     cfg.autoload = flag(Setting::SkillAutoload, false);
     cfg.requested = cfg.autoload || (cfg.enabled && !detail::trimAllSpace(setting(Setting::SkillSuggest)).empty());

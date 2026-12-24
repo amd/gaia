@@ -328,6 +328,9 @@ public:
     /// The same, from `<GAIA home>/mcp_servers.json` and GAIA's activations ledger.
     std::string connectUserMcpServers();
 
+    /// Whether this session uses the small conversational tool set.
+    bool fastMode() const;
+
     /// True once either file connectUserMcpServers() read has changed since it read them.
     bool mcpSettingsChanged() const;
 
@@ -698,6 +701,7 @@ private:
 
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
+    std::string runInstructions() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
 
     /// The chat's switches, checked before a tool can ask for approval.

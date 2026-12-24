@@ -256,7 +256,8 @@ ENV_VARS: dict[str, EnvVar] = {
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
     ),
     "GAIA_FAST": EnvVar(
-        "off", "`1` suppresses skill discovery and matching in fast sessions"
+        "off",
+        "`1` starts a short conversational session with shell, CLI setup and optional search tools",
     ),
     "GAIA_FINAL_CHECK": EnvVar(
         "`1`",

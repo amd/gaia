@@ -241,8 +241,13 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
         if (std::regex_match(original, match, singleImport) && std::regex_match(proposed, singleImport) &&
             original != proposed && source.find(original) != std::string::npos &&
             source.find(match[1].str() + ".") != std::string::npos && !std::regex_search(request, migration)) {
-            return "The file still uses " + match[1].str() + ". This edit replaces its import. Keep both "
-                   "imports on separate lines. Use this replacement:\n" + original + "\n" + proposed;
+            std::string hint = "The file still uses " + match[1].str() + ". This edit replaces its import. "
+                               "Keep both imports on separate lines at the same indentation.";
+            const auto at = source.find(original);
+            if (before == original && (at == 0 || source[at - 1] == '\n') &&
+                source.find(original, at + 1) == std::string::npos)
+                hint += " Use this replacement:\n" + original + "\n" + proposed;
+            return hint;
         }
     }
     if (asksForTestRepair(request) && !std::regex_search(request, literal)) {

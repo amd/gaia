@@ -329,6 +329,17 @@ set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installe
 Turning off web access disables Hub lookup, installation, URL capture and
 Python skill calls.
 
+### Fast conversations
+
+For a smaller conversational session, use `GaiaAgentConfig(fast=True)`
+or set `GAIA_FAST=1` before starting the client. The environment setting
+wins in both directions. Set it to `0` to start a full session even when
+a launcher passes `fast=True`. The native session keeps GAIA’s voice,
+shell commands and their permission checks, CLI setup, and available search
+tools. It skips the skill catalogue, memory and document indexes. Start a
+new session to change modes. **Fast mode can run shell commands.** Use the
+normal workspace and tool restrictions when you need to limit access.
+
 ### Local skill suggestions
 
 The native agent can match the current request to installed skills. It uses
