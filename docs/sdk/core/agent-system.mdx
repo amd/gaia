@@ -613,8 +613,12 @@ uncached once; the policy therefore fires rarely and in batches:
   is at least 0.1: a cloud window is large and the overflow retry below still
   covers it, so there eviction is a cost choice. Simulated on real per-step
   counts, Kimi K2.7 (cached $0.19/M vs $0.95/M) saves 27%, GLM-5.3 Flash 11%,
-  and DeepSeek V4.1 Flash (0.006 vs 0.30) loses. A cloud model not in the table
-  is off, said once at info level, never guessed.
+  and DeepSeek V4.1 Flash (0.006 vs 0.30) loses. On a cloud model below 0.1
+  or not in the table, `auto` skips early eviction (logged at info level) and
+  clears older results only when the next request would exceed the window minus
+  the reply reserve, down to half that room so the prompt cache breaks seldom.
+  If the newest step alone is too large, its earlier results go too; its last
+  one always stays.
 - `context_eviction_threshold_tokens` (half the loaded window) — nothing is
   evicted until the last measured prompt (`prompt_tokens` from the previous
   step) is over this.

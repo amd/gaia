@@ -30,6 +30,8 @@ from gaia.agents.base.context_eviction import (
     evict_keep_from_env,
     evict_min_batch_from_env,
     evict_threshold_from_env,
+    request_room,
+    request_tokens,
     resolve_context_eviction,
 )
 from gaia.agents.base.tools import tool
@@ -543,3 +545,594 @@ def test_malformed_arguments_fail_at_construction():
         _make_agent(context_eviction="sometimes")
     with pytest.raises(ValueError, match="context_eviction_keep_steps"):
         _make_agent(context_eviction_keep_steps=0)
+
+
+# ---------------------------------------------------------------------------
+# Cheap-cache cloud models in auto mode: clear only to fit the window
+# ---------------------------------------------------------------------------
+
+
+def _large_probe_agent(
+    model_id="fireworks.deepseek-v4p1-flash", result_chars=12000, **kwargs
+):
+    class _LargeProbeAgent(Agent):
+        def _get_system_prompt(self) -> str:
+            return "test"
+
+        def _register_tools(self) -> None:
+            @tool
+            def probe_for_eviction_test(path: str) -> str:
+                """Read a path."""
+                return f"{path}:" + ("z" * result_chars)
+
+    with patch("gaia.agents.base.agent.AgentSDK"):
+        return _LargeProbeAgent(
+            silent_mode=True,
+            skip_lemonade=True,
+            model_id=model_id,
+            **kwargs,
+        )
+
+
+def test_request_room_reserves_reply_up_to_half_the_window():
+    assert request_room(32768, 8192) == 24576
+    assert request_room(32768, 32768) == 16384
+    assert request_room(32768, 0) == 32768
+    assert request_room(32768, -50) == 32768
+    assert request_room(131072, 32768) == 98304
+
+
+def test_select_to_fit_keeps_results_until_over_room_then_clears_to_half_room():
+    evictor = ContextEvictor(keep_steps=3)
+    messages = [{"role": "user", "content": "go"}]
+    for step in range(1, 11):
+        messages.append(_tool_msg("read_file", f"c{step}", f"r{step}:" + ("z" * 3600)))
+        # Register each result one step apart while staying well under the room.
+        evictor.select_to_fit(
+            messages, step=step + 1, est_tokens=100, room_tokens=24000
+        )
+
+    # Fits: nothing cleared so the prompt cache stays intact.
+    assert (
+        evictor.select_to_fit(messages, step=11, est_tokens=24000, room_tokens=24000)
+        == []
+    )
+
+    # Over room: clears oldest results (age > 1) down to half the room.
+    chosen = evictor.select_to_fit(
+        messages, step=11, est_tokens=14001, room_tokens=14000
+    )
+    assert [i for i, _, _ in chosen] == list(range(1, 8))
+
+    # Stops once remaining tokens reach half the room.
+    chosen_small = evictor.select_to_fit(
+        messages, step=11, est_tokens=10001, room_tokens=10000
+    )
+    assert [i for i, _, _ in chosen_small] == list(range(1, 6))
+
+
+def test_select_to_fit_newest_step_too_large_keeps_last_result():
+    evictor = ContextEvictor(keep_steps=3)
+    messages = [
+        _tool_msg("read_file", f"c{i}", f"r{i}:" + ("z" * 7200)) for i in range(5)
+    ]
+    # All 5 belong to the newest step (age <= 1). Clears only what is needed.
+    chosen = evictor.select_to_fit(
+        messages, step=2, est_tokens=14000, room_tokens=11000
+    )
+    assert [i for i, _, _ in chosen] == [0, 1]
+
+    # Even when far over room, the last result always stays.
+    chosen_all = evictor.select_to_fit(
+        messages, step=2, est_tokens=50000, room_tokens=1000
+    )
+    assert [i for i, _, _ in chosen_all] == [0, 1, 2, 3]
+
+
+def test_select_to_fit_protects_delegate_and_short_results():
+    evictor = ContextEvictor(keep_steps=1)
+    messages = [
+        _tool_msg("delegate_task", "c0", "worker " * 1000),
+        _tool_msg("write_file", "c1", '{"status": "ok"}'),
+        _tool_msg("read_file", "c2", "a" * 3600),
+        _tool_msg("read_file", "c3", "b" * 3600),
+    ]
+    evictor.select_to_fit(messages, step=1, est_tokens=100, room_tokens=20000)
+    chosen = evictor.select_to_fit(messages, step=5, est_tokens=10000, room_tokens=5000)
+    assert [i for i, _, _ in chosen] == [2, 3]
+
+
+def test_auto_cheap_cache_cloud_model_clears_mid_task_to_keep_context_cap():
+    window = 32768
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=8192,
+        max_steps=20,
+    )
+    assert agent.context_eviction_enabled is False
+    assert agent._context_evictor is None
+    assert agent._fit_evictor is not None
+
+    sent = []
+    sizes = []
+    replies = _script(10)
+
+    def _send(*_, **kwargs):
+        msgs = copy.deepcopy(kwargs["messages"])
+        sys_prompt = kwargs.get("system_prompt") or ""
+        tools = kwargs.get("tools") or []
+        sent.append(msgs)
+        size = request_tokens(msgs, sys_prompt, tools)
+        sizes.append(size)
+        return SimpleNamespace(
+            text=replies.pop(0),
+            stats={"prompt_tokens": size, "completion_tokens": 20},
+        )
+
+    chat = MagicMock()
+    chat.get_stats = MagicMock(return_value={})
+    chat.send_messages = MagicMock(side_effect=_send)
+    agent.chat = chat
+
+    with patch("gaia.agents.base.history.context_window", return_value=window):
+        result = agent.process_query("read every file")
+
+    assert result["result"].startswith(_ANSWER)
+    room = request_room(window, 8192)
+    assert max(sizes) <= room, sizes
+    # Late eviction: requests grow past half the window before anything clears.
+    assert max(sizes) > window // 2, sizes
+    assert any(t.startswith("[evicted:") for t in _tool_texts(sent[-1]))
+    # Batching: clears multiple results at once rather than every single step.
+    fired = [s for s in _stats_entries(result) if "evicted_results" in s]
+    assert fired and any(s["evicted_results"] >= 2 for s in fired), fired
+    assert len(fired) < sum(s["evicted_results"] for s in fired)
+    # Saved turn messages never carry evicted stubs.
+    assert all(
+        not t.startswith("[evicted:") for t in _tool_texts(result["model_messages"])
+    )
+    # Transcript keeps every full result.
+    logged = [m["content"] for m in result["conversation"] if m.get("role") == "tool"]
+    assert len(logged) == 10
+    assert all(len(c) > 12000 for c in logged)
+    # Archived content is readable verbatim.
+    stub = next(t for t in _tool_texts(sent[-1]) if t.startswith("[evicted:"))
+    handle = stub.split("artifact=")[1].split(",")[0]
+    assert agent._output_artifacts.read(handle, entry=1)["content"].startswith(
+        "file1.py:"
+    )
+
+
+def test_auto_cheap_cache_cloud_model_leaves_uncapped_window_alone():
+    window = 131072
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=8192,
+        max_steps=15,
+    )
+    sent = _stub_chat(agent, _script(6), prompt_tokens=20000)
+
+    with patch("gaia.agents.base.history.context_window", return_value=window):
+        result = agent.process_query("read six files")
+
+    assert result["result"].startswith(_ANSWER)
+    assert all(not t.startswith("[evicted:") for t in _tool_texts(sent[-1]))
+    assert not any("evicted_results" in s for s in _stats_entries(result))
+
+
+def test_auto_cheap_cache_cloud_model_clears_replayed_chat_already_over_cap():
+    window = 16384
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=4096,
+        max_steps=10,
+    )
+    history = [{"role": "user", "content": "earlier turn"}]
+    for n in range(1, 6):
+        history.append(_assistant_call(f"old_{n}", _TOOL, {"path": f"old{n}.py"}))
+        history.append(_tool_msg(_TOOL, f"old_{n}", f"old{n}.py:" + ("o" * 12000)))
+    history.append({"role": "assistant", "content": "done"})
+    agent.conversation_history = history
+
+    sent = []
+    sizes = []
+
+    def _send(*_, **kwargs):
+        msgs = copy.deepcopy(kwargs["messages"])
+        sent.append(msgs)
+        sizes.append(
+            request_tokens(
+                msgs, kwargs.get("system_prompt") or "", kwargs.get("tools") or []
+            )
+        )
+        return SimpleNamespace(
+            text=_ANSWER,
+            stats={"prompt_tokens": sizes[-1], "completion_tokens": 10},
+        )
+
+    chat = MagicMock()
+    chat.get_stats = MagicMock(return_value={})
+    chat.send_messages = MagicMock(side_effect=_send)
+    agent.chat = chat
+
+    with patch("gaia.agents.base.history.context_window", return_value=window):
+        result = agent.process_query("summary?")
+
+    assert result["result"].startswith(_ANSWER)
+    assert sizes[0] <= request_room(window, 4096), sizes
+    assert all(t.startswith("[evicted:") for t in _tool_texts(sent[0]))
+
+
+def test_auto_cheap_cache_cloud_model_closing_answer_fits_cap():
+    window = 24576
+    for max_steps in (4, 6):
+        agent = _large_probe_agent(
+            "fireworks.deepseek-v4p1-flash",
+            result_chars=12000,
+            context_eviction="auto",
+            max_output_tokens=4096,
+            max_steps=max_steps,
+        )
+        sent = []
+        sizes = []
+        counter = {"n": 0}
+
+        def _send(*_, **kwargs):
+            msgs = copy.deepcopy(kwargs["messages"])
+            sent.append(msgs)
+            sizes.append(
+                request_tokens(
+                    msgs, kwargs.get("system_prompt") or "", kwargs.get("tools") or []
+                )
+            )
+            counter["n"] += 1
+            if counter["n"] <= max_steps:
+                text = _native_call(counter["n"])
+            else:
+                text = _ANSWER
+            return SimpleNamespace(
+                text=text,
+                stats={"prompt_tokens": sizes[-1], "completion_tokens": 20},
+            )
+
+        chat = MagicMock()
+        chat.get_stats = MagicMock(return_value={})
+        chat.send_messages = MagicMock(side_effect=_send)
+        agent.chat = chat
+
+        with patch("gaia.agents.base.history.context_window", return_value=window):
+            result = agent.process_query("read every file")
+
+        room = request_room(window, 4096)
+        assert max(sizes) <= room, (max_steps, sizes, room)
+        # Caller's saved turn messages never carry evicted stubs.
+        assert all(
+            not t.startswith("[evicted:") for t in _tool_texts(result["model_messages"])
+        )
+
+
+def test_auto_cheap_cache_cloud_model_single_step_with_many_results_fits_cap():
+    window = 32768
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=8192,
+        max_steps=5,
+    )
+    batch_call = json.dumps(
+        {
+            "__tool_calls__": [
+                {
+                    "id": f"b{i}",
+                    "type": "function",
+                    "function": {
+                        "name": _TOOL,
+                        "arguments": json.dumps({"path": f"batch{i}.py"}),
+                    },
+                }
+                for i in range(6)
+            ],
+            "finish_reason": "tool_calls",
+        }
+    )
+    sent = []
+    sizes = []
+    replies = [batch_call, _ANSWER]
+
+    def _send(*_, **kwargs):
+        msgs = copy.deepcopy(kwargs["messages"])
+        sent.append(msgs)
+        sizes.append(
+            request_tokens(
+                msgs, kwargs.get("system_prompt") or "", kwargs.get("tools") or []
+            )
+        )
+        return SimpleNamespace(
+            text=replies.pop(0),
+            stats={"prompt_tokens": sizes[-1], "completion_tokens": 20},
+        )
+
+    chat = MagicMock()
+    chat.get_stats = MagicMock(return_value={})
+    chat.send_messages = MagicMock(side_effect=_send)
+    agent.chat = chat
+
+    with patch("gaia.agents.base.history.context_window", return_value=window):
+        result = agent.process_query("read all six at once")
+
+    assert result["result"].startswith(_ANSWER)
+    assert sizes[1] <= request_room(window, 8192), sizes
+    step2 = _tool_texts(sent[1])
+    assert any(t.startswith("[evicted:") for t in step2[:-1])
+    assert step2[-1].startswith("batch5.py:")
+
+
+def test_off_stays_off_on_capped_cheap_cache_cloud_model(monkeypatch):
+    monkeypatch.setenv(CONTEXT_EVICTION_ENV_VAR, "off")
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=8192,
+        max_steps=10,
+    )
+    assert agent._context_evictor is None
+    assert agent._fit_evictor is None
+    sent = _stub_chat(agent, _script(6), prompt_tokens=40000)
+
+    with patch("gaia.agents.base.history.context_window", return_value=16384):
+        agent.process_query("read six files")
+
+    assert all(not t.startswith("[evicted:") for t in _tool_texts(sent[-1]))
+
+
+def test_evict_to_fit_tracks_server_measured_tokens_plus_delta():
+    store = ArtifactStore()
+    evictor = ContextEvictor(keep_steps=2)
+    evictor.begin_turn()
+    messages = [{"role": "user", "content": "go"}]
+    # Step 1 registers the turn start before any tool output is produced.
+    evictor.evict_to_fit(
+        messages,
+        step=1,
+        store=store,
+        window=20000,
+        reply_tokens=4500,
+        system_prompt="sys",
+        tools=[],
+    )
+    messages.append(_tool_msg("read_file", "c1", "a" * 3600))
+    baseline = request_tokens(messages, "sys", [])
+    evictor.note_sent_request_tokens(baseline)
+    # Server says prompt was far larger than text estimate (e.g. hidden tokens).
+    evictor.note_prompt_tokens({"prompt_tokens": 15000})
+
+    # Adding two more results in step 2 pushes 15000 + delta over room=15500.
+    messages.append(_tool_msg("read_file", "c2", "b" * 3600))
+    messages.append(_tool_msg("read_file", "c3", "c" * 3600))
+    fired = evictor.evict_to_fit(
+        messages,
+        step=2,
+        store=store,
+        window=20000,
+        reply_tokens=4500,
+        system_prompt="sys",
+        tools=[],
+    )
+    assert fired is not None
+    assert messages[1]["content"][0]["text"].startswith("[evicted:")
+    # Last result stays whole.
+    assert messages[3]["content"][0]["text"].startswith("c" * 100)
+
+
+def test_model_switch_snapshot_includes_fit_evictor():
+    from gaia.agents.base.model_switch import restore_followers, snapshot_followers
+
+    agent = _make_agent("fireworks.deepseek-v4p1-flash", context_eviction="auto")
+    before = snapshot_followers(agent)
+    assert before["_fit_evictor"] is not None
+    agent.apply_context_eviction(DEFAULT_MODEL_NAME, cloud=False)
+    assert agent._fit_evictor is None
+    restore_followers(agent, before)
+    assert agent._fit_evictor is before["_fit_evictor"]
+
+
+def test_auto_cheap_cache_cloud_model_streaming_path_keeps_context_cap():
+    window = 32768
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=8192,
+        max_steps=15,
+        streaming=True,
+    )
+    sizes = []
+    sent = []
+    replies = _script(9)
+
+    def _stream(*_, **kwargs):
+        msgs = copy.deepcopy(kwargs["messages"])
+        sent.append(msgs)
+        size = request_tokens(
+            msgs, kwargs.get("system_prompt") or "", kwargs.get("tools") or []
+        )
+        sizes.append(size)
+        reply = replies.pop(0)
+        stats = {"prompt_tokens": size, "completion_tokens": 20}
+        yield SimpleNamespace(text=reply, is_complete=True, stats=stats)
+
+    chat = MagicMock()
+    chat.get_stats = MagicMock(return_value={})
+    chat.send_messages_stream = MagicMock(side_effect=_stream)
+    agent.chat = chat
+
+    with patch("gaia.agents.base.history.context_window", return_value=window):
+        result = agent.process_query("stream read files")
+
+    assert result["result"].startswith(_ANSWER)
+    assert max(sizes) <= request_room(window, 8192), sizes
+    assert any(t.startswith("[evicted:") for t in _tool_texts(sent[-1]))
+
+
+def test_auto_mode_gates_unpriced_cloud_claude_and_explicit_on():
+    unknown = _make_agent("fireworks.some-new-model", context_eviction="auto")
+    assert unknown.context_eviction_enabled is False
+    assert unknown._context_evictor is None
+    assert unknown._fit_evictor is not None
+
+    claude = _make_agent("claude-sonnet-5", context_eviction="auto", use_claude=True)
+    assert claude.context_eviction_enabled is False
+    assert claude._context_evictor is None
+    assert claude._fit_evictor is not None
+
+    explicit_on = _make_agent("fireworks.deepseek-v4p1-flash", context_eviction="on")
+    assert explicit_on.context_eviction_enabled is True
+    assert explicit_on._context_evictor is not None
+    assert explicit_on._fit_evictor is None
+
+
+def test_select_to_fit_edge_cases_and_evict_to_fit_window_validation():
+    evictor = ContextEvictor(keep_steps=3)
+    store = ArtifactStore()
+    assert evictor.select_to_fit([], step=1, est_tokens=50000, room_tokens=1000) == []
+
+    single = [_tool_msg("read_file", "c1", "x" * 3600)]
+    evictor.select_to_fit(single, step=1, est_tokens=100, room_tokens=50000)
+    # Single result from an earlier turn (age > 1) can be cleared when over room.
+    evictor.select_to_fit(single, step=3, est_tokens=100, room_tokens=50000)
+    assert (
+        len(evictor.select_to_fit(single, step=3, est_tokens=9000, room_tokens=5000))
+        == 1
+    )
+
+    # Single result from the newest step (age <= 1) stays whole.
+    fresh_evictor = ContextEvictor(keep_steps=3)
+    fresh_evictor.select_to_fit([], step=1, est_tokens=100, room_tokens=50000)
+    fresh = [_tool_msg("read_file", "c2", "y" * 3600)]
+    assert (
+        fresh_evictor.select_to_fit(fresh, step=2, est_tokens=9000, room_tokens=5000)
+        == []
+    )
+
+    # window=0 skips cleanly; malformed window values fail loudly.
+    assert (
+        evictor.evict_to_fit(fresh, step=2, store=store, window=0, reply_tokens=100)
+        is None
+    )
+    for bad in (-1, True, 32768.0, "32768"):
+        with pytest.raises(ValueError, match="context window"):
+            evictor.evict_to_fit(
+                fresh, step=2, store=store, window=bad, reply_tokens=100
+            )
+
+
+def test_evict_to_fit_resets_live_tokens_when_estimate_overshoots_server():
+    store = ArtifactStore()
+    evictor = ContextEvictor(keep_steps=2)
+    evictor.begin_turn()
+    messages = [{"role": "user", "content": "go"}]
+    evictor.evict_to_fit(
+        messages,
+        step=1,
+        store=store,
+        window=20000,
+        reply_tokens=4000,
+        system_prompt="",
+        tools=[],
+    )
+    messages.append(_tool_msg("read_file", "c1", "a" * 36000))
+    baseline = request_tokens(messages, "", [])
+    evictor.note_sent_request_tokens(baseline)
+    # Simulate server counting far fewer tokens than the byte-heavy estimate.
+    evictor.note_prompt_tokens({"prompt_tokens": 500})
+    messages.append(_tool_msg("read_file", "c2", "b" * 3600))
+    messages.append(_tool_msg("read_file", "c3", "c" * 3600))
+    # Force eviction: use a tiny window so c1 leaves and c1's delta exceeds est.
+    fired = evictor.evict_to_fit(
+        messages,
+        step=3,
+        store=store,
+        window=4000,
+        reply_tokens=2000,
+        system_prompt="",
+        tools=[],
+    )
+    assert fired is not None
+    assert evictor.live_tokens == 0
+    assert evictor._measured_request_tokens is None
+
+
+def test_evict_to_fit_step_head_preserves_tool_trace_and_extra_tokens():
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=12000,
+        context_eviction="auto",
+        max_output_tokens=4096,
+    )
+    agent._last_tool_schemas = [{"sentinel": True}]
+    agent._last_tool_filter = "sentinel-filter"
+    messages = [{"role": "user", "content": "go"}]
+    with patch("gaia.agents.base.history.context_window", return_value=32768):
+        agent._evict_messages_to_fit(messages, step=1, resolve_tools=True)
+    assert agent._last_tool_schemas == [{"sentinel": True}]
+    assert agent._last_tool_filter == "sentinel-filter"
+
+
+def test_evict_to_fit_archive_full_keeps_result_whole():
+    evictor = ContextEvictor(keep_steps=1)
+    evictor.begin_turn()
+    messages = [_tool_msg("read_file", "c1", "x" * 3600)]
+    store = MagicMock()
+    store.has.return_value = False
+    store.put_result.side_effect = ValueError("archive full")
+
+    result = evictor.evict_to_fit(
+        messages, step=1, store=store, window=2000, reply_tokens=1000
+    )
+    assert result is None
+    assert messages[0]["content"][0]["text"] == "x" * 3600
+
+
+def test_closing_answer_records_eviction_stats_at_closing_step():
+    window = 24576
+    agent = _large_probe_agent(
+        "fireworks.deepseek-v4p1-flash",
+        result_chars=18000,
+        context_eviction="auto",
+        max_output_tokens=4096,
+        max_steps=4,
+    )
+    counter = {"n": 0}
+
+    def _send(*_, **kwargs):
+        counter["n"] += 1
+        text = _native_call(counter["n"]) if counter["n"] <= 4 else _ANSWER
+        size = request_tokens(
+            kwargs["messages"],
+            kwargs.get("system_prompt") or "",
+            kwargs.get("tools") or [],
+        )
+        return SimpleNamespace(
+            text=text, stats={"prompt_tokens": size, "completion_tokens": 10}
+        )
+
+    chat = MagicMock()
+    chat.get_stats = MagicMock(return_value={})
+    chat.send_messages = MagicMock(side_effect=_send)
+    agent.chat = chat
+
+    with patch("gaia.agents.base.history.context_window", return_value=window):
+        result = agent.process_query("read every file")
+
+    evicted_stats = [s for s in _stats_entries(result) if "evicted_results" in s]
+    assert evicted_stats
+    assert evicted_stats[-1]["step"] <= 5
+    assert agent._fit_evictor.total_evicted >= 1

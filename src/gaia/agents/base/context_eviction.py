@@ -52,6 +52,8 @@ EVICT_MIN_BATCH_FRACTION = 0.15
 EVICT_KEEP_BUDGET_OF_THRESHOLD = 0.5
 #: A stub runs ~200 chars, so evicting a short result would grow the prompt.
 MIN_EVICTED_CHARS = 400
+#: Tokens a stub costs at most: the call, its size and the output handle.
+STUB_TOKENS = 200
 
 #: Token estimate for text the backend has not measured.
 CHARS_PER_TOKEN = 3.6
@@ -133,14 +135,15 @@ def evict_min_batch_from_env() -> Optional[int]:
 
 
 def resolve_context_eviction(mode: str, model_id: Optional[str], cloud: bool) -> bool:
-    """Whether eviction runs: ``on``/``off`` as said, ``auto`` by model.
+    """Whether early eviction runs: ``on``/``off`` as said, ``auto`` by model.
 
     ``auto`` is on for a local model: its window is small enough that one
     turn's tool output overflows it, and a cache break costs only a local
-    re-read. A cloud window is large and the overflow retry still covers it,
-    so there eviction is a cost choice: on only when the cached/uncached input
-    price ratio is known and at least :data:`AUTO_EVICTION_MIN_RATIO`; an
-    unknown model is off, said once at info level rather than guessed at.
+    re-read. On a cloud model, early eviction is a cost choice: on only when
+    the cached/uncached input price ratio is known and at least
+    :data:`AUTO_EVICTION_MIN_RATIO`. When it returns ``False`` in ``auto``
+    mode, :class:`Agent` still runs fit-to-window clearing
+    (:meth:`ContextEvictor.evict_to_fit`) so a context cap holds mid-task.
     """
     if mode not in CONTEXT_EVICTION_MODES:
         raise ValueError(
@@ -468,6 +471,11 @@ def shrink_for_overflow(
     return shrunk, items
 
 
+def request_room(window: int, reply_tokens: int) -> int:
+    """Tokens a request may take in a *window*-token model once room for the reply is kept."""
+    return window - min(max(reply_tokens, 0), window // 2)
+
+
 def eviction_limits(
     window: int,
     threshold_tokens: Optional[int] = None,
@@ -523,6 +531,9 @@ class ContextEvictor:
         self.live_tokens = 0
         #: Message-text estimate when ``live_tokens`` was last set; ``None`` until the next step.
         self._measured_text: Optional[int] = None
+        #: Request-token estimate of the call in flight, and of the last call the server counted.
+        self._sent_request_tokens: Optional[int] = None
+        self._measured_request_tokens: Optional[int] = None
         self.total_evicted = 0
         self._result_step: Dict[Tuple[str, int], int] = {}
         #: This turn's stubs: stub text -> (handle, original message, is a page).
@@ -540,6 +551,8 @@ class ContextEvictor:
         """
         self.live_tokens = 0
         self._measured_text = None
+        self._sent_request_tokens = None
+        self._measured_request_tokens = None
         self._result_step.clear()
         self._stubs.clear()
         self._first_step = 0
@@ -569,6 +582,11 @@ class ContextEvictor:
                 )
                 messages[i] = original
 
+    def note_sent_request_tokens(self, tokens: int) -> None:
+        """Record the estimated tokens of the request about to be sent."""
+        if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0:
+            self._sent_request_tokens = tokens
+
     def note_prompt_tokens(self, stats: Optional[Dict[str, Any]]) -> None:
         if not isinstance(stats, dict):
             return
@@ -580,22 +598,12 @@ class ContextEvictor:
         ):
             self.live_tokens = int(value)
             self._measured_text = None
+            self._measured_request_tokens = self._sent_request_tokens
+            self._sent_request_tokens = None
 
-    def evict(
-        self, messages: List[Dict[str, Any]], step: int, store, *, window: int
-    ) -> Optional[Dict[str, int]]:
-        """Replace every evictable result in ``messages`` with its stub, or nothing.
-
-        Called at the head of ``step`` before the model is asked, with the
-        *window* the model is loaded with. A result first seen now was
-        produced in the previous step and is always kept; older ones within
-        ``keep_steps`` are kept while they fit the keep budget. Returns the
-        batch's ``evicted_results`` and ``evicted_tokens_est`` when it fired.
-        """
-        threshold, min_batch, keep_budget = eviction_limits(
-            window, self.threshold_tokens, self.min_batch_tokens
-        )
-        self._keep_stubs_live(messages, store)
+    def _collect_live(
+        self, messages: List[Dict[str, Any]], step: int
+    ) -> List[Tuple[int, Tuple[str, int], str]]:
         if self._first_step == 0:
             self._first_step = step
         live: List[Tuple[int, Tuple[str, int], str]] = []
@@ -620,6 +628,155 @@ class ContextEvictor:
             ):
                 continue
             live.append((i, key, text))
+        return live
+
+    def _evict_candidates(
+        self,
+        messages: List[Dict[str, Any]],
+        candidates: List[Tuple[int, Tuple[str, int], str]],
+        store,
+    ) -> Tuple[int, int]:
+        arguments = _arguments_by_position(messages)
+        evicted, evicted_tokens = 0, 0
+        for i, _key, text in candidates:
+            message = messages[i]
+            name = message.get("name") or "tool"
+            try:
+                handle, fetch = _archive(text, store)
+            except ValueError as e:
+                # Archive full: keep it whole, since a stub naming no archive would lose it.
+                logger.warning("Cannot evict a tool result, keeping it whole: %s", e)
+                continue
+            summary = _arg_summary(arguments.get(i, ""))
+            stub = (
+                f"{_EVICTED_STUB_PREFIX}{name} {summary}; {len(text)} chars; "
+                f"{fetch} fetches it]"
+                if summary
+                else f"{_EVICTED_STUB_PREFIX}{name}; {len(text)} chars; {fetch} fetches it]"
+            )
+            self._stubs[stub] = (handle, message, fetch != _whole_fetch(handle))
+            messages[i] = {**message, "content": [{"type": "text", "text": stub}]}
+            evicted += 1
+            evicted_tokens += estimate_tokens(text)
+        return evicted, evicted_tokens
+
+    def select_to_fit(
+        self,
+        messages: List[Dict[str, Any]],
+        step: int,
+        est_tokens: int,
+        room_tokens: int,
+    ) -> List[Tuple[int, Tuple[str, int], str]]:
+        """Results to clear so a request of *est_tokens* fits *room_tokens*.
+
+        For a model whose cached input is too cheap to clear early: returns
+        nothing while the request fits. Otherwise clears older results oldest
+        first down to half the room so the prompt cache breaks seldom, then
+        clears earlier results from the newest step down to the room; the
+        newest step's last evictable result always stays.
+        """
+        live = self._collect_live(messages, step)
+        if est_tokens <= room_tokens:
+            return []
+        chosen: List[Tuple[int, Tuple[str, int], str]] = []
+        chosen_indices: set[int] = set()
+        for entry in live:
+            i, key, _text = entry
+            age = step - self._result_step[key]
+            tokens = message_tokens(messages[i])
+            if age > 1 and est_tokens > room_tokens // 2 and tokens > STUB_TOKENS:
+                chosen.append(entry)
+                chosen_indices.add(i)
+                est_tokens -= tokens - STUB_TOKENS
+        for entry in live[:-1]:
+            i, key, _text = entry
+            if i in chosen_indices:
+                continue
+            age = step - self._result_step[key]
+            tokens = message_tokens(messages[i])
+            if age <= 1 and est_tokens > room_tokens and tokens > STUB_TOKENS:
+                chosen.append(entry)
+                est_tokens -= tokens - STUB_TOKENS
+        return chosen
+
+    def evict_to_fit(
+        self,
+        messages: List[Dict[str, Any]],
+        step: int,
+        store,
+        *,
+        window: int,
+        reply_tokens: int,
+        system_prompt: str = "",
+        tools: Any = None,
+        extra_tokens: int = 0,
+        update_state: bool = True,
+    ) -> Optional[Dict[str, int]]:
+        """Clear results only when the next request would pass *window* less reply room."""
+        if isinstance(window, bool) or not isinstance(window, int) or window < 0:
+            raise ValueError(
+                "Context eviction needs a non-negative context window in tokens, "
+                f"got {window!r}."
+            )
+        if window == 0:
+            return None
+        self._keep_stubs_live(messages, store)
+        current = request_tokens(messages, system_prompt, tools) + extra_tokens
+        if self.live_tokens and self._measured_request_tokens is not None:
+            est = self.live_tokens + (current - self._measured_request_tokens)
+        else:
+            est = current
+        room = request_room(window, reply_tokens)
+        candidates = self.select_to_fit(messages, step, est, room)
+        if not candidates:
+            return None
+        evicted, evicted_tokens = self._evict_candidates(messages, candidates, store)
+        if not evicted:
+            return None
+        self.total_evicted += evicted
+        if (
+            update_state
+            and self.live_tokens
+            and self._measured_request_tokens is not None
+        ):
+            after = request_tokens(messages, system_prompt, tools) + extra_tokens
+            adjusted = est - (current - after)
+            if adjusted > 0:
+                self.live_tokens = adjusted
+                self._measured_request_tokens = after
+            else:
+                # Token estimate overshot server usage (e.g. dense JSON/CJK);
+                # re-measure cleanly on the next call instead of clamping to 1.
+                self.live_tokens = 0
+                self._measured_request_tokens = None
+        logger.info(
+            "Evicted %d tool results (~%d tokens) to fit context cap at step %d; "
+            "each stays readable via read_tool_output",
+            evicted,
+            evicted_tokens,
+            step,
+        )
+        return {
+            "evicted_results": evicted,
+            "evicted_tokens_est": evicted_tokens,
+        }
+
+    def evict(
+        self, messages: List[Dict[str, Any]], step: int, store, *, window: int
+    ) -> Optional[Dict[str, int]]:
+        """Replace every evictable result in ``messages`` with its stub, or nothing.
+
+        Called at the head of ``step`` before the model is asked, with the
+        *window* the model is loaded with. A result first seen now was
+        produced in the previous step and is always kept; older ones within
+        ``keep_steps`` are kept while they fit the keep budget. Returns the
+        batch's ``evicted_results`` and ``evicted_tokens_est`` when it fired.
+        """
+        threshold, min_batch, keep_budget = eviction_limits(
+            window, self.threshold_tokens, self.min_batch_tokens
+        )
+        self._keep_stubs_live(messages, store)
+        live = self._collect_live(messages, step)
         text_tokens = _text_tokens(messages)
         if not self.live_tokens:
             # A server that reports no usage is measured from the text instead.
@@ -650,28 +807,7 @@ class ContextEvictor:
         if batch_tokens < min_batch:
             return None
 
-        arguments = _arguments_by_position(messages)
-        evicted, evicted_tokens = 0, 0
-        for i, key, text in candidates:
-            message = messages[i]
-            name = message.get("name") or "tool"
-            try:
-                handle, fetch = _archive(text, store)
-            except ValueError as e:
-                # Archive full: keep it whole, since a stub naming no archive would lose it.
-                logger.warning("Cannot evict a tool result, keeping it whole: %s", e)
-                continue
-            summary = _arg_summary(arguments.get(i, ""))
-            stub = (
-                f"{_EVICTED_STUB_PREFIX}{name} {summary}; {len(text)} chars; "
-                f"{fetch} fetches it]"
-                if summary
-                else f"{_EVICTED_STUB_PREFIX}{name}; {len(text)} chars; {fetch} fetches it]"
-            )
-            self._stubs[stub] = (handle, message, fetch != _whole_fetch(handle))
-            messages[i] = {**message, "content": [{"type": "text", "text": stub}]}
-            evicted += 1
-            evicted_tokens += estimate_tokens(text)
+        evicted, evicted_tokens = self._evict_candidates(messages, candidates, store)
         if not evicted:
             return None
 
