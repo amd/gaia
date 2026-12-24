@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/media_tools.h"
+#include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
 
 #include <algorithm>
@@ -314,6 +315,7 @@ ToolInfo MediaTools::screenshotTool(std::function<std::string(const std::string&
         attempts = {"grim '" + abs + "'", "gnome-screenshot -f '" + abs + "'", "scrot -o '" + abs + "'",
                     "import -window root '" + abs + "'"};
 #endif
+        beforeFileChange(abs, "take_screenshot");
         std::string why;
         for (const auto& cmd : attempts) {
             const ProcessResult r = ProcessRunner::run(cmd, 30000);
@@ -673,6 +675,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                 fs::path targetPath;
                 if (!explicitOut.empty()) {
                     targetPath = explicitOutPath;
+                    beforeFileChange(targetPath.u8string(), "generate_image");
                     std::error_code parentEc;
                     if (targetPath.has_parent_path()) fs::create_directories(targetPath.parent_path(), parentEc);
                 } else {
@@ -689,6 +692,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                     }
                 }
 
+                if (explicitOut.empty()) beforeFileChange(targetPath.u8string(), "generate_image");
                 std::ofstream f(targetPath, std::ios::binary);
                 if (!f) {
                     return {{"status", "error"}, {"error", "Can't write " + targetPath.u8string()}};

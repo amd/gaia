@@ -1945,7 +1945,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** A gaiacpp turn that wrote a file: no record to undo from, and no context measurement. */
+/** A turn that wrote a file but left no undo record, and no context measurement. */
 async function withNativeWrite(page: Page): Promise<void> {
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
         route.fulfill({
@@ -1971,7 +1971,7 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a gaiacpp turn that wrote a file shows no undo area at all (${locale})`, async ({ page }) => {
+    test(`a turn with no undo record shows no undo area at all (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withNativeWrite);
         await expect(page.locator('.msg-assistant')).toBeVisible();
         await nextFrames(page);
@@ -5801,7 +5801,7 @@ for (const locale of ['ar', 'en']) {
                     if (expanded) {
                         // What changes on gaiacpp is a list of its own, each line inside the card.
                         const diffs = agent.locator('.agent-choice-diffs li');
-                        await expect(diffs).toHaveCount(4);
+                        await expect(diffs).toHaveCount(3);
                         const card = (await agent.boundingBox())!;
                         for (const line of await diffs.all()) {
                             const box = (await line.boundingBox())!;
@@ -7569,7 +7569,7 @@ const LOCAL_STATUS = {
 
 const POPOVER_STATES: Array<[string, Record<string, unknown>]> = [
     ['local', LOCAL_STATUS],
-    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
+    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash-1214', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
 ];
 
 for (const locale of ['ar', 'en']) {
@@ -7657,7 +7657,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-const FLASH = 'fireworks.deepseek-v4p1-flash';
+const FLASH = 'fireworks.deepseek-v4p1-flash-1214';
 
 /** The answer chat on DeepSeek on Fireworks, with three priced answers and a stopped one. */
 async function withCloudSpending(page: Page): Promise<void> {
@@ -11102,7 +11102,7 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']]
         const counted = {
             ...MEASURED_CONTEXT, window: 200000, history: 98000, other: 9000, used: 142000, estimated_used: 133000,
             at_risk: [], at_risk_tokens: 0, history_budget: 0, history_used: 0,
-            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash', prompt_tokens: 141000, completion_tokens: 1000 },
+            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash-1214', prompt_tokens: 141000, completion_tokens: 1000 },
         };
         await open(page, `#${ANSWER_SESSION}`, locale, (p) =>
             p.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: counted })), theme);
@@ -12964,6 +12964,20 @@ for (const locale of ['en', 'ar']) {
         await page.waitForTimeout(300);
         await expect(notice).toHaveCount(0);
         await shot(page, `restore-warning-dismissed-${locale}`);
+    });
+
+    test(`a model moved off one its provider is retiring says so (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'fireworks', model: 'fireworks.deepseek-v4p1-flash-1214', label: 'deepseek-v4p1-flash-1214 · Fireworks AI', remote: true, is_default: false,
+                restore: { status: 'restored', message: null, moved_from: 'deepseek-v4p1-flash', moved_to: 'deepseek-v4p1-flash-1214' },
+            } })));
+        const notice = page.locator('.app-notice').filter({ hasText: 'deepseek-v4p1-flash-1214' });
+        await expect(notice).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `retired-model-${locale}`);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
     });
 
     // A cloud model whose provider was removed once read "Local" everywhere, and "Not downloaded" in Settings.

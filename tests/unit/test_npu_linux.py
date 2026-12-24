@@ -13,6 +13,7 @@ import pytest
 
 from gaia.llm import npu_linux
 from gaia.llm.npu_linux import NpuProblem
+from tests.unit.setup_plan_helpers import full_setup_plan
 
 pytestmark = pytest.mark.npu_host_probe
 
@@ -762,54 +763,6 @@ class TestMemlockFix:
         assert e.value.code == "not_linux"
 
 
-def _full_plan(**over):
-    """A complete plan, as ``build_plan`` returns it; *over* sets what a test checks."""
-    plan = {
-        "profile": "gaia",
-        "lemonade": {"mode": "gaia", "url": None, "reachable": False},
-        "chat_model": {
-            "id": "Gemma-4-E4B-it-GGUF",
-            "user_set": False,
-            "size_gb": None,
-            "downloaded": None,
-        },
-        "recommended_model": None,
-        "decided_after_server": True,
-        "memory_gb": None,
-        "memory_source": None,
-        "capacity_gb": None,
-        "disk": {"path": None, "free_gb": None, "source": None},
-        "download_gb": None,
-        "disk_warning": None,
-        "skipped_models": [],
-        "options": [],
-        "models": [],
-        "catalog": [],
-        "components": [],
-        "backends": [],
-        "npu": {"present": False, "ready": False, "problems": []},
-        "system": {
-            "gaia_build": {
-                "version": "0.0.0",
-                "kind": "source",
-                "rc": None,
-                "commit": None,
-            },
-            "gaia_version": "0.0.0",
-            "gaia_home": "/home/gaia",
-            "agent_version": None,
-            "lemonade_version": None,
-            "os": None,
-            "processor": None,
-            "physical_memory": None,
-            "devices": [],
-        },
-        "vision_model": None,
-    }
-    plan.update(over)
-    return plan
-
-
 class TestSetupEndpoints:
     @pytest.fixture
     def client(self, monkeypatch):
@@ -821,7 +774,7 @@ class TestSetupEndpoints:
         monkeypatch.setattr(
             setup_router,
             "build_plan",
-            lambda **_: _full_plan(recommended_model="npu-plan"),
+            lambda **_: full_setup_plan(recommended_model="npu-plan"),
         )
         app = FastAPI()
         app.include_router(setup_router.router)

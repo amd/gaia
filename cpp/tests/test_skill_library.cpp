@@ -348,6 +348,9 @@ TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     EXPECT_EQ(equipped.find("transcribe"), std::string::npos) << "a transcription model is set: " << equipped;
     EXPECT_EQ(equipped.find("email"), std::string::npos) << "a mail server is connected: " << equipped;
     EXPECT_NE(equipped.find("You can't save speech to a file, "), std::string::npos) << equipped;
+    EXPECT_NE(full.find("or open pages in the browser pane"), std::string::npos) << full;
+    const std::string desktop = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false, false, false, true);
+    EXPECT_EQ(desktop.find("browser pane"), std::string::npos) << "a desktop chat has the pane's tools: " << desktop;
     EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, save speech to a file"),
               std::string::npos)
         << full;

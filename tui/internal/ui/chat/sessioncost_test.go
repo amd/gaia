@@ -195,8 +195,6 @@ func TestAnUnknownModelHasNoPrice(t *testing.T) {
 	noPriceFile(t)
 	for _, model := range []string{
 		"some-model-nobody-has-priced",
-		// Fireworks lists this at half the DeepSeek V4.1 Flash price.
-		"fireworks.deepseek-v4p1-flash-1214",
 		"fireworks.glm-5p2",
 	} {
 		if p := lookupPrice(model); p != nil {
