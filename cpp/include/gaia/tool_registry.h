@@ -60,6 +60,8 @@ GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 /// Whether a prompt for this call may offer "always allow".
 inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
 
+class TurnRecorder;
+
 class GAIA_API ToolRegistry {
 public:
     /// Install (or clear, with {}) the argument correction.
@@ -74,6 +76,9 @@ public:
     /// Variables every process a tool's callback starts on its thread gets (see ChildEnvScope),
     /// such as the marker that tells a program an agent started it. Empty sets none.
     void setToolChildEnv(std::map<std::string, std::string> vars) { toolChildEnv_ = std::move(vars); }
+
+    /// Where the tools' file changes are recorded for undo (see file_changes.h). Null records nothing.
+    void setChangeRecorder(std::shared_ptr<TurnRecorder> recorder) { changeRecorder_ = std::move(recorder); }
 
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
@@ -305,6 +310,7 @@ private:
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
     std::map<std::string, std::string> toolChildEnv_;
+    std::shared_ptr<TurnRecorder> changeRecorder_;
     ToolRunObserver runObserver_;
     std::map<std::string, ToolInfo> tools_;
     std::map<std::string, std::string> offNotices_;  // tools left out on purpose -> what a call is told
