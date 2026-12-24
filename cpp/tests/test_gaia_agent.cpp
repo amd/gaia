@@ -1161,6 +1161,33 @@ TEST(GaiaAgentTest, PythonMultilineEditsCanAddImportsWithoutDroppingExistingDepe
     }
 }
 
+TEST(GaiaAgentTest, PythonAssignmentsDoNotDisplaceAnImportOrFreezeAParserDefault) {
+    using task_checks::pythonEditProblem;
+    const std::string request = "Make --host optional when the environment variable is set.";
+    const std::string lookup = "host = os.getenv('HOST')";
+    const std::string dependency = "from app.net import connect";
+    const std::string source = "import os\n" + dependency + "\ndef main(argv):\n"
+        "    parser.add_argument('--host', required=True)\n    connect(parser.parse_args(argv).host)\n";
+    auto proposal = [&](const std::string& before, const std::string& change, bool repeated = false) {
+        return pythonEditProblem(request, before, change, false, "", source, repeated);
+    };
+    EXPECT_TRUE(proposal("import os", lookup));
+    EXPECT_TRUE(proposal(dependency, lookup));
+    EXPECT_TRUE(proposal("import os", "import os\n" + lookup));
+    EXPECT_FALSE(proposal("import os", lookup, true));
+    EXPECT_FALSE(proposal("    parser.add_argument('--host', required=True)",
+                          "    " + lookup + "\n    parser.add_argument('--host', default=host, required=not host)"));
+    EXPECT_TRUE(pythonEditProblem(request, "", lookup + "\n" + source, true, "", ""));
+    EXPECT_FALSE(pythonEditProblem(request + " Use a module-level constant.", "", lookup + "\n" + source,
+                                   true, "", ""));
+    EXPECT_TRUE(pythonEditProblem("Add an option.", dependency, "host = get_host()", false, "", source));
+    EXPECT_TRUE(pythonEditProblem("Add an option.", "import os", lookup, false, "", source));
+    EXPECT_FALSE(pythonEditProblem("Migrate the connection.", dependency, "host = get_host()", false, "", source));
+    EXPECT_FALSE(pythonEditProblem("Add an option.", dependency, "from web import connect", false, "", source));
+    EXPECT_FALSE(pythonEditProblem("Add an option.", dependency, "host = get_host()", false, "",
+                                   dependency + "\nreconnect()\nremote.connect()\n"));
+}
+
 TEST(GaiaAgentTest, PythonMultilineEditsProtectTheFollowingSiblingWithoutReindentingSource) {
     const std::string source = "def start():\r\n    configure()\r\n    run()\r\n";
     const auto check = [&](const std::string& replacement, const std::string& original) {
@@ -1900,6 +1927,42 @@ TEST(GaiaAgentTest, RequestsLocalReproductionBeforeAskingForLogs) {
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 3u) << r.dump();
     EXPECT_NE(bodies[2].find("You found local Python tests"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, TestRepairDoesNotSendACacheMissToUnrelatedDocuments) {
+    const std::string repair = "The tests failed in CI. Find out why and fix it.";
+    const std::vector<std::pair<std::string, bool>> cases = {
+        {repair, false},
+        {"Fix the failing tests in the Python file lookup.py.", false},
+        {"Fix failing tests in file `lookup.py`.", false},
+        {repair + " Also check the reports for sales.", true},
+        {repair + " Also check the PDF for sales.", true},
+    };
+    for (const auto& [request, reports] : cases) {
+        Workdir w;
+        std::ofstream(w.path / "lookup.py") << "def lookup(table, key): return table.get(key)\n";
+        std::ofstream(w.path / "sales.pdf") << "Quarterly sales";
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_read", {{"path", "lookup.py"}}, "source"));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "python -m pytest -q"}}, "test"));
+        mock.pushResponse(answer("The value was not found in the cache."));
+        mock.pushResponse(answer("I have not checked the sales data."));
+        auto opt = optionsFor(w);
+        GaiaAgent agent(cfgFor(mock), opt);
+        ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
+        ToolInfo runner;
+        runner.name = "bash_execute";
+        runner.description = "Run tests.";
+        runner.policy = ToolPolicy::ALLOW;
+        runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+        runner.callback = [](const json&) { return json{{"exit_code", 0}, {"stdout", "1 passed in 0.01s\n"}}; };
+        agent.toolRegistry().registerTool(std::move(runner));
+        agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        auto result = agent.processQuery(request);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), reports ? 4u : 3u) << request << result.dump();
+        if (reports) EXPECT_NE(bodies.back().find("sales.pdf"), std::string::npos);
+    }
 }
 
 TEST(GaiaAgentTest, DirectoryListingIsNotAReproductionBeforeEditing) {

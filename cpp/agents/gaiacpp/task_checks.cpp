@@ -520,27 +520,59 @@ std::optional<std::string> pythonEditProblem(const std::string& request, const s
                "the call twice. Update the existing branch or return the value it already stored, leaving "
                "the other path intact.";
     }
-    if (!fileWrite && !source.empty() && before.size() <= 128 && change.size() <= 128 &&
+    // A CLI can be invoked more than once after importing its parser. A
+    // module-level default would keep the environment of the first import.
+    if (conditionalOption(request) && !std::regex_search(request, literal)) {
+        static const std::regex snapshot(
+            R"((?:^|\n)[a-zA-Z_]\w{0,80}[ \t]{0,16}=[ \t]{0,16}os\.(?:getenv\(|environ[.\[]))");
+        static const std::regex localParser(
+            R"((?:^|\n)[ \t]{1,64}[a-zA-Z_]\w{0,80}\.add_argument\()");
+        static const std::regex deliberate(
+            R"(\b(?:module[ -]level|import[ -]time|global|constant|snapshot)\b)", std::regex::icase);
+        if (std::regex_search(change, snapshot) && !std::regex_search(request, deliberate) &&
+            ((!fileWrite && onlyPythonImports(before)) || std::regex_search(change, localParser))) {
+            return "Read the environment when parsing arguments. Putting the lookup in the imports can lose "
+                   "a dependency or freeze the value at import time. Keep all imports. Replace the existing "
+                   "add_argument line with two lines at its indentation: first read the environment, then "
+                   "set default=env_value and required=not env_value on that argument.";
+        }
+    }
+    if (!fileWrite && !source.empty() && before.size() <= 128 && change.size() <= 256 &&
         !std::regex_search(request, literal)) {
         // Adding a dependency sometimes replaces the adjacent import, even
         // though the module is still in use. A deliberate migration can
         // replace it, and adding an import alongside it is always fine.
-        static const std::regex singleImport(R"(^import[ \t]+([a-zA-Z_]\w*)$)");
+        static const std::regex singleImport(R"(^(?:from[ \t]+[\w.]+[ \t]+)?import[ \t]+([a-zA-Z_]\w*)$)");
+        static const std::regex assignment(R"(^[a-zA-Z_]\w*[ \t]*=[^=\n]+$)");
         static const std::regex migration(
             R"(\b(?:replace|remove|delete|swap|migrate|switch|rename|drop|instead of)\b)", std::regex::icase);
         const auto original = detail::trimAllSpace(before);
         const auto proposed = detail::trimAllSpace(change);
-        std::smatch match;
-        if (std::regex_match(original, match, singleImport) && std::regex_match(proposed, singleImport) &&
-            original != proposed && source.find(original) != std::string::npos &&
-            source.find(match[1].str() + ".") != std::string::npos && !std::regex_search(request, migration)) {
-            std::string hint = "The file still uses " + match[1].str() + ". This edit replaces its import. "
-                               "Keep both imports on separate lines at the same indentation.";
-            const auto at = source.find(original);
-            if (before == original && (at == 0 || source[at - 1] == '\n') &&
-                source.find(original, at + 1) == std::string::npos)
-                hint += " Use this replacement:\n" + original + "\n" + proposed;
-            return hint;
+        std::smatch match, replacement;
+        const bool importing = std::regex_match(proposed, replacement, singleImport);
+        if (std::regex_match(original, match, singleImport) &&
+            (importing ? replacement[1] != match[1] : std::regex_match(proposed, assignment)) &&
+            source.find(original) != std::string::npos && !std::regex_search(request, migration)) {
+            const auto name = match[1].str();
+            const auto used = [&](const std::string& text) {
+                for (size_t at = text.find(name); at != std::string::npos; at = text.find(name, at + name.size())) {
+                    if (at && (std::isalnum(static_cast<unsigned char>(text[at - 1])) ||
+                               text[at - 1] == '_' || text[at - 1] == '.')) continue;
+                    const size_t end = at + name.size();
+                    if (end < text.size() && (text[end] == '.' || text[end] == '(')) return true;
+                }
+                return false;
+            };
+            if (used(source) || used(proposed)) {
+                std::string hint = "The file still uses " + name + ". This edit replaces its import. ";
+                if (!importing) return hint + "Keep the import and add the assignment where its value is used.";
+                hint += "Keep both imports on separate lines at the same indentation.";
+                const auto at = source.find(original);
+                if (before == original && (at == 0 || source[at - 1] == '\n') &&
+                    source.find(original, at + 1) == std::string::npos)
+                    hint += " Use this replacement:\n" + original + "\n" + proposed;
+                return hint;
+            }
         }
     }
     if (asksForTestRepair(request) && !std::regex_search(request, literal)) {
@@ -1034,7 +1066,9 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
     if (conditionalOption(request)) {
         note += "\nAn alternative source for a required option must preserve the error when neither source is "
                 "set. Check three cases: explicit flag plus environment, environment alone, and neither. "
-                "For Python argparse keep the option name, import os and use this pattern (adapt names):\n"
+                "For argparse add import os alongside the other imports without removing any. Read the environment "
+                "each time the parser runs. Replace the existing option line with these two lines at the same "
+                "indentation inside the function (adapt names):\n"
                 "    env_value = os.getenv('APP_PATH')\n"
                 "    parser.add_argument('--path', default=env_value, required=not env_value)\n"
                 "Use default= for the environment value. Preserve unrelated arguments and existing imports. "
@@ -1098,8 +1132,10 @@ std::optional<std::string> pythonEditNote(const std::string& request, const std:
     const bool checkOption = conditionalOption(request);
     if (!start && !checkOption) return {};
     if (checkOption && onlyPythonImports(change)) {
-        return "Only imports changed. Wire the environment value into the option itself. In argparse set "
-               "default=env_value and required=not env_value on add_argument. Inspect how the parser handles an omitted flag.";
+        return "Only imports changed. Leave those imports intact. Edit the add_argument line inside the "
+               "parser function. Insert the environment lookup immediately before it at the same indentation, "
+               "then set default=env_value and required=not env_value on add_argument. "
+               "Inspect how the parser handles an omitted flag.";
     }
     // Limit matches to a single executable line. A date adjusted after extracting
     // the period start may already account for the desired day.

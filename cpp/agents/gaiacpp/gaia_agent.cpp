@@ -10178,11 +10178,18 @@ bool needsTimeoutDetail(const std::string& request, const std::string& answer,
            (replacingAnswer || answer.find(name.substr(0, name.find('['))) == std::string::npos);
 }
 
-// Looking up pytest configuration or listing the suite before running it
-// does not make an unknown test outcome a question about folder contents.
-bool onlyTestEvidence(const std::vector<GaiaAgent::CallSeen>& calls) {
-    static const std::regex config(
-        R"((?:^|[/\\])(?:\.?pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg|conftest\.py)$)",
+// Looking at project code, runner configuration and test results is not
+// evidence of a search for a fact in nearby reports. Preserve document
+// review for mixed requests or when other material was actually consulted.
+bool onlyTestEvidence(const std::string& request, const std::vector<GaiaAgent::CallSeen>& calls) {
+    static const std::regex sourceFile(
+        R"(\b(?:python|source|code|test)\s+files?\b|\bfile\s+[`'"]?[\w./\\-]{1,180}\.pyi?\b)", std::regex::icase);
+    static const std::regex otherMaterial(
+        R"(\b(?:files?|logs?|reports|the report|attachments?|readme|csv|tsv|notes?)\b)", std::regex::icase);
+    if (mentionsDocument(request) || std::regex_search(std::regex_replace(request, sourceFile, ""), otherMaterial))
+        return false;
+    static const std::regex testFile(
+        R"((?:^|[/\\])(?:\.?pytest\.ini|pyproject\.toml|tox\.ini|setup\.cfg)$|\.(?:py|pyi)$)",
         std::regex::icase);
     static const std::regex listing(
         R"(^\s*(?:pwd|(?:ls|dir)(?:\s+-\w+)*(?:\s+(?:\./)?(?:tests?/?|\.))?)\s*$)", std::regex::icase);
@@ -10191,7 +10198,8 @@ bool onlyTestEvidence(const std::vector<GaiaAgent::CallSeen>& calls) {
             const auto command = strArg(call.args, "command");
             return !namesTestRunner(command) && (command.size() > 1024 || !std::regex_match(command, listing));
         }
-        if (call.name == "file_read") return !std::regex_search(strArg(call.args, "path"), config);
+        if (call.name == "file_read" || call.name == "file_edit" || call.name == "file_write")
+            return !std::regex_search(strArg(call.args, "path"), testFile);
         return readsContents(call.name) || call.name == "file_search";
     });
 }
@@ -10601,7 +10609,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             if ((namedFileMissing = !exists(named))) break;
         }
         const bool aboutSource = documents.empty() && task_checks::feedbackOnNamedSource(turnRequest());
-        const bool testResultOnly = pending && documents.empty() && onlyTestEvidence(seen);
+        const bool testResultOnly = documents.empty() &&
+            (pending || (task_checks::asksForTestRepair(turnRequest()) && priorTests(seen) == PriorTests::Ran)) &&
+            onlyTestEvidence(turnRequest(), seen);
         if (!lookedNote && !namedFileMissing && !aboutSource && !testResultOnly) {
             if (auto note = unopenedFilesNote(answer, roots, seen)) notes.push_back(*note);
         }
