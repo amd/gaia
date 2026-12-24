@@ -34,6 +34,7 @@ import logging
 import os
 import random
 import ssl
+import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -323,20 +324,18 @@ def classify_http_failure(status: Optional[int], body: str = "") -> Optional[str
 
 
 def _httpx_transport_errors() -> tuple:
-    """httpx transport exceptions, for SDKs that let them escape mid-stream."""
+    """httpx transport exceptions, for SDKs that let them escape mid-stream.
+
+    Only from modules already loaded: no other can have raised one, and httpx
+    is slow to import.
+    """
     found = []
     for name in ("httpx", "httpx2"):
-        try:
-            module = __import__(name)
-        except ImportError:
-            continue
-        error = getattr(module, "TransportError", None)
+        error = getattr(sys.modules.get(name), "TransportError", None)
         if isinstance(error, type):
             found.append(error)
     return tuple(found)
 
-
-_HTTPX_TRANSPORT_ERRORS = _httpx_transport_errors()
 
 #: Attribute a raise site sets to pre-classify an exception whose response body
 #: it is about to discard (see :func:`tag_http_failure`).
@@ -534,7 +533,7 @@ def classify_exception(error: BaseException) -> Optional[str]:
         return classify_http_failure(
             _cloud_error_status(error), _error_body_text(error)
         )
-    if _HTTPX_TRANSPORT_ERRORS and isinstance(error, _HTTPX_TRANSPORT_ERRORS):
+    if isinstance(error, _httpx_transport_errors()):
         name = type(error).__name__
         if name == "UnsupportedProtocol":
             return None

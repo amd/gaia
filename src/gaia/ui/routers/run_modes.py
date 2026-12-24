@@ -85,7 +85,12 @@ def _view(db: ChatDatabase) -> Dict[str, Any]:
         "run_profiles": config.run_profiles,
         "remote_profiles": config.remote_profiles,
     }
-    mode = run_modes.view_mode_for(active["model"], active["remote"])
+    # A model GAIA can't place is in no mode, so none is shown as in use.
+    mode = (
+        run_modes.view_mode_for(active["model"], active["remote"])
+        if active["place"]
+        else None
+    )
     modes = []
     try:
         for candidate in run_modes.VIEW_MODES:
@@ -95,6 +100,9 @@ def _view(db: ChatDatabase) -> Dict[str, Any]:
                 if candidate == mode
                 else run_modes.view_chat_for(doc, candidate)
             )
+            if candidate == run_modes.LOCAL and not providers.is_local_model(chat):
+                # Saved here by a version that took a lost cloud model for a local one.
+                chat = default
             modes.append(
                 {
                     "id": candidate,
@@ -182,10 +190,10 @@ def select_run_mode(
     if chat:
         _require_kind(target, chat)
     view = _view(db)
-    leaving = next(m for m in view["modes"] if m["active"])
+    leaving = next((m for m in view["modes"] if m["active"]), None)
     arriving = next(m for m in view["modes"] if m["id"] == target)
     model = _listed_id(chat or arriving["chat"]["model"])
-    if run_modes.same_model(leaving["chat"]["model"], model):
+    if leaving and run_modes.same_model(leaving["chat"]["model"], model):
         return view
     providers.select_model(providers.SelectModelRequest(model=model), db)
     return _view(db)
