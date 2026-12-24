@@ -72,7 +72,7 @@ func TestTypingStaysQuickAfterALongPaste(t *testing.T) {
 		_ = m.View()
 		best = min(best, time.Since(start))
 	}
-	if best > 30*time.Millisecond {
+	if best > 30*time.Millisecond*raceSlowdown {
 		t.Errorf("one keystroke took %s with a long message in the composer", best)
 	}
 }
