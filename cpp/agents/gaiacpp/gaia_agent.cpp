@@ -7417,6 +7417,7 @@ bool hasTestOrCodeContext(const std::string& answer, const std::vector<GaiaAgent
 struct RunScope {
     std::vector<std::string> paths;
     bool narrowed = false;
+    bool isPytest = false;
 };
 
 RunScope runScope(const std::string& command) {
@@ -7427,18 +7428,40 @@ RunScope runScope(const std::string& command) {
         scope.narrowed = true;
         return scope;
     }
-    static const std::set<std::string> narrowing = {"-k", "-m", "--lf", "--last-failed", "--deselect",
-                                                    "--ignore", "--sw", "--stepwise"};
+    scope.isPytest = true;
+    static const std::set<std::string> narrowing = {
+        "--lf", "--last-failed", "--deselect", "--ignore", "--ignore-glob", "--sw", "--stepwise", "--pyargs"};
+    // Plugin, configuration and reporting options take values that are not
+    // positional test paths. Keep a quoted value together, even with spaces.
+    static const std::set<std::string> withValue = {
+        "-p", "-c", "-o", "-n", "-r", "-W", "--override-ini", "--rootdir", "--basetemp", "--confcutdir",
+        "--capture", "--color", "--tb", "--maxfail", "--durations", "--junitxml", "--junit-xml",
+        "--log-file", "--log-level", "--import-mode", "--numprocesses", "--dist", "--timeout"};
     const size_t from = std::min(runner->at + runner->length, command.size());
     const size_t to = std::min(std::max(runner->partTo, from), command.size());
-    std::istringstream in(command.substr(from, to - from));
-    for (std::string w; in >> w;) {
-        if (w.find('>') != std::string::npos) continue;  // a redirect
-        if (w[0] != '-') {
-            while (w.size() > 1 && (w.back() == '/' || w.back() == '\\')) w.pop_back();
-            scope.paths.push_back(w);
-        } else if (narrowing.count(w.substr(0, w.find('=')))) {
+    bool operand = false;
+    for (auto w : shellWords(command.substr(from, to - from))) {
+        if (operand) {
+            operand = false;
+            continue;
+        }
+        if (w.size() >= 2 && (w.front() == '"' || w.front() == '\'') && w.back() == w.front()) {
+            w = w.substr(1, w.size() - 2);
+        }
+        if (w.empty()) continue;
+        if (w.find('>') != std::string::npos) {
+            operand = w.back() == '>';
+        } else if (withValue.count(w)) {
+            operand = true;
+        } else if (w.compare(0, 2, "-k") == 0 || w.compare(0, 2, "-m") == 0 ||
+                   narrowing.count(w.substr(0, w.find('=')))) {
             scope.narrowed = true;
+        } else if (w.front() != '-') {
+            std::replace(w.begin(), w.end(), '\\', '/');
+            while (w.size() > 1 && w.back() == '/') w.pop_back();
+            size_t start = 0;
+            while (w.compare(start, 2, "./") == 0) start += 2;
+            scope.paths.push_back(w.substr(start));
         }
     }
     return scope;
@@ -7464,6 +7487,13 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     const std::string& answer, const std::vector<CallSeen>& calls, const std::string& request) {
     const std::string claim = passingTestClaim(answer, hasTestOrCodeContext(answer, calls, request));
     if (claim.empty()) return std::nullopt;
+    return testRunGap(calls, answer, claim);
+}
+
+// An explicit request to leave the suite passing needs the same evidence
+// as a claim that it passed, even when the answer only lists changed files.
+std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
+    const std::vector<CallSeen>& calls, const std::string& answer, const std::string& claim, bool requireSuite) {
     struct Run {
         size_t at;
         bool passed;
@@ -7474,7 +7504,7 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     // A command the claim's own line names in backquotes (`./run_checks.sh` passes) is the test run it
     // means, whatever runs inside it: it counts by its exit code.
     std::vector<std::string> named;
-    {
+    if (!claim.empty()) {
         const size_t at = answer.find(claim);
         const size_t lineFrom = at == std::string::npos ? 0 : answer.rfind('\n', at);
         const size_t lineTo = at == std::string::npos ? answer.size() : answer.find('\n', at);
@@ -7550,8 +7580,9 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
     using Kind = ClaimGap::Kind;
     if (latest.empty()) return TestClaimGap{claim, "no tests were run this turn", Kind::NoTestRun};
     // "52 tests pass. 3 fail." after a failed run is the run reported honestly.
-    const bool failureReported = reportsFailureBesideClaim(answer, claim);
+    const bool failureReported = !claim.empty() && reportsFailureBesideClaim(answer, claim);
     bool anyPassed = false, anyCounted = false, passedAfterChange = false, passedElsewhere = false;
+    bool subsetOnly = false;
     const Run* hiddenFailure = nullptr;
     for (const auto& [key, run] : latest) {
         if (run.ignored) continue;
@@ -7570,8 +7601,21 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         if (!run.passed) continue;
         anyPassed = true;
         if (!current) continue;
-        if (runCovers(run.cwd, changedPath)) passedAfterChange = true;
-        else passedElsewhere = true;
+        if (!runCovers(run.cwd, changedPath)) {
+            passedElsewhere = true;
+            continue;
+        }
+        if (requireSuite) {
+            const auto scope = runScope(run.command);
+            // A selected case may now pass while the rest of the suite is still broken.
+            const bool byPath = !scope.paths.empty() && scope.paths.front() != "." &&
+                                scope.paths.front() != "tests";
+            if (scope.isPytest && (scope.narrowed || byPath)) {
+                subsetOnly = true;
+                continue;
+            }
+        }
+        passedAfterChange = true;
     }
     if (!anyPassed) {
         if (failureReported) return std::nullopt;
@@ -7591,6 +7635,9 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(
         if (shown.find_first_not_of(" \t\r\n") == std::string::npos) shown = hiddenFailure->command;
         if (shown.size() > 80) shown = shown.substr(0, 77) + "...";
         return TestClaimGap{claim, "`" + shown + "` didn't pass when it last ran", Kind::Contradicted};
+    }
+    if (!passedAfterChange && subsetOnly) {
+        return TestClaimGap{claim, "only a subset of the tests passed after the last change", Kind::Unconfirmed};
     }
     if (!passedAfterChange && passedElsewhere) {
         return TestClaimGap{claim, "the tests that passed ran in a different folder from the last change",
@@ -9595,6 +9642,17 @@ bool GaiaAgent::needsReproduction(bool beforeEdit) const {
 namespace {
 
 // A source edit is not evidence for a separate claim that a test was added.
+bool refusedTestCommand(const std::vector<GaiaAgent::CallSeen>& calls) {
+    return std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& call) {
+        if (call.name != "bash_execute" || !call.args.is_object()) return false;
+        const auto cmd = call.args.find("command");
+        if (cmd == call.args.end() || !cmd->is_string() ||
+            !namesTestRunner(cmd->get_ref<const std::string&>())) return false;
+        const auto run = readShellRun(call.output);
+        return !run.ran || run.timedOut;
+    });
+}
+
 bool missingTestEdit(const std::string& request, const std::string& answer,
                      const std::vector<GaiaAgent::CallSeen>& calls) {
     if (!task_checks::requestsNewTests(request)) return false;
@@ -9849,13 +9907,29 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
     const auto testClaim = turnTestClaimGap(answer, seen);
-    if (testClaim) {
+    const bool requireRun = suggestTestRun() && task_checks::requiresPassingTests(turnRequest()) &&
+                            !asksForNoAction(turnRequest()) && std::any_of(seen.begin(), seen.end(), changesCode);
+    auto gap = testClaim;
+    if (requireRun && !gap) {
+        static const std::regex whole(R"(\b(?:suite|(?:all|every|full|entire|whole)\s+(?:the\s+)?tests?)\b)",
+                                      std::regex::icase);
+        gap = testRunGap(seen, {}, {}, std::regex_search(turnRequest(), whole));
+    }
+    if (gap && refusedTestCommand(seen)) {
+        notes.push_back("A test command was refused or interrupted. Do not retry it. Report the limitation "
+                        "and only the checks that actually completed.");
+    } else if (gap && requireRun) {
+        notes.push_back("The user asked for passing tests, but " + gap->reason +
+                        ". Run the project's suite from its root after the last edit. For pytest use "
+                        "python -m pytest -q. Inspect failures, fix the cause and rerun without dropping "
+                        "tests or weakening assertions. If blocked, report the exact limitation.");
+    } else if (testClaim) {
         notes.push_back("Your answer says \"" + testClaim->claim + "\", but " + testClaim->reason +
                         ". Either run the tests now with the project's test runner (for example `python -m "
                         "pytest`), or drop the claim. Then give your complete answer again: it replaces the one "
                         "above, which the user will not see.");
     }
-    if (!testClaim) {
+    if (!gap) {
         if (auto note = unrunCommandNote(turnRequest(), answer, seen)) notes.push_back(*note);
     }
     if (unbackedChangeClaim(turnRequest(), answer, seen)) {
@@ -9951,7 +10025,7 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
             notes.push_back("Your reply says you added a test, but the edits show no test change. Add the requested "
                             "case to the project's tests with file_edit, or say clearly that you did not add it.");
         }
-        if (!testClaim && needsReproduction(false)) {
+        if (!testClaim && !requireRun && needsReproduction(false)) {
             notes.push_back("You found local Python tests but have not tried them. Run the project test command "
                             "from its root (python -m pytest -q for pytest), inspect the failure and fix it "
                             "before asking for external logs.");

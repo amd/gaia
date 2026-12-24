@@ -78,13 +78,20 @@ bool networkRestricted(const std::string& text) {
     return std::regex_search(text, restrictedNetwork);
 }
 
+std::string testInstructions(const std::string& request) {
+    // A description of missing coverage can precede the request. Keep
+    // restrictions and questions even when they span separate sentences.
+    static const std::regex missing(R"(\b(?:has|have|there are)\s+no\s+tests?\b)", std::regex::icase);
+    return std::regex_replace(request, missing, "tests");
+}
+
 bool noRun(const std::string& request) {
     static const std::regex restricted(
         R"(\b(?:no|never|skip|avoid|without|do not|don(?:'|\xE2\x80\x99)?t|must not|cannot|can(?:'|\xE2\x80\x99)?t)\b.{0,36})"
         R"(\b(?:run\w*|execut\w*|test\w*|pytest|unittest|python|commands?|shell|tools?)\b|\b(?:read[ -]only|plan only|advice only|how (?:do|can|would|should) (?:i|we)|do not (?:fix|edit)|explain only|edit first|fix first|before (?:testing|running))\b)"
         R"(|\b(?:unittest|tox|nox|nose2|only use|use only|instead of pytest|except pytest)\b)",
         std::regex::icase);
-    return std::regex_search(request, restricted);
+    return std::regex_search(testInstructions(request), restricted);
 }
 
 } // namespace
@@ -97,22 +104,26 @@ bool asksForTestRepair(const std::string& request) {
     return std::regex_search(request, action) && std::regex_search(request, problem) && std::regex_search(request, tests);
 }
 
+bool requiresPassingTests(const std::string& request) {
+    static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
+                                     R"(\b(?:pass\w*|green|working)\b|\b(?:suite|tests?)\b[^\n]{0,48}\bmust (?:still )?pass\b)",
+                                     std::regex::icase);
+    return request.size() <= 4096 && std::regex_search(request, maintain) && !noRun(request);
+}
+
 bool requestsNewTests(const std::string& request) {
     if (request.size() > 4096) return false;
     static const std::regex add(
         R"(\b(?:add|write|create|include|implement)\s+(?:(?:a|an|new|some|one|more|unit|pytest|integration|regression|automated|failing)\s+){0,4}tests?\b)",
         std::regex::icase);
     if (!std::regex_search(request, add)) return false;
-    // A description of missing coverage can precede the request. Keep
-    // restrictions and questions even when they span separate sentences.
-    static const std::regex missing(
-        R"(\b(?:has|have|there are)\s+no\s+tests?\b|(?:^|[.!?\n])\s*no tests yet\b)",
-        std::regex::icase);
     static const std::regex avoid(
         R"(\b(?:no|not|skip|avoid|without|never|don(?:'|\xE2\x80\x99)?t|how (?:to|(?:can|do|should|would|could) (?:i|we|you)))\b[^.!?\n]{0,60}\btests?\b)",
         std::regex::icase);
-    const auto instruction = std::regex_replace(request, missing, "tests");
-    return !std::regex_search(instruction, avoid);
+    // "No tests yet" can describe missing coverage when followed by "add
+    // tests", but it is never permission to run a command.
+    static const std::regex noneYet(R"((?:^|[.!?\n])\s*no tests yet\b)", std::regex::icase);
+    return !std::regex_search(std::regex_replace(testInstructions(request), noneYet, "tests"), avoid);
 }
 
 bool conditionalOption(const std::string& request) {
@@ -487,10 +498,15 @@ bool requestsCodeEdit(const std::string& request) {
         R"(\b(?!\(|\.\w|::|[/\\`-]))", std::regex::icase);
     static const std::regex negation(
         R"(\b(?:not|never|don(?:'|\xE2\x80\x99)?t|avoid|without)(?:\s+(?:actually|ever))?\s*$)", std::regex::icase);
+    // "Which files did you edit?" asks about past work. Apply this per verb
+    // so "What did you edit? Now fix the typo." still requires a new edit.
+    static const std::regex pastQuestion(
+        R"(\bdid\s+(?:you|we|I)(?:\s+(?:just|already|previously|actually|last|recently))?\s*$)",
+        std::regex::icase);
     for (std::sregex_iterator i(request.begin(), request.end(), verb), end; i != end; ++i) {
         const auto pos = static_cast<size_t>(i->position());
         const auto prefix = request.substr(pos > 48 ? pos - 48 : 0, std::min<size_t>(pos, 48));
-        if (!std::regex_search(prefix, negation)) return true;
+        if (!std::regex_search(prefix, negation) && !std::regex_search(prefix, pastQuestion)) return true;
     }
     return false;
 }
@@ -607,14 +623,12 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
                 "new_line=true. Include only the new function, with real line breaks.";
         if (execute) note += " Run the new test. For top-level def test_* functions use python -m pytest -q.";
         if (text.find("pytest") != std::string::npos) {
-            note += " For pytest use tmp_path for input files and capsys.readouterr() for printed output. "
-                    "Assert on the captured .out and .err text. A single print can make several write calls.";
+            note += " Keep pytest tests small. Use tmp_path for real input files and capsys.readouterr() for "
+                    "printed output. Assert on .out and .err. Check how the function returns: assert its return "
+                    "value directly, and use pytest.raises only for a path that actually raises.";
         }
     }
     if (!execute) return note;
-    static const std::regex maintain(R"(\b(?:keep|ensure|make sure|leave)\b.{0,48}\b(?:suite|tests?)\b.{0,24})"
-                                     R"(\b(?:pass\w*|green|working)\b|\b(?:suite|tests?)\b[^\n]{0,48}\bmust (?:still )?pass\b)",
-                                     std::regex::icase);
     if (asksForTestRepair(request)) {
         note += "\nReproduce the failure locally before editing or requesting logs. Run the project's test suite "
                 "from the project root now. For Python tests with def test_* use python -m pytest -q. Read the "
@@ -625,7 +639,7 @@ std::string guidance(const std::string& request, bool canRun, bool canCheckGitHu
             note += " Trace what is returned on the first and subsequent calls. Check both branches. After "
                     "the fix, run the failing test twice without clearing state or changing temporary paths.";
         }
-    } else if (std::regex_search(request, maintain)) {
+    } else if (requiresPassingTests(request)) {
         note += "\nPreserve unrelated options and validation. When inserting lines with file_edit, include the matched "
                 "lines in new_string so they are preserved. Check imports for new names. Exercise the changed "
                 "behavior directly, including precedence and missing inputs where relevant. Then run the entire "

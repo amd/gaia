@@ -697,6 +697,9 @@ private:
 
     /// The folders the answer checks look in: those in use, else the working folder.
     std::vector<std::filesystem::path> checkRoots() const;
+    /// With an empty claim, check whether tests passed after the last change.
+    static std::optional<TestClaimGap> testRunGap(const std::vector<CallSeen>& calls, const std::string& answer,
+                                                  const std::string& claim, bool requireSuite = false);
     /// unsupportedTestClaim() for this turn, without "no tests were run" on a turn with no code in it.
     std::optional<TestClaimGap> turnTestClaimGap(const std::string& answer, const std::vector<CallSeen>& calls) const;
 

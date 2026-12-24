@@ -12,6 +12,7 @@ namespace gaia::task_checks {
 bool asksForTestRepair(const std::string& request);
 
 bool requestsNewTests(const std::string& request);
+bool requiresPassingTests(const std::string& request);
 
 // An alternative source for a required CLI argument is not a new default.
 bool conditionalOption(const std::string& request);

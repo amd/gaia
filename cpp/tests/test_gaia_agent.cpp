@@ -1283,6 +1283,21 @@ TEST(GaiaAgentTest, ACalendarHintReachesTheModelWithoutRewritingItsScript) {
     EXPECT_EQ(saved, code);
 }
 
+static void useTestRunner(GaiaAgent& agent, bool refused = false) {
+    ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
+    ToolInfo runner;
+    runner.name = "bash_execute";
+    runner.description = "Report the result of the suite.";
+    runner.policy = ToolPolicy::ALLOW;
+    runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
+    runner.callback = [refused](const json&) {
+        if (refused) return json{{"status", "error"}, {"executed", false}, {"error", "Test process unavailable"}};
+        return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "1 passed in 0.03s"}, {"stderr", ""}};
+    };
+    agent.toolRegistry().registerTool(std::move(runner));
+    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+}
+
 TEST(GaiaAgentTest, ASourceChangeDoesNotProveTheRequestedTestWasAdded) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -1298,17 +1313,7 @@ TEST(GaiaAgentTest, ASourceChangeDoesNotProveTheRequestedTestWasAdded) {
     auto cfg = cfgFor(mock);
     cfg.maxSteps = 9;
     GaiaAgent agent(cfg, optionsFor(w));
-    ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
-    ToolInfo runner;
-    runner.name = "bash_execute";
-    runner.description = "Report the result of the existing suite.";
-    runner.policy = ToolPolicy::ALLOW;
-    runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
-    runner.callback = [](const json&) {
-        return json{{"status", "success"}, {"exit_code", 0}, {"stdout", "1 passed in 0.03s"}, {"stderr", ""}};
-    };
-    agent.toolRegistry().registerTool(std::move(runner));
-    agent.toolRegistry().setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    useTestRunner(agent);
     const auto result = agent.processQuery("Fix the parser and add a regression test for blank input.");
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 6u) << result.dump();
@@ -1350,6 +1355,92 @@ TEST(GaiaAgentTest, ReproductionGuidanceRespectsTheRequestAndExecutionMode) {
     EXPECT_TRUE(guidance("Fix the failing tests without running commands", true).empty());
     EXPECT_TRUE(guidance("Debug the failed suite, don't run tests here", true).empty());
     EXPECT_TRUE(guidance("Fix the spelling of the report title", true).empty());
+}
+
+TEST(GaiaAgentTest, MissingCoverageDoesNotForbidTestingButAnExplicitRestrictionDoes) {
+    using task_checks::guidance;
+    using task_checks::requiresPassingTests;
+    const std::string job = "The parser has no tests. Add pytest tests. Leave the suite green.";
+    EXPECT_TRUE(requiresPassingTests(job));
+    EXPECT_NE(guidance(job, true).find("Run the new test"), std::string::npos);
+    EXPECT_EQ(guidance(job, false).find("Run the new test"), std::string::npos);
+    for (const char* stop : {" No commands.", " Don't run tests.", " Skip execution.", " Read only."}) {
+        EXPECT_FALSE(requiresPassingTests(job + stop)) << stop;
+        EXPECT_EQ(guidance(job + stop, true).find("Run the new test"), std::string::npos) << stop;
+    }
+    EXPECT_FALSE(requiresPassingTests("Add a test for this case."));
+    EXPECT_FALSE(requiresPassingTests("The existing suite passes."));
+    EXPECT_FALSE(requiresPassingTests(job + " No tests yet, wait for my permission."));
+    EXPECT_FALSE(task_checks::asksForTestRepair("Fix the failing tests. No tests yet, wait for my permission."));
+    EXPECT_TRUE(task_checks::requestsNewTests("No tests yet. Add a regression test."));
+}
+
+TEST(GaiaAgentTest, RequestedPassingSuiteNeedsARunAfterEditingEvenWithoutAPassClaim) {
+    for (const bool allowRun : {true, false}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        const std::string cmd = "python -m pytest -q";
+        if (allowRun) mock.pushResponse(toolCallResponse("bash_execute", {{"command", cmd}}, "before"));
+        mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "test_sort.py").u8string()},
+                                                          {"content", "def test_sort(): assert sorted([1]) == [1]\n"}}));
+        mock.pushResponse(answer("I added test_sort.py."));
+        if (allowRun) {
+            mock.pushResponse(toolCallResponse("bash_execute", {{"command", cmd}}, "after"));
+            mock.pushResponse(answer("Added test_sort.py and verified it."));
+        }
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 8;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        GaiaAgent agent(cfg, options);
+        useTestRunner(agent);
+        const std::string job = "Sorting has no tests. Add pytest tests and keep the suite green.";
+        const auto result = agent.processQuery(job + (allowRun ? "" : " Do not run commands."));
+        const auto bodies = mock.receivedBodies();
+        ASSERT_TRUE(fs::exists(w.path / "test_sort.py")) << result.dump();
+        ASSERT_EQ(bodies.size(), allowRun ? 5u : 2u) << result.dump();
+        if (allowRun) {
+            EXPECT_NE(bodies[3].find("before the last change"), std::string::npos);
+            EXPECT_EQ(result["result"], "Added test_sort.py and verified it.");
+        }
+    }
+}
+
+TEST(GaiaAgentTest, RequestedPassingSuiteDistinguishesASelectionFromARefusal) {
+    struct Case {
+        std::string command;
+        bool subset;
+        bool refused;
+    };
+    for (const auto& example : std::vector<Case>{
+             {"pytest tests/test_sort.py", true, false},
+             {"pytest -ksmoke", true, false},
+             {"pytest -m'not slow'", true, false},
+             {"pytest --ignore-glob=slow*", true, false},
+             {"python -m pytest -q -p no:cacheprovider", false, false},
+             {"pytest ./tests/", false, false},
+             {R"(pytest -c "test config.ini" -o log_cli=false .\tests)", false, false},
+             {"pytest -q", false, true}}) {
+        SCOPED_TRACE(example.command);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("file_write", {{"path", (w.path / "sorter.py").u8string()},
+                                                          {"content", "def sort(xs): return sorted(xs)\n"}}));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", example.command}}, "first"));
+        mock.pushResponse(answer("I saved sorter.py."));
+        if (example.subset) mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}}, "all"));
+        mock.pushResponse(answer(example.refused ? "The test process was unavailable." : "The full suite passed."));
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        GaiaAgent agent(cfgFor(mock), options);
+        useTestRunner(agent, example.refused);
+        const auto result = agent.processQuery("Write sorter.py and ensure the full suite passes.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), example.refused ? 4u : (example.subset ? 5u : 3u)) << result.dump();
+        if (example.refused || example.subset) {
+            EXPECT_NE(bodies[3].find(example.refused ? "Do not retry it" : "only a subset"), std::string::npos);
+        }
+    }
 }
 
 TEST(GaiaAgentTest, RequestsLocalReproductionBeforeAskingForLogs) {
@@ -3799,6 +3890,21 @@ TEST(GaiaAgentTest, CodeExplanationAfterRequestedEditDoesNotCancelTheEdit) {
     EXPECT_NE(requests[2].find("no tool edited or wrote a file"), std::string::npos);
     EXPECT_EQ(requests[2].find("Do not change any files."), std::string::npos);
     EXPECT_NE(readText(path).find("a.length"), std::string::npos) << result.dump();
+}
+
+TEST(GaiaAgentTest, AChangeClaimAboutEarlierWorkDoesNotRequireAnotherEdit) {
+    for (const auto* question : {"Thanks. Which file did you change earlier?", "What did you just fix?",
+                                 "Did you already modify notes.txt?", "Which files did we edit?"}) {
+        SCOPED_TRACE(question);
+        EXPECT_FALSE(task_checks::requestsCodeEdit(question));
+        EXPECT_FALSE(GaiaAgent::unbackedChangeClaim(question, "I changed `notes.txt` in the previous turn.", {}));
+    }
+    for (const auto* request : {"Which file did you change? Now fix the typo.", "Can you change notes.txt?",
+                                "Did you edit README.md? If not, edit it now."}) {
+        SCOPED_TRACE(request);
+        EXPECT_TRUE(task_checks::requestsCodeEdit(request));
+        EXPECT_TRUE(GaiaAgent::unbackedChangeClaim(request, "I updated it.", {}));
+    }
 }
 
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
