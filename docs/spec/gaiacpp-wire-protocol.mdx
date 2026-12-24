@@ -212,7 +212,7 @@ When stdin closes, queries already read still run while something reads stdout, 
 
 The shared `gaia_stdio_wire.json` fixture also covers transports that send `draft` and `speed` events. The stdio host receives neither. It can opt in to clarification questions with `--stdio-questions`. Warnings may carry `level` and `key`. A multi-step task's `update_plan` call appears as `status.plan` with `steps` and `current_step`.
 
-The terminal UI shows the most recent `context_usage` in `/context`. A local count comes from Lemonade's `x_lemonade_context`. An online count comes from the provider's `usage`. Until a model call reports a count, the meter is empty. The terminal can also list native sessions and the skills announced at startup.
+The terminal UI shows the most recent `context_usage` in `/context`. For local models, Lemonade reports `x_lemonade_context` (`measured.source` is `lemonade`). The reported window respects `max_context_tokens` even on a server loaded with a larger window. Online models report the provider's `usage` (`measured.source` is `provider`). Until a model call reports a count, the meter is empty. The terminal can also list native sessions and the skills announced at startup.
 
 ### The same protocol from your own C++ program
 

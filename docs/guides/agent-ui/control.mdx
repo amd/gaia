@@ -110,7 +110,8 @@ chat's session panel, where a smaller size checks the chat's history first; see
 **Context cap** sets the largest window GAIA gives any model, local or cloud. It is
 off by default, so each model gets its full window where memory allows. A cap lowers
 a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
-so it uses less memory and resends less with each message. It never takes a local
+so it uses less memory and resends less with each message. A model that is already loaded with a larger
+window isn't reloaded, but chats on it keep to the cap from the next message. It never takes a local
 model below its smallest window: the card says so when your cap is below it, and the
 model keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
@@ -120,6 +121,22 @@ has **Thinking level**: a lower level answers sooner, a higher one takes longer
 and can help on hard problems, and **Automatic** is the model's own level. The
 choice is kept for that model and applies from your next message, in the
 terminal UI too. Only levels GAIA has tested on that model are listed.
+
+</Accordion>
+
+<Accordion title="When the model you picked is gone">
+
+If a cloud provider is no longer connected, its models can't run. A notice at the top
+says which provider it was, and the card is titled **Last model picked** instead of
+**Model in use**. Choose **Reconnect** to add the provider again: the form opens on
+that provider and asks for its key. If it isn't in the form's list, enter its address
+too; its name is already filled in. Or choose **Pick a model** to use another one. If
+the provider is still connected but dropped that model, the notice says so and offers
+only **Pick a model**.
+
+When GAIA has no record of who ran the model, it says it can't find it and calls it
+neither local nor cloud. GAIA never switches to another model by itself: messages you
+send stop with the same explanation until you choose.
 
 </Accordion>
 

@@ -6,11 +6,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ModelSettings } from '../ModelSettings';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
+import { LostModelActions } from '../../LostModelActions';
 import * as api from '../../../services/api';
 import * as thinkingApi from '../../../services/thinkingApi';
 import * as providersApi from '../../../services/providersApi';
 import { mockSetupApis } from '../../../test/setupApiMocks';
-import type { ActiveModel, ProviderInfo } from '../../../types';
+import type { ActiveModel, LostModel, ProviderInfo } from '../../../types';
 
 vi.mock('../../../services/api', async (importOriginal) => {
     const real = await importOriginal<typeof api>();
@@ -44,7 +45,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     mockSetupApis(mockedApi);
     useModelStore.setState({ active: LOCAL_ACTIVE, error: null, restoreNotice: null });
-    useChatStore.setState({ systemStatus: null, settingsProvider: null });
+    useChatStore.setState({ systemStatus: null, settingsProvider: null, settingsJump: null });
     mockedApi.getSpending.mockResolvedValue({
         month: '2026-12', total_usd: 0, turns: 0, unpriced_turns: 0, unreported_turns: 0, limit_usd: null, state: 'no_limit', by_model: [], price_source: 'list price', may_raise: true,
     });
@@ -57,6 +58,52 @@ beforeEach(() => {
         min: 65536, max_fit: 65536, options: [65536], loaded_ctx: null, memory_source: 'AMD iGPU', note: null,
     });
     withProviders();
+});
+
+describe('the form a lost model opens', () => {
+    const lost = (provider_name: string | null): LostModel => ({
+        reason_code: provider_name ? 'provider_gone' : 'not_found', message: 'gone', name: 'some-model', provider_name,
+    });
+    async function openFrom(provider: string | null) {
+        render(<><LostModelActions lost={lost(provider)} className="link-btn" onPick={() => {}} /><ModelSettings /></>);
+        await screen.findByRole('radio', { name: /Add provider/ });
+        fireEvent.click(screen.getByRole('button', { name: provider ? /^Reconnect/ : 'Connect a provider' }));
+        return screen.findByRole('region', { name: 'Add a cloud provider' });
+    }
+
+    it('selects the lost provider when the form lists it, whatever was open before', async () => {
+        render(<><LostModelActions lost={lost('Venice')} className="link-btn" onPick={() => {}} /><ModelSettings /></>);
+        fireEvent.click(await screen.findByRole('radio', { name: /Add provider/ }));
+        fireEvent.change(await screen.findByLabelText('Provider'), { target: { value: 'other' } });
+        fireEvent.click(screen.getByRole('button', { name: /^Reconnect/ }));
+        expect(screen.getByLabelText('Provider')).toHaveValue('venice');
+        expect(screen.getByLabelText('API key')).toHaveValue('');
+    });
+
+    it('opens the custom option with the name filled in when the form does not list it', async () => {
+        const card = await openFrom('Nimbus');
+        expect(within(card).getByLabelText('Provider')).toHaveValue('other');
+        expect(within(card).getByLabelText('Name')).toHaveValue('Nimbus');
+        expect(within(card).getByLabelText('API address')).toHaveValue('');
+        expect(within(card).getByLabelText('API key')).toHaveValue('');
+        expect(within(card).getByRole('button', { name: /Add and connect/ })).toBeDisabled();
+    });
+
+    it('reopens after another tab, and Add provider itself starts blank', async () => {
+        await openFrom('Nimbus');
+        fireEvent.click(screen.getByRole('radio', { name: /Local/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Reconnect/ }));
+        expect(await screen.findByLabelText('Name')).toHaveValue('Nimbus');
+        fireEvent.click(screen.getByRole('radio', { name: /Local/ }));
+        fireEvent.click(screen.getByRole('radio', { name: /Add provider/ }));
+        expect(await screen.findByLabelText('Provider')).toHaveValue('venice');
+    });
+
+    it('opens on the first provider when none is on record', async () => {
+        const card = await openFrom(null);
+        expect(within(card).getByLabelText('Provider')).toHaveValue('venice');
+        expect(within(card).getByLabelText('API key')).toHaveValue('');
+    });
 });
 
 describe('ModelSettings add provider', () => {

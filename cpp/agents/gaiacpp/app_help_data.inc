@@ -2229,7 +2229,8 @@ constexpr SectionEntry kSections[] = {
      "**Context cap** sets the largest window GAIA gives any model, local or cloud. It is\n"
          "off by default, so each model gets its full window where memory allows. A cap lowers\n"
          "a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,\n"
-         "so it uses less memory and resends less with each message. It never takes a local\n"
+         "so it uses less memory and resends less with each message. A model that is already loaded with a larger\n"
+         "window isn't reloaded, but chats on it keep to the cap from the next message. It never takes a local\n"
          "model below its smallest window: the card says so when your cap is below it, and the\n"
          "model keeps that smallest window. A **Context size** you pick for one model wins over\n"
          "the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.\n"
@@ -2239,6 +2240,21 @@ constexpr SectionEntry kSections[] = {
          "and can help on hard problems, and **Automatic** is the model's own level. The\n"
          "choice is kept for that model and applies from your next message, in the\n"
          "terminal UI too. Only levels GAIA has tested on that model are listed.",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use \342\200\272 When the model you picked is gone",
+     "If a cloud provider is no longer connected, its models can't run. A notice at the top\n"
+         "says which provider it was, and the card is titled **Last model picked** instead of\n"
+         "**Model in use**. Choose **Reconnect** to add the provider again: the form opens on\n"
+         "that provider and asks for its key. If it isn't in the form's list, enter its address\n"
+         "too; its name is already filled in. Or choose **Pick a model** to use another one. If\n"
+         "the provider is still connected but dropped that model, the notice says so and offers\n"
+         "only **Pick a model**.\n"
+         "\n"
+         "When GAIA has no record of who ran the model, it says it can't find it and calls it\n"
+         "neither local nor cloud. GAIA never switches to another model by itself: messages you\n"
+         "send stop with the same explanation until you choose.",
      "",
      ""},
     {"agent_ui",
@@ -3272,9 +3288,10 @@ constexpr SectionEntry kSections[] = {
          "  \"Open the gate\" on http://localhost:5173*. The words in quotes are the page's\n"
          "  own name for the button, so check the site after them. If GAIA can't tell\n"
          "  what it would press, or the page has changed since it looked, the prompt says so.\n"
-         "- **The GAIA window has to be open for clicks.** If GAIA started in the tray and\n"
-         "  you never opened its window, pages don't get its clicks or typing. GAIA stops\n"
-         "  after the first one and asks you to open the window.\n"
+         "- **The GAIA window has to be open for clicks.** It can sit behind your other\n"
+         "  windows while GAIA works. If it is minimized or in the tray, a page may not\n"
+         "  get GAIA's clicks or typing; GAIA then stops after the first one and asks you\n"
+         "  to open the window.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"

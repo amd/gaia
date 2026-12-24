@@ -409,7 +409,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		// The agent is up (it pinged) and refused the opening switch: the
 		// failure line says why. An agent that died first shows its own error.
 		if m.startup.inFlight && m.startup.pinged {
-			m.startup.reason = startupFailureReason(m.startup.provider, e.Detail)
+			m.startup.reason = startupFailureReason(m.startup.provider, m.startup.model, e.Detail)
 		} else {
 			m.messages = append(m.messages, Message{Role: RoleError, Content: sanitizeErrorText(e.Detail)})
 		}

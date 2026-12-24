@@ -1910,6 +1910,15 @@ def _runs_on_this_pc(model_id: Optional[str]) -> bool:
     return not _ui_cloud_provider(model_id)
 
 
+def _unplaced(loc: InferenceLocation) -> bool:
+    """Whether *loc* says local only because nothing GAIA knows says cloud."""
+    from gaia.llm.model_origin import model_place
+
+    if loc.remote or loc.model == "unknown" or is_hybrid_model(loc.model):
+        return False
+    return model_place(loc.model) is None
+
+
 def session_inference_location(
     session: dict, custom_model: str | None, registry=None
 ) -> InferenceLocation | None:
@@ -1955,6 +1964,8 @@ def session_inference_location(
         logger.warning("Inference location unknown: %s", exc)
         return None
     if len({(loc.provider, loc.remote) for loc in locations}) != 1:
+        return None
+    if any(_unplaced(loc) for loc in locations):
         return None
     if len(locations) == 1:
         return locations.pop()
@@ -3496,6 +3507,39 @@ def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bo
         )
         return True
     return False
+
+
+def _lost_model_text(model_id: str | None) -> str | None:
+    """Why a turn on *model_id* can't run because the model is gone, or None.
+
+    Nothing else is tried: another provider or a local model would answer
+    without the user having chosen it.
+    """
+    from .routers.providers import lost_model
+
+    if not model_id or _eval_provider_kwargs():
+        return None
+    lost = lost_model(model_id, fresh=True)
+    if lost is None:
+        return None
+    logger.warning("chat: %s can't run: %s", model_id, lost["reason_code"])
+    return lost["message"]
+
+
+def _refuse_lost_model(sse_handler: Any, model_id: str | None) -> bool:
+    """End the turn when *model_id* is gone; True when it was ended."""
+    text = _lost_model_text(model_id)
+    if text is None:
+        return False
+    sse_handler._emit(
+        {
+            "type": "agent_error",
+            "content": text,
+            "failure": MODEL_UNAVAILABLE,
+            "fatal": True,
+        }
+    )
+    return True
 
 
 def _refuse_internet_off(
@@ -5666,6 +5710,9 @@ async def _get_chat_response(
         if refusal:
             return refusal
         _refuse_turn_on_stopped_users_server()
+        lost = _lost_model_text(model_id)
+        if lost:
+            return lost
 
         # ── Agent cache ──────────────────────────────────────────────────────
         # Reuse what a running warm-up is caching rather than read it twice.
@@ -6193,6 +6240,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
             try:
                 t0 = _time.monotonic()
                 _refuse_turn_on_stopped_users_server()
+                if _refuse_lost_model(sse_handler, model_id):
+                    return
 
                 # ── Agent cache check ─────────────────────────────────────────
                 # Reuse what a running warm-up is caching rather than read it twice.
@@ -7256,7 +7305,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             stats_resp.status_code,
                             redact_url_userinfo(base_url),
                         )
-                    if not turn_location.remote:
+                    if not turn_location.remote and not _unplaced(turn_location):
                         turn_place = await _local_place(
                             ran_on, stats_client, base_url, _auth
                         )

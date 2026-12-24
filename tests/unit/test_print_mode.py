@@ -702,7 +702,12 @@ def test_server_is_started_quietly_for_the_chosen_model(stub_env):
 
 def _config(monkeypatch, *, default_model=None, last_model=None):
     cfg = MagicMock(
-        default_model=default_model, last_model=last_model, flagship_agent=None
+        default_model=default_model,
+        last_model=last_model,
+        last_provider=None,
+        run_profiles={},
+        remote_profiles={},
+        flagship_agent=None,
     )
     cfg.resolve_model = (
         lambda requested, fallback: requested or default_model or fallback
