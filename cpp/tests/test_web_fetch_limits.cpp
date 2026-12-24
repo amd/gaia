@@ -1036,11 +1036,34 @@ TEST(WebAllowedHosts, ARedirectFromAnAllowedHostToABlockedAddressIsRefused) {
     const json self = fetch("http" + page.at("/to-self"));
     EXPECT_EQ(self.value("text", ""), "landed") << self.dump();
     for (const char* path : {"/to-metadata", "/to-private", "/to-unlisted-name"}) {
+        const std::string source = "http" + page.at(path);
         const int before = page.hits.load();
-        const json r = fetch("http" + page.at(path));
+        const json r = fetch(source);
         EXPECT_TRUE(refused(r)) << path << ": " << r.dump();
+        ASSERT_TRUE(r.contains("contacted_urls")) << r.dump();
+        EXPECT_EQ(r["contacted_urls"], json::array({source})) << r.dump();
         EXPECT_EQ(page.hits.load(), before + 1) << path << ": only the redirect itself was served";
     }
+}
+
+TEST(WebFetchRedirects, ReportsEveryContactedUrlInOrder) {
+    LocalServer page;
+    page.srv.Get("/start", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/middle?step=1"); });
+    page.srv.Get("/middle", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/finish"); });
+    page.srv.Get("/finish", [](const httplib::Request&, httplib::Response& res) { res.set_content("landed", "text/plain"); });
+    page.start();
+    AllowPrivateFetch allow;
+
+    const std::string start = "http" + page.at("/start");
+    const std::string middle = "http" + page.at("/middle?step=1");
+    const std::string finish = "http" + page.at("/finish");
+    const json r = fetch(start);
+
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_EQ(r.value("text", ""), "landed") << r.dump();
+    EXPECT_EQ(r.value("url", ""), finish) << r.dump();
+    ASSERT_TRUE(r.contains("contacted_urls")) << r.dump();
+    EXPECT_EQ(r["contacted_urls"], json::array({start, middle, finish})) << r.dump();
 }
 
 TEST(WebAllowedHosts, ARelativeRedirectIsResolvedAgainstThePage) {
