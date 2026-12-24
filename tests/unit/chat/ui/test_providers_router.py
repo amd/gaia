@@ -1049,8 +1049,9 @@ def test_active_never_switches_model_when_the_saved_one_cannot_run(
     assert body["restore"]["message"] == (
         "Fireworks AI no longer offers gone-model. Pick another model."
     )
-    assert db.get_setting("custom_model") == "Qwen3-4B-GGUF"
-    assert body["model"] == "Qwen3-4B-GGUF"
+    # The lost pick stays active, so messages stop until the user picks.
+    assert db.get_setting("custom_model") == "fireworks.gone-model"
+    assert body["model"] == "fireworks.gone-model"
 
 
 def test_active_restore_fails_without_a_working_key(client, lemonade, keys, db):
