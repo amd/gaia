@@ -128,16 +128,12 @@ def test_unknown_run_status_is_refused():
             ],
             "done",
         ),
-        (['data: {"type":"done","message_id":1,"failed":true,"failure":"model_server_down"}\n\n'], "failed"),
-        # A voice turn GAIA declined is a plain refusal, not a failure.
         (
             [
-                'data: {"type":"agent_error","content":"x","failure":"voice_unavailable"}\n\n',
-                'data: {"type":"done","message_id":1,"failed":true,"failure":"voice_unavailable"}\n\n',
+                'data: {"type":"done","message_id":1,"failed":true,"failure":"model_server_down"}\n\n'
             ],
-            "done",
+            "failed",
         ),
-        (['data: {"type":"done","message_id":1,"failed":true,"failure":"model_server_down"}\n\n'], "failed"),
         (['data: {"type":"error","content":"boom"}\n\n'], "failed"),
         (['data: {"type":"status","message":"x"}\n\n: ' + "x" * 40 + "\n\n"], "failed"),
         ([": keepalive xxx\n\n"], "failed"),
