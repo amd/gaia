@@ -41,6 +41,31 @@ Set `SK=util/agent_ui_release` and keep one run directory
 per pass (`RUN`, e.g. `C:\gaia-test\v0.25.4-rc3`). **Keep test paths short:** long
 paths break model downloads on Windows.
 
+## The first minute decides the release
+
+**Run this first, and don't recommend a release until it passes.** A pass with thousands
+of green checks once ended in a go for a build that a person could break in 30 seconds.
+
+On a fresh home with the settings GAIA ships with, start a new chat for each of ten
+ordinary requests, in the words a person would use: a greeting, "What can you do?", the
+weekend's weather, a budget spreadsheet, a summary of a folder, a short message to write, a
+web page to make and open, what fills the disk, a reminder, a unit conversion. Change the
+set each pass, and add whatever the person typed when it broke for them. Then judge each
+request whole:
+
+| Look at | A finding |
+|---|---|
+| Approvals | Any question about work that only reads or computes. A card for a new folder, or for a change nobody asked for, is right |
+| "Always allow" | Missing on a routine card, or covering only that exact call, so the next one asks again |
+| Waiting | Nothing useful on screen for 10 seconds, or no answer after a minute with no sign of why |
+| Steps | Any failed step, even when the answer came out right |
+| Answer | Wrong, hard to read, or missing the thing to open |
+| Wording | Tool names, internal terms, or a warning that needs nothing from the person |
+| Screen | Anything left over after the job, cut off or wrapped badly. Open every screenshot |
+
+It passes when **three rounds in a row have no finding**. Report every request that
+failed. Test windows stay off the person's screen: headless, or placed outside it.
+
 ## Ground rules
 
 These come from earlier passes that went wrong:
