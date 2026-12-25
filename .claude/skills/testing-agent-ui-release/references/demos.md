@@ -24,8 +24,14 @@ Every release candidate, from a fresh profile, on the default local model (Qwen4
 | Plan a weekend trip from live web pages, with links and a budget | Search, browser pane, citations |
 | Set up a daily summary, quit GAIA, restart, and check it ran | Automations, restart |
 | Reopen yesterday's chat and change the result | History, memory, context trimming |
+| Build something big and visual: a 3D solar system in WebGL that opens on a flyby, then lets the user orbit, zoom and click a planet; then ask for a second, better version | A long job, large files, a follow-up turn, the browser pane under load |
+| In the same chat, have GAIA tour the site it just built | Browser use, the pane's cursor and labels |
 
-Use made-up files in the test home. Plant one fact a model can't guess and one trap (a
+The best demo jobs spark the imagination, are something people would really do, and use
+several features in one story. Let a long job run as long as it needs; only the video is short.
+
+Use made-up files in the test home, in a folder **with a space in its name**: that alone
+made GAIA ask about a folder that didn't exist, in every job. Plant one fact a model can't guess and one trap (a
 duplicate row, a wrong total) per job.
 
 ## Run it as a user would
@@ -34,7 +40,11 @@ duplicate row, a wrong total) per job.
   first finding. Turning Auto on "for the test" hides it.
 - Attach the folder from the "+" menu, as a person would. Check the chip shows it before
   sending: a run with no folder asks for reasons that are yours, not GAIA's.
+- **Read the mode, model and folder back before sending**, from the screen and from the
+  backend. One run went to an old chat in Ask, and its numbers said nothing about Auto.
 - Record the window, and answer approvals at a person's speed. Note each one.
+- **Use what it made.** Drag, scroll and click the page as a person would. "It opened" is
+  not "it works".
 
 ## Score it
 
@@ -62,8 +72,19 @@ and put both rows in the report. A demo isn't done because its bugs are filed.
 Clean runs can be used as release videos: label sped-up footage, and claim "local" only
 for footage recorded on a local model.
 
-## Keep the videos
+## Film and keep the videos
 
-Save finished videos and the raw recordings worth keeping in
-`~/Documents/GAIA demos/<release>/` (for example `v0.28.2/`), one short file name per job.
-Check every frame for private things first: account names, keys, other windows.
+On Windows, ffmpeg films the test window by its handle, browser pane included, while other
+windows cover it, so the person's screen and focus stay free (DevTools screenshots leave
+the pane blank):
+
+```bash
+ffmpeg -f lavfi -i "gfxcapture=hwnd=<handle>:capture_cursor=0:max_framerate=30" \
+  -vf "hwdownload,format=bgra,crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,format=yuv420p" -c:v libx264 -crf 17 out.mkv
+```
+
+A finished video is 30 to 45 seconds: the ask, the work sped up with the speed on screen,
+then most of the time on the result being used. Save finished videos and the raw recordings
+worth keeping in `~/Documents/GAIA demos/<release>/` (for example `v0.28.2/`), one short
+file name per job. Check every frame for private things first: account names, keys, other
+windows.
