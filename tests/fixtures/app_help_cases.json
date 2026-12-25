@@ -25,9 +25,9 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Models, control and privacy › Choose where GAIA runs › What each mode moves",
+            "title": "Models, control and privacy › Permissions › Auto mode",
             "where": [],
-            "text_bytes": 876
+            "text_bytes": 262
           }
         ],
         "app_card": {
@@ -615,7 +615,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 757
+            "text_bytes": 744
           },
           {
             "app": "GAIA desktop app",
@@ -623,7 +623,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1074
+            "text_bytes": 1072
           },
           {
             "app": "GAIA desktop app",
@@ -685,7 +685,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 757
+            "text_bytes": 744
           },
           {
             "app": "GAIA desktop app",
@@ -693,7 +693,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1074
+            "text_bytes": 1072
           },
           {
             "app": "GAIA desktop app",

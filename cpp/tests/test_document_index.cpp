@@ -1391,6 +1391,27 @@ TEST(DocxTextTest, UnclosedMoveKeepsTheRestOfTheDocument) {
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
+TEST(DocxTextTest, LineBreaksBecomeNewlines) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Total</w:t><w:br/><w:t>100</w:t></w:r></w:p>"), "Total\n100\n");
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Page one</w:t><w:br w:type="page"/><w:t>Page two</w:t>)"
+                              R"(<w:cr/><w:t>End</w:t></w:r></w:p>)"),
+              "Page one\nPage two\nEnd\n");
+}
+
+TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Before.</w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps">)"
+                              R"(<w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p>)"
+                              R"(</w:txbxContent></wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox>)"
+                              R"(<w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></v:textbox>)"
+                              R"(</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>)"
+                              R"(<w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
+              "Before.Boxed.\n\nAfter.\n");
+    // An unclosed fallback keeps the rest of the document.
+    EXPECT_EQ(docxBodyText(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)"), "Kept.\n");
+}
+
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {
     TempDir d;
     std::string sheets;

@@ -64,12 +64,14 @@ def run_due(sink: Sink, now: Optional[float] = None) -> List[store.Automation]:
             run_one(item, target)
         except Exception as e:  # noqa: BLE001 - one bad run must not lose the rest
             log.exception("Automation %s (%s) failed to run", item.id, item.name)
-            if not item.repeats:
+            # A paused one is still in the store, waiting for the user to fix it.
+            again = not item.repeats and not item.paused
+            if again:
                 _requeue(item)
             try:
                 target.post(
                     f"⚠️ {_bold(item.name)} could not run: {e}. "
-                    + ("It will try again in a minute." if not item.repeats else "")
+                    + ("It will try again in a minute." if again else "")
                 )
             except Exception:  # noqa: BLE001 - logged; the rest must still run
                 log.exception("Could not tell the user %s failed", item.name)
