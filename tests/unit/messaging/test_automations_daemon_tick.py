@@ -155,6 +155,20 @@ def test_a_reminder_with_an_unreadable_time_does_not_hold_up_the_others():
     assert [a.name for a in store.load() if a.paused] == ["Broken"]
 
 
+def test_a_reminders_unreadable_quiet_hours_and_days_do_not_keep_the_tick_busy(
+    monkeypatch,
+):
+    now = time.time()
+    _reminder(now + 600)
+    store.update("Stretch", quiet=8, days=["mon"])
+    take_due = mock.Mock(wraps=store.take_due)
+    monkeypatch.setattr(store, "take_due", take_due)
+    daemon_tick.AutomationsTick()(now)
+    take_due.assert_not_called()
+    daemon_tick.AutomationsTick()(now + 601)
+    assert [d.text for d in outbox.pending()] == ["Stretch"]
+
+
 def test_with_discord_paired_each_place_gets_its_own_copy():
     _paired()
     now = time.time()
