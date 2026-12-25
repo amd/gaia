@@ -62,7 +62,7 @@ function Client({ children }: { children: ReactNode }) {
 async function open(first: Answer) {
     answer = first;
     setPairingService({ list: async () => pcs, status: async () => ({ state: 'none' }), forget, recheck } as unknown as PairingService);
-    useConnectionStore.setState({ connection: office.connection, restored: true });
+    useConnectionStore.setState({ connection: office.connection, restored: true, removedFrom: null, forgottenPc: null });
     await render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: shouldRetryQuery } } })}>
             <Client>
