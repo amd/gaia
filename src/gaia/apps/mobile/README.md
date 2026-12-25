@@ -149,8 +149,9 @@ the native fingerprint needs a new build.
   only `10.0.2.2` (the emulator's alias for this computer), `127.0.0.1` and `localhost`. On the
   Android emulator, reach Metro at `10.0.2.2`, or at `localhost` through `adb reverse`; a LAN
   address is refused. A production phone build never sends plain HTTP: it reaches a PC only by
-  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. Only a
-  development build has App Transport Security's local-network exception (`app.config.ts`).
+  pairing, over TLS pinned to the PC's certificate, and ignores `EXPO_PUBLIC_GAIA_URL`. On iOS,
+  only a development build has App Transport Security's local-network exception (`app.config.ts`).
+  Production leaves `NSAllowsLocalNetworking` out; set to `false`, it stops the app reaching the PC.
 - **Android C++ compiles** run at most `GAIA_BUILD_JOBS` (default 4) at a time in each module.
 - **iOS builds with fastlane:** `bundle exec fastlane ios check` (an unsigned simulator build),
   `ios device` and `ios sideload` (a signed build on your own iPhone). Every account value comes
