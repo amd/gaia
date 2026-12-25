@@ -315,11 +315,14 @@ add_library(gaia_core
     src/security.cpp
     src/shell_private_fetch.cpp
     src/gh_policy.cpp
+    src/one_time_commands.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/null_redirects.cpp
     src/process.cpp
     src/child_env.cpp
+    src/file_change_scope.cpp
+    src/file_changes.cpp
     src/file_tools.cpp
     src/ignore.cpp
     src/git_tools.cpp
@@ -778,9 +781,11 @@ if(GAIA_BUILD_TESTS)
         tests/test_security.cpp
         tests/test_null_redirect_checks.cpp
         tests/test_gh_policy.cpp
+        tests/test_one_time_commands.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_process_posix.cpp
+        tests/test_file_changes.cpp
         tests/test_file_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp

@@ -9,7 +9,7 @@ import ExpoModulesCore
 import Foundation
 import Security
 
-/// One address the paired PC answers at, and the route it is on: home, tailnet or relay.
+/// One address the paired PC answers at, and the route it is on: home or tailnet.
 struct RouteOrigin: Codable, Equatable {
   let kind: String
   let origin: String

@@ -169,6 +169,13 @@ def test_switch_from_the_pc(setup):
     assert _route_status(pc.delete(path).json())["on"] is False
 
 
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_switch_refuses_an_unknown_kind(setup, method):
+    app, _, _, _ = setup
+    resp = TestClient(app, client=PC).request(method, "/api/devices/routes/satellite")
+    assert resp.status_code == 422, resp.text
+
+
 def test_switch_needs_the_listener(setup):
     app, access, _, _ = setup
     access._listener = None

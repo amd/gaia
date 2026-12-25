@@ -23,7 +23,7 @@ private val TOKEN_CHARACTERS = Regex("^[A-Za-z0-9_-]+$")
 internal fun isDeviceToken(token: String): Boolean =
   token.length > TOKEN_PREFIX.length && token.startsWith(TOKEN_PREFIX) && TOKEN_CHARACTERS.matches(token)
 
-/** One address the paired PC answers at, and the route it is on: home, tailnet or relay. */
+/** One address the paired PC answers at, and the route it is on: home or tailnet. */
 internal data class RouteOrigin(val kind: String, val origin: String)
 
 /** What this phone keeps for one paired PC. It never crosses into JavaScript. */

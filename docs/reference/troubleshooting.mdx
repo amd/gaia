@@ -442,7 +442,9 @@ icon: "bug"
     See [Adding New Agents](/reference/api-spec#adding-new-agents).
   </Accordion>
 
-  <Accordion title="Agent processing failed" icon="triangle-exclamation">
+  <Accordion title="HTTP 500 server_error" icon="triangle-exclamation">
+    The agent failed before it replied; the terminal running `gaia api` shows the cause.
+
     Confirm the model server is up — the daemon starts it and reports it here:
     ```bash
     gaia daemon status

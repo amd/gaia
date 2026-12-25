@@ -306,14 +306,14 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
 }
 
 std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, bool imageModelSet,
-                                      bool canTranscribe, bool hasMailTools) {
+                                      bool canTranscribe, bool hasMailTools, bool hasBrowserPane) {
     std::vector<std::string> missing;
     if (!hasMailTools) missing.push_back("read or send email");
     if (!canTranscribe) missing.push_back("transcribe audio or video");
-    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects",
-                          "open pages in the browser pane"}) {
+    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects"}) {
         missing.push_back(f);
     }
+    if (!hasBrowserPane) missing.push_back("open pages in the browser pane");
     std::string list;
     for (size_t i = 0; i < missing.size(); ++i) {
         list += (i == 0 ? "" : i + 1 == missing.size() ? ", or " : ", ") + missing[i];

@@ -63,7 +63,7 @@ def test_an_unknown_price_is_none_never_zero(model):
 def test_prices_before_connecting(client):
     body = client.get("/api/spending/prices/fireworks").json()
     names = [m["name"] for m in body["models"]]
-    assert names[:3] == ["hy4-flash", "deepseek-v4p1-flash", "glm-5p3-flash"]
+    assert names[:3] == ["hy4-flash", "deepseek-v4p1-flash-1214", "glm-5p3-flash"]
     # A retired dated snapshot priced only for old comparisons is not offered.
     assert "deepseek-v4-flash-0731" not in names
     assert all(m["price"]["output_per_million"] > 0 for m in body["models"])
@@ -96,7 +96,7 @@ def test_a_cloud_turn_is_recorded_at_list_price(db):
 def test_the_month_prices_cached_input_as_each_answer_does(db):
     """The composer's "today" and Settings' month differed ninefold on DeepSeek:
     one priced cached input at the cached rate, the other at full price."""
-    model = "fireworks.deepseek-v4p1-flash"
+    model = "fireworks.deepseek-v4p1-flash-1214"
     stats = {"input_tokens": 100_000, "cached_tokens": 90_000, "output_tokens": 2_000}
     spending.record_turn(db, model, stats)
     assert spending.month_report(db)["total_usd"] == pytest.approx(
@@ -107,7 +107,7 @@ def test_the_month_prices_cached_input_as_each_answer_does(db):
 @pytest.mark.parametrize("cached", [-5_000, 150_000, True, "90000", None])
 def test_a_cached_count_that_cannot_fit_the_input_is_priced_as_uncached(db, cached):
     """A bad count from a relay must not lower, or turn negative, the month."""
-    model = "fireworks.deepseek-v4p1-flash"
+    model = "fireworks.deepseek-v4p1-flash-1214"
     stats = {"input_tokens": 100_000, "cached_tokens": cached, "output_tokens": 2_000}
     spending.record_turn(db, model, stats)
     assert spending.month_report(db)["total_usd"] == pytest.approx(
@@ -116,7 +116,7 @@ def test_a_cached_count_that_cannot_fit_the_input_is_priced_as_uncached(db, cach
 
 
 def test_all_input_cached_is_priced_at_the_cached_rate(db):
-    model = "fireworks.deepseek-v4p1-flash"
+    model = "fireworks.deepseek-v4p1-flash-1214"
     stats = {"input_tokens": 100_000, "cached_tokens": 100_000, "output_tokens": 0}
     spending.record_turn(db, model, stats)
     assert spending.month_report(db)["total_usd"] == pytest.approx(

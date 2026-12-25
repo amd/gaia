@@ -250,7 +250,7 @@ export function createPinnedPairingService(onAllowed?: (pcId: string) => void): 
             if (!GaiaTransport.isPaired(vaultId) && GaiaTransport.isPaired(pc.id) && !ownsOwnId(await load(), pc.id)) {
                 await GaiaTransport.promote(pc.id, vaultId);
             }
-            // The PC drops its push record when it forgets the phone, so push only deletes at the relay (sweepStale retries).
+            // The PC drops its push record when it forgets the phone, so push only deletes at the push service (sweepStale retries).
             void notifyUnpair(pc.id, false);
             if (GaiaTransport.isPaired(vaultId)) {
                 try {
