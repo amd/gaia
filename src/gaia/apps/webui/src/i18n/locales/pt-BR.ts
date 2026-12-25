@@ -3811,7 +3811,7 @@ const messages: Messages = {
     'settings.privacy.deleteFinal': 'Isso não pode ser desfeito.',
     'settings.privacy.deleted': 'Todas as conversas foram excluídas.',
     'settings.privacy.deleteFailed': 'Não foi possível excluir {n} conversa(s): {reason}',
-    'settings.permissions.lede': 'O GAIA pergunta antes de alterar arquivos, executar comandos ou usar ferramentas que agem em seu nome.',
+    'settings.permissions.lede': 'Escolha o quanto o GAIA pergunta antes de alterar arquivos, executar comandos ou usar ferramentas que agem em seu nome.',
     'settings.permissions.perChat': 'Escolha um modo por conversa no escudo ao lado da caixa de mensagem. “Sempre permitir” cobre uma ação exata: em uma conversa até o GAIA reiniciar, ou em todas as conversas até você remover aqui.',
     'settings.permissions.newChats': 'Novas conversas',
     'settings.permissions.fullAccess': 'Iniciar novas conversas com acesso total',

@@ -3532,7 +3532,7 @@ const messages: Messages = {
     'settings.privacy.deleteFinal': 'Das kann nicht rückgängig gemacht werden.',
     'settings.privacy.deleted': 'Alle Chats gelöscht.',
     'settings.privacy.deleteFailed': '{n} Chat(s) konnten nicht gelöscht werden: {reason}',
-    'settings.permissions.lede': 'GAIA fragt, bevor es Dateien ändert, Befehle ausführt oder Tools nutzt, die in deinem Namen handeln.',
+    'settings.permissions.lede': 'Lege fest, wie oft GAIA fragt, bevor es Dateien ändert, Befehle ausführt oder Tools nutzt, die in deinem Namen handeln.',
     'settings.permissions.perChat': 'Wähle pro Chat einen Modus über das Schild neben dem Eingabefeld. „Immer erlauben“ gilt für genau eine Aktion in einem Chat und endet, wenn GAIA neu startet.',
     'settings.permissions.newChats': 'Neue Chats',
     'settings.permissions.fullAccess': 'Neue Chats mit Vollzugriff starten',

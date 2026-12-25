@@ -33,7 +33,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › Why people use it › It does the work",
-        "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before it changes anything.",
+        "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before anything risky.",
     ),
     (
         "agent_ui",
@@ -63,7 +63,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › What it's good for › Get work done in your folders",
-        "GAIA asks first, shows what it changed, and **Undo** puts the files it edited back.",
+        "GAIA asks before anything risky, shows what it changed, and **Undo** puts the files it edited back.",
     ),
     (
         "agent_ui",
@@ -963,7 +963,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy",
-        "You choose which model answers, the app tells you where each chat goes, and GAIA asks before it changes anything.",
+        "You choose which model answers, the app tells you where each chat goes, and you decide how much GAIA asks before it acts.",
     ),
     (
         "agent_ui",
