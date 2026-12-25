@@ -22,6 +22,7 @@ const {
   dialog,
   ipcMain,
   powerMonitor,
+  safeStorage,
   session,
   shell,
 } = require("electron");
@@ -50,6 +51,7 @@ const _MAIN_LOG_PATH = path.join(_GAIA_DIR, "electron-main.log");
 // JS-error dialog.
 let installSafetyNet, installLogTee, _fatalHandler;
 let readCount, runSafeModePrompt, SAFE_MODE_THRESHOLD;
+let gaiaDirWriteError, showGaiaDirNotWritable;
 // Set when a fatal error quits the app: the crash dialog was the question,
 // so the quit guard must not ask again.
 let fatalQuitting = false;
@@ -57,9 +59,11 @@ try {
   ({
     installSafetyNet,
     installLogTee,
+    gaiaDirWriteError,
     readCount,
     runSafeModePrompt,
     SAFE_MODE_THRESHOLD,
+    showGaiaDirNotWritable,
   } = require("./main-safety-net.cjs"));
   ({ fatal: _fatalHandler } = installSafetyNet({
     logPath: _MAIN_LOG_PATH,
@@ -117,6 +121,7 @@ const {
 const { showBackendCrashDialog } = require("./services/backend-crash-dialog.cjs");
 const { showRendererGoneDialog } = require("./services/renderer-gone-dialog.cjs");
 const { createBackendSupervisor } = require("./services/backend-supervisor.cjs");
+const { DAMAGED_EXIT, damagedFileOf, repairDamagedFile } = require("./services/damaged-file.cjs");
 const { createBackendHealthMonitor } = require("./services/backend-health-monitor.cjs");
 const { buildIndexQuery, INSTALL_SCREEN_QUERY } = require("./services/index-query.cjs");
 const backendInstaller = require("./services/backend-installer.cjs");
@@ -134,6 +139,7 @@ const {
   linkNoticeText,
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
+const { keepZoom } = require("./services/window-zoom.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
 const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
 const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
@@ -240,9 +246,14 @@ const APP_NAME = "GAIA";
 // from prior aborted sessions (issue #782 / T5).
 const DEFAULT_BACKEND_PORT = 4200;
 const STARTUP_TIMEOUT = 30000;
-const BACKEND_HEALTH_CHECK_TIMEOUT = 2000;
-// A restart must answer within this, or it counts as a failed try.
-const RESTART_TIMEOUT = 90000;
+// A slow PC can hold one answer up for many seconds; a stopped backend refuses at once.
+const BACKEND_HEALTH_CHECK_TIMEOUT = 30000;
+// A restart must answer within this, or it counts as a failed try. The first
+// start gets as long: a slow PC takes over a minute to load the backend.
+const RESTART_TIMEOUT = 5 * 60_000;
+// Reading the process table before a restart. Longer than on quit, which has a
+// deadline: a read cut short leaves the old tree unverified and costs a try.
+const RESTART_TABLE_TIMEOUT = 60000;
 
 // Parse CLI args (T11: --minimized flag for auto-start)
 const startMinimized = process.argv.includes("--minimized");
@@ -289,6 +300,8 @@ let backendAnswering = false;
 let spawnedBackendPort = null;
 let healthCheckUrl = `http://localhost:${backendPort}/api/health`;
 let backendStderrTail = [];
+// The damaged file the last backend to exit named, still being read; null for any other exit.
+let backendDamage = null;
 let isIntentionalKill = false;
 let mainWindow = null;
 
@@ -323,7 +336,12 @@ let devServers = null;
 
 /** Where the agent finds the pane's bridge; the backend is told through PANE_DISCOVERY_ENV. */
 function paneDiscoveryFile() {
-  return paneDiscoveryPath({ devQa: Boolean(devQa), userDataDir: app.getPath("userData"), gaiaDir: _GAIA_DIR });
+  return paneDiscoveryPath({
+    devQa: Boolean(devQa),
+    customUserData: app.commandLine.hasSwitch("user-data-dir"),
+    userDataDir: app.getPath("userData"),
+    gaiaDir: _GAIA_DIR,
+  });
 }
 /** @type {ReturnType<typeof startTerminalService>} */
 let terminalManager = null;
@@ -440,6 +458,7 @@ async function startBackend() {
 
   // Reset per-spawn state so a fresh crash dialog doesn't mix tails.
   backendStderrTail = [];
+  backendDamage = null;
   isIntentionalKill = false;
 
   let child;
@@ -489,8 +508,11 @@ async function startBackend() {
     if (line) console.log(`[backend] ${line}`);
   });
 
+  // Kept whole beside the tail: a line can arrive in two chunks.
+  let stderrText = "";
   child.stderr.on("data", (data) => {
     const chunk = data.toString();
+    stderrText = (stderrText + chunk).slice(-16384);
     chunk.split(/\r?\n/).forEach((line) => {
       if (!line) return;
       console.log(`[backend] ${line}`);
@@ -531,7 +553,18 @@ async function startBackend() {
     if (trayManager && !isQuitting) trayManager.setBackendAlive(false);
 
     // Once restarts run out, the supervisor's onStopped shows the crash dialog.
-    if (crashed) backendSupervisor.crashed({ code, signal });
+    // A damaged file isn't a crash: retrying can't fix it, and the window offers the repair.
+    if (crashed && code === DAMAGED_EXIT) {
+      backendDamage = damagedFileOf(child, () => stderrText);
+      void backendDamage.then((file) => {
+        if (isQuitting) return;
+        if (file) {
+          backendSupervisor.damaged(file);
+          // Started hidden in the tray, GAIA would otherwise wait unseen.
+          bringWindowUp();
+        } else backendSupervisor.crashed({ code, signal });
+      });
+    } else if (crashed) backendSupervisor.crashed({ code, signal });
 
     // Remove this app's record, unless a newer backend already replaced it.
     if (!devQa) {
@@ -554,11 +587,11 @@ async function startBackend() {
 }
 
 /** Stop a backend tree and keep its handle pending until termination is verified. */
-async function stopBackendTree(proc) {
+async function stopBackendTree(proc, opts) {
   backendCleanupPending = proc;
   isIntentionalKill = true;
   try {
-    const result = await portManager.killBackend(proc);
+    const result = await portManager.killBackend(proc, opts);
     if (!result || !Array.isArray(result.survivors)) {
       throw new Error("The backend stop did not confirm that its process tree exited.");
     }
@@ -587,7 +620,8 @@ async function stopBackendTree(proc) {
  */
 async function restartBackend() {
   const previousBackend = backendCleanupPending || backendProcess;
-  if (previousBackend) await stopBackendTree(previousBackend);
+  const patient = { tableTimeoutMs: RESTART_TABLE_TIMEOUT };
+  if (previousBackend) await stopBackendTree(previousBackend, patient);
 
   backendStarting = startBackend();
   const child = await backendStarting;
@@ -601,9 +635,11 @@ async function restartBackend() {
   const ready = await waitForBackend(RESTART_TIMEOUT, alive);
   if (!ready) {
     if (!alive()) {
+      const damagedFile = await backendDamage;
+      if (damagedFile) throw Object.assign(new Error(damagedFile.reason), { terminal: true, damagedFile });
       throw new Error(`The backend exited (code ${child.exitCode}, signal ${child.signalCode}) before it answered.`);
     }
-    await stopBackendTree(child);
+    await stopBackendTree(child, patient);
     throw new Error(`The backend did not answer within ${RESTART_TIMEOUT / 1000} s.`);
   }
   enableBackendHealthMonitoring();
@@ -647,6 +683,10 @@ const backendSupervisor = createBackendSupervisor({
 
 backendHealthMonitor = createBackendHealthMonitor({
   check: checkBackendHealth,
+  isBusy: () => Boolean(trayManager && trayManager.answerRunning),
+  onSlow: (error) => {
+    console.warn(`[main] ${error.message} It is still running, so GAIA keeps waiting for it.`);
+  },
   onUnhealthy: (error, failures) => {
     const message = error && error.message ? error.message : String(error);
     const reason = new Error(`Health check failed ${failures} consecutive times: ${message}`);
@@ -665,6 +705,21 @@ ipcMain.handle("backend:get-state", () => backendStateForRenderer(backendSupervi
 ipcMain.handle("backend:restart", () => {
   backendSupervisor.restartNow();
   return backendStateForRenderer(backendSupervisor.getState());
+});
+
+let repairing = null;
+/** The user's click on the damaged-file screen. The file is the one main found, never the page's choice. */
+ipcMain.handle("backend:repair-damaged", () => {
+  const damaged = (engineInstall && engineInstall.damagedFile()) || backendSupervisor.getState().damagedFile;
+  if (!damaged) throw new Error("No damaged file is waiting to be repaired.");
+  if (!repairing) {
+    console.log(`[main] Repairing the damaged ${damaged.kind} file ${damaged.path} (${damaged.reason})`);
+    const gaiaBin = devQa ? devQa.gaiaBin : backendInstaller.findGaiaBin();
+    repairing = repairDamagedFile({ gaiaBin, kind: damaged.kind }).finally(() => {
+      repairing = null;
+    });
+  }
+  return repairing;
 });
 
 /**
@@ -726,7 +781,8 @@ async function waitForBackend(timeoutMs, isAlive = () => true) {
 
   while (Date.now() - start < timeoutMs && isAlive()) {
     try {
-      await checkBackendHealth();
+      const left = timeoutMs - (Date.now() - start);
+      await checkBackendHealth(undefined, Math.min(BACKEND_HEALTH_CHECK_TIMEOUT, Math.max(1, left)));
       return true;
     } catch {
       await new Promise((r) => setTimeout(r, 500));
@@ -735,7 +791,8 @@ async function waitForBackend(timeoutMs, isAlive = () => true) {
   return false;
 }
 
-function checkBackendHealth(signal) {
+/** Rejects with `timedOut: true` when the backend took the request but never answered it. */
+function checkBackendHealth(signal, timeoutMs = BACKEND_HEALTH_CHECK_TIMEOUT) {
   const http = require("http");
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -768,10 +825,11 @@ function checkBackendHealth(signal) {
       res.resume();
     });
     deadline = setTimeout(() => {
-      const error = new Error("Health endpoint did not answer within 2 s.");
+      const error = new Error(`Health endpoint did not answer within ${timeoutMs / 1000} s.`);
+      error.timedOut = true;
       finish(reject, error);
       req.destroy(error);
-    }, BACKEND_HEALTH_CHECK_TIMEOUT);
+    }, timeoutMs);
     req.once("error", (error) => finish(reject, error));
     if (signal) {
       if (signal.aborted) onAbort();
@@ -894,11 +952,13 @@ function createWindow() {
     },
   });
 
+  const zoom = keepZoom(mainWindow, { getStore: () => trayManager });
+
   // No File/Edit/View menu: hiding the bar alone still lets Alt bring it back.
   // macOS keeps its menu, which carries copy, paste and quit.
   if (process.platform !== "darwin") {
     Menu.setApplicationMenu(null);
-    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged });
+    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged, onZoom: zoom.remember });
   }
   mainWindow.setMenuBarVisibility(false);
   installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });
@@ -1006,9 +1066,9 @@ async function loadApp() {
              * src/styles/index.css, so the dark theme's role values are
              * mirrored here. Keep them in step with that file. */
             :root {
-              --bg-primary: #1A1917;
-              --text-primary: #EFECE6;
-              --text-secondary: #B3ADA5;
+              --bg-primary: #20201E;
+              --text-primary: #F3F1EE;
+              --text-secondary: #B2B0AE;
             }
             body {
               font-family: -apple-system, BlinkMacSystemFont, sans-serif;
@@ -1130,6 +1190,8 @@ function initializeServices() {
     ipcMain,
     session: session.fromPartition(PANE_PARTITION),
     shell,
+    safeStorage,
+    isPackaged: app.isPackaged,
     userDataDir: app.getPath("userData"),
     savePathFor: saveFolderFor,
     // GAIA's backend, the bridge and GAIA's other local services: no pane page may reach any.
@@ -1198,6 +1260,10 @@ function showInstallFailure(err) {
     _fatalHandler(err);
     return;
   }
+  bringWindowUp();
+}
+
+function bringWindowUp() {
   const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : reopenWindow();
   if (win.isMinimized()) win.restore();
   win.show();
@@ -1276,6 +1342,18 @@ app.on("second-instance", () => {
 });
 
 app.whenReady().then(async () => {
+  // Every start-up step writes to ~/.gaia, so an unwritable one is a crash loop.
+  const gaiaDirError = gaiaDirWriteError();
+  if (gaiaDirError) {
+    showGaiaDirNotWritable({
+      error: gaiaDirError,
+      dialogModule: dialog,
+      appModule: app,
+      locale: app.getLocale(),
+    });
+    return;
+  }
+
   if (_inSafeMode) {
     await runSafeModePrompt({
       count: _crashCount,
@@ -1423,7 +1501,10 @@ app.whenReady().then(async () => {
   let backendReady = false;
   if (backendProcess) {
     console.log("Waiting for backend to start...");
-    backendReady = await waitForBackend(STARTUP_TIMEOUT, () => !quitStarted());
+    backendReady = await waitForBackend(
+      STARTUP_TIMEOUT,
+      () => !quitStarted() && !backendSupervisor.getState().damagedFile
+    );
     if (backendReady) {
       console.log("Backend API is ready on port", backendPort);
       backendAnswering = true;
@@ -1433,12 +1514,15 @@ app.whenReady().then(async () => {
       console.warn("Backend did not respond within timeout.");
     }
   }
-  if (!backendReady) {
+  // Neither an older version nor more waiting gets past a damaged file.
+  if (!backendReady && !backendSupervisor.getState().damagedFile) {
     autoUpdater.reportStartFailure();
     if (backendProcess) {
       waitForBackend(STARTUP_TIMEOUT * 10, () => !quitStarted()).then((ready) => {
         if (ready) {
           autoUpdater.clearStartFailure();
+          backendAnswering = true;
+          windowVisibility.backendStarted();
           enableBackendHealthMonitoring();
         } else if (backendProcess && !quitStarted() && backendSupervisor.getState().status === "running") {
           backendHealthMonitoringEnabled = true;

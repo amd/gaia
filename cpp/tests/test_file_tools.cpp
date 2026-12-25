@@ -275,6 +275,55 @@ TEST_F(FileToolsTest, FileRead_ACsvsRowsThatAreNotDataAreNamed) {
     EXPECT_EQ(tool.callback({{"path", tidy}}).value("note", "").find("Before totalling"), std::string::npos);
 }
 
+TEST_F(FileToolsTest, FileRead_ACsvWithOldMacLineEndsHasItsRows) {
+    ToolInfo tool = FileIOTools::fileRead();
+    writeFile("notes.txt", "unrelated\n");
+    const json cr = tool.callback({{"path", writeFile("inventory.csv", "sku,count,bin\rTX-9,412,desk 17C\rTX-10,58,shelf 4B\r")}});
+    EXPECT_EQ(cr.value("note", "").find("no data rows"), std::string::npos) << cr.dump();
+    EXPECT_NE(cr.value("summary", "").find("all 2 data rows"), std::string::npos) << cr.dump();
+
+    const json mixed = tool.callback(
+        {{"path", writeFile("mixed.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r")}});
+    EXPECT_EQ(mixed.value("note", "").find("no data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("summary", "").find("all 3 data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("note", "").find("line 5 repeats the header"), std::string::npos) << mixed.dump();
+
+    // A line end inside a quoted cell stays in that cell, and later rows keep their line numbers.
+    const json quoted = tool.callback({{"path", writeFile("quoted.csv",
+        "sku,count,bin\r\"TX-9\rspare\",412,desk\rTX-10,58,shelf\rsku,count,bin\r")}});
+    EXPECT_NE(quoted.value("summary", "").find("all 2 data rows"), std::string::npos) << quoted.dump();
+    EXPECT_NE(quoted.value("note", "").find("line 5 repeats the header"), std::string::npos) << quoted.dump();
+
+    const json headerOnly = tool.callback({{"path", writeFile("empty_cr.csv", "sku,count,bin\r")}});
+    EXPECT_NE(headerOnly.value("note", "").find("no data rows"), std::string::npos) << headerOnly.dump();
+}
+
+TEST_F(FileToolsTest, FileRead_ALoneCrEndsALine) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string cr = writeFile("old_mac.txt", "alpha\rbeta\rgamma\r");
+    const json whole = tool.callback({{"path", cr}});
+    EXPECT_EQ(whole.value("lines", 0), 3) << whole.dump();
+    EXPECT_EQ(whole.value("content", ""), "alpha\rbeta\rgamma\r") << "a full read keeps the file's bytes";
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 2}}).value("content", ""), "beta");
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "beta\ngamma");
+    EXPECT_EQ(tool.callback({{"path", writeFile("no_end.txt", "alpha\rbeta")}}).value("lines", 0), 2);
+
+    const std::string mixed = writeFile("mixed_ends.txt", "one\r\ntwo\rthree\nfour");
+    EXPECT_EQ(tool.callback({{"path", mixed}}).value("lines", 0), 4);
+    EXPECT_EQ(tool.callback({{"path", mixed}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "two\nthree");
+
+    // The note's line numbers are ones start_line can read back.
+    const std::string table = writeFile("repeat.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r");
+    EXPECT_NE(tool.callback({{"path", table}}).value("note", "").find("line 5 repeats the header"), std::string::npos);
+    EXPECT_EQ(tool.callback({{"path", table}, {"start_line", 5}, {"end_line", 5}}).value("content", ""), "sku,count");
+
+    std::string rows = "sku,count";
+    for (int i = 0; i < 25; ++i) rows += "\rTX-" + std::to_string(i) + "," + std::to_string(i * 3);
+    const json big = tool.callback({{"path", writeFile("big_cr.csv", rows + "\r")}});
+    EXPECT_EQ(big.value("lines", 0), 26) << big.dump();
+    EXPECT_NE(big.value("note", "").find("read the file by its path in a script"), std::string::npos) << big.dump();
+}
+
 TEST_F(FileToolsTest, FileRead_WithLineRange) {
     std::string path = writeFile("lines.txt", "AAA\nBBB\nCCC\nDDD\nEEE\n");
 
@@ -619,6 +668,59 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
     _putenv_s("PATH", savedPath.c_str());
     _putenv_s("PATHEXT", savedExt.c_str());
 #endif
+}
+
+// One answer may cover a folder outside the chat's only where the folder is neither broad nor private.
+TEST_F(FileToolsTest, OnlyANarrowFolderIsOfferedAndRiskyFilesNeverShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    for (const char* name : {"Documents/tabs", "Desktop", "Downloads", ".ssh"}) fs::create_directories(home / name);
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    const auto offered = [](const fs::path& p) { return FileIOTools::offerableFolder(p.string()); };
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / "a.md"), (home / "Documents" / "tabs").generic_u8string() + "/*");
+    for (const char* file : {"a.md", "Documents/a.md", "Desktop/a.md", "Downloads/a.md", ".ssh/config"}) {
+        EXPECT_EQ(offered(home / file), "") << file;
+    }
+    EXPECT_EQ(offered(home.root_path() / "a.md"), "") << "a drive root";
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / ".." / "a.md"), "") << "`..` climbs back to Documents";
+
+    const auto shares = [&](const char* name) {
+        return FileIOTools::sharesCard((home / "Documents" / "tabs" / name).string());
+    };
+    EXPECT_TRUE(shares("a.md"));
+    EXPECT_FALSE(shares(".env"));
+    EXPECT_FALSE(shares("id_rsa"));
+    EXPECT_FALSE(shares(".git/config"));
+#ifdef _WIN32
+    EXPECT_FALSE(shares("setup.exe"));
+#endif
+}
+
+// Chats save in ~/.gaia/documents by default, so its hidden parent must not split every save into its own card.
+TEST_F(FileToolsTest, FilesInGaiasDocumentsFolderShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    const fs::path moved = fs::canonical(tempDir_) / ".moved-gaia";
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        for (const char* name : {"documents/icons", "documents/.git", "chat", "skills"}) fs::create_directories(gaia / name);
+    }
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE"), gaiaHome("GAIA_HOME"), configDir("GAIA_CONFIG_DIR");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    gaiaHome.set(moved.string());
+    configDir.clear();
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        const auto shares = [&](const char* name) { return FileIOTools::sharesCard((gaia / name).string()); };
+        EXPECT_TRUE(shares("documents/a.svg")) << gaia;
+        EXPECT_TRUE(shares("documents/icons/a.svg")) << gaia;
+        EXPECT_EQ(FileIOTools::offerableFolder((gaia / "documents/icons/a.svg").string()),
+                  (gaia / "documents/icons").generic_u8string() + "/*");
+        for (const char* name : {"documents/.env", "documents/.hidden/a.md", "documents/.git/config", "chat/a.md",
+                                 "documents/../config.json", "skills/a.md", "documentsx/a.md"}) {
+            EXPECT_FALSE(shares(name)) << gaia << " " << name;
+        }
+    }
+    EXPECT_FALSE(FileIOTools::sharesCard((home / ".other" / "documents" / "a.md").string()));
 }
 
 // The shell check and the file tools read one PATH: an entry means the same folder to both.

@@ -55,6 +55,7 @@ from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
+from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -67,6 +68,9 @@ from gaia.rag.text_units import (
 )
 from gaia.security import PathValidator
 from gaia.utils.document_formats import (
+    CODE_EXTENSIONS,
+    FOLDER_INDEX_EXTENSIONS,
+    TEXT_DOCUMENT_EXTENSIONS,
     UNSUPPORTED_DOCUMENTS,
     unsupported_document_message,
 )
@@ -81,6 +85,7 @@ from gaia.utils.file_lock import (
 )
 from gaia.utils.image_alpha import flatten_transparency
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
+from gaia.utils.parsing import password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
@@ -91,83 +96,6 @@ _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF16_LE, "utf-16"),
     (codecs.BOM_UTF16_BE, "utf-16"),
 )
-
-
-#: Plain-text documents, read as text.
-TEXT_DOCUMENT_EXTENSIONS = frozenset(
-    {".txt", ".md", ".mdx", ".markdown", ".rst", ".log"}
-)
-
-#: Source, markup and config files, read as text for Q&A.
-CODE_EXTENSIONS = frozenset(
-    {
-        ".py",
-        ".pyw",
-        ".java",
-        ".cpp",
-        ".cc",
-        ".cxx",
-        ".hpp",
-        ".h",
-        ".c",
-        ".cs",
-        ".go",
-        ".rs",
-        ".rb",
-        ".php",
-        ".swift",
-        ".kt",
-        ".kts",
-        ".scala",
-        ".js",
-        ".jsx",
-        ".ts",
-        ".tsx",
-        ".mjs",
-        ".cjs",
-        ".vue",
-        ".svelte",
-        ".astro",
-        ".css",
-        ".scss",
-        ".sass",
-        ".less",
-        ".styl",
-        ".stylus",
-        ".html",
-        ".htm",
-        ".svg",
-        ".sh",
-        ".bash",
-        ".ps1",
-        ".r",
-        ".sql",
-        ".yaml",
-        ".yml",
-        ".xml",
-        ".toml",
-        ".ini",
-        ".cfg",
-        ".conf",
-        ".env",
-        ".properties",
-        ".gradle",
-        ".cmake",
-        ".mk",
-        ".make",
-    }
-)
-
-#: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
-STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
-    {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}
-)
-
-#: What a folder walk indexes. Images need the vision model, and *.env files
-#: hold secrets, so both are indexed only when picked one at a time.
-FOLDER_INDEX_EXTENSIONS = (
-    STRUCTURED_DOCUMENT_EXTENSIONS | TEXT_DOCUMENT_EXTENSIONS | CODE_EXTENSIONS
-) - {".env"}
 
 
 def folder_index_skip_reason(file_path) -> Optional[str]:
@@ -320,6 +248,9 @@ class SpreadsheetReadError(ValueError):
     def __init__(self, message: str, status: str):
         super().__init__(message)
         self.status = status
+
+    def __reduce__(self):
+        return (type(self), (str(self), self.status))
 
 
 class PresentationReadError(ValueError):
@@ -1135,6 +1066,9 @@ class RAGSDK:
         self.embedder = None
         self.llm_client = None
         self.use_lemonade_embeddings = False
+        # Set by a host to read and chunk documents elsewhere (see
+        # gaia.rag.extraction_worker); None reads them on this thread.
+        self.extraction_runner: Optional[Callable[..., tuple]] = None
         self._embedding_cache = None  # content-keyed query-embed cache (lazy)
         self._reranking_model: Optional[str] = None
         self._reranking_checked = False
@@ -2086,16 +2020,7 @@ class RAGSDK:
         # extracts as empty text (#451). Owner-password-only PDFs (permission
         # restrictions, common in SEC filings) open with the empty password.
         if getattr(reader, "is_encrypted", False) and not reader.decrypt(""):
-            msg = (
-                f"PDF is password-protected: {file_name}\n"
-                "GAIA cannot index PDFs that need a password to open.\n"
-                "Suggestions:\n"
-                "  1. Remove the password with qpdf:\n"
-                "     qpdf --decrypt --password=YOUR_PASSWORD input.pdf output.pdf\n"
-                "  2. Or with pdftk:\n"
-                "     pdftk input.pdf input_pw YOUR_PASSWORD output output.pdf\n"
-                "  3. Then re-index the decrypted file"
-            )
+            msg = password_protected_message(file_name)
             self.log.error(f"Encrypted PDF rejected: {pdf_path}")
             raise EncryptedPDFError(msg)
 
@@ -2985,20 +2910,18 @@ These positions indicate where to split the text."""
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
-            rows = list(reader)
-
-            if not rows:
+            # Let csv handle record boundaries, including CR and quoted newlines.
+            reader = csv.reader(StringIO(decoded, newline=""), delimiter=delimiter)
+            header = next((row for row in reader if any(c.strip() for c in row)), None)
+            if header is None:
                 raise ValueError(f"{fmt} file is empty")
 
-            # Include header as context
-            header = rows[0]
             text_parts.append(
                 _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
             )
 
             # Convert rows to readable text
-            for row in rows[1:]:
+            for row in reader:
                 # Create a readable row format
                 row_text = []
                 for i, cell in enumerate(row):
@@ -3010,13 +2933,16 @@ These positions indicate where to split the text."""
 
             text = "\n".join(text_parts)
 
+            row_count = len(text_parts)  # Header plus one entry per data record.
             if self.config.show_stats:
-                print(f"  ✅ Loaded CSV file ({len(rows)} rows, {len(header)} columns)")
+                print(
+                    f"  ✅ Loaded {fmt} file ({row_count} rows, {len(header)} columns)"
+                )
 
-            self.log.info(f"📊 Extracted {len(rows)} rows from CSV")
+            self.log.info(f"📊 Extracted {row_count} rows from {fmt}")
             return text
         except Exception as e:
-            self._log_read_failure(e, csv_path, f"Error reading CSV {csv_path}: {e}")
+            self._log_read_failure(e, csv_path, f"Error reading {fmt} {csv_path}: {e}")
             raise
 
     def _extract_text_from_json(self, json_path: str) -> str:
@@ -3522,6 +3448,32 @@ These positions indicate where to split the text."""
             f"{len(markup):,} bytes of HTML"
         )
         return text
+
+    def _extract_and_chunk(self, file_path: str, file_type: str) -> tuple:
+        """Read *file_path* and cut it into chunks: ``(text, metadata, chunks)``.
+
+        Runs through ``self.extraction_runner`` when the host set one and the
+        format allows it (``runner(config, file_path, heartbeat)``), so a big
+        spreadsheet is read in another process; else here. ``chunks`` is
+        empty when the text is blank.
+        """
+        runner = self.extraction_runner
+        if runner is not None and file_type in OFFLOADABLE_EXTENSIONS:
+            return runner(self.config, file_path, _beat)
+        return self._extract_and_chunk_here(file_path, file_type)
+
+    def _extract_and_chunk_here(self, file_path: str, file_type: str) -> tuple:
+        """:meth:`_extract_and_chunk` in this process."""
+        text, file_metadata = self._extract_text_from_file(file_path)
+        if not text.strip():
+            return text, file_metadata, []
+        if file_type == ".json" and self.config.json_loader is not None:
+            new_chunks = self._chunk_json_records(text)
+        elif file_type in (".csv", ".tsv"):
+            new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
+        else:
+            new_chunks = self._split_text_into_chunks(text)
+        return text, file_metadata, new_chunks
 
     def _extract_text_from_file(self, file_path: str) -> tuple:
         """
@@ -4967,9 +4919,11 @@ These positions indicate where to split the text."""
         self.log.info(f"📄 Indexing document: {file_path} ({file_type})")
 
         try:
-            # Extract text based on file type
+            # Extract text based on file type, and cut it into chunks
             try:
-                text, file_metadata = self._extract_text_from_file(file_path)
+                text, file_metadata, new_chunks = self._extract_and_chunk(
+                    file_path, file_type
+                )
             except Exception as e:
                 stop = _stop_behind(e)
                 if stop is not None:
@@ -5005,14 +4959,6 @@ These positions indicate where to split the text."""
                 )
                 stats["error"] = "No text content found"
                 raise ValueError(error_msg)
-
-            # Split into chunks
-            if file_type == ".json" and self.config.json_loader is not None:
-                new_chunks = self._chunk_json_records(text)
-            elif file_type in (".csv", ".tsv"):
-                new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
-            else:
-                new_chunks = self._split_text_into_chunks(text)
 
             new_index, _, file_embeddings = self._create_vector_index(
                 list(new_chunks),

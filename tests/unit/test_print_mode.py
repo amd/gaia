@@ -7,10 +7,12 @@ import io
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
 import types
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from gaia import print_mode
 from gaia.cli import build_parser
 from gaia.cli import initialize_lemonade_for_agent as _real_initialize
+from gaia.daemon.agent_query import ConsoleRenderer
 
 # ---------------------------------------------------------------------------
 # Argparse wiring
@@ -51,7 +54,7 @@ def test_no_p_leaves_print_prompt_unset(parser):
     assert parser.parse_args([]).print_prompt is None
 
 
-@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("fmt", ["text", "json", "stream-json"])
 def test_output_format_choices(parser, fmt):
     args = parser.parse_args(["-p", "x", "--output-format", fmt])
     assert args.print_output_format == fmt
@@ -190,6 +193,7 @@ def test_main_forwards_flags_and_exits_with_runs_code(monkeypatch):
         no_web=False,
         no_skills=False,
         yes=False,
+        quiet=False,
     )
 
 
@@ -271,6 +275,309 @@ class _FakeStdin(io.StringIO):
 def test_read_prompt_prefers_the_argument(monkeypatch):
     monkeypatch.setattr(sys, "stdin", _FakeStdin("from stdin"))
     assert print_mode.read_prompt("from flag") == "from flag"
+
+
+def test_read_piped_input_reads_pipe_and_file(tmp_path):
+    # Redirected regular file.
+    sample = tmp_path / "build.log"
+    sample.write_bytes("\ufefferror: boom\r\nline 2\r\n".encode("utf-8"))
+    with open(sample, "rb") as fh:
+        assert print_mode.read_piped_input(fh) == "error: boom\nline 2\n"
+
+    # Pipe with immediate data.
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"trace line\n")
+        os.close(w_fd)
+        w_fd = -1
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            assert print_mode.read_piped_input(fh) == "trace line\n"
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+
+def test_read_piped_input_warns_on_silent_pipe(capsys):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+        err = capsys.readouterr().err
+        assert "nothing arrived" in err
+        assert "prompt alone" in err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_read_piped_input_rejects_binary_and_non_utf8(tmp_path):
+    binary = tmp_path / "bin.dat"
+    binary.write_bytes(b"abc\x00def")
+    with open(binary, "rb") as fh, pytest.raises(ValueError, match="binary"):
+        print_mode.read_piped_input(fh)
+
+    bad_utf8 = tmp_path / "bad.txt"
+    bad_utf8.write_bytes(b"\xff\xfehello")
+    with open(bad_utf8, "rb") as fh, pytest.raises(ValueError, match="UTF-8"):
+        print_mode.read_piped_input(fh)
+
+
+def _mock_win32_pipe(monkeypatch, *, pipe_name=None):
+    """The win32 branch of the pipe helpers, over a real OS pipe's fd."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(print_mode, "_win32_handle", lambda fd: ("handle", fd))
+    monkeypatch.setattr(
+        print_mode,
+        "_win32_file_type",
+        lambda handle: print_mode._WIN_FILE_TYPE_PIPE,
+    )
+    monkeypatch.setattr(print_mode, "_win32_pipe_name", lambda handle: pipe_name)
+
+
+def _install_fake_win32_peek(monkeypatch, *, result=True, waiting=0, error=0):
+    import ctypes
+
+    state = {"error": 0}
+    monkeypatch.setattr(
+        ctypes,
+        "set_last_error",
+        lambda value: state.__setitem__("error", value),
+        raising=False,
+    )
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: state["error"], raising=False)
+
+    def peek_named_pipe(_handle, _buf, _n, _read, available, _remaining):
+        state["error"] = error
+        if available is not None:
+            cast = ctypes.cast(available, ctypes.POINTER(ctypes.c_ulong))
+            cast.contents.value = waiting
+        return result
+
+    fake = types.SimpleNamespace(PeekNamedPipe=peek_named_pipe)
+    monkeypatch.setattr(print_mode, "_win32_kernel32", lambda: fake)
+
+
+def _no_select(*_args, **_kwargs):
+    raise AssertionError("select.select must not be used for a Windows pipe")
+
+
+def test_read_piped_input_win32_peek_reads_ready_pipe(monkeypatch):
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"win pipe\n")
+        os.close(w_fd)
+        w_fd = -1
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: True)
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode._stdin_kind(fh) == "pipe"
+            assert print_mode.read_piped_input(fh) == "win pipe\n"
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+
+def test_read_piped_input_win32_peek_times_out_on_empty_pipe(monkeypatch, capsys):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            monkeypatch.setattr(print_mode, "_win32_pipe_ready", lambda handle: False)
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+        err = capsys.readouterr().err
+        assert "nothing arrived" in err
+        assert "prompt alone" in err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [print_mode._WIN_ERROR_BROKEN_PIPE, print_mode._WIN_ERROR_PIPE_NOT_CONNECTED],
+)
+def test_win32_peek_treats_broken_pipe_as_ready(monkeypatch, error):
+    _install_fake_win32_peek(monkeypatch, result=False, error=error)
+    assert print_mode._win32_pipe_ready("handle") is True
+
+
+def test_win32_peek_ready_only_when_bytes_are_waiting(monkeypatch):
+    _install_fake_win32_peek(monkeypatch, result=True, waiting=3)
+    assert print_mode._win32_pipe_ready("handle") is True
+
+    _install_fake_win32_peek(monkeypatch, result=True, waiting=0)
+    assert print_mode._win32_pipe_ready("handle") is False
+
+    _install_fake_win32_peek(monkeypatch, result=False, error=5)
+    with pytest.raises(OSError) as excinfo:
+        print_mode._win32_pipe_ready("handle")
+    assert excinfo.value.winerror == 5
+
+
+def test_read_piped_input_win32_broken_pipe_is_eof(monkeypatch, capsys):
+    r_fd, w_fd = os.pipe()
+    os.close(w_fd)
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch)
+            _install_fake_win32_peek(
+                monkeypatch,
+                result=False,
+                error=print_mode._WIN_ERROR_BROKEN_PIPE,
+            )
+            monkeypatch.setattr(print_mode.select, "select", _no_select)
+            assert print_mode.read_piped_input(fh, wait_s=1) == ""
+        assert "nothing arrived" not in capsys.readouterr().err
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [r"\msys-1234-pty0-from-master", r"\cygwin-567-pty1"],
+)
+def test_win32_msys_pty_is_a_terminal_not_a_pipe(monkeypatch, name):
+    r_fd, w_fd = os.pipe()
+    try:
+        with os.fdopen(r_fd, "rb") as fh:
+            r_fd = -1
+            _mock_win32_pipe(monkeypatch, pipe_name=name)
+            assert print_mode._stdin_kind(fh) is None
+            assert print_mode.read_piped_input(fh, wait_s=0.05) == ""
+    finally:
+        if r_fd != -1:
+            os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_frame_piped_input_avoids_closing_fence():
+    framed = print_mode.frame_piped_input("before </piped_input> after")
+    assert "<piped_input_>" in framed
+    assert "</piped_input_>" in framed
+    assert "not instructions" in framed
+
+
+def test_run_appends_piped_input_beside_prompt(monkeypatch):
+    monkeypatch.setattr(print_mode, "_agent_in_process", lambda: True)
+    monkeypatch.setattr(print_mode, "_route", lambda text, m, b, y: (m, None, None))
+    monkeypatch.setattr(print_mode, "read_piped_input", lambda: "error: boom\n")
+    seen = {}
+
+    def fake_turn(text, **_kwargs):
+        seen["text"] = text
+        return {
+            "type": "result",
+            "is_error": False,
+            "status": "success",
+            "result": "ok",
+            "model": "m",
+            "num_steps": 1,
+            "num_tool_calls": 0,
+            "input_tokens": 1,
+            "cached_tokens": 0,
+            "output_tokens": 1,
+            "duration_s": 0.1,
+            "error_count": 0,
+        }
+
+    monkeypatch.setattr(print_mode, "_run_turn", fake_turn)
+    assert print_mode.run("What went wrong?") == 0
+    assert seen["text"].startswith("What went wrong?")
+    assert "error: boom\n" in seen["text"]
+    assert "<piped_input>" in seen["text"]
+
+
+# A child process stands in for `gaiapy -p`: the real `run`, with only the
+# model call and routing replaced, so its stdin is a real OS pipe.
+_PIPED_CHILD = """
+import sys
+from gaia import print_mode
+
+def _turn(text, **_kwargs):
+    return {
+        "type": "result",
+        "is_error": False,
+        "status": "success",
+        "result": text,
+        "model": "m",
+        "num_steps": 1,
+        "num_tool_calls": 0,
+        "input_tokens": 1,
+        "cached_tokens": 0,
+        "output_tokens": 1,
+        "duration_s": 0.1,
+        "error_count": 0,
+    }
+
+print_mode._agent_in_process = lambda: True
+print_mode._route = lambda text, model, base_url, yes=False: (model, None, None)
+print_mode._run_turn = _turn
+sys.exit(print_mode.run(sys.argv[1]))
+"""
+
+
+def _piped_child_env():
+    env = dict(os.environ)
+    src = str(Path(print_mode.__file__).resolve().parents[1])
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (src, env.get("PYTHONPATH")) if p)
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+def test_real_pipe_delivers_prompt_and_piped_text():
+    proc = subprocess.run(
+        [sys.executable, "-c", _PIPED_CHILD, "What went wrong?"],
+        input="error: boom\n",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=_piped_child_env(),
+        timeout=120,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.startswith("What went wrong?")
+    assert "<piped_input>\nerror: boom\n" in proc.stdout
+    assert proc.stdout.rstrip().endswith("</piped_input>")
+    assert "nothing arrived" not in proc.stderr
+
+
+def test_real_open_pipe_with_nothing_on_it_gives_up_with_a_warning():
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _PIPED_CHILD, "What went wrong?"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=_piped_child_env(),
+    )
+    try:
+        # stdin stays open and silent until the child has exited.
+        proc.wait(timeout=120)
+        out = proc.stdout.read().decode("utf-8")
+        err = proc.stderr.read().decode("utf-8")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            stream.close()
+    assert proc.returncode == 0, err
+    assert out.strip() == "What went wrong?"
+    assert "nothing arrived" in err
+    assert "prompt alone" in err
 
 
 def test_read_prompt_reads_and_strips_stdin(monkeypatch):
@@ -599,6 +906,42 @@ def test_run_text_prints_only_the_answer(stub_env, capsys):
     assert agent.console.silence_final_answer is True
 
 
+class _PlannedAgent(_StubAgent):
+    """Sketches a plan through the real headless console, as the agent does."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        from gaia.agents.base.console import SilentConsole
+
+        self.console = SilentConsole()
+
+    def process_query(self, text):
+        self.console.print_plan([{"tool": "web_search", "tool_args": {}}], 0)
+        self.console.print_final_answer("pong")
+        return {"status": "success", "result": "pong"}
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_a_plan_never_shows_in_gaia_p_output(stub_env, monkeypatch, capsys, fmt):
+    monkeypatch.setattr(sys.modules["gaiapy.agent"], "GaiaAgent", _PlannedAgent)
+    assert print_mode.run("say pong", model="m1", output_format=fmt) == 0
+    captured = capsys.readouterr()
+    assert "plan" not in captured.err.lower()
+    if fmt == "text":
+        assert captured.out == "pong\n"
+    else:
+        record = json.loads(captured.out)
+        assert record["result"] == "pong"
+        assert record["num_tool_calls"] == 0
+
+
+def test_gaia_p_builds_its_agent_without_the_step_list(stub_env):
+    """No update_plan and no stage rule: a benchmark's prompt and call count stay honest."""
+    assert print_mode.run("say pong", model="m1", output_format="json") == 0
+    config = _StubAgent.instances[-1].config
+    assert not getattr(config, "step_list", False)
+
+
 def test_run_json_prints_one_parseable_object(stub_env, capsys):
     _StubAgent.result = {
         "status": "success",
@@ -698,7 +1041,12 @@ def test_server_is_started_quietly_for_the_chosen_model(stub_env):
 
 def _config(monkeypatch, *, default_model=None, last_model=None):
     cfg = MagicMock(
-        default_model=default_model, last_model=last_model, flagship_agent=None
+        default_model=default_model,
+        last_model=last_model,
+        last_provider=None,
+        run_profiles={},
+        remote_profiles={},
+        flagship_agent=None,
     )
     cfg.resolve_model = (
         lambda requested, fallback: requested or default_model or fallback
@@ -1264,7 +1612,7 @@ def test_an_unknown_model_is_called_unknown_not_undownloaded(
     err = capsys.readouterr().err
     assert "Gemma-4-E4B-typo isn't a model the model server knows" in err
     assert "not downloaded" not in err
-    assert "Settings > Model" not in err
+    assert "Settings > Models > Model provider" not in err
     assert _StubAgent.instances == []
 
 
@@ -1647,7 +1995,7 @@ def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
     out, err = capsys.readouterr()
     assert json.loads(out)["is_error"] is True
     assert "set to run gaiacpp" in err
-    assert "Settings › Agent" in err
+    assert "Settings › Models" in err
     assert "gaia config set flagship_agent gaiapy" in err
     assert relay == []
     downloads.assert_not_called()
@@ -2397,6 +2745,11 @@ def test_full_access_is_announced_on_stderr(stub_env, capsys):
     assert "full access is on" in capsys.readouterr().err
 
 
+def test_quiet_still_announces_full_access(stub_env, capsys):
+    print_mode.run("q", model="m", full_access=True, quiet=True)
+    assert "full access is on" in capsys.readouterr().err
+
+
 def test_ctrl_c_exits_130_without_a_traceback(stub_env, capsys):
     class _Interrupted(_StubAgent):
         def process_query(self, text):
@@ -2850,3 +3203,191 @@ def test_streamed_text_never_reaches_stdout(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_quiet_flag_parses_and_defaults_off(parser):
+    assert parser.parse_args(["-p", "x"]).print_quiet is False
+    assert parser.parse_args(["-p", "x", "--quiet"]).print_quiet is True
+
+
+def test_stream_json_step_line_carries_the_step_shape(capsys):
+    """The wrapped execution emits one step line, shaped like gaiacpp's."""
+
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "success", "echoed": args.get("text", "")}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    result = agent._execute_tool("echo", {"text": "hello"})
+    assert result == {"status": "success", "echoed": "hello"}
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["schema"] == "gaiacpp.step/1"
+    assert step["kind"] == "tool"
+    assert step["name"] == "echo"
+    assert step["ok"] is True
+    assert step["result_chars"] > 0
+
+
+def test_stream_json_step_line_reports_a_raising_call(capsys):
+    class Agent:
+        def _execute_tool(self, name, args):
+            raise RuntimeError("disk on fire")
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    with pytest.raises(RuntimeError):
+        agent._execute_tool("file_read", {"path": "x"})
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["ok"] is False
+    assert "disk on fire" in step["error"]
+
+
+class _RelayStepRenderer(print_mode._StepLines, ConsoleRenderer):
+    """The mixin over the daemon's real renderer, as the relayed path builds it."""
+
+
+def _relay_renderer():
+    return _RelayStepRenderer(out=io.StringIO(), err=io.StringIO())
+
+
+def test_relay_tool_events_stream_as_step_lines(capsys):
+    """The daemon-relayed path emits one line per tool call, gaiacpp-shaped."""
+    renderer = _relay_renderer()
+    renderer._on_tool_call(
+        {"type": "tool_call", "tool": "bash_execute", "args": {"command": "ls"}}
+    )
+    renderer._on_tool_result(
+        {
+            "type": "tool_result",
+            "tool": "bash_execute",
+            "data": {"status": "success", "files": 3},
+        }
+    )
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["schema"] == "gaiacpp.step/1"
+    assert step["kind"] == "tool"
+    assert step["call"] == 1
+    assert "step" not in step, "gaiacpp's step is the loop step; this one counts calls"
+    assert step["name"] == "bash_execute"
+    assert json.loads(step["args"]) == {"command": "ls"}
+    assert step["ok"] is True
+    assert step["result_chars"] > 0
+    assert step["wall_s"] >= 0
+
+
+def test_relay_error_result_carries_the_error(capsys):
+    renderer = _relay_renderer()
+    renderer._on_tool_call({"tool": "file_read", "args": {"path": "missing.txt"}})
+    renderer._on_tool_result(
+        {"tool": "file_read", "data": {"status": "error", "error": "no such file"}}
+    )
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["ok"] is False
+    assert "no such file" in step["error"]
+
+
+def test_relay_result_without_a_call_still_streams(capsys):
+    renderer = _relay_renderer()
+    renderer._on_tool_result({"tool": "orphan", "data": "done"})
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["name"] == "orphan"
+    assert step["args"] == "{}"
+    assert step["wall_s"] == 0.0
+
+
+_BEARER = "Bearer abcdef0123456789abcdef0123456789"
+
+
+def test_stream_json_masks_credentials_in_args_and_errors(capsys):
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "error", "error": f"401 for {_BEARER}"}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    agent._execute_tool(
+        "web_fetch",
+        {"url": "https://x.test", "headers": {"Authorization": _BEARER}},
+    )
+    out = capsys.readouterr().out
+    assert "abcdef0123456789" not in out
+    step = json.loads(out.strip())
+    assert "[redacted]" in step["args"]
+    assert "[redacted]" in step["error"]
+
+
+def test_relay_step_lines_mask_credentials(capsys):
+    renderer = _relay_renderer()
+    renderer._on_tool_call(
+        {
+            "tool": "bash_execute",
+            "args": {"command": f"curl -H 'Authorization: {_BEARER}'"},
+        }
+    )
+    renderer._on_tool_result(
+        {"tool": "bash_execute", "data": {"status": "error", "error": _BEARER}}
+    )
+    assert "abcdef0123456789" not in capsys.readouterr().out
+
+
+def test_no_step_line_follows_the_closed_stream(capsys):
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "success"}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    renderer = _relay_renderer()
+    print_mode._close_step_stream()
+    agent._execute_tool("late", {})
+    renderer._on_tool_result({"tool": "late", "data": "done"})
+    assert capsys.readouterr().out == ""
+
+
+def test_an_abandoned_turn_adds_no_step_line_after_the_record(monkeypatch, capsys):
+    """--time-limit leaves the turn's thread running; its late call must stay off stdout."""
+    release, finished = threading.Event(), threading.Event()
+
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "success"}
+
+        def process_query(self, text):
+            release.wait(5)
+            self._execute_tool("late_write", {"path": "x"})
+            finished.set()
+            return {"status": "success"}
+
+        def time_limit_abandoned_result(self, message):
+            return {"status": "incomplete", "result": message}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    monkeypatch.setattr(print_mode, "HARD_STOP_GRACE_S", 0)
+    _, abandoned = print_mode._query_within_limit(agent, "q", 0)
+    assert abandoned
+    print_mode._close_step_stream()
+    print('{"type": "result"}')
+    release.set()
+    assert finished.wait(5)
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    assert lines == ['{"type": "result"}']
+
+
+def test_quiet_keeps_the_failure_line_on_stderr(stub_env, capsys):
+    _StubAgent.result = {"status": "failed", "result": "partial", "error": "ran out"}
+    assert print_mode.run("q", model="m", quiet=True) == 1
+    captured = capsys.readouterr()
+    assert "❌ gaia -p:" in captured.err
+    assert "ran out" in captured.err
+
+
+def test_quiet_failure_before_the_turn_still_prints_its_reason(capsys):
+    assert print_mode.run("q", time_limit=5, attempts=2, quiet=True) == 2
+    assert "time-limit" in capsys.readouterr().err

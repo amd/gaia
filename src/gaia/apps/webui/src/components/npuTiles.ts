@@ -38,6 +38,8 @@ const POINTER_REACH = 60;
 const PUSH_REACH = 110;
 const RIPPLE_BAND = 24;
 const DECAY_PER_S = 2.4;
+/** Seconds for what a wave lit to fade out of sight. */
+const FADE_S = 2;
 
 const TAU = Math.PI * 2;
 const smooth = (e0: number, e1: number, x: number) => {
@@ -78,6 +80,8 @@ export class TileField {
     private exit: Exit | null = null;
     private done = false;
     private settled = false;
+    private quiet = false;
+    private stillFor = 0;
     private rand: () => number;
 
     constructor(seed = 7) {
@@ -124,6 +128,16 @@ export class TileField {
         if (activity === this.activity) return;
         this.activity = activity;
         this.waveIn = 0;
+    }
+
+    /** Quiet starts no more idle waves, so the field comes to rest. */
+    setQuiet(quiet: boolean): void {
+        this.quiet = quiet;
+    }
+
+    /** Quiet, and the last wave has passed and faded: no later frame would differ. */
+    get resting(): boolean {
+        return this.quiet && this.activity === 'idle' && this.stillFor >= FADE_S;
     }
 
     /** Download progress, 0 to 1; only drawn while the activity is `download`. */
@@ -180,14 +194,15 @@ export class TileField {
     step(dt: number): boolean {
         if (this.done) return false;
         // At rest between idle waves nothing moves: skip the per-dot work entirely.
-        if (this.settled && this.activity === 'idle' && !this.pointer && !this.ripples.length && !this.waves.length && !this.exit && this.waveIn > dt) {
-            this.waveIn -= dt;
+        if (this.settled && this.activity === 'idle' && !this.pointer && !this.ripples.length && !this.waves.length && !this.exit && (this.quiet || this.waveIn > dt)) {
+            this.stillFor += dt;
+            if (!this.quiet) this.waveIn -= dt;
             return false;
         }
         this.time += dt;
         const time = this.time;
         const span = this.cols + this.rows * 0.6;
-        this.waveIn -= dt;
+        if (!(this.quiet && this.activity === 'idle')) this.waveIn -= dt;
         if (this.waveIn <= 0) {
             if (this.activity === 'loading') {
                 // A model loading: steady left-to-right sweeps.
@@ -202,6 +217,7 @@ export class TileField {
             }
         }
         const p = this.pointer;
+        this.stillFor = this.waves.length || this.ripples.length || this.exit || p?.down ? 0 : this.stillFor + dt;
         if (p?.down) {
             this.dragIn -= dt;
             if (this.dragIn <= 0) {

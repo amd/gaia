@@ -23,6 +23,17 @@ CHAT_DATA_SUBDIR = Path("chat")
 DOCUMENT_COPIES_SUBDIR = CHAT_DATA_SUBDIR / "documents"
 
 
+def env_path(raw: Optional[str]) -> Optional[Path]:
+    """A path written in an environment variable; None when *raw* is unset or blank.
+
+    A leading ``~``, then variables, are expanded. gaiacpp, the TUI, the desktop
+    app and the npm package expand the same way, held to
+    ``tests/fixtures/gaia_home_expand_cases.json``.
+    """
+    raw = (raw or "").strip()
+    return Path(os.path.expandvars(os.path.expanduser(raw))) if raw else None
+
+
 def gaia_home() -> Path:
     """Return the directory that holds GAIA's on-disk state.
 
@@ -33,13 +44,9 @@ def gaia_home() -> Path:
     3. ``~/.gaia``.
     """
     for env_var in ("GAIA_HOME", "GAIA_CONFIG_DIR"):
-        raw = os.environ.get(env_var)
-        if raw is None:
-            continue
-        raw = raw.strip()
-        if not raw:
-            continue
-        return Path(os.path.expandvars(os.path.expanduser(raw)))
+        home = env_path(os.environ.get(env_var))
+        if home is not None:
+            return home
     return default_gaia_home()
 
 
@@ -47,6 +54,20 @@ def default_gaia_home() -> Path:
     """``~/.gaia``: the home of a process with no ``GAIA_HOME``, and so of the
     machine's default daemon and its Lemonade Server."""
     return Path.home() / ".gaia"
+
+
+def tui_home() -> Path:
+    """The TUI's folder: ``control.json`` and chat ``history/``.
+
+    The TUI's own rule (``Dir`` in ``tui/internal/control/paths.go``):
+    ``GAIA_TUI_HOME`` as given, else ``~/.gaia/tui``. ``GAIA_HOME`` does not
+    move it.
+
+    Raises:
+        RuntimeError: When no home directory can be found.
+    """
+    override = os.environ.get("GAIA_TUI_HOME")
+    return Path(override) if override else default_gaia_home() / "tui"
 
 
 def devices_dir(home: Optional[Path] = None) -> Path:

@@ -823,6 +823,7 @@ New agents are Python classes inheriting from `Agent` (see [`src/gaia/agents/bas
 | `audio_generation` | `gaia.agents.tools.audio_generation_tools.AudioGenerationToolsMixin` | Generate WAV music and sound effects via Lemonade |
 | `wait` | `gaia.agents.tools.wait_tools.WaitToolsMixin` | `sleep` up to 300 s, e.g. until a rate limit resets; ends early on Stop |
 | `app_help` | `gaia.agents.tools.app_help_tools.AppHelpToolsMixin` | `app_help`: answer questions about the GAIA app from its guides, and show a setting or an Open Settings button in the Agent UI |
+| `plan` | `gaia.agents.tools.plan_tools.PlanToolsMixin` | `update_plan`: list a long task's stages and tick them off; the Agent UI shows them as the turn's checklist. The flagship offers it only with `step_list` on (the Agent UI and `--stdio`), never in a headless `-p` run |
 | `user_input` | `gaia.agents.tools.user_input_tools.UserInputToolsMixin` | `request_user_input`: ask the user a question mid-turn; silence is never taken as an answer |
 | `reasoning_effort` | `gaia.agents.tools.reasoning_tools.ReasoningEffortToolsMixin` | `set_reasoning_effort` low/medium/high per step, on models that grade reasoning (gpt-oss) |
 
@@ -911,6 +912,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia youtube --download-transcript <url>` - YouTube utilities (transcript download)
 - `gaia stats` - Show statistics from the most recent run
 - `gaia memory` - Manage agent memory (onboarding bootstrap, status)
+- `gaia repair {chats|settings|memory}` - Set a damaged chat database, `config.json` or memory database aside, keeping it, and recover what can be read
 - `gaia diagnostics` - Bundle logs + system info into a tarball for bug reports
 - `gaia agent {test|configure|health|status|export|import|install}` - Manage agents
 

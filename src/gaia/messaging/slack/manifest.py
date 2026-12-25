@@ -31,14 +31,10 @@ BOT_SCOPES: tuple[str, ...] = (
     "chat:write",
     # Read the DMs addressed to the bot.
     "im:history",
-    # Open a DM to reach the user.
-    "im:write",
     # Download a document or image the user shares, for RAG/VLM ingestion.
     "files:read",
     # Upload a file the agent produced back to the user.
     "files:write",
-    # Resolve a user id to a name, so the allowlist can be shown in words.
-    "users:read",
 )
 
 #: The only event subscribed. ``message.im`` is DMs to the bot and nothing else:
@@ -70,7 +66,12 @@ def build_manifest(app_name: str = DEFAULT_APP_NAME) -> dict:
                 # The bridge is started on demand, so claiming always-online
                 # would show a green dot while nothing is listening.
                 "always_online": False,
-            }
+            },
+            # DMs are the only way in, so never leave them to Slack's default.
+            "app_home": {
+                "messages_tab_enabled": True,
+                "messages_tab_read_only_enabled": False,
+            },
         },
         "oauth_config": {"scopes": {"bot": list(BOT_SCOPES)}},
         "settings": {

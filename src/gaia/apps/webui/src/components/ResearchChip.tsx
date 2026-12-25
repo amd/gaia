@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { useEffect } from 'react';
-import { Telescope } from 'lucide-react';
+import { Telescope, X } from 'lucide-react';
+import type { AddItem } from './AddMenu';
 import { useT } from '../i18n/useT';
 import { researchOn, useChatStore } from '../stores/chatStore';
 import { log } from '../utils/logger';
@@ -34,21 +35,11 @@ export function researchNeedsSkills(text: string, sessionId: string | null): boo
     return needsInstalledSkills(text, researchOn(useChatStore.getState(), sessionId));
 }
 
-/**
- * Composer toggle: while on, each message is sent as a `/research` turn.
- * `compact` drops the label, for a crowded message box; the tooltip and
- * accessible name still say what it is.
- */
-export function ResearchChip({ sessionId, disabled, compact = false }: {
-    /** The chat it switches; null on the new-chat screen. */
-    sessionId: string | null;
-    disabled?: boolean;
-    compact?: boolean;
-}) {
+/** The plus menu's Research switch: while on, each message is sent as a `/research` turn. */
+export function useResearchItem(sessionId: string | null, disabled?: boolean): AddItem {
     const t = useT();
     const on = useResearchMode(sessionId);
     const setResearch = useChatStore((s) => s.setResearch);
-    const setOn = (value: boolean) => setResearch(sessionId, value);
     // Read ahead, so a `/<skill>` command rarely waits at send; a failure here is reported by that send.
     useEffect(() => {
         if (!on) return;
@@ -56,18 +47,36 @@ export function ResearchChip({ sessionId, disabled, compact = false }: {
             (e: unknown) => log.chat.warn('Research mode could not read the installed skills; a /<name> message will ask again', e),
         );
     }, [on]);
+    return {
+        key: 'research', Icon: Telescope, label: t('composer.research'), note: t('composer.researchNote'),
+        title: on ? t('composer.researchOnTitle') : t('composer.researchOffTitle'),
+        pressed: on, disabled, onPick: () => setResearch(sessionId, !on),
+    };
+}
+
+/** Beside the plus while research mode is on; a click turns it off. */
+export function ResearchChip({ sessionId, disabled }: {
+    /** The chat it switches; null on the new-chat screen. */
+    sessionId: string | null;
+    disabled?: boolean;
+}) {
+    const t = useT();
+    const on = useResearchMode(sessionId);
+    const setResearch = useChatStore((s) => s.setResearch);
+    if (!on) return null;
     return (
         <button
             type="button"
-            className={`composer-chip composer-chip-research${on ? ' is-on' : ''}`}
-            onClick={() => setOn(!on)}
+            className="composer-chip composer-chip-research is-on"
+            onClick={() => setResearch(sessionId, false)}
             disabled={disabled}
-            aria-pressed={on}
+            aria-pressed={true}
             aria-label={t('composer.research')}
-            title={on ? t('composer.researchOnTitle') : t('composer.researchOffTitle')}
+            title={t('composer.researchOnTitle')}
         >
             <Telescope size={13} aria-hidden="true" />
-            {!compact && <span className="composer-chip-label" dir="auto">{t('composer.research')}</span>}
+            <span className="composer-chip-label" dir="auto">{t('composer.research')}</span>
+            <X size={12} aria-hidden="true" />
         </button>
     );
 }

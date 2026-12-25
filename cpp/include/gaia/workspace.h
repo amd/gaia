@@ -19,6 +19,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gaia/export.h"
@@ -35,6 +36,13 @@ GAIA_API std::string resolveWriteTarget(const std::string& path);
 /// interpreter: `bin`, or on Windows `Scripts` (any case).
 GAIA_API bool isVenvScriptsFolder(const std::string& name);
 
+/// Why `command`, run in `cwd` ("" = the current folder), would take in a credential file
+/// many files at a time; "" when it wouldn't. Refuses a wildcard that matches a credential
+/// file and a search down a folder that holds one (grep -r, rg, find -exec), as well as one
+/// too large to check or aimed at a folder written as a shell expansion ($HOME, ${X},
+/// $(pwd), %USERPROFILE%). No approval lifts this refusal.
+GAIA_API std::string shellFolderWideCredentialRefusal(const std::string& command, const std::string& cwd);
+
 /// Private, user-owned scratch directory (`gaia-scratch-<12-hex>`) inside the
 /// OS temp directory, stable for `(current user, anchor)`. Created with 0700
 /// permissions on POSIX and verified not to be a symlink and to be owned by
@@ -46,7 +54,9 @@ GAIA_API std::string stableScratchDir(const std::string& anchor);
 /// stableScratchDir() for @p anchor, counted as held by one more agent in this
 /// process: chats sharing a project share the folder, so it is removed only
 /// when the last of them lets go (releaseScratchDir). The first call in a
-/// process also removes this user's scratch folders untouched for a day.
+/// process also starts a thread that removes this user's scratch folders
+/// untouched for a day, then keeps the ones held here marked as in use. The
+/// caller never waits for it.
 GAIA_API std::string acquireScratchDir(const std::string& anchor);
 
 /// Gives back one hold on @p dir; when no agent in this process holds it any
@@ -54,14 +64,34 @@ GAIA_API std::string acquireScratchDir(const std::string& anchor);
 /// `gaia-scratch-*`.
 GAIA_API bool releaseScratchDir(const std::string& dir);
 
+/// Gives back every hold in this process and deletes the folders: for a
+/// process about to end without destroying its agents (std::_Exit).
+GAIA_API void releaseAllScratchDirs();
+
 /// Re-creates @p dir as a private folder if something deleted it (another
 /// GAIA process on the same project, a temp cleaner); true when it had to.
 /// Throws std::runtime_error when it can't be re-created.
 GAIA_API bool ensureScratchDir(const std::string& dir);
 
+/// What one clean-up of stale scratch folders did.
+struct ScratchSweep {
+    int opened = 0;          ///< folders whose contents were read
+    int removed = 0;         ///< folders deleted
+    std::thread::id thread;  ///< the thread that did it
+};
+
 /// Removes this user's `gaia-scratch-*` folders in temp that nothing changed
-/// for @p staleAfter and this process doesn't hold; how many went.
-GAIA_API int sweepStaleScratchDirs(std::chrono::seconds staleAfter);
+/// for @p staleAfter and this process doesn't hold. A folder whose own time is
+/// recent is never opened. Links are neither followed nor removed.
+GAIA_API ScratchSweep sweepStaleScratchDirs(std::chrono::seconds staleAfter);
+
+/// Marks every scratch folder this process holds as in use, so another
+/// process's clean-up keeps it. Done hourly once acquireScratchDir() was called.
+GAIA_API void touchHeldScratchDirs();
+
+/// Waits for the clean-up acquireScratchDir() started and says what it did; the
+/// next acquireScratchDir() starts another. For tests.
+GAIA_API ScratchSweep waitForScratchSweep();
 
 class GAIA_API Workspace {
 public:

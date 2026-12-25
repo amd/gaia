@@ -8,7 +8,7 @@ import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -55,6 +55,16 @@ class ArtifactContent(BaseModel):
     read_only_reason: Optional[str] = Field(
         None, description="'encoding' or 'hard_link' when the pane may not save it."
     )
+
+
+class ArtifactPreview(BaseModel):
+    path: str
+    status: str = Field(..., description="'ok', or why there is no text.")
+    text: str = Field("", description="The file's first lines.")
+
+
+class ArtifactPreviews(BaseModel):
+    items: List[ArtifactPreview]
 
 
 class ArtifactSave(BaseModel):
@@ -120,6 +130,26 @@ async def read_artifact(session_id: str, path: str, db: ChatDatabase = Depends(g
         path,
         failure="Could not open this document",
     )
+
+
+@router.get(
+    "/api/sessions/{session_id}/artifacts/previews", response_model=ArtifactPreviews
+)
+async def preview_artifacts(
+    session_id: str,
+    path: List[str] = Query(...),
+    db: ChatDatabase = Depends(get_db),
+):
+    """The first lines of several of the chat's documents."""
+    require_session(db, session_id)
+    items = await _run(
+        artifacts.preview_artifacts,
+        db,
+        session_id,
+        path,
+        failure="Could not read these documents",
+    )
+    return {"items": items}
 
 
 @router.put(

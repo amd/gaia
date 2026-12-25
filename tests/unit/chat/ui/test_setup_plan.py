@@ -1132,7 +1132,7 @@ def image_box(flm_box, monkeypatch):
 
 
 def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
-    """Settings > Image creation offers them, so Manage downloads must list them."""
+    """Settings > Models > Image creation offers them, so Manage downloads must list them."""
     catalog = sp.build_plan()["catalog"]
     for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
         row = next(e for e in catalog if e["id"] == model_id)
@@ -2001,7 +2001,7 @@ def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
 
 
 def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
-    """A model Lemonade labels vision is described as such, never used for images."""
+    """A model Lemonade labels vision is not auto-trusted, but can be chosen."""
     fake = flm_box()
     listed = fake.list_models
 
@@ -2017,6 +2017,83 @@ def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
     flm = _entry(plan, FLM)
     assert flm["vision_label"] is True and flm["reads_images"] is False
     assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["vision_label"] is False
+
+
+def test_user_can_choose_untested_vision_labeled_model(running, config_file):
+    """A downloaded model Lemonade labels vision can be chosen for images only with
+    untested backends on."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model, vision_reader
+
+    custom = "My-Custom-VLM-GGUF"
+    fake = running(BIG_GPU)
+    listed = fake.list_models
+
+    def with_custom(show_all=False):
+        data = listed(show_all)["data"]
+        data.append(
+            {
+                "id": custom,
+                "downloaded": True,
+                "recipe": "llamacpp",
+                "labels": ["chat", "vision"],
+                "size": 5.0,
+            }
+        )
+        return {"data": data}
+
+    fake.list_models = with_custom
+    plan = sp.build_plan()
+    entry = _entry(plan, custom)
+    assert entry["vision_label"] is True
+    assert entry["reads_images"] is False
+    assert plan["vision_model"] is None
+
+    # Untested backends off: the untested model is refused.
+    with pytest.raises(sp.UnknownModel):
+        sp.choose_vision_model(custom)
+
+    # Untested backends on: choosing it succeeds and saves vision_model.
+    saved = json.loads(config_file.read_text()) if config_file.exists() else {}
+    config_file.write_text(json.dumps({**saved, "experimental_backends": True}))
+    sp.choose_vision_model(custom)
+    assert sp.build_plan()["vision_model"] == custom
+    assert resolve_default_vision_model(custom) == custom
+    assert vision_reader(custom, fake) == (custom, None)
+
+    # A model without reads_images, vision role, or vision_label is still rejected.
+    with pytest.raises(sp.UnknownModel):
+        sp.choose_vision_model(DEFAULT_EMBEDDING_MODEL)
+
+
+def test_npu_chat_honors_explicit_self_vision_model_only(flm_box, config_file):
+    """On NPU, an untested vision-labeled chat model works when explicitly chosen,
+    while a different second model still never loads beside the NPU chat model."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model
+
+    fake = flm_box()
+    listed = fake.list_models
+
+    def with_vision_label(show_all=False):
+        data = listed(show_all)["data"]
+        for e in data:
+            if e["id"] == FLM:
+                e["labels"] = ["chat", "vision"]
+        return {"data": data}
+
+    fake.list_models = with_vision_label
+    saved = json.loads(config_file.read_text()) if config_file.exists() else {}
+    config_file.write_text(json.dumps({**saved, "experimental_backends": True}))
+
+    # Default (nothing chosen): untested NPU model is not auto-trusted.
+    assert resolve_default_vision_model(FLM) is None
+
+    # Explicitly choosing the NPU chat model itself is honored.
+    sp.choose_vision_model(FLM)
+    assert resolve_default_vision_model(FLM) == FLM
+
+    # Explicitly choosing a different GPU model still does not load beside NPU chat.
+    sp.choose_vision_model(DEFAULT_MODEL_NAME)
+    assert resolve_default_vision_model(FLM) is None
 
 
 def test_a_downloaded_large_model_needs_no_free_disk(running):
@@ -2036,3 +2113,36 @@ def test_an_undownloaded_large_model_still_needs_free_disk(running):
     assert plan["recommended_model"] != LARGE_DEFAULT_MODEL_NAME
     options = {o["id"]: o for o in plan["options"]}
     assert "disk" in options[LARGE_DEFAULT_MODEL_NAME]["reason"]
+
+
+class _CountedLemonade(_FakeLemonade):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.asked = []
+
+    def health_check(self):
+        self.asked.append("health")
+        return super().health_check()
+
+    def get_system_info(self, timeout=None):
+        self.asked.append("system-info")
+        return super().get_system_info(timeout)
+
+    def list_models(self, show_all=False):
+        self.asked.append(f"models {show_all}")
+        return super().list_models(show_all)
+
+
+def test_a_plan_asks_the_server_for_each_thing_once(monkeypatch):
+    """A busy server takes seconds per answer, and every read delays the page."""
+    fake = _CountedLemonade(BIG_GPU, downloaded=[LARGE_DEFAULT_MODEL_NAME])
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+
+    plan = sp.build_plan(skip_chat_model=False)
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    assert sorted(fake.asked) == ["health", "models True", "system-info"]
+
+    # The next plan reads again: a download may have finished in between.
+    fake.downloaded.add(DEFAULT_MODEL_NAME)
+    again = {m["id"]: m["downloaded"] for m in sp.build_plan()["catalog"]}
+    assert again[DEFAULT_MODEL_NAME] is True

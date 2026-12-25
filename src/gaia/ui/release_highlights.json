@@ -1,6 +1,23 @@
 {
   "releases": [
     {
+      "version": "0.28.2",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.2",
+      "new": [
+        "The desktop app is redesigned",
+        "Settings has eight pages",
+        "First-run setup shows one idea per screen",
+        "New desktop chats start in Auto",
+        "Undo and review file changes on Fast and light"
+      ],
+      "fixed": [
+        "An edited document is read again",
+        "Printing a sign-in always asks",
+        "The context cap holds during a long task on a cloud model"
+      ],
+      "more": 28
+    },
+    {
       "version": "0.28.1",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.1",
       "new": [
@@ -148,23 +165,6 @@
         "A local model keeps its context window after another model evicts it"
       ],
       "more": 18
-    },
-    {
-      "version": "0.25.2",
-      "url": "https://amd-gaia.ai/docs/releases/v0.25.2",
-      "new": [
-        "The Agent UI and the terminal UI tell you when an update is out",
-        "The Agent UI streams GAIA's work as a live timeline",
-        "GAIA chats show what fills the context window",
-        "Start a new chat in a folder you pick",
-        "Settings > Skills groups skills by where they came from"
-      ],
-      "fixed": [
-        "gaia init installs the GAIA agent even when Lemonade or model setup fails",
-        "An update replaces a running agent and restarts it",
-        "gaia init replaces a release candidate's agent build with the published one"
-      ],
-      "more": 40
     }
   ]
 }

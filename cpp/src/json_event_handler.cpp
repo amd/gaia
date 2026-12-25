@@ -64,6 +64,7 @@ struct JsonEventOutputHandler::State {
     std::function<std::string(const std::string&)> shellNote;
     std::function<std::string(const std::string&)> toolNote;
     std::function<ToolConfirmResult(const std::string&, const json&, const std::function<ToolConfirmResult()>&)> policy;
+    std::function<std::optional<std::string>(const std::string&)> grantOffer;
     std::function<void(const json&)> sink;
 
     std::mutex outMutex;
@@ -149,7 +150,10 @@ struct JsonEventOutputHandler::State {
         const bool chained = info && isShellTool(tool) && scope.rfind("cmd:", 0) != 0 &&
                              judgeShellCommand(argOf(args, "command"), "", {}, nullptr).compound;
         // A note's grant could not cover what a later call carries, so "always" isn't offered.
-        const std::string key = info && !chained && riskNote.empty() ? grantKeyOf(*info, args) : "";
+        const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
+        const std::string key = offered                                   ? *offered
+                                : info && !chained && riskNote.empty()    ? grantKeyOf(*info, args)
+                                                                          : "";
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
@@ -278,6 +282,7 @@ JsonEventOutputHandler::JsonEventOutputHandler(JsonEventOptions options)
     state_->timeout = options_.confirmTimeout;
     state_->shellNote = options_.shellNote;
     state_->toolNote = options_.toolNote;
+    state_->grantOffer = options_.grantOffer;
     state_->policy = options_.confirmPolicy;
     state_->sink = options_.sink;
 }
@@ -389,6 +394,11 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     }
     flushTokens();
     resetStream();
+    // The text already streamed stands: a `final` would replace it with the reason it ends there.
+    if (status == "error" && result.contains("reply_cut")) {
+        emit({{"type", "error"}, {"detail", answer}});
+        return;
+    }
     if (status == "error" && answer.rfind(kLlmFailure, 0) == 0) {
         std::string baseUrl;
         {
@@ -602,10 +612,11 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         if (data.is_object() && data.contains("status") && data["status"].is_string()) {
             status = data["status"].get<std::string>();
         }
+        const auto commandFailure = shellCommandFailure(currentTool_, data);
         json event = {
             {"type", "tool_result"},
             {"title", currentTool_},
-            {"success", status != "error" && status != "denied"}
+            {"success", status != "error" && status != "denied" && !commandFailure}
         };
 
         // Include command_output if the tool result has stdout/stderr.
@@ -620,6 +631,8 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
         // Summary: prefer error message, then a short description.
         if (data.contains("error")) {
             event["summary"] = data["error"];
+        } else if (commandFailure) {
+            event["summary"] = *commandFailure;
         } else if (data.contains("stdout") && data["stdout"].is_string()) {
             const auto& out = data["stdout"].get_ref<const std::string&>();
             event["summary"] = out.size() > 200 ? out.substr(0, 200) + "..." : out;
@@ -645,6 +658,11 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
 }
 
+void JsonEventOutputHandler::printToolOutput(const std::vector<std::string>& lines) {
+    if (!stdio() || lines.empty()) return;
+    emit({{"type", "status"}, {"phase", "command_output"}, {"message", lines.back()}, {"lines", lines}});
+}
+
 void JsonEventOutputHandler::printHistoryCut(const std::string& message, int turns, long tokens, bool lost) {
     if (!stdio()) {
         OutputHandler::printHistoryCut(message, turns, tokens, lost);
@@ -658,6 +676,17 @@ void JsonEventOutputHandler::printReasoningProgress(size_t words) {
     if (!stdio()) return;
     emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
           {"message", "Reasoning - " + std::to_string(words) + " words so far"}});
+}
+
+void JsonEventOutputHandler::printReasoningDelta(const std::string& piece) {
+    std::lock_guard<std::mutex> lock(streamMutex_);
+    emitReasoningLocked(piece);
+}
+
+void JsonEventOutputHandler::emitReasoningLocked(const std::string& piece) {
+    if (!stdio() || !options_.reasoningDeltas || piece.empty()) return;
+    flushTokensLocked();  // answer text the model wrote before this thought goes first
+    emit({{"type", "reasoning"}, {"delta", piece}});
 }
 
 // ---------------------------------------------------------------------------
@@ -676,6 +705,13 @@ void JsonEventOutputHandler::printWarning(const std::string& message) {
     emit({{"type", "status"},
           {"status", "warning"},
           {"message", message}});
+}
+
+void JsonEventOutputHandler::printKeyedWarning(const std::string& message, const std::string& key,
+                                               const json& params) {
+    if (!stdio()) return printWarning(message);
+    flushTokens();
+    emit({{"type", "status"}, {"message", message}, {"level", "warning"}, {"key", key}, {"params", params}});
 }
 
 void JsonEventOutputHandler::printInfo(const std::string& message) {
@@ -740,7 +776,13 @@ void JsonEventOutputHandler::printStreamToken(const std::string& token) {
     // Reasoning stays out of the answer. A tag may be split across tokens, so a possible
     // tag prefix is held back.
     // One event per token fills a pipe faster than a UI draws it, so tokens go in small batches.
-    pending_ += detail::splitThinkTags(token, inThink_, held_).outside;
+    for (const auto& [inside, piece] : detail::splitThinkTags(token, inThink_, held_).pieces) {
+        if (inside) {
+            emitReasoningLocked(piece);
+        } else {
+            pending_ += piece;
+        }
+    }
     if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokensLocked();
 }
 

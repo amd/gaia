@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Model provider's run-mode cards: Local, AMD LLM Gateway and Cloud, what serves each capability, customize and reset. */
+/** Settings › Models › Model provider's run-mode cards: Local, AMD LLM Gateway and Cloud, what serves each capability, customize and reset. */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +52,11 @@ beforeEach(() => {
     mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
 });
 
-const card = async (name: 'Local' | 'AMD LLM Gateway' | 'Cloud') => screen.findByRole('region', { name: new RegExp(`^${name}`) });
+const card = async (name: 'Local' | 'AMD LLM Gateway' | 'Cloud') => {
+    const region = await screen.findByRole('region', { name: new RegExp(`^${name}`) });
+    await waitFor(() => expect(region).not.toHaveAttribute('aria-busy'));
+    return region;
+};
 
 describe('RunModeSettings', () => {
     it('shows Local and Cloud, marks the one in use, and says what serves each capability', async () => {
@@ -297,7 +301,7 @@ describe('RunModeSettings', () => {
             expect(within(section).queryByText(/Whisper/i)).not.toBeInTheDocument();
             expect(within(section).queryByText(/EmbeddingGemma/i)).not.toBeInTheDocument();
             expect(within(section).getAllByText('Not available on Fast and light')).toHaveLength(1);
-            expect(within(section).getByText('This PC · Word search (no search model)')).toBeInTheDocument();
+            expect(within(section).getByText('This PC · Word search in Fast and light chats (the search model serves Full-featured and the document library)')).toBeInTheDocument();
         }
     });
     it('offers image creation on Fast and light, which makes pictures too', async () => {

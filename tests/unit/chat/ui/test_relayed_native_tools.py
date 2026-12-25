@@ -212,7 +212,7 @@ class TestActivityLines:
         )
 
         assert handler.events[0]["tool"] == "run_shell_command"
-        assert handler.events[0]["narration"] == "Running command: pytest -q"
+        assert handler.events[0]["narration"] == "Running tests"
         assert handler.events[-1]["summary"] == "3 passed"
         assert handler.events[-1]["success"] is True
 
@@ -387,6 +387,91 @@ class TestActivityLines:
         assert result["summary"] == "Declined by user"
         assert "bash_execute" not in result["summary"]
 
+    @pytest.mark.parametrize(
+        "tool", ["bash_execute", "remember", "install_cli", "mcp_notes_add"]
+    )
+    def test_the_users_no_reads_the_same_for_every_gaiacpp_tool(self, tool):
+        """The refusal as gaiacpp's tool registry words it, for the model to read."""
+        handler = _relay(
+            {"type": "tool_call", "tool": tool, "args": {}},
+            {
+                "type": "tool_result",
+                "tool": tool,
+                "data": {
+                    "status": "denied",
+                    "error": "This action was declined by the user, so it did not run.",
+                    "hint": "Do not try it again another way.",
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["success"] is False
+        assert result["data"]["status"] == "denied"
+        assert result["summary"] == "Declined by user"
+
+    @pytest.mark.parametrize(
+        "why", [{"timed_out": True}, {"denied_by": "policy"}], ids=["timeout", "policy"]
+    )
+    @pytest.mark.parametrize("tool", ["bash_execute", "remember"])
+    def test_a_refusal_nobody_made_is_not_called_the_users_no(self, tool, why):
+        handler = _relay(
+            {"type": "tool_call", "tool": tool, "args": {}},
+            {
+                "type": "tool_result",
+                "tool": tool,
+                "data": {"status": "denied", "error": "Not run.", **why},
+            },
+        )
+        assert "Declined by user" not in handler.events[-1]["summary"]
+
+    def test_a_gaiacpp_call_whose_prompt_nobody_answered_is_a_timeout(self):
+        """The result as gaiacpp's tool registry sends it: an error, not a denial."""
+        from gaia.ui._chat_helpers import _denial
+
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": "file_write",
+                "args": {"path": "tip.py", "content": "x"},
+            },
+            {
+                "type": "tool_result",
+                "tool": "file_write",
+                "data": {
+                    "status": "error",
+                    "not_executed": True,
+                    "error": "Tool 'file_write' was not run: it needs approval "
+                    "and nobody could give it.",
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["success"] is False
+        assert _denial(result) == "timedOut"
+        assert result["summary"] == "Timed out with no answer. Nothing ran."
+
+    def test_a_gaiacpp_call_that_ran_and_failed_stays_a_failure(self):
+        from gaia.ui._chat_helpers import _denial
+
+        handler = _relay(
+            {"type": "tool_call", "tool": "file_write", "args": {"path": "tip.py"}},
+            {
+                "type": "tool_result",
+                "tool": "file_write",
+                "data": {"status": "error", "error": "Disk full"},
+            },
+        )
+        assert _denial(handler.events[-1]) is None
+
+    def test_a_keyed_warning_keeps_its_level_key_and_params(self):
+        wire = _FIXTURE.parent / "stdio" / "gaia_stdio_wire.json"
+        sent = json.loads(wire.read_text(encoding="utf-8"))["samples"]["keyed_warning"]
+        shown = _relay(sent).events[-1]
+        assert shown["status"] == "warning"
+        assert {k: shown[k] for k in ("message", "key", "params")} == {
+            k: sent[k] for k in ("message", "key", "params")
+        }
+
     def test_an_already_declined_gaiacpp_call_stays_denied_without_raw_tool_name(self):
         handler = _relay(
             {
@@ -550,6 +635,9 @@ class TestEveryGaiacppToolHasWords:
             "git_diff",
             "git_log",
             "git_show",
+            "browser_open",
+            "browser_snapshot",
+            "browser_wait_for_login",
         }
         unmarked = [
             tool
@@ -835,6 +923,45 @@ def test_web_search_relays_as_search_web_with_plain_summary_and_errors():
     assert "didn't search the web" in offline_summary
 
 
+def test_browser_wait_for_login_relays_detail_and_bare_label():
+    with_reason = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {"reason": "Sign in to GitHub"},
+        }
+    )
+    assert with_reason.events[0]["detail"] == "Waiting for sign-in in browser"
+    assert (
+        with_reason.events[0]["narration"]
+        == "Waiting for sign-in in browser: Sign in to GitHub"
+    )
+
+    with_url = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {
+                "url": "https://github.com/login",
+                "reason": "Sign in to GitHub",
+            },
+        }
+    )
+    assert (
+        with_url.events[0]["narration"]
+        == "Waiting for sign-in in browser: https://github.com/login"
+    )
+
+    bare = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {},
+        }
+    )
+    assert bare.events[0]["narration"] == "Waiting for sign-in in browser"
+
+
 class TestStepList:
     """gaiacpp sends a multi-step ask's step list on a status line (#10965)."""
 
@@ -861,6 +988,22 @@ class TestStepList:
         assert "file_read" not in plan["steps"][2]
         assert plan["step_narrations"] == plan["steps"]
         assert plan["current_step"] == 1
+        assert plan["stage_statuses"] == ["completed", "in_progress", "pending"]
+
+    def test_a_finished_step_list_ticks_every_stage(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [{"description": "Gather"}, {"description": "Compare"}],
+                    "current_step": 2,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["stage_statuses"] == ["completed", "completed"]
 
     def test_a_status_with_words_still_shows_them(self):
         handler = _relay(

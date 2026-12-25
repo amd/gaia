@@ -1,7 +1,7 @@
 /* Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved. */
 /* SPDX-License-Identifier: MIT */
 
-/* Model state, device and fit marks shared by the composer chip, Settings › Model
+/* Model state, device and fit marks shared by the composer chip, Settings › Models › Model provider
    and the sidebar's model status popover. */
 
 /* Anchored in a narrow chip, the menu would shrink to its min-width; grow to fit names up to max-width. */
@@ -182,7 +182,7 @@
 .model-badge.is-device {
     background: var(--accent-dim);
     color: var(--text-primary);
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .model-badge.is-rank {
@@ -196,7 +196,7 @@
     color: var(--text-secondary);
 }
 
-/* Settings › Model: adding a model from a Hugging Face link */
+/* Settings › Models › Model provider: adding a model from a Hugging Face link */
 
 .custom-model-checks {
     display: flex;
@@ -252,7 +252,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    font-weight: 500;
+    font-weight: var(--fw-text);
 }
 
 .model-status-dot {
@@ -346,5 +346,76 @@
 /* A mode's models sit under its name, set in from the edge the list starts on. */
 .run-mode-models { padding-inline-start: 14px; }
 .run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
-/* The customize button is a chip with only an icon. */
 .composer-chip.run-mode-customize { padding-inline: 6px; }
+
+.run-mode-search-wrap {
+    position: sticky;
+    inset-block-start: -4px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    padding-block: 4px 6px;
+    padding-inline: 4px;
+    margin-block: -4px 2px;
+    margin-inline: -4px;
+    background: var(--bg-card);
+    border-block-end: 1px solid var(--border-light);
+}
+
+.run-mode-search-icon {
+    position: absolute;
+    inset-inline-start: 12px;
+    color: var(--text-muted);
+    pointer-events: none;
+}
+
+.run-mode-search {
+    width: 100%;
+    height: 28px;
+    padding-block: 0;
+    padding-inline: 28px 8px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: var(--fs-label);
+    outline: none;
+}
+
+.run-mode-search:focus {
+    border-color: var(--accent);
+}
+
+.run-mode-search::placeholder {
+    color: var(--text-muted);
+}
+
+.popover-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.popover-heading-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 22px;
+    block-size: 22px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.popover-heading-action:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.popover-heading-action:disabled {
+    opacity: 0.5;
+    cursor: default;
+}

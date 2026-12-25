@@ -136,7 +136,7 @@ describe('durations', () => {
         expect(found(text)).toEqual(expected);
     });
 
-    it.each([[900, '15:00'], [45, '0:45'], [4800, '1:20:00'], [0.2, '0:01']])('formatClock(%s)', (s, text) => {
+    it.each([[900, '15:00'], [45, '0:45'], [4800, '1:20:00'], [5400, '1:30:00'], [0.2, '0:01']])('formatClock(%s)', (s, text) => {
         expect(formatClock(s)).toBe(text);
     });
 

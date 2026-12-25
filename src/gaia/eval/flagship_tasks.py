@@ -1514,9 +1514,13 @@ def run_task(
                     ran.transcript[research_quality.REPORT_FILES_KEY] = files
                 result.passed, result.why = research_gate(task, ran.transcript, result)
             else:
-                result.passed, result.why = score(
-                    task, workdir, baseline, diff, ctx.config.gaia_url
-                )
+                try:
+                    result.passed, result.why = score(
+                        task, workdir, baseline, diff, ctx.config.gaia_url
+                    )
+                except gaiafix.TestsDidNotRun as exc:
+                    result.error = result.why = str(exc)
+                    result.error_kind = "unavailable"
             ctx.scrubber.write_json(task_dir / "transcript.json", ran.transcript)
             ctx.scrubber.write_text(task_dir / "workspace.diff", shown)
             if task.setup:

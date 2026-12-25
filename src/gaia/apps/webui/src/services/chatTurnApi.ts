@@ -77,13 +77,14 @@ export async function getActiveRuns(): Promise<ActiveRuns> {
 export async function confirmTool(
     sessionId: string,
     approved: boolean,
-    options: { always?: boolean; everywhere?: boolean; confirmId?: string } = {},
+    options: { always?: boolean; everywhere?: boolean; changes?: boolean; confirmId?: string } = {},
 ): Promise<{ status: string; approved: boolean; granted: string | null; everywhere?: boolean }> {
     return apiFetch('POST', '/chat/confirm-tool', {
         session_id: sessionId,
         approved,
         always: options.always ?? false,
         ...(options.always && options.everywhere ? { everywhere: true } : {}),
+        ...(options.always && options.changes ? { changes: true } : {}),
         ...(options.confirmId ? { confirm_id: options.confirmId } : {}),
     });
 }

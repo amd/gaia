@@ -766,10 +766,10 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// loads, so ask whether the cloud model can answer. A cloud default_model
 	// arrives as the sidecar's model, not cfg.Model.
 	chat := cfg.Model
-	if chat == "" && gaiaLemonade.IsCloudID(body.Model.ID) {
+	if chat == "" && isCloudChatID(body.Model.ID) {
 		chat = body.Model.ID
 	}
-	if gaiaLemonade.IsCloudID(chat) {
+	if isCloudChatID(chat) {
 		row, listed := checkCloudModel(ctx, chat, model)
 		if listed {
 			row.State = StateOK
@@ -782,7 +782,7 @@ func probeInit(ctx context.Context, t Transport, cfg Config, rep *Report) (State
 	// A cloud default_model arrives as the sidecar's model; a launch on a picked
 	// local model never uses it, so check the picked one instead. No window check:
 	// the sidecar's ctx describes the default, not the pick.
-	if cfg.Model != "" && gaiaLemonade.IsCloudID(body.Model.ID) {
+	if cfg.Model != "" && isCloudChatID(body.Model.ID) {
 		row := checkLocalModelDownloaded(ctx, body.Lemonade.BaseURL, cfg.Model, model)
 		setRow(rep, row)
 		return row.State, false
@@ -1014,7 +1014,7 @@ func firstSentence(s string) string {
 }
 
 // clip truncates to at most limit RUNES. Byte-slicing splits the multibyte
-// characters these messages are full of — `Settings → Connections`, em dashes —
+// characters these messages are full of — `Settings → Connectors`, em dashes —
 // into mojibake that no amount of trimming repairs.
 func clip(s string, limit int) string {
 	r := []rune(s)

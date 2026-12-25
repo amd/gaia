@@ -657,6 +657,8 @@ class OsMemory:
     gpus: Tuple[GpuMemoryUse, ...] = ()
     #: Windows: (GPU name, GB of its own memory in use by every program).
     windows_gpu_used: Tuple[Tuple[str, float], ...] = ()
+    #: Windows: (GPU name, GB of shared system RAM it has in use by every program).
+    windows_gpu_shared_used: Tuple[Tuple[str, float], ...] = ()
     #: Windows: what it can still hand out, graphics memory included; None elsewhere.
     commit_room_gb: Optional[float] = None
 
@@ -671,6 +673,8 @@ class FreeMemory:
     limit_gb: float
     #: Free too, but held back from ``free_gb`` for other apps.
     kept_gb: float = 0.0
+    #: Graphics memory already in use on the GPU the model loads on.
+    gpu_in_use_gb: float = 0.0
 
     @property
     def total_free_gb(self) -> float:
@@ -711,19 +715,26 @@ def _amdgpu_cards(drm: Path = Path("/sys/class/drm")) -> Tuple[GpuMemoryUse, ...
     return tuple(cards)
 
 
-def _windows_gpu_used() -> Tuple[Tuple[str, float], ...]:
-    """Each Windows GPU's memory in use; empty elsewhere."""
+def _windows_gpu_used(shared: bool = False) -> Tuple[Tuple[str, float], ...]:
+    """Each Windows GPU's own (or, with *shared*, shared) memory in use; empty
+    elsewhere."""
     if sys.platform != "win32":
         return ()
-    from gaia.llm.windows_gpu import ResourceProbeError, gpu_memory_in_use
+    from gaia.llm import windows_gpu
 
+    probe = (
+        windows_gpu.gpu_shared_memory_in_use
+        if shared
+        else windows_gpu.gpu_memory_in_use
+    )
     try:
-        return gpu_memory_in_use()
-    except (ResourceProbeError, OSError) as e:
+        return probe()
+    except (windows_gpu.ResourceProbeError, OSError) as e:
         # A VM or a Remote Desktop session has no GPU counters.
         logger.warning(
-            "Cannot read how much GPU memory is in use (%s); judging models as "
-            "if the GPU's own memory were free.",
+            "Cannot read how much %s GPU memory is in use (%s); judging models "
+            "as if it were free.",
+            "shared" if shared else "dedicated",
             e,
         )
         return ()
@@ -760,10 +771,19 @@ def _within_commit(free: FreeMemory, os_memory: OsMemory) -> FreeMemory:
     return replace(free, free_gb=usable, kept_gb=min(free.free_gb, room) - usable)
 
 
-def _windows_carve_out_used(os_memory: OsMemory, name: Any) -> float:
+def _windows_used_on(readings: Tuple[Tuple[str, float], ...], name: Any) -> float:
     """GB in use on the GPU called *name*; 0 when no reading is surely its own."""
-    used = [gb for gpu, gb in os_memory.windows_gpu_used if not name or gpu == name]
-    return used[0] if len(used) == 1 else 0.0
+    used = [gb for gpu, gb in readings if not name or gpu == name]
+    if len(used) == 1:
+        return used[0]
+    if readings:
+        logger.warning(
+            "No GPU memory reading is surely %r's (readings: %s); judging "
+            "models as if its memory were free.",
+            name,
+            ", ".join(gpu for gpu, _ in readings),
+        )
+    return 0.0
 
 
 def read_os_memory() -> OsMemory:
@@ -777,6 +797,7 @@ def read_os_memory() -> OsMemory:
         swap_free_gb=psutil.swap_memory().free / 1e9,
         gpus=_amdgpu_cards(),
         windows_gpu_used=_windows_gpu_used(),
+        windows_gpu_shared_used=_windows_gpu_used(shared=True),
         commit_room_gb=_windows_commit_room(),
     )
 
@@ -860,21 +881,30 @@ def _pool_free_memory(
             return FreeMemory(
                 carve_out + min(gtt, ram), carve_out + min(gtt, ram + swap)
             )
-        # Windows: the BIOS carve-out is outside the RAM the OS reports.
-        used = _windows_carve_out_used(os_memory, gpu.get("name"))
+        # Windows: the BIOS carve-out is outside the RAM the OS reports, and
+        # beyond it the GPU gets only its shared budget of RAM, which other
+        # programs' shared GPU memory uses up too.
+        name = gpu.get("name")
+        used = _windows_used_on(os_memory.windows_gpu_used, name)
+        shared_used = _windows_used_on(os_memory.windows_gpu_shared_used, name)
         carve_out = _num(gpu.get("vram_gb"))
         if carve_out:
-            left = max(0.0, carve_out - used)
-            return FreeMemory(left + ram, left + ram + swap)
-        carve_out = _windows_adapter_memory_gb(gpu.get("name"))
-        physical = _physical_memory_gb(info)
-        if not carve_out or physical <= 0:
-            # Unknown, like a discrete card's: judging on RAM alone would
-            # shrink or refuse a model the GPU holds.
-            return None
-        shared = _windows_shared_gb(physical, carve_out)
+            shared = _num(gpu.get("virtual_mem_gb"))
+        else:
+            carve_out = _windows_adapter_memory_gb(name)
+            physical = _physical_memory_gb(info)
+            if not carve_out or physical <= 0:
+                # Unknown, like a discrete card's: judging on RAM alone would
+                # shrink or refuse a model the GPU holds.
+                return None
+            shared = _windows_shared_gb(physical, carve_out)
         left = max(0.0, carve_out - used)
-        return FreeMemory(left + min(shared, ram), left + min(shared, ram + swap))
+        shared = max(0.0, shared - shared_used)
+        return FreeMemory(
+            left + min(shared, ram),
+            left + min(shared, ram + swap),
+            gpu_in_use_gb=used + shared_used,
+        )
     for vendor, _, gpu in entries:
         vram = _num(gpu.get("vram_gb"))
         if vendor == "AMD":
@@ -915,14 +945,24 @@ def context_for_free_memory(
 
 
 def check_free_memory(
-    size_gb: float, kv_cache_gb: float, limit_gb: float
+    size_gb: float, kv_cache_gb: float, limit_gb: float, gpu_in_use_gb: float = 0.0
 ) -> FitVerdict:
-    """Whether loading a model now leaves the machine with memory to spare."""
+    """Whether loading a model now leaves the machine with memory to spare.
+
+    *gpu_in_use_gb*, the graphics memory other programs already hold, is named
+    in the refusal so the user knows what to close.
+    """
     need = required_memory_gb(size_gb, kv_cache_gb)
     if need > limit_gb:
+        held = (
+            f" ({gpu_in_use_gb:.1f} GB of graphics memory is already in use by "
+            "other programs)"
+            if gpu_in_use_gb >= 1.0
+            else ""
+        )
         return FitVerdict(
             False,
             f"it needs about {need:.1f} GB and only {max(limit_gb, 0.0):.1f} GB "
-            "is free",
+            f"is free{held}",
         )
     return FitVerdict(True)

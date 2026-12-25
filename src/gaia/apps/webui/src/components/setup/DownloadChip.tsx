@@ -11,7 +11,7 @@ import './setup.css';
 /**
  * "Downloading 2 of 3 · 38%" in the app chrome while models download, whether
  * setup or Settings started them, so the user can keep chatting and still see
- * it; a click opens Settings > Model, where the downloads can be cancelled or
+ * it; a click opens Settings > Models > Model provider, where the downloads can be cancelled or
  * resumed.
  */
 export function DownloadChip({ placement = 'sidebar' }: { placement?: 'sidebar' | 'main' }) {

@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings > Phones and tablets: the pairing code never outlives its window, and the section stays hidden while pairing is off. */
+/** Settings > Connectors > Phones and tablets: the pairing code never outlives its window, and the section stays hidden while pairing is off. */
 
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

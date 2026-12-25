@@ -144,3 +144,49 @@ def test_successful_stream_is_unchanged(mocker):
     assert '"finish_reason": "stop"' in body
     assert '"error"' not in body
     assert not agent.console.cancelled.is_set()
+
+
+def _stream_events(mocker, agent):
+    mocker.patch.object(openai_server.registry, "get_agent", return_value=agent)
+    body = asyncio.run(_run_asgi(disconnect_after_first_chunk=False))
+    lines = [line[len("data: ") :] for line in body.split("\n") if line]
+    assert lines[-1] == "[DONE]", body
+    return [json.loads(line) for line in lines[:-1]]
+
+
+def _text(event):
+    return event["choices"][0]["delta"].get("content")
+
+
+def test_an_unreachable_model_is_explained_in_the_stream(mocker):
+    agent = _probe_agent()
+    mocker.patch.object(
+        agent.chat.llm_client, "chat", side_effect=ConnectionError("model is down")
+    )
+
+    events = _stream_events(mocker, agent)
+
+    answers = [e for e in events if e.get("gaia_event") == "final_answer"]
+    assert len(answers) == 1, events
+    assert "model is down" in _text(answers[0])
+
+
+def test_each_content_chunk_names_its_event(mocker):
+    agent = _probe_agent()
+    agent.chat.llm_client.chat = lambda *a, **k: "Your Plan B is fine"
+
+    events = _stream_events(mocker, agent)
+
+    by_event = {e["gaia_event"]: _text(e) for e in events if _text(e)}
+    assert by_event["processing_start"] == "Processing request...\n"
+    assert by_event["final_answer"] == "Your Plan B is fine\n"
+    # The OpenAI fields stay as they were.
+    for event in events:
+        assert set(event) - {"gaia_event"} == {
+            "id",
+            "object",
+            "created",
+            "model",
+            "choices",
+        }
+        assert set(event["choices"][0]) == {"index", "delta", "finish_reason"}

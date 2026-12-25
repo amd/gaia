@@ -196,6 +196,28 @@ TEST(JsonEventHandlerTest, ToolResultError) {
     EXPECT_EQ(result["summary"], "command not found");
 }
 
+TEST(JsonEventHandlerTest, AShellCommandThatFailedIsAFailedToolResult) {
+    JsonEventOutputHandler handler;
+    CoutCapture cap;
+
+    handler.printToolUsage("bash_execute");
+    handler.prettyPrintJson({{"exit_code", 7}, {"timed_out", false}, {"stdout", "partial"}, {"stderr", "boom"}},
+                            "Tool Result");
+    handler.prettyPrintJson({{"exit_code", -1}, {"timed_out", true}, {"stdout", ""}, {"stderr", ""}}, "Tool Result");
+    handler.prettyPrintJson({{"exit_code", 1}, {"timed_out", false}, {"stdout", ""},
+                             {"expected_exit", "grep exits 1 when nothing matches"}},
+                            "Tool Result");
+
+    auto events = cap.lines();
+    ASSERT_EQ(events.size(), 4);
+    EXPECT_EQ(events[1]["success"], false);
+    EXPECT_EQ(events[1]["summary"], "the command exited with code 7");
+    EXPECT_EQ(events[1]["command_output"]["stderr"], "boom") << "the output still goes with it";
+    EXPECT_EQ(events[2]["success"], false);
+    EXPECT_EQ(events[2]["summary"], "the command was stopped at its time limit");
+    EXPECT_EQ(events[3]["success"], true) << "grep finding nothing is its answer";
+}
+
 TEST(JsonEventHandlerTest, OddToolResultsDoNotThrow) {
     JsonEventOutputHandler handler;
     CoutCapture cap;
@@ -597,6 +619,12 @@ void expectStdioContract(const std::vector<std::string>& lines) {
     }
 }
 
+// The event for a warning the apps show in the reader's language, as every reader of the wire expects it.
+json keyedWarningSample() {
+    std::ifstream in(std::string(GAIA_REPO_FIXTURES_DIR) + "/stdio/gaia_stdio_wire.json");
+    return json::parse(in)["samples"]["keyed_warning"];
+}
+
 std::string reply(const json& message) {
     return json{{"choices", json::array({{{"message", message}}})},
                 {"usage", {{"prompt_tokens", 100}, {"completion_tokens", 7}, {"total_tokens", 107}}}}
@@ -720,6 +748,20 @@ TEST(JsonEventStdio, ToolCallResultPreviewAndFinalFollowTheContract) {
                              {"tools_used", 1}}}}));
 }
 
+TEST(JsonEventStdio, AKeyedWarningCarriesItsLevelKeyAndParams) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json want = keyedWarningSample();
+    h.printStreamToken("Before it.");
+    static_cast<OutputHandler&>(h).printKeyedWarning(want["message"], want["key"], want["params"]);
+    const auto ev = sink.events();
+    ASSERT_EQ(ev.size(), 2u) << json(sink.lines()).dump();
+    EXPECT_EQ(ev[0]["type"], "token") << "text already said comes first";
+    EXPECT_EQ(ev[1], want);
+    expectStdioContract(sink.lines());
+}
+
 TEST(JsonEventStdio, FinalReportsClearedToolResultsOnlyWhenSomeWereCleared) {
     LineSink sink;
     std::ostream out(&sink);
@@ -768,6 +810,59 @@ TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
     }
     EXPECT_EQ(said, "Hello <b> world");
     expectStdioContract(sink.lines());
+}
+
+TEST(JsonEventStdio, ReasoningIsSentOnlyToAnEmbedderThatAsksAndInOrder) {
+    {
+        LineSink sink;
+        std::ostream out(&sink);
+        JsonEventOutputHandler h(stdioOptions(out));
+        h.printReasoningDelta("plain");
+        h.printStreamToken("<think>tagged</think>Hi");
+        h.printStreamEnd();
+        for (const auto& e : sink.events()) EXPECT_NE(e["type"], "reasoning") << "off by default";
+        expectStdioContract(sink.lines());
+    }
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions o = stdioOptions(out);
+    o.reasoningDeltas = true;
+    JsonEventOutputHandler h(o);
+    h.printStreamToken("Before. ");
+    h.printReasoningDelta("plain");
+    h.printReasoningDelta("");
+    for (const char* t : {"<thi", "nk>tag", "ged</th", "ink>After."}) h.printStreamToken(t);
+    h.printStreamEnd();
+    std::vector<std::string> said;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "reasoning") said.push_back("thought:" + e["delta"].get<std::string>());
+        if (e["type"] == "token") said.push_back("answer:" + e["delta"].get<std::string>());
+    }
+    std::string joined;
+    for (const auto& s : said) joined += s + "|";
+    EXPECT_EQ(joined.find("answer:Before. |thought:plain|"), 0u) << joined;
+    EXPECT_NE(joined.find("thought:tag"), std::string::npos) << joined;
+    EXPECT_EQ(joined.find("<"), std::string::npos) << "no tag leaks into either: " << joined;
+    std::string answer;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "token") answer += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(answer, "Before. After.");
+
+    // One token that ends the thought and starts the answer keeps that order.
+    LineSink one;
+    std::ostream oneOut(&one);
+    JsonEventOptions oo = stdioOptions(oneOut);
+    oo.reasoningDeltas = true;
+    JsonEventOutputHandler oneH(oo);
+    oneH.printStreamToken("<think>");
+    oneH.printStreamToken("plan</think>Answer");
+    oneH.printStreamEnd();
+    std::string order;
+    for (const auto& e : one.events()) {
+        if (e["type"] == "reasoning" || e["type"] == "token") order += e["type"].get<std::string>() + ":" + e["delta"].get<std::string>() + "|";
+    }
+    EXPECT_EQ(order, "reasoning:plan|token:Answer|");
 }
 
 // The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.
@@ -833,6 +928,22 @@ TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     EXPECT_EQ(ev[5], json({{"type", "final"}, {"answer", ""}}));
     EXPECT_EQ(ev[6], json({{"type", "error"}, {"detail", "it threw"}}));
     EXPECT_THROW(h.emitRunResult("not an object"), std::invalid_argument);
+}
+
+// A `final` replaces the streamed text in the terminal UI; an `error` leaves it on screen.
+TEST(JsonEventHandlerTest, AReplyCutOffPartWayKeepsItsTextAndEndsInAPlainError) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const std::string note = "The model server stopped before it finished this answer. "
+                             "What was already written is kept above. Send your message again.";
+    h.printStreamToken("Once upon a time");
+    h.emitRunResult({{"status", "error"}, {"result", note}, {"reply_cut", {{"text", "Once upon a time"}, {"detail", "POST failed"}}}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0], json({{"type", "token"}, {"delta", "Once upon a time"}}));
+    EXPECT_EQ(ev[1], json({{"type", "error"}, {"detail", note}}));
 }
 
 // The terminal UI keeps a line in the chat only when it carries history_cut.

@@ -129,6 +129,21 @@ describe('system status poll', () => {
         expect(mocked.getSystemStatus.mock.calls.length).toBeLessThanOrEqual(5);
     });
 
+    it('learns GAIA is ready when its window loads hidden', async () => {
+        fakeTimers();
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+        try {
+            useChatStore.setState({ awaitingStatus: true });
+            render(<App />);
+            await advance(60_000);
+            expect(useChatStore.getState().awaitingStatus).toBe(false);
+            // One look, not a poll nobody can see.
+            expect(mocked.getSystemStatus).toHaveBeenCalledTimes(1);
+        } finally {
+            visibility.mockRestore();
+        }
+    });
+
     it('backs off while the model server is slow to answer', async () => {
         fakeTimers();
         mocked.getSystemStatus.mockResolvedValue(BUSY as never);

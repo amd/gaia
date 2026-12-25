@@ -152,6 +152,13 @@ public:
         sseQueue_.push_back(kSsePacedTag + std::to_string(intervalMs) + "\n" + rawSse);
     }
 
+    /// Serve `rawSse`, then drop the connection before the reply is complete, as a server that is
+    /// killed mid-reply does.
+    void pushDroppedSseStream(const std::string& rawSse) {
+        std::lock_guard<std::mutex> lk(mu_);
+        sseQueue_.push_back(kSseDroppedTag + rawSse);
+    }
+
     /// Answer the next streamed request with an HTTP error instead of a stream.
     void pushSseError(const std::string& body, int status) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -191,6 +198,12 @@ public:
         health_ = body;
     }
 
+    /// HTTP status GET /api/v1/health answers with from now on (401, 500, ...).
+    void setHealthStatus(int status) {
+        std::lock_guard<std::mutex> lk(mu_);
+        healthStatus_ = status;
+    }
+
     /// Body GET /api/v1/models answers with from now on (a Lemonade catalog).
     void setModelsList(const std::string& body) {
         std::lock_guard<std::mutex> lk(mu_);
@@ -212,6 +225,9 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return receivedPullBodies_;
     }
+
+    /// When true, every stage check goes to the queue and is recorded like any request.
+    void passStageGateToQueue(bool enabled) { passStageGateToQueue_ = enabled; }
 
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
@@ -293,6 +309,7 @@ private:
                 receivedHealthAuth_.push_back(req.get_header_value("Authorization"));
             }
             const std::string& fixed = reportModelLoaded_ ? kHealthOk : kHealthNoModel;
+            res.status = healthStatus_;
             res.set_content(health_.empty() ? fixed : health_, "application/json");
         });
 
@@ -328,7 +345,7 @@ private:
 
         server_->Post("/api/v1/chat/completions",
                       [this](const httplib::Request& req, httplib::Response& res) {
-                          if (isStageCheck(req.body)) {
+                          if (!passStageGateToQueue_ && isStageCheck(req.body)) {
                               bool queued = false;
                               {
                                   std::lock_guard<std::mutex> lk(mu_);
@@ -367,6 +384,17 @@ private:
                                   const size_t eol = raw.find('\n');
                                   res.status = std::stoi(raw.substr(kSseErrorTag.size(), eol - kSseErrorTag.size()));
                                   res.set_content(raw.substr(eol + 1), "application/json");
+                                  return;
+                              }
+                              if (raw.rfind(kSseDroppedTag, 0) == 0) {
+                                  auto sent = std::make_shared<bool>(false);
+                                  res.set_chunked_content_provider(
+                                      "text/event-stream",
+                                      [sent, body = raw.substr(kSseDroppedTag.size())](size_t, httplib::DataSink& sink) {
+                                          if (*sent) return false;
+                                          *sent = true;
+                                          return sink.write(body.data(), body.size());
+                                      });
                                   return;
                               }
                               if (raw.rfind(kSsePacedTag, 0) == 0) {
@@ -431,6 +459,7 @@ private:
     /// OpenAI-style token stream terminated by the [DONE] sentinel.
     inline static const std::string kSseErrorTag = std::string("\x01status:");
     inline static const std::string kSsePacedTag = std::string("\x02paced:");
+    inline static const std::string kSseDroppedTag = std::string("\x03") + "dropped:";
 
     static void sendSseChatStream(httplib::Response& res) {
         auto index = std::make_shared<size_t>(0);
@@ -554,6 +583,7 @@ private:
     std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;
+    int healthStatus_ = 200;
     std::string loadError_ = R"({"error":"load refused"})";
     std::string pullStream_ = "event: complete\ndata: {\"file_index\":1,\"total_files\":1,\"percent\":100}\n\n";
     std::vector<std::string> receivedPullBodies_;
@@ -574,6 +604,7 @@ private:
     std::atomic<int> slowCount_{0};
     std::atomic<int> modelsCount_{0};
     std::atomic<bool> sseStreaming_{false};
+    std::atomic<bool> passStageGateToQueue_{false};
 };
 
 } // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

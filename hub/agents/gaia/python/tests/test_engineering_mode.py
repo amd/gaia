@@ -46,7 +46,7 @@ def registered():
         _TOOL_REGISTRY.update(saved)
 
 
-DEVELOPER_MODEL = "fireworks.deepseek-v4p1-flash"
+DEVELOPER_MODEL = "fireworks.deepseek-v4p1-flash-1214"
 
 
 def call(name, **kwargs):

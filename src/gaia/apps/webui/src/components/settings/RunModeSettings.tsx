@@ -2,23 +2,46 @@
 // SPDX-License-Identifier: MIT
 
 import { isServerDown } from '../../utils/serverDown';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RotateCcw } from 'lucide-react';
 import * as api from '../../services/api';
+import { keepRunModes, lastConnectedModes, lastModels, lastProviders, lastRunModes, readModels, readProviders, readRunModes, rememberConnectedModes } from '../../services/modelReads';
 import { requestErrorText } from '../../utils/requestErrors';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { cloudProviderName, displayModelName, syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { MODE_ICONS, sameListedModel } from '../modelMeta';
 import { useT } from '../../i18n/useT';
-import { GATEWAY_PROVIDER, runModeOfProvider, shownInModelMenus } from '../../utils/providerText';
+import { GATEWAY_PROVIDER, LOCAL_PROVIDER, providerName, runModeOfProvider, shownInModelMenus } from '../../utils/providerText';
 import type { ProviderInfo, ProviderModel, RunMode, RunModeId, RunModesView } from '../../types';
 import './RunModeSettings.css';
 
-interface Listed {
-    provider: ProviderInfo;
+interface ModelList {
     models: ProviderModel[];
     error?: string;
+}
+
+interface Listed extends ModelList {
+    provider: ProviderInfo;
+    /** Its models have not been read yet, so nothing may be said about them. */
+    pending: boolean;
+}
+
+const isConnected = (p: ProviderInfo) => !p.blocked && (!p.remote || !!p.models_discovered);
+
+/** The run modes last read, unless the model in use has changed since. */
+function knownModes(activeModel: string | null | undefined): RunModesView | null {
+    const last = lastRunModes();
+    const chat = last?.modes.find((m) => m.active)?.chat.model;
+    return last && activeModel && chat && sameListedModel(chat, activeModel) ? last : null;
+}
+
+function knownLists(): Record<string, ModelList> {
+    const ids = [LOCAL_PROVIDER, ...(lastProviders()?.providers ?? [])].map((p) => p.id);
+    return Object.fromEntries(ids.flatMap((id) => {
+        const last = lastModels(id);
+        return last ? [[id, { models: last.models }]] : [];
+    }));
 }
 
 const CLOUD_KEY_TARGET = '[data-settings-target="cloud-key"]';
@@ -33,7 +56,7 @@ function usable(m: ProviderModel, remote: boolean): boolean {
 
 /**
  * Where GAIA runs: Local, AMD LLM Gateway and Cloud side by side, what serves each
- * capability, and Reset to defaults: the top of Settings › Model provider.
+ * capability, and Reset to defaults: the top of Settings › Models › Model provider.
  */
 export function RunModeSettings() {
     const t = useT();
@@ -42,43 +65,65 @@ export function RunModeSettings() {
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const turnRunning = useChatStore((s) => s.isStreaming);
     const activeModel = useModelStore((s) => s.active?.model);
+    const lost = useModelStore((s) => !!s.active?.lost);
     useModelStore((s) => s.names); // re-render when friendly names arrive
-    const [view, setView] = useState<RunModesView | null>(null);
-    const [listed, setListed] = useState<Listed[]>([]);
+    const [view, setView] = useState<RunModesView | null>(() => knownModes(activeModel));
+    const [providers, setProviders] = useState<ProviderInfo[] | null>(() => lastProviders()?.providers ?? null);
+    const [lists, setLists] = useState<Record<string, ModelList>>(knownLists);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [error, setError] = useState<{ mode: RunModeId; text: string } | null>(null);
     const [busy, setBusy] = useState<RunModeId | null>(null);
+    const [connectedBefore] = useState(lastConnectedModes);
+    const loads = useRef(0);
+    const viewReads = useRef(0);
 
-    const load = useCallback(async () => {
+    // Each part lands on its own: the model server can take seconds to list its models.
+    const load = useCallback(async (join: boolean) => {
+        const run = ++loads.current;
+        const viewRead = ++viewReads.current;
+        const current = () => loads.current === run;
         setLoadError(null);
+        const list = async (id: string) => {
+            let next: ModelList;
+            try {
+                next = { models: (await readModels(id, join)).models };
+                useModelStore.getState().rememberNames(next.models);
+            } catch (err) {
+                next = { models: [], error: requestErrorText(err) };
+            }
+            if (current()) setLists((prev) => ({ ...prev, [id]: next }));
+        };
         try {
-            const [modes, { providers }] = await Promise.all([api.getRunModes(), api.listProviders()]);
-            const lists = await Promise.all(providers
-                .filter(shownInModelMenus)
-                .map(async (provider): Promise<Listed> => {
-                    if (provider.blocked || (provider.remote && !provider.models_discovered)) return { provider, models: [] };
-                    try {
-                        return { provider, models: (await api.listProviderModels(provider.id)).models };
-                    } catch (err) {
-                        return { provider, models: [], error: requestErrorText(err) };
-                    }
-                }));
-            useModelStore.getState().rememberNames(lists.flatMap((l) => l.models));
-            setListed(lists);
-            setView(modes);
+            await Promise.all([
+                readRunModes(join).then((modes) => { if (viewReads.current === viewRead) setView(modes); }),
+                list(LOCAL_PROVIDER.id),
+                readProviders(join).then(({ providers: all }) => {
+                    if (!current()) return;
+                    setProviders(all);
+                    rememberConnectedModes([...new Set(all.filter((p) => p.remote && p.models_discovered).map(runModeOfProvider))]);
+                    return Promise.all(all.filter((p) => p.remote && shownInModelMenus(p) && isConnected(p)).map((p) => list(p.id)));
+                }),
+            ]);
         } catch (err) {
-            setLoadError(requestErrorText(err));
+            if (current()) setLoadError(requestErrorText(err));
         }
     }, []);
 
     // A pick made anywhere else (the composer, a provider tab) moves the mode with it.
-    useEffect(() => { void load(); }, [load, activeModel]);
+    const opened = useRef(false);
+    useEffect(() => {
+        void load(!opened.current);
+        opened.current = true;
+    }, [load, activeModel]);
 
     const change = async (mode: RunModeId, send: () => Promise<RunModesView>) => {
         setBusy(mode);
         setError(null);
         try {
-            setView(await send());
+            const next = await send();
+            viewReads.current += 1;
+            keepRunModes(next);
+            setView(next);
             await syncModelAfterSettingChange(activeModel);
         } catch (err) {
             setError({ mode, text: requestErrorText(err) });
@@ -89,9 +134,9 @@ export function RunModeSettings() {
 
     if (loadError) {
         return (
-            <section className="run-mode-settings" aria-label={t('runMode.settings.title')}>
+            <section className="run-mode-settings" aria-label={t('runMode.settings.title')} data-settings-target="run-mode">
                 <p className="settings-error" role="alert">{t('runMode.settings.loadFailed', { reason: loadError })}</p>
-                <button type="button" className="btn-secondary" onClick={() => void load()}>{t('runMode.settings.retry')}</button>
+                <button type="button" className="btn-secondary" onClick={() => void load(false)}>{t('runMode.settings.retry')}</button>
             </section>
         );
     }
@@ -99,22 +144,34 @@ export function RunModeSettings() {
         return <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>;
     }
 
+    const listed: Listed[] = (providers ?? [LOCAL_PROVIDER]).filter(shownInModelMenus).map((provider) => ({
+        provider,
+        models: [],
+        ...(isConnected(provider) ? lists[provider.id] : undefined),
+        pending: isConnected(provider) && !lists[provider.id],
+    }));
+
     const card = (mode: RunMode) => {
         const cloud = mode.id !== 'local';
         const gateway = mode.id === 'gateway';
         const lists = listed.filter((l) => runModeOfProvider(l.provider) === mode.id);
         // The gateway shows only where this network reaches it, or while it is in use.
-        if (gateway && lists.length === 0 && !mode.active) return null;
+        if (gateway && lists.length === 0 && !mode.active && (providers || !connectedBefore.includes(mode.id))) return null;
         const blocked = cloud && lists.some((l) => l.provider.blocked);
         const connected = lists.filter((l) => !l.provider.remote || l.provider.models_discovered);
-        const needsKey = cloud && !blocked && connected.length === 0;
-        // A key is saved but found no models: rejected, or the provider is listing none.
-        const keyNotWorking = needsKey && lists.some((l) => l.provider.key_source);
+        const connectionUnknown = cloud && !providers;
+        const waiting = connectionUnknown || connected.some((l) => l.pending);
+        // Sized like the card it most likely becomes, so the page below doesn't jump.
+        const checkingConnection = connectionUnknown && !mode.active && !connectedBefore.includes(mode.id);
+        const needsKey = cloud && !blocked && !connectionUnknown && connected.length === 0;
+        // A key is saved but found no models: rejected, or the provider didn't answer.
+        const keyedProvider = needsKey ? lists.find((l) => l.provider.key_source)?.provider : undefined;
+        const keyNotWorking = !!keyedProvider;
         const choices = connected.map((l) => ({ ...l, models: l.models.filter((m) => usable(m, cloud)) }));
         const current = choices.flatMap((l) => l.models).find((m) => sameListedModel(mode.chat.model, m.id));
-        const listsLoaded = connected.length > 0 && connected.every((l) => !l.error);
+        const listsLoaded = !waiting && connected.length > 0 && connected.every((l) => !l.error);
         const notDownloaded = !cloud && listsLoaded && !current;
-        const canUse = !blocked && !needsKey && !notDownloaded;
+        const canUse = !waiting && !blocked && !needsKey && !notDownloaded;
         const modeName = t(`runMode.${mode.id}`);
         const provider = mode.chat.provider_name ?? cloudProviderName(gateway ? GATEWAY_PROVIDER : 'fireworks');
         const keyProvider = gateway ? GATEWAY_PROVIDER : 'fireworks';
@@ -131,14 +188,15 @@ export function RunModeSettings() {
         return (
             <section
                 key={mode.id}
-                className={`settings-card run-mode-card${mode.active ? ' is-active' : ''}`}
+                className={`settings-card run-mode-card${mode.active && !lost ? ' is-active' : ''}`}
                 aria-labelledby={`run-mode-${mode.id}`}
                 data-run-mode={mode.id}
+                aria-busy={waiting || undefined}
             >
                 <div className="run-mode-card-head">
                     <h3 className="run-mode-card-title" id={`run-mode-${mode.id}`}>
                         <Icon size={15} aria-hidden="true" /> {modeName}
-                        {mode.active && <span className="run-mode-badge">{t('runMode.settings.inUse')}</span>}
+                        {mode.active && !lost && <span className="run-mode-badge">{t('runMode.settings.inUse')}</span>}
                     </h3>
                     <div className="run-mode-card-actions">
                         {!mode.active && (
@@ -179,13 +237,23 @@ export function RunModeSettings() {
                 )}
                 {needsKey && (
                     <div className="settings-notice" role="status">
-                        <p>{t(gateway ? 'runMode.settings.gatewayNotConnected' : keyNotWorking ? 'runMode.settings.keyNotWorking' : 'runMode.settings.needsKey')}</p>
+                        <p>{gateway ? t('runMode.settings.gatewayNotConnected')
+                            : keyedProvider ? t('runMode.settings.keyNotWorking', { provider: providerName(t, keyedProvider) })
+                            : t('runMode.settings.needsKey')}</p>
                         <button
                             type="button"
                             className="btn-secondary"
                             onClick={() => jumpToSetting({ section: 'model', target: CLOUD_KEY_TARGET }, keyProvider)}
                         >
                             {t(gateway ? 'runMode.settings.connect' : keyNotWorking ? 'runMode.settings.checkKey' : 'runMode.settings.addKey')}
+                        </button>
+                    </div>
+                )}
+                {checkingConnection && (
+                    <div className="settings-notice" role="status">
+                        <p>{t('settings.loading')}</p>
+                        <button type="button" className="btn-secondary" disabled>
+                            {t(gateway ? 'runMode.settings.connect' : 'runMode.settings.addKey')}
                         </button>
                     </div>
                 )}
@@ -203,7 +271,7 @@ export function RunModeSettings() {
                 ))}
                 {error?.mode === mode.id && <p className="settings-error" role="alert">{error.text}</p>}
 
-                {!needsKey && (<dl className="run-mode-rows">
+                {!needsKey && !checkingConnection && (<dl className="run-mode-rows">
                     <div className="run-mode-row">
                         <dt><label htmlFor={selectId}>{t('runMode.settings.chat')}</label></dt>
                         <dd>
@@ -217,7 +285,7 @@ export function RunModeSettings() {
                                 >
                                     {!current && (
                                         <option value="" disabled>
-                                            {t.bare('runMode.settings.notListed', { name: mode.chat.display_name })}
+                                            {waiting ? mode.chat.display_name : t.bare('runMode.settings.notListed', { name: mode.chat.display_name })}
                                         </option>
                                     )}
                                     {choices.map((l) => (cloud ? (
@@ -225,6 +293,10 @@ export function RunModeSettings() {
                                             {l.models.map((m) => <option key={m.id} value={m.id}>{optionLabel(m)}</option>)}
                                         </optgroup>
                                     ) : l.models.map((m) => <option key={m.id} value={m.id}>{optionLabel(m)}</option>)))}
+                                </select>
+                            ) : waiting ? (
+                                <select id={selectId} className="settings-input" value="" disabled aria-busy="true">
+                                    <option value="">{mode.chat.display_name}</option>
                                 </select>
                             ) : (
                                 <span className="run-mode-value" dir="auto">{mode.chat.display_name}</span>
@@ -274,7 +346,7 @@ export function RunModeSettings() {
     };
 
     return (
-        <section className="run-mode-settings" aria-label={t('runMode.settings.title')}>
+        <section className="run-mode-settings" aria-label={t('runMode.settings.title')} data-settings-target="run-mode">
             <p className="settings-pane-lede">{t('runMode.settings.lede')}</p>
             {turnRunning && <p className="settings-hint" role="status">{t('runMode.settings.turnRunning')}</p>}
             {view.modes.map(card)}

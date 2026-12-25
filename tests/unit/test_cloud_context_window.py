@@ -8,7 +8,7 @@ Lemonade v2026.42.1 lists a cloud model it has "loaded" with
 payloads below are the ones captured from that Lemonade.
 """
 
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -135,6 +135,7 @@ def test_a_cloud_turn_is_never_budgeted_from_lemonades_4096():
             config=SimpleNamespace(max_tokens=8192),
         ),
     )
+    agent._context_window_tokens = MethodType(Agent._context_window_tokens, agent)
     assert history.context_window(agent) == WINDOW
     assert history.history_budget(agent, "hi") > 4096 * 4
     assert Agent._truncation_budget(agent) == truncation_budget(None)

@@ -12,11 +12,13 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
+#include <gaia/browser_pane.h>
 #include <gaia/document_index.h>
 #include <gaia/egress.h>
 #include <gaia/gh_policy.h>
@@ -35,10 +37,15 @@
 
 namespace gaia {
 
+class TurnMarker;
+
 class GaiaAgent : public Agent {
 public:
     struct Options {
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
+        // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
+        std::chrono::milliseconds searchPatience = SearchPatience::kDefault;
+        bool searchPatiencePerCall = false;  // --mcp: calls come one by one, with no turn around them
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
@@ -94,6 +101,7 @@ public:
         std::string appendSystemPrompt;
         // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
         std::string answerSchema;
+        std::string sessionId;           // desktop chat session id for GAIA Browser pane
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -105,6 +113,34 @@ public:
     /// allow changing files in" for: `open` returns true to let it in with no second question.
     void setGrantedPathOpener(std::function<bool(const std::string& path)> open);
 
+    /// How a host that shows approval cards puts files to the user, so that one card can list every
+    /// file a step puts in (or reads from) one folder and its answer can cover that folder for the chat.
+    struct FileCards {
+        /// Whether tool cards go to a person now: false with full access on, or in a run nobody watches.
+        std::function<bool()> shown;
+        /// False for a place the user refused this turn or took off the chat: no folder answer opens it.
+        std::function<bool(const std::string& path)> covers;
+        /// Asks to read `files`; ALWAYS_ALLOW covers `grant` ("" when no folder is offered).
+        std::function<ToolConfirmResult(const std::vector<std::string>& files, const std::string& grant)> askReads;
+    };
+    /// Never set, each file outside the folders is asked about on its own, place first.
+    void setFileCards(FileCards cards);
+
+    /// What the host is being asked about while its confirm callback runs for a file write.
+    struct FileCard {
+        bool outside = false;  // the card also opens a place outside the folders, so a person must answer it
+        std::string grant;     // what "always" covers; "" when it isn't offered
+        std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
+    };
+    const FileCard& fileCard() const { return fileCard_; }
+    /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
+    void coverChanges() {
+        if (!fileCard_.changes.empty()) fileCard_.grant = fileCard_.changes;
+    }
+
+    /// `path` as refusals are matched: links followed, one spelling per place.
+    static std::string refusedPathKey(const std::string& path);
+
     /// GAIA_AUTO_APPROVE_TOOLS: while `active` returns true, a
     /// gated call runs without the confirm callback, except installs and learned-skill changes
     /// (needsPersonToApprove) and folder requests, which go to the host as before. A shell
@@ -114,8 +150,9 @@ public:
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
-    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check,
-    /// or a gh read or write a loaded skill's grant lists.
+    /// Whether a pre-approved run may run this shell command: a gh read or write a loaded skill's
+    /// grant lists, or one that would run without a card for a person too, so read-only, checkable,
+    /// inside the folders and off credential files.
     bool preApprovableShellCommand(const std::string& command) const;
 
     /// Where `command` falls under a loaded skill's `shell:execute:gh` grant: a listed read runs
@@ -132,11 +169,21 @@ public:
     /// Options::unattended says it for a whole run. Such a turn never changes a protected folder.
     void setUnattendedCheck(std::function<bool()> nobodyAnswers) { unattendedCheck_ = std::move(nobodyAnswers); }
 
-    /// Private scratch folder created for this agent, or "" when disabled, fullAccess, or excluded by GAIA_ALLOWED_PATHS.
+    /// Whether full access answers this turn's approvals now, for a host that switches it mid-chat.
+    void setFullAccessCheck(std::function<bool()> on) { fullAccessCheck_ = std::move(on); }
+
+    /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
+    bool fullAccess() const { return options_.fullAccess; }
+
+    /// Private scratch folder created for this agent, or "" when disabled, unusable, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
 
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
+
+    /// What changed on disk in the attached documents since they were last read, for the next
+    /// turn's context; "" for nothing. Not in the system prompt, which must stay the same.
+    void setDocumentNote(std::string note);
 
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
@@ -171,17 +218,23 @@ public:
     /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
     std::string automationConfirmSummary(const std::string& tool, const json& args) const;
 
-    /// For create_automation while Discord isn't paired, the line that says before
-    /// approval that nothing will deliver it; "" otherwise.
+    /// For create_automation outside the GAIA app while Discord isn't paired, the line that
+    /// says before approval where it will show up; "" otherwise.
     std::string automationDeliveryWarning(const std::string& tool) const;
 
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
 
+    /// browser_browse for this agent: isolated sliding-window autonomous multi-page browsing loop.
+    ToolInfo browserBrowseTool();
+
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+    BrowserPaneSession* browserPane() const { return browserPane_.get(); }
+    /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
+    bool browserPaneReachable() const;
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
@@ -239,6 +292,10 @@ public:
                                                std::vector<std::string>* unmatched = nullptr,
                                                const std::vector<std::string>& flagAllowed = {});
 
+    /// Once the tool lists are applied, send the model what they left: each tool in `named` (exact
+    /// names, not globs), and every tool when the lists took away the ones that find held-back tools.
+    void offerListedTools(const std::vector<std::string>& named);
+
     /// The warning for tool lists that leave the agent no tool; `where` names the settings file.
     static std::string noToolsLeftWarning(const std::string& where);
 
@@ -269,6 +326,7 @@ public:
 protected:
     void registerTools() override;
     std::string getSystemPrompt() const override;
+    std::string toolCallRule() const override;
     std::string getSystemPromptTail() const override { return systemContext(); }
 
     /// Sends an answer back once when it says a file was saved that doesn't exist.
@@ -289,6 +347,8 @@ protected:
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
+    /// Whether a file search or shell command looks in GAIA's own documents folder.
+    bool looksInGaiaDocuments(const std::string& name, const json& args) const;
 
     UsageStats sideUsage() const override;
 
@@ -304,6 +364,9 @@ public:
     /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
     /// Empty when skills are off (`--no-skills`).
     std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
+
+    /// Split a `/gaia-browser` turn into `{notes, rest}` when `/gaia-browser` appears as a command word.
+    static std::optional<std::pair<std::string, std::string>> splitBrowserCommand(const std::string& text);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -416,6 +479,13 @@ public:
     static std::optional<std::string> unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls);
 
+    /// Why `answer` can't be taken at its word: it says the document library or index holds
+    /// documents ("is not empty", "there are 2 documents", "contains the following:"), but the
+    /// turn's document listing came back empty and no query, listing or index call found one.
+    /// nullopt otherwise.
+    static std::optional<std::string> unbackedDocumentListing(const std::string& answer,
+                                                              const std::vector<CallSeen>& calls);
+
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
     static std::optional<std::string> injectionNote(const std::string& answer, const std::vector<CallSeen>& calls);
@@ -484,6 +554,10 @@ public:
 
     /// text with every path-like token (one holding a slash) blanked out.
     static std::string withoutPaths(const std::string& text);
+    /// True when the request asks what to buy, give, say or choose in the user's life.
+    static bool asksForAdvice(const std::string& request);
+    /// True when a saved preference asks for short answers.
+    static bool prefersShortAnswers(const std::string& preference);
 
     /// The answer says something is absent while files under roots that could
     /// hold it were never opened: names them.
@@ -595,6 +669,11 @@ private:
     /// folder it had drifted to, "" when it was inside.
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
+    /// True when a connected tool (an MCP mail server) reads or sends mail.
+    bool hasMailTool() const;
+    /// Whether the browser pane's tools are on, as in a desktop chat.
+    bool hasBrowserPane() const;
+    bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;
@@ -603,6 +682,7 @@ private:
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
+    std::set<std::string> turnOwnPlacesPointedAt_;  // places of GAIA's own files a command was sent to the file tools for
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
     std::set<std::string> turnRefusedPaths_;  // outside paths the user refused this turn, normalized
     // Guarded-file refusals a later short yes may answer, as RefusedSaves does in memory_store.cpp:
@@ -620,12 +700,20 @@ private:
     std::vector<GuardedRefusal> guardedRefusals_;
     std::vector<PendingGuardRemoval> pendingGuardRemovals_;  // locks to remove once their edit succeeds
     long turnCount_ = 0;
+    // Tools held back from the sent list for this run's starting set. Picked on
+    // the first turn from the request's words; setListed is restored when the
+    // run resets (registerTools). The per-turn tier gate reads this list so
+    // switching a held-back tool on never lists it mid-run.
+    std::vector<std::string> heldBackTools_;
+    bool startingSetPicked_ = false;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;
     void notePendingGuardRemoval(const std::string& target, const std::filesystem::path& lock);
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    std::string turnBrowserBrief_;               // active per-turn /gaia-browser instructions, cleared on turn end
+    std::shared_ptr<BrowserPaneSession> browserPane_;
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
@@ -670,13 +758,47 @@ private:
     bool visionNoThinking_ = false;
 
     json delegateTasks(const json& args);
+    json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
+    std::shared_ptr<SearchPatience> searchPatience_;  // refilled each turn
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool(const std::string& path)> openGrantedPath_;
+    FileCards fileCards_;
+    FileCard fileCard_;
+    struct OutsideFile {
+        std::string path;        // where the call lands, links followed
+        bool answered = false;   // the user's answer covers this call
+        bool gaiasOnly = false;  // the answer is about a new file, or one GAIA made and nobody changed since
+        bool reads = false;
+    };
+    std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
+    std::set<std::string> changeable_;               // files "changes to files in" was answered on
+    std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them
+    unsigned long long cardStep_ = 0;                // the step the two lists below belong to
+    std::vector<json> listedYes_;                    // on a card the user allowed, not written yet
+    std::vector<json> listedUnanswered_;             // on a card nobody answered
+    bool cardsShown() const;
+    bool refusedThisTurn(const std::string& path) const;
+    bool madeHere(const std::string& target) const;
+    /// Points a shell look at GAIA's own files outside this chat's folders to the file tools; "" otherwise.
+    std::string ownFilesReadNote(const std::string& command, const std::function<std::string()>& outsidePlace);
+    /// Whether every entry of `folder` is a file madeHere(): listing it tells GAIA nothing new.
+    bool holdsOnlyOurs(const std::string& folder) const;
+    bool folderAnswered(const char* family, const std::string& target) const;
+    /// True when this call's file outside the folders is allowed, or will be asked about on its own card.
+    bool settlesOutsideFile(const ToolInfo& tool, const json& args);
+    std::string outsideFileNote(const std::string& tool) const;
+    bool opensReads(const std::string& target);
+    ToolConfirmResult putFileCard(const ToolInfo& tool, const json& args, const ToolConfirmCallback& ask);
+    /// `confined`, but a call the user's answer covers runs `direct` on the place they answered about.
+    ToolInfo withFileAnswers(ToolInfo confined, ToolCallback direct);
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
+    std::function<bool()> fullAccessCheck_;
+    bool canAskForPaths() const;  // whether a tool call outside the folders asks the user, rather than being refused
+    std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
@@ -686,6 +808,7 @@ private:
     /// Ask before a web or MCP call carries text this turn read from a private source.
     void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
+    std::string documentNote_;                   // see setDocumentNote; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {
@@ -698,6 +821,9 @@ private:
     HelperTotals helperTotals_;
 
     void registerVisionTool(std::shared_ptr<const Workspace> ws);
+
+    // Held while a turn runs: another gaiacpp holds off its idle review meanwhile.
+    std::shared_ptr<TurnMarker> turnMarker_;
 };
 
 } // namespace gaia

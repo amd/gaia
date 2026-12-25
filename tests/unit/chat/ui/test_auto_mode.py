@@ -134,6 +134,25 @@ class TestFixedRoutes:
         assert verdict == Verdict(True, checked=True)
         assert len(model.prompts) == 1
 
+    def test_a_list_of_writes_runs_unchecked_only_when_every_file_is_inside(
+        self, tmp_path
+    ):
+        def review(model, *paths):
+            files = [{"path": str(p), "content": "x"} for p in paths]
+            return reviewer(tmp_path / "proj", model).review(
+                "write_files", {"folder": str(tmp_path), "files": files}
+            )
+
+        (tmp_path / "proj").mkdir()
+        inside = [tmp_path / "proj" / n for n in ("a.md", "b.md")]
+        model = ScriptedModel()
+        assert review(model, *inside) == Verdict(True)
+        assert model.prompts == []
+        for other in (tmp_path / "out.md", tmp_path / "proj" / ".git" / "config"):
+            model = ScriptedModel("ALLOW")
+            assert review(model, inside[0], other).checked
+            assert model.prompts
+
     def test_an_edit_inside_git_is_checked(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": "Edits git."}')
         verdict = reviewer(tmp_path, model).review(

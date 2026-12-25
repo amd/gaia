@@ -307,6 +307,10 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    // false = held back from the sent tool list, so it costs prompt room only
+    // when a run picks it into the starting set or reaches it through
+    // call_tool. Still searchable, still runnable, still permission-checked.
+    bool listed = true;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)
@@ -346,6 +350,10 @@ struct ToolInfo {
     /// False only when the tool never reads or changes the process's working folder
     /// (including relative paths), so a multi-chat host can run it without locking it.
     bool usesWorkingFolder = true;
+
+    /// Arguments that only title the call for a person (a command's "description").
+    /// The tool ignores them, and an approval or a no is remembered without them.
+    std::vector<std::string> displayOnlyArgs;
 };
 
 // ---- LLM Usage Statistics ----
@@ -362,6 +370,8 @@ struct UsageStats {
     int serverPromptTokens = 0;
     /// The window one request gets on that server (capacity_tokens); 0 when not sent.
     int serverWindow = 0;
+    /// GAIA's own guess for a stopped reply whose server sent no count.
+    bool estimated = false;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
@@ -500,11 +510,11 @@ struct AgentConfig {
     /// (localMaxOutputTokens) instead of using the fixed value.
     bool maxTokensFromWindow = false;
     /// The window the model is really loaded with, when larger than contextSize (or any
-    /// size on the user's own server); 0 = unknown.
+    /// size on the user's own server), limited to the user's context cap; 0 = unknown.
     int loadedContextSize = 0;
     /// Evict old tool results from the request once it passes half the loaded window:
-    /// "off", "on", or "auto" (on for a local model; for a hosted one only when its
-    /// cached-input price makes a cache break pay). GAIA_CONTEXT_EVICTION wins.
+    /// "off", "on", or "auto" (on for a local model; a hosted one whose cached input is too
+    /// cheap for a cache break to pay waits until the window is full). GAIA_CONTEXT_EVICTION wins.
     std::string contextEviction = "auto";
     /// The latest step's results always stay whole; the ones before, back this many steps,
     /// while they fit a quarter of the window. GAIA_EVICT_KEEP wins.
@@ -513,12 +523,23 @@ struct AgentConfig {
     /// GAIA_EVICT_THRESHOLD and GAIA_EVICT_MIN_BATCH win.
     long evictThresholdTokens = 0;
     long evictMinBatchTokens = 0;
+    /// On a hosted model, a tool result over a quarter of the loaded window reaches the model as
+    /// a summary plus its read_tool_output id; one over half of it, or over a quarter on a local
+    /// model, is saved to the folder set with Agent::setToolResultFolder().
+    /// GAIA_TOOL_RESULT_SUMMARIES=on|off wins. Not JSON.
+    bool toolResultSummaries = true;
     /// The server is the user's own (GAIA's saved `external` choice): GAIA never reloads a
     /// model there, so the window it is loaded with is the budget. Set by the host, not JSON.
     bool usersServer = false;
+    /// On the user's own server, a model loaded with a smaller window than this is still reloaded
+    /// (0 = never). Its new window isn't saved there. Set by the host, not JSON.
+    int reloadBelowWindow = 0;
     bool debug = false;
     bool showPrompts = false;
     bool streaming = defaultStreaming();  // also controlled by GAIA_STREAMING=1
+    /// Stream only on a turn whose model calls tools natively: a prompt-JSON model writes its
+    /// calls as text, which is not an answer. Set by the host, not JSON.
+    bool streamNativeOnly = false;
     bool silentMode = false;
     bool structuredEvents = false;  // Always emit structured events (thought, goal, answer)
                                     // even during streaming. Used by JsonEventOutputHandler
@@ -555,6 +576,9 @@ struct AgentConfig {
     /// ...: whichever levels the model takes). Empty sends nothing, and the
     /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
     std::string reasoningEffort;
+    /// reasoningEffort is a preference for every hosted model (GAIA's cloud_reasoning_effort): a
+    /// model that refuses it is asked again without it, instead of ending the turn.
+    bool reasoningEffortOptional = false;
 
     /// Reply shape requested on the prompt-JSON path. Ignored under native
     /// tool calling.

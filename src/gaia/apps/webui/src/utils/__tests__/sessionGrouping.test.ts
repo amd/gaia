@@ -101,7 +101,7 @@ describe('groupSessionsForList (#5221)', () => {
         const s = at('x', NOW);
         expect(sessionRowStatus(s, { ...idle, running: ['x'], queued: ['x'], prompting: ['x'] })).toBe('waiting');
         expect(sessionRowStatus(s, { ...idle, running: ['x'], queued: ['x'] })).toBe('queued');
-        expect(sessionRowStatus({ ...s, last_run_status: 'stopped' }, idle)).toBe('done');
+        expect(sessionRowStatus({ ...s, last_run_status: 'stopped' }, idle)).toBe('stopped');
         expect(sessionRowStatus(s, idle)).toBeNull();
     });
 });

@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings › Privacy: delete chats older than N days (off by default)."""
+"""Settings › Safety and privacy: delete chats older than N days (off by default)."""
 
 import asyncio
 import logging
@@ -55,7 +55,7 @@ async def sweep(app, db: ChatDatabase, days: int) -> int:
         except sqlite3.Error as e:
             failed.append(str(e))
     try:
-        await asyncio.to_thread(chat_retention.prune_transcripts, days)
+        await asyncio.to_thread(chat_retention.prune_history, days)
     except (chat_retention.RetentionError, OSError) as e:
         failed.append(str(e))
     if failed:

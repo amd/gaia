@@ -251,7 +251,7 @@ def _build_deregister(
         # finishing a model call, and pulling the server out from under it
         # would turn a clean shutdown into a wave of connection errors in the
         # logs. The supervisor reaps only a system server THIS daemon started;
-        # GAIA's own embedded server is stopped whoever started it.
+        # GAIA's own embedded server is stopped unless another live daemon owns it.
         lemonade.shutdown()
         install_supervisor(None)
         try:
@@ -284,6 +284,24 @@ def run(host: str = HOST) -> None:
     from gaia.logger import configure
 
     configure()
+    from gaia.daemon.singleton import hold_daemon_home
+
+    # First, before anything is touched: a second daemon for this GAIA home
+    # would take over the first one's Lemonade Server and stop it on exit.
+    try:
+        home_lock = hold_daemon_home()
+    except DaemonStartError as e:
+        logger.error("daemon: %s", e)
+        raise
+    try:
+        _serve(host)
+    finally:
+        # Also on a failed start: a lock left held reads as a running daemon.
+        home_lock.release()
+
+
+def _serve(host: str) -> None:
+    """Everything :func:`run` does while it holds the GAIA home's lock."""
     import uvicorn
 
     from gaia.login_path import apply_login_path
@@ -386,11 +404,16 @@ def run(host: str = HOST) -> None:
 
     # GAIA's own private, self-contained Lemonade instance (#3121), which the
     # daemon starts at boot and stops at shutdown.
-    from gaia.daemon.lemonade import EmbeddedLemonadeOwner, restore_cloud_keys
+    from gaia.daemon.lemonade import (
+        EmbeddedLemonadeOwner,
+        restore_cloud_keys_without_blocking,
+    )
     from gaia.utils.end_with_me import end_with_me
 
     lemonade_owner = EmbeddedLemonadeOwner(
-        owner_pid=pid, restore_keys=restore_cloud_keys, tie=end_with_me
+        owner_pid=pid,
+        restore_keys=restore_cloud_keys_without_blocking,
+        tie=end_with_me,
     )
 
     # The front ends using it: unload its models when the last app closes, and

@@ -37,6 +37,8 @@ describe('sumInstallDownloads', () => {
       ['gaia-agent-ui-0.26.0-x64-setup.exe.blockmap', 101],
       ['gaia-core-SHA256SUMS.txt', 37],
       ['amd_gaia-0.26.0.tar.gz.sigstore.json', 4],
+      ['agent_versions.gaia.json', 12],
+      ['gaiacpp-mcp-server.json', 3],
     ] as const;
     expect(sumInstallDownloads(files.map(([name, download_count]) => ({ name, download_count })))).toBe(289);
   });
