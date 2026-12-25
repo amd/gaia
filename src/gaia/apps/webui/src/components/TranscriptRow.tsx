@@ -12,7 +12,7 @@ import { NativeAgentFailedNotice } from './NativeAgentFailedNotice';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
 import { DISK_FULL } from '../utils/diskFull.core';
-import { retryWontHelp } from '../utils/failedTurn';
+import { retryWontHelp, VOICE_UNAVAILABLE } from '../utils/failedTurn';
 
 export interface TranscriptRowProps {
     message: Message;
@@ -51,7 +51,7 @@ export interface TranscriptRowProps {
 }
 
 /** Failure causes (`done.failure`) that are not the agent's doing. */
-const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL]);
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL, VOICE_UNAVAILABLE]);
 /** The agent couldn't start, crashed or its stream ended (`done.failure`). */
 const AGENT_FAILED = 'agent_failed';
 
