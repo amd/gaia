@@ -29,7 +29,11 @@ from fastapi import (
     Request,
     Response,
 )
+from fastapi.routing import APIRoute
 from starlette.background import BackgroundTask
+from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import Message, Receive, Scope, Send
 
 from gaia.config import GaiaConfig, GaiaConfigError
 from gaia.logger import get_logger
@@ -104,21 +108,36 @@ def require_device_pairing() -> None:
         )
 
 
-def _no_store(response: Response) -> None:
-    response.headers["Cache-Control"] = "no-store"
+class _NoStoreRoute(APIRoute):
+    """``no-store`` on everything a route answers, refusals and 422s included."""
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                MutableHeaders(scope=message)["Cache-Control"] = "no-store"
+            await send(message)
+
+        try:
+            await super().handle(scope, receive, no_store)
+        except StarletteHTTPException as e:
+            # A wrong method is raised past ``send``.
+            e.headers = {**(e.headers or {}), "Cache-Control": "no-store"}
+            raise
 
 
 router = APIRouter(
     prefix="/api/devices",
     tags=["devices"],
-    dependencies=[Depends(require_device_pairing), Depends(_no_store)],
+    dependencies=[Depends(require_device_pairing)],
+    route_class=_NoStoreRoute,
 )
 
 #: The feature switch itself: never behind ``require_device_pairing``, and the PC only.
 feature_router = APIRouter(
     prefix="/api/devices",
     tags=["devices"],
-    dependencies=[Depends(require_local_pc), Depends(_no_store)],
+    dependencies=[Depends(require_local_pc)],
+    route_class=_NoStoreRoute,
 )
 
 _AT_THE_PC = [Depends(require_local_pc)]
@@ -391,7 +410,6 @@ def unpair_this_device(
     # Its other streams end once this answer is sent.
     return Response(
         status_code=204,
-        headers={"Cache-Control": "no-store"},
         background=BackgroundTask(access.requests.end, device_id),
     )
 

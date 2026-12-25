@@ -8,7 +8,7 @@ peer that is neither on the home network (the default route's subnet) nor
 carried by an away route the PC turned on, and :class:`DeviceGate` checks
 that again on every request, serves the API only, caps request bodies, and lets nothing through without a live device
 token except the pairing route, which it serves to the home network only.
-An allowed device reaches only the routes listed in :mod:`.routes`.
+An allowed device reaches only the routes opened to devices (:mod:`.routes`).
 Revoking a device ends the requests it still has open.
 """
 
@@ -24,7 +24,7 @@ import socket
 import ssl
 import sys
 import threading
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
@@ -54,7 +54,7 @@ from . import (
     RouteKind,
 )
 from .home import NoHomeNetwork, home_network
-from .routes import DEVICE_ROUTES, DeviceRouteTable
+from .routes import DeviceRouteTable
 
 logger = get_logger(__name__)
 
@@ -166,11 +166,10 @@ class DeviceGate:
         access,
         *,
         allow_loopback: bool,
-        routes: FrozenSet[str] = DEVICE_ROUTES,
     ) -> None:
         self.app = app
         self._access = access
-        self._routes = DeviceRouteTable(app, routes)
+        self._routes = DeviceRouteTable(app)
         # Only a loopback-bound listener, which no other machine can reach.
         self._allow_loopback = allow_loopback
 

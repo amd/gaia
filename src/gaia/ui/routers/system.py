@@ -685,7 +685,11 @@ def _restart_gaia_lemonade() -> None:
     _own_server_restart.start()
 
 
-@router.get("/api/system/status", response_model=SystemStatus)
+@router.get(
+    "/api/system/status",
+    response_model=SystemStatus,
+    dependencies=[Depends(security.open_to_devices)],
+)
 async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     """Check system readiness (Lemonade, models, disk space)."""
     from gaia.config import GaiaConfigError
@@ -1886,6 +1890,7 @@ class AgentUiHealthResponse(WireModel):
     "/api/health",
     response_model=AgentUiHealthResponse,
     response_model_exclude_unset=True,
+    dependencies=[Depends(security.open_to_devices)],
 )
 async def health():
     """Liveness probe. Needs no token, so it returns nothing about the user."""

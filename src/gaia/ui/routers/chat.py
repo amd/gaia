@@ -49,6 +49,7 @@ from ..run_manager import run_manager
 from ..security import (
     audit_approval,
     flagship_only,
+    open_to_devices,
     refuse_on_device_listener,
     require_local_pc,
 )
@@ -107,6 +108,7 @@ def _sse_response(description: str) -> dict:
     responses=_sse_response(
         "The reply: JSON, or server-sent events when `stream` is true."
     ),
+    dependencies=[Depends(open_to_devices)],
 )
 async def send_message(
     request: ChatRequest,
@@ -454,6 +456,7 @@ class ConfirmToolResponse(WireModel):
     "/api/chat/confirm-tool",
     response_model=ConfirmToolResponse,
     response_model_exclude_unset=True,
+    dependencies=[Depends(open_to_devices)],
 )
 async def confirm_tool(request: ToolConfirmRequest, http_request: Request):
     """Answer the tool confirmation the agent is blocked on.
@@ -1163,6 +1166,7 @@ class UserInputResponse(WireModel):
     "/api/chat/user-input",
     response_model=UserInputResponse,
     response_model_exclude_unset=True,
+    dependencies=[Depends(open_to_devices)],
 )
 async def user_input(request: UserInputRequest):
     """Answer a mid-run ``needs_input`` question from the agent (#2595).
@@ -1247,6 +1251,7 @@ class CancelStreamResponse(WireModel):
     "/api/chat/cancel",
     response_model=CancelStreamResponse,
     response_model_exclude_unset=True,
+    dependencies=[Depends(open_to_devices)],
 )
 async def cancel_stream(request: CancelStreamRequest):
     """Cancel an active streaming chat session by setting its SSE handler cancelled flag.
@@ -1318,6 +1323,7 @@ class ActiveRunsResponse(WireModel):
     "/api/chat/active",
     response_model=ActiveRunsResponse,
     response_model_exclude_unset=True,
+    dependencies=[Depends(open_to_devices)],
 )
 async def list_active_runs():
     """Return the chats with a turn in flight, and what each is waiting on.
@@ -1355,6 +1361,7 @@ async def list_active_runs():
 @router.get(
     "/api/chat/attach",
     responses=_sse_response("The running turn's events so far, then the rest live."),
+    dependencies=[Depends(open_to_devices)],
 )
 async def attach_stream(session_id: str):
     """Re-attach to an in-flight background run and stream its events (SSE).

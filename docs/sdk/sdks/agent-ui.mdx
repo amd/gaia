@@ -4537,9 +4537,12 @@ Each request is from one of three callers, decided by the listener it reached:
 - **`device:<id>`**: on the listener paired devices reach, the device its token names.
 - **`tunnel`**: any other caller.
 
-The device listener refuses every route it doesn't list, so a new route stays on
-the PC until it is opened to devices on purpose. The list is `DEVICE_ROUTES` in
-`gaia/ui/devices/routes.py`, and every route's class is pinned by
+The device listener refuses every route that doesn't open itself to devices, so
+a new route stays on the PC until it is opened on purpose. A route opens with
+the `open_to_devices` dependency, or a guard that lets a device in
+(`require_pc_or_allowed_device`, `require_allowed_device`, `require_device`), all
+in `gaia/ui/security.py`; a `require_local_pc` or `refuse_on_device_listener`
+guard keeps it closed. Every route's class is pinned by
 `tests/unit/chat/ui/test_route_access.py`:
 
 | Class | A paired device | Routes |
@@ -4552,7 +4555,7 @@ the PC until it is opened to devices on purpose. The list is `DEVICE_ROUTES` in
 | PC-only | Refused | Routes that answer only the PC, including turning phone and tablet access on or off, turning the listener and away routes on or off, opening a pairing window, resetting pairing and allowing a device |
 | Stays on the PC | Refused | Everything else: settings, providers and keys, mobile access, connectors, memory, documents and files, skills and agents, logs, changes and the rest |
 
-A request that matches a listed route and also an unlisted one that would
+A request that matches an opened route and also a closed one that would
 serve a device, such as `GET /api/sessions/search` next to
 `GET /api/sessions/{session_id}`, is refused. A refused request is a **403** with `code: pc_only` that says to do it
 on the PC.

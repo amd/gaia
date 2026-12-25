@@ -373,6 +373,35 @@ def refuse_on_device_listener(request: Request) -> None:
         )
 
 
+def open_to_devices() -> None:
+    """Opens a route to allowed paired devices; it checks nothing itself.
+
+    The device listener refuses a route unless it carries this or a guard in
+    :data:`DEVICE_OPENING_GUARDS`, so a route nobody opened stays on the PC.
+    """
+
+
+#: Guards that let a paired device in. With :func:`open_to_devices`, the only
+#: dependencies that open a route on the device listener.
+DEVICE_OPENING_GUARDS = (
+    require_pc_or_allowed_device,
+    require_allowed_device,
+    require_device,
+)
+
+#: Guards that refuse a paired device; one of them wins over any opening.
+DEVICE_REFUSING_GUARDS = (require_local_pc, refuse_on_device_listener)
+
+
+def opens_to_devices(calls) -> bool:
+    """Whether a route with dependency callables *calls* lets a paired device in."""
+    if any(guard in calls for guard in DEVICE_REFUSING_GUARDS):
+        return False
+    return open_to_devices in calls or any(
+        guard in calls for guard in DEVICE_OPENING_GUARDS
+    )
+
+
 def audit_approval(request: Request, what: str) -> None:
     """Record a decision that lets GAIA act, and who made it, in the audit log.
 
