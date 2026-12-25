@@ -635,11 +635,15 @@ def test_a_bad_clock_stops_only_its_own_automation(bad):
     [
         ("every_seconds", "1d"),
         ("every_seconds", 10**15),
+        ("every_seconds", True),
+        ("every_seconds", False),
         ("next_at", "08:00"),
         ("next_at", None),
+        ("next_at", True),
         ("quiet", 8),
         ("days", ["mon"]),
         ("runs", "x"),
+        ("runs", True),
     ],
 )
 def test_a_field_of_the_wrong_type_stops_only_its_own_automation(field, bad):

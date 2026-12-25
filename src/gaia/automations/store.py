@@ -94,7 +94,7 @@ class Automation:
 
     @property
     def repeats(self) -> bool:
-        if not isinstance(self.every_seconds, (int, float)):
+        if not _is_number(self.every_seconds):
             return self.kind != KIND_REMINDER  # A hand edit, like "1d".
         return self.every_seconds > 0
 
@@ -325,14 +325,21 @@ _FIELDS = {
 }
 
 
+def _is_number(value: Any) -> bool:
+    """Python counts ``True`` as 1, which here would mean "every second"."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _unreadable(item: Automation) -> List[str]:
     """The :data:`_FIELDS` of *item* that a hand edit left unusable."""
-    bad = [] if isinstance(item.runs, (int, float)) else ["runs"]
+    numbers = ("next_at", "every_seconds", "runs")
+    bad = [name for name in numbers if not _is_number(getattr(item, name))]
     for name, start in (("next_at", 0), ("every_seconds", time.time())):
-        try:
-            # Also refuses a number too large to be a date.
+        if name in bad:
+            continue
+        try:  # A number too large to be a date is no use either.
             datetime.fromtimestamp(start + getattr(item, name))
-        except (TypeError, ValueError, OverflowError, OSError):
+        except (ValueError, OverflowError, OSError):
             bad.append(name)
     for name in ("quiet", "days"):
         value = getattr(item, name)
