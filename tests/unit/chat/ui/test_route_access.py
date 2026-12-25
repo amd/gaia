@@ -20,7 +20,6 @@ from __future__ import annotations
 import re
 
 import pytest
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -39,6 +38,7 @@ from gaia.ui.security import (
     ListenerScopeMiddleware,
 )
 from gaia.ui.server import create_app
+from tests.unit.chat.ui.test_ui_request_guard import _expanded_routes
 
 pytestmark = pytest.mark.allow_network  # TestClient only; nothing leaves the machine
 
@@ -418,22 +418,12 @@ def _routes(app):
     found = {}
 
     def visit(routes):
-        for route in routes:
-            materialised = False
-            for name in ("effective_candidates", "effective_low_priority_routes"):
-                method = getattr(route, name, None)
-                if callable(method):
-                    visit(method())
-                    materialised = True
-            if materialised:
-                continue
-            if isinstance(route, Mount):
+        for route in _expanded_routes(routes):
+            original = getattr(route, "original_route", route)
+            if isinstance(original, Mount):
                 found[f"MOUNT {route.path}"] = route
-            elif isinstance(route, APIRoute) or hasattr(route, "original_route"):
-                for method in route.methods:
-                    found[f"{method} {route.path}"] = route
-            elif hasattr(route, "routes"):
-                visit(route.routes)
+            elif hasattr(original, "routes"):
+                visit(original.routes)
             else:
                 for method in getattr(route, "methods", None) or ():
                     found[f"{method} {route.path}"] = route
