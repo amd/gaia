@@ -12,6 +12,7 @@ import yaml
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO / ".github" / "workflows"
 OS_MATRIX = {"windows-latest", "macos-latest", "ubuntu-24.04"}
+WALK = "Walk first-run setup, and every screen on a slow model server"
 DRAFT_GATE = "contains(github.event.pull_request.labels.*.name, 'ready_for_ci')"
 
 
@@ -42,6 +43,8 @@ class TestPrJourney:
             "src/gaia/llm/lemonade_embedded.py",
             "src/gaia/llm/gpu_memory.py",
             "src/gaia/ui/setup*",
+            "src/gaia/ui/routers/providers.py",
+            "src/gaia/ui/routers/system.py",
             "src/gaia/apps/webui/**",
             "tests/setup_journey/**",
         ):
@@ -57,7 +60,7 @@ class TestPrJourney:
     def test_the_gaiacpp_journeys_get_a_real_gaiacpp(self):
         names = [s.get("name", "") for s in self.job["steps"]]
         fetch = self.job["steps"][names.index("Fetch main's gaiacpp")]
-        assert names.index("Fetch main's gaiacpp") < names.index("Walk first-run setup")
+        assert names.index("Fetch main's gaiacpp") < names.index(WALK)
         assert "util/fetch_ci_gaiacpp.py" in fetch["run"]
         assert "GAIA_E2E_GAIACPP=" in fetch["run"]
         journeys = (
@@ -66,6 +69,16 @@ class TestPrJourney:
         assert "Customize picks gaiacpp" in journeys
         # On CI a missing gaiacpp fails those journeys; it never skips them.
         assert "test.skip(!GAIACPP && !process.env.CI" in journeys
+
+    def test_the_slow_server_journeys_run_and_cover_every_settings_page(self):
+        e2e = REPO / "src" / "gaia" / "apps" / "webui" / "e2e"
+        config = (e2e / "playwright.config.ts").read_text(encoding="utf-8")
+        assert "['setup.journey.ts', 'server.journey.ts']" in config
+        journeys = (e2e / "server.journey.ts").read_text(encoding="utf-8")
+        # The app's own list, so a new page can't be left out.
+        assert "of SETTINGS_GROUPS" in journeys
+        for server in ("slowFake(SLOW_SECONDS)", "slowFake(HUNG_SECONDS)", "stopFake"):
+            assert server in journeys
 
     def test_nothing_hides_a_failure(self):
         assert "continue-on-error" not in (
@@ -76,7 +89,7 @@ class TestPrJourney:
         # ~20 live 150 MB downloads per OS left tests stuck on "Downloading".
         names = [s.get("name", "") for s in self.job["steps"]]
         mirror = names.index("Mirror the GAIA assistant from the hub")
-        walk = names.index("Walk first-run setup")
+        walk = names.index(WALK)
         assert mirror < walk
         assert "hub_mirror.py" in self.job["steps"][mirror]["run"]
         assert "GAIA_E2E_HUB_MIRROR" in self.job["steps"][walk]["env"]

@@ -7,23 +7,13 @@
  */
 
 import {
-    CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, oneOf, pastChecks, stepTitle, test,
+    CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, newChat, oneOf, openSetUp, pastChecks, stepTitle, test,
     testToReady, type Say,
 } from './harness';
 import type { Page } from '@playwright/test';
 
 const ALL_MODELS = [CHAT_MODEL, EMBEDDER];
 const start = (page: Page, say: Say) => page.getByRole('button', { name: say('setup.plan.start') });
-const newChat = (page: Page, say: Say) => page.getByRole('main', { name: say('newChat.label') });
-
-/** The app, set up already: the agent is installed and both models are on the fake. */
-async function openSetUp(journey: import('./harness').Journey, open: () => Promise<void>, page: Page, say: Say): Promise<void> {
-    journey.installAgent();
-    await journey.startFake({ models: ALL_MODELS });
-    await journey.startBackend();
-    await open();
-    await expect(newChat(page, say)).toBeVisible({ timeout: 2 * 60_000 });
-}
 
 test('checks stop on what they found, then download reaches Test and Ready, and a second launch skips setup', async ({ page, journey, say, shot, open }) => {
     await journey.startFake({ env: { FAKE_LEMONADE_PULL_SECONDS: '3' } });

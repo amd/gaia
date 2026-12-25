@@ -8,7 +8,8 @@
  *
  * Nothing here is mocked in the browser, unlike visual/. Each test starts its
  * own backend and fake on free ports with an empty home (e2e/harness.ts), so
- * tests can run side by side. Every test runs in English and Arabic.
+ * tests can run side by side. setup.journey.ts runs in English and Arabic;
+ * server.journey.ts, whose limits don't depend on the language, in English.
  *
  * Environment:
  *   GAIA_E2E_PYTHON      Python with GAIA installed (default: python)
@@ -35,7 +36,7 @@ const python = process.env.GAIA_E2E_PYTHON || 'python';
 
 export default defineConfig<JourneyOptions>({
     testDir: '.',
-    testMatch: installed ? 'installed.journey.ts' : 'setup.journey.ts',
+    testMatch: installed ? 'installed.journey.ts' : ['setup.journey.ts', 'server.journey.ts'],
     outputDir: 'test-results/output',
     // A real model download takes far longer than the fake's: GAIA_E2E_TIMEOUT_MINUTES.
     timeout: Number(process.env.GAIA_E2E_TIMEOUT_MINUTES || 8) * 60_000,
@@ -69,6 +70,6 @@ export default defineConfig<JourneyOptions>({
             : undefined,
     projects: [
         { name: 'en', use: { lang: 'en' } },
-        { name: 'ar', use: { lang: 'ar' } },
+        { name: 'ar', use: { lang: 'ar' }, testIgnore: 'server.journey.ts' },
     ],
 });

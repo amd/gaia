@@ -24,6 +24,10 @@
 # chosen; and a chat with no models prompting to download. Screenshots of every
 # screen, per language, are uploaded for each OS: open them, a pass says the
 # code ran, not that the screen looks right.
+#
+# Also the set-up app against a model server that is slow, hung or gone
+# (e2e/server.journey.ts, English): every screen has a time limit, and a window
+# that reloads out of sight still sends the message it held.
 
 name: Setup journey
 
@@ -51,7 +55,14 @@ on:
       - 'src/gaia/llm/model_device.py'
       - 'src/gaia/llm/model_fit.py'
       - 'src/gaia/sd/mixin.py'
+      # What the screens wait for when the model server is slow.
+      - 'src/gaia/ui/routers/gpu_memory.py'
+      - 'src/gaia/ui/routers/images.py'
+      - 'src/gaia/ui/routers/providers.py'
+      - 'src/gaia/ui/routers/run_modes.py'
       - 'src/gaia/ui/routers/setup.py'
+      - 'src/gaia/ui/routers/speech.py'
+      - 'src/gaia/ui/routers/system.py'
       - 'src/gaia/ui/setup*'
       - 'tests/conftest.py'
       - 'tests/setup_journey/**'
@@ -135,7 +146,7 @@ jobs:
           binary="$(python util/fetch_ci_gaiacpp.py --out "${RUNNER_TEMP}/gaiacpp")"
           echo "GAIA_E2E_GAIACPP=${binary}" >> "${GITHUB_ENV}"
 
-      - name: Walk first-run setup
+      - name: Walk first-run setup, and every screen on a slow model server
         working-directory: src/gaia/apps/webui
         env:
           GAIA_E2E_HUB_MIRROR: ${{ runner.temp }}/hub-mirror

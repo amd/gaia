@@ -201,6 +201,7 @@ export class Journey {
     readonly home = join(this.root, 'home');
     readonly logs = join(this.root, 'logs');
     private readonly requestLog = join(this.logs, 'fake-requests.jsonl');
+    private readonly answerDelay = join(this.logs, 'answer-delay');
     private backend: Service | null = null;
     private fake: Service | null = null;
     private usersServer: Service | null = null;
@@ -286,7 +287,7 @@ export class Journey {
     async startFake({ port, models = [], env = {}, own = false, remote = false }: FakeOptions = {}): Promise<void> {
         this.lemonadePort = port ?? (await freePort());
         this.lemonadeHost = remote ? networkAddress() : '127.0.0.1';
-        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog];
+        const argv = [PYTHON, FAKE_SERVER, '--catalog', '--host', this.lemonadeHost, '--port', String(this.lemonadePort), '--log', this.requestLog, '--answer-delay-file', this.answerDelay];
         for (const model of models) argv.push('--model', model);
         const pidFile = join(this.logs, 'fake.pid');
         if (own) {
@@ -297,6 +298,11 @@ export class Journey {
         await this.fake.waitUntilServing(`${this.lemonadeUrl}/health`, own ? { Authorization: `Bearer ${this.ownKey}` } : {});
         // The pid serving the port: GAIA stops its own server by it.
         if (own) this.recordOwnServer(Number(readFileSync(pidFile, 'utf-8')));
+    }
+
+    /** Make the fake wait this long before every answer: busy at a few seconds, hung at minutes. */
+    slowFake(seconds: number): void {
+        writeFileSync(this.answerDelay, String(seconds));
     }
 
     /** Stop the first fake, as if GAIA's own server had been stopped. */
@@ -566,6 +572,16 @@ export async function signIn(page: Page, base: string, tokenFile: string): Promi
 }
 
 export const stepTitle = (page: Page) => page.locator('#setup-title');
+export const newChat = (page: Page, say: Say) => page.getByRole('main', { name: say('newChat.label') });
+
+/** The app, set up already: the agent is installed and both models are on the fake. */
+export async function openSetUp(journey: Journey, open: () => Promise<void>, page: Page, say: Say): Promise<void> {
+    journey.installAgent();
+    await journey.startFake({ models: [CHAT_MODEL, EMBEDDER] });
+    await journey.startBackend();
+    await open();
+    await expect(newChat(page, say)).toBeVisible({ timeout: 2 * 60_000 });
+}
 
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** Exactly one of these texts, where `{name}` stands for any model. */

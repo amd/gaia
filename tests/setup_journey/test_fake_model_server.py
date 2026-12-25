@@ -533,6 +533,27 @@ class TestAsGaiasOwnServer:
             proc.kill()
             proc.wait()
 
+    def test_the_delay_file_slows_a_running_server_and_speeds_it_up_again(
+        self, tmp_path
+    ):
+        delay = tmp_path / "delay"
+        with _server(tmp_path, "--answer-delay-file", str(delay)) as url:
+
+            def seconds(body=None) -> float:
+                started = time.perf_counter()
+                if body:
+                    _status(f"{url}/chat/completions", body)
+                else:
+                    urllib.request.urlopen(f"{url}/health", timeout=10).read()
+                return time.perf_counter() - started
+
+            chat = {"messages": [{"role": "user", "content": "hi"}]}
+            assert seconds() < 0.6 and seconds(chat) < 0.6
+            delay.write_text("0.8", encoding="utf-8")
+            assert seconds() >= 0.8 and seconds(chat) >= 0.8
+            delay.write_text("", encoding="utf-8")
+            assert seconds() < 0.6
+
     def test_a_scripted_delay_holds_the_reply(self, tmp_path):
         script = tmp_path / "script.json"
         script.write_text(json.dumps([{"when": "slow", "then": "Late.", "delay": 0.6}]))
