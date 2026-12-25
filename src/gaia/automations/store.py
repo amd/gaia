@@ -94,6 +94,8 @@ class Automation:
 
     @property
     def repeats(self) -> bool:
+        if not _is_number(self.every_seconds):
+            return self.kind != KIND_REMINDER  # A hand edit, like "1d".
         return self.every_seconds > 0
 
 
@@ -313,6 +315,77 @@ def _clock(item: Automation) -> str:
     return datetime.fromtimestamp(item.next_at).strftime("%H:%M:%S")
 
 
+#: What a hand edit must leave in each field the scheduler computes with.
+_FIELDS = {
+    "every_seconds": "a number of seconds like 86400",
+    "next_at": "a time in seconds since 1970",
+    "quiet": 'text like "22:00-07:00"',
+    "days": 'text like "mon,tue"',
+    "runs": "a number",
+}
+
+
+def _is_number(value: Any) -> bool:
+    """Python counts ``True`` as 1, which here would mean "every second"."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _unreadable(item: Automation) -> List[str]:
+    """The :data:`_FIELDS` of *item* that a hand edit left unusable."""
+    numbers = ("next_at", "every_seconds", "runs")
+    bad = [name for name in numbers if not _is_number(getattr(item, name))]
+    for name, start in (("next_at", 0), ("every_seconds", time.time())):
+        if name in bad:
+            continue
+        try:  # A number too large to be a date is no use either.
+            datetime.fromtimestamp(start + getattr(item, name))
+        except (ValueError, OverflowError, OSError):
+            bad.append(name)
+    for name in ("quiet", "days"):
+        value = getattr(item, name)
+        if value and not isinstance(value, str):  # null means none, like "".
+            bad.append(name)
+    return bad
+
+
+def readable(item: Automation) -> Automation:
+    """A copy to show: each field that can't be read is at its default."""
+    bad = _unreadable(item)
+    return replace(
+        item,
+        **{
+            name: getattr(Automation, name)
+            for name in _FIELDS
+            if name in bad or not getattr(item, name)
+        },
+    )
+
+
+def _blocking(item: Automation) -> List[str]:
+    """The unreadable fields that keep *item* from running."""
+    bad = _unreadable(item)
+    if item.repeats:
+        return bad
+    # A one-time reminder has neither, so it still fires.
+    return [name for name in bad if name not in ("quiet", "days")]
+
+
+def may_be_due(item: Automation, now: float) -> bool:
+    """Whether :func:`take_due` has something to do for *item*."""
+    return not item.paused and (bool(_blocking(item)) or item.next_at <= now)
+
+
+def check_fields(item: Automation) -> None:
+    """Raise :class:`AutomationError` when a field *item* needs can't be read."""
+    for name in _blocking(item):
+        raise AutomationError(
+            f"Automation {item.name!r} in {path()} has {name!r} set to "
+            f"{getattr(item, name)!r}, which is not {_FIELDS[name]}, so it does "
+            "not run until that is corrected in the file and it is resumed: "
+            f'`gaia automation resume "{item.name}"`'
+        )
+
+
 def check_schedule(item: Automation) -> None:
     """Raise :class:`AutomationError` when *item* cannot be scheduled."""
     if broken := _schedule_error(item):
@@ -321,6 +394,7 @@ def check_schedule(item: Automation) -> None:
 
 def _schedule_error(item: Automation) -> Optional[AutomationError]:
     try:
+        check_fields(item)
         _clock(item)
     except AutomationError as e:
         return e
@@ -399,13 +473,19 @@ def describe(item: Automation, now: Optional[float] = None) -> Dict[str, Any]:
     from gaia.automations.timing import format_interval
 
     now = now or time.time()
-    when = datetime.fromtimestamp(item.next_at).astimezone()
+    bad = _unreadable(item)
+    item = readable(item)
+    when = "unknown"
+    if "next_at" not in bad:
+        moment = datetime.fromtimestamp(item.next_at).astimezone()
+        when = moment.strftime("%a %d %b %H:%M")
+    status = "paused" if item.paused else "active"
     out: Dict[str, Any] = {
         "id": item.id,
         "name": item.name,
         "kind": item.kind,
-        "status": "paused" if item.paused else "active",
-        "next": when.strftime("%a %d %b %H:%M"),
+        "status": f"{status}; can't read its {', '.join(bad)}" if bad else status,
+        "next": when,
     }
     if item.repeats:
         out["every"] = format_interval(item.every_seconds)

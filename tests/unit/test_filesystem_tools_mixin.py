@@ -6,6 +6,7 @@
 import datetime
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -15,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gaia.agents.tools.filesystem_tools import FileSystemToolsMixin, _format_date
+from gaia.filesystem.index import FileSystemIndexService
 from gaia.utils.sizes import format_size as _format_size
 
 # =============================================================================
@@ -813,6 +815,66 @@ class TestFindFiles:
         alpha_pos = result.find("alpha.txt")
         zebra_pos = result.find("zebra.txt")
         assert alpha_pos < zebra_pos
+
+    @staticmethod
+    def _ranked_files(folder, newest_first=False):
+        """40 matches: a higher number is larger, and newer unless *newest_first*."""
+        for i in range(40):
+            path = folder / f"log_{i:02d}.txt"
+            path.write_text("needle\n" + "x" * 100 * i)
+            age = i if newest_first else -i
+            os.utime(path, (1_700_000_000 - age * 3600,) * 2)
+
+    @staticmethod
+    def _listed_names(result):
+        return re.findall(r"^\s+\d+\. .*?(log_\d+\.txt) \(", result, flags=re.M)
+
+    @pytest.mark.parametrize("search_type", ["name", "content"])
+    @pytest.mark.parametrize(
+        "sort_by, top",
+        [
+            ("size", ["log_39.txt", "log_38.txt", "log_37.txt"]),
+            ("modified", ["log_39.txt", "log_38.txt", "log_37.txt"]),
+            ("name", ["log_00.txt", "log_01.txt", "log_02.txt"]),
+        ],
+    )
+    def test_a_cut_sorted_list_holds_the_top_matches(
+        self, tmp_path, search_type, sort_by, top
+    ):
+        """The limit applies after sorting, not to the first files met."""
+        self._ranked_files(tmp_path)
+        result = self.find(
+            query="log_" if search_type == "name" else "needle",
+            search_type=search_type,
+            sort_by=sort_by,
+            scope=str(tmp_path),
+            max_results=3,
+        )
+        assert self._listed_names(result) == top
+        assert result.startswith("Found more than 3 result(s)")
+
+    @pytest.mark.parametrize(
+        "sort_by, newest_first, top",
+        [
+            ("size", True, ["log_39.txt", "log_38.txt", "log_37.txt"]),
+            ("modified", False, ["log_39.txt", "log_38.txt", "log_37.txt"]),
+            ("name", False, ["log_00.txt", "log_01.txt", "log_02.txt"]),
+        ],
+    )
+    def test_index_results_follow_sort_by(self, tmp_path, sort_by, newest_first, top):
+        """Rows from the file index are sorted as asked, then cut."""
+        folder = tmp_path / "logs"
+        folder.mkdir()
+        self._ranked_files(folder, newest_first=newest_first)
+        index = FileSystemIndexService(db_path=str(tmp_path / "index.db"))
+        index.scan_directory(str(folder))
+        self.agent._fs_index = index
+
+        result = self.find(
+            query="log", sort_by=sort_by, scope=str(folder), max_results=3
+        )
+        assert "from index" in result.splitlines()[0]
+        assert self._listed_names(result) == top
 
 
 # =============================================================================
