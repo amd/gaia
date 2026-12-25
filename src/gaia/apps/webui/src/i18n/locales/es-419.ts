@@ -303,6 +303,7 @@ const messages: Messages = {
     'folderChip.gaiaFolder': 'Carpeta de GAIA',
     'folderChip.ownFixedHint': 'Adjunta un archivo o inicia GAIA desde la carpeta de un proyecto para trabajar ahí.',
     'folderChip.picked': 'Este chat puede leer y escribir {path}.',
+    'folderChip.show': 'Carpeta {name}. Mostrar las carpetas de este chat',
     'folderChip.remove': 'No darle {name} a este chat',
     'newChat.setupFailed.title': 'La configuración inicial de GAIA no terminó, así que un chat con el modelo de esta PC fallará.',
     'newChat.setupFailed.hint': 'Usa un modelo en la nube o elige uno más pequeño.',
