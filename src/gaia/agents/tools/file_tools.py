@@ -13,6 +13,7 @@ import csv
 import fnmatch
 import heapq
 import itertools
+import math
 import mimetypes
 import os
 import platform
@@ -2053,10 +2054,13 @@ class FileSearchToolsMixin:
                 return "date"
             return "text"
 
-        def _parse_numeric(val) -> float:
-            """Parse a value as a float, handling currency symbols and accounting format."""
+        def _read_number(val) -> Optional[float]:
+            """A cell as a float, or None when it holds no number ("N/A", "NaN", "").
+
+            Handles currency symbols and accounting format.
+            """
             if val is None:
-                return 0.0
+                return None
             cleaned = (
                 str(val)
                 .replace(",", "")
@@ -2074,9 +2078,15 @@ class FileSearchToolsMixin:
                 negative = True
             try:
                 result = float(cleaned)
-                return -result if negative else result
             except (ValueError, TypeError):
-                return 0.0
+                return None
+            if not math.isfinite(result):
+                return None
+            return -result if negative else result
+
+        def _parse_numeric(val) -> float:
+            """A cell's amount for a running total; one without a number adds nothing."""
+            return _read_number(val) or 0.0
 
         # --- New tool definitions ---
 
@@ -2925,11 +2935,18 @@ class FileSearchToolsMixin:
                         col_summary: Dict[str, Any] = {"type": col_type}
 
                         if col_type == "numeric":
-                            numeric_vals = []
-                            for v in col_values:
-                                parsed = _parse_numeric(v)
-                                if v is not None and str(v).strip() != "":
-                                    numeric_vals.append(parsed)
+                            filled = [
+                                v
+                                for v in col_values
+                                if v is not None and str(v).strip() != ""
+                            ]
+                            numeric_vals = [
+                                n for n in map(_read_number, filled) if n is not None
+                            ]
+                            if len(numeric_vals) < len(filled):
+                                col_summary["cells_without_number"] = len(filled) - len(
+                                    numeric_vals
+                                )
                             if numeric_vals:
                                 numeric_vals_sorted = sorted(numeric_vals)
                                 col_summary["min"] = round(min(numeric_vals), 2)
@@ -3070,9 +3087,9 @@ class FileSearchToolsMixin:
                         primary_amount_col = amount_cols[0]
                         amounts = []
                         for row in rows:
-                            val = row.get(primary_amount_col)
-                            if val is not None and str(val).strip():
-                                amounts.append(_parse_numeric(val))
+                            amount = _read_number(row.get(primary_amount_col))
+                            if amount is not None:
+                                amounts.append(amount)
 
                         debits = [a for a in amounts if a < 0]
                         credits = [a for a in amounts if a > 0]
@@ -3287,7 +3304,7 @@ class FileSearchToolsMixin:
 
                         for row in rows:
                             date_val = row.get(date_col)
-                            amount_val = _parse_numeric(row.get(amount_col))
+                            amount_val = _read_number(row.get(amount_col))
                             period = (
                                 None
                                 if date_val is None or str(date_val).strip() == ""
@@ -3295,6 +3312,8 @@ class FileSearchToolsMixin:
                             )
                             if period is None:
                                 trend_unplaced += 1
+                                continue
+                            if amount_val is None:
                                 continue
                             kind, key, day = period
                             if kind == "quarter":

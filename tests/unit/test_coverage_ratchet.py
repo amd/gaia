@@ -40,6 +40,7 @@ REPO = Path(__file__).resolve().parents[2]
         ("src/gaia/apps/webui/services/port-manager.cjs", "webui/electron"),
         ("tui/internal/ui/root/model.go", "tui/internal/ui"),
         ("tui/internal/lemonade/client.go", "tui/other"),
+        ("tui/third_party/textarea/textarea.go", None),
         ("workers/some-worker/src/index.ts", "workers"),
         ("tests/unit/test_x.py", None),
         ("src\\gaia\\llm\\x.py", "src/gaia/llm"),

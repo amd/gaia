@@ -700,6 +700,8 @@ def test_memory_profile_scan_stays_on_the_pc(setup, monkeypatch, method, path, b
 
     monkeypatch.setattr(discovery, "SystemDiscovery", _Discovery)
     monkeypatch.setattr(memory, "_get_store", _Store)
+    # Inference checks for a local model before it scans; there's no Lemonade here.
+    monkeypatch.setattr(memory, "local_chat_model", lambda: "local-model")
     ui = {"X-Gaia-UI": "1"}
     resp = clients["device"].request(method, path, json=body, headers=ui)
     assert resp.status_code == 403, resp.text

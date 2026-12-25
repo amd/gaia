@@ -45,6 +45,9 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 
+/// Whether a yes to `command` covers that one run only (`gh auth token`, `git push`), so no "always".
+GAIA_API bool approvedOneTimeOnly(const std::string& command, bool posixShell = true);
+
 /// Split a command line into segments at ; | && || and each segment into words
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
 /// when the line holds anything that could run or write something else: & or

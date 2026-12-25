@@ -1300,7 +1300,9 @@ std::string builtinPdfText(const std::string& path) {
     }
 }
 
-// Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines.
+// Paragraph text of a .docx: <w:t> runs, <w:p> ends and line breaks become newlines. Text
+// moved with Track Changes is left out of its old place (<w:moveFrom>), and a textbox's
+// VML copy (<mc:Fallback>) is skipped, so each is read once.
 std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
     const std::string entry = zip.resolve("word/document.xml");
@@ -1310,6 +1312,9 @@ std::string docxText(const std::string& path) {
     }
     const std::string xml = zip.readEntry(entry);
     std::string out;
+    std::vector<size_t> moves;      // where each open <w:moveFrom> began in `out`
+    std::vector<size_t> fallbacks;  // where each open <mc:Fallback> began in `out`
+    XmlTag tag;
     size_t i = 0;
     while (i < xml.size()) {
         if (xml.compare(i, 6, "</w:p>") == 0) {
@@ -1325,6 +1330,28 @@ std::string docxText(const std::string& path) {
         } else if (xml.compare(i, 7, "<w:tab/") == 0) {
             out += '\t';
             i += 7;
+        } else if (xml.compare(i, 7, "<w:ptab") == 0 || xml.compare(i, 16, "<w:noBreakHyphen") == 0 ||
+                   xml.compare(i, 5, "<w:br") == 0 || xml.compare(i, 5, "<w:cr") == 0 ||
+                   xml.compare(i, 11, "<w:moveFrom") == 0 || xml.compare(i, 12, "</w:moveFrom") == 0 ||
+                   xml.compare(i, 12, "<mc:Fallback") == 0 || xml.compare(i, 13, "</mc:Fallback") == 0) {
+            if (!nextXmlTag(xml, i, tag)) break;
+            if (tag.fullName == "w:ptab") {
+                out += '\t';
+            } else if (tag.fullName == "w:noBreakHyphen") {
+                out += '-';
+            } else if ((tag.fullName == "w:br" || tag.fullName == "w:cr") && !tag.closing) {
+                out += '\n';
+            } else if (tag.fullName == "w:moveFrom" || tag.fullName == "mc:Fallback") {
+                auto& open = tag.fullName == "w:moveFrom" ? moves : fallbacks;
+                if (!tag.closing) {
+                    if (!tag.selfClosing) open.push_back(out.size());
+                } else if (!open.empty()) {
+                    // Dropped only at the closing tag, so an unclosed element loses no text.
+                    out.resize(std::min(open.back(), out.size()));
+                    open.pop_back();
+                }
+            }
+            i = tag.end;
         } else {
             ++i;
         }
