@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import time
+from dataclasses import replace
 from datetime import datetime
 from typing import Any, Callable, Optional
 
@@ -303,9 +304,6 @@ def run_edit(
                     "A one-time reminder takes --at, not --every."
                 )
             changes["every_seconds"] = parse_interval(every)
-            # Keep its time of day: the next run stays where it was, if still ahead.
-            if item.next_at <= time.time():
-                changes["next_at"] = time.time() + changes["every_seconds"]
         if at:
             # Once: when it fires. Repeating: when the next run is, which sets the
             # time of day for the rest.
@@ -329,6 +327,11 @@ def run_edit(
             changes["days"] = parse_days(days) if days.strip() else ""
         if not changes:
             raise store.AutomationError("Nothing to change; pass what should change.")
+        if changes.keys() & {"every_seconds", "next_at", "days"}:
+            store.check_fields(replace(item, **changes))
+        # Keep its time of day: the next run stays where it was, if still ahead.
+        if every and not at and item.next_at <= time.time():
+            changes["next_at"] = time.time() + changes["every_seconds"]
         if item.repeats and changes.keys() & {"every_seconds", "next_at", "days"}:
             every_seconds = changes.get("every_seconds", item.every_seconds)
             if every_seconds % 86400:
@@ -339,7 +342,7 @@ def run_edit(
             elif "next_at" in changes:
                 clock = ""
             else:
-                store.check_schedule(item)
+                store.check_schedule(replace(item, **changes))
                 clock = item.clock
             changes["next_at"] = on_allowed_day(
                 changes.get("next_at", item.next_at),

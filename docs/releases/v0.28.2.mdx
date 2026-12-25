@@ -1,20 +1,31 @@
 ---
 title: "v0.28.2"
-description: "Fast and light drives the GAIA Browser pane, browser sign-in import on macOS, a live step line for long tasks, and messaging fixes."
+description: "A redesigned desktop app, undo on Fast and light, a sooner first word on local models, and Fast and light in the GAIA Browser pane."
 ---
 
 # GAIA v0.28.2 Release Notes
 
 ## Summary
 
+- The desktop app has a new look, clearer first-run setup, and Settings grouped into eight pages with every option kept.
+- Fast and light can undo and review the file changes an answer made.
+- Fast and light's instructions are about 20% shorter, so the first word comes sooner on local models.
 - Fast and light can browse in the desktop app's side browser, and on macOS the GAIA Browser can bring in your existing sign-ins.
+- New desktop chats start in Auto: routine work runs, and GAIA still asks before risky steps.
 - A long task shows its stages as a checklist, with one live line for the current step.
 - Long Telegram answers arrive, and Slack and Discord recover after the agent crashes.
 - `gaia chat --device` runs the model setup picked for this PC.
-- 7 contributors merged 33 PRs and closed 27 issues since v0.28.1.
+- 18 contributors merged 318 PRs and closed 156 issues since v0.28.1.
 
 ## What's New
 
+- **The desktop app is redesigned** — clearer layers, colored places, chats that say what each one is doing, easier-to-read answers, and one permission question where there were many. (PR [#11317](https://github.com/amd/gaia/pull/11317))
+- **Settings has eight pages** — General, Models, Abilities, Connectors, Memory, Notifications, Safety and privacy, and Advanced. No option was removed, and search says which page a result is on. (PR [#11297](https://github.com/amd/gaia/pull/11297))
+- **First-run setup shows one idea per screen** — a failure says what went wrong, that your downloads are kept, and what to press. (PR [#11319](https://github.com/amd/gaia/pull/11319))
+- **New desktop chats start in Auto** — routine work inside the chat's folders runs without a question; GAIA still asks before anything risky. If you had picked Ask as the default, pick it again in Settings › Safety and privacy › Permissions. (PR [#11027](https://github.com/amd/gaia/pull/11027))
+- **Undo and review file changes on Fast and light** — **Undo this turn** and **Review changes** restore the exact files, also after an app restart. (PR [#11324](https://github.com/amd/gaia/pull/11324))
+- **Large tool results are summarized on Fast and light** — very large ones are saved to a private file the agent can search. (PR [#11226](https://github.com/amd/gaia/pull/11226))
+- **Use GAIA from editors that speak the Agent Client Protocol** — such as Zed, with `gaiacpp acp`. (PR [#11096](https://github.com/amd/gaia/pull/11096))
 - **Import your browser sign-ins into GAIA Browser** — on macOS, from Chrome, Arc, Brave, Edge or Dia, with history optional; Settings › Browser manages them. (PR [#10026](https://github.com/amd/gaia/pull/10026))
 - **Fast and light can use the GAIA Browser pane** — it opens, reads and clicks pages in the desktop app's side browser, and `/gaia-browser` opens the pane. (PR [#9571](https://github.com/amd/gaia/pull/9571))
 - **Long tasks show their stages as a checklist** — one live line shows the current step and elapsed time; click it to see every step. (PR [#9936](https://github.com/amd/gaia/pull/9936))
@@ -22,6 +33,15 @@ description: "Fast and light drives the GAIA Browser pane, browser sign-in impor
 
 ## Bug Fixes
 
+- **An edited document is read again** — Fast and light no longer answers from the old text of a document added by path or from GAIA's file browser. (PR [#11519](https://github.com/amd/gaia/pull/11519))
+- **Printing a sign-in always asks** — Fast and light no longer offers "always" for commands such as `gh auth token` or a push. (PR [#11503](https://github.com/amd/gaia/pull/11503))
+- **The context cap holds during a long task on a cloud model** — old file contents and tool results are cleared before a request would pass it. (PRs [#11498](https://github.com/amd/gaia/pull/11498), [#11522](https://github.com/amd/gaia/pull/11522))
+- **The folder you give a new chat stays in the message box** — it disappeared after the first message; **+1** shows when there are more. (PR [#11573](https://github.com/amd/gaia/pull/11573))
+- **Fast and light no longer hunts for another browser to see a page it built** — it reads the page in GAIA Browser and says when it has not seen it. (PR [#11574](https://github.com/amd/gaia/pull/11574))
+- **Local models continue sooner after a tool opens a file** — Fast and light no longer makes them read the whole prompt again. (PR [#11540](https://github.com/amd/gaia/pull/11540))
+- **Word files read correctly on Fast and light** — `555-0199` keeps its hyphen, line breaks no longer join words, and moved text and text boxes are read once. (PRs [#11549](https://github.com/amd/gaia/pull/11549), [#11551](https://github.com/amd/gaia/pull/11551))
+- **DeepSeek V4.1 Flash moves to its replacement** — Fireworks removes the old one on January 19, 2027. GAIA switches a saved choice and tells you once. (PR [#11416](https://github.com/amd/gaia/pull/11416))
+- **Pages and long chats open faster, and an idle app uses almost no processor** (PRs [#11387](https://github.com/amd/gaia/pull/11387), [#11384](https://github.com/amd/gaia/pull/11384), [#11335](https://github.com/amd/gaia/pull/11335))
 - **Long Telegram answers arrive, and Slack and Discord recover from a crash** — Telegram answers over 4,096 characters are split and rate limits are waited out; on Slack and Discord the next message restarts the agent. (PR [#10809](https://github.com/amd/gaia/pull/10809))
 - **`gaia chat --device` runs this PC's model** — `gpu` uses the chat model setup picked, `npu` its NPU build, and `cpu` explains how to turn on the untested CPU backend. (PR [#11101](https://github.com/amd/gaia/pull/11101))
 - **A model too big for the free graphics memory is refused before it loads** — instead of crashing the model server; the message says how much other programs hold. (PR [#11102](https://github.com/amd/gaia/pull/11102))
@@ -45,15 +65,26 @@ description: "Fast and light drives the GAIA Browser pane, browser sign-in impor
 
 Thanks to the community members who contributed to this release:
 
-- [@tylerbea](https://github.com/tylerbea) — GAIA Browser sign-in import, the GAIA Browser pane on Fast and light, the live step line, your own vision model for images, and cloud vision models reading images. (PRs [#10026](https://github.com/amd/gaia/pull/10026), [#9571](https://github.com/amd/gaia/pull/9571), [#9936](https://github.com/amd/gaia/pull/9936), [#10811](https://github.com/amd/gaia/pull/10811), [#10979](https://github.com/amd/gaia/pull/10979))
-- [@bniladridas](https://github.com/bniladridas) — a smaller, fixed tool list on Fast and light, `cmd` built-ins in the shell tool, and an earlier check of eval answer keys. (PRs [#10982](https://github.com/amd/gaia/pull/10982), [#11097](https://github.com/amd/gaia/pull/11097), [#10989](https://github.com/amd/gaia/pull/10989))
+- [@tylerbea](https://github.com/tylerbea) — GAIA Browser sign-in import, the GAIA Browser pane on Fast and light, the live step line, your own vision model for images, cloud vision models reading images, a search field and a refresh button in the chat model menu, GAIA Browser fixes, and the Node and Electron upgrade. (PRs [#10026](https://github.com/amd/gaia/pull/10026), [#9571](https://github.com/amd/gaia/pull/9571), [#9936](https://github.com/amd/gaia/pull/9936), [#10811](https://github.com/amd/gaia/pull/10811), [#10979](https://github.com/amd/gaia/pull/10979), [#10653](https://github.com/amd/gaia/pull/10653), [#10655](https://github.com/amd/gaia/pull/10655), [#11207](https://github.com/amd/gaia/pull/11207), [#11209](https://github.com/amd/gaia/pull/11209), [#11202](https://github.com/amd/gaia/pull/11202), [#11024](https://github.com/amd/gaia/pull/11024), [#11182](https://github.com/amd/gaia/pull/11182))
+- [@bniladridas](https://github.com/bniladridas) — a smaller, fixed tool list on Fast and light, `cmd` built-ins in the shell tool, an earlier check of eval answer keys, streamed steps and a quiet `-p` run, a cap on replies that keep calling tools, memory questions answered from the current chat first, a request for an unlocked copy of a locked PDF, and many CI and docs fixes. (PRs [#10982](https://github.com/amd/gaia/pull/10982), [#11097](https://github.com/amd/gaia/pull/11097), [#10989](https://github.com/amd/gaia/pull/10989), [#10984](https://github.com/amd/gaia/pull/10984), [#11098](https://github.com/amd/gaia/pull/11098), [#11164](https://github.com/amd/gaia/pull/11164), [#11247](https://github.com/amd/gaia/pull/11247), [#11378](https://github.com/amd/gaia/pull/11378), [#11380](https://github.com/amd/gaia/pull/11380), [#11161](https://github.com/amd/gaia/pull/11161), [#11137](https://github.com/amd/gaia/pull/11137), [#10986](https://github.com/amd/gaia/pull/10986), [#10987](https://github.com/amd/gaia/pull/10987), [#10988](https://github.com/amd/gaia/pull/10988), [#11245](https://github.com/amd/gaia/pull/11245), [#11376](https://github.com/amd/gaia/pull/11376), [#11379](https://github.com/amd/gaia/pull/11379), [#11138](https://github.com/amd/gaia/pull/11138), [#11139](https://github.com/amd/gaia/pull/11139), [#11160](https://github.com/amd/gaia/pull/11160), [#11244](https://github.com/amd/gaia/pull/11244), [#11246](https://github.com/amd/gaia/pull/11246))
+- [@KrishnDhola](https://github.com/KrishnDhola) — OpenAI-style error replies from `gaia api` that keep exception text private, Word files with non-breaking hyphens or tracked moves read correctly, and fixes to file date ranges and data-file averages. (PRs [#11523](https://github.com/amd/gaia/pull/11523), [#11541](https://github.com/amd/gaia/pull/11541), [#11525](https://github.com/amd/gaia/pull/11525), [#11543](https://github.com/amd/gaia/pull/11543), [#11545](https://github.com/amd/gaia/pull/11545), [#11547](https://github.com/amd/gaia/pull/11547))
 - [@rapuckett](https://github.com/rapuckett) — one daemon per GAIA home, and tests that never touch the real one. (PR [#10605](https://github.com/amd/gaia/pull/10605))
+- [@theonlychant](https://github.com/theonlychant) — repeatable repo sizes in the nightly code retrieval eval, and a test that `GAIA_ALLOWED_PATHS` still fences a `-p` run. (PRs [#11084](https://github.com/amd/gaia/pull/11084), [#11106](https://github.com/amd/gaia/pull/11106))
+- [@jeeva-m-21](https://github.com/jeeva-m-21) — the context cap held through a long task on a cloud model, and a review check for self-granted trust. (PRs [#11522](https://github.com/amd/gaia/pull/11522), [#11401](https://github.com/amd/gaia/pull/11401))
 - [@nabeelbaghoor](https://github.com/nabeelbaghoor) — docs for image creation and the context meter on Fast and light. (PR [#11083](https://github.com/amd/gaia/pull/11083))
 - [@miladsaraf](https://github.com/miladsaraf) — CSV files that start with a blank line. (PR [#11094](https://github.com/amd/gaia/pull/11094))
-- [@theonlychant](https://github.com/theonlychant) — repeatable repo sizes in the nightly code retrieval eval. (PR [#11084](https://github.com/amd/gaia/pull/11084))
+- [@fl0rianr](https://github.com/fl0rianr) — requests sharing a model that Lemonade serves in parallel. (PR [#10416](https://github.com/amd/gaia/pull/10416))
+- [@PaSympa](https://github.com/PaSympa) — the Discord connector on a server that starts with message tools only. (PR [#11232](https://github.com/amd/gaia/pull/11232))
+- [@wangentong50-cmyk](https://github.com/wangentong50-cmyk) — daily automations that keep their clock time after the spring-forward gap. (PR [#11412](https://github.com/amd/gaia/pull/11412))
+- [@eshitakundu](https://github.com/eshitakundu) — pausing only the automation whose saved settings can't be read, so the rest keep running, and showing no made-up date for it in the app. (PRs [#11548](https://github.com/amd/gaia/pull/11548), [#11561](https://github.com/amd/gaia/pull/11561), [#11562](https://github.com/amd/gaia/pull/11562))
+- [@iceyy-y](https://github.com/iceyy-y) — `gaiapy -p` reading piped input beside a prompt. (PR [#11515](https://github.com/amd/gaia/pull/11515))
+- [@mjoawqvo](https://github.com/mjoawqvo) — file search that sorts matches before cutting the list. (PR [#11554](https://github.com/amd/gaia/pull/11554))
+- [@huong8373tt-beep](https://github.com/huong8373tt-beep) — Fast and light reporting every web page it fetched. (PR [#11489](https://github.com/amd/gaia/pull/11489))
+- [@In-clude](https://github.com/In-clude) — the daemon's Fast and light honoring an explicit `--native-tools`. (PR [#11500](https://github.com/amd/gaia/pull/11500))
+- [@merterbak](https://github.com/merterbak) — one shared uv setup across CI. (PR [#11168](https://github.com/amd/gaia/pull/11168))
 
 ## Full Changelog
 
-**34 commits** since v0.28.1. The PR links above are the changelog.
+**318 commits** since v0.28.1. The PR links above are the changelog.
 
 Full Changelog: [v0.28.1...v0.28.2](https://github.com/amd/gaia/compare/v0.28.1...v0.28.2)

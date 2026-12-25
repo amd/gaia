@@ -2,7 +2,6 @@
   "components/AgentActivity.tsx": 1,
   "components/DocumentLibrary.tsx": 3,
   "components/FileBrowser.tsx": 11,
-  "components/FolderChip.tsx": 2,
   "components/GaiaEyes.tsx": 2,
   "components/LongContent.tsx": 3,
   "components/MemoryDashboard.tsx": 1,
