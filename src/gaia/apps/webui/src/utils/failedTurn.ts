@@ -59,6 +59,9 @@ function kindOf(text: string): FailedTurnKind {
     return 'unknown';
 }
 
+/** `done.failure` when the agent declines a voice turn (`VOICE_UNAVAILABLE` in `profiles.py`). */
+export const VOICE_UNAVAILABLE = 'voice_unavailable';
+
 /** How a failed turn's saved text is shown: its heading, whether it is raw, and where its fix is. */
 export function describeFailedTurn(content: string): FailedTurn {
     const text = failedTurnDetails(content);

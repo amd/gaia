@@ -84,6 +84,7 @@ from gaia.ui.sidecar.profiles import (
     SIDECAR_AGENT_IDS,
     VOICE_NEEDS_FULL_FEATURED_MESSAGE,
     VOICE_NEEDS_NEWER_AGENT_MESSAGE,
+    VOICE_UNAVAILABLE,
     api_version_supported,
     changes_supported,
     complete_turns_supported,
@@ -3491,7 +3492,7 @@ REPLY_CUT = "reply_cut"
 
 #: Causes that switching to the other agent would not fix.
 _NOT_THE_AGENTS_FAULT = frozenset(
-    {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL}
+    {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL, VOICE_UNAVAILABLE}
 )
 
 
@@ -3842,6 +3843,7 @@ def _dispatch_sidecar_query(
                         if program is not None and program.native
                         else VOICE_NEEDS_NEWER_AGENT_MESSAGE
                     ),
+                    "failure": VOICE_UNAVAILABLE,
                 }
             )
             return

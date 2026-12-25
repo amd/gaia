@@ -63,7 +63,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
-import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
+import { describeFailedTurn, failedTurnDetails, serverMessageText, VOICE_UNAVAILABLE } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
 import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
@@ -331,12 +331,18 @@ function formatCutOffTools(
 export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
+    // The agent declined a voice turn (`failure` from the backend): nothing broke, so it is a notice.
+    const declined = message.role === 'assistant' && message.failed === true && message.failure === VOICE_UNAVAILABLE;
     const echo = useMemo(() => {
         if (message.role !== 'assistant' || !agentSteps) return { steps: agentSteps, echoed: false, endedBy: null };
         const steps = dropAnswerDrafts(agentSteps, message.content);
-        return isStreaming ? { steps, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(steps, message.content);
-    }, [agentSteps, message.content, message.role, isStreaming]);
-    const isError = message.role === 'assistant'
+        const shown = declined ? steps.filter((s) => s.type !== 'error') : steps;
+        return isStreaming ? { steps: shown, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(shown, message.content);
+    }, [agentSteps, message.content, message.role, isStreaming, declined]);
+    const declinedReason = declined && !message.content.trim()
+        ? agentSteps?.find((s) => s.type === 'error' && s.detail?.trim())?.detail ?? null
+        : null;
+    const isError = message.role === 'assistant' && !declined
         && (echo.echoed || message.failed === true || message.stalled === true || isErrorContent(message.content));
     const place = useInferencePlace();
     const showServerLog = useLogsStore((s) => s.show);
@@ -691,6 +697,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <RenderedContent content={serverDownContent !== cleanedContent ? serverDownContent : failedTurn ? serverMessageText(t, body) : body} sessionId={message.session_id} showCursor={isStreaming && !!(lead || body) && !agentStepsActive} isStreaming={isStreaming} writtenFiles={writtenFiles} skills={userSkills} keepIndent={message.role === 'user'} />
                         </>
                     )}
+                    {declinedReason && <p className="msg-voice-refusal">{serverMessageText(t, declinedReason)}</p>}
                     {message.role === 'assistant' && <DocumentCards files={writtenFiles} live={!!isStreaming} message={message.id} latest={latest} />}
                     {!editing && userParts && <ImageThumbs images={userParts.images} />}
                     {pendingDrop && !isStreaming && (
@@ -776,7 +783,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : (isError || (!declined && message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />

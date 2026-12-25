@@ -100,6 +100,10 @@ HARNESS_UNAVAILABLE_MESSAGE = (
     "Choose another in Settings › Models, then send your message again."
 )
 
+#: A turn's cause (``done.failure``) when the agent declines a voice turn:
+#: nothing broke, so the UI shows the reason as a notice, not an error.
+VOICE_UNAVAILABLE = "voice_unavailable"
+
 #: Voice mode on Fast and light: spoken replies are Full-featured's alone, so
 #: updating doesn't help. The Agent UI matches this text to translate it.
 VOICE_NEEDS_FULL_FEATURED_MESSAGE = (
