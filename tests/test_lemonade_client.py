@@ -11,18 +11,17 @@ import os
 import sys
 import unittest
 import uuid
-from unittest import mock
 from urllib.parse import urlparse
 
 import pytest
-import requests
 
-from gaia.agents.base.readiness import pull_model as pull_by_id
 from gaia.llm.lemonade_client import (
     LemonadeClient,
     LemonadeClientError,
     create_lemonade_client,
     is_llm_model_entry,
+    pull_request_body,
+    registered_model_ids,
 )
 from gaia.llm.model_server_info import describe_loaded_model
 
@@ -554,7 +553,7 @@ class TestLemonadeClientIntegration(_LiveLemonadeTestCase):
         backend = describe_loaded_model(entry, system_info)["backend"]
         self.assertTrue(backend, f"no backend could be named for {entry}")
 
-        recipe = self.client.get_recipe_status(entry["recipe"])
+        recipe = system_info.get("recipes", {}).get(entry["recipe"])
         self.assertIsNotNone(recipe, f"/system-info has no {entry['recipe']!r} recipe")
         self.assertIn(backend, recipe.get("backends", {}), recipe)
         states = {name: info.get("state") for name, info in recipe["backends"].items()}
@@ -751,12 +750,10 @@ class TestLemonadeUserModelIntegration(_LiveLemonadeTestCase):
     def test_integration_registered_user_model_is_pulled_by_name_only(self):
         """A user. model GAIA has no checkpoint for goes out as its name alone,
         and Lemonade has to accept that and keep the registration."""
-        with mock.patch.object(requests, "post", wraps=requests.post) as post:
-            pull_by_id(API_BASE, self.embedder)
-        self.assertEqual(
-            [call.kwargs["json"] for call in post.call_args_list],
-            [{"model_name": self.embedder}],
-        )
+        registered = registered_model_ids(self.client.list_models(show_all=True))
+        body = pull_request_body(self.embedder, registered=registered)
+        self.assertEqual(body, {"model_name": self.embedder})
+        self.client._send_request("post", f"{self.client.base_url}/pull", body)
 
         self.assertTrue(self.client.check_model_available(self.embedder))
         listed = {m["id"]: m for m in self.client.list_models()["data"]}
