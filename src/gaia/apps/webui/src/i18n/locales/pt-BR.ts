@@ -303,6 +303,7 @@ const messages: Messages = {
     'folderChip.gaiaFolder': 'Pasta do GAIA',
     'folderChip.ownFixedHint': 'Anexe um arquivo ou inicie o GAIA a partir de uma pasta de projeto para trabalhar nela.',
     'folderChip.picked': 'Esta conversa pode ler e gravar em {path}.',
+    'folderChip.show': 'Pasta {name}. Mostrar as pastas desta conversa',
     'folderChip.remove': 'Não dar {name} a esta conversa',
     'newChat.setupFailed.title': 'A configuração inicial do GAIA não terminou, então uma conversa com o modelo deste PC vai falhar.',
     'newChat.setupFailed.hint': 'Use um modelo na nuvem ou escolha um menor.',

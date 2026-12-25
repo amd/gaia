@@ -304,6 +304,7 @@ const messages: Messages = {
     'folderChip.gaiaFolder': 'GAIA-Ordner',
     'folderChip.ownFixedHint': 'Hänge eine Datei an oder starte GAIA aus einem Projektordner, um dort zu arbeiten.',
     'folderChip.picked': 'Dieser Chat kann {path} lesen und beschreiben.',
+    'folderChip.show': 'Ordner {name}. Ordner dieses Chats anzeigen',
     'folderChip.remove': '{name} diesem Chat nicht freigeben',
     'newChat.setupFailed.title': 'Die Ersteinrichtung von GAIA wurde nicht abgeschlossen, daher schlägt ein Chat mit dem Modell dieses PCs fehl.',
     'newChat.setupFailed.hint': 'Nutze ein Cloud-Modell oder wähle ein kleineres.',
