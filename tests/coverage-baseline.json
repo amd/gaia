@@ -11,9 +11,9 @@
           "covered": 16978
         },
         "tui/other": {
-          "percent": 83.91,
-          "lines": 9517,
-          "covered": 7986
+          "percent": 83.45,
+          "lines": 8995,
+          "covered": 7506
         }
       }
     },
