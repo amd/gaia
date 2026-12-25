@@ -32,6 +32,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `feature_matrix.py` | Every feature on each model at each size: works, says so, or fails silently |
 | `cover_window.py` | Lay another window over the test app, the way it sits while a person works |
 | `capture_window.py` | Save the window to disk for evidence (`--cdp` = a fresh frame) |
+| `job_score.py` | Score a finished job: approvals, failed steps, time split, repeats |
 | `cdp.py` | Drive the page over DevTools: `shot`, `click "<text>"`, `eval`, `text` (the fallback driver) |
 | `app_state.py` | Read the backend behind the window: answer text, tool steps, idle/busy |
 | `pc_evals.py` | Optional ai-pc-evals benchmark through the window |
@@ -122,6 +123,11 @@ it by the surface it touches, and ranks it:
 - **P2**: a refactor or chore in reachable code. Spot check.
 - **P3**: not reachable from the Agent UI (TUI-only, CLI-only). Marked out of scope, with the reason.
 - **skip**: docs, tests or CI only.
+
+**Check what was moved out of the release.** List PRs taken off this milestone, and any
+that change a default or fix something the user asked for. Report each as "not in this
+build": Auto-by-default was written on December 18, moved to the next milestone in a bulk
+sweep, and nobody noticed until a demo.
 
 ## 2. Plan
 
@@ -265,6 +271,14 @@ a P1 feature is broken. **medium** means it's wrong but there's a workaround. **
 means cosmetic. Testing never stops at the first failure: record it and keep going.
 `report.md` re-renders on every command; [publish it as an Artifact](#9-publish-the-report)
 early and update it as you go.
+
+### Run the demo jobs
+
+Features that pass one by one can still make a bad job. After the item checks, run the
+jobs in [references/demos.md](references/demos.md): one demo per headline feature, plus
+the everyday set. Score each with `job_score.py` (approvals, failed steps, time split,
+repeats), watch the recording, read the trace, fix what turns up and run the same demo
+again. A pass without demo jobs is not finished.
 
 ## 5. Benchmark (optional)
 

@@ -32,6 +32,20 @@ import urllib.request
 from pathlib import Path
 
 
+def app_page(pages: list) -> dict | None:
+    """GAIA's own window. A site in the browser pane is a page too, often an index.html."""
+    urls = [(p, p.get("url", "")) for p in pages]
+    for is_app in (
+        lambda u: "index.html?api=" in u,
+        lambda u: u.startswith("file:") and "index.html" in u,
+        lambda u: "index.html" in u,
+    ):
+        for page, url in urls:
+            if is_app(url):
+                return page
+    return pages[0] if pages else None
+
+
 class Page:
     """One WebSocket connection to the app's main page."""
 
@@ -49,10 +63,7 @@ class Page:
             sys.exit(
                 f"No DevTools on port {port} ({e}). Start the app with launch_isolated.py --cdp."
             )
-        page = next(
-            (p for p in pages if "index.html" in p.get("url", "")),
-            pages[0] if pages else None,
-        )
+        page = app_page(pages)
         if not page:
             sys.exit(f"No page on DevTools port {port}.")
         u = urllib.parse.urlparse(page["webSocketDebuggerUrl"])

@@ -120,6 +120,21 @@ table, a list, code and a file path, on Windows at 100% scaling, and check:
 - Code and paths are one calm chip or block, never several outlined pieces.
 - Sentences written between steps don't run together ("...first.Now let me...").
 
+### Watch a whole job, not one screen
+
+A screen can look right in every state and still be tiring to use. Record one real job
+from start to finish and watch it once at normal speed:
+
+- **Count the interruptions.** Each approval card must be about something the user would
+  want to decide. The same card twice, or a card for something GAIA then refuses, is a bug.
+- **Is the result on screen as soon as it exists?** Checking and polishing afterwards must
+  say so, and must not cover it.
+- **Can you tell what GAIA is doing at any second?** "Working" for a minute is not enough.
+- **Does the layout jump** when the pane opens, a card appears or a step finishes?
+
+The jobs and how to score them are in
+[testing-agent-ui-release/references/demos.md](../testing-agent-ui-release/references/demos.md).
+
 ### Look for the next delight, every time
 
 GAIA already writes a chat's title by itself. That is the bar: small work the app does

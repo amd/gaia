@@ -994,3 +994,42 @@ def test_cover_needs_a_started_home(tmp_path):
         cover.app_pid(tmp_path)
     (tmp_path / "isolated-run.json").write_text('{"pid": 4242}', encoding="utf-8")
     assert cover.app_pid(tmp_path) == 4242
+
+
+# ── demo jobs ────────────────────────────────────────────────────────────
+
+job_score = _load("job_score")
+cdp = _load("cdp")
+
+
+def _step(tool, at, ok=True):
+    return {"type": "tool", "tool": tool, "timestamp": at, "success": ok}
+
+
+def test_job_score_counts_failures_repeats_and_time_to_the_result():
+    steps = [
+        {"type": "thinking", "timestamp": 1000},
+        _step("browser_open", 5000, ok=False),
+        _step("browser_open", 9000),
+        *[_step("analyze_image", 10000 + i) for i in range(4)],
+    ]
+    s = job_score.score(steps, {"performance": {"time": {"wall_seconds": 60}}})
+    assert s["failed"] == ["browser_open"]
+    assert s["repeats"] == ["analyze_image x4"]
+    assert s["result_shown_after_seconds"] == 8
+    assert s["wall_seconds"] == 60
+
+
+def test_job_score_never_reports_uncounted_approvals_as_zero():
+    s = job_score.score([], {})
+    assert "| Approvals | not counted |" in job_score.table("Job", s, None)
+    assert "| Approvals | 0 |" in job_score.table("Job", s, 0)
+    assert "| Whole job | not recorded |" in job_score.table("Job", s, None)
+
+
+def test_cdp_drives_gaia_not_a_site_open_in_its_browser_pane():
+    site = {"url": "http://localhost:5500/index.html"}
+    app = {"url": "file:///C:/app/resources/dist/index.html?api=http://127.0.0.1:1"}
+    assert cdp.app_page([site, app]) is app
+    assert cdp.app_page([site]) is site
+    assert cdp.app_page([]) is None
