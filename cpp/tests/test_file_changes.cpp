@@ -287,6 +287,47 @@ TEST_F(FileChangesTest, WhatACommandHidesIsNotedAndTheFilesItNamesAreStillCopied
     EXPECT_EQ(before(entry(m, work_ / "data" / "in.txt")), "in");
 }
 
+TEST(FilesPythonSaves, NamesWhatPlainCodeSavesAndGivesUpOnTheRest) {
+    const auto saves = [](const std::string& c) { return filesPythonSaves(c); };
+    const auto none = std::vector<std::string>{};
+    // As a model checks for a package, reads a workbook and makes one.
+    EXPECT_EQ(saves("python -c \"import importlib.util; print('OK' if importlib.util.find_spec('openpyxl') else 'MISSING')\""), none);
+    EXPECT_EQ(saves("python -c \"\nimport openpyxl\nwb = openpyxl.load_workbook(r'C:\\Docs\\b.xlsx', data_only=True)\nfor ws in wb.worksheets:\n    print(ws.title)\n\""), none);
+    EXPECT_EQ(saves("python -c \"import csv, json as j; print(len(list(csv.reader(open('a.csv', encoding='utf-8')))))\""), none);
+    EXPECT_EQ(saves("python << 'EOF'\nfrom openpyxl import Workbook\nfrom openpyxl.styles import Font\nwb = Workbook()\npath = r'C:\\Docs\\b.xlsx'\nwb.save(path)\nwb.save('copy.xlsx')\nEOF"),
+              (std::vector<std::string>{"C:\\Docs\\b.xlsx", "copy.xlsx"}));
+    for (const char* c : {"python -c \"import os; os.remove('a')\"", "python -c \"import json, shutil\"",
+                          "python -c \"open('a.txt', 'w')\"", "python -c \"open('a.txt', mode=m)\"",
+                          "python -c \"f = open; f('a', 'w')\"", "python -c \"exec(input())\"",
+                          "python -c \"__import__('os').remove('a')\"", "python -c \"import sys; sys.modules['os']\"",
+                          "python -c \"import openpyxl as o; o.Workbook().save(name())\"",
+                          "python -c \"import openpyxl as o; p='a'; p='b'; o.Workbook().save(p)\"",
+                          "python -c \"import openpyxl as o; o.Workbook().save('$HOME/a.xlsx')\"",
+                          "python -c \"import openpyxl as o; s = o.Workbook().save; s('a')\"",
+                          "python -c \"import json; json.dump({}, f)\"", "python tidy.py", "node -e \"1\"",
+                          "python -c \"import csv; csv.writer(f).writerow([1])\"", "python -c \"print($(rm a))\"",
+                          "python -c \"print('`rm a`')\"", "python -c \"import json, \\\n os; os.system(c)\"",
+                          "python -c \"import importlib.util as u; u.spec_from_file_location('a', 'a.py').loader.exec_module(m)\""}) {
+        EXPECT_FALSE(saves(c)) << c;
+    }
+    EXPECT_FALSE(saves("python -c \"" + std::string(20000, 'x') + "\""));
+}
+
+TEST_F(FileChangesTest, ReadingWithPythonIsNotNotedAndWhatItSavesIsUndone) {
+    NEEDS_SHELL();
+    if (BashTools::findPython().command.empty()) GTEST_SKIP() << "needs Python";
+    const std::string python = BashTools::findPython().command;
+    put(work_ / "docx.py", "class Document:\n    def save(self, to):\n        open(to, 'w').write('new')\n");
+    put(work_ / "old.docx", "old");
+    ASSERT_EQ(shell(python + " -c \"import json; print(json.loads('1'))\"")["exit_code"], 0);
+    const json ran = shell(python + " - <<'EOF'\nimport docx\nd = docx.Document()\nd.save('old.docx')\nd.save('made.docx')\nEOF");
+    ASSERT_EQ(ran["exit_code"], 0) << ran.dump();
+    const json m = finished();
+    EXPECT_TRUE(m["untracked"].empty()) << m.dump(1);
+    EXPECT_EQ(before(entry(m, work_ / "old.docx")), "old");
+    EXPECT_EQ(entry(m, work_ / "made.docx")["existed"], false);
+}
+
 TEST_F(FileChangesTest, AScriptThatSortsAFolderItNamesIsUndoneFileByFile) {
     NEEDS_SHELL();
     const std::string python = BashTools::findPython().command;

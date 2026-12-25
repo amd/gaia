@@ -138,6 +138,10 @@ GAIA_API bool noteNewFolder(const std::string& folder, const std::vector<std::st
 /// that exist and are neither a drive's root nor the home folder.
 GAIA_API std::vector<std::string> foldersNamedIn(const std::string& source);
 
+/// The files a `python -c` or heredoc `command` saves, as its code spells them; empty when it only reads.
+/// nullopt when it might do anything else. Only for what to tell the user about undo, never for permission.
+GAIA_API std::optional<std::vector<std::string>> filesPythonSaves(const std::string& command);
+
 /// Ancestors of `path` that don't exist yet, outermost first.
 GAIA_API std::vector<std::string> missingParents(const std::string& path);
 

@@ -1855,6 +1855,41 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** Finished turns as gaiacpp sends them: a reminder, a weather look-up, and a page that opened on the second try. */
+const EVERYDAY_TURNS = [
+    { ask: 'Remind me to call the dentist tomorrow at 9', answer: "Done. I'll remind you tomorrow at 9:00 AM.", line: 'Created automation', steps: [
+        ['load_skill', 'Loading skill: automations'], ['search_tools', 'Looking up tools: create reminder'], ['create_automation', 'Creating automation: Call dentist'],
+    ] },
+    { ask: "What's the weather in Seattle this weekend?", answer: 'Rain on Saturday, drier on Sunday.', line: 'Searched the web 2 times, read 1 web page', steps: [
+        ['search_web', 'Searching web: Seattle weekend weather'], ['fetch_page', 'Reading web page: api.weather.gov'], ['fetch_page', 'Reading web page: api.weather.gov/forecast', false],
+        ['search_web', 'Searching web: Seattle forecast'], ['fetch_page', 'Reading web page: world-weather.info', false],
+    ] },
+    { ask: 'Make a to-do list web page and open it', answer: 'The page is open beside this chat.', line: 'Wrote 1 file, opened 1 page', steps: [
+        ['write_file', 'Writing file: a-very-long-name-for-a-to-do-list-page-with-no-short-form-at-all.html'], ['browser_open', 'Opening page: file:///todo-list.html', false], ['browser_open', 'Opening page: http://localhost:8931/todo-list.html'],
+    ] },
+] as const;
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a finished answer says what was done, not how GAIA got there (${locale}, ${theme})`, async ({ page }, info) => {
+        const messages = EVERYDAY_TURNS.flatMap(({ ask, answer, steps }, turn) => [
+            { ...MESSAGES.messages[0], id: turn * 2 + 1, content: ask },
+            { ...MESSAGES.messages[1], id: turn * 2 + 2, content: answer, library_notices: [], agent_steps: steps.map(([tool, narration, success = true], i) => ({
+                id: i + 1, type: 'tool', label: 'Using tool', tool, narration, result: 'ok', active: false, success, latencyMs: 900,
+            })) },
+        ]);
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: { messages, total: messages.length } })), theme);
+        const lines = page.locator('.flow-steps-text');
+        await expect(lines).toHaveCount(EVERYDAY_TURNS.length);
+        if (locale === 'en') await expect(lines).toHaveText(EVERYDAY_TURNS.map((t) => t.line));
+        expect(await audit(page)).toEqual([]);
+        // Every step, the failed ones too, is one click away.
+        await lines.nth(1).click();
+        await expect(page.locator('.flow-tool-failure')).toHaveCount(2);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.messages-column').screenshot({ path: info.outputPath(`everyday-turns-${locale}-${theme}.png`) });
+    });
+}
+
 /** A turn that ran two winget commands Undo cannot reverse. */
 async function withUntrackedCommands(page: Page): Promise<void> {
     await withFailedAnswer(page);
@@ -1879,7 +1914,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
         // A quiet chip by default; the full sentence opens on click.
         const chip = page.locator('.turn-changes-warning .quiet-note-chip');
-        await expect(chip).toContainText(locale === 'en' ? '2 commands outside Undo' : 'خارج التراجع');
+        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover 2 commands" : 'التراجع لا يشمل');
         await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCount(0);
         await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
         await chip.click();

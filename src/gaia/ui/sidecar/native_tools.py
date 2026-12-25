@@ -91,8 +91,7 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
     WRITE_FILES_PROMPT: "Writing files",
-    # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
-    # words when it can, so this only names the wrapper itself.
+    # gaiacpp's wrapper for a held-back tool, when it doesn't say which.
     "call_tool": "Running a found tool",
 }
 
@@ -118,7 +117,16 @@ NATIVE_TOOL_NAMES = frozenset(_TWINS) | frozenset(NATIVE_TOOL_LABELS) | {"file_s
 
 
 def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
-    """*tool* and *args* under the flagship's names; unchanged for any other tool."""
+    """*tool* and *args* under the flagship's names; unchanged for any other tool.
+
+    A held-back tool run through ``call_tool`` is that tool, not the wrapper.
+    """
+    if tool == "call_tool" and isinstance(args, dict):
+        inner, inner_args = args.get("name"), args.get("arguments")
+        if isinstance(inner, str) and inner and inner != tool:
+            return as_flagship_call(
+                inner, inner_args if isinstance(inner_args, dict) else {}
+            )
     if tool == "file_search":
         return _file_search(args)
     twin = _TWINS.get(tool)

@@ -767,7 +767,9 @@ def _dispatch_one(
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(sent_tool, data)
+            "summary": native_result_summary(
+                tool if sent_tool == "call_tool" else sent_tool, data
+            )
             or _derive_summary(tool, data, profile),
             "success": success,
             "data": data if data is not None else {},

@@ -523,7 +523,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › The timeline, step by step",
-        '  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same\n  card, with the notes and steps. A turn with stages opens to its stages, all\n  ticked off. Reopened chats show it folded too. A turn that failed, was\n  stopped or was cut off stays open, so you can see what happened, and a\n  stopped turn marks the stage it reached and shows its steps.\n  Reasoning folds to "Thought for 8s".',
+        '  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same\n  card, with the notes and steps. The line says what GAIA did for you: picking up\n  a skill, looking up a tool, or a web page another one replaced shows only in\n  the card. A turn with stages opens to its stages, all\n  ticked off. Reopened chats show it folded too. A turn that failed, was\n  stopped or was cut off stays open, so you can see what happened, and a\n  stopped turn marks the stage it reached and shows its steps.\n  Reasoning folds to "Thought for 8s".',
     ),
     (
         "agent_ui",
@@ -873,7 +873,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn",
-        "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. Changes made by shell commands, Python snippets or connected tools may not be tracked; the answer lists them.",
+        "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.",
     ),
     (
         "agent_ui",
@@ -883,12 +883,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › Commands and code Undo can't reverse",
-        "GAIA can't copy what a shell command, a Python snippet or a connected (MCP)\ntool is about to change. When a turn ran one that could have changed files,\nthe answer says so — \"GAIA ran 2 Python snippets. Undo only restores files\nGAIA edited itself, so anything they changed or installed stays.\" — and lists\nthem, identical ones once. A snippet or script is left out only when GAIA can\ntell from its code that it just reads files, and no files changed in the folders\nit ran in. When in doubt — a library GAIA doesn't know, a file opened in a mode\nit can't read off the code — it is listed.\n\nA plain shell delete of named files in your workspace, such as `del notes.txt`,\n`rm notes.txt` or `powershell Remove-Item notes.txt`, is the exception: GAIA copies those\nfiles first, so they show as deleted files with a diff and Undo puts them back.\nOn Full-featured, a delete with a wildcard, a variable, a folder or a file\noutside the workspace is still listed as a command Undo can't reverse.\n\nFast and light copies more: files a plain command deletes, moves, renames,\ncopies over or writes with `>` can be undone too, wildcards and folders\nincluded, up to 64 MB a file and 1,000 files or 128 MB of folders for one\ncommand. That needs Git Bash on Windows; without it, every command that may\nwrite is listed.",
+        "GAIA can't copy what a shell command, a Python snippet or a connected (MCP)\ntool is about to change. When a turn ran one that could have changed files,\nthe answer says **Undo doesn't cover 2 commands**. Click that to read why and\nsee each one, identical ones once. A snippet or script is left out only when GAIA can\ntell from its code that it just reads files, and no files changed in the folders\nit ran in. When in doubt — a library GAIA doesn't know, a file opened in a mode\nit can't read off the code — it is listed.\n\nA plain shell delete of named files in your workspace, such as `del notes.txt`,\n`rm notes.txt` or `powershell Remove-Item notes.txt`, is the exception: GAIA copies those\nfiles first, so they show as deleted files with a diff and Undo puts them back.\nOn Full-featured, a delete with a wildcard, a variable, a folder or a file\noutside the workspace is still listed as a command Undo can't reverse.\n\nFast and light copies more: files a plain command deletes, moves, renames,\ncopies over or writes with `>` can be undone too, wildcards and folders\nincluded, up to 64 MB a file and 1,000 files or 128 MB of folders for one\ncommand. That needs Git Bash on Windows; without it, every command that may\nwrite is listed.",
     ),
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › Commands and code Undo can't reverse",
-        "A Python snippet or script that may change files gets the same care for the\nfolders its code names by full path, such as a \"tidy my inbox folder\" snippet\nthat moves and renames files into subfolders: GAIA copies the files in those\nfolders before it runs, so Undo puts each file back under its old name and\nremoves the new files and folders. Up to 1,000 files and 128 MB are copied\nfor one run; a folder past that, or with a file another app has locked, isn't. The snippet is still listed as one Undo can't reverse,\nbecause it could also have changed files somewhere else.",
+        "A Python snippet or script that may change files gets the same care for the\nfolders its code names by full path, such as a \"tidy my inbox folder\" snippet\nthat moves and renames files into subfolders: GAIA copies the files in those\nfolders before it runs, so Undo puts each file back under its old name and\nremoves the new files and folders. Up to 1,000 files and 128 MB are copied\nfor one run; a folder past that, or with a file another app has locked, isn't. The snippet is still listed as one Undo can't reverse,\nbecause it could also have changed files somewhere else. The exception is short\nPython on Fast and light that only makes a spreadsheet or document under a name\nwritten in its code: Undo covers that file, so nothing is listed.",
     ),
     (
         "agent_ui",
