@@ -655,7 +655,7 @@ namespace {
 bool renamedHere(const std::string& tool) {
     static const std::set<std::string> kRenamed = {
         "read_file", "write_file", "edit_file", "find_files", "search_file_content", "run_shell_command",
-        "run_python", "search_web", "fetch_page", "search_code_index"};
+        "run_python", "execute_python_file", "search_web", "fetch_page", "search_code_index"};
     return kRenamed.count(tool) > 0;
 }
 }  // namespace

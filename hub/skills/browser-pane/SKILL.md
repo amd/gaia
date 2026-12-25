@@ -2,7 +2,7 @@
 name: browser-pane
 description: Screenshots, console and network logs, keys, page boxes, screen sizes, tabs, scripts and dev servers in the browser pane beside a GAIA desktop chat.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community
