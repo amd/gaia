@@ -6890,7 +6890,7 @@ for (const locale of ['en', 'de', 'ar']) {
     test(`the model menu shows a tagged model's whole name and tags an untested backend once (${locale})`, async ({ page }) => {
         // What Experimental backends adds to the list: Qwen4 on an untested NPU build, and on Loom.
         const npu = { ...MODEL_LIST[1], id: 'qwen4-35b-a3b-FLM', display_name: 'Qwen4 35B A3B NPU', recipe: 'flm', size_gb: 45, support: 'untested', backend_untested: true };
-        const loom = { ...MODEL_LIST[1], id: 'Qwen4-35B-A3B-Loom', display_name: 'Qwen4 35B A3B on Loom', recipe: 'loom', downloaded: false, state: 'not_downloaded', size_gb: 38.2, support: 'verified', experimental: true };
+        const loom = { ...MODEL_LIST[1], id: 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom', display_name: 'Qwen4 35B A3B on Loom', recipe: 'loom', downloaded: false, state: 'not_downloaded', size_gb: 39.2, support: 'verified', experimental: true };
         await open(page, '', locale, (p) => withModelPage(p, [MODEL_LIST[0], MODEL_LIST[2], npu, MODEL_LIST[1], loom], null));
         await modeChip(page).click();
         const menu = page.getByRole('dialog');
@@ -11078,7 +11078,7 @@ for (const locale of ['en', 'ar'] as const) {
         const counted = {
             ...MEASURED_CONTEXT, window: 1048576, history: 520000, thinking: 120000, other: 41000,
             used: 700000, estimated_used: 659000, at_risk: [], at_risk_tokens: 0,
-            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-Loom', prompt_tokens: 698000, completion_tokens: 2000, window: 1048576 },
+            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom', prompt_tokens: 698000, completion_tokens: 2000, window: 1048576 },
         };
         await open(page, `#${ANSWER_SESSION}`, locale, (p) =>
             p.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: counted })));

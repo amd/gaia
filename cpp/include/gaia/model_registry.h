@@ -8,7 +8,8 @@
 // column of that table. When a model is added, removed, or has its
 // ``tool_calling`` flag flipped in Python, mirror the change here in the same
 // commit. ``tests/unit/test_cpp_model_registry_mirror.py`` fails when the two
-// tables differ.
+// tables differ. A second build of a listed model is one ``kSameModel`` row
+// instead: every lookup answers for it as for that model.
 
 #pragma once
 
@@ -28,7 +29,8 @@ struct ModelCapability {
     bool toolCalling;
 };
 
-/// The mirrored table, in the same order as Python's ``MODELS``.
+/// The mirrored table, in the same order as Python's ``MODELS``, without the
+/// ``kSameModel`` builds.
 GAIA_API const std::vector<ModelCapability>& knownModels();
 
 /// Return true when ``modelId`` is known to support native OpenAI

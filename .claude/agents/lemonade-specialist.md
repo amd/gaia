@@ -44,7 +44,7 @@ The default chat model follows the hardware. `DEFAULT_MODEL_LADDER`, largest fir
 
 | Constant | Model | Where `gaia init` picks it |
 |----------|-------|----------------------------|
-| `LOOM_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-Loom` | Never: experimental (`EXPERIMENTAL_CHAT_MODELS`), offered tagged where Lemonade runs Loom and ~49 GB fits (128 GB Strix Halo); needs Lemonade 2026.50.10+ |
+| `LOOM_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-UD-Q4_K_XL-Loom` | Never: experimental (`EXPERIMENTAL_CHAT_MODELS`), offered tagged where Lemonade runs Loom and ~68 GiB fits (128 GB Strix Halo); needs Lemonade 2026.50.10+. On a Radeon gfx120X `offered_ladder` swaps in `LOOM_Q4_K_M_MODEL_NAME` (`Qwen4-35B-A3B-Loom`) |
 | `LARGE_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-GGUF` | A GPU that holds ~42 GB (64 GB+ Strix Halo, 48 GB GPU); needs Lemonade 2026.50.3+ |
 | `DEFAULT_MODEL_NAME` | `Gemma-4-E4B-it-GGUF` (~8.5 GB) | 24 GB+ PCs and 10 GB+ GPUs |
 | `SMALL_DEFAULT_MODEL_NAME` | `Qwen3.5-4B-GGUF` | An 8 GB GPU |

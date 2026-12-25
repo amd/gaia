@@ -92,10 +92,11 @@ plus the context cache at its smallest, 64K window — a 64 GB+ Strix Halo or a
 16 GB of RAM or less, CPU-only ones included. Both Qwen3.5 models read images
 themselves, so those PCs don't download Gemma. A PC set up before this rule that
 already has Gemma keeps it where Gemma fits. See [Choosing models](/reference/cli#choosing-models)
-for the full table. Where Lemonade runs AMD's Loom runtime (a Strix Halo or a Radeon
-gfx120X GPU) and about 49 GB fits beside other apps, such as a 128 GB Strix Halo, you
-can choose **Qwen4 35B A3B on Loom**, the same model compiled for Loom, about twice as
-fast, with Lemonade 2026.50.10 or later. It is **Experimental**: it may crash mid-chat,
+for the full table. Where Lemonade runs AMD's Loom runtime
+and about 68 GiB fits beside other apps, such as a 128 GB Strix Halo, you
+can choose **Qwen4 35B A3B on Loom**, the same model compiled for Loom,
+with Lemonade 2026.50.10 or later. If you downloaded or chose GAIA's earlier Loom build,
+it keeps working and is listed as **Qwen4 35B A3B on Loom (Q4_K_M)**. It is **Experimental**: it may crash mid-chat,
 so setup never picks it, and if chat stops you switch back to Qwen4 35B A3B. Qwen4 needs Lemonade 2026.50.3 or later, the first whose
 llama.cpp loads it. It must also fit the memory free when setup
 runs (about 41 GB at its smallest window): on a 64 GB Mac with other apps holding

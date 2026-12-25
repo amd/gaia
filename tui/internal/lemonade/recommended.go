@@ -52,7 +52,13 @@ type Recommended struct {
 	Recipe     string  `json:"recipe"`
 	// Engine is the Lemonade recipe a built-in runs on, for the fit check
 	// only; Recipe stays empty because a pull naming one for a built-in 400s.
-	Engine    string `json:"engine"`
+	Engine string `json:"engine"`
+	// RunningGB is the peak memory measured for a Loom build
+	// (gaia.llm.lemonade_client.ModelRequirement.running_gb); 0 when unmeasured.
+	RunningGB float64 `json:"running_gb"`
+	// LoomGPU is the GPU a Loom build is offered on, "strix_halo" or "radeon"
+	// (gfx120X), as gaia.llm.lemonade_client.offered_ladder picks it.
+	LoomGPU   string `json:"loom_gpu"`
 	MMProj    string `json:"mmproj"`
 	Vision    bool   `json:"vision"`
 	Reasoning bool   `json:"reasoning"`
@@ -98,8 +104,8 @@ type fitConstants struct {
 	// other apps where a model shares the PC's RAM: the larger of the two.
 	AppReserveMinGB    float64 `json:"app_reserve_min_gb"`
 	AppReserveFraction float64 `json:"app_reserve_fraction"`
-	// LoomRuntimeFraction is what a Loom model holds beyond its weights, as a
-	// share of its download (gaia.llm.model_fit.LOOM_RUNTIME_FRACTION).
+	// LoomRuntimeFraction is what an unmeasured Loom model holds beyond its
+	// weights, as a share of its download (gaia.llm.model_fit.LOOM_RUNTIME_FRACTION).
 	LoomRuntimeFraction float64 `json:"loom_runtime_fraction"`
 }
 

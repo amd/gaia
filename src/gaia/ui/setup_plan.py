@@ -144,8 +144,8 @@ _FREE_MEMORY_UNREAD = (
 )
 
 
-def _options(client, capacity) -> List[Dict[str, Any]]:
-    """Each default chat model, and whether it may be this PC's default.
+def _options(client, capacity, also=()) -> List[Dict[str, Any]]:
+    """Each default chat model, and *also*, and whether it may be this PC's default.
 
     The floor is judged on fit alone, since every PC gets it when nothing larger
     passes; the rest by :func:`~gaia.llm.lemonade_client.ladder_verdict`, as
@@ -158,18 +158,20 @@ def _options(client, capacity) -> List[Dict[str, Any]]:
         find_model_requirement,
         kv_cache_for,
         ladder_verdict,
+        offered_ladder,
     )
     from gaia.llm.model_fit import check_fit, required_memory_gb
 
+    ladder = tuple(dict.fromkeys((*offered_ladder(capacity), *also)))
     catalog: Dict[str, float] = {}
     if client is not None:
         for entry in client.list_models(show_all=True).get("data", []):
-            for model_id in DEFAULT_MODEL_LADDER:
+            for model_id in ladder:
                 if _model_ids_match(entry.get("id"), model_id) and entry.get("size"):
                     catalog[model_id] = float(entry["size"])
 
     options = []
-    for model_id in DEFAULT_MODEL_LADDER:
+    for model_id in ladder:
         size = _registry_size(model_id)
         fits: Optional[bool] = None
         reason = None
@@ -236,12 +238,14 @@ def _known_chat_models(
     *listed*, *experimental* and *keep* are ``npu_chat_models_that_fit``'s.
     An experimental one follows the ladder."""
     from gaia.llm.lemonade_client import (
-        DEFAULT_MODEL_LADDER,
         EXPERIMENTAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
         OPTIONAL_CHAT_MODELS,
         npu_chat_models_that_fit,
+        offered_ladder,
     )
+
+    ladder = offered_ladder(capacity)
 
     npu = (
         npu_chat_models_that_fit(capacity, listed, experimental=experimental, keep=keep)
@@ -249,8 +253,8 @@ def _known_chat_models(
         else []
     )
     return [
-        *(m for m in DEFAULT_MODEL_LADDER if m not in EXPERIMENTAL_CHAT_MODELS),
-        *(m for m in DEFAULT_MODEL_LADDER if m in EXPERIMENTAL_CHAT_MODELS),
+        *(m for m in ladder if m not in EXPERIMENTAL_CHAT_MODELS),
+        *(m for m in ladder if m in EXPERIMENTAL_CHAT_MODELS),
         *npu,
         *OPTIONAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
@@ -468,6 +472,7 @@ def _catalog(
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
+        LOOM_Q4_K_M_MODEL_NAME,
         is_cloud_model_entry,
         runs_on_npu,
     )
@@ -513,6 +518,11 @@ def _catalog(
         experimental=experimental,
         keep=saved,
     )
+    # Lemonade's other Q4 build of Qwen4 for Loom: GAIA's own where it is kept.
+    if listed(LOOM_Q4_K_M_MODEL_NAME, saved) or (
+        entry_for(LOOM_Q4_K_M_MODEL_NAME) or {}
+    ).get("downloaded"):
+        gaia_chat.append(LOOM_Q4_K_M_MODEL_NAME)
     known = [*planned, *gaia_chat, *offered, *image_models]
     # GAIA's own models: a Lemonade-only model the user made the chat model is
     # planned, but stays in the Lemonade list where they found it.
@@ -554,7 +564,7 @@ def _catalog(
         # The plan's fit checks run on the server's size for setup's own models;
         # any other model shows the one size Settings shows for it.
         if not isinstance(full, (int, float)) or not listed(
-            model_id, [*base, *DEFAULT_MODEL_LADDER]
+            model_id, [*base, *DEFAULT_MODEL_LADDER, LOOM_Q4_K_M_MODEL_NAME]
         ):
             full = model_choice.download_size_gb(model_id, full)
         partial_gb = 0.0 if downloaded else round((on_disk.get(model_id) or 0) / 1e9, 2)
@@ -919,6 +929,7 @@ def choose_chat_model(
     from gaia.llm.backend_support import experimental_backends_on, npu_build_untested
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        LOOM_Q4_K_M_MODEL_NAME,
         NPU_OPTIONAL_CHAT_MODELS,
         LemonadeClientError,
         below_gemma,
@@ -993,9 +1004,10 @@ def choose_chat_model(
             "Choose another chat model."
         )
     runs = fits
-    if model_id in DEFAULT_MODEL_LADDER and model_id != DEFAULT_MODEL_LADDER[-1]:
+    if model_id in (*DEFAULT_MODEL_LADDER[:-1], LOOM_Q4_K_M_MODEL_NAME):
         # The ladder also judges room for other apps and the memory free now.
-        option = next(o for o in _options(client, capacity) if o["id"] == model_id)
+        options = _options(client, capacity, also=[model_id])
+        option = next(o for o in options if o["id"] == model_id)
         fits, reason = option["fits"], option["reason"]
     if fits is False and not acknowledge_no_fit:
         message = (

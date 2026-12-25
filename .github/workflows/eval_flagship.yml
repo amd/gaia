@@ -230,7 +230,7 @@ on:
         description: 'Local model under test. Each compares only against its own baseline (eval/ci_tiers.json).'
         required: false
         type: choice
-        options: [Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom, Gemma-4-E4B-it-GGUF]
+        options: [Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-UD-Q4_K_XL-Loom, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
         description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'

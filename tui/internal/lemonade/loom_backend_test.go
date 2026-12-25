@@ -48,7 +48,7 @@ func loomServer(t *testing.T, state string, installStatus int) (*httptest.Server
 }
 
 func loomEntry() Entry {
-	return Entry{Model: Model{ID: "Qwen4-35B-A3B-Loom", Recipe: "loom"}, Fits: true}
+	return Entry{Model: Model{ID: loomUDQ4, Recipe: "loom"}, Fits: true}
 }
 
 // Lemonade installs Loom only on first load, after the download; GAIA installs

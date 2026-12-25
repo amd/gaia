@@ -92,12 +92,35 @@ func OnlyTestedEngines(entries []Entry, keep []string, experimental bool) []Entr
 	}
 	out := entries[:0:0]
 	for _, e := range entries {
-		kept := false
-		entryID := stripUserPrefix(e.Model.ID)
-		for _, id := range keep {
-			kept = kept || strings.EqualFold(stripUserPrefix(id), entryID)
+		if e.BackendUntested() && !chosen(e, keep) {
+			continue
 		}
-		if e.BackendUntested() && !kept {
+		out = append(out, e)
+	}
+	return out
+}
+
+func chosen(e Entry, keep []string) bool {
+	entryID := stripUserPrefix(e.Model.ID)
+	for _, id := range keep {
+		if strings.EqualFold(stripUserPrefix(id), entryID) {
+			return true
+		}
+	}
+	return false
+}
+
+// OnlyThisGPUsLoomBuild drops the Loom build offered on another GPU, so Qwen4
+// on Loom is one row. One already downloaded, or in keep, stays.
+func OnlyThisGPUsLoomBuild(entries []Entry, keep []string, capacity Capacity) []Entry {
+	here := "strix_halo"
+	if capacity.loomOnRadeon {
+		here = "radeon"
+	}
+	out := entries[:0:0]
+	for _, e := range entries {
+		other := e.Recommended != nil && e.Recommended.LoomGPU != "" && e.Recommended.LoomGPU != here
+		if other && !e.Model.Downloaded && !chosen(e, keep) {
 			continue
 		}
 		out = append(out, e)

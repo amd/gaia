@@ -1,7 +1,7 @@
 {
   "agent_type": "gaia",
   "harness": "gaiacpp",
-  "model": "Qwen4-35B-A3B-Loom",
+  "model": "Qwen4-35B-A3B-UD-Q4_K_XL-Loom",
   "eval_model": "claude-sonnet-4-6",
   "runner_pool": "[self-hosted, Windows, devlab-dispatch, strix-halo]",
   "workflow": ".github/workflows/eval_flagship.yml",

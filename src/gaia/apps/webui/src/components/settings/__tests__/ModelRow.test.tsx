@@ -129,7 +129,7 @@ describe('ModelRow backend tag', () => {
 
 describe('ModelRow experimental tag', () => {
     const QWEN4_LOOM: ProviderModel = {
-        id: 'Qwen4-35B-A3B-Loom', context_length: null, downloaded: true, labels: ['chat', 'vision'],
+        id: 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom', context_length: null, downloaded: true, labels: ['chat', 'vision'],
         rank: null, note: null, evidence: null, recipe: 'loom', support: 'verified', backend_untested: false, experimental: true,
     };
     const local = (model: ProviderModel) => {

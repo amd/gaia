@@ -111,7 +111,7 @@ describe('ContextPanel', () => {
             window: 1048576, used: 430000, thinking: 120000, other: 15000, estimated_used: 410000,
             tokenizer: { exact: false, reason: 'Loom has no tokenizer.' },
             categories: [...CATEGORIES, { key: 'thinking', label: 'Thinking', tokens: 120000 }, { key: 'other', label: 'Chat formatting and other', tokens: 15000 }],
-            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-Loom', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
+            measured: { source: 'lemonade', model: 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom', prompt_tokens: 429000, completion_tokens: 1000, window: 1048576 },
         });
         mockedApi.getContextUsage.mockResolvedValue({ available: true, ...measured });
         render(<ContextPanel sessionId="s1" busy={false} onClose={() => {}} />);
@@ -137,7 +137,7 @@ describe('ContextPanel', () => {
     });
 
     it('follows the reports a running turn streams, not only the fetch at its end', async () => {
-        const fetched = usage({ window: 1048576, used: 100000, model: 'Qwen4-35B-A3B-Loom', categories: [{ key: 'messages', label: 'Messages', tokens: 100000 }] });
+        const fetched = usage({ window: 1048576, used: 100000, model: 'Qwen4-35B-A3B-UD-Q4_K_XL-Loom', categories: [{ key: 'messages', label: 'Messages', tokens: 100000 }] });
         mockedApi.getContextUsage.mockResolvedValue({ available: true, ...fetched });
         const { rerender } = render(<ContextPanel sessionId="s1" busy={true} onClose={() => {}} live={fetched} />);
         await screen.findByText('10% used');
@@ -151,7 +151,7 @@ describe('ContextPanel', () => {
         await screen.findByText('41% used');
         expect(within(panel()).getByText('Thinking')).toBeInTheDocument();
         // What only the fetched panel payload carries stays.
-        expect(screen.getByText('Qwen4-35B-A3B-Loom')).toBeInTheDocument();
+        expect(screen.getByText('Qwen4-35B-A3B-UD-Q4_K_XL-Loom')).toBeInTheDocument();
         expect(mockedApi.getContextUsage).toHaveBeenCalledTimes(1);
     });
 

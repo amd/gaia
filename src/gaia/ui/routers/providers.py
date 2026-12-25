@@ -558,10 +558,11 @@ def _is_chat_model(model: Dict[str, Any]) -> bool:
     return "chat" in labels or not labels & NON_CHAT_LABELS
 
 
-def _suggested_local_models() -> set:
-    """Not-yet-downloaded local models still worth offering: the defaults."""
+def _suggested_local_models(capacity=None) -> set:
+    """Not-yet-downloaded local models still worth offering: the defaults, with
+    the Loom build *capacity*'s GPU runs."""
     from gaia.config import GaiaConfigError
-    from gaia.llm.lemonade_client import DEFAULT_MODEL_LADDER
+    from gaia.llm.lemonade_client import DEFAULT_MODEL_LADDER, offered_ladder
 
     from ..database import resolved_default_model
 
@@ -571,7 +572,7 @@ def _suggested_local_models() -> set:
         # The active view reports the broken config; the list still shows the ladder.
         logger.warning("Listing models without the configured default: %s", e)
         default = DEFAULT_MODEL_LADDER[-1]
-    return {m.lower() for m in (*DEFAULT_MODEL_LADDER, default)}
+    return {m.lower() for m in (*offered_ladder(capacity), default)}
 
 
 def _list_models(
@@ -591,9 +592,11 @@ def _list_models(
         recipe_untested,
     )
     from gaia.llm.lemonade_client import (
+        LOOM_Q4_K_M_MODEL_NAME,
         _model_ids_match,
         catalog_context_window,
         find_model_requirement,
+        optional_chat_models_that_fit,
         runs_on_npu,
     )
     from gaia.llm.recommended_models import rank
@@ -610,13 +613,16 @@ def _list_models(
     )
     offered: List[str] = []
     if provider == LOCAL:
-        offered = [*_suggested_local_models()]
-        if offer_optional:
-            offered += _optional_models_that_fit(
+        capacity = _capacity_for_offers(hardware) if offer_optional else None
+        offered = [*_suggested_local_models(capacity)]
+        if any(_model_ids_match(LOOM_Q4_K_M_MODEL_NAME, k) for k in saved):
+            offered.append(LOOM_Q4_K_M_MODEL_NAME)
+        if capacity is not None:
+            offered += optional_chat_models_that_fit(
+                capacity,
                 [str(m.get("id")) for m in listed if m.get("id")],
                 experimental=experimental,
                 keep=saved,
-                hardware=hardware,
             )
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
@@ -717,10 +723,15 @@ def _list_models(
 
 def _setup_chat_order() -> List[str]:
     """GAIA's chat models in the order setup lists them, NPU ones included."""
-    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS
+    from gaia.llm.lemonade_client import (
+        LOOM_DEFAULT_MODEL_NAME,
+        LOOM_Q4_K_M_MODEL_NAME,
+        NPU_OFFERED_MODELS,
+    )
     from gaia.ui.setup_plan import _known_chat_models
 
     order = _known_chat_models()
+    order.insert(order.index(LOOM_DEFAULT_MODEL_NAME) + 1, LOOM_Q4_K_M_MODEL_NAME)
     return [*order, *(m for m in NPU_OFFERED_MODELS if m not in order)]
 
 
@@ -776,28 +787,17 @@ def _added_models() -> List[Dict[str, Any]]:
         return []
 
 
-def _optional_models_that_fit(
-    listed: List[str],
-    *,
-    experimental: bool,
-    keep: List[str],
-    hardware: Optional[Callable[[], Dict[str, Any]]] = None,
-) -> List[str]:
-    """Optional local models to offer for download: only those this PC holds.
-    *listed* is the ids Lemonade lists; an untested NPU build also needs
-    *experimental* (the Experimental backends switch) or to be in *keep*."""
-    from gaia.llm.lemonade_client import optional_chat_models_that_fit
+def _capacity_for_offers(hardware: Optional[Callable[[], Dict[str, Any]]] = None):
+    """What this PC holds, which decides the models offered for download; None
+    when Lemonade can't say, and then only the defaults are."""
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
     try:
-        capacity = capacity_from_system_info((hardware or _read_hardware)())
+        return capacity_from_system_info((hardware or _read_hardware)())
     except (ModelFitError, ProviderError) as e:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
-        return []
-    return optional_chat_models_that_fit(
-        capacity, listed, experimental=experimental, keep=keep
-    )
+        return None
 
 
 def _rank_gateway_models(models: List[Dict[str, Any]]) -> None:
@@ -3700,7 +3700,9 @@ def _memory_view(
     model_gb = None
     if req is not None and req.loaded_gb:
         model_gb = required_memory_gb(
-            req.loaded_gb, kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
+            req.loaded_gb,
+            kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
+            + req.engine_extra_gb,
         )
     elif model_id:
         # Unknown KV cost: weights, the shared margin and Loom's own runtime.

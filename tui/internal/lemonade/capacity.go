@@ -31,6 +31,9 @@ type Capacity struct {
 	// engines holds the recipes Lemonade reports a usable backend for on this
 	// PC, as gaia.llm.lemonade_client._engine_unavailable_for judges them.
 	engines map[string]bool
+	// loomOnRadeon mirrors MachineCapacity.loom_on_radeon: Loom would run on a
+	// Radeon gfx120X here, with no Strix Halo to run it on.
+	loomOnRadeon bool
 }
 
 // usableBackendStates mirrors gaia.llm.model_server_info._USABLE_STATES.
@@ -87,6 +90,7 @@ type gpuInfo struct {
 	Available  *bool   `json:"available"`
 	Integrated bool    `json:"integrated"`
 	Name       string  `json:"name"`
+	Family     string  `json:"family"`
 	VRAMGB     float64 `json:"vram_gb"`
 	VirtualGB  float64 `json:"virtual_mem_gb"`
 }
@@ -177,7 +181,23 @@ func capacityFrom(info systemInfo) (Capacity, error) {
 	c.NPUMemoryGB = npuMemoryGB(info)
 	c.InstalledRAMGB = installedRAMGB(info)
 	c.engines = usableEngines(info)
+	c.loomOnRadeon = loomOnRadeon(info)
 	return c, err
+}
+
+// loomOnRadeon mirrors gaia.llm.model_fit._loom_on_radeon.
+func loomOnRadeon(info systemInfo) bool {
+	radeon := false
+	for _, list := range []gpuList{info.Devices.AMD, info.Devices.AMDIGPU, info.Devices.AMDDGPU} {
+		for _, g := range list {
+			family := strings.ToLower(g.Family)
+			if g.available() && family == "gfx1151" {
+				return false
+			}
+			radeon = radeon || (g.available() && strings.HasPrefix(family, "gfx120"))
+		}
+	}
+	return radeon
 }
 
 // installedRAMGB mirrors gaia.llm.model_fit._installed_ram_gb: Physical Memory,
@@ -370,11 +390,15 @@ func RequiredMemoryGB(sizeGB, kvCacheGB float64) float64 {
 
 // RuntimeExtraGB is what an engine holds beyond RequiredMemoryGB's charge:
 // Loom sizes its own cache and pool, so its download size undercounts it.
-func RuntimeExtraGB(recipe string, sizeGB float64) float64 {
-	if strings.EqualFold(recipe, "loom") {
-		return sizeGB * fitRule.LoomRuntimeFraction
+// runningGB is the peak measured for this build; 0 estimates from the download.
+func RuntimeExtraGB(recipe string, sizeGB, runningGB float64) float64 {
+	if !strings.EqualFold(recipe, "loom") {
+		return 0
 	}
-	return 0
+	if runningGB > 0 {
+		return max(0, runningGB-RequiredMemoryGB(sizeGB, 0))
+	}
+	return sizeGB * fitRule.LoomRuntimeFraction
 }
 
 // Fit reports whether a local model of sizeGB fits, and if not why — in the

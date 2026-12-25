@@ -228,11 +228,11 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 			e.Reason = "Lemonade did not report its size, so GAIA cannot check it fits"
 			return
 		}
-		kv := 0.0
+		kv, running := 0.0, 0.0
 		if e.Recommended != nil {
-			kv = e.Recommended.KVCacheGB()
+			kv, running = e.Recommended.KVCacheGB(), e.Recommended.RunningGB
 		}
-		kv += RuntimeExtraGB(e.engine(), size)
+		kv += RuntimeExtraGB(e.engine(), size, running)
 		pool := capacity
 		if e.OnNPU() {
 			npuMem, ok := capacity.NPU()

@@ -25,7 +25,8 @@ std::string normalizedModelId(const std::string& modelId) {
 
 // Python's vision_original: a text-only twin (the same weights registered without
 // the vision projector) reads as the model it shares weights with, so no lookup
-// here can answer differently for the two. Any other id comes back unchanged.
+// here can answer differently for the two. So does another build of a listed model
+// (kSameModel). Any other id comes back unchanged.
 std::string visionOriginal(const std::string& modelId) {
     // Mirrors text_twins in src/gaia/harness_modes.json: {twin, original}.
     static const std::vector<std::pair<std::string, std::string>> kTextTwins = {
@@ -35,6 +36,13 @@ std::string visionOriginal(const std::string& modelId) {
     const std::string wanted = normalizedModelId(modelId);
     for (const auto& [twin, original] : kTextTwins) {
         if (normalizedModelId(twin) == wanted) return original;
+    }
+    // {build, listed model}: rows of Python's MODELS that differ only in download size.
+    static const std::vector<std::pair<std::string, std::string>> kSameModel = {
+        {"Qwen4-35B-A3B-UD-Q4_K_XL-Loom", "Qwen4-35B-A3B-Loom"},
+    };
+    for (const auto& [build, listed] : kSameModel) {
+        if (normalizedModelId(build) == wanted) return listed;
     }
     return modelId;
 }
@@ -178,7 +186,7 @@ int knownMinContext(const std::string& modelId) {
         {"user.embeddinggemma-300m-GGUF",    2048},
         {"embed-gemma-300m-FLM",             2048},
     };
-    const std::string wanted = normalizedModelId(modelId);
+    const std::string wanted = normalizedModelId(visionOriginal(modelId));
     for (const auto& [id, tokens] : kMinContext) {
         if (normalizedModelId(id) == wanted) return tokens;
     }

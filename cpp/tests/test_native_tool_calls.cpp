@@ -519,6 +519,43 @@ TEST(NativeToolCallsTest, Qwen4ThinkingAndSamplingAgreeWithReasoningEffort) {
     EXPECT_DOUBLE_EQ(unset["temperature"].get<double>(), 1.0);
 }
 
+// Lemonade lists two Q4 builds of Qwen4 for Loom: both run as Qwen4 on llama.cpp does, never at
+// GAIA's own 0.2, where a reasoning model loops.
+TEST(NativeToolCallsTest, BothQ4LoomBuildsOfQwen4AreSampledAndThinkAsItsCardSays) {
+    for (const std::string model : {"Qwen4-35B-A3B-UD-Q4_K_XL-Loom", "Qwen4-35B-A3B-Loom"}) {
+        SCOPED_TRACE(model);
+        bench::MockLlmServer mock;
+        for (int i = 0; i < 3; ++i) mock.pushResponse(kPlainAnswer);
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.cardSampling = true;
+        cfg.temperature = 0.2;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        for (const std::string effort : {"", "low", "off"}) {
+            AgentConfig c = agent.config();
+            c.reasoningEffort = effort;
+            agent.setConfig(c);
+            agent.processQuery("hello", 1);
+        }
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        const json unset = json::parse(bodies[0]);
+        EXPECT_DOUBLE_EQ(unset["temperature"].get<double>(), 1.0);
+        EXPECT_DOUBLE_EQ(unset["top_p"].get<double>(), 0.95);
+        EXPECT_EQ(unset["top_k"], 20);
+        EXPECT_EQ(unset["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+        const json low = json::parse(bodies[1]);
+        EXPECT_EQ(low.value("reasoning_effort", ""), "low");
+        EXPECT_EQ(low["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+        const json off = json::parse(bodies[2]);
+        EXPECT_EQ(off["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+        EXPECT_DOUBLE_EQ(off["temperature"].get<double>(), 0.7);
+        EXPECT_EQ(knownMinContext(model), 65536);
+        EXPECT_EQ(knownThinkingLevels(model), (std::vector<std::string>{"low", "high", "xhigh"}));
+    }
+    EXPECT_FALSE(knownThinking("Qwen4-35B-A3B-UD-Q6_K_XL-Loom").has_value());
+}
+
 TEST(NativeToolCallsTest, SwitchingModelMidSessionSwitchesTheThinkingField) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);

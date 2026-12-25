@@ -172,15 +172,15 @@ def test_fit_gives_the_numbers_behind_the_verdict():
 
 
 def test_a_loom_model_is_charged_what_it_holds_not_its_download():
-    """A 38.2 GB Loom download holds ~49 GB running."""
+    """An unmeasured 38.2 GB Loom download is charged ~49 GiB running."""
     pool = MachineCapacity(45, "AMD iGPU", None)
     other = "Some-35B-Loom"
     assert mc.memory_fit(other, 38.2, pool, "llamacpp")["fits"] is True
     fit = mc.memory_fit(other, 38.2, pool, "loom")
     assert fit["fits"] is False and fit["fit_code"] == mc.FIT_MEMORY
     assert fit["need_gb"] > round(48 * GB_PER_GIB, 1)
-    # GAIA's own Loom model is charged the same, from its MODELS entry.
-    assert mc.memory_fit(LOOM, 38.2, pool)["need_gb"] == fit["need_gb"]
+    # GAIA's own Loom model is charged its measured peak, from its MODELS entry.
+    assert mc.memory_fit(LOOM, 38.2, pool)["need_gb"] == round(51.6 * GB_PER_GIB, 1)
 
 
 def test_fit_ignores_disk_a_downloaded_model_no_longer_needs():

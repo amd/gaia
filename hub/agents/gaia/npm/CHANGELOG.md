@@ -10,6 +10,11 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Changed
 
+- **Qwen4 on Loom is now `Qwen4-35B-A3B-UD-Q4_K_XL-Loom`** (39.2 GB, about 68 GiB
+  running), offered on a Strix Halo in place of `Qwen4-35B-A3B-Loom` and still
+  experimental: never picked by `gaia init`. `Qwen4-35B-A3B-Loom` keeps working where
+  it is already downloaded or saved as `default_model`, and is the build listed on a
+  Radeon gfx120X. Nothing is migrated or deleted.
 - **A saved `fireworks.deepseek-v4p1-flash` moves to `fireworks.deepseek-v4p1-flash-1214`.**
   Fireworks removes the older model on January 19, 2027. The terminal UI and `gaiacpp`
   use its replacement and the terminal UI says so once. A host that passes the old id

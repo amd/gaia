@@ -351,17 +351,17 @@ func TestRemovingWorksWithoutTheGaiaCLI(t *testing.T) {
 func TestTheLocalPickerTagsAnExperimentalModel(t *testing.T) {
 	var loom *lemonade.Recommended
 	for _, r := range lemonade.RecommendedFor("local") {
-		if r.ID == "Qwen4-35B-A3B-Loom" {
+		if r.ID == "Qwen4-35B-A3B-UD-Q4_K_XL-Loom" {
 			loom = &r
 		}
 	}
 	if loom == nil {
-		t.Fatal("recommended_models.json lost Qwen4-35B-A3B-Loom")
+		t.Fatal("recommended_models.json lost Qwen4-35B-A3B-UD-Q4_K_XL-Loom")
 	}
 	m := New("", 140, 40)
 	m.stage = "models"
 	m.entries = []lemonade.Entry{
-		{Model: lemonade.Model{ID: "Qwen4-35B-A3B-Loom", Recipe: "loom", Downloaded: true, Size: 38.2}, Recommended: loom, Listed: true, Fits: true},
+		{Model: lemonade.Model{ID: "Qwen4-35B-A3B-UD-Q4_K_XL-Loom", Recipe: "loom", Downloaded: true, Size: 39.2}, Recommended: loom, Listed: true, Fits: true},
 		{Model: lemonade.Model{ID: "Gemma-4-E4B-it-GGUF", Downloaded: true}, Listed: true, Fits: true},
 	}
 	view := m.View()
