@@ -66,7 +66,8 @@ export const TranscriptRow = memo(function TranscriptRow({
     const stopped = msg.role === 'assistant' && msg.stopState === 'stopped' && !msg.stopError;
     // A failed turn that cannot succeed on asking again offers no Try again (#7981):
     // the server's classification when it saved one, else what its text says.
-    const failedRetryable = msg.failed === true
+    // A declined voice turn is refused again until the setup changes.
+    const failedRetryable = msg.failed === true && msg.failure !== VOICE_UNAVAILABLE
         && (msg.retryable ?? !retryWontHelp(msg.content));
     const canTryAgain = (failedRetryable || cutOff || stopped) && !busy && !readOnly && isLast;
     const canRetry = !canTryAgain && !busy && !comparing && !readOnly
