@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Dependabot configuration for automated dependency updates
-# This file configures Dependabot to check for updates to Python, JavaScript, Go, and GitHub Actions dependencies
+# This file configures Dependabot to check for updates to Python, JavaScript, Go, GitHub Actions, and Docker dependencies
 #
 # For detailed documentation on adding/modifying entries, see: docs/reference/dependency-management.mdx
 # Official Dependabot docs: https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
@@ -122,3 +122,18 @@ updates:
       github-actions:
         patterns:
           - "*"
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/docs"
+      - "/workers/agent-hub"
+      - "/.devcontainer"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "security"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7

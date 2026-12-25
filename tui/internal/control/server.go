@@ -714,6 +714,10 @@ func (s *Server) handleText(w http.ResponseWriter, r *http.Request) {
 	for _, k := range keys {
 		msgs = append(msgs, k)
 	}
+	if req.DelayMS == 0 {
+		// A long text arrives as a terminal delivers a paste: in runs.
+		msgs = tea.JoinTypedRuns(msgs)
+	}
 	if !s.injectable(w) {
 		return
 	}

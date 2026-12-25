@@ -2055,6 +2055,14 @@ class ChatDatabase:
         now = self._now()
         picked_json = json.dumps(page_elements) if page_elements else None
         with self._transaction():
+            # A resend a full disk kept from saving never ended: this turn's
+            # answer must not count as its own and drop what it set aside.
+            for turn in self._conn.execute(
+                "SELECT question_id FROM unfinished_turns "
+                "WHERE session_id = ? AND owner = ?",
+                (session_id, current_owner()),
+            ).fetchall():
+                self._settle_replaced(turn["question_id"], False)
             cursor = self._conn.execute(
                 "INSERT INTO messages (session_id, role, content, created_at, page_elements) "
                 "VALUES (?, 'user', ?, ?, ?)",
@@ -2945,6 +2953,14 @@ class ChatDatabase:
                 (month, model, provider, input_tokens, output_tokens, usd),
             )
 
+    def cloud_answer_providers(self) -> List[str]:
+        """The cloud providers that answered a turn on this PC."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT DISTINCT provider FROM cloud_spend"
+            ).fetchall()
+        return [r["provider"] for r in rows]
+
     def cloud_spend_since(self, since: datetime) -> List[Dict]:
         """Every cloud turn recorded at or after the aware instant *since*."""
         # Rows are SQLite's UTC "YYYY-MM-DD HH:MM:SS", so the bound is written alike.
@@ -2976,6 +2992,13 @@ class ChatDatabase:
                 "SELECT value FROM settings WHERE key = ?", (key,)
             ).fetchone()
             return row["value"] if row else default
+
+    def replace_session_model(self, old: str, new: str) -> None:
+        """Point every chat that runs on *old* at *new*."""
+        with self._transaction():
+            self._conn.execute(
+                "UPDATE sessions SET model = ? WHERE model = ?", (new, old)
+            )
 
     def set_setting(self, key: str, value: Optional[str]) -> None:
         """Set a setting value. Pass None to delete the key."""

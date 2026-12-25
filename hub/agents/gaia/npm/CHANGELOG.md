@@ -10,6 +10,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Changed
 
+- **A saved `fireworks.deepseek-v4p1-flash` moves to `fireworks.deepseek-v4p1-flash-1214`.**
+  Fireworks removes the older model on January 19, 2027. The terminal UI and `gaiacpp`
+  use its replacement and the terminal UI says so once. A host that passes the old id
+  itself must change it. Developer mode now runs on the new id only.
 - **The terminal UI is 0.28.1, up from 0.25.0.** Each release of this package now
   pins the newest published terminal UI and `gaiacpp` instead of repeating the last
   pin.
@@ -43,6 +47,10 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no
   agent. They now go to `$GAIA_HOME/agents/gaia`, with a leading `~` and
   variables expanded. Without either variable nothing changes.
+- **A local model no longer reads the whole chat again after a tool opens a file.**
+  When a file or folder outside the chat's own was opened, `gaiacpp` added it to
+  its instructions, so the next step read everything from the start, and so did
+  the next new chat. It is now named beside your next message instead.
 - **A reply cut off part-way keeps its text.** When the model server stops while
   `gaiacpp` is answering, `final.answer` is what was already written plus a plain
   sentence, with `failure: "reply_cut"` (or `"model_server_down"` when the server

@@ -54,6 +54,13 @@ _EMBEDDER_USERS: Dict[str, Tuple[str, ...]] = {
 _GAIACPP_FLAGS: Dict[str, Tuple[str, ...]] = {
     p["id"]: tuple(p["gaiacpp_flags_when_off"]) for p in _SPEC["parts"]
 }
+#: Feature tier -> part -> what a chat model on that tier loses of it (``all``
+#: or ``pictures``), whatever the mode.
+MODEL_LIMITS: Dict[str, Dict[str, str]] = {
+    tier: dict(limits)
+    for tier, limits in _SPEC["model_limits"].items()
+    if tier != "comment"
+}
 
 #: llama.cpp flags for a chat model when ``full_model_server`` is off: one slot,
 #: 2 context checkpoints instead of 16, a 256-token batch and an 8-bit KV cache.
@@ -217,6 +224,22 @@ def auto_mode(
     if light_model and ram_gb <= _AUTO["light_models_max_ram_gb"]:
         return "light", "ram" if by_ram == "light" else "model"
     return by_ram, "ram"
+
+
+def not_offered(chat_model: Optional[str], harness: str) -> Dict[str, str]:
+    """Parts ``chat_model`` doesn't get on ``harness`` whatever the mode, and how.
+
+    Part -> ``all`` (it never runs on this model) or ``pictures`` (it runs
+    without creating pictures). Follows the model's feature tier, including a
+    tier forced with ``GAIA_FEATURE_TIER`` or Settings › Advanced. No
+    ``chat_model`` means the one an agent runs when none is saved.
+    """
+    from gaia.agents.base.model_features import tier_for_model
+    from gaia.llm.lemonade_client import resolve_default_chat_model
+
+    model = chat_model or resolve_default_chat_model()
+    limits = MODEL_LIMITS.get(tier_for_model(model), {})
+    return {p: kind for p, kind in limits.items() if harness in APPLIES_TO[p]}
 
 
 def runs_in_the_cloud(run_mode: Optional[str], chat_model: Optional[str]) -> bool:

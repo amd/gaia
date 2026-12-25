@@ -95,9 +95,9 @@ def _provider_ids() -> Tuple[str, ...]:
 
 
 def _name(provider: str) -> str:
-    from gaia.llm.cloud_providers import name_of
+    from gaia.llm.cloud_providers import label
 
-    return _NAMES.get(provider) or name_of(provider) or provider
+    return _NAMES.get(provider) or label(provider)
 
 
 def _privacy(provider: str) -> str:
@@ -846,6 +846,22 @@ def cloud_provider_name(model_id: str) -> Optional[str]:
     return _name(cloud) if cloud else None
 
 
+def is_local_model(model_id: str) -> bool:
+    """Whether *model_id* is known to run on this PC; False when GAIA can't tell."""
+    from gaia.llm.model_origin import model_place
+
+    return is_hybrid_model(model_id) or model_place(model_id) == "local"
+
+
+def _saved_provider(model_id: str) -> Optional[str]:
+    """What ``last_provider`` records for *model_id*; None when GAIA can't tell."""
+    from .._chat_helpers import _ui_cloud_provider
+
+    if is_hybrid_model(model_id):
+        return LOCAL
+    return _ui_cloud_provider(model_id) or (LOCAL if is_local_model(model_id) else None)
+
+
 def _is_cloud_model(model_id: str) -> bool:
     """Whether *model_id* is a cloud model, asking Lemonade's list when only it can say.
 
@@ -880,7 +896,7 @@ def _is_cloud(model_id: str) -> bool:
 def model_label(model_id: str) -> str:
     cloud = cloud_provider_name(model_id)
     if cloud is None:
-        return f"{model_id} · local"
+        return f"{model_id} · local" if is_local_model(model_id) else model_id
     return f"{display_name(model_id)} · {cloud}"
 
 
@@ -891,7 +907,7 @@ def display_name(model_id: str) -> str:
     if is_hybrid_model(model_id):
         return "Hybrid"
     if cloud_provider_name(model_id) is None:
-        return friendly_name(model_id)
+        return friendly_name(model_id) if is_local_model(model_id) else model_id
     return model_id.split(".", 1)[1].rsplit("/", 1)[-1]
 
 
@@ -917,6 +933,7 @@ def _active_view(db: ChatDatabase) -> Dict[str, Any]:
             "provider_name": None,
             "is_default": True,
             "config_error": str(e),
+            "place": None,
         }
     return {
         # The provider tab; ``local`` for a cloud provider GAIA has no tab for.
@@ -928,6 +945,8 @@ def _active_view(db: ChatDatabase) -> Dict[str, Any]:
         "provider_name": cloud,
         "is_default": not chosen,
         "config_error": None,
+        # None when GAIA can't tell; ``remote`` alone would read as local.
+        "place": "cloud" if cloud else "local" if is_local_model(model) else None,
         **_new_chat_location(model, chosen or None),
     }
 
@@ -1027,12 +1046,128 @@ _LOCAL_ONLY = "Local only is on, so cloud models can't run"
 _NO_KEY = "it has no working key"
 _NOT_LISTED = "the model is no longer listed"
 _NOT_DOWNLOADED = "the model is not downloaded"
+_PROVIDER_GONE = "its provider isn't connected any more"
+_NOT_OFFERED = "its provider no longer offers it"
+_NOT_FOUND = "GAIA can't find it"
 _REASON_CODES = {
+    _PROVIDER_GONE: "provider_gone",
+    _NOT_OFFERED: "not_offered",
+    _NOT_FOUND: "not_found",
     _LOCAL_ONLY: "local_only",
     _NO_KEY: "no_key",
     _NOT_LISTED: "not_listed",
     _NOT_DOWNLOADED: "not_downloaded",
 }
+
+
+def _why_lost(model_id: str, fresh: bool = False) -> Optional[str]:
+    """Why *model_id* is gone from the model server, or None when it isn't.
+
+    A model known to run on this PC is never lost, only not downloaded. The
+    server's list is read when memory doesn't settle it, or when *fresh*.
+
+    Raises:
+        ProviderError: the list couldn't be read, or isn't filled in yet.
+    """
+    from gaia.llm import lemonade_client
+    from gaia.llm.model_origin import provider_prefix
+    from gaia.run_modes import same_model
+
+    from .._chat_helpers import _ui_cloud_provider
+
+    if is_hybrid_model(model_id) or _known_local_without_catalog(model_id):
+        return None
+    if provider_prefix(model_id) is None:
+        return None
+
+    def siblings() -> List[str]:
+        prefix = f"{provider_prefix(model_id)}."
+        return [m for m in lemonade_client._CLOUD_MODELS if m.startswith(prefix)]
+
+    def offered() -> bool:
+        return any(same_model(m, model_id) for m in siblings())
+
+    if not fresh and offered():
+        return None
+    managed = provider_of(model_id) != LOCAL
+    if managed and (offered() or not siblings()):
+        # Set up in GAIA and listing nothing: it needs its key, it isn't gone.
+        return None
+    if _listed_as_cloud(model_id) or offered():
+        return None
+    if siblings():
+        return _NOT_OFFERED
+    provider = _ui_cloud_provider(model_id)
+    if provider is None:
+        return None if is_local_model(model_id) else _NOT_FOUND
+    if _key_still_settling(provider):
+        raise ProviderError(f"{_name(provider)} hasn't listed its models yet", 503)
+    return None if managed else _PROVIDER_GONE
+
+
+def lost_model_text(model_id: str, reason: str) -> str:
+    """What happened to a model :func:`_why_lost` gave *reason* for, and the next step."""
+    name, provider = display_name(model_id), cloud_provider_name(model_id)
+    if reason == _PROVIDER_GONE and cloud_blocked():
+        return (
+            f"{provider} isn't connected any more, so {name} can't run, and Local "
+            "only is on. Pick a model on this PC."
+        )
+    if reason == _PROVIDER_GONE:
+        return (
+            f"{provider} isn't connected any more, so {name} can't run. "
+            f"Reconnect {provider}, or pick another model."
+        )
+    if reason == _NOT_OFFERED:
+        return f"{provider} no longer offers {name}. Pick another model."
+    return (
+        f"GAIA can't find {name}. Its cloud provider may not be connected any "
+        "more, or the model was removed from this PC. Pick another model."
+    )
+
+
+def lost_model(
+    model_id: Optional[str], fresh: bool = False
+) -> Optional[Dict[str, Any]]:
+    """What to tell the user about a model that is gone, or None while it isn't.
+
+    None too while the model server can't say.
+    """
+    if not model_id:
+        return None
+    try:
+        reason = _why_lost(model_id, fresh)
+    except ProviderError as e:
+        logger.info("Could not tell whether %s is still there: %s", model_id, e)
+        return None
+    if reason is None:
+        return None
+    code = _REASON_CODES[reason]
+    if reason == _PROVIDER_GONE and cloud_blocked():
+        code = "provider_gone_local_only"
+    return {
+        "reason_code": code,
+        "message": lost_model_text(model_id, reason),
+        "name": display_name(model_id),
+        "provider_name": cloud_provider_name(model_id),
+    }
+
+
+def _adopt_cloud_answers(db: ChatDatabase) -> None:
+    """Learn from the chat history which providers answered here.
+
+    Older versions saved ``last_provider: local`` for a provider only the model
+    server knew, so a ``last_model`` the history shows was a cloud one is put right.
+    """
+    from gaia.config import GaiaConfig
+    from gaia.llm.model_origin import recorded_cloud_provider, remember_cloud_answers
+
+    remember_cloud_answers(db.cloud_answer_providers())
+    config = GaiaConfig.load()
+    if config.last_provider in (None, LOCAL):
+        provider = recorded_cloud_provider((config.last_model or "").strip())
+        if provider:
+            GaiaConfig.save_keys({"last_provider": provider})
 
 
 def _check_model_available(model_id: str) -> Optional[str]:
@@ -1047,10 +1182,14 @@ def _check_model_available(model_id: str) -> Optional[str]:
     cloud = _is_cloud(model_id)
     if cloud and cloud_blocked():
         return _LOCAL_ONLY
-    if cloud and provider == LOCAL:
-        # A provider GAIA has no tab for: Lemonade listed it and relays it.
-        return None
     try:
+        if provider == LOCAL:
+            lost = _why_lost(model_id)
+            if lost:
+                return lost
+        if cloud and provider == LOCAL:
+            # A provider GAIA has no tab for: Lemonade listed it and relays it.
+            return None
         if provider != LOCAL:
             base_url = _base_url()
             _require_loopback(base_url)
@@ -1075,7 +1214,7 @@ def _check_model_available(model_id: str) -> Optional[str]:
                 if cloud_blocked():
                     return _LOCAL_ONLY
                 return None
-            return _NOT_LISTED
+            return _NOT_LISTED if provider == LOCAL else _NOT_OFFERED
         if provider != LOCAL:
             return None
         if not found["downloaded"]:
@@ -1095,12 +1234,58 @@ def _check_model_available(model_id: str) -> Optional[str]:
         return str(e)
 
 
+#: ``moved_from``/``moved_to`` names once this run moved a retired choice.
+_retired_move: Dict[str, str] = {}
+
+
+def _move_retired_choice(db: ChatDatabase) -> None:
+    """Move saved choices off a model its provider is removing."""
+    from gaia.config import GaiaConfig
+    from gaia.llm.retired_models import FIREWORKS_PATH, RETIRED_MODELS, replacement
+
+    try:
+        moved = GaiaConfig.move_retired_models()
+    except OSError as e:
+        # Every load of the config already reads the replacement.
+        logger.warning("Could not save the replacement for a retired model: %s", e)
+        moved = []
+    for key in ("custom_model", PICKED_MODEL_SETTING):
+        old = db.get_setting(key) or ""
+        if replacement(old) != old:
+            db.set_setting(key, replacement(old))
+            moved.append((old, replacement(old)))
+    for old, new in RETIRED_MODELS.items():
+        db.replace_session_model(old, new)
+        db.replace_session_model(old.replace("fireworks.", FIREWORKS_PATH, 1), new)
+    if moved:
+        old, new = moved[0]
+        logger.info("Moved the saved model from %s to %s, which replaces it", old, new)
+        _retired_move.update(moved_from=_bare(old), moved_to=_bare(new))
+
+
+def _bare(model_id: str) -> str:
+    return model_id.partition(".")[2].rsplit("/", 1)[-1]
+
+
+#: The model itself is gone, so chat stops on it until the user picks another.
+_GONE = (_PROVIDER_GONE, _NOT_OFFERED, _NOT_FOUND, _NOT_LISTED, _NOT_DOWNLOADED)
+
+
+def _use_last_model(db: ChatDatabase, last: str) -> None:
+    """Make *last*, the user's newest pick, the model the app names and runs."""
+    if custom_model_override(db) is None:
+        # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
+        db.set_setting(PICKED_MODEL_SETTING, last)
+    db.set_setting("custom_model", last)
+
+
 def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
     """Apply ``last_model`` from config.json once per backend run.
 
-    Never runs a different model quietly: when the saved one cannot run, the
-    result says why and the UI asks the user to pick. A restore that changes
-    the model loads it, unless *load* is False (start-up loads it itself).
+    Never runs a different model quietly: when the saved one is gone it still
+    becomes the active one, so messages are refused until the user picks. The
+    result says why. A restore that changes the model loads it, unless *load*
+    is False (start-up loads it itself).
     """
     global _restore_result
     with _restore_lock:
@@ -1113,8 +1298,10 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
         try:
             from . import harness as features
 
+            _move_retired_choice(db)
             # The model server may only now be up: the text-only build can register.
             features.settle(free_models=False, db=db)
+            _adopt_cloud_answers(db)
             last = (GaiaConfig.load().last_model or "").strip()
         except (GaiaConfigError, ValueError) as e:
             _restore_result = {
@@ -1154,10 +1341,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
 
             current = (db.get_setting("custom_model") or "").strip()
             unchanged = _model_ids_match(last, current or resolve_default_chat_model())
-            if custom_model_override(db) is None:
-                # Picked elsewhere (the TUI): it is the pick, not a Custom model ID.
-                db.set_setting(PICKED_MODEL_SETTING, last)
-            db.set_setting("custom_model", last)
+            _use_last_model(db, last)
             if load and not unchanged and provider_of(last) == LOCAL:
                 from gaia.ui import warmup
 
@@ -1169,17 +1353,24 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
                 "message": None if unchanged else "Restored your last model.",
             }
         else:
+            if reason in _GONE:
+                if (GaiaConfig.load().last_model or "").strip() != last:
+                    # Another model was picked during the check; look at that one.
+                    return {"status": "pending", "message": None}
+                _use_last_model(db, last)
             label = model_label(last)
             _restore_result = {
                 "status": "failed",
                 "message": (
-                    f"Couldn't restore your last model, {label}: {reason}. "
+                    lost_model_text(last, reason)
+                    if reason in (_PROVIDER_GONE, _NOT_OFFERED, _NOT_FOUND)
+                    else f"Couldn't restore your last model, {label}: {reason}. "
                     "Pick a model to continue."
                 ),
                 "model": label,
                 "reason": reason,
                 "reason_code": _REASON_CODES.get(reason),
-                "retry": provider_of(last) != LOCAL and not cloud_blocked(),
+                "retry": not is_local_model(last) and not cloud_blocked(),
                 "model_id": last,
             }
         return _restore_result
@@ -1188,6 +1379,7 @@ def restore_last_model(db: ChatDatabase, load: bool = True) -> Dict[str, Any]:
 def reset_restore_state() -> None:
     """Forget the once-per-run restore result. Tests only."""
     global _restore_result
+    _retired_move.clear()
     with _restore_lock:
         _restore_result = None
         _key_settle_started.clear()
@@ -1242,6 +1434,7 @@ class ProviderActiveView(WireModel):
     provider_name: Optional[str]
     is_default: bool
     config_error: Optional[str]
+    place: Optional[Literal["local", "cloud"]] = None
     inference_remote: Optional[bool] = None
     inference_description: Optional[str] = None
 
@@ -1260,12 +1453,27 @@ class ProviderRestoreNotice(WireModel):
     status: Literal["failed", "none", "restored", "pending"]
     message: Optional[str]
     retry: Optional[bool] = None
+    #: Set when the saved model is being retired and GAIA moved to another.
+    moved_from: Optional[str] = None
+    moved_to: Optional[str] = None
+
+
+class LostModel(WireModel):
+    """Why the active model is gone, worded for the user; the UI translates by code."""
+
+    reason_code: Literal[
+        "provider_gone", "provider_gone_local_only", "not_offered", "not_found"
+    ]
+    message: str
+    name: str
+    provider_name: Optional[str]
 
 
 class ActiveModelResponse(ProviderActiveView):
     """The active model, whether it is downloaded, and the restore notice."""
 
     downloaded: Optional[bool]
+    lost: Optional[LostModel]
     restore: ProviderRestoreNotice
 
 
@@ -1727,12 +1935,18 @@ def active_model(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     """The model new turns run, plus the once-per-run restore notice."""
     restore = restore_last_model(db, load=False)
     view = _active_view(db)
-    return {**view, "downloaded": _local_downloaded(view), "restore": restore}
+    return {
+        **view,
+        "downloaded": _local_downloaded(view),
+        "lost": lost_model(view["model"]),
+        "restore": {**restore, **_retired_move},
+    }
 
 
 def _local_downloaded(view: Dict[str, Any]) -> Optional[bool]:
-    """Whether the active local model is on disk; None for cloud or while the server starts."""
-    if view["remote"] or not view["model"]:
+    """Whether the active local model is on disk; None for cloud, for one GAIA
+    can't place, or while the server starts."""
+    if view["remote"] or not view["model"] or not is_local_model(view["model"]):
         return None
     try:
         models = _list_models(LOCAL, offer_optional=False)
@@ -2326,7 +2540,7 @@ def remove_provider(
         if after:
             try:
                 _write_config_keys(
-                    {"last_provider": provider_of(after), "last_model": after}
+                    {"last_provider": _saved_provider(after), "last_model": after}
                 )
             except ProviderError as e:
                 _raise(e)
@@ -2729,12 +2943,18 @@ def _save_pick(model_id: str, leaving: Optional[str]) -> None:
         if leaving and remote is not None:
             try:
                 left = _is_cloud_model(leaving)
+                if not left and not is_local_model(leaving):
+                    left = None  # filing it under Local would claim it runs here
             except ProviderError as e:
                 # Bookkeeping for the mode being left; never a reason to refuse the pick.
                 logger.info("Not remembering %s for its run mode: %s", leaving, e)
 
         def _apply(doc: dict) -> None:
-            doc["last_provider"] = provider_of(model_id)
+            provider = _saved_provider(model_id)
+            if provider:
+                doc["last_provider"] = provider
+            else:
+                doc.pop("last_provider", None)
             doc["last_model"] = model_id
             if remote is None:
                 return
@@ -3402,7 +3622,7 @@ def remove_custom_model(
         if after:
             try:
                 _write_config_keys(
-                    {"last_provider": provider_of(after), "last_model": after}
+                    {"last_provider": _saved_provider(after), "last_model": after}
                 )
             except ProviderError as e:
                 _raise(e)

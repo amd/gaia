@@ -43,6 +43,9 @@ class GaiaAgent : public Agent {
 public:
     struct Options {
         bool webTools = true;  // web_search and web_fetch (refused while the internet is off)
+        // How long the searches of one turn wait, together, for DuckDuckGo to answer again.
+        std::chrono::milliseconds searchPatience = SearchPatience::kDefault;
+        bool searchPatiencePerCall = false;  // --mcp: calls come one by one, with no turn around them
         bool webOff = false;   // the model is told not to use the web, and shell fetches are refused
         bool skills = true;    // SKILL.md catalog, list_skills, load_skill
         // Corrections to skills kept in memory are applied when a skill loads, as on the Python agent.
@@ -172,6 +175,9 @@ public:
     /// Options::unattended says it for a whole run. Such a turn never changes a protected folder.
     void setUnattendedCheck(std::function<bool()> nobodyAnswers) { unattendedCheck_ = std::move(nobodyAnswers); }
 
+    /// Whether full access answers this turn's approvals now, for a host that switches it mid-chat.
+    void setFullAccessCheck(std::function<bool()> on) { fullAccessCheck_ = std::move(on); }
+
     /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
     bool fullAccess() const { return options_.fullAccess; }
 
@@ -180,6 +186,10 @@ public:
 
     /// Files the user took off this chat; the prompt names them so the model leaves them alone.
     void setRemovedDocuments(std::vector<std::string> paths);
+
+    /// What changed on disk in the attached documents since they were last read, for the next
+    /// turn's context; "" for nothing. Not in the system prompt, which must stay the same.
+    void setDocumentNote(std::string note);
 
     /// Whether the background goal loop may be running this turn. Unset = never, so
     /// set_loop_state refuses: only a host that runs goals (the sidecar) can say yes.
@@ -287,6 +297,10 @@ public:
                                                const std::string& settingsFile = "",
                                                std::vector<std::string>* unmatched = nullptr,
                                                const std::vector<std::string>& flagAllowed = {});
+
+    /// Once the tool lists are applied, send the model what they left: each tool in `named` (exact
+    /// names, not globs), and every tool when the lists took away the ones that find held-back tools.
+    void offerListedTools(const std::vector<std::string>& named);
 
     /// The warning for tool lists that leave the agent no tool; `where` names the settings file.
     static std::string noToolsLeftWarning(const std::string& where);
@@ -663,6 +677,8 @@ private:
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     /// True when a connected tool (an MCP mail server) reads or sends mail.
     bool hasMailTool() const;
+    /// Whether the browser pane's tools are on, as in a desktop chat.
+    bool hasBrowserPane() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
@@ -751,6 +767,7 @@ private:
     json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
+    std::shared_ptr<SearchPatience> searchPatience_;  // refilled each turn
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool(const std::string& path)> openGrantedPath_;
@@ -785,6 +802,7 @@ private:
     ToolInfo withFileAnswers(ToolInfo confined, ToolCallback direct);
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
+    std::function<bool()> fullAccessCheck_;
     bool canAskForPaths() const;  // whether a tool call outside the folders asks the user, rather than being refused
     std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
@@ -796,6 +814,7 @@ private:
     /// Ask before a web or MCP call carries text this turn read from a private source.
     void installEgressGate(std::shared_ptr<const Workspace> startRoots);
     std::vector<std::string> removedDocuments_;  // taken off the chat by the user; guarded by turnListingMu_
+    std::string documentNote_;                   // see setDocumentNote; guarded by turnListingMu_
     /// The folders the agent started with, then those the user opened since.
     std::vector<std::string> foldersInUse() const;
     struct HelperTotals {

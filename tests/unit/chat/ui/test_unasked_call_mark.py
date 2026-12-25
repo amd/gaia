@@ -24,7 +24,7 @@ from gaia.ui.utils import (
     message_to_response,
 )
 
-from .test_empty_answer_tail import _run, runtime  # noqa: F401  (fixture)
+from .test_empty_answer_tail import _run
 
 _FULL = "Full access is on, so GAIA didn't ask first. Running command: ls"
 
@@ -121,7 +121,7 @@ def test_an_unknown_mode_is_kept_as_a_row(caplog):
 
 
 @pytest.mark.asyncio
-async def test_a_saved_turn_has_one_step_per_call(runtime):  # noqa: F811
+async def test_a_saved_turn_has_one_step_per_call(chat_runtime):
     note = {
         "type": "status",
         "status": "warning",
@@ -131,9 +131,9 @@ async def test_a_saved_turn_has_one_step_per_call(runtime):  # noqa: F811
     tool = {"type": "tool_start", "tool": "run_shell_command", "detail": "ls"}
     result = {"type": "tool_result", "title": "Listed 3 files", "success": True}
 
-    sid, _events = await _run(runtime, [tool, note, result, tool, note, result])
+    sid, _events = await _run(chat_runtime, [tool, note, result, tool, note, result])
 
-    steps = runtime.get_messages(sid)[-1]["agent_steps"]
+    steps = chat_runtime.get_messages(sid)[-1]["agent_steps"]
     assert [(s["type"], s.get("autoApproved")) for s in steps] == [
         ("tool", "full_access"),
         ("tool", "full_access"),
@@ -141,7 +141,7 @@ async def test_a_saved_turn_has_one_step_per_call(runtime):  # noqa: F811
 
 
 @pytest.mark.asyncio
-async def test_a_note_with_no_call_running_is_still_saved(runtime):  # noqa: F811
+async def test_a_note_with_no_call_running_is_still_saved(chat_runtime):
     note = {
         "type": "status",
         "status": "warning",
@@ -150,9 +150,9 @@ async def test_a_note_with_no_call_running_is_still_saved(runtime):  # noqa: F81
     }
     tool = {"type": "tool_start", "tool": "run_shell_command", "detail": "ls"}
     result = {"type": "tool_result", "title": "Listed 3 files", "success": True}
-    sid, _events = await _run(runtime, [tool, result, note])
+    sid, _events = await _run(chat_runtime, [tool, result, note])
 
-    steps = runtime.get_messages(sid)[-1]["agent_steps"]
+    steps = chat_runtime.get_messages(sid)[-1]["agent_steps"]
     assert [(s["type"], s.get("autoApproved")) for s in steps] == [
         ("tool", None),
         ("status", None),

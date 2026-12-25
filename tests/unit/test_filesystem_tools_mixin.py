@@ -1321,6 +1321,27 @@ class TestParseDateRangeIndirect:
         result = self.find(query="recent", date_range="this-week", scope=str(tmp_path))
         assert "recent.txt" in result
 
+    def test_date_month_includes_its_last_day(self, tmp_path):
+        """date_range='2026-01' covers January 31st, and nothing after it."""
+        for name, moment in (
+            ("notes_dec.txt", datetime.datetime(2025, 12, 31, 12)),
+            ("notes_first.txt", datetime.datetime(2026, 1, 1, 12)),
+            ("notes_last.txt", datetime.datetime(2026, 1, 31, 12)),
+            ("notes_feb.txt", datetime.datetime(2026, 2, 1, 12)),
+        ):
+            path = tmp_path / name
+            path.write_text("x")
+            os.utime(path, (moment.timestamp(), moment.timestamp()))
+
+        result = self.find(
+            query="notes", search_type="name", date_range="2026-01", scope=str(tmp_path)
+        )
+
+        assert "notes_first.txt" in result
+        assert "notes_last.txt" in result
+        assert "notes_dec.txt" not in result
+        assert "notes_feb.txt" not in result
+
 
 class TestGetSearchRootsIndirect:
     """Test _get_search_roots behavior through find_files scope parameter."""

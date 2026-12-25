@@ -92,7 +92,9 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         // Read per call: the model, and with it the feature tier, can change between turns.
         skills_->setAvailabilityCheck([this](const Skill& skill) {
             const AgentConfig now = this->config();
-            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
+            std::vector<std::string> needs = skill.gaia.toolsRequired;
+            if (hasBrowserPane()) needs.erase(std::remove(needs.begin(), needs.end(), "browser_open"), needs.end());
+            return skillUnavailableReason(skill.name, needs, now.modelId,
                                           now.compactFeatures(), !options_.imageModel.empty());
         });
     }
@@ -218,10 +220,28 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
     const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
                         !flagDisallowed.empty();
+    if (listed) {
+        std::vector<std::string> named = cfg.allowedTools;
+        named.insert(named.end(), flagAllowed.begin(), flagAllowed.end());
+        offerListedTools(named);
+    }
     if (listed && !unmatched && toolRegistry().size() == 0) {
         std::cerr << "gaiacpp: warning: " << noToolsLeftWarning(where) << "\n";
     }
     return {withheld.begin(), withheld.end()};
+}
+
+void GaiaAgent::offerListedTools(const std::vector<std::string>& named) {
+    const auto usable = [this](const char* name) { return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name); };
+    // Without both, nothing could ever find or call a held-back tool.
+    const bool findable = usable("search_tools") && usable("call_tool");
+    const std::vector<std::string> heldBack = heldBackTools_;
+    for (const std::string& name : heldBack) {
+        if (!toolRegistry().hasTool(name) || (findable && std::find(named.begin(), named.end(), name) == named.end())) continue;
+        toolRegistry().setListed(name, true);
+        heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name), heldBackTools_.end());
+    }
+    rebuildSystemPrompt();
 }
 
 std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillCommands() const {
@@ -780,7 +800,13 @@ void GaiaAgent::registerTools() {
     if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
-    if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+    if (options_.webTools) {
+        searchPatience_ = std::make_shared<SearchPatience>(options_.searchPatience, [this](const std::string& message) {
+            console().printToolProgress("web_search", message);
+        });
+        searchPatience_->eachSearch = options_.searchPatiencePerCall;
+        WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); }, searchPatience_);
+    }
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
@@ -968,6 +994,13 @@ void GaiaAgent::registerTools() {
                                 {"executed", false},
                                 {"hint", "Tell the user it was not done and why. Don't reach the address another way."}};
                 }
+            }
+        }
+        if (tool.name == "wait_for_condition" && !options_.fullAccess && !options_.operatorApproved &&
+            !(fullAccessCheck_ && fullAccessCheck_())) {
+            // Checked before the card: one yes would cover every repeat.
+            if (const std::string why = onceOnlyWaitRefusal(args); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
         }
         if (!ws) return std::nullopt;
@@ -1523,6 +1556,11 @@ void GaiaAgent::setRemovedDocuments(std::vector<std::string> paths) {
     removedDocuments_ = std::move(paths);
 }
 
+void GaiaAgent::setDocumentNote(std::string note) {
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    documentNote_ = std::move(note);
+}
+
 void GaiaAgent::setPathAccessPrompt(std::function<bool(const std::string& path)> ask) {
     if (ask) {
         ask = [this, ask = std::move(ask)](const std::string& path) {
@@ -1616,6 +1654,8 @@ bool GaiaAgent::hasMailTool() const {
     }
     return false;
 }
+
+bool GaiaAgent::hasBrowserPane() const { return tools().hasTool("browser_open") && tools().isEnabled("browser_open"); }
 
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
@@ -1752,7 +1792,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                 : std::string()) +
            unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
-                                     hasMailTool()) +
+                                     hasMailTool(), hasBrowserPane()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -1837,7 +1877,7 @@ std::string GaiaAgent::automationConfirmSummary(const std::string& tool, const j
 std::string GaiaAgent::automationDeliveryWarning(const std::string& tool) const {
     if (tool != "create_automation" || !automations_) return "";
     if (automations_->reachesDiscord()) return "";
-    return kDesktopAppOnlyNote;
+    return automations_->reachesDesktopApp() ? kDesktopAppOnlyNote : kNothingDeliversNote;
 }
 
 namespace {
@@ -1854,6 +1894,7 @@ std::string userHomeFolder() {
 constexpr const char* kFolderHolds = "In the working directory as this turn began: ";
 constexpr const char* kNothingListed = "nothing to list";
 constexpr const char* kToRead = "How much there is to read: ";
+constexpr const char* kAllowed = "The user allowed these in this chat: ";
 
 // The folder lines `history` last stated in a turn context, "" when it never did.
 std::string lastFolderNote(const std::vector<Message>& history) {
@@ -1871,7 +1912,9 @@ std::string lastFolderNote(const std::vector<Message>& history) {
         std::string note;
         std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
         for (std::string line; std::getline(lines, line);) {
-            if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0) note += line + "\n";
+            if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0 || line.rfind(kAllowed, 0) == 0) {
+                note += line + "\n";
+            }
         }
         if (!note.empty()) return note;
     }
@@ -2462,6 +2505,7 @@ void GaiaAgent::onTurnStart() {
     }
     // A page read last turn may have changed, and fetching it again is the user's call.
     webPages_->clear();
+    if (searchPatience_) searchPatience_->refill();
     // Rescan installed skills so skills added or removed mid-chat take effect immediately.
     if (skills_) {
         skills_->refresh();
@@ -2539,6 +2583,15 @@ void GaiaAgent::onTurnStart() {
         note += std::string(kToRead) + size + ". Your context window holds " + std::to_string(config().contextSize) +
                 " tokens.\n";
     }
+    std::string opened;
+    {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        std::set<std::string> named;
+        for (const auto& path : openedFolders_) {
+            if (named.insert(path).second) opened += (opened.empty() ? "" : ", ") + path;
+        }
+    }
+    if (!opened.empty()) note += kAllowed + opened + "\n";
     // Said again only when it changed: the chat already ends on the same lines otherwise.
     if (!note.empty() && note == stated) note.clear();
     std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2636,14 +2689,17 @@ std::string GaiaAgent::turnContext() const {
     std::strftime(current, sizeof current, "%Y-%m-%dT%H:%M:%S%z (%A)", &local);
     std::strftime(zone, sizeof zone, "%Z", &local);
     std::string note;
+    std::string documents;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         note = turnFolderNote_;
+        documents = documentNote_;
     }
     // The folder's files go here, not in the system prompt: a prompt that changed with every file
     // written would make the model read the whole conversation again.
     std::string context = note + "Current time: " + current;
     if (zone[0] != '\0') context += std::string(", ") + zone;
+    if (!documents.empty()) context += "\n" + documents;
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     // So the model doesn't tell the user a server they set up doesn't exist.
@@ -2694,11 +2750,8 @@ std::string GaiaAgent::systemContext() const {
             // Empty under GAIA_ALLOWED_PATHS means it left no folder, not the working one.
             out << (envAllowedPaths() ? " none (GAIA_ALLOWED_PATHS leaves no folder)" : " " + workingFolder());
         }
+        // Not what the user allows later (turnContext): changing this makes the model read everything again.
         for (const auto& r : options_.workspaceRoots) out << " " << r;
-        {
-            std::lock_guard<std::mutex> lock(turnListingMu_);
-            for (const auto& opened : openedFolders_) out << " " << opened << " (the user allowed it in this chat)";
-        }
         if (canAskForPaths()) {
             out << ". Don't search the whole disk or the home folder, or ask to: if a file the user needs isn't in "
                    "these folders and they gave no path, say so. When the user gives the path of a file or folder "
@@ -2764,6 +2817,11 @@ std::string GaiaAgent::systemContext() const {
     if (options_.webOff) {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
+    }
+    if (options_.maxHelpers == 0) {
+        out << "- Helper agents are off for this run. If the user asks for helpers, do the work yourself and tell "
+               "them helpers are turned off, and that Settings > Abilities in the app or /features in the "
+               "terminal UI turns them back on.\n";
     }
     if (!memory_ || memoryOff()) {
         out << "- Memory is off for this " << (memory_ ? "chat" : "run")
@@ -8523,6 +8581,8 @@ std::vector<fs::path> GaiaAgent::checkRoots() const {
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::string& answer,
                                                                    const std::vector<CallSeen>& calls) const {
+    // With nothing run, "12 tests passed" reports the log the user piped in.
+    if (hasTurnMaterial() && calls.empty()) return std::nullopt;
     auto gap = unsupportedTestClaim(dropReportedSpeech(plainPunctuation(answer, ";")), calls, turnRequest());
     if (gap && gap->kind == ClaimGap::Kind::NoTestRun &&
         !looksLikeCodeTask(turnRequest(), answer, calls, checkRoots())) {
@@ -8849,7 +8909,8 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     }
 
     bool lookedNote = false;
-    if (auto note = unlookedAbsentNote(turnRequest(), answer, seen)) {
+    // "Not found" about piped text needs no look at the disk.
+    if (auto note = hasTurnMaterial() ? std::nullopt : unlookedAbsentNote(turnRequest(), answer, seen)) {
         lookedNote = true;
         notes.push_back(*note);
     }

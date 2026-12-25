@@ -1,7 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import ReactMarkdown, { type Components } from 'react-markdown';
+import type { Components } from 'react-markdown';
+import { drawMarkdown } from './drawMarkdown';
 
 // Question text can carry tool-derived content: formatting only. A link,
 // image or heading is unwrapped to its text, and raw HTML stays literal.
@@ -21,9 +22,7 @@ const ISOLATED: Components = {
 export function QuestionText({ text }: { text: string }) {
     return (
         <div className="render-needs-input__question">
-            <ReactMarkdown allowedElements={ALLOWED} unwrapDisallowed components={ISOLATED}>
-                {text}
-            </ReactMarkdown>
+            {drawMarkdown({ allowedElements: ALLOWED, unwrapDisallowed: true, components: ISOLATED, children: text })}
         </div>
     );
 }

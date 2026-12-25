@@ -101,6 +101,21 @@ std::string stringSetting(const json& cfg, const char* key, const fs::path& path
     return gaia::detail::trim(cfg[key].get<std::string>());
 }
 
+// Cloud models their provider is removing, and what takes over: RETIRED_MODELS in
+// src/gaia/llm/retired_models.py, pinned by tests/unit/test_retired_models.py.
+constexpr std::pair<const char*, const char*> kRetiredModels[] = {
+    {"fireworks.deepseek-v4p1-flash", "fireworks.deepseek-v4p1-flash-1214"},
+};
+
+std::string replacementModel(const std::string& model) {
+    const std::string path = "fireworks.accounts/fireworks/models/";
+    const std::string key = model.rfind(path, 0) == 0 ? "fireworks." + model.substr(path.size()) : model;
+    for (const auto& [old, next] : kRetiredModels) {
+        if (key == old) return next;
+    }
+    return model;
+}
+
 // A bare origin gains /api/v1; an explicit path is kept (normalize_external_url).
 std::string withApiPath(std::string url) {
     url = gaia::detail::trim(url);
@@ -838,6 +853,14 @@ bool isUsersServer(const std::string& url) {
     return path == (*mine)[3] || path.rfind((*mine)[3] + "/", 0) == 0;
 }
 
+bool isSharedLemonade(const std::string& url, const GaiaServer& running) {
+    // As the client reads it: an address with no path is Lemonade's too.
+    if (!isLemonadeUrl(LemonadeClient(LemonadeClientConfig{url}).baseUrl())) return false;
+    if (running.runningPort <= 0) return true;
+    const auto server = serverIdentity(url);
+    return !server || (*server)[1] != "localhost" || (*server)[2] != std::to_string(running.runningPort);
+}
+
 namespace {
 
 std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
@@ -847,7 +870,7 @@ std::string resolveHybridInConfig(const json& cfg, const fs::path& path) {
                                  ": \"hybrid_cheap_model\" is 'hybrid', which would route to itself. "
                                  "Set it to another model id.");
     }
-    return cheap.empty() ? std::string(kHybridCheapModel) : cheap;
+    return cheap.empty() ? std::string(kHybridCheapModel) : replacementModel(cheap);
 }
 
 }  // namespace
@@ -869,7 +892,7 @@ std::string resolveGaiaModel(ModelOrder order) {
         if (isHybridModel(model)) model = resolveHybridInConfig(cfg, path);
         // Lemonade can't run a Claude id (resolve_local_chat_model skips it too).
         if (model.empty() || model.rfind("claude-", 0) == 0) continue;
-        return model;
+        return replacementModel(model);
     }
     return kGaiaFallbackModel;
 }

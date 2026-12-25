@@ -1221,8 +1221,8 @@ Deleting a chat deletes its copies.
     Set `days` (0–3650), then delete what is already past it:
     `{"days": 30, "deleted": 4}`. Pinned chats and a chat with a turn running are
     kept; each chat goes as `DELETE /api/sessions/{id}` would remove it, and the
-    TUI's and messaging adapters' transcripts follow. **422** for a value out of
-    range; **500** when the setting was saved but something could not be deleted.
+    TUI's and messaging adapters' transcripts and the sessions `gaiacpp` saves
+    follow. **422** for a value out of range; **500** when the setting was saved but something could not be deleted.
   </Accordion>
 
   <Accordion title="GET /api/settings/undo">
@@ -3984,8 +3984,9 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
   <Accordion title="PUT /api/providers/context-cap">
     Save the cap in `~/.gaia/config.json` (`max_context_tokens`). Body:
     `{"max_context_tokens", "model"}`, with `null` or `0` for no cap; the reply
-    is the same as the GET for `model`. It applies the next time a model loads,
-    and a size chosen for one model still wins over it. **422** for a value
+    is the same as the GET for `model`. A local model loads at it the next time
+    it loads; until then `gaiacpp` keeps its chats within the cap from the next
+    message. A size chosen for one model still wins over it. **422** for a value
     outside 8,192 to 16,777,216 (nothing is saved then).
   </Accordion>
 
