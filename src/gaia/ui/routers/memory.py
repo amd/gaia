@@ -15,14 +15,15 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, field_validator
 
-# Category sets come from the data layer. The dashboard may write the
-# chat-turn categories plus `profile`; `system` and `permission` are never typed
-# or approved in the UI. Only the eval-only admin seed takes the full set.
 from gaia.agents.base.inferred_insights import (
     DEFAULT_CONFIDENCE,
     normalize_confidence,
     parse_inferred_insights,
 )
+
+# Category sets come from the data layer. The dashboard may write the
+# chat-turn categories plus `profile`; `system` and `permission` are never typed
+# or approved in the UI. Only the eval-only admin seed takes the full set.
 from gaia.agents.base.memory_store import (
     USER_REVIEWED_CATEGORIES as _DASHBOARD_CATEGORIES,
 )
@@ -32,6 +33,12 @@ from gaia.agents.base.memory_store import (
     MemoryScrubError,
     check_memory_content,
     is_about_user,
+)
+from gaia.llm.local_model import (
+    LocalModelError,
+    LocalModelNotDownloadedError,
+    LocalModelUncheckedError,
+    local_chat_model,
 )
 from gaia.ui.memory_settings import MEMORY_ENABLED_KEY, memory_enabled
 
@@ -1261,10 +1268,7 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
             reconciliation_max_tokens,
         )
         from gaia.llm import create_client
-        from gaia.llm.lemonade_client import (
-            no_thinking_kwargs,
-            resolve_local_chat_model,
-        )
+        from gaia.llm.lemonade_client import no_thinking_kwargs
 
         store = _get_store()
         llm: Dict[str, Any] = {}
@@ -1272,7 +1276,12 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
         def classify(prompt: str) -> str:
             # Created on first use: a run with no new pairs needs no LLM.
             if not llm:
-                llm["model"] = resolve_local_chat_model()
+                try:
+                    llm["model"] = local_chat_model()
+                except LocalModelError as e:
+                    raise HTTPException(
+                        409, _no_local_model(e, "Memory reconciliation")
+                    ) from e
                 llm["client"] = create_client()
             model = llm["model"]
             raw = llm["client"].chat(
@@ -1534,84 +1543,43 @@ _DISCOVERY_SOURCE_LABELS = {
     "ssh_config": "SSH configuration",
 }
 
-# LLM inference prompt (mirrors _INFER_PROMPT in cli.py)
-_INFER_PROMPT = """\
-You are analyzing a user's computing environment to generate personalized profile insights.
-
-Based on the data below, generate 5-10 concise profile facts about this user. Focus on:
-- Professional role or domain (e.g. software developer, data scientist, designer)
-- Key technologies, languages, and tools they regularly use
-- Technical interests and areas of focus
-- Non-technical interests or hobbies (if clearly evident)
-- Personal file landscape (config files, writing, creative projects, data analysis)
-
-Raw data:
-{sections}
-
-Respond with a JSON array of insight objects. Each object must have:
-  "content"    - A clear, specific fact about the user (1 sentence, ≤120 chars)
-  "confidence" - Float 0.0-1.0 (how confident you are, given the evidence)
-  "domain"     - One of: "work", "technical", "personal", "general"
-
-Rules:
-- Only state what the data clearly supports - do not guess.
-- Skip generic facts that apply to almost everyone.
-- Return ONLY the JSON array, no other text, no markdown fences.
-
-Example output:
-[
-  {{"content": "Primarily a Python developer with strong AI/ML focus", "confidence": 0.9, "domain": "work"}},
-  {{"content": "Regularly contributes to open-source projects on GitHub", "confidence": 0.8, "domain": "technical"}}
-]"""
-
 
 def _sse(event: dict) -> str:
     """Format a dict as an SSE data line."""
     return f"data: {json.dumps(event)}\n\n"
 
 
-def _scan_or_reason(source_key: str, scanner) -> Tuple[List[Dict], Optional[str]]:
-    """Run `scanner`, unless this platform has no branch for `source_key`.
-
-    Callers that invoke a scanner directly bypass the ``scan_all`` platform
-    gate, so a source with no branch here would stream nothing and read as
-    "you have none" rather than "GAIA cannot look here".
-
-    Args:
-        source_key: A discovery source name as used by ``scan_all``.
-        scanner: Zero-argument callable returning the scanner's fact dicts.
-
-    Returns:
-        ``(items, message)``. `message` is a user-facing line to stream when the
-        source cannot run or failed, and is None when the scan succeeded.
-    """
-    from gaia.agents.base.discovery import covered_by_twin, unsupported_reason
-
-    if covered_by_twin(source_key):
-        return [], None
-    reason = unsupported_reason(source_key)
-    if reason:
-        return [], f"  {reason}"
-    try:
-        return scanner(), None
-    except Exception as e:
-        cid = _log_server_error(f"inference scanner '{source_key}' failed", e)
-        return [], f"  {source_key} unavailable — see server logs (id={cid})"
+def _scanner_failure(source_key: str, exc: Exception) -> str:
+    """Log a failed scanner and return the line to stream."""
+    cid = _log_server_error(f"inference scanner '{source_key}' failed", exc)
+    return f"  {source_key} unavailable — see server logs (id={cid})"
 
 
-def _downloaded_on_this_pc(model_id: str) -> bool:
-    """True when Lemonade lists *model_id* as downloaded.
-
-    Raises:
-        LemonadeClientError: the catalog couldn't be read, or wasn't a model list.
-    """
-    from gaia.llm.lemonade_client import LemonadeClient, _model_ids_match
-
-    # list_models raises on anything but {"data": [{...}, ...]}.
-    catalog = LemonadeClient(verbose=False).list_models(show_all=True)
-    return any(
-        _model_ids_match(entry.get("id"), model_id) and entry.get("downloaded") is True
-        for entry in catalog["data"]
+def _no_local_model(exc: LocalModelError, feature: str = "Profile inference") -> str:
+    """Why *feature* has no local model to run on, and what to do in the app."""
+    model = exc.model
+    if isinstance(exc, LocalModelUncheckedError):
+        cid = _log_server_error(
+            f"{feature.lower()} locality check failed", exc.__cause__
+        )
+        return (
+            f"{feature} runs only on a local model, and "
+            f"GAIA couldn't check '{model}' on this PC: Lemonade's "
+            "model list didn't load. Check that Lemonade is running "
+            f"in Settings > Models > Setup, then try again (id={cid})."
+        )
+    if isinstance(exc, LocalModelNotDownloadedError):
+        return (
+            f"{feature} runs only on a local model, and "
+            f"'{model}' isn't downloaded on this PC. Download it "
+            "under Settings > Models > Model provider > Manage downloads and disk "
+            "space, then try again."
+        )
+    return (
+        f"{feature} runs only on a local model, but "
+        f"the chat model '{model}' isn't one this PC runs. "
+        "Open Settings > Models > Setup, press Run setup again and "
+        "choose a local chat model, then try again."
     )
 
 
@@ -1743,136 +1711,31 @@ def stream_inference(include_browser: bool = Query(False)):
     def _generate():
         try:
             from gaia.agents.base.discovery import SystemDiscovery
-            from gaia.llm import create_client
-            from gaia.llm.lemonade_client import (
-                LemonadeClientError,
-                resolve_chat_model,
-                resolve_default_chat_model,
+            from gaia.agents.base.profile_inference import (
+                build_prompt,
+                collect_sections,
             )
-            from gaia.ui._chat_helpers import _runs_on_this_pc
+            from gaia.llm import create_client
+
+            # Before the scan, so no personal data is read for a run that can't happen.
+            try:
+                model = local_chat_model()
+            except LocalModelError as e:
+                yield _sse({"type": "error", "message": _no_local_model(e)})
+                yield _sse({"type": "done", "total": 0})
+                return
 
             discovery = SystemDiscovery()
             sections: list = []
 
-            if include_browser:
-                yield _sse({"type": "log", "message": "Reading browser history..."})
-                browser_results, msg = _scan_or_reason(
-                    "browser_history", lambda: discovery.scan_browser_history(days=30)
-                )
-                if msg:
-                    yield _sse({"type": "log", "message": msg})
-                elif browser_results:
-                    lines = [f"  {r['content']}" for r in browser_results[:40]]
-                    sections.append(
-                        "BROWSER HISTORY (top domains, last 30 days):\n"
-                        + "\n".join(lines)
-                    )
-                    yield _sse(
-                        {
-                            "type": "log",
-                            "message": f"  Collected {len(browser_results)} domains",
-                        }
-                    )
-
-            yield _sse({"type": "log", "message": "Collecting installed apps..."})
-            app_results, msg = _scan_or_reason(
-                "installed_apps", discovery.scan_installed_apps
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            else:
-                apps = [
-                    r["content"][len("Installed app: ") :].strip()
-                    for r in app_results
-                    if r.get("content", "").startswith("Installed app: ")
-                ]
-                if apps:
-                    sections.append("INSTALLED APPS:\n  " + ", ".join(apps))
-                    yield _sse({"type": "log", "message": f"  Found {len(apps)} apps"})
-
-            yield _sse({"type": "log", "message": "Scanning recent file types..."})
-            ft_results, msg = _scan_or_reason(
-                "recent_file_types", discovery.scan_recent_file_types
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            elif ft_results:
-                lines = [f"  {r['content']}" for r in ft_results]
-                sections.append("RECENT FILE TYPES:\n" + "\n".join(lines))
-
-            yield _sse({"type": "log", "message": "Scanning gaming & media..."})
-            gm_results, msg = _scan_or_reason(
-                "gaming_and_media", discovery.scan_gaming_and_media
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            elif gm_results:
-                lines = [f"  {r['content']}" for r in gm_results]
-                sections.append("GAMING AND MEDIA:\n" + "\n".join(lines))
-
-            yield _sse({"type": "log", "message": "Scanning personal files..."})
-            pf_results, msg = _scan_or_reason(
-                "personal_files", discovery.scan_personal_files
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            elif pf_results:
-                lines = [f"  {r['content']}" for r in pf_results]
-                sections.append("PERSONAL FILES:\n" + "\n".join(lines))
-                yield _sse(
-                    {
-                        "type": "log",
-                        "message": f"  Found {len(pf_results)} personal file insights",
-                    }
-                )
-
-            yield _sse({"type": "log", "message": "Scanning app usage frequency..."})
-            combined = []
-            for source_key, scanner in (
-                ("windows_userassist", discovery.scan_windows_userassist),
-                ("macos_app_usage", discovery.scan_macos_app_usage),
+            for line in collect_sections(
+                discovery,
+                sections,
+                include_browser=include_browser,
+                include_personal_files=True,
+                on_failure=_scanner_failure,
             ):
-                items, msg = _scan_or_reason(source_key, scanner)
-                if msg:
-                    yield _sse({"type": "log", "message": msg})
-                else:
-                    combined.extend(items)
-            if combined:
-                lines = [f"  {r['content']}" for r in combined[:20]]
-                sections.append("FREQUENTLY USED APPS:\n" + "\n".join(lines))
-                yield _sse(
-                    {
-                        "type": "log",
-                        "message": f"  Found {len(combined)} usage signals",
-                    }
-                )
-
-            yield _sse(
-                {"type": "log", "message": "Collecting git identity & projects..."}
-            )
-            git_results, msg = _scan_or_reason(
-                "git_identity", discovery.scan_git_identity
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            else:
-                non_sensitive = [r for r in git_results if not r.get("sensitive")]
-                if non_sensitive:
-                    lines = [f"  {r['content']}" for r in non_sensitive]
-                    sections.append("GIT IDENTITY:\n" + "\n".join(lines))
-
-            manifest_results, msg = _scan_or_reason(
-                "project_manifests", discovery.scan_project_manifests
-            )
-            if msg:
-                yield _sse({"type": "log", "message": msg})
-            else:
-                non_sensitive = [r for r in manifest_results if not r.get("sensitive")][
-                    :10
-                ]
-                if non_sensitive:
-                    lines = [f"  {r['content']}" for r in non_sensitive]
-                    sections.append("PROJECT MANIFESTS (sample):\n" + "\n".join(lines))
+                yield _sse({"type": "log", "message": line})
 
             if not sections:
                 yield _sse(
@@ -1884,77 +1747,8 @@ def stream_inference(include_browser: bool = Query(False)):
                 yield _sse({"type": "done", "total": 0})
                 return
 
-            prompt_sections = "\n\n".join(sections)
-            prompt = _INFER_PROMPT.format(sections=prompt_sections)
+            prompt = build_prompt(sections)
 
-            # The local model chat runs, so no second model loads; the machine's
-            # default when that pick is a cloud one, since this data stays local.
-            model = resolve_default_chat_model()
-            try:
-                from gaia.llm.hybrid import HybridConfigError, start_model
-
-                try:
-                    picked = start_model(resolve_chat_model())
-                except HybridConfigError as e:
-                    # The default stays local and on disk; say why the pick wasn't used.
-                    logger.warning(
-                        "Profile inference uses %s: the hybrid setting can't be read (%s)",
-                        model,
-                        e,
-                    )
-                    picked = model
-                if (
-                    picked != model
-                    and _runs_on_this_pc(picked)
-                    and _downloaded_on_this_pc(picked)
-                ):
-                    model = picked
-                local = _runs_on_this_pc(model)
-                # Lemonade downloads a missing model on first use, unasked.
-                downloaded = local and _downloaded_on_this_pc(model)
-            except LemonadeClientError as e:
-                cid = _log_server_error("inference locality check failed", e)
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            "Profile inference runs only on a local model, and "
-                            f"GAIA couldn't check '{model}' on this PC: Lemonade's "
-                            "model list didn't load. Check that Lemonade is running "
-                            f"in Settings > Models > Setup, then try again (id={cid})."
-                        ),
-                    }
-                )
-                yield _sse({"type": "done", "total": 0})
-                return
-            if not local:
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            f"Profile inference runs only on a local model, but "
-                            f"the chat model '{model}' isn't one this PC runs. "
-                            "Open Settings > Models > Setup, press Run setup again and "
-                            "choose a local chat model, then try again."
-                        ),
-                    }
-                )
-                yield _sse({"type": "done", "total": 0})
-                return
-            if not downloaded:
-                yield _sse(
-                    {
-                        "type": "error",
-                        "message": (
-                            "Profile inference runs only on a local model, and "
-                            f"'{model}' isn't downloaded on this PC. Download it "
-                            "under Settings > Models > Model provider > Manage downloads and disk "
-                            "space, then try again."
-                        ),
-                    }
-                )
-                yield _sse({"type": "done", "total": 0})
-                return
             yield _sse(
                 {
                     "type": "log",

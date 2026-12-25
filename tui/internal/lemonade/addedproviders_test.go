@@ -38,6 +38,27 @@ func TestIsAddedCloudIDNeedsASavedProvider(t *testing.T) {
 	}
 }
 
+// The provider saved with the last model outlives the provider itself.
+func TestAModelOfARemovedProviderIsStillACloudModel(t *testing.T) {
+	writeAddedProvidersConfig(t, `{"last_provider": "venice", "last_model": "venice.llama-4"}`)
+	if got, err := IsAddedCloudID("venice.llama-4"); !got || err != nil {
+		t.Errorf("IsAddedCloudID = %v, %v; want true", got, err)
+	}
+	if got, err := IsAddedCloudID("other.llama-4"); got || err != nil {
+		t.Errorf("another provider's model = %v, %v; want false", got, err)
+	}
+}
+
+func TestCouldBeCloudIDNeedsAProviderName(t *testing.T) {
+	for id, want := range map[string]bool{
+		"venice.llama-4": true, "Qwen3.5-2B-GGUF": false, "user.my.model": false, "gemma4-it-e4b-FLM": false,
+	} {
+		if got := CouldBeCloudID(id); got != want {
+			t.Errorf("CouldBeCloudID(%q) = %v, want %v", id, got, want)
+		}
+	}
+}
+
 func TestIsAddedCloudIDWithNoConfig(t *testing.T) {
 	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "missing.json"))
 	if got, err := IsAddedCloudID("venice.llama-4"); got || err != nil {

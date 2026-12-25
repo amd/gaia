@@ -28,6 +28,8 @@ Usage:
 import sys
 from pathlib import Path
 
+import pytest
+
 # Fix Windows console encoding for emoji support
 # Use reconfigure() instead of TextIOWrapper to avoid closing underlying buffer on exit
 if sys.platform == "win32":
@@ -112,222 +114,148 @@ def get_test_pdf() -> tuple:
         return None, False
 
 
+@pytest.mark.usefixtures("require_lemonade")
 def test_basic_functionality():
     """Test basic RAG functionality."""
     print("🔬 Testing Basic RAG Functionality")
     print("-" * 40)
 
-    try:
-        from gaia.rag.sdk import RAGSDK, RAGConfig
+    from gaia.rag.sdk import RAGSDK, RAGConfig
 
-        print("✅ RAG SDK imported successfully")
-    except ImportError as e:
-        print(f"❌ Failed to import RAG SDK: {e}")
-        print("Install dependencies: pip install pypdf")
-        return False
+    config = RAGConfig(
+        model="Qwen3-4B-Instruct-2507-GGUF",
+        chunk_size=200,
+        max_chunks=2,
+        show_stats=True,
+    )
+    rag = RAGSDK(config)
+    print("✅ RAG SDK initialized")
 
-    # Test configuration
-    try:
-        config = RAGConfig(
-            model="Qwen3-4B-Instruct-2507-GGUF",
-            chunk_size=200,
-            max_chunks=2,
-            show_stats=True,
-        )
-        print("✅ RAG configuration created")
-    except Exception as e:
-        print(f"❌ Failed to create config: {e}")
-        return False
-
-    # Test SDK initialization
-    try:
-        rag = RAGSDK(config)
-        print("✅ RAG SDK initialized")
-    except Exception as e:
-        print(f"❌ Failed to initialize SDK: {e}")
-        return False
-
-    # Check status
-    try:
-        status = rag.get_status()
-        print(f"✅ Status check: {status['total_chunks']} chunks indexed")
-    except Exception as e:
-        print(f"❌ Failed to get status: {e}")
-        return False
-
-    return True
+    status = rag.get_status()
+    assert isinstance(status["total_chunks"], int), status
+    print(f"✅ Status check: {status['total_chunks']} chunks indexed")
 
 
+@pytest.mark.usefixtures("require_lemonade")
 def test_document_processing():
     """Test document processing with real PDF."""
     print("\n📄 Testing Document Processing")
     print("-" * 40)
 
-    try:
-        from gaia.rag.sdk import RAGSDK, RAGConfig
+    from gaia.rag.sdk import RAGSDK, RAGConfig
 
-        # Get test PDF
-        doc_path, pdf_exists = get_test_pdf()
-        if not pdf_exists:
-            print("⏭️  Skipping document processing test - PDF not found")
-            return True
+    doc_path, pdf_exists = get_test_pdf()
+    assert pdf_exists, "the test PDF is missing from data/pdf"
 
-        pdf_name = Path(doc_path).name
-        pdf_size_mb = Path(doc_path).stat().st_size / (1024 * 1024)
-        print(f"📄 Using test document: {pdf_name} ({pdf_size_mb:.1f} MB)")
+    pdf_name = Path(doc_path).name
+    pdf_size_mb = Path(doc_path).stat().st_size / (1024 * 1024)
+    print(f"📄 Using test document: {pdf_name} ({pdf_size_mb:.1f} MB)")
 
-        # Initialize RAG with reasonable settings for large document
-        config = RAGConfig(
-            model="Qwen3-4B-Instruct-2507-GGUF",  # Qwen3-4B: good balance of quality and speed
-            chunk_size=500,  # Reasonable chunk size
-            max_chunks=5,  # Get top 5 most relevant chunks
-            show_stats=True,  # Show progress
-        )
-        rag = RAGSDK(config)
+    config = RAGConfig(
+        model="Qwen3-4B-Instruct-2507-GGUF",  # Qwen3-4B: good balance of quality and speed
+        chunk_size=500,  # Reasonable chunk size
+        max_chunks=5,  # Get top 5 most relevant chunks
+        show_stats=True,  # Show progress
+    )
+    rag = RAGSDK(config)
 
-        # Index document
-        print("\n📚 Indexing document (this may take a minute for large PDFs)...")
-        result = rag.index_document(doc_path)
+    print("\n📚 Indexing document (this may take a minute for large PDFs)...")
+    result = rag.index_document(doc_path)
+    assert result.get("success"), f"failed to index {pdf_name}: {result.get('error')}"
+    print("\n✅ Document indexed successfully!")
+    print(f"   • Pages: {result.get('num_pages', 'N/A')}")
+    print(f"   • Chunks: {result.get('num_chunks', 'N/A')}")
+    print(f"   • Total indexed files: {result.get('total_indexed_files', 0)}")
 
-        if result.get("success"):
-            print("\n✅ Document indexed successfully!")
-            print(f"   • Pages: {result.get('num_pages', 'N/A')}")
-            print(f"   • Chunks: {result.get('num_chunks', 'N/A')}")
-            print(f"   • Total indexed files: {result.get('total_indexed_files', 0)}")
+    status = rag.get_status()
+    print("\n📊 RAG Status:")
+    print(f"   • Total chunks: {status['total_chunks']}")
+    print(f"   • Indexed files: {status['indexed_files']}")
+    assert status["total_chunks"] > 0, status
 
-            # Check status
-            status = rag.get_status()
-            print("\n📊 RAG Status:")
-            print(f"   • Total chunks: {status['total_chunks']}")
-            print(f"   • Indexed files: {status['indexed_files']}")
+    # Test query relevant to Oil & Gas document
+    print("\n❓ Testing query: 'What safety requirements are mentioned?'")
+    response = rag.query("What safety requirements are mentioned?")
+    assert response.text.strip(), "the query returned an empty answer"
+    print("\n✅ Query response received!")
+    print(f"📝 Answer preview: {response.text[:200]}...")
 
-            # Test query relevant to Oil & Gas document
-            print("\n❓ Testing query: 'What safety requirements are mentioned?'")
-            response = rag.query("What safety requirements are mentioned?")
-
-            print("\n✅ Query response received!")
-            print(f"📝 Answer preview: {response.text[:200]}...")
-
-            if response.chunks:
-                print(f"\n📖 Retrieved {len(response.chunks)} relevant chunks")
-                if response.chunk_scores:
-                    avg_score = sum(response.chunk_scores) / len(response.chunk_scores)
-                    print(f"   • Average relevance score: {avg_score:.3f}")
-
-            return True
-        else:
-            error_msg = result.get("error", "Unknown error")
-            print(f"\n❌ Failed to index document: {error_msg}")
-            return False
-
-    except Exception as e:
-        print(f"\n❌ Document processing failed: {e}")
-        import traceback
-
-        traceback.print_exc()
-        return False
+    if response.chunks:
+        print(f"\n📖 Retrieved {len(response.chunks)} relevant chunks")
+        if response.chunk_scores:
+            avg_score = sum(response.chunk_scores) / len(response.chunk_scores)
+            print(f"   • Average relevance score: {avg_score:.3f}")
 
 
+@pytest.mark.usefixtures("require_lemonade")
 def test_chat_integration():
     """Test chat integration."""
     print("\n💬 Testing Chat Integration")
     print("-" * 40)
 
-    try:
-        from gaia.chat.sdk import AgentConfig, AgentSDK
+    from gaia.chat.sdk import AgentConfig, AgentSDK
 
-        # Create chat with RAG
-        chat_config = AgentConfig(show_stats=False)
-        chat = AgentSDK(chat_config)
-        print("✅ Chat SDK initialized")
+    chat = AgentSDK(AgentConfig(show_stats=False))
+    print("✅ Chat SDK initialized")
 
-        # Test enabling RAG
-        chat.enable_rag()
-        print("✅ RAG enabled in chat")
+    chat.enable_rag()
+    assert chat.rag_enabled, "enable_rag() left RAG off"
+    print("✅ RAG enabled in chat")
 
-        # Test disabling RAG
-        chat.disable_rag()
-        print("✅ RAG disabled in chat")
-
-        return True
-
-    except Exception as e:
-        print(f"❌ Chat integration failed: {e}")
-        return False
+    chat.disable_rag()
+    assert not chat.rag_enabled, "disable_rag() left RAG on"
+    print("✅ RAG disabled in chat")
 
 
+@pytest.mark.usefixtures("require_lemonade")
 def test_query_with_files():
     """Test multiple queries on indexed document."""
     print("\n⚡ Testing Multiple Queries")
     print("-" * 40)
 
-    try:
-        from gaia.rag.sdk import RAGSDK, RAGConfig
+    from gaia.rag.sdk import RAGSDK, RAGConfig
 
-        # Get test PDF
-        doc_path, pdf_exists = get_test_pdf()
-        if not pdf_exists:
-            print("⏭️  Skipping query test - PDF not found")
-            return True
+    doc_path, pdf_exists = get_test_pdf()
+    assert pdf_exists, "the test PDF is missing from data/pdf"
 
-        print("📄 Indexing document for query tests...")
+    print("📄 Indexing document for query tests...")
 
-        # Use smaller chunks for faster testing
-        config = RAGConfig(
-            model="Qwen3-4B-Instruct-2507-GGUF",
-            chunk_size=300,
-            max_chunks=3,
-            show_stats=False,
+    # Use smaller chunks for faster testing
+    config = RAGConfig(
+        model="Qwen3-4B-Instruct-2507-GGUF",
+        chunk_size=300,
+        max_chunks=3,
+        show_stats=False,
+    )
+    rag = RAGSDK(config)
+
+    result = rag.index_document(doc_path)
+    assert result.get("success"), f"failed to index: {result.get('error')}"
+    print(f"✅ Indexed {result.get('num_chunks', 0)} chunks\n")
+
+    test_queries = [
+        "What is this document about?",
+        "What regulations are mentioned?",
+        "What are the key requirements?",
+    ]
+
+    print("🔍 Testing multiple queries:\n")
+    for i, query in enumerate(test_queries, 1):
+        # Clear conversation history between queries to prevent context overflow
+        # Each RAG query injects chunk context, which accumulates across calls
+        if hasattr(rag, "chat") and hasattr(rag.chat, "clear_history"):
+            rag.chat.clear_history()
+        print(f"   {i}. Query: '{query}'")
+        response = rag.query(query)
+        assert response.text.strip(), f"{query!r} returned an empty answer"
+        answer_preview = (
+            response.text[:80] + "..." if len(response.text) > 80 else response.text
         )
-        rag = RAGSDK(config)
+        print(f"      Answer: {answer_preview}")
+        if response.chunk_scores:
+            print(f"      Relevance: {max(response.chunk_scores):.3f}\n")
 
-        # Index document
-        result = rag.index_document(doc_path)
-        if not result.get("success"):
-            print(
-                f"❌ Failed to index document: {result.get('error', 'Unknown error')}"
-            )
-            return False
-
-        print(f"✅ Indexed {result.get('num_chunks', 0)} chunks\n")
-
-        # Test multiple queries
-        test_queries = [
-            "What is this document about?",
-            "What regulations are mentioned?",
-            "What are the key requirements?",
-        ]
-
-        print("🔍 Testing multiple queries:\n")
-        for i, query in enumerate(test_queries, 1):
-            # Clear conversation history between queries to prevent context overflow
-            # Each RAG query injects chunk context, which accumulates across calls
-            if hasattr(rag, "chat") and hasattr(rag.chat, "clear_history"):
-                rag.chat.clear_history()
-            print(f"   {i}. Query: '{query}'")
-            try:
-                response = rag.query(query)
-                answer_preview = (
-                    response.text[:80] + "..."
-                    if len(response.text) > 80
-                    else response.text
-                )
-                print(f"      Answer: {answer_preview}")
-                if response.chunk_scores:
-                    print(f"      Relevance: {max(response.chunk_scores):.3f}\n")
-            except Exception as e:
-                print(f"      ❌ Query failed: {e}\n")
-                return False
-
-        print("✅ All queries completed successfully")
-        return True
-
-    except Exception as e:
-        print(f"❌ Query test failed: {e}")
-        import traceback
-
-        traceback.print_exc()
-        return False
+    print("✅ All queries completed successfully")
 
 
 def test_cli_commands():
@@ -335,19 +263,10 @@ def test_cli_commands():
     print("\n🖥️  Testing CLI Commands")
     print("-" * 40)
 
-    try:
+    from gaia.cli import main as cli_main
 
-        print("✅ All CLI command functions imported")
-
-        # Verify main entry point exists
-
-        print("✅ CLI main entry point available")
-
-        return True
-
-    except Exception as e:
-        print(f"❌ CLI test failed: {e}")
-        return False
+    assert callable(cli_main)
+    print("✅ CLI main entry point available")
 
 
 def main():
@@ -384,8 +303,8 @@ def main():
     results = []
     for test_name, test_func in tests:
         try:
-            result = test_func()
-            results.append((test_name, result))
+            test_func()
+            results.append((test_name, True))
         except Exception as e:
             print(f"\n❌ {test_name} failed with exception: {e}")
             import traceback
