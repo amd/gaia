@@ -93,6 +93,27 @@ def test_every_scripted_reply_has_a_handler(chaos):
     assert not missing, f"FAULTS names replies the server cannot send: {missing}"
 
 
+def test_every_fixed_script_uses_replies_the_server_can_send(chaos):
+    for name, scenario in chaos.SCENARIOS.items():
+        unknown = {*scenario.steps, scenario.then} - set(chaos.FAULTS)
+        assert not unknown, f"scenario {name} names unknown replies: {unknown}"
+        assert chaos.Script(name).steps == scenario.steps
+
+
+def test_a_cut_off_reply_and_a_refused_retry_are_always_tried(chaos):
+    # The seeded runs only say an ending is allowed; these say which ending is right.
+    sent = {reply for s in chaos.SCENARIOS.values() for reply in (*s.steps, s.then)}
+    assert {
+        "stream_cut",
+        "stream_drop",
+        "stream_error",
+        "stream_fragments",
+        "quoted_numbers",
+        "outage",
+    } <= sent
+    assert "success" not in chaos.SCENARIOS["always-cut"].status
+
+
 def test_the_script_is_reproducible_from_its_seed(chaos):
     assert chaos.Script(42).steps == chaos.Script(42).steps
     assert chaos.Script(42).steps != chaos.Script(43).steps
