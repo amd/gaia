@@ -11,16 +11,20 @@ import os
 import sys
 import unittest
 import uuid
+from unittest import mock
 from urllib.parse import urlparse
 
 import pytest
+import requests
 
+from gaia.agents.base.readiness import pull_model as pull_by_id
 from gaia.llm.lemonade_client import (
     LemonadeClient,
     LemonadeClientError,
     create_lemonade_client,
     is_llm_model_entry,
 )
+from gaia.llm.model_server_info import describe_loaded_model
 
 # Test constants - override via GAIA_TEST_MODEL env var for different platforms
 TEST_MODEL = os.environ.get("GAIA_TEST_MODEL", "Gemma-4-E4B-it-GGUF")
@@ -52,6 +56,25 @@ API_BASE = f"http://{HOST}:{PORT}/api/v1"
 COLD_PULL_CHECKPOINT = "nomic-ai/nomic-embed-text-v1-GGUF:Q2_K"
 # Distinctive, and small enough to fit any CI runner.
 LOAD_CTX_SIZE = 8192
+# Every backend state gaia init and the backend pickers compare against.
+BACKEND_STATES = {
+    "unsupported",
+    "installable",
+    "update_required",
+    "update_available",
+    "installed",
+}
+# What the Agent UI, gaia init and the download and repair paths read from a
+# pull's progress event.
+PROGRESS_FIELDS = {
+    "file",
+    "file_index",
+    "total_files",
+    "bytes_downloaded",
+    "bytes_total",
+    "percent",
+    "total_download_size",
+}
 
 
 def is_server_running(host=HOST, port=PORT):
@@ -73,9 +96,8 @@ def is_server_running(host=HOST, port=PORT):
     return False
 
 
-@pytest.mark.integration
-class TestLemonadeClientIntegration(unittest.TestCase):
-    """Integration tests for LemonadeClient with a running server.
+class _LiveLemonadeTestCase(unittest.TestCase):
+    """A client for the running server, shared by the integration classes.
 
     Skips when no server is answering. It never starts one: a test that
     spawns a real Lemonade on a developer's machine outlives the run.
@@ -121,6 +143,11 @@ class TestLemonadeClientIntegration(unittest.TestCase):
     def tearDown(self):
         """Clean up after each test."""
         print(f"----- Completed integration test: {self._testMethodName} -----")
+
+
+@pytest.mark.integration
+class TestLemonadeClientIntegration(_LiveLemonadeTestCase):
+    """Integration tests for LemonadeClient with a running server."""
 
     def test_integration_health_check(self):
         """Integration test for health check."""
@@ -490,6 +517,50 @@ class TestLemonadeClientIntegration(unittest.TestCase):
         self.client.delete_model(model_name)
         self.fail(f"Lemonade registered {model_name} without the user. prefix")
 
+    def test_integration_delete_of_an_unknown_model_is_a_422_not_found(self):
+        """Lemonade answers 422, not 404, for a name it does not know.
+
+        gaia download --clear-cache skips a model whose error says "not found".
+        """
+        with self.assertRaisesRegex(LemonadeClientError, "status 422") as raised:
+            self.client.delete_model(f"gaia-it-missing-{uuid.uuid4().hex[:8]}")
+        self.assertIn("not found", str(raised.exception).lower())
+
+    def test_integration_show_all_catalog_carries_the_downloaded_flag(self):
+        """check_model_available reads "downloaded". If it is renamed, every
+        model looks missing and is pulled again on every run."""
+        catalog = self.client.list_models(show_all=True)["data"]
+        local = [entry for entry in catalog if entry.get("recipe") != "cloud"]
+        unflagged = [
+            entry.get("id")
+            for entry in local
+            if not isinstance(entry.get("downloaded"), bool)
+        ]
+        self.assertFalse(unflagged, "catalog entries without a downloaded flag")
+        self.assertIn(
+            False,
+            [entry["downloaded"] for entry in local],
+            "every catalog entry is downloaded, so the flag tells nothing apart",
+        )
+        self.assertTrue(self.client.check_model_available(TEST_MODEL))
+
+    def test_integration_system_info_reports_the_running_backend_as_installed(self):
+        """gaia init skips a backend install when recipes[r].backends[b].state is
+        "installed". If that path moves, init reinstalls on every run."""
+        self.client.load_model(TEST_MODEL)
+        entry = self._loaded_entry(TEST_MODEL)
+        # The first call enumerates devices, which can outlast the client's 15s.
+        system_info = self.client.get_system_info(timeout=60)
+        backend = describe_loaded_model(entry, system_info)["backend"]
+        self.assertTrue(backend, f"no backend could be named for {entry}")
+
+        recipe = self.client.get_recipe_status(entry["recipe"])
+        self.assertIsNotNone(recipe, f"/system-info has no {entry['recipe']!r} recipe")
+        self.assertIn(backend, recipe.get("backends", {}), recipe)
+        states = {name: info.get("state") for name, info in recipe["backends"].items()}
+        self.assertEqual(states[backend], "installed", states)
+        self.assertLessEqual(set(states.values()), BACKEND_STATES, states)
+
     def test_integration_responses_endpoint(self):
         """Integration test for responses API endpoint."""
         print("Testing responses endpoint...")
@@ -627,6 +698,90 @@ class TestLemonadeClientIntegration(unittest.TestCase):
             print(f"✓ 401 raises actionable error: {msg}")
         finally:
             server.shutdown()
+
+
+@pytest.mark.integration
+class TestLemonadeUserModelIntegration(_LiveLemonadeTestCase):
+    """What GAIA does with a user. model once a streamed pull registered it.
+
+    One pull serves every test here. The class is separate so the cold-pull test
+    above cannot delete the shared weights while these still need them.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.embedder = f"user.gaia-it-embed-{uuid.uuid4().hex[:8]}"
+        cls.addClassCleanup(cls._delete_embedder)
+        cls.pulled = False
+        cls.pull_events = list(
+            cls.client.pull_model_stream(
+                cls.embedder,
+                checkpoint=COLD_PULL_CHECKPOINT,
+                recipe="llamacpp",
+                embedding=True,
+            )
+        )
+        cls.pulled = True
+
+    @classmethod
+    def _delete_embedder(cls):
+        try:
+            cls.client.delete_model(cls.embedder)
+        except LemonadeClientError:
+            # After a failed pull there may be nothing to delete.
+            if cls.pulled:
+                raise
+
+    def test_integration_pull_stream_sends_the_events_and_fields_gaia_reads(self):
+        """A renamed event or field is a download that never shows progress or
+        never finishes, which users read as a freeze."""
+        kinds = [event["event"] for event in self.pull_events]
+        self.assertIn("complete", kinds)
+        progress = [e for e in self.pull_events if e["event"] == "progress"]
+        self.assertTrue(progress, f"the pull stream sent no progress events: {kinds}")
+
+        for event in progress:
+            self.assertLessEqual(PROGRESS_FIELDS, set(event), event)
+        last = progress[-1]
+        self.assertGreater(last["bytes_total"], 0, last)
+        self.assertEqual(last["bytes_downloaded"], last["bytes_total"], last)
+        self.assertEqual(last["percent"], 100, last)
+
+    def test_integration_registered_user_model_is_pulled_by_name_only(self):
+        """A user. model GAIA has no checkpoint for goes out as its name alone,
+        and Lemonade has to accept that and keep the registration."""
+        with mock.patch.object(requests, "post", wraps=requests.post) as post:
+            pull_by_id(API_BASE, self.embedder)
+        self.assertEqual(
+            [call.kwargs["json"] for call in post.call_args_list],
+            [{"model_name": self.embedder}],
+        )
+
+        self.assertTrue(self.client.check_model_available(self.embedder))
+        listed = {m["id"]: m for m in self.client.list_models()["data"]}
+        entry = listed.get(self.embedder) or listed[self.embedder[len("user.") :]]
+        self.assertEqual(entry.get("checkpoint"), COLD_PULL_CHECKPOINT, entry)
+
+    def test_integration_scoped_unload_leaves_the_other_model_resident(self):
+        """RAG's embedder refresh unloads only the embedder, so the chat model is
+        neither evicted nor restarted (#1544)."""
+        self.client.load_model(TEST_MODEL, ctx_size=LOAD_CTX_SIZE, save_options=False)
+        self.client.load_model(self.embedder)
+        chat = self._loaded_entry(TEST_MODEL)
+        self.assertTrue(self.client.check_model_loaded(self.embedder))
+
+        self.client.unload_model(self.embedder)
+
+        self.assertFalse(self.client.check_model_loaded(self.embedder))
+        self.assertEqual(
+            self._loaded_entry(TEST_MODEL)["pid"],
+            chat["pid"],
+            f"the scoped unload restarted {TEST_MODEL}",
+        )
+        # RAG's cold start: unloading an embedder that is not loaded is a no-op.
+        result = self.client.unload_model(self.embedder, ignore_if_not_loaded=True)
+        self.assertEqual(result.get("status"), "not_loaded", result)
 
 
 if __name__ == "__main__":
