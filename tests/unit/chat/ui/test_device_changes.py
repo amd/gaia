@@ -5,17 +5,23 @@
 
 from __future__ import annotations
 
+import logging
+import tempfile
 import uuid
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
 from gaia.config import GaiaConfig
+from gaia.security import audit_logger
+from gaia.ui import session_environment
 from gaia.ui.devices import DEVICE_CHANGES_KEPT
 from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices.changes import record_device_change
 from gaia.ui.devices.listener import DeviceGate
+from gaia.ui.routers import sessions as sessions_router
 from gaia.ui.security import (
     DEVICE_SCOPE_KEY,
     LAN_LISTENER,
@@ -79,6 +85,32 @@ def paired(tmp_path):
         ),
     }
     return app, clock, clients, tokens["Phone"][0], tokens["Tablet"][0]
+
+
+@pytest.fixture
+def home_folder(monkeypatch):
+    """A folder in the test's home, where a paired device may pick."""
+    # No daemon in unit tests: the new chat's folders are checked in-process.
+    monkeypatch.setattr(session_environment, "relayed", lambda _session: False)
+    path = Path(tempfile.mkdtemp(dir=Path.home())) / "project"
+    path.mkdir()
+    return path
+
+
+@pytest.fixture
+def audit_lines():
+    lines = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            lines.append(record.getMessage())
+
+    handler, level = _Capture(), audit_logger.level
+    audit_logger.addHandler(handler)
+    audit_logger.setLevel(logging.INFO)
+    yield lines
+    audit_logger.removeHandler(handler)
+    audit_logger.setLevel(level)
 
 
 def _as(app, caller, device_id=None):
@@ -239,3 +271,84 @@ def test_an_unpaired_device_still_gets_its_retention_clock(paired):
     assert app.state.devices._store.revoke(tablet)
     clients["pc"].get("/api/devices")
     assert _removed(app) == {phone: None, tablet: clock.now}
+
+
+def test_a_folder_a_phone_gives_a_new_chat_is_listed_by_name(paired, home_folder):
+    app, _, clients, phone, _ = paired
+    ui = {"X-Gaia-UI": "1"}
+    body = {"folders": [str(home_folder)]}
+    assert clients["pc"].post("/api/sessions", json=body, headers=ui).status_code == 200
+    assert app.state.db.device_changes(phone, 20)[1] == 0
+
+    created = clients["phone"].post("/api/sessions", json=body, headers=ui)
+    assert created.status_code == 200, created.text
+
+    changes, _ = app.state.db.device_changes(phone, 20)
+    assert [(c["kind"], c["params"]) for c in changes] == [
+        ("folderAdded", {"folder": "project"})
+    ]
+
+
+def test_a_folder_refused_at_create_leaves_no_change(paired, home_folder):
+    app, _, clients, phone, _ = paired
+    body = {"folders": [str(home_folder), str(home_folder.parent / "nope")]}
+    refused = clients["phone"].post(
+        "/api/sessions", json=body, headers={"X-Gaia-UI": "1"}
+    )
+    assert refused.status_code == 400
+    assert app.state.db.device_changes(phone, 20)[1] == 0
+
+
+def test_a_grant_that_fails_partway_is_audited_but_not_listed(
+    paired, home_folder, audit_lines, monkeypatch
+):
+    app, _, clients, phone, _ = paired
+    other = home_folder.parent / "taxes"
+    other.mkdir()
+    grant = session_environment.grant_folder
+
+    def refuse_the_second(db, session_id, folder):
+        if folder == str(other):
+            raise session_environment.EnvironmentChangeError("refused")
+        return grant(db, session_id, folder)
+
+    monkeypatch.setattr(session_environment, "grant_folder", refuse_the_second)
+    refused = clients["phone"].post(
+        "/api/sessions",
+        json={"folders": [str(home_folder), str(other)]},
+        headers={"X-Gaia-UI": "1"},
+    )
+    assert refused.status_code == 400
+    assert any(f"folder {home_folder} given to chat" in line for line in audit_lines)
+    assert app.state.db.device_changes(phone, 20)[1] == 0
+
+
+def test_a_new_chat_folder_is_named_by_where_it_resolves(paired, home_folder):
+    app, _, clients, phone, _ = paired
+    (home_folder / "sub").mkdir()
+    created = clients["phone"].post(
+        "/api/sessions",
+        json={"folders": [str(home_folder / "sub" / "..")]},
+        headers={"X-Gaia-UI": "1"},
+    )
+    assert created.status_code == 200, created.text
+    changes, _ = app.state.db.device_changes(phone, 20)
+    assert [c["params"] for c in changes] == [{"folder": "project"}]
+
+
+def test_a_new_chat_that_fails_to_answer_leaves_no_change(
+    paired, home_folder, monkeypatch
+):
+    app, _, clients, phone, _ = paired
+
+    async def broken(_db, _session):
+        raise RuntimeError("no response")
+
+    monkeypatch.setattr(sessions_router, "_session_response", broken)
+    failed = clients["phone"].post(
+        "/api/sessions",
+        json={"folders": [str(home_folder)]},
+        headers={"X-Gaia-UI": "1"},
+    )
+    assert failed.status_code == 500
+    assert app.state.db.device_changes(phone, 20)[1] == 0

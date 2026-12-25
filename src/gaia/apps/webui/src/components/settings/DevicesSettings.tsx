@@ -52,6 +52,7 @@ const PLATFORM_KEYS = {
 
 /** Each change kind the server sends: its message, and the params that message fills in. */
 const CHANGE_KINDS = {
+    folderAdded: ['settings.devices.change.folderAdded', ['folder']],
     pairingClosed: ['settings.devices.change.pairingClosed', []],
 } as const satisfies Record<string, readonly [MessageKey, readonly string[]]>;
 
@@ -245,7 +246,7 @@ export function DevicesSettings() {
     const [offer, setOffer] = useState<DevicePairingOffer | null>(null);
     const [expired, setExpired] = useState(false);
     const [busy, setBusy] = useState(false);
-    const [actionError, setActionError] = useState<string | null>(null);
+    const [actionError, setActionError] = useState<{ text: string; code: unknown } | null>(null);
     const [confirm, setConfirm] = useState<Confirm | null>(null);
     const [copied, setCopied] = useState<'ok' | 'failed' | null>(null);
 
@@ -284,7 +285,7 @@ export function DevicesSettings() {
             await run();
         } catch (err) {
             log.ui.error('Device action failed', err);
-            setActionError(errorText(err));
+            setActionError({ text: errorText(err), code: err instanceof ApiError ? err.body?.code : null });
         } finally {
             setBusy(false);
             await refresh();
@@ -340,6 +341,9 @@ export function DevicesSettings() {
     const listenError = waiting ? null : status.error_code === 'port_in_use'
         ? t('settings.devices.portInUse', { port: markLtr(String(status.port)) })
         : status.error_code ? t('settings.devices.listenFailed', { detail: status.error_detail ?? status.error_code }) : null;
+    // A refusal that a switch above already explains isn't said twice.
+    const explained = actionError?.code && [listenError && status.error_code, tailnet?.error_code].includes(actionError.code as string);
+    const pageError = (explained ? null : actionError?.text) ?? loadError;
     const failed = status.failed_redemptions ?? [];
 
     return (
@@ -530,7 +534,7 @@ export function DevicesSettings() {
                 <p className="settings-hint">{t('settings.devices.resetHint')}</p>
             </section>
 
-            {actionError && <p className="settings-error" role="alert">{actionError}</p>}
+            {pageError && <p className="settings-error" role="alert">{pageError}</p>}
             <p className="settings-note">{t('settings.devices.browserNote', { label: t('sidebar.mobileAccess') })}</p>
 
             {confirm?.kind === 'remove' && (

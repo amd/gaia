@@ -3046,6 +3046,7 @@ export const enMessages = {
     'settings.devices.change.deviceRemoved': 'Removed the paired device {device}',
     'settings.devices.change.deviceRemovedUnnamed': 'Removed a paired device',
     'settings.devices.change.pairingClosed': 'Closed pairing to new devices',
+    'settings.devices.change.folderAdded': 'Gave a chat the folder {folder}',
     'settings.devices.change.unknown': 'Changed a setting',
     'settings.devices.changeRow': '{what} · {when}',
     'settings.devices.changesLoadFailed': 'Couldn\'t load the changes: {error}',

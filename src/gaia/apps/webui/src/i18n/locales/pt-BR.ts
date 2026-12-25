@@ -2998,6 +2998,7 @@ const messages: Messages = {
     'settings.devices.change.deviceRemoved': 'Removeu o dispositivo pareado {device}',
     'settings.devices.change.deviceRemovedUnnamed': 'Removeu um dispositivo pareado',
     'settings.devices.change.pairingClosed': 'Fechou o pareamento para novos dispositivos',
+    'settings.devices.change.folderAdded': 'Deu a uma conversa a pasta {folder}',
     'settings.devices.change.unknown': 'Alterou uma configuração',
     'settings.devices.changeRow': '{what} · {when}',
     'settings.devices.changesLoadFailed': 'Não foi possível carregar as alterações: {error}',

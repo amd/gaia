@@ -45,6 +45,7 @@ from ..database import (
     resolved_default_model,
 )
 from ..dependencies import get_db
+from ..devices.changes import record_folder_added
 from ..models import (
     AttachDocumentRequest,
     CreateSessionRequest,
@@ -368,7 +369,11 @@ async def create_session(
             )
         if device is not None and (request.folders or request.document_ids):
             await _note_device_grants(http_request, device.device_id, session, request)
-        return await _session_response(db, session)
+        response = await _session_response(db, session)
+        # Listed only for a chat that was made: a failure above rolls it back.
+        for folder in dict.fromkeys(map(_resolved_folder, request.folders)):
+            record_folder_added(http_request, folder)
+        return response
     except Exception as e:
         if session is not None:
             # A chat is made whole or not at all.
@@ -396,14 +401,16 @@ async def create_session(
         ) from e
 
 
+def _resolved_folder(folder: str) -> str:
+    return str(Path(os.path.expanduser(folder)).resolve())
+
+
 async def _note_device_grants(
     http_request: Request, device_id: str, session: dict, request: CreateSessionRequest
 ) -> None:
     """Audit what a paired device gave a new chat, and tell the PC."""
     session_id = session["id"]
-    folders = [
-        str(Path(os.path.expanduser(folder)).resolve()) for folder in request.folders
-    ]
+    folders = [_resolved_folder(folder) for folder in request.folders]
     for doc_id in request.document_ids:
         audit_approval(http_request, f"document {doc_id} given to chat {session_id}")
     await emit_pc_event(

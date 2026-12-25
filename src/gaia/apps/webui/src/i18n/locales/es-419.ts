@@ -2998,6 +2998,7 @@ const messages: Messages = {
     'settings.devices.change.deviceRemoved': 'Quitó el dispositivo vinculado {device}',
     'settings.devices.change.deviceRemovedUnnamed': 'Quitó un dispositivo vinculado',
     'settings.devices.change.pairingClosed': 'Cerró la vinculación para dispositivos nuevos',
+    'settings.devices.change.folderAdded': 'Dio a un chat la carpeta {folder}',
     'settings.devices.change.unknown': 'Cambió un ajuste',
     'settings.devices.changeRow': '{what} · {when}',
     'settings.devices.changesLoadFailed': 'No se pudieron cargar los cambios: {error}',

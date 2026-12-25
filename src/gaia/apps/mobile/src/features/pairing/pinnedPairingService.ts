@@ -411,12 +411,25 @@ export function createPinnedPairingService(onAllowed?: (pcId: string) => void): 
             if (!pc) throw new Error(`This phone isn't paired with a PC whose id is ${pcId}.`);
             // The list first: after a kill here the next start moves the secret aside and finishes; a secret moved
             // first would leave the PC listed without it.
-            await save({
-                ...state,
-                pcs: state.pcs.filter((p) => p.id !== pcId),
-                currentId: state.currentId === pcId ? null : state.currentId,
-                leaving: [...state.leaving.filter((p) => leavingId(p) !== leavingId(pc)), pc],
-            });
+            try {
+                await save({
+                    ...state,
+                    pcs: state.pcs.filter((p) => p.id !== pcId),
+                    currentId: state.currentId === pcId ? null : state.currentId,
+                    leaving: [...state.leaving.filter((p) => leavingId(p) !== leavingId(pc)), pc],
+                });
+            } catch (err) {
+                // AsyncStorage may hold the change despite the failure, and others may have saved since: undo only this one.
+                const now = saved ?? state;
+                const at = state.pcs.indexOf(pc);
+                await save({
+                    ...now,
+                    pcs: now.pcs.some((p) => p.id === pcId) ? now.pcs : [...now.pcs.slice(0, at), pc, ...now.pcs.slice(at)],
+                    currentId: now.currentId === null && state.currentId === pcId ? pcId : now.currentId,
+                    leaving: now.leaving.filter((p) => leavingId(p) !== leavingId(pc)),
+                }).catch((undoErr: unknown) => console.error(`Saving that ${pc.name} is still paired failed too`, undoErr));
+                throw err;
+            }
             // Off the PC before its secret moves, so a failed move can't leave the app talking to it. No other PC is made current.
             const connection = useConnectionStore.getState();
             if (connection.connection?.pcId === pcId) connection.clearConnection();
