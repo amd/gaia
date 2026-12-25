@@ -243,6 +243,8 @@ _USER_DATA_NAMES = (
     "whats_new.json",
     # The agent browser's saved website sign-ins.
     "browser",
+    # Computer-use history includes the targets and values of past actions.
+    "computer",
     # Undo copies of files the agent changed — the user's own file contents.
     "snapshots",
     "agents",
