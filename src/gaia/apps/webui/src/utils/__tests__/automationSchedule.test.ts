@@ -58,4 +58,9 @@ describe('a saved automation with days', () => {
         expect(automationRepeatPhrase({ every_seconds: 7200, days: 'mon,tue,wed,thu,fri', next_at: next }, translator('en')))
             .toBe('Every 2 hours on weekdays');
     });
+
+    it('names no time of day when its next run could not be read', () => {
+        expect(automationRepeatPhrase({ every_seconds: 86400, days: 'mon,tue,wed,thu,fri', next_at: 0 }, translator('en')))
+            .toBe('Every day on weekdays');
+    });
 });
