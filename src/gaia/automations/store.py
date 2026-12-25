@@ -361,16 +361,23 @@ def readable(item: Automation) -> Automation:
     )
 
 
+def _blocking(item: Automation) -> List[str]:
+    """The unreadable fields that keep *item* from running."""
+    bad = _unreadable(item)
+    if item.repeats:
+        return bad
+    # A one-time reminder has neither, so it still fires.
+    return [name for name in bad if name not in ("quiet", "days")]
+
+
 def may_be_due(item: Automation, now: float) -> bool:
     """Whether :func:`take_due` has something to do for *item*."""
-    return not item.paused and (bool(_unreadable(item)) or item.next_at <= now)
+    return not item.paused and (bool(_blocking(item)) or item.next_at <= now)
 
 
 def check_fields(item: Automation) -> None:
     """Raise :class:`AutomationError` when a field *item* needs can't be read."""
-    for name in _unreadable(item):
-        if name in ("quiet", "days") and not item.repeats:
-            continue  # A one-time reminder has neither, so it still fires.
+    for name in _blocking(item):
         raise AutomationError(
             f"Automation {item.name!r} in {path()} has {name!r} set to "
             f"{getattr(item, name)!r}, which is not {_FIELDS[name]}, so it does "
