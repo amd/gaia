@@ -141,6 +141,20 @@ def test_without_discord_a_due_reminder_goes_to_the_app():
     assert not waiting.failed
 
 
+def test_a_reminder_with_an_unreadable_time_does_not_hold_up_the_others():
+    now = time.time()
+    _reminder(now + 600, name="Broken")
+    _reminder(now - 1)
+    store.update("Broken", next_at="08:00")
+    daemon_tick.AutomationsTick()(now)
+    said = {d.name: d for d in outbox.pending()}
+    assert said["Stretch"].text == "Stretch"
+    assert said["Broken"].failed and "'08:00'" in said["Broken"].text
+    assert "try again" not in said["Broken"].text
+    assert isinstance(said["Broken"].due_at, float)
+    assert [a.name for a in store.load() if a.paused] == ["Broken"]
+
+
 def test_with_discord_paired_each_place_gets_its_own_copy():
     _paired()
     now = time.time()
