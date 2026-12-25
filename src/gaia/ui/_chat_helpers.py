@@ -7650,8 +7650,7 @@ class _RunOutcome:
             self._cancelled = bool(event.get("cancelled"))
             # A declined voice turn is a refusal; nothing broke.
             self._failed = (
-                bool(event.get("failed"))
-                and event.get("failure") != VOICE_UNAVAILABLE
+                bool(event.get("failed")) and event.get("failure") != VOICE_UNAVAILABLE
             )
 
     def status(self) -> str:

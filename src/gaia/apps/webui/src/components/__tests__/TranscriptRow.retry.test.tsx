@@ -91,11 +91,6 @@ describe('TranscriptRow Try again', () => {
 
     it('is hidden on a voice turn GAIA declined, which is refused again until the setup changes', () => {
         renderRow({ ...base, failure: 'voice_unavailable' });
-        expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
-    });
-
-    it('is hidden on a voice turn GAIA declined, which is refused again until the setup changes', () => {
-        renderRow({ ...base, failure: 'voice_unavailable' });
         expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     });
 
