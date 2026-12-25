@@ -250,7 +250,7 @@ def on_allowed_day(slot: float, every: int, days: str, clock: str = "") -> float
         return day_allowed(days, datetime.fromtimestamp(at).astimezone())
 
     week = 7 * 86400
-    for step, tries in ((every, max(7, week // every + 1)), (86400, 7)):
+    for step, tries in ((every, max(7, int(week // every) + 1)), (86400, 7)):
         if step % 86400 == 0:
             wall = _at_clock(datetime.fromtimestamp(slot), clock)
             for _ in range(tries):
