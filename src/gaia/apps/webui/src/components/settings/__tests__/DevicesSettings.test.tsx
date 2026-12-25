@@ -320,6 +320,20 @@ describe('DevicesSettings', () => {
         expect(rows[1]).toContain('brand_new_reason');
     });
 
+    it('starts the countdown at the window\'s length, not above it, when the page has been open a while', async () => {
+        const opened = Date.now();
+        render(<DevicesSettings />);
+        await screen.findByRole('button', { name: 'Pair a phone or tablet' });
+        vi.spyOn(Date, 'now').mockReturnValue(opened + 5_000);
+        replies['POST /devices/pairing'] = { body: { ...OFFER, exp: Math.floor((opened + 5_000) / 1000) + 600 } };
+        replies['GET /devices/status'] = { body: { ...STATUS, pairing_open: true } };
+        fireEvent.click(screen.getByRole('button', { name: 'Pair a phone or tablet' }));
+        const line = await screen.findByText(/The code stops working in/);
+        const [, minutes, seconds] = /(\d+):(\d{2})/.exec(line.textContent ?? '') ?? [];
+        expect(Number(minutes) * 60 + Number(seconds)).toBeLessThanOrEqual(600);
+        vi.restoreAllMocks();
+    });
+
     it('offers a new code once the shown one runs out unused', async () => {
         replies['POST /devices/pairing'] = { body: { ...OFFER, exp: Math.floor(Date.now() / 1000) - 1 } };
         render(<DevicesSettings />);

@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { AlertTriangle, Check, Copy, Hourglass } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useT } from '../../i18n/useT';
@@ -202,8 +202,10 @@ const secondsLeft = (deadlineMs: number, now: number) => Math.max(0, Math.ceil((
 
 function useNow(active: boolean): number {
     const [now, setNow] = useState(() => Date.now());
-    useEffect(() => {
+    // Read the clock as soon as a code shows, not a tick later, so its countdown never starts above the limit.
+    useLayoutEffect(() => {
         if (!active) return;
+        setNow(Date.now());
         const timer = setInterval(() => setNow(Date.now()), 1000);
         return () => clearInterval(timer);
     }, [active]);
