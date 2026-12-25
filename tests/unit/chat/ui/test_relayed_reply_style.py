@@ -16,6 +16,7 @@ from gaia.ui.sidecar.profiles import (
     GAIA_PROFILE,
     VOICE_NEEDS_FULL_FEATURED_MESSAGE,
     VOICE_NEEDS_NEWER_AGENT_MESSAGE,
+    VOICE_UNAVAILABLE,
     reply_style_supported,
 )
 from gaia.ui.sse_handler import SSEOutputHandler
@@ -93,6 +94,7 @@ def test_a_voice_turn_stops_before_an_old_flagship(monkeypatch):
     assert bodies == []
     [error] = [e for e in events if e["type"] == "agent_error"]
     assert error["content"] == VOICE_NEEDS_NEWER_AGENT_MESSAGE
+    assert error["failure"] == VOICE_UNAVAILABLE
 
 
 def test_a_voice_turn_on_fast_and_light_names_full_featured(monkeypatch):
@@ -103,6 +105,7 @@ def test_a_voice_turn_on_fast_and_light_names_full_featured(monkeypatch):
     assert error["content"] == VOICE_NEEDS_FULL_FEATURED_MESSAGE
     assert "Settings › Models › Agent" in error["content"]
     assert "Update" not in error["content"]
+    assert error["failure"] == VOICE_UNAVAILABLE
 
 
 def test_chat_request_refuses_unknown_style():

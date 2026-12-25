@@ -24,12 +24,21 @@ const refused: Message = {
     created_at: '2026-11-04T00:00:00.000Z',
     rag_sources: null,
     failed: true,
+    failure: 'voice_unavailable',
 };
 const steps: AgentStep[] = [
     { id: 1, type: 'error', label: 'Error', detail: REASON, active: false, success: false, timestamp: 1 },
 ];
 
 describe('a declined voice turn', () => {
+    it('is recognized by its failure code, not its wording', () => {
+        vi.mocked(modelStore.useInferencePlace).mockReturnValue({ remote: false, label: 'Local', description: null });
+        const reason = 'Ein anderer Wortlaut.';
+        render(<MessageBubble message={refused} agentSteps={[{ ...steps[0], detail: reason }]} />);
+        expect(screen.getByText(reason)).toBeInTheDocument();
+        expect(screen.queryByText('Something went wrong')).toBeNull();
+    });
+
     it('shows the reason without an error card or a server log button', () => {
         vi.mocked(modelStore.useInferencePlace).mockReturnValue({ remote: false, label: 'Local', description: null });
         render(<MessageBubble message={refused} agentSteps={steps} />);
