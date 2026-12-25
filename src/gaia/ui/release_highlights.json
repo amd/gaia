@@ -4,17 +4,18 @@
       "version": "0.28.2",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.2",
       "new": [
-        "Import your browser sign-ins into GAIA Browser",
-        "Fast and light can use the GAIA Browser pane",
-        "Long tasks show their stages as a checklist",
-        "Choose your own Lemonade vision model for reading images"
+        "The desktop app is redesigned",
+        "Settings has eight pages",
+        "First-run setup shows one idea per screen",
+        "Undo and review file changes on Fast and light",
+        "Large tool results are summarized on Fast and light"
       ],
       "fixed": [
-        "Long Telegram answers arrive, and Slack and Discord recover from a crash",
-        "gaia chat --device runs this PC's model",
-        "A model too big for the free graphics memory is refused before it loads"
+        "An edited document is read again",
+        "Printing a sign-in always asks",
+        "The context cap holds during a long task on a cloud model"
       ],
-      "more": 15
+      "more": 27
     },
     {
       "version": "0.28.1",

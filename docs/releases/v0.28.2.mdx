@@ -1,12 +1,15 @@
 ---
 title: "v0.28.2"
-description: "Fast and light drives the GAIA Browser pane, browser sign-in import on macOS, a live step line for long tasks, and messaging fixes."
+description: "A redesigned desktop app, undo on Fast and light, a sooner first word on local models, and Fast and light in the GAIA Browser pane."
 ---
 
 # GAIA v0.28.2 Release Notes
 
 ## Summary
 
+- The desktop app has a new look, clearer first-run setup, and Settings grouped into eight pages with every option kept.
+- Fast and light can undo and review the file changes an answer made.
+- Fast and light's instructions are about 20% shorter, so the first word comes sooner on local models.
 - Fast and light can browse in the desktop app's side browser, and on macOS the GAIA Browser can bring in your existing sign-ins.
 - A long task shows its stages as a checklist, with one live line for the current step.
 - Long Telegram answers arrive, and Slack and Discord recover after the agent crashes.
@@ -15,6 +18,12 @@ description: "Fast and light drives the GAIA Browser pane, browser sign-in impor
 
 ## What's New
 
+- **The desktop app is redesigned** — clearer layers, colored places, chats that say what each one is doing, easier-to-read answers, and one permission question where there were many. (PR [#11317](https://github.com/amd/gaia/pull/11317))
+- **Settings has eight pages** — General, Models, Abilities, Connectors, Memory, Notifications, Safety and privacy, and Advanced. No option was removed, and search says which page a result is on. (PR [#11297](https://github.com/amd/gaia/pull/11297))
+- **First-run setup shows one idea per screen** — a failure says what went wrong, that your downloads are kept, and what to press. (PR [#11319](https://github.com/amd/gaia/pull/11319))
+- **Undo and review file changes on Fast and light** — **Undo this turn** and **Review changes** restore the exact files, also after an app restart. (PR [#11324](https://github.com/amd/gaia/pull/11324))
+- **Large tool results are summarized on Fast and light** — very large ones are saved to a private file the agent can search. (PR [#11226](https://github.com/amd/gaia/pull/11226))
+- **Use GAIA from editors that speak the Agent Client Protocol** — such as Zed, with `gaiacpp acp`. (PR [#11096](https://github.com/amd/gaia/pull/11096))
 - **Import your browser sign-ins into GAIA Browser** — on macOS, from Chrome, Arc, Brave, Edge or Dia, with history optional; Settings › Browser manages them. (PR [#10026](https://github.com/amd/gaia/pull/10026))
 - **Fast and light can use the GAIA Browser pane** — it opens, reads and clicks pages in the desktop app's side browser, and `/gaia-browser` opens the pane. (PR [#9571](https://github.com/amd/gaia/pull/9571))
 - **Long tasks show their stages as a checklist** — one live line shows the current step and elapsed time; click it to see every step. (PR [#9936](https://github.com/amd/gaia/pull/9936))
@@ -22,6 +31,13 @@ description: "Fast and light drives the GAIA Browser pane, browser sign-in impor
 
 ## Bug Fixes
 
+- **An edited document is read again** — Fast and light no longer answers from the old text of a document added by path or from GAIA's file browser. (PR [#11519](https://github.com/amd/gaia/pull/11519))
+- **Printing a sign-in always asks** — Fast and light no longer offers "always" for commands such as `gh auth token` or a push. (PR [#11503](https://github.com/amd/gaia/pull/11503))
+- **The context cap holds during a long task on a cloud model** — old file contents and tool results are cleared before a request would pass it. (PRs [#11498](https://github.com/amd/gaia/pull/11498), [#11522](https://github.com/amd/gaia/pull/11522))
+- **Local models continue sooner after a tool opens a file** — Fast and light no longer makes them read the whole prompt again. (PR [#11540](https://github.com/amd/gaia/pull/11540))
+- **Word files read correctly on Fast and light** — `555-0199` keeps its hyphen, line breaks no longer join words, and moved text and text boxes are read once. (PRs [#11549](https://github.com/amd/gaia/pull/11549), [#11551](https://github.com/amd/gaia/pull/11551))
+- **DeepSeek V4.1 Flash moves to its replacement** — Fireworks removes the old one on January 19, 2027. GAIA switches a saved choice and tells you once. (PR [#11416](https://github.com/amd/gaia/pull/11416))
+- **Pages and long chats open faster, and an idle app uses almost no processor** (PRs [#11387](https://github.com/amd/gaia/pull/11387), [#11384](https://github.com/amd/gaia/pull/11384), [#11335](https://github.com/amd/gaia/pull/11335))
 - **Long Telegram answers arrive, and Slack and Discord recover from a crash** — Telegram answers over 4,096 characters are split and rate limits are waited out; on Slack and Discord the next message restarts the agent. (PR [#10809](https://github.com/amd/gaia/pull/10809))
 - **`gaia chat --device` runs this PC's model** — `gpu` uses the chat model setup picked, `npu` its NPU build, and `cpu` explains how to turn on the untested CPU backend. (PR [#11101](https://github.com/amd/gaia/pull/11101))
 - **A model too big for the free graphics memory is refused before it loads** — instead of crashing the model server; the message says how much other programs hold. (PR [#11102](https://github.com/amd/gaia/pull/11102))
