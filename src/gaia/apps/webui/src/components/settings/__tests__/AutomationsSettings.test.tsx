@@ -80,6 +80,21 @@ describe('AutomationsSettings', () => {
         expect(card.textContent).not.toMatch(/Days:/);
     });
 
+    it('shows no made-up date or time when the next run could not be read', async () => {
+        const broken = { ...DIGEST, next_at: 0, paused: true, quiet: '' };
+        routes = { 'GET /automations': () => ({ body: { automations: [
+            { ...broken, id: 'once', name: 'Call Sam', kind: 'reminder', every_seconds: 0 },
+            { ...broken, id: 'days', name: 'Tech news', days: 'mon,tue,wed,thu,fri' },
+            { ...broken, id: 'next', name: 'Main CI', paused: false },
+        ] } }) };
+        render(<AutomationsSettings />);
+        await screen.findByText('Call Sam');
+        const when = (name: string) => screen.getByText(name).closest('li')!.querySelector('.automation-when')!.textContent;
+        expect(when('Call Sam')).toBe('');
+        expect(when('Tech news')).toBe('Every day on weekdays');
+        expect(when('Main CI')).toBe('Every day');
+    });
+
     it('leads to Messaging, where Discord is connected', async () => {
         routes = { 'GET /automations': () => ({ body: { automations: [DIGEST] } }) };
         render(<AutomationsSettings />);
