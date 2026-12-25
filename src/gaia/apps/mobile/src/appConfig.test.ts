@@ -64,12 +64,8 @@ describe('app config', () => {
         expect(pluginOptions(dev, './plugins/withCleartextHosts').hosts).toEqual(['10.0.2.2', '127.0.0.1', 'localhost']);
         expect(dev.plugins).toContain('expo-dev-client');
 
-        // Production reaches the PC through the pinned native transport; arbitrary loads
-        // stay off and the local-networking exception and dev client are gone.
-        expect(prod.ios?.infoPlist?.NSAppTransportSecurity).toEqual({
-            NSAllowsArbitraryLoads: false,
-            NSAllowsLocalNetworking: false,
-        });
+        // Left out, not false: with false a production build can't reach the paired PC. toStrictEqual also refuses an undefined key.
+        expect(prod.ios?.infoPlist?.NSAppTransportSecurity).toStrictEqual({ NSAllowsArbitraryLoads: false });
         expect(pluginOptions(prod, './plugins/withCleartextHosts').hosts).toEqual([]);
         expect(prod.plugins).not.toContain('expo-dev-client');
     });

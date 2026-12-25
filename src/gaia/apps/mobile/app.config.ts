@@ -65,8 +65,10 @@ export default function appConfig(): ExpoConfig {
             bundleIdentifier: iosId,
             supportsTablet: true,
             infoPlist: {
-                // The pinned native transport reaches the PC in every build; the local-networking ATS exception is only for the dev client's plain-HTTP debugging.
-                NSAppTransportSecurity: { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: dev },
+                // Only the dev client needs plain HTTP. Production leaves the key out: set to false, iOS refuses the paired PC as well.
+                NSAppTransportSecurity: dev
+                    ? { NSAllowsArbitraryLoads: false, NSAllowsLocalNetworking: true }
+                    : { NSAllowsArbitraryLoads: false },
                 NSLocalNetworkUsageDescription: LOCAL_NETWORK_USE,
             },
         },
