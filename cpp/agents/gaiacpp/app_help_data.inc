@@ -95,7 +95,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "GAIA desktop app \342\200\272 Why people use it \342\200\272 It does the work",
-     "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before it changes anything.",
+     "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before anything risky.",
      "",
      ""},
     {"agent_ui",
@@ -125,7 +125,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "GAIA desktop app \342\200\272 What it's good for \342\200\272 Get work done in your folders",
-     "GAIA asks first, shows what it changed, and **Undo** puts the files it edited back.",
+     "GAIA asks before anything risky, shows what it changed, and **Undo** puts the files it edited back.",
      "",
      ""},
     {"agent_ui",
@@ -795,7 +795,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 It asks first",
-     "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions\? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n"
+     "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change\? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n"
          "\n"
          "**Good for:** letting GAIA work in your folders while you keep the final say. \302\267 Permissions",
      "",
@@ -2166,7 +2166,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy",
-     "You choose which model answers, the app tells you where each chat goes, and GAIA asks before it changes anything.",
+     "You choose which model answers, the app tells you where each chat goes, and you decide how much GAIA asks before it acts.",
      "",
      ""},
     {"agent_ui",
@@ -2605,7 +2605,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions",
-     "GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield under the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
+     "New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield under the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
      "",
      ""},
     {"agent_ui",
@@ -2709,7 +2709,7 @@ constexpr SectionEntry kSections[] = {
      "Pick **Full access** from the shield to stop these questions in a chat\n"
          "(you confirm once). It opens the shell too: `run_shell_command` runs any\n"
          "command, a delete or `git add` included, without asking, and Python code runs\n"
-         "as written. With **Ask before acting**, the default, a delete is not asked about but refused (the\n"
+         "as written. With **Ask before acting**, a delete is not asked about but refused (the\n"
          "agent tells you the command to run yourself), so to have GAIA delete something,\n"
          "switch the chat to Full access first. A calendar change and an outgoing email\n"
          "still ask. Opening a step that ran without asking shows a small shield note\n"
@@ -2720,7 +2720,7 @@ constexpr SectionEntry kSections[] = {
      "settings.permissions"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode",
-     "Pick **Auto** from the shield and GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
+     "In **Auto**, the mode new chats start in, GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
      "",
      ""},
     {"agent_ui",
@@ -2846,11 +2846,11 @@ constexpr SectionEntry kSections[] = {
          "next question, in a reply already running too. They are saved in\n"
          "`~/.gaia/always_allow.json`.\n"
          "\n"
-         "The same pane has **New chats start in**: Ask (the default), Auto or Full\n"
+         "The same pane has **New chats start in**: Ask, Auto (the default) or Full\n"
          "access. Workspace isn't offered there, since it covers one chat's folders.\n"
          "Full access asks you to confirm a plain warning first; the others take\n"
          "one click. Full access sets the same `full_access` option as the TUI's\n"
-         "`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto\n"
+         "`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\n"
          "yet and starts in Ask. The next new chat follows the choice right away, unless\n"
          "you already picked a mode on the message box's shield for that chat. Chats\n"
          "already open keep their mode. It can only be changed on the PC running GAIA,\n"

@@ -3867,7 +3867,7 @@ export const enMessages = {
     'settings.privacy.deleteFinal': "This can't be undone.",
     'settings.privacy.deleted': 'All chats deleted.',
     'settings.privacy.deleteFailed': 'Could not delete {n} chat(s): {reason}',
-    'settings.permissions.lede': 'GAIA asks before it changes files, runs commands, or uses tools that act on your behalf.',
+    'settings.permissions.lede': 'Choose how much GAIA asks before it changes files, runs commands, or uses tools that act on your behalf.',
     'settings.permissions.perChat': 'Pick a mode per chat from the shield next to the message box. “Always allow” covers one exact action: in one chat until GAIA restarts, or in every chat until you remove it here.',
     'settings.permissions.newChats': 'New chats',
     'settings.permissions.fullAccess': 'Start new chats in full access',

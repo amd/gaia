@@ -3811,7 +3811,7 @@ const messages: Messages = {
     'settings.privacy.deleteFinal': 'Esto no se puede deshacer.',
     'settings.privacy.deleted': 'Se eliminaron todos los chats.',
     'settings.privacy.deleteFailed': 'No se pudieron eliminar {n} chat(s): {reason}',
-    'settings.permissions.lede': 'GAIA pregunta antes de cambiar archivos, ejecutar comandos o usar herramientas que actúan en tu nombre.',
+    'settings.permissions.lede': 'Elige cuánto pregunta GAIA antes de cambiar archivos, ejecutar comandos o usar herramientas que actúan en tu nombre.',
     'settings.permissions.perChat': 'Elige un modo por chat desde el escudo junto al cuadro de mensaje. “Permitir siempre” cubre una acción exacta: en un chat hasta que GAIA se reinicia, o en todos los chats hasta que lo quites aquí.',
     'settings.permissions.newChats': 'Chats nuevos',
     'settings.permissions.fullAccess': 'Iniciar los chats nuevos con acceso total',

@@ -3865,7 +3865,7 @@ const messages: Messages = {
     'settings.privacy.deleteFinal': 'لا يمكن التراجع عن ذلك.',
     'settings.privacy.deleted': 'حُذفت كل المحادثات.',
     'settings.privacy.deleteFailed': 'تعذّر حذف المحادثات: {n}. السبب: {reason}',
-    'settings.permissions.lede': 'يسألك GAIA قبل تغيير الملفات أو تشغيل الأوامر أو استخدام أدوات تعمل نيابة عنك.',
+    'settings.permissions.lede': 'اختر متى يسألك GAIA قبل تغيير الملفات أو تشغيل الأوامر أو استخدام أدوات تعمل نيابة عنك.',
     'settings.permissions.perChat': 'اختر وضعًا لكل محادثة من الدرع بجوار مربع الرسالة. يشمل «السماح دائمًا» إجراءً واحدًا محددًا: في محادثة واحدة حتى إعادة تشغيل GAIA، أو في كل المحادثات حتى تزيله من هنا.',
     'settings.permissions.newChats': 'المحادثات الجديدة',
     'settings.permissions.fullAccess': 'بدء المحادثات الجديدة بوصول كامل',
