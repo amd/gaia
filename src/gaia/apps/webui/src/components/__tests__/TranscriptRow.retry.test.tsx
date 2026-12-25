@@ -89,6 +89,16 @@ describe('TranscriptRow Try again', () => {
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
     });
 
+    it('is hidden on a voice turn GAIA declined, which is refused again until the setup changes', () => {
+        renderRow({ ...base, failure: 'voice_unavailable' });
+        expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
+    });
+
+    it('is hidden on a voice turn GAIA declined, which is refused again until the setup changes', () => {
+        renderRow({ ...base, failure: 'voice_unavailable' });
+        expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    });
+
     it('stays on a stopped turn even when its failure flag says not retryable', () => {
         renderRow({ ...base, content: 'Partial wor', failed: undefined, retryable: false, stopState: 'stopped' });
         expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
