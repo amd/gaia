@@ -662,13 +662,17 @@ bool renamedHere(const std::string& tool) {
 
 std::string SkillLibrary::toolsNotice(const Skill& skill) const {
     std::string names;
+    std::set<std::string> builtIn;
     if (registry_) {
+        for (const auto& tool : skill.gaia.tools) {
+            if (registry_->hasTool(tool.name) && registry_->isEnabled(tool.name)) builtIn.insert(tool.name);
+        }
         for (const auto& tool : skill.gaia.toolsRequired) {
             if (renamedHere(tool) || registry_->hasTool(tool)) continue;
             names += (names.empty() ? "" : ", ") + tool;
         }
     }
-    std::string notice = skill.missingToolsNotice();
+    std::string notice = skill.missingToolsNotice(builtIn);
     if (names.empty()) return notice;
     if (!notice.empty()) notice += "\n\n";
     return notice + "IMPORTANT: these instructions name tools that do not exist in this agent: " + names +

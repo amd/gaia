@@ -711,11 +711,20 @@ std::vector<std::string> Skill::toolNames() const {
     return names;
 }
 
-std::string Skill::missingToolsNotice() const {
-    if (isInstructionOnly()) return "";
+std::string Skill::missingToolsNotice(const std::set<std::string>& builtIn) const {
+    std::string here;
     std::string names;
-    for (const auto& tool : gaia.tools) names += (names.empty() ? "" : ", ") + tool.name;
-    return "IMPORTANT: this skill's own tools do not exist in this agent: " + names +
+    for (const auto& tool : gaia.tools) {
+        std::string& list = builtIn.count(tool.name) ? here : names;
+        list += (list.empty() ? "" : ", ") + tool.name;
+    }
+    if (!here.empty()) {
+        here = "This agent has its own " + here + ". Where the instructions below call one as \"" + name +
+               "/<tool>\", call it without the \"" + name + "/\".";
+    }
+    if (names.empty()) return here;
+    if (!here.empty()) here += "\n\n";
+    return here + "IMPORTANT: this skill's own tools do not exist in this agent: " + names +
            ". Where the instructions below call one, that step can't run. Don't search for these "
            "tools, and don't read or run the skill's tools.py to get at them. Use the rest of the "
            "instructions with the tools you do have, and give the user whatever part you can without "
