@@ -1104,7 +1104,8 @@ jobs:
 
       # The only verdict the merge check trusts (util/check_review_verdict.py): written by
       # this step, only for a review that ran on the pinned model and was posted. An absent
-      # comment here is a silent re-review, recorded as "clear".
+      # comment here is a silent re-review, recorded as "clear": it leaves the verdict
+      # before it standing, so it never lifts a Request changes.
       - name: Record the review verdict
         if: >-
           !cancelled() && github.event_name == 'pull_request_target' &&

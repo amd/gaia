@@ -142,7 +142,8 @@ unless they fix a real bug.
 GAIA tests everything on the surface a user actually touches, and the PR must **show** that
 proof. When a diff changes a user-visible surface but the **PR description** shows no matching
 evidence and doesn't point to where it lives (a linked comment or evidence branch), flag it
-**once** as a 🟡 (not per-file) and name the evidence that's missing. Green unit tests are not
+**once** as a 🟡 (not per-file) and name the evidence that's missing. **Missing evidence alone
+never makes the verdict Request changes**, and a re-review doesn't raise it again. Green unit tests are not
 a substitute — they gate the logic, not the surface.
 
 - **An agent exposed in the Agent UI** (Chat, Email, …) → a live **Playwright** run against
@@ -179,19 +180,39 @@ cause in the job summary. Before merging past that red check, re-run the job onc
 fixed, or put manual evidence on the PR. Making the check block merges is a branch-protection
 setting, not something this file can enforce.
 
-## Sibling paths
+## Questions to answer on every PR
 
-The most common bug that gets past review is a change that lands on one path while a sibling
-stays broken. On a PR of 200+ changed lines (`grep -c '^[+-]' pr-diff.txt`), before you write
-the verdict, take each behaviour the diff changes and search the code outside the diff for:
+Most bugs that reach users are not wrong lines. They sit just outside the diff: the same rule
+in a second place, or a state the author didn't try. Size doesn't predict them, so ask these
+on a ten-line fix too. For each behaviour the diff changes, answer the questions that can
+apply by searching and opening the code. "Probably fine" is not an answer.
 
-- other callers of what changed, and other implementations of the same rule
-- hard-coded lists that must gain or lose an entry (tools, models, event types, routes)
-- the same flow reached another way: the Agent UI, the TUI, the CLI, a relayed or background
-  run, and the streaming and non-streaming branches
+1. **Where else does this rule live?** gaiacpp (`cpp/`), gaiapy (`src/gaia/`, `hub/agents/gaia/`),
+   the Agent UI, the TUI and the command line often each have their own copy. Look too for other
+   callers, hard-coded lists that must gain or lose an entry, and the streaming, background and
+   relayed versions of the same flow.
+2. **What else does the new condition catch?** A fix is often wider than its bug. Take each new
+   threshold, timeout, flag, switch or early return, and name a normal case it now also hits.
+3. **Does it hold in every state?** A cloud model and a local one, a model already loaded, the
+   middle of a long task and not only between messages, a backend that restarted, a window that
+   is covered or minimized.
+4. **Do two numbers that must agree still agree?** A limit, reserve or count worked out in two
+   places drifts. Compare the formulas, not the names.
+5. **Is every sentence still true?** Read each message, label, prompt and tool description the
+   diff adds or outdates. The page, tool, command and promise it names must exist and work.
+6. **Does a failure stay a failure, with its reason?** A cut-off or partial result is not a whole
+   one, and the cause reaches the person.
+7. **Is old data kept until its replacement exists?** Walk the path where the new one fails.
+8. **Can private text reach a log or outlive its chat?** Deleting the chat deletes it.
+9. **What does it wait for?** One slow server, a large file or a folder with thousands of entries
+   must not freeze a screen, a start or a whole turn.
+10. **How often will it ask?** Count the permission questions in a normal task.
+11. **What does the model read now?** Text added to every turn, or a change near the start of the
+    prompt that makes a local model read everything again, is a cost the PR must justify.
 
-A sibling still on the old behaviour is a 🟡, or a 🔴 when users reach it in normal use. Name
-the sibling and how you found it. If the PR has no behaviour change, skip this.
+A place or state still on the old behaviour is a 🟡, or a 🔴 when users reach it in normal use.
+Name it and say how you found it. Report only what you confirmed in the code: a question you
+could not settle is one short line in the details, not a finding.
 
 ## Known bug classes
 
@@ -244,6 +265,10 @@ Keep reviews skimmable:
 ## Lightweight re-review (per push)
 
 The re-review that runs on each push is **stricter than this rubric, by design**: it reports
-only NEW 🔴/🟡 regressions introduced since the first review, plus any blocking finding from
-an earlier Request changes that is still not fixed, and stays **completely silent on nits**. The nit cap above is the ceiling for the first full review, not a license for the
-re-review to post nits. Default to silence on a re-review.
+only NEW 🔴/🟡 problems, plus any blocking finding from an earlier Request changes that is
+still not fixed. It never posts nits.
+
+- **After a Request changes it always answers.** Everything fixed: one line, `**Verdict: Approve**`
+  followed by what was cleared, so a reader can tell "fixed" from "overridden". Not fixed: Request
+  changes again. Silence does not clear a block.
+- **Otherwise, silence is the default** when nothing new is wrong.
