@@ -203,6 +203,7 @@ describe('/index.md', () => {
     expect(page).toContain(UNIX_INSTALL_COMMAND);
     expect(page).toContain(WINDOWS_INSTALL_COMMAND);
     expect(page).toContain('https://amd-gaia.ai/llms.txt');
+    expect(page).toContain('To have your own assistant help you build a first local GAIA agent, paste:');
     expect(page).toContain(`> ${AGENT_PROMPT}`);
   });
 });
