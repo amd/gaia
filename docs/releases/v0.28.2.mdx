@@ -15,7 +15,7 @@ description: "A redesigned desktop app, undo on Fast and light, a sooner first w
 - A long task shows its stages as a checklist, with one live line for the current step.
 - Long Telegram answers arrive, and Slack and Discord recover after the agent crashes.
 - `gaia chat --device` runs the model setup picked for this PC.
-- 18 contributors merged 315 PRs and closed 156 issues since v0.28.1.
+- 18 contributors merged 318 PRs and closed 156 issues since v0.28.1.
 
 ## What's New
 
@@ -36,6 +36,8 @@ description: "A redesigned desktop app, undo on Fast and light, a sooner first w
 - **An edited document is read again** — Fast and light no longer answers from the old text of a document added by path or from GAIA's file browser. (PR [#11519](https://github.com/amd/gaia/pull/11519))
 - **Printing a sign-in always asks** — Fast and light no longer offers "always" for commands such as `gh auth token` or a push. (PR [#11503](https://github.com/amd/gaia/pull/11503))
 - **The context cap holds during a long task on a cloud model** — old file contents and tool results are cleared before a request would pass it. (PRs [#11498](https://github.com/amd/gaia/pull/11498), [#11522](https://github.com/amd/gaia/pull/11522))
+- **The folder you give a new chat stays in the message box** — it disappeared after the first message; **+1** shows when there are more. (PR [#11573](https://github.com/amd/gaia/pull/11573))
+- **Fast and light no longer hunts for another browser to see a page it built** — it reads the page in GAIA Browser and says when it has not seen it. (PR [#11574](https://github.com/amd/gaia/pull/11574))
 - **Local models continue sooner after a tool opens a file** — Fast and light no longer makes them read the whole prompt again. (PR [#11540](https://github.com/amd/gaia/pull/11540))
 - **Word files read correctly on Fast and light** — `555-0199` keeps its hyphen, line breaks no longer join words, and moved text and text boxes are read once. (PRs [#11549](https://github.com/amd/gaia/pull/11549), [#11551](https://github.com/amd/gaia/pull/11551))
 - **DeepSeek V4.1 Flash moves to its replacement** — Fireworks removes the old one on January 19, 2027. GAIA switches a saved choice and tells you once. (PR [#11416](https://github.com/amd/gaia/pull/11416))
@@ -83,6 +85,6 @@ Thanks to the community members who contributed to this release:
 
 ## Full Changelog
 
-**315 commits** since v0.28.1. The PR links above are the changelog.
+**318 commits** since v0.28.1. The PR links above are the changelog.
 
 Full Changelog: [v0.28.1...v0.28.2](https://github.com/amd/gaia/compare/v0.28.1...v0.28.2)
