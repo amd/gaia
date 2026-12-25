@@ -49,3 +49,16 @@ def test_no_store(tmp_path, monkeypatch, case, pairing, method, path, status):
 
     assert resp.status_code == status, (case, resp.text)
     assert resp.headers.get("cache-control") == "no-store", case
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "DELETE"])
+def test_no_store_on_a_refused_feature_switch(method):
+    app = create_app(db_path=":memory:")
+    # Forwarded headers on loopback are how mobile access arrives: not the PC.
+    client = TestClient(app, client=PC, headers={"X-Forwarded-For": "203.0.113.7"})
+
+    resp = client.request(method, "/api/devices/feature", headers={"X-Gaia-UI": "1"})
+
+    assert resp.status_code == 403, resp.text
+    assert "Do this on the PC running GAIA" in resp.json()["detail"]
+    assert resp.headers.get("cache-control") == "no-store"
