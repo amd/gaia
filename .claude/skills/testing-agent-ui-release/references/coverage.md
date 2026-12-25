@@ -173,6 +173,11 @@ a power cut would; a tray quit doesn't test that.
 
 - **Open the scorecard of every green lane.** With no baseline for the agent and model, a lane
   passes whatever it scores: gaiacpp's email lane was green at 0 of 10.
+- **Read the worst answers, not only the totals.** List later-turn answers that share almost no
+  words with their own conversation. That found two replies to questions nobody asked (#11564),
+  which the totals hid as ordinary failures.
+- **Compare the release's file list with the last RC's.** A publish run can end red or cancelled
+  and still release: rc23 shipped without its Intel Mac files because a CI machine hung.
 - **Try a Python-side fix on gaiacpp too.** The default agent has its own file readers and tools.
   Two Word fixes landed only in Python, and gaiacpp still read 555-0199 as 5550199.
 
