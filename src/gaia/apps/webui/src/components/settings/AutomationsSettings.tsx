@@ -66,7 +66,8 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
     onRemove: () => void;
 }) {
     const t = useT();
-    const when = <bdi>{formatWhen(item.next_at, t)}</bdi>;
+    // 0 is a time GAIA couldn't read, not 1 January 1970.
+    const when = item.next_at > 0 ? <bdi>{formatWhen(item.next_at, t)}</bdi> : null;
     const withDays = item.every_seconds > 0 && item.days ? automationRepeatPhrase(item, t) : null;
     const repeat = withDays ?? (item.every_seconds > 0 ? everyPhrase(item.every_seconds, t) : null);
     const detail = item.say || item.prompt;
@@ -81,10 +82,10 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
                 {item.every_seconds > 0 ? (
                     <>
                         {repeat && <span>{repeat}</span>}
-                        {!item.paused && <span>{t('settings.automations.next')} {when}</span>}
+                        {!item.paused && when && <span>{t('settings.automations.next')} {when}</span>}
                     </>
                 ) : (
-                    <span>{t('settings.automations.once')} {when}</span>
+                    when && <span>{t('settings.automations.once')} {when}</span>
                 )}
                 {item.quiet && <span>{t('settings.automations.quiet')} <bdi dir="ltr">{item.quiet}</bdi></span>}
                 {item.days && !withDays && <span>{t('settings.automations.days')} {daysPhrase(item.days, t)}</span>}

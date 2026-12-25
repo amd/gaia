@@ -12149,6 +12149,22 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+for (const locale of ['ar', 'en']) {
+    test(`the folders a chat was given stay in its message box (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route(`**/api/sessions/${ANSWER_SESSION}/environment`, json({
+            session_id: ANSWER_SESSION,
+            folders: [
+                { path: 'C:\\Users\\you\\Documents\\Harbor Coffee', kind: 'folder', source: 'added', removable: true },
+                { path: '/home/you/projects/gaia', kind: 'folder', source: 'working_folder', removable: false },
+            ],
+            removed: [], internet: true, enforced: true, internet_enforced: true,
+        })));
+        await expect(page.locator('.folder-chip')).toHaveText('Harbor Coffee+1');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `composer-folder-chip-${locale}`);
+    });
+}
+
 const PICKED = 'Qwen3.6-35B-A3B-GGUF';
 
 /** The model list offers a downloaded Qwen; picking it starts its load, shown by *warmUp*. */

@@ -4,7 +4,7 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
@@ -32,7 +32,7 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   Fireworks removes the older model on January 19, 2027. The terminal UI and `gaiacpp`
   use its replacement and the terminal UI says so once. A host that passes the old id
   itself must change it. Developer mode now runs on the new id only.
-- **The terminal UI is 0.28.1, up from 0.25.0.** Each release of this package now
+- **The terminal UI is 0.28.2, up from 0.25.0.** Each release of this package now
   pins the newest published terminal UI and `gaiacpp` instead of repeating the last
   pin.
 - **`gaia fetch` lists the agent GAIA will start.** Its JSON names `gaiacpp` or

@@ -343,7 +343,7 @@ class OutboxSink:
         self._discord = discord
 
     def for_item(self, item: store.Automation) -> "_ItemSink":
-        return _ItemSink(item, self._check_env, self._discord)
+        return _ItemSink(store.readable(item), self._check_env, self._discord)
 
 
 class _ItemSink:

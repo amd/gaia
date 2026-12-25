@@ -1414,6 +1414,10 @@
     margin: 0;
 }
 
+.automation-when:empty {
+    display: none;
+}
+
 .automation-detail {
     margin: 0;
     color: var(--text-primary);
