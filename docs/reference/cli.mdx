@@ -108,7 +108,9 @@ state safe assumptions for minor preferences and report missing facts or
 permissions. You can include a folder on a later run with `--allow-dir`,
 within the limits of `GAIA_ALLOWED_PATHS`. If a shell command needs approval
 under `--deny-gated` or `--accept-edits`, the run stops with exit code 1.
-This includes scripts whose actions GAIA cannot check.
+This includes scripts whose actions GAIA cannot check and requests to
+fetch a local or private address that needs separate approval. Full access
+alone does not approve such a fetch.
 
 **Another model server.** On `gaiacpp`, a run that names a model server other
 than GAIA's own starts nothing of GAIA's: no background service, and no check

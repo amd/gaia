@@ -1648,6 +1648,9 @@ void GaiaAgent::registerTools() {
                 if (!privateFetch.empty()) {
                     const size_t ask = privateFetch.find(" Allow it only if");
                     if (ask != std::string::npos) privateFetch.erase(ask);
+                    if (options_.unattended && !options_.operatorApproved && options_.onShellApprovalRefused) {
+                        options_.onShellApprovalRefused(tool.name, {asRun, privateFetch, true});
+                    }
                     return json{{"status", "error"},
                                 {"error", "Not run: " + privateFetch +
                                               " Nobody can approve that in this run, so nothing ran."},
@@ -1891,15 +1894,15 @@ void GaiaAgent::registerTools() {
                     if (why.empty() && !judged.opaque.empty() && options_.unattended &&
                         !options_.operatorApproved &&
                         (options_.uncheckedNeedsFullAccess || !preApprovalActive())) {
+                        // The part that can't be checked: a leading cd is not what was refused.
+                        const std::string command =
+                            judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
                         if (options_.onShellApprovalRefused) {
-                            options_.onShellApprovalRefused(tool.name);
+                            options_.onShellApprovalRefused(tool.name, {command, judged.opaque});
                             return json{{"status", "error"}, {"executed", false},
                                         {"error", "Not run: " + judged.opaque +
                                                       ". This command needs approval and nobody can give it in this run."}};
                         }
-                        // The part that can't be checked: a leading cd is not what was refused.
-                        const std::string command =
-                            judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
                         size_t cut = std::min<size_t>(command.size(), judged.opaqueAt.empty() ? 80 : 200);
                         while (cut > 0 && cut < command.size() && (static_cast<unsigned char>(command[cut]) & 0xC0) == 0x80) --cut;
                         why = "Not run: `" + command.substr(0, cut) + (cut < command.size() ? "…" : "") +
