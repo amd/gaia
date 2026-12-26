@@ -1238,7 +1238,7 @@ TEST(ShellPrivateFetchTest, OnlyAServerOfTheChatsFolderAndItsPortCarryNoWarning)
 TEST(ShellPrivateFetchTest, AnAddOnPortAlreadyInUseIsNeverGranted) {
     TempHome home;
     httplib::Server bridge;
-    if (WebTools::localPortAnswers("8769") || !bridge.bind_to_port("127.0.0.1", 8769)) GTEST_SKIP() << "port 8769 is in use here";
+    if (WebTools::localPortAnswers("8769")) GTEST_SKIP() << "port 8769 is in use here";
     const fs::path work = freshDir("shelladdon");
     bench::MockLlmServer mock;
     GaiaAgent before(cfgFor(mock), inItsOwnShell(work)), after(cfgFor(mock), inItsOwnShell(work));
@@ -1250,6 +1250,8 @@ TEST(ShellPrivateFetchTest, AnAddOnPortAlreadyInUseIsNeverGranted) {
         return asked;
     };
     EXPECT_EQ(asks(before), 1);
+    // A bound port already answers, so it is bound only now.
+    ASSERT_TRUE(bridge.bind_to_port("127.0.0.1", 8769));
     std::thread serving([&] { bridge.listen_after_bind(); });
     bridge.wait_until_ready();
     EXPECT_EQ(asks(before), 0) << "the chat named the port while it was free, so its answer holds";
