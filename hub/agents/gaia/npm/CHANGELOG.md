@@ -32,6 +32,12 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
   `fetchGaiacpp` and `ConfigError`.
 
+### Fixed
+
+- **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
+  stopped mid-reply, the text stayed on screen but the next turn was told only that the
+  reply failed, so the model said it had never written it.
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.

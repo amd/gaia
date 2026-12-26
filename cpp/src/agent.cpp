@@ -4275,6 +4275,11 @@ const char* const kBudgetStoppedReplyNote =
 const char* const kFailedReplyNote =
     "(This reply failed before it finished, and the user was told. Don't answer that request unless they ask again.)";
 
+// The user still sees the text a cut-off reply left; without it the model denies having written any.
+const char* const kCutReplyNote =
+    "(This reply was cut off here, and the user was told. The user can still read the text above. Don't continue it "
+    "unless they ask again.)";
+
 void appendReplyNote(std::vector<Message>& messages, const char* text) {
     if (!messages.empty() && messages.back().role == MessageRole::ASSISTANT &&
         messages.back().toolCalls.empty() && !messages.back().parts.has_value()) {
@@ -6754,7 +6759,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (stopped || budgetStopped) {
         appendReplyNote(messages, stopped ? kStoppedReplyNote : kBudgetStoppedReplyNote);
     } else if (failed && !llmError.empty() && !messages.empty() && messages.back().role != MessageRole::ASSISTANT) {
-        appendReplyNote(messages, kFailedReplyNote);
+        const std::string shown = replyCut.is_object() ? replyCut.value("text", "") : "";
+        if (!shown.empty()) {
+            Message kept;
+            kept.role = MessageRole::ASSISTANT;
+            kept.content = shown;
+            messages.push_back(std::move(kept));
+        }
+        appendReplyNote(messages, shown.empty() ? kFailedReplyNote : kCutReplyNote);
     }
     {
         std::lock_guard<std::mutex> lock(configMutex_);
