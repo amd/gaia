@@ -95,6 +95,9 @@ from gaia.utils.parsing import password_protected_message
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
 from gaia.utils.vector_index import METRIC_L2, FlatIndex
 
+#: Raise when settings files hide more: indexes built with less are rebuilt.
+_SETTINGS_MASK = 2
+
 _TEXT_BOM_ENCODINGS = (
     (codecs.BOM_UTF8, "utf-8-sig"),
     (codecs.BOM_UTF32_LE, "utf-32"),
@@ -3574,7 +3577,7 @@ These positions indicate where to split the text."""
             return self._extract_text_from_html(file_path), metadata
 
         elif file_type in SETTINGS_EXTENSIONS:
-            metadata["secrets_masked"] = True
+            metadata["secrets_masked"] = _SETTINGS_MASK
             text = self._extract_text_from_text_file(file_path)
             return redact_config_secrets(text), metadata
 
@@ -4765,8 +4768,9 @@ These positions indicate where to split the text."""
                     "html_text"
                 ):
                     raise ValueError("cached HTML was indexed as raw markup")
-                if file_type in SETTINGS_EXTENSIONS and not cached_metadata.get(
-                    "secrets_masked"
+                if (
+                    file_type in SETTINGS_EXTENSIONS
+                    and cached_metadata.get("secrets_masked") != _SETTINGS_MASK
                 ):
                     raise ValueError("cached settings file may hold secret values")
 

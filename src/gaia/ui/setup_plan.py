@@ -144,22 +144,17 @@ _FREE_MEMORY_UNREAD = (
 )
 
 
-def _options(client, capacity) -> List[Dict[str, Any]]:
+def _options(client, capacity, *, embedder_available: bool) -> List[Dict[str, Any]]:
     """Each default chat model, and whether it may be this PC's default.
 
-    The floor is judged on fit alone, since every PC gets it when nothing larger
-    passes; the rest by :func:`~gaia.llm.lemonade_client.ladder_verdict`, as
-    the pick judges them. The size shown is the one Settings shows
-    (:func:`model_choice.download_size_gb`).
+    Even the smallest model gets a verdict. Picking it when nothing larger
+    fits is not a promise that it leaves room for the user's other apps.
     """
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         _model_ids_match,
-        find_model_requirement,
-        kv_cache_for,
         ladder_verdict,
     )
-    from gaia.llm.model_fit import check_fit, required_memory_gb
 
     catalog: Dict[str, float] = {}
     if client is not None:
@@ -173,18 +168,13 @@ def _options(client, capacity) -> List[Dict[str, Any]]:
         size = _registry_size(model_id)
         fits: Optional[bool] = None
         reason = None
-        if capacity is not None and size and model_id == DEFAULT_MODEL_LADDER[-1]:
-            mr = find_model_requirement(model_id)
-            kv = kv_cache_for(mr, capacity) if mr else 0.0
-            verdict = check_fit(size, capacity, kv)
-            fits, reason = verdict.fits, verdict.reason or None
-            need = required_memory_gb(size, kv)
-            if need > capacity.memory_gb:
-                # The memory reason in the plan's decimal GB, like its numbers.
-                reason = model_choice.memory_reason(need, capacity)
-        elif capacity is not None and size:
+        if capacity is not None and size:
             fits, reason = ladder_verdict(
-                client, model_id, capacity, judge_free_memory=client is not None
+                client,
+                model_id,
+                capacity,
+                judge_free_memory=client is not None,
+                embedder_available=embedder_available,
             )
             if fits is None:
                 # The screen shows numbers; the reading error goes to the log.
@@ -468,6 +458,7 @@ def _catalog(
     system_info: Optional[Dict[str, Any]] = None,
     *,
     experimental: bool,
+    embedder_available: bool = True,
     allow_backend_install: bool = True,
 ) -> List[Dict[str, Any]]:
     """Every model setup can pull or use: the plan, GAIA's chat models, each
@@ -603,7 +594,9 @@ def _catalog(
             or ("flm" if runs_on_npu(model_id) else None)
         )
         fit = model_choice.backend_fit(
-            model_choice.memory_fit(model_id, full, capacity, recipe),
+            model_choice.memory_fit(
+                model_id, full, capacity, recipe, embedder_available=embedder_available
+            ),
             recipe,
             system_info,
         )
@@ -677,6 +670,8 @@ def build_plan(
     profile: str = PROFILE,
     skip_chat_model: Optional[bool] = None,
     extra_models: Optional[List[str]] = None,
+    *,
+    skip_embedding_model: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """The Lemonade, models and downloads ``gaia init --profile <profile>`` will use.
 
@@ -697,11 +692,12 @@ def build_plan(
     )
     from gaia.llm.backend_support import experimental_backends_on
     from gaia.llm.lemonade_client import (
+        DEFAULT_EMBEDDING_MODEL,
         LemonadeClientError,
         recommend_default_chat_model,
         recommend_npu_chat_model,
     )
-    from gaia.llm.model_fit import ModelFitError
+    from gaia.llm.model_fit import ModelFitError, with_app_headroom
 
     if profile not in INIT_PROFILES:
         raise SetupPlanError(
@@ -736,7 +732,17 @@ def build_plan(
             if not any(model_choice.ids_match(model_id, m) for m in planned):
                 planned.append(model_id)
         skipped = model_choice.skipped_models()
+        if skip_embedding_model is not None:
+            # Preview the unsaved checkbox without changing the user's config.
+            skipped = [
+                m
+                for m in skipped
+                if not model_choice.ids_match(m, DEFAULT_EMBEDDING_MODEL)
+            ]
+            if skip_embedding_model:
+                skipped.append(DEFAULT_EMBEDDING_MODEL)
         selected, _ = model_choice.split_skipped(planned, skipped)
+        embedder_available = model_choice.embedder_available(client, selected)
         system_info = None
         if client is None:
             recommended, capacity = None, None
@@ -765,6 +771,7 @@ def build_plan(
             selected,
             system_info,
             experimental=experimental,
+            embedder_available=embedder_available,
             allow_backend_install=lemonade["mode"] != "external",
         )
     except (GaiaConfigError, ModelFitError) as e:
@@ -787,6 +794,13 @@ def build_plan(
     shortfall = model_choice.disk_shortfall(
         [(m["id"], m["size_gb"]) for m in models], disk
     )
+    # The setup summary reports the budget for defaults. A user can still
+    # accept a tight model that fits the whole pool in the catalog.
+    budget = (
+        model_choice.to_decimal_gb(with_app_headroom(capacity).memory_gb)
+        if capacity
+        else None
+    )
     return {
         "profile": profile,
         "lemonade": lemonade,
@@ -796,17 +810,11 @@ def build_plan(
         "left_for_apps_gb": _left_for_apps_gb(
             capacity, by_id.get(recommended) if recommended else None
         ),
-        "memory_gb": (
-            round(model_choice.to_decimal_gb(capacity.memory_gb)) if capacity else None
-        ),
+        "memory_gb": round(budget) if budget is not None else None,
         "memory_source": capacity.memory_source if capacity else None,
         # The GPU that memory is; None for system RAM or an unnamed GPU.
         "gpu_name": capacity.gpu_name if capacity else None,
-        "capacity_gb": (
-            round(model_choice.to_decimal_gb(capacity.memory_gb), 1)
-            if capacity
-            else None
-        ),
+        "capacity_gb": round(budget, 1) if budget is not None else None,
         "disk": disk,
         "download_gb": (
             round(sum(s for s in sizes if s), 1)
@@ -816,7 +824,7 @@ def build_plan(
         "disk_warning": shortfall["message"] if shortfall else None,
         "skipped_models": skipped,
         "experimental_backends": experimental,
-        "options": _options(client, capacity),
+        "options": _options(client, capacity, embedder_available=embedder_available),
         "models": models,
         "catalog": catalog,
         "components": _components(lemonade, skip_models=False, system_info=system_info),
@@ -965,19 +973,16 @@ def choose_chat_model(
 
     client = _require_client("check this PC's memory for that model")
     try:
-        recommended, _, capacity = recommend_default_chat_model(
+        recommended, _, _ = recommend_default_chat_model(
             client, judge_free_memory=False
         )
     except LemonadeClientError as e:
         raise SetupPlanError(
             f"Could not read this PC's memory from Lemonade: {e}"
         ) from e
+    plan = build_plan()
     entry = next(
-        (
-            e
-            for e in build_plan()["catalog"]
-            if model_choice.ids_match(e["id"], model_id)
-        ),
+        (e for e in plan["catalog"] if model_choice.ids_match(e["id"], model_id)),
         None,
     )
     if (
@@ -1030,9 +1035,9 @@ def choose_chat_model(
             "Choose another chat model."
         )
     runs = fits
-    if model_id in DEFAULT_MODEL_LADDER and model_id != DEFAULT_MODEL_LADDER[-1]:
+    if model_id in DEFAULT_MODEL_LADDER:
         # The ladder also judges room for other apps and the memory free now.
-        option = next(o for o in _options(client, capacity) if o["id"] == model_id)
+        option = next(o for o in plan["options"] if o["id"] == model_id)
         fits, reason = option["fits"], option["reason"]
     if fits is False and not acknowledge_no_fit:
         message = (
@@ -1046,7 +1051,9 @@ def choose_chat_model(
                 "message": message,
                 "model_id": model_id,
                 "need_gb": entry["need_gb"],
-                "capacity_gb": entry["capacity_gb"],
+                "capacity_gb": (
+                    plan["capacity_gb"] if entry.get("tight") else entry["capacity_gb"]
+                ),
                 "acknowledge": "acknowledge_no_fit",
             }
         )

@@ -846,28 +846,33 @@ the clipboard directly.
 
 ### How full the context is
 
-Local models see a limited window, so the status bar shows how full it is after
-each answer: `ctx 41%`. The figure counts what the model sees before older turns
-leave its view, so 100% is the point where they start to drop. Past 80% it reads
-`ctx 86% nearly full` and stays visible ahead of the scroll hints; on a narrow
-terminal it is the first thing to give way. `/context` prints the breakdown.
-The meter needs an agent the TUI launches itself, such as the flagship; an agent
-reached through the daemon doesn't report it to the TUI yet, so there the meter
-stays hidden.
+When the agent reports context use, the status bar shows how full the model's
+context window is, for example `ctx 41%`. At 80% or more, the meter adds
+`nearly full` and takes priority over scroll hints. `/context` shows the
+breakdown.
 
-Once the history is three quarters of the way there, one line under the answer
-says which turns the next messages will push out of the model's view, oldest
-first. It is said again only when that list grows:
+By default, GAIA summarizes the oldest turns as the space for chat history
+fills up. This can happen before the meter reaches 100% because GAIA also
+needs room for the reply. A notice such as “Summarized 6 earlier turns”
+means the model now reads a short summary alongside recent messages.
+The original messages stay in the transcript.
+
+To turn summaries off, run `gaia config set history_compaction false` in
+your shell. Use `true` to turn them back on. The environment variable
+`GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides this setting.
+
+If summaries are off, the window is too small or a summary fails, older
+turns can leave the model's view without a summary. Repeat any details
+the model still needs.
+
+If the agent reports which turns are at risk, a warning like this appears
+under the answer. It repeats only when the list grows.
 
 ```
   [!] Context is nearly full: the next messages push the oldest 2 turns, from "Review the 8
   contracts in ./contracts and build…" out of the model's view. It stays saved, and GAIA can
   recall it if you ask.
 ```
-
-Nothing is summarised or compacted. Turns that leave the view stay in the
-session's saved history, and GAIA's memory and document search are how it finds
-them again.
 
 Commands the current agent can't run drop out of `/help` and the `/` palette on
 their own — `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`

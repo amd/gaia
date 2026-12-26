@@ -10,14 +10,7 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
-// The context meter says how full the model's view is before older turns drop
-// out of it: "ctx 64%" in the status bar, the breakdown on /context, and one
-// line under the answer before a message would push turns out. Nothing is
-// summarised or compacted — GAIA keeps long conversations in memory and
-// documents, so this only makes the limit visible. When the
-// latest request was counted, by Lemonade or by an online model's provider, the
-// meter is instead that count against its window, updated after every model
-// call. That is the only report gaiacpp sends.
+// The meter reports context use. The agent decides when to summarize older turns.
 
 // contextNearFull is the fill at which the meter outranks the scroll hints.
 const contextNearFull = 80

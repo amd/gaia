@@ -84,6 +84,11 @@ func (c Capacity) AppReserveGB() float64 {
 	return math.Max(fitRule.AppReserveMinGB, fitRule.AppReserveFraction*c.InstalledRAMGB)
 }
 
+// DecimalMemoryGB converts Lemonade's GiB to the unit the setup plan uses.
+func (c Capacity) DecimalMemoryGB() float64 {
+	return c.MemoryGB * 1.073741824
+}
+
 // WithAppHeadroom is c less AppReserveGB, as gaia.llm.model_fit.with_app_headroom.
 func (c Capacity) WithAppHeadroom() Capacity {
 	kept := c.AppReserveGB()

@@ -578,6 +578,7 @@ def _list_models(
     provider: str,
     *,
     offer_optional: bool = True,
+    listed: Optional[List[Dict[str, Any]]] = None,
     hardware: Optional[Callable[[], Dict[str, Any]]] = None,
     health: Optional[Callable[[], Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
@@ -601,11 +602,8 @@ def _list_models(
 
     from ..spending import price_card
 
-    status, body = _lemonade("GET", "models?show_all=true")
-    if status >= 400:
-        failed = _ModelListFailed if status >= 500 else ProviderError
-        raise failed(f"Lemonade answered /models with HTTP {status}.")
-    listed = _model_entries(body)
+    if listed is None:
+        listed = _lemonade_catalog()
     experimental, saved = (
         _untested_engines_offered() if provider == LOCAL else (True, [])
     )
@@ -1579,6 +1577,7 @@ class ProviderModelsResponse(WireModel):
     blocked: Optional[bool] = None
     blocked_reason: Optional[str] = None
     memory_gb: Optional[float] = None
+    capacity_gb: Optional[float] = None
     memory_source: Optional[str] = None
     capacity_error: Optional[str] = None
 
@@ -2623,10 +2622,15 @@ def provider_models(
         with ThreadPoolExecutor(max_workers=2) as pool:
             hardware = pool.submit(_read_hardware).result
             health = pool.submit(_read_health).result
-            models = _list_models(LOCAL, hardware=hardware, health=health)
+            catalog = _lemonade_catalog()
+            models = _list_models(
+                LOCAL, listed=catalog, hardware=hardware, health=health
+            )
             return {
                 "provider": LOCAL,
-                **_local_report(models, db, hardware=hardware, health=health),
+                **_local_report(
+                    models, db, catalog=catalog, hardware=hardware, health=health
+                ),
             }
     except ProviderError as e:
         _raise(e)
@@ -2786,6 +2790,7 @@ def _annotate_local(
     *,
     preferred_backend: Optional[str],
     speeds: Dict[str, float],
+    embedder_available: bool = True,
     hardware: Optional[Callable[[], Dict[str, Any]]] = None,
     health: Optional[Callable[[], Dict[str, Any]]] = None,
 ):
@@ -2811,6 +2816,7 @@ def _annotate_local(
         capacity=capacity,
         preferred_backend=preferred_backend,
         speeds=speeds,
+        embedder_available=embedder_available,
     )
     return annotated, capacity, capacity_error, system_info
 
@@ -2888,18 +2894,28 @@ def _local_report(
     models: List[Dict[str, Any]],
     db: ChatDatabase,
     *,
+    catalog: List[Dict[str, Any]],
     hardware: Callable[[], Dict[str, Any]],
     health: Callable[[], Dict[str, Any]],
 ) -> Dict[str, Any]:
-    from gaia.installer.model_choice import to_decimal_gb
+    from gaia.installer.model_choice import embedder_available, ids_match, to_decimal_gb
+    from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL
+    from gaia.llm.model_fit import with_app_headroom
 
     from ..local_models import measured_speeds
     from .system import _get_download_progress
 
+    # Chat rows exclude embedding models. Use the same server snapshot as the
+    # picker so an installed model still counts after its download is skipped.
+    installed = any(
+        m.get("downloaded") and ids_match(m.get("id"), DEFAULT_EMBEDDING_MODEL)
+        for m in catalog
+    )
     annotated, capacity, capacity_error, _ = _annotate_local(
         models,
         preferred_backend=_preferred_backend(),
         speeds=measured_speeds(db.recent_inference_stats()),
+        embedder_available=embedder_available(None, installed=installed),
         hardware=hardware,
         health=health,
     )
@@ -2907,7 +2923,13 @@ def _local_report(
         m["download_progress"] = _get_download_progress(m["id"])
     return {
         "models": annotated,
-        # Decimal GB, as the setup plan and the GPU memory pane report it.
+        # Both are decimal GB. Keep device memory for existing clients and
+        # expose the same smaller model budget as setup on shared memory.
+        "capacity_gb": (
+            round(to_decimal_gb(with_app_headroom(capacity).memory_gb), 1)
+            if capacity
+            else None
+        ),
         "memory_gb": (
             round(to_decimal_gb(capacity.memory_gb), 1) if capacity else None
         ),
@@ -3552,7 +3574,8 @@ def _inspect_custom(body: CustomModelRequest) -> Dict[str, Any]:
 def _lemonade_catalog() -> List[Dict[str, Any]]:
     status, body = _lemonade("GET", "models?show_all=true")
     if status >= 400:
-        raise ProviderError(f"Lemonade answered /models with HTTP {status}.")
+        failed = _ModelListFailed if status >= 500 else ProviderError
+        raise failed(f"Lemonade answered /models with HTTP {status}.")
     return _model_entries(body)
 
 

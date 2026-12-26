@@ -261,7 +261,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › How full the context is",
             "where": [],
-            "text_bytes": 364
+            "text_bytes": 705
           },
           {
             "app": "GAIA terminal app",
@@ -659,9 +659,9 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › When GAIA asks permission",
+            "title": "Terminal UI › The boot sequence › How full the context is",
             "where": [],
-            "text_bytes": 1505
+            "text_bytes": 1302
           },
           {
             "app": "GAIA terminal app",
@@ -845,15 +845,15 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 3. Chat",
+            "title": "Terminal UI › The boot sequence › How full the context is",
             "where": [],
-            "text_bytes": 927
+            "text_bytes": 705
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI",
+            "title": "Terminal UI › The boot sequence › 3. Chat",
             "where": [],
-            "text_bytes": 1161
+            "text_bytes": 927
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

@@ -343,10 +343,44 @@ _CONFIG_LINE = re.compile(r"([^\r\n]*)(\r\n|\n|\r|\Z)")
 
 #: The start of a setting: comment marks, "- ", "export"/"set", then its name.
 _CONFIG_NAME = re.compile(
-    r"\ufeff?[ \t]*(?:([#;!]+)[ \t]*)?(?:-[ \t]+)?(?:(?:export|set)[ \t]+(?=[^ \t=:]))?"
+    r"\ufeff?[ \t]*([#;!][#;! \t]*)?(?:-[ \t]+)?(?:(?:export|set)[ \t]+(?=[^ \t=:]))?"
     r"[\"']?([\w.\-\[\]/]+)[\"']?",
     re.IGNORECASE,
 )
+
+_COMMENT_MARK = re.compile(r"\ufeff?[ \t]*([#;!](?:[ \t]*[#;!])*)")
+
+_COMMENTED_ITEM = re.compile(r"\ufeff?[ \t]*[#;!][#;! \t]*(?:-[ \t]+)+")
+
+#: A flag in a command line, such as ``--db-password`` or ``-token``.
+_FLAG = re.compile(r"(?<![\w\-])--?([A-Za-z][\w.\-]*)", re.ASCII)
+#: How far to look back for the list a flag is in, and down for its value.
+_FLAG_LOOK_BACK = 1024
+_FLAG_ROWS = 100
+#: Between a flag and its value: spaces, a comma, or a line that goes on.
+_FLAG_GAP = re.compile(r"[ \t]*(,?)[ \t]*(?:\\(?:\r\n|\n|\r)[#;! \t]*)?")
+#: A quoted item, a quote that never closes (group 1), or a bracket.
+_LIST_PART = re.compile(
+    r"(?:(?<=[ \t\[,])|^)(?:\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|([\"']))|[\[\]]"
+)
+_FLAG_TEMPLATE = re.compile(
+    r"(?:\$?\{\{[^{}]*\}\}|\$?\{[^{}]*\}|\$\([^()]*\)|%\([^()]*\)[sd]|<[^<>]*>)"
+    r"(?=[ \t,;\"'`\])}]|$)"
+)
+_NAMED_TEMPLATE = re.compile(r"\$?\{\{[^{}\"']*\}\}")
+#: What follows a flag in a sentence: "use --password to set it".
+_SENTENCE_WORDS = frozenset(
+    "a an and are as at but by can flag for from has if in instead is isn't it must "
+    "not of option or parameter so that the then to was when which will with".split()
+)
+_FLAG_WORD = re.compile(r"(?:[^ \t\"'`]|[\"'`](?![ \t,;\])}]|$))*")
+_FLOW_WORD = re.compile(r"[^ \t,\]]*")
+_LIST_ITEM_END = re.compile(r"(?:^|[ \t#;!])-[ \t]+[\"']?$")
+_ITEM_MARK = re.compile(r"[ \t]*([#;!][#;! \t]*)?(-[ \t]+)?")
+_ITEM_TEXT = re.compile(r"(?:[^ \t]|[ \t]+(?![ \t#]|$))*")
+_LINE_BREAK = re.compile(r"\r\n|\n|\r")
+_WORD = re.compile(r"[^ \t]*")
+_LINE_REST = re.compile(r"[^\r\n]*")
 
 #: The rest of a name of up to four words, such as "Admin Password =".
 _MORE_WORDS = re.compile(r"((?:[ \t]+[\w.\-\[\]/]+){1,3})[\"']?[ \t]*[:=][ \t]*")
@@ -634,6 +668,9 @@ def _heading_secret(line: str) -> int:
 
 def _starts_secret(line: str) -> bool:
     """True when *line* itself opens a secret, so no value runs on into it."""
+    mark = _COMMENT_MARK.match(line)
+    if mark and _heading_group(_section_name(line[mark.end() :])):
+        return True
     section = _section_name(line)
     if section:
         return bool(_heading_group(section) or _heading_secret(line))
@@ -767,6 +804,177 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
     return count
 
 
+def _comment_rows(lines: List[Tuple[str, str]], at: int) -> List[Tuple[str, str]]:
+    """The comment that starts at row *at*, its marks blanked out to keep columns."""
+    rows = []
+    for row in range(at, len(lines)):
+        line, end = lines[row]
+        mark = _COMMENT_MARK.match(line)
+        if line.strip(" \t") and not mark:
+            break
+        if mark:
+            blank = " " * len(mark.group(1))
+            line = line[: mark.start(1)] + blank + line[mark.end() :]
+        rows.append((line, end))
+    return rows
+
+
+def _one_value(text: str) -> bool:
+    """True for one word or quoted string, maybe with a note; False for a sentence."""
+    if "-----BEGIN " in text:
+        return True
+    text = text.lstrip("- \t")
+    if text[:1] in ('"', "'"):
+        end = text.find(text[0], 1) + 1
+        if not end:
+            return True
+    else:
+        end = _WORD.match(text).end()
+    return text[end:].lstrip(" \t,;")[:1] in ("", "#")
+
+
+def _explains(rows: List[Tuple[str, str]], at: int, count: int) -> bool:
+    """True when a sentence, not a value, starts below a commented-out name."""
+    for row in range(at + 1, at + count):
+        if rows[row][0].strip(" \t"):
+            return not _one_value(rows[row][0])
+    return True
+
+
+class _CommentedGroup:
+    """The commented-out ``api_keys:`` or ``[tokens]`` a commented line is below."""
+
+    def __init__(self) -> None:
+        self.name = ""
+        self.indent = -1
+        self._child: Optional[int] = None
+
+    def holds(self, line: str) -> bool:
+        """Read the next *line*: True when it is a comment in the group's first level."""
+        line = line.lstrip("\ufeff")
+        mark = _COMMENT_MARK.match(line)
+        if not mark:
+            if line.strip(" \t"):
+                self.name = ""
+            return False
+        text = line[mark.end() :]
+        column = mark.end() + len(text) - len(text.lstrip(" \t"))
+        heading = _section_name(text)
+        if heading:
+            self.name, self.indent = _heading_group(heading), -1
+            return False
+        if column == len(line):
+            return False
+        if self.name and column <= self.indent:
+            self.name = ""
+        if self._child is None:
+            self._child = column
+        return bool(self.name) and (self.indent == -1 or column == self._child)
+
+    def open(self, name: str, line: str) -> None:
+        line = line.lstrip("\ufeff")
+        text = line[_COMMENT_MARK.match(line).end() :]
+        self.name, self._child = name, None
+        self.indent = len(line) - len(text.lstrip(" \t-"))
+
+
+def _in_open_list(before: str) -> bool:
+    """True when *before* ends inside ``[`` and outside a quoted string."""
+    depth = 0
+    for part in _LIST_PART.finditer(before):
+        if part.group(1):
+            return False
+        depth += {"[": 1, "]": -1}.get(part.group(), 0)
+    return depth > 0
+
+
+def _next_item(text: str, at: int) -> Tuple[int, bool]:
+    """Where the list item below the line that ends at *at* starts, or -1, and
+    whether "- " marks it.
+    """
+    for _ in range(_FLAG_ROWS):
+        end = _LINE_BREAK.match(text, at)
+        if not end:
+            break
+        start = _ITEM_MARK.match(text, end.end())
+        at = start.end()
+        if start.group(2):
+            return at, True
+        if text[at : at + 1] in ('"', "'"):
+            return at, False
+        if not start.group(1) and text[at : at + 1] not in ("", "\r", "\n"):
+            break
+        at = _LINE_REST.match(text, at).end()
+    return -1, False
+
+
+def _flag_value(text: str, flag: "re.Match[str]", row_end: int) -> Tuple[int, int]:
+    """Where the value after a command-line flag is; ``(0, 0)`` without one.
+
+    It follows on the same line, which ends at *row_end*, or is the list's next item.
+    """
+    before = text[max(0, flag.start() - _FLAG_LOOK_BACK) : flag.start()]
+    before = before[max(before.rfind("\n"), before.rfind("\r")) + 1 :]
+    name_end = flag.end()
+    quoted = text[name_end : name_end + 1] in ('"', "'")
+    in_list = not quoted and _in_open_list(before)
+    after = _FLAG_GAP.match(text, name_end + quoted)
+    at = after.end()
+    comma = bool(after.group(1))
+    adjacent = at == name_end + quoted and text[at : at + 1] not in ("", "\r", "\n")
+    if adjacent or (comma and not (quoted or in_list)):
+        return 0, 0
+    item = False
+    if text[at : at + 1] in ("", "\r", "\n", "#"):
+        item = bool(_LIST_ITEM_END.search(before))
+        if not (item or comma):
+            return 0, 0
+        at, marked = _next_item(text, row_end)
+        if at < 0 or marked != item:
+            return 0, 0
+    if at > row_end:
+        row_end = _LINE_REST.match(text, at).end()
+    escaped = _ESCAPED_QUOTE.match(text, at)
+    if escaped or text[at : at + 1] in ('"', "'"):
+        mark = escaped.group() if escaped else text[at]
+        at += len(mark)
+        end = text.find(mark, at, row_end)
+        return at, row_end if end < 0 else end
+    template = _FLAG_TEMPLATE.match(text, at, row_end)
+    if template:
+        return template.span()
+    if item:
+        plain = _ITEM_TEXT.match(text, at, row_end)
+        return (0, 0) if ": " in plain.group() else plain.span()
+    return (_FLOW_WORD if in_list else _FLAG_WORD).match(text, at, row_end).span()
+
+
+def _mask_flag_values(text: str) -> str:
+    """Mask ``--password VALUE``, also as two items of a list."""
+    out, copied, row_end = [], 0, 0
+    for flag in _FLAG.finditer(text):
+        name = flag.group(1)
+        if flag.start() < copied or not _secret_name(name) or name.startswith("no-"):
+            continue
+        if row_end < flag.end():
+            row_end = _LINE_REST.match(text, flag.end()).end()
+        at, end = _flag_value(text, flag, row_end)
+        value = text[at:end]
+        if (
+            value.startswith(("-", "$("))
+            or value.rstrip(".,:;").lower() in _SENTENCE_WORDS
+            or _NAMED_TEMPLATE.fullmatch(value)
+        ):
+            continue
+        # {{ pw | default('x') }} holds a value of its own.
+        own = "{{" in value and ("'" in value or '"' in value)
+        if not own and not _secret_value(name, value):
+            continue
+        out += [text[copied:at], REDACTED]
+        copied = end
+    return "".join(out) + text[copied:]
+
+
 def _opens_map(line: str, at: int) -> bool:
     """True when the "{" at *at* starts settings, here or on the next lines."""
     return line[at : at + 1] == "{" and bool(
@@ -788,6 +996,9 @@ def _mask_inline_settings(
         at = match.end()
         spaced = match.group(1) is None
         name = match.group(2) if spaced else match.group(1)
+        separator = at - 1
+        while line[separator] in " \t":
+            separator -= 1
         if _opens_map(line, at):
             group = name if _secret_group(name) else group
             continue
@@ -797,6 +1008,8 @@ def _mask_inline_settings(
             if name.lower() in ("name", "key"):
                 word = _INLINE_WORD.match(line, at)
                 names_next_value = bool(word) and _secret_name(word.group(1))
+            if not names_next_value:
+                at = separator  # the value can be a setting too: "dsn=password=x"
             continue
         last, stop = _inline_value_end(lines, row, at, strings, spaced)
         if last != row or _secret_value(group or name, line[at:stop]):
@@ -818,7 +1031,7 @@ def redact_config_secrets(text: str) -> str:
     lines as the value takes. Best effort: a secret under an ordinary name stays.
     The cases are in tests/fixtures/config_secret_cases.json.
     """
-    lines = _CONFIG_LINE.findall(redact_file_text(text or ""))
+    lines = _CONFIG_LINE.findall(_mask_flag_values(redact_file_text(text or "")))
     if lines and lines[-1] == ("", ""):
         lines.pop()  # The regex also matches an empty string at EOF.
     out = []
@@ -826,11 +1039,14 @@ def redact_config_secrets(text: str) -> str:
     # After "- name: DB_PASSWORD" comes "value: ...", maybe past other settings.
     names_next_value, label_column = False, 0
     group, group_indent, child_indent = "", 0, None  # the "api_keys:" it is below
+    comment, comment_at = [], 0  # the comment read last and its first row
+    commented_group = _CommentedGroup()
     list_end = list_tried = 0  # the rows before list_end are inside an open list
     while at < len(lines):
         line, end = lines[at]
         found = _config_setting(line)
         name, start, commented = found or ("", len(line), False)
+        in_commented_group = commented_group.holds(line)
         value = line[start:]
         body = line.lstrip(" \t")
         indent = len(line) - len(body)
@@ -858,25 +1074,39 @@ def redact_config_secrets(text: str) -> str:
         listed = bool(
             group and group_indent == -1 and not commented and body[:2] in ("- ", "-\t")
         )
+        if in_commented_group and commented_group.indent == -1:
+            item = _COMMENTED_ITEM.match(line)
+            listed = bool(item) and _one_value(line[item.end() :])
+        else:
+            item = _ITEM_START.match(line)
         if listed:
-            name, start = "", _ITEM_START.match(line).end()
+            name, start = "", item.end()
             value = line[start:]
         in_group = bool(
             group
             and found
             and (group_indent == -1 or indent == child_indent)
             and body[0] != "-"
-        ) and not (commented and " " in value.strip())
-        label = group if in_group or listed else name
+        ) or bool(in_commented_group and found and body[0] != "-")
+        if in_group and commented and not _one_value(value):
+            in_group = False
+        label = (
+            (commented_group.name if in_commented_group else group)
+            if in_group or listed
+            else name
+        )
         secret = (
             in_group
             or listed
             or _secret_name(name)
             or (names_next_value and name.lower() == "value")
         )
-        if _secret_group(name) and not commented and value.strip(" \t") in ("", "{"):
-            group, child_indent = name, None
-            group_indent = len(line) - len(line.lstrip(" \t-"))
+        if _secret_group(name) and value.strip(" \t") in ("", "{"):
+            if commented:
+                commented_group.open(name, line)
+            else:
+                group, child_indent = name, None
+                group_indent = len(line) - len(line.lstrip(" \t-"))
         label_line = name.lower() in ("name", "key")
         if label_line and _secret_name(value.strip(" \t\"';,")):
             names_next_value, label_column = True, _ITEM_START.match(line).end()
@@ -885,11 +1115,7 @@ def redact_config_secrets(text: str) -> str:
             if label_line or body[0] == "-" or indent < label_column:
                 names_next_value = False
         present = value.strip(" \t\"';,") != ""
-        plain = (
-            present
-            and not _secret_value(label, value)
-            and (commented or not _opens_quote(value))
-        )
+        plain = present and not _secret_value(label, value) and not _opens_quote(value)
         table = secret and _opens_map(value, 0)
         if table or not secret or plain:
             masked, at = _mask_inline_settings(
@@ -900,7 +1126,15 @@ def redact_config_secrets(text: str) -> str:
             )
             out.append(masked)
             continue
-        count = 1 if commented else _value_line_count(lines, at, start)
+        if commented:
+            if at >= comment_at + len(comment):
+                comment, comment_at = _comment_rows(lines, at), at
+            row = at - comment_at
+            count = _value_line_count(comment, row, start)
+            if not present and _explains(comment, row, count):
+                count = 1
+        else:
+            count = _value_line_count(lines, at, start)
         if count == 1 and not present:
             out.append(line + end)
         else:

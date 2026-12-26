@@ -12,6 +12,17 @@ import (
 	"github.com/amd/gaia/tui/internal/setupapi"
 )
 
+func TestFitLineDefersTheFloorVerdictToSetup(t *testing.T) {
+	c := lemonade.Capacity{MemoryGB: 9, MemorySource: "AMD iGPU", InstalledRAMGB: 16, DiskFreeGB: -1}
+	for _, size := range []float64{0.1, 2.01} {
+		chat := gaiainit.Model{ID: "Qwen3.5-2B-GGUF", SizeGB: &size}
+		got := fitLine(c, setupapi.NPU{}, false, chat, true)
+		if !strings.Contains(got, "selected features") || !strings.Contains(got, "6.4 GB for models") || strings.Contains(got, "fits") {
+			t.Fatalf("got %q for %.2f GB remaining", got, size)
+		}
+	}
+}
+
 // An FLM chat model is judged against the NPU's system RAM, not the GPU pool.
 func TestFitLineJudgesAnNPUModelOnNPUMemory(t *testing.T) {
 	size := 9.1

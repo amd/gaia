@@ -53,15 +53,19 @@ export interface SessionFocus {
     commands: RanCommand[];
     /** The chat is writing or building code: it changed code files, loaded a coding skill, or ran a developer tool. */
     coding: boolean;
-    /** The latest answer has sources, files or data movements to report, and no turn is running. */
+    /** The latest answer has sources or data movements to report, and no turn is running. */
     showAnswer: boolean;
 }
 
 const CODING_SKILLS = /^(coding|code|git|github)/i;
 
+export function fileKey(path: string): string {
+    // The same Windows path can arrive with different case and separators.
+    return /^(?:[a-z]:[\\/]|\\\\)/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path;
+}
+
 export function sameFile(a: string, b: string): boolean {
-    const norm = (p: string) => p.replace(/\\/g, '/').toLowerCase();
-    return norm(a) === norm(b);
+    return fileKey(a) === fileKey(b);
 }
 
 /** The latest plan among *steps* and how far it got; *running* says whether its turn is still going. */
