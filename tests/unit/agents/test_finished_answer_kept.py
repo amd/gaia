@@ -168,6 +168,64 @@ def test_a_rejected_extractor_reply_is_logged_raw(caplog):
     assert "RAW-MARKER" in caplog.text and "page 1" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "bad_reply, reason",
+    [
+        ({"items": []}, 'top-level "complete"'),
+        ({"items": [], "complete": "true"}, '"complete" must be a JSON boolean'),
+        ({"items": [], "complete": 1}, '"complete" must be a JSON boolean'),
+        (
+            {"items": [{"fields": ["Alpha"], "quote": "Alpha"}], "complete": True},
+            '"fields" must be a JSON object',
+        ),
+    ],
+)
+def test_html_schema_error_retries_before_checking_omissions(bad_reply, reason):
+    item = {"fields": {"name": "Alpha"}, "quote": "Alpha"}
+    replies = iter(
+        [
+            bad_reply,
+            {"complete": True, "items": [item]},
+            {"complete": True, "items": []},
+        ]
+    )
+    calls = []
+
+    def ask(_system, payload):
+        calls.append(json.loads(payload))
+        return json.dumps(next(replies))
+
+    entries, pages = extract_pages(
+        "<ul><li>Alpha</li></ul>", "List every item", ask, lambda: None, ("name",)
+    )
+    assert reason in calls[1]["validation_error"]
+    assert calls[2]["already_found"] == ["Alpha"]
+    assert pages == 1 and [entry.quote for entry in entries] == ["Alpha"]
+
+
+def test_repeated_invalid_fields_fail_without_publishing_partial_items(
+    tmp_path, caplog
+):
+    ledger = ExtractionLedger("List every item in items.html", str(tmp_path))
+    raw = json.dumps(
+        {
+            "complete": True,
+            "items": [
+                {"fields": {"name": "Alpha"}, "quote": "Alpha"},
+                {"fields": "Beta", "quote": "Beta"},
+            ],
+        }
+    )
+    ask = MagicMock(return_value=raw)
+    result = ledger.run(
+        "items.html", lambda _: "<p>Alpha Beta</p>", ask, lambda: None, ["name"]
+    )
+    assert ask.call_count == 2
+    assert result["status"] == "error" and not ledger.results
+    assert '"fields" must be a JSON object' in result["error"]
+    assert "page 1, pass 1, attempt 2" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # Through the real loop
 # ---------------------------------------------------------------------------

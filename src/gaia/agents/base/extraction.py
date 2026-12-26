@@ -361,7 +361,11 @@ def parse_page(reply, page, base, fields=()):
         raise ValueError(
             f"Reply is not complete JSON ({str(error)[:80]}); it may have been cut off"
         ) from error
-    if not isinstance(data, dict) or data.get("complete") is not True:
+    if not isinstance(data, dict) or "complete" not in data:
+        raise ValueError('Reply must include a top-level "complete" boolean')
+    if not isinstance(data["complete"], bool):
+        raise ValueError('"complete" must be a JSON boolean (true or false)')
+    if not data["complete"]:
         raise ValueError("Extractor did not confirm that the page was finished")
     items = data.get("items")
     if not isinstance(items, list) or len(items) > MAX_ITEMS:
@@ -373,15 +377,15 @@ def parse_page(reply, page, base, fields=()):
         text, quote = item.get("text"), item.get("quote")
         if isinstance(text, str):
             text = text.replace("\r\n", "\n").replace("\r", "\n")
-        for value in (text, quote, *(item.get("fields") or {}).values()):
+        values = item.get("fields", {})
+        if not isinstance(values, dict):
+            raise ValueError('Item "fields" must be a JSON object')
+        for value in (text, quote, *values.values()):
             if isinstance(value, str) and not _encodable(value):
                 raise ValueError("Reply contains invalid Unicode text")
         if fields:
-            values = item.get("fields")
-            if (
-                not isinstance(values, dict)
-                or set(values) != set(fields)
-                or any(not isinstance(v, str) or not v.strip() for v in values.values())
+            if set(values) != set(fields) or any(
+                not isinstance(v, str) or not v.strip() for v in values.values()
             ):
                 raise ValueError(
                     "Every requested field must be present (use not stated for missing source facts)"
