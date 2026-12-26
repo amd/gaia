@@ -99,6 +99,12 @@ _DAEMON_RELAY_SOURCE = "daemon_relay"
 #: couldn't start, crashed, or its stream ended. Switching agents may help.
 AGENT_FAILED = "agent_failed"
 
+PROVIDER_FAILURES = {
+    404: "provider_model_missing",
+    403: "provider_refused",
+    429: "provider_rate_limited",
+}
+
 #: GAIA's own model server failing to start, in the outage bar's words. The
 #: daemon starts it again on the next message, so that comes first.
 ENGINE_START_FAILED_MESSAGE = (
@@ -942,6 +948,7 @@ def _dispatch_one(
             )
             if failure_text is not None:
                 out["failure"] = failure_text
+            refusal = event.get("provider_error")
             # Set when a reply broke off: the answer is what it had written, so
             # the log and the report take the technical reason, never the text.
             failure_detail = event.get("failure_detail")
@@ -955,6 +962,20 @@ def _dispatch_one(
                 )
                 # Judged here: the partial answer's own words say nothing about it.
                 out["retryable"] = True
+            elif isinstance(refusal, dict):
+                # A provider can still list a model it no longer serves.
+                status = refusal.get("status_code")
+                model = refusal.get("model")
+                if (
+                    isinstance(status, int)
+                    and status in PROVIDER_FAILURES
+                    and isinstance(model, str)
+                    and model
+                ):
+                    out["failure"] = PROVIDER_FAILURES[status]
+                    out["retryable"] = status == 429
+                    model_id = model  # the model that answered, also for the report
+                    out["provider_model"] = model_id
             # A native sidecar writes no GF-* fault record of its own.
             out["content"] = _with_relayed_failure_record(
                 cleaned,
@@ -995,6 +1016,23 @@ def _dispatch_one(
         if isinstance(route, dict) and isinstance(route.get("model"), str):
             # Contract >= 2.29: a hybrid turn is billed to the model it ran on.
             handler.relayed_route = route
+        # Update the same record as direct Python requests. Replaying an old
+        # chat in a new UI process must never overwrite a later success.
+        if not event.get("cancelled"):
+            from gaia.llm.lemonade_client import (
+                cloud_model_provider,
+                remember_cloud_availability,
+            )
+
+            if (
+                out.get("provider_model")
+                and out.get("failure") == "provider_model_missing"
+            ):
+                remember_cloud_availability(out["provider_model"], ok=False)
+            elif cleaned and not out.get("failed"):
+                answered = route.get("model") if isinstance(route, dict) else model_id
+                if isinstance(answered, str) and cloud_model_provider(answered):
+                    remember_cloud_availability(answered, ok=True)
         performance = event.get("performance")
         problem = None if performance is None else turn_record_problem(performance)
         if performance is not None and problem is None:

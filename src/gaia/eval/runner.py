@@ -54,6 +54,7 @@ from gaia.eval.fixture_env import localize
 from gaia.eval.provider_fault import PROVIDER_FAULT_URL_ENV, validate_provider_fault
 from gaia.eval.scenario_backend import ScenarioBackend, validate_approve_prompts
 from gaia.eval.scorecard import NOT_RUN, SKIPPED_STATUSES
+from gaia.home import gaia_home
 from gaia.llm.local_only import assert_provider_permitted, cloud_blocked
 from gaia.ports import AGENT_UI_PORT
 from gaia.ui.api_token import UITokenError, auth_headers, read_token, token_path
@@ -173,8 +174,8 @@ REAL_WORLD_MANIFEST = REAL_WORLD_CORPUS_DIR / "manifest.json"
 
 # User-local directories for custom scenarios and corpus.
 # Auto-discovered if they exist; also addable via --scenario-dir / --corpus-dir.
-USER_SCENARIOS_DIR = Path.home() / ".gaia" / "eval" / "scenarios"
-USER_CORPUS_DIR = Path.home() / ".gaia" / "eval" / "corpus"
+USER_SCENARIOS_DIR = gaia_home() / "eval" / "scenarios"
+USER_CORPUS_DIR = gaia_home() / "eval" / "corpus"
 
 # Personas defined in eval/prompts/simulator.md.  validate_scenario enforces this list.
 # Custom personas are allowed — these are documented defaults.
@@ -2068,7 +2069,7 @@ def _apply_skills_absent(scenario_data: dict) -> Optional[str]:
     every attempt, including a re-run after an account switch. Refuses the
     machine's real ``~/.gaia``. Returns ``None`` on success, or an error string.
     """
-    from gaia.home import default_gaia_home, gaia_home
+    from gaia.home import default_gaia_home
     from gaia.skills.errors import SkillError, SkillNotFoundError
     from gaia.skills.install import remove_skill
     from gaia.skills.manager import SkillManager
@@ -4908,8 +4909,6 @@ def generate_corpus():
 # --capture-session: convert a real Agent UI conversation to a YAML scenario
 # ---------------------------------------------------------------------------
 
-GAIA_DB_PATH = Path.home() / ".gaia" / "chat" / "gaia_chat.db"
-
 
 def capture_session(session_id, output_dir=None, db_path=None):
     """Convert an Agent UI session from the database into a YAML scenario file.
@@ -4917,14 +4916,16 @@ def capture_session(session_id, output_dir=None, db_path=None):
     Args:
         session_id: UUID of the session to capture
         output_dir: Directory to write the YAML (default: eval/scenarios/captured/)
-        db_path: Path to gaia_chat.db (default: ~/.gaia/chat/gaia_chat.db)
+        db_path: Path to gaia_chat.db (default: the Agent UI's own)
 
     Returns:
         Path to the written YAML file
     """
     import sqlite3
 
-    db = Path(db_path) if db_path else GAIA_DB_PATH
+    from gaia.ui.database import default_db_path
+
+    db = Path(db_path) if db_path else default_db_path()
     if not db.exists():
         print(f"[ERROR] Agent UI database not found: {db}", file=sys.stderr)
         sys.exit(1)

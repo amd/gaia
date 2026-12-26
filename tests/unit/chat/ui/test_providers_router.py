@@ -2303,6 +2303,26 @@ def test_local_models_keep_chat_models_that_also_take_audio(client, lemonade):
         assert non_chat not in ids
 
 
+def test_cloud_picker_reads_the_exact_models_last_provider_reply(
+    client, lemonade, tmp_path, monkeypatch
+):
+    from gaia.llm import gateway
+
+    monkeypatch.setattr(gateway, "GATEWAY_STATE_FILE", tmp_path / "gateway.json")
+    lemonade.models = _CATALOG
+    path = "/api/providers/fireworks/models"
+    model = "fireworks.aa-model"
+    gateway.mark_model_unavailable(model)
+    gateway.mark_model_unavailable("amd.zz-model")
+    gateway.mark_model_unavailable("fireworks.zz-model", 403)
+    rows = client.get(path).json()["models"]
+    assert [r["id"] for r in rows if r.get("provider_missing")] == [model]
+
+    gateway.clear_model_unavailable(model)
+    rows = client.get(path).json()["models"]
+    assert not any(r.get("provider_missing") for r in rows)
+
+
 def test_cloud_models_are_prefixed_and_ranked_first(client, lemonade):
     lemonade.models = _CATALOG
     models = client.get("/api/providers/fireworks/models").json()["models"]
