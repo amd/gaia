@@ -3626,7 +3626,6 @@ const messages: Messages = {
     'settings.memory.summarizeHint': 'Quando uma conversa fica maior do que o modelo consegue ler de uma vez, o GAIA condensa as mensagens mais antigas em uma nota curta em vez de descartá-las, para ainda poder responder sobre o início da conversa. Suas mensagens continuam salvas de qualquer forma.',
     'settings.memory.summarizeLocked': 'Controlado por GAIA_HISTORY_COMPACTION — remova essa variável de ambiente para alterar aqui.',
     'settings.browser.lede': 'Gerencie logins importados, histórico e dados salvos para o GAIA Browser.',
-    'settings.browser.desktopOnly': 'O GAIA Browser está disponível apenas no aplicativo para desktop.',
     'settings.browser.importTitle': 'Logins e histórico do navegador',
     'settings.browser.lastImportedFrom': 'Última importação de {profile} em {when}',
     'settings.browser.lastImported': 'Última importação em {when}',

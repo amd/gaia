@@ -5667,7 +5667,6 @@ const messages: Messages = {
     'browserPane.signedInSiteNamed': 'Gespeicherte Sitzung für {site}',
     'settings.section.browser': 'Browser',
     'settings.browser.lede': 'Importierte Browser-Anmeldungen, Verlauf und gespeicherte Daten für GAIA Browser verwalten.',
-    'settings.browser.desktopOnly': 'GAIA Browser ist nur in der Desktop-App verfügbar.',
     'settings.browser.importTitle': 'Browser-Anmeldungen & Verlauf',
     'settings.browser.lastImportedFrom': 'Zuletzt importiert aus {profile} am {when}',
     'settings.browser.lastImported': 'Zuletzt importiert am {when}',

@@ -4,6 +4,7 @@
 import { getUpdaterBridge } from '../../hooks/useUpdateStatus';
 import { ref, translate, type MessageKey, type Params } from '../../i18n/registry';
 import type { SettingsSection } from '../../stores/chatStore';
+import { browserPaneApi } from '../../stores/browserPaneStore';
 import { useDeviceStore } from '../../stores/deviceStore';
 import type { ProviderId } from '../../types';
 import { isMacPlatform } from '../../utils/platform';
@@ -146,6 +147,7 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
         // Found by the name of the page it is on, too.
         also: [...(SECTION_EXTRA[section]?.also ?? []), ...(pageLabel(section) === sectionLabel(section) ? [] : [pageLabel(section)])],
         ...(section === 'devices' ? { shown: devicesAvailable } : {}),
+        ...(section === 'browser' ? { shown: () => !!browserPaneApi() } : {}),
     })),
     ...SETTINGS,
 ];

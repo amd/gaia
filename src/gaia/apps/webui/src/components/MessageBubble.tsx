@@ -724,7 +724,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('appHelp.open.memory')}
                         </button>
                     )}
-                    {failedTurn?.sections.map((section) => (
+                    {failedTurn?.sections.filter((section) => section !== 'browser' || browserPaneApi()).map((section) => (
                         <button
                             key={section}
                             type="button"

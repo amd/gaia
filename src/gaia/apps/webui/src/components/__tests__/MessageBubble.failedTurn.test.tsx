@@ -81,6 +81,24 @@ describe('a turn that failed on a model the server does not have', () => {
 
 });
 
+describe('links from a failed turn to desktop browser settings', () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
+    const message = 'Check Settings › Abilities › Browser or Settings › Advanced.';
+
+    it('keeps the failure and other actions on the web', () => {
+        renderFailed(message);
+        expect(screen.queryByRole('button', { name: 'Open Settings › Browser' })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Open Settings › Advanced' })).toBeInTheDocument();
+    });
+
+    it('opens the Browser page when the desktop browser pane is available', () => {
+        vi.stubGlobal('gaiaBrowserPane', {});
+        renderFailed(message);
+        fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Browser' }));
+        expect(useChatStore.getState().settingsSection).toBe('browser');
+    });
+});
+
 describe('describeFailedTurn', () => {
     it('keeps a plain failure as the answer', () => {
         const memory = 'Not enough free memory to load Gemma-4-E4B-it-GGUF with a 32,768-token window: needs about 7.8 GB '

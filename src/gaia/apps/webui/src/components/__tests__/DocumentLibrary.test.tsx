@@ -99,6 +99,25 @@ describe('DocumentLibrary with no chat open', () => {
         expect(screen.getByText('For your next new chat')).toBe(heading);
     });
 
+    it('keeps the destination above the filter unchanged when the queued group is filtered out', async () => {
+        const documents = [COMPLETE_DOC, ...Array.from({ length: 5 }, (_, i) => ({
+            ...COMPLETE_DOC, id: 'other-' + i, filename: 'other-' + i + '.pdf',
+        }))];
+        mockedApi.listDocuments.mockResolvedValue({ documents, total: documents.length, total_size_bytes: 6144, total_chunks: 18 });
+        useChatStore.setState({ draftDocumentIds: [COMPLETE_DOC.id] });
+        const { container } = render(<DocumentLibrary />);
+
+        const filter = await screen.findByRole('searchbox', { name: 'Filter documents' });
+        const heading = screen.getByRole('heading', { name: 'For your next new chat' });
+        expect(container.querySelector('.doc-target')).toBeNull();
+        fireEvent.change(filter, { target: { value: 'other' } });
+        expect(heading).not.toBeVisible();
+        expect(container.querySelector('.doc-target')).toBeNull();
+        fireEvent.change(filter, { target: { value: '' } });
+        expect(heading).toBeVisible();
+        expect(useChatStore.getState().draftDocumentIds).toEqual([COMPLETE_DOC.id]);
+    });
+
     it('holds a newly indexed document for the next chat instead of dropping it', async () => {
         mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
         mockedApi.uploadDocumentByPath.mockResolvedValue(COMPLETE_DOC);

@@ -3682,7 +3682,6 @@ export const enMessages = {
     'settings.memory.summarizeHint': 'When a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them, so it can still answer about the start of the chat. Your messages stay saved either way.',
     'settings.memory.summarizeLocked': 'Controlled by GAIA_HISTORY_COMPACTION — unset that environment variable to change this here.',
     'settings.browser.lede': 'Manage imported browser logins, history, and saved data for GAIA Browser.',
-    'settings.browser.desktopOnly': 'GAIA Browser is only available in the desktop app.',
     'settings.browser.importTitle': 'Browser logins & history',
     'settings.browser.lastImportedFrom': 'Last imported from {profile} on {when}',
     'settings.browser.lastImported': 'Last imported on {when}',

@@ -10,13 +10,13 @@ import { SEARCH_ENTRIES, fold, searchSettings, type SearchEntry } from '../setti
 import { LOCALES, translate, type MessageKey } from '../../../i18n/registry';
 import { useDeviceStore } from '../../../stores/deviceStore';
 
-type Win = { gaiaAPI?: unknown; gaiaUpdater?: unknown };
+type Win = { gaiaAPI?: unknown; gaiaUpdater?: unknown; gaiaBrowserPane?: unknown };
 const win = window as unknown as Win;
 const asDesktopApp = () => { win.gaiaAPI = { tray: {} }; win.gaiaUpdater = {}; };
 /** The desktop app on a PC with device pairing on: every setting shows. */
-const everythingShown = () => { asDesktopApp(); useDeviceStore.setState({ available: true }); };
+const everythingShown = () => { asDesktopApp(); win.gaiaBrowserPane = {}; useDeviceStore.setState({ available: true }); };
 
-afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; useDeviceStore.setState({ available: null }); });
+afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; delete win.gaiaBrowserPane; useDeviceStore.setState({ available: null }); });
 
 const labels = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.label);
 const sections = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.section);
@@ -276,6 +276,17 @@ describe('settings this install does not have', () => {
         }
         expect(labels('autostart')).toEqual([]);
         expect(labels('check for updates')).toEqual([]);
+    });
+
+    it.each(CODES)('finds Browser only with the browser pane, including a cached search (%s)', (locale) => {
+        const query = translate(locale, 'settings.section.browser');
+        expect(sections(query, locale)).not.toContain('browser');
+        asDesktopApp();
+        expect(sections(query, locale)).not.toContain('browser');
+        win.gaiaBrowserPane = {};
+        expect(sections(query, locale)).toContain('browser');
+        delete win.gaiaBrowserPane;
+        expect(sections(query, locale)).not.toContain('browser');
     });
 
     it('find Phones and tablets only on a PC with device pairing on', () => {

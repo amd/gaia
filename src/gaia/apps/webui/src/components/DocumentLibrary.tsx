@@ -1009,7 +1009,7 @@ export function DocumentLibrary() {
                                 </select>
                             </label>
                         </div>
-                    ) : !hereDocs.some(matchesFilter) && (
+                    ) : hereDocs.length === 0 && (
                         <div className="doc-target">{t('docs.group.next')}</div>
                     )}
 

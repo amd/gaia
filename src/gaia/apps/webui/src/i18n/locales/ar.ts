@@ -3680,7 +3680,6 @@ const messages: Messages = {
     'settings.memory.summarizeHint': 'عندما تتجاوز المحادثة ما يستطيع النموذج قراءته دفعة واحدة، يختصر GAIA أقدم رسائلها في ملاحظة قصيرة بدلًا من حذفها، فيظل قادرًا على الإجابة عن بداية المحادثة. تبقى رسائلك محفوظة في الحالتين.',
     'settings.memory.summarizeLocked': 'يتحكم فيه GAIA_HISTORY_COMPACTION — أزل متغير البيئة هذا لتغييره هنا.',
     'settings.browser.lede': 'إدارة تسجيلات الدخول المستوردة والسجل والبيانات المحفوظة لـ ⁦GAIA Browser⁩.',
-    'settings.browser.desktopOnly': 'يتوفر ⁦GAIA Browser⁩ في تطبيق سطح المكتب فقط.',
     'settings.browser.importTitle': 'تسجيلات دخول المتصفح والسجل',
     'settings.browser.lastImportedFrom': 'آخر استيراد من {profile} في {when}',
     'settings.browser.lastImported': 'آخر استيراد في {when}',

@@ -115,6 +115,31 @@ describe('ModelServerPanel', () => {
         expect(screen.getByText(/NPU models run on FastFlowLM/)).toBeInTheDocument();
     });
 
+    it('offers a Metal-only server’s backend only after opting into experimental backends', async () => {
+        const metalOnly = { available_backends: [], default_backend: 'metal', chat_model: null };
+        mockedApi.getModelServer.mockResolvedValue(info(metalOnly));
+        mockedApi.setExperimentalBackends.mockResolvedValue(info({
+            ...metalOnly, experimental_backends: true,
+            available_backends: [{ name: 'metal', state: 'installed', tested: false }],
+        }));
+        render(<ModelServerPanel />);
+
+        const toggle = await screen.findByRole('switch', { name: 'Experimental backends' });
+        expect(screen.queryByRole('radiogroup')).toBeNull();
+        fireEvent.click(toggle);
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+        expect(await screen.findByRole('radio', { name: /Metal/ })).toHaveTextContent('Untested backend');
+    });
+
+    it('keeps a saved backend visible even when none are offered', async () => {
+        mockedApi.getModelServer.mockResolvedValue(info({
+            available_backends: [], preferred_backend: 'metal', preferred_backend_tested: false,
+        }));
+        render(<ModelServerPanel />);
+
+        expect(await screen.findByRole('radio', { name: /Metal/ })).toHaveAttribute('aria-checked', 'true');
+    });
+
     it('keeps an untested backend saved earlier visible, so it can be switched to Vulkan', async () => {
         mockedApi.getModelServer.mockResolvedValue(info({ preferred_backend: 'rocm' }));
         mockedApi.setModelServerBackend.mockResolvedValue(info({ preferred_backend: 'vulkan' }));

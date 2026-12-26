@@ -3749,7 +3749,7 @@ constexpr SectionEntry kSections[] = {
          "| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n"
          "|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n"
          "|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n"
-         "|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n"
+         "|  | **Browser** (desktop app) | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n"
          "| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n"
          "|  | **Messaging** | Discord | Discord |\n"
          "|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
@@ -4012,7 +4012,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 The model server \342\200\272 Which server and which GPU backend",
-     "Open **Settings \342\206\222 Advanced** to check which server is running, see what each loaded model runs on or switch servers. The **llama.cpp backend for chat models** selector appears when Lemonade offers a backend or you have a saved choice.",
+     "Open **Settings \342\206\222 Advanced** to check which server is running, see what each loaded model runs on or switch servers. The **llama.cpp backend for chat models** selector appears when Lemonade can run **Vulkan**, when you have a saved choice or when **Experimental backends** adds another option.",
      "",
      "settings.advanced"},
     {"agent_ui",
@@ -4031,7 +4031,7 @@ constexpr SectionEntry kSections[] = {
          "  transcription, vision, reranking, image or 3D), labelled by its type, with\n"
          "  its name, backend and context window.\n"
          "\n"
-         "*llama.cpp backend for chat models* offers only the backends GAIA has tested:\n"
+         "By default, **llama.cpp backend for chat models** offers one tested option on supported systems,\n"
          "**Vulkan** for the GPU. A chat model on a Ryzen AI NPU runs on FastFlowLM\n"
          "instead; choose one with **Change model**, or under **Backend** when you\n"
          "Customize setup. A different backend saved earlier still loads and shows here,\n"
@@ -4042,8 +4042,8 @@ constexpr SectionEntry kSections[] = {
      "settings.advanced"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 The model server \342\200\272 Which server and which GPU backend \342\200\272 Which server and which GPU backend, in full",
-     "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
-         "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
+     "**Experimental backends** is off by default. Turned on (GAIA asks first),\n"
+         "the list also offers the backends GAIA hasn't tested, such as Metal, ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
          "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a\n"
          "backend or model you already chose keeps working. See\n"

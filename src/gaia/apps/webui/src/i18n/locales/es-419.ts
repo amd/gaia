@@ -3626,7 +3626,6 @@ const messages: Messages = {
     'settings.memory.summarizeHint': 'Cuando un chat supera lo que el modelo puede leer de una vez, GAIA condensa sus mensajes más antiguos en una nota breve en lugar de descartarlos, para que pueda seguir respondiendo sobre el inicio del chat. Tus mensajes quedan guardados en cualquier caso.',
     'settings.memory.summarizeLocked': 'Controlado por GAIA_HISTORY_COMPACTION: quita esa variable de entorno para cambiarlo aquí.',
     'settings.browser.lede': 'Administra los inicios de sesión importados, el historial y los datos guardados para GAIA Browser.',
-    'settings.browser.desktopOnly': 'GAIA Browser solo está disponible en la aplicación de escritorio.',
     'settings.browser.importTitle': 'Inicios de sesión e historial del navegador',
     'settings.browser.lastImportedFrom': 'Última importación desde {profile} el {when}',
     'settings.browser.lastImported': 'Última importación el {when}',

@@ -5,6 +5,7 @@ import { useEffect, useId, type ComponentType } from 'react';
 import { create } from 'zustand';
 import { Brain, Clock, FileText, Settings, type LucideIcon } from 'lucide-react';
 import * as memoryApi from '../../services/memoryApi';
+import { browserPaneApi } from '../../stores/browserPaneStore';
 import { useChatStore } from '../../stores/chatStore';
 import { useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import type { ThemePreference } from '../../utils/theme';
@@ -275,7 +276,10 @@ export function AppHelpCard({ data }: { data: unknown }) {
     }
     const controls: AppControlId[] = [];
     const opens: string[] = [];
-    for (const item of data.items) {
+    // A valid card from a desktop chat may have no actions on the web.
+    const items = browserPaneApi() ? data.items : data.items.filter((item) => !('open' in item && item.open === 'settings.browser'));
+    if (items.length === 0) return null;
+    for (const item of items) {
         if ('setting' in item) {
             if (isAppControlId(item.setting) && !controls.includes(item.setting)) controls.push(item.setting);
         } else if (placeFor(item.open) && !opens.includes(item.open)) {

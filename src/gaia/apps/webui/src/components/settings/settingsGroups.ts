@@ -11,7 +11,7 @@ export type SettingsGroupId =
     | 'general' | 'models' | 'abilities' | 'connectors' | 'memory' | 'notifications' | 'safety' | 'advanced';
 
 /** What a row needs before its setting exists on this PC. */
-export type RowNeed = 'devices' | 'gpuMemory';
+export type RowNeed = 'devices' | 'gpuMemory' | 'browser';
 
 export interface SettingsLink {
     label: MessageKey;
@@ -95,7 +95,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
                     { label: 'settings.section.skills', hint: 'settings.group.skillsHint', section: 'skills' },
                     { label: 'settings.section.automations', hint: 'settings.group.automationsHint', section: 'automations' },
                     { label: 'settings.memory.summarize', hint: 'settings.group.summarizeHint', section: 'memory', target: '#chat-summary-title' },
-                    { label: 'settings.section.browser', hint: 'settings.group.browserHint', section: 'browser' },
+                    { label: 'settings.section.browser', hint: 'settings.group.browserHint', section: 'browser', needs: 'browser' },
                     { label: 'settings.section.agent', hint: 'settings.group.agentHint', section: 'agent' },
                 ],
             },

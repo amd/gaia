@@ -107,11 +107,9 @@ afterEach(() => {
 });
 
 describe('BrowserSettings', () => {
-    it('shows a desktop-only notice when window.gaiaBrowserPane is unavailable', () => {
-        render(<BrowserSettings />);
-        expect(screen.getByRole('heading', { name: 'Browser' })).toBeInTheDocument();
-        expect(screen.getByText('GAIA Browser is only available in the desktop app.')).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Clear browsing data/ })).toBeNull();
+    it('renders nothing without the desktop browser pane', () => {
+        const { container } = render(<BrowserSettings />);
+        expect(container).toBeEmptyDOMElement();
     });
 
     it('shows the not-imported state and Import from browser button before first import', async () => {
