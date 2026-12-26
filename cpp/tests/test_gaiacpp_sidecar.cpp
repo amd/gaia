@@ -6421,6 +6421,26 @@ TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
     }
 }
 
+TEST_F(GaiacppSidecar, AnUnattendedRefusalNamesWhatWasRefused) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const std::string surface : {"cli", "agent_ui", ""}) {
+        SCOPED_TRACE(surface);
+        const std::string id = "refused-" + (surface.empty() ? std::string("none") : surface);
+        mock().pushResponse(toolReply("bookmark", {{"action", "add"}, {"path", work_.string()}}));
+        json extra = {{"session_id", id},
+                      {"can_answer_questions", false},
+                      {"allowed_paths", json::array({work_.string()})}};
+        if (!surface.empty()) extra["surface"] = surface;
+        Turn t(port_, queryBody("run-" + id, "bookmark it", extra));
+        ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+        const auto final = t.waitType("final");
+        ASSERT_TRUE(final) << t.describe();
+        const std::string answer = (*final)["answer"].get<std::string>();
+        EXPECT_NE(answer.find("bookmark"), std::string::npos) << answer;
+        EXPECT_EQ(answer.find("install"), std::string::npos) << answer;
+        EXPECT_EQ(answer.find("--dangerously-skip-permissions"), std::string::npos) << answer;
+    }
+}
 
 TEST_F(GaiacppSidecar, AFailedUndoRecordKeepsTheAnswer) {
     const fs::path target = work_ / "kept.txt";

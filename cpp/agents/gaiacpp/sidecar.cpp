@@ -179,6 +179,7 @@ struct Run {
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
     std::string refusedBinary;   // the program, when that tool was an install
+    bool refusedNeedsPerson = false;  // no switch could have answered it
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
@@ -1361,6 +1362,7 @@ private:
             // Parking here would wait on a card nobody will ever see: end the turn instead.
             if (run->refusedAction.empty()) {
                 run->refusedAction = shownCall.tool;
+                run->refusedNeedsPerson = personal;
                 if (tool == "install_cli" && args.is_object()) run->refusedBinary = args.value("binary", "");
             }
             run->cancel();
@@ -1943,7 +1945,7 @@ private:
         if (changesLearnedSkills(run.refusedAction)) {
             answer = "I stopped before changing what GAIA learned about a skill: that needs a person's "
                      "approval, and nobody can be asked in this run. Ask for it in a chat, where you can approve it.";
-        } else if (needsPersonToApprove(run.refusedAction)) {
+        } else if (run.refusedAction == "install_cli") {
             // No flag stands in for a person on an install, so none is offered; worded as the -p pre-check.
             const std::string program = run.refusedBinary.empty() ? "it" : "'" + run.refusedBinary + "'";
             const std::string command = cliInstallCommand(run.refusedBinary, realCliSetupHost().platform);
@@ -1951,6 +1953,10 @@ private:
                      ": installing software needs a person's approval, and nobody can be asked in this run. "
                      "Ask for it in a chat where you can approve it" +
                      (command.empty() ? ", or install it yourself." : ", or install it yourself: " + command);
+        } else if (run.refusedNeedsPerson && run.surface != "agent_ui") {
+            answer = "I stopped before running '" + run.refusedAction +
+                     "': that needs a person's approval, and nobody can be asked in this run. "
+                     "Ask for it in a chat, where you can approve it.";
         } else if (run.surface == "cli") {
             // Worded as the Python agent words it: gaia -p passes these flags to either.
             const std::string remedy =
