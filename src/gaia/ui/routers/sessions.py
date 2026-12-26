@@ -63,6 +63,7 @@ from ..security import (
     audit_approval,
     flagship_only,
     from_local_pc,
+    open_to_devices,
 )
 from ..utils import (
     UPLOAD_LINK_RE,
@@ -297,7 +298,11 @@ def _reject_unknown_agent_type(agent_type: str | None) -> None:
 SQLITE_INT_MAX = 2**63 - 1
 
 
-@router.get("/api/sessions", response_model=SessionListResponse)
+@router.get(
+    "/api/sessions",
+    response_model=SessionListResponse,
+    dependencies=[Depends(open_to_devices)],
+)
 async def list_sessions(
     limit: int = 50,
     offset: int = Query(0, le=SQLITE_INT_MAX),
@@ -314,7 +319,11 @@ async def list_sessions(
     )
 
 
-@router.post("/api/sessions", response_model=SessionResponse)
+@router.post(
+    "/api/sessions",
+    response_model=SessionResponse,
+    dependencies=[Depends(open_to_devices)],
+)
 async def create_session(
     request: CreateSessionRequest,
     http_request: Request,
@@ -409,7 +418,7 @@ async def _note_device_grants(
     )
 
 
-@router.get("/api/sessions/events")
+@router.get("/api/sessions/events", dependencies=[Depends(open_to_devices)])
 async def session_events(request: Request):
     """SSE stream for system-level session events (activation etc.).
 
@@ -481,7 +490,11 @@ async def activate_session(session_id: str, db: ChatDatabase = Depends(get_db)):
     return {"activated": True, "session_id": session_id}
 
 
-@router.get("/api/sessions/{session_id}", response_model=SessionResponse)
+@router.get(
+    "/api/sessions/{session_id}",
+    response_model=SessionResponse,
+    dependencies=[Depends(open_to_devices)],
+)
 async def get_session(session_id: str, db: ChatDatabase = Depends(get_db)):
     """Get session details."""
     session = db.get_session(session_id)
@@ -773,7 +786,11 @@ async def mark_session_read(session_id: str, db: ChatDatabase = Depends(get_db))
 # ── Messages ─────────────────────────────────────────────────────────────────
 
 
-@router.get("/api/sessions/{session_id}/messages", response_model=MessageListResponse)
+@router.get(
+    "/api/sessions/{session_id}/messages",
+    response_model=MessageListResponse,
+    dependencies=[Depends(open_to_devices)],
+)
 async def get_messages(
     session_id: str,
     limit: int = 100,

@@ -42,6 +42,7 @@ export interface ApiSchemas {
   AutomationList: AutomationList;
   AutomationOrigin: AutomationOrigin;
   AutomationRow: AutomationRow;
+  AwayRouteStatus: AwayRouteStatus;
   BackendOption: BackendOption;
   Body_upload_document_blob_api_documents_upload_post: BodyUploadDocumentBlobApiDocumentsUploadPost;
   Body_upload_file_api_files_upload_post: BodyUploadFileApiFilesUploadPost;
@@ -97,9 +98,14 @@ export interface ApiSchemas {
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
   DeliveryMarked: DeliveryMarked;
   DeviceAccessStatus: DeviceAccessStatus;
+  DeviceChange: DeviceChange;
+  DeviceChangeList: DeviceChangeList;
+  DeviceOrigin: DeviceOrigin;
   DevicePairRequest: DevicePairRequest;
   DevicePairResponse: DevicePairResponse;
   DevicePairingOffer: DevicePairingOffer;
+  DeviceRemoved: DeviceRemoved;
+  DeviceRoutes: DeviceRoutes;
   DeviceUsage: DeviceUsage;
   DiscordConnectRequest: DiscordConnectRequest;
   DiscordConnectResponse: DiscordConnectResponse;
@@ -885,6 +891,15 @@ export interface AutomationOrigin {
   name: string;
 }
 /**
+ * An away route as the PC sees it: on or off, and why it failed.
+ */
+export interface AwayRouteStatus {
+  error_code?: string | null;
+  kind: "tailnet";
+  on: boolean;
+  origin?: string | null;
+}
+/**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.
  */
 export interface BackendOption {
@@ -1551,7 +1566,7 @@ export interface DeliveryMarked {
  * What the PC shows about access from the home network. Carries no secret.
  */
 export interface DeviceAccessStatus {
-  error_code?: ("port_in_use" | "unsafe_folder" | "certificate" | "start_failed") | null;
+  error_code?: ("port_in_use" | "unsafe_folder" | "certificate" | "no_home_network" | "start_failed") | null;
   error_detail?: string | null;
   failed_redemptions?: FailedRedemption[];
   idle_expiry_days: number;
@@ -1560,6 +1575,8 @@ export interface DeviceAccessStatus {
   pairing_open: boolean;
   pending_expiry_minutes: number;
   port: number;
+  routes?: AwayRouteStatus[];
+  waiting_for_home?: boolean;
 }
 /**
  * A pairing attempt that failed, and why; the device saw one refusal.
@@ -1568,6 +1585,31 @@ export interface FailedRedemption {
   address: string;
   at: string;
   reason: "expired" | "used" | "wrong" | "closed" | "rate_limited";
+}
+/**
+ * One change a paired device made on the PC; ``params`` never hold a secret.
+ */
+export interface DeviceChange {
+  at: string;
+  id: string;
+  kind: string;
+  params: {
+    [k: string]: string | number | boolean | null | undefined;
+  };
+}
+/**
+ * A device's changes, newest first, and how many it has on record.
+ */
+export interface DeviceChangeList {
+  changes: DeviceChange[];
+  total: number;
+}
+/**
+ * One origin a paired device may reach this PC at.
+ */
+export interface DeviceOrigin {
+  kind: "home" | "tailnet";
+  origin: string;
 }
 /**
  * A device redeeming the invitation it scanned.
@@ -1623,6 +1665,18 @@ export interface DevicePairingOffer {
    * Format version
    */
   v: number;
+}
+/**
+ * A device the PC unpaired: how many of its changes stay on the PC.
+ */
+export interface DeviceRemoved {
+  changes_count: number;
+}
+/**
+ * Every origin a paired device may reach this PC at now.
+ */
+export interface DeviceRoutes {
+  origins: DeviceOrigin[];
 }
 export interface DeviceUsage {
   /**
@@ -3229,6 +3283,7 @@ export interface OutputItem {
  * A paired device, as the PC lists it. Never carries a token or its hash.
  */
 export interface PairedDevice {
+  changes_count?: number;
   created_at: string;
   expires_at?: string | null;
   id: string;
