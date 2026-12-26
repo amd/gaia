@@ -20,6 +20,8 @@ import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, agentRow, expect
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import * as R from './reading-scenes';
 import { SETTINGS_GROUPS, groupOf, hasOwnPage } from '../src/components/settings/settingsGroups';
+// Expected text is computed in the test process, outside the app's locale loader.
+import '../src/i18n/allLocales';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 import type { SettingsSection } from '../src/stores/chatStore';
 
@@ -92,6 +94,8 @@ async function open(page: Page, hash = '', locale = 'ar', before?: (page: Page) 
     await useLocale(page, locale);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto(`/${hash}`);
+    // Keyboard shortcuts need the app to mount after the language chunk arrives.
+    await page.locator('#root > *').first().waitFor();
     await page.evaluate(() => document.fonts.ready);
 }
 
