@@ -72,7 +72,14 @@ TEST_F(CpuMatrices, EveryHalfPrecisionMatrixIsNamedOncePerKind) {
 
 TEST_F(CpuMatrices, ALayerStoredSmallerStaysOnTheGpu) {
     const auto file = write("m.gguf", gguf({{"blk.0.attn_q.weight", {2048, 64}, kF16}, {"blk.1.attn_q.weight", {2048, 64}, kQ4}}));
-    EXPECT_EQ(cpuPlacements({file}), std::vector<std::string>{"blk.0.attn_q.weight=CPU"});
+    EXPECT_EQ(cpuPlacements({file}), std::vector<std::string>{"^blk.0.attn_q.weight=CPU"});
+}
+
+TEST_F(CpuMatrices, AnOutputMatrixDoesNotTakeEveryLayersOutputAlong) {
+    const auto file = write("m.gguf", gguf({{"output.weight", {4096, 2048}, kF16}, {"blk.0.attn_output.weight", {2048, 2048}, kQ4}}));
+    const auto placed = cpuPlacements({file});
+    EXPECT_EQ(placed, std::vector<std::string>{"^output.weight=CPU"});
+    EXPECT_EQ(withoutCpuMatrices(withCpuMatrices("--parallel 3", placed)), "--parallel 3");
 }
 
 TEST_F(CpuMatrices, AModelThatIsAllHalfPrecisionStaysOnTheGpu) {

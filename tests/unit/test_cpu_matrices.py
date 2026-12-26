@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """AMD's Windows Vulkan driver never gets the matrices it can crash on."""
 
+import re
 import struct
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ from gaia.llm.lemonade_client import (
     CHAT_LLAMACPP_ARGS,
     COMPACT_LLAMACPP_ARGS,
     LemonadeClient,
+    LemonadeClientError,
     users_llamacpp_args,
     with_gpu_token_embd,
     without_gpu_token_embd,
@@ -26,6 +28,7 @@ from gaia.llm.lemonade_client import (
 
 F32, F16, Q4, BF16 = 0, 1, 12, 30
 MODEL = "user.Anything-GGUF"
+HALF = [("blk.0.helper.weight", (2048, 128), BF16)]
 AMD = {"amd_igpu": {"name": "AMD Radeon 8060S", "available": True}}
 NVIDIA = {"nvidia_gpu": [{"name": "RTX", "available": True}]}
 
@@ -53,9 +56,7 @@ def hub(tmp_path):
     folder.mkdir(parents=True)
     (folder / "mmproj-F16.gguf").write_bytes(b"x")
     (folder / "Repo-Q8_0.gguf").write_bytes(b"x")
-    (folder / "Repo-Q4_K_M.gguf").write_bytes(
-        _gguf([("blk.0.helper.weight", (2048, 128), BF16)])
-    )
+    (folder / "Repo-Q4_K_M.gguf").write_bytes(_gguf(HALF))
     return tmp_path
 
 
@@ -87,7 +88,25 @@ def test_a_layer_stored_smaller_stays_on_the_gpu(tmp_path):
             ]
         )
     )
-    assert cpu_placements([path]) == ["blk.0.attn_q.weight=CPU"]
+    assert cpu_placements([path]) == ["^blk.0.attn_q.weight=CPU"]
+
+
+def test_an_output_matrix_does_not_take_every_layers_output_along(tmp_path):
+    path = tmp_path / "m.gguf"
+    path.write_bytes(
+        _gguf(
+            [
+                ("output.weight", (4096, 2048), F16),
+                ("blk.0.attn_output.weight", (2048, 2048), Q4),
+            ]
+        )
+    )
+    (placed,) = cpu_placements([path])
+    pattern = placed.removesuffix("=CPU")
+    assert re.search(pattern, "output.weight")
+    assert not re.search(pattern, "blk.0.attn_output.weight")
+    sent = with_cpu_matrices(CHAT_LLAMACPP_ARGS, [placed])
+    assert users_llamacpp_args({"recipe_options": {"llamacpp_args": sent}}) is None
 
 
 def test_a_model_that_is_all_half_precision_stays_on_the_gpu(tmp_path):
@@ -137,7 +156,14 @@ def _load(hub, **where):
 
 
 def _sent(
-    hub, *, backend="vulkan", devices=AMD, platform="win32", saved=None, own=True
+    hub,
+    *,
+    backend="vulkan",
+    devices=AMD,
+    platform="win32",
+    saved=None,
+    own=True,
+    download=None,
 ):
     client = LemonadeClient(verbose=False, base_url="http://localhost:13305/api/v1")
     entry = {
@@ -148,25 +174,36 @@ def _sent(
     }
     info = {
         "Physical Memory": "128 GB",
+        "model_storage": {"free_bytes": 1 << 40, "path": str(hub)},
         "devices": devices,
         "recipes": {"llamacpp": {"default_backend": backend}},
     }
     sent = {}
 
     def post(_url, data, *_a, **_k):
+        sent.clear()
         sent.update(data)
+        if download and not download.is_file():
+            raise LemonadeClientError(f"Model not found: {MODEL}")
         return {"status": "success"}
+
+    def pull(**_k):
+        download.write_bytes(_gguf(HALF))
+        yield {"event": "complete"}
 
     with (
         patch.object(client, "list_models", return_value={"data": [entry]}),
         patch.object(client, "get_system_info", return_value=info),
         patch.object(client, "is_users_server", return_value=not own),
         patch.object(client, "_check_free_memory"),
+        patch.object(client, "pull_model_stream", side_effect=pull),
         patch.object(client, "_post_load_with_transient_retry", side_effect=post),
         patch("gaia.llm.lemonade_embedded._models_dir", return_value=str(hub)),
         patch("gaia.llm.lemonade_client.sys.platform", platform),
     ):
-        client.load_model(MODEL, ctx_size=65536, auto_download=False)
+        client.load_model(
+            MODEL, ctx_size=65536, auto_download=bool(download), prompt=False
+        )
     return sent
 
 
@@ -214,6 +251,12 @@ def test_a_server_gaia_does_not_run_never_saves_them(hub, monkeypatch, named):
     sent = _sent(hub, own=named)
     assert "helper.weight=CPU" in sent["llamacpp_args"]
     assert "save_options" not in sent
+
+
+def test_a_model_downloaded_by_the_load_gets_them_too(hub):
+    model = hub / "models--Org--Repo-GGUF" / "snapshots" / "abc" / "Repo-Q4_K_M.gguf"
+    model.unlink()
+    assert "helper.weight=CPU" in _load(hub, download=model)
 
 
 def test_the_users_own_flags_are_left_alone(hub):

@@ -1559,6 +1559,14 @@ TEST(LemonadeClientLoadParity, KeepsHalfPrecisionMatricesOffAnAmdGpuUnderWindows
     EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",helper.weight=CPU");
     EXPECT_EQ(asGuest(), flags + " --override-tensor helper.weight=CPU") << "on a server someone else runs";
     EXPECT_FALSE(srv.loadBodies.back().contains("save_options")) << "for that load only";
+    {
+        testsupport::EnvGuard url{"LEMONADE_BASE_URL"};
+        url.set(srv.baseUrl());
+        EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",helper.weight=CPU");
+        EXPECT_FALSE(srv.loadBodies.back().contains("save_options")) << "LEMONADE_BASE_URL names someone's server";
+        sent("user.Plain", "vulkan", "amd_igpu");
+        EXPECT_TRUE(srv.loadBodies.back().value("save_options", false)) << "nothing was placed";
+    }
 #else
     EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables);
 #endif

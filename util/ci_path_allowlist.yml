@@ -19,6 +19,14 @@ dependencies:
       every import, which test_unit.yml's unit and import-every-module jobs
       catch; they trigger on all of src/**.
 
+  test_lemonade_server.yml:
+    conftest.py: &short_prompts >-
+      A scarce self-hosted Strix Halo runs this lane, and its one pytest file
+      uses these only to find the model folder and the server. test_unit.yml
+      runs them on every pull request that changes them.
+    tests/conftest.py: *short_prompts
+    src/gaia/llm/lemonade_embedded.py: *short_prompts
+
   test_agent_ui_setup_hw.yml:
     src/gaia/apps/webui/**: >-
       A real model download on a fresh Strix Halo, hours of a scarce

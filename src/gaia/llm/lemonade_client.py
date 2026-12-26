@@ -8147,6 +8147,19 @@ class LemonadeClient:
             )
             return []
 
+    def _keep_matrices_on_cpu(
+        self, request_data: Dict[str, Any], model_name: str, backend: Optional[str]
+    ) -> None:
+        """Add the CPU placement to a ``/load`` body, once however often it is asked."""
+        on_cpu = self._matrices_kept_on_cpu(model_name, backend)
+        if not on_cpu:
+            return
+        args = without_cpu_matrices(request_data["llamacpp_args"])
+        request_data["llamacpp_args"] = with_cpu_matrices(args, on_cpu)
+        if configured_lemonade_url():
+            # A server GAIA doesn't run gets them for this load only.
+            request_data.pop("save_options", None)
+
     def _post_embedder_load(
         self,
         url: str,
@@ -12149,6 +12162,7 @@ class LemonadeClient:
         # Only GAIA's own chat flag sets: embedders are tiny and never need
         # --override-tensor token_embd=Vulkan0 (which fails with unknown buffer
         # type when Vulkan0 isn't exposed), and callers' explicit args stay as-is.
+        places_matrices = False
         if not users_args and gaia_chat_args:
             backend = request_data.get("llamacpp_backend") or saved_backend
             if (
@@ -12158,18 +12172,20 @@ class LemonadeClient:
                 and self._token_tables_go_on_gpu(backend)
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
-            if backend is None or backend == "vulkan":
-                on_cpu = self._matrices_kept_on_cpu(model_name, backend)
-                llamacpp_args = with_cpu_matrices(llamacpp_args, on_cpu)
-                if on_cpu and configured_lemonade_url():
-                    # A server GAIA doesn't run gets them for this load only.
-                    save_options = False
+            places_matrices = backend is None or backend == "vulkan"
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args
         if ctx_size is not None:
             request_data["ctx_size"] = ctx_size
         if save_options:
             request_data["save_options"] = save_options
+
+        def place_matrices() -> None:
+            # Asked again after a download: only then is there a file to read.
+            if places_matrices:
+                self._keep_matrices_on_cpu(request_data, model_name, backend)
+
+        place_matrices()
         url = f"{self.base_url}/load"
 
         crash_key = _crashed_load_key(self.base_url, request_data, users_args)
@@ -12237,6 +12253,7 @@ class LemonadeClient:
                 try:
                     # First attempt: resume download
                     if self._consume_pull_stream(model_name, "resume"):
+                        place_matrices()
                         # Retry loading
                         response = self._post_load_with_transient_retry(
                             url, request_data, timeout, model_name, load_retries
@@ -12293,6 +12310,7 @@ class LemonadeClient:
                             f"{_emoji('📥', '[FRESH]')} Starting fresh download..."
                         )
                         if self._consume_pull_stream(model_name, "fresh download"):
+                            place_matrices()
                             # Retry loading
                             response = self._post_load_with_transient_retry(
                                 url, request_data, timeout, model_name, load_retries
@@ -12469,6 +12487,7 @@ class LemonadeClient:
                         )
 
                 if download_complete:
+                    place_matrices()
                     # Retry loading after successful download
                     self.log.info(
                         f"{_emoji('🔄', '[RETRY]')} Retrying model load: {model_name}"

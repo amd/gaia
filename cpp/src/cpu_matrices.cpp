@@ -71,10 +71,6 @@ fs::path hubFolder(const std::string& modelsDir) {
     return fs::u8path(paths::homeDir()) / ".cache" / "huggingface" / "hub";
 }
 
-bool endsWith(const std::string& s, const std::string& end) {
-    return s.size() >= end.size() && s.compare(s.size() - end.size(), end.size(), end) == 0;
-}
-
 // "blk.12.ssm_alpha.weight" -> "ssm_alpha.weight": every layer has its own copy.
 std::string withoutLayer(const std::string& name) {
     if (name.rfind("blk.", 0) != 0) return name;
@@ -119,7 +115,7 @@ std::map<std::string, std::uint64_t> tensorSizes(const fs::path& gguf) {
 
 std::vector<fs::path> modelFiles(const std::string& checkpoint, const std::string& modelsDir) {
     std::error_code ec;
-    if (endsWith(detail::lowerAscii(checkpoint), ".gguf") && fs::is_regular_file(fs::u8path(checkpoint), ec)) {
+    if (detail::endsWith(detail::lowerAscii(checkpoint), ".gguf") && fs::is_regular_file(fs::u8path(checkpoint), ec)) {
         return {fs::u8path(checkpoint)};
     }
     const size_t colon = checkpoint.find(':');
@@ -132,7 +128,7 @@ std::vector<fs::path> modelFiles(const std::string& checkpoint, const std::strin
     for (fs::recursive_directory_iterator it(snapshots, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = detail::lowerAscii(it->path().filename().u8string());
         const std::string inside = detail::lowerAscii(it->path().lexically_relative(snapshots).generic_u8string());
-        if (endsWith(name, ".gguf") && name.rfind("mmproj", 0) != 0 && inside.find(wanted) != std::string::npos) {
+        if (detail::endsWith(name, ".gguf") && name.rfind("mmproj", 0) != 0 && inside.find(wanted) != std::string::npos) {
             files.push_back(it->path());
         }
     }
@@ -147,13 +143,14 @@ std::vector<std::string> cpuPlacements(const std::vector<fs::path>& files) {
     std::set<std::string> names;
     for (const auto& [name, bytes] : sizes) {
         total += bytes;
-        if (bytes == 0 || !endsWith(name, ".weight")) continue;
-        // Every layer has its own copy; llama.cpp matches any part of a name.
+        if (bytes == 0 || !detail::endsWith(name, ".weight")) continue;
+        // Every layer has its own copy; llama.cpp matches any part of a name, so a name of its
+        // own is tied to its start ("output" is in "attn_output" too).
         const std::string kind = withoutLayer(name);
         const bool alike = std::all_of(sizes.begin(), sizes.end(), [&](const auto& other) {
             return other.second > 0 || other.first.find(kind) == std::string::npos;
         });
-        names.insert((alike ? kind : name) + "=CPU");
+        names.insert((alike ? kind : "^" + name) + "=CPU");
     }
     if (total > kMaxCpuMatrixBytes) {
         std::cerr << "[Lemonade] The model's 16-bit matrices take " << (total >> 20) << " MB, so they stay on the GPU."
@@ -189,7 +186,7 @@ std::string withoutCpuMatrices(const std::string& args) {
             std::istringstream entries(word);
             std::string kept;
             for (std::string entry; std::getline(entries, entry, ',');) {
-                if (!endsWith(entry, ".weight=CPU")) kept += (kept.empty() ? "" : ",") + entry;
+                if (!detail::endsWith(entry, ".weight=CPU")) kept += (kept.empty() ? "" : ",") + entry;
             }
             if (kept.empty()) continue;
             word = "--override-tensor " + kept;

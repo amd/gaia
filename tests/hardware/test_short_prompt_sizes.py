@@ -27,7 +27,7 @@ SIZES = range(1, 45)
 
 def _loaded(client: LemonadeClient, model: str) -> dict:
     """Lemonade's entry for the running *model*: its address and flags."""
-    health = requests.get(f"{client.base_url}/health", timeout=30).json()
+    health = client.health_check()
     for entry in health.get("all_models_loaded") or []:
         if entry.get("model_name", "").removeprefix("user.") == model:
             return entry

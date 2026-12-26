@@ -20,6 +20,7 @@ on:
       - 'src/gaia/version.py'
       # What GAIA passes llama.cpp, and the short-prompt check on it.
       - 'src/gaia/llm/cpu_matrices.py'
+      - 'src/gaia/llm/lemonade_client.py'
       - 'tests/hardware/test_short_prompt_sizes.py'
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
@@ -38,6 +39,7 @@ on:
       - 'src/gaia/version.py'
       # What GAIA passes llama.cpp, and the short-prompt check on it.
       - 'src/gaia/llm/cpu_matrices.py'
+      - 'src/gaia/llm/lemonade_client.py'
       - 'tests/hardware/test_short_prompt_sizes.py'
   merge_group:
   workflow_dispatch:

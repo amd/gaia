@@ -235,24 +235,26 @@ bool fullModelServerOn(const json& cfg) {
     return true;
 }
 
+/// Whether LEMONADE_BASE_URL picks the server: set, not GAIA's own export, and not one the app ignores.
+bool envNamesServer(const json& cfg) {
+    const std::string embedded = detail::trim(setting(Setting::LemonadeEmbedded));
+    const std::string envUrl = embedded == "1" ? "" : detail::trim(setting(Setting::LemonadeBaseUrl));
+    if (envUrl.empty()) return false;
+    std::string ignored;
+    if (const auto ig = cfg.find("lemonade_env_url_ignored"); ig != cfg.end() && ig->is_string()) {
+        ignored = detail::trim(ig->get<std::string>());
+    }
+    const auto a = parseServerIdentity(envUrl);
+    const auto b = parseServerIdentity(ignored);
+    return !(a.valid && b.valid && a.scheme == b.scheme && a.host == b.host && a.port == b.port);
+}
+
 bool isUsersServerUrl(const std::string& baseUrl, const json& cfg) {
     const auto mode = cfg.find("lemonade_mode");
     if (mode == cfg.end() || !mode->is_string() || detail::lowerAscii(detail::trim(mode->get<std::string>())) != "external") {
         return false;
     }
-    // LEMONADE_BASE_URL overrides external mode unless it is GAIA's own export or ignored.
-    const std::string embedded = detail::trim(setting(Setting::LemonadeEmbedded));
-    const std::string envUrl = embedded == "1" ? "" : detail::trim(setting(Setting::LemonadeBaseUrl));
-    if (!envUrl.empty()) {
-        std::string ignored;
-        if (const auto ig = cfg.find("lemonade_env_url_ignored"); ig != cfg.end() && ig->is_string()) {
-            ignored = detail::trim(ig->get<std::string>());
-        }
-        const auto a = parseServerIdentity(envUrl);
-        const auto b = parseServerIdentity(ignored);
-        const bool sameIgnored = a.valid && b.valid && a.scheme == b.scheme && a.host == b.host && a.port == b.port;
-        if (!sameIgnored) return false;
-    }
+    if (envNamesServer(cfg)) return false;  // it overrides external mode
     const auto savedIt = cfg.find("lemonade_base_url");
     if (savedIt == cfg.end() || !savedIt->is_string()) return false;
     const ServerIdentity mine = parseServerIdentity(savedIt->get<std::string>());
@@ -1059,10 +1061,16 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     // and the model is not in CPU_TOKEN_EMBD_MODELS (matches Python _token_tables_go_on_gpu).
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
     const std::string configuredBackend = !chosenBackend.empty() ? chosenBackend : savedBackend;
-    if (gaiaChatArgs && savedUserArgs.empty() &&
+    const bool placeTables =
+        !isCpuTokenEmbdModel(modelName) && !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg);
+#ifdef _WIN32
+    constexpr bool kPlacesMatrices = true;
+#else
+    constexpr bool kPlacesMatrices = false;
+#endif
+    bool matricesPlaced = false;
+    if (gaiaChatArgs && savedUserArgs.empty() && (placeTables || kPlacesMatrices) &&
         (configuredBackend.empty() || configuredBackend == "vulkan") && isLocalServerUrl(baseUrl_)) {
-        const bool placeTables =
-            !isCpuTokenEmbdModel(modelName) && !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg);
         try {
             // Offline, Lemonade takes a minute to answer; the model loads fine without the facts.
             const json info = getHardwareInfo(kLoadHardwareWaitSec);
@@ -1084,7 +1092,9 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
                 }
 #ifdef _WIN32
                 if (devices && gpuCountInDevices(*devices, kAmdGpuKeys) > 0) {
-                    llamacppArgs = withCpuMatrices(llamacppArgs, matricesKeptOnCpu(modelName, checkpoint, gaiaCfg));
+                    const auto placements = matricesKeptOnCpu(modelName, checkpoint, gaiaCfg);
+                    llamacppArgs = withCpuMatrices(llamacppArgs, placements);
+                    matricesPlaced = !placements.empty();
                 }
 #endif
             }
@@ -1106,7 +1116,9 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     }
     const bool saveOptions =
         ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" && !usersServer_ &&
-        !isUsersServerUrl(baseUrl_, gaiaCfg);
+        !isUsersServerUrl(baseUrl_, gaiaCfg) &&
+        // A server GAIA doesn't run gets the matrices' placement for this load only.
+        !(matricesPlaced && envNamesServer(gaiaCfg));
     if (saveOptions) {
         payload["save_options"] = true;
     }

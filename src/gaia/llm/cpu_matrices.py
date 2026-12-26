@@ -32,7 +32,7 @@ _VALUE_BYTES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12
 #: Counts and lengths past these mean the file isn't what it says.
 _MAX_ITEMS, _MAX_TEXT = 1 << 20, 1 << 26
 
-_GAIA_CPU_PLACEMENT = r"[A-Za-z0-9_.]+\.weight=CPU"
+_GAIA_CPU_PLACEMENT = r"\^?[A-Za-z0-9_.]+\.weight=CPU"
 _PLACEMENT = re.compile(
     rf"(--override-tensor (?:token_embd=Vulkan0,)?){_GAIA_CPU_PLACEMENT}"
     rf"(?:,{_GAIA_CPU_PLACEMENT})*(?=\s|$)"
@@ -144,10 +144,11 @@ def cpu_placements(files: Iterable[Path]) -> List[str]:
     names = set()
     for name, size in sizes.items():
         if size and name.endswith(".weight"):
-            # Every layer has its own copy; llama.cpp matches any part of a name.
+            # Every layer has its own copy; llama.cpp matches any part of a name, so a
+            # name of its own is tied to its start ("output" is in "attn_output" too).
             kind = re.sub(r"^blk\.\d+\.", "", name)
             alike = all(size for other, size in sizes.items() if kind in other)
-            names.add(kind if alike else name)
+            names.add(kind if alike else f"^{name}")
     return sorted(f"{name}=CPU" for name in names)
 
 
