@@ -7492,7 +7492,11 @@ for (const locale of ['en', 'ar']) {
             await page.setViewportSize({ width, height: 900 });
             await page.emulateMedia({ colorScheme: 'dark' });
             await open(page, '', locale, (p) => withDevices(p, DEVICE_STATES.tailnetWaiting), 'dark');
-            await openDevices(page);
+            const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
+            if (await sidebar.isVisible()) await sidebar.click();
+            await page.getByRole('button', { name: /Settings|الإعدادات/ }).first().click();
+            await openSection(page.getByRole('dialog'), 'devices');
+            await expect(page.locator('.devices-pane')).toBeVisible();
             const note = page.locator('.devices-pane .settings-note[role="status"]');
             await expect(note).toBeVisible();
             await note.scrollIntoViewIfNeeded();
