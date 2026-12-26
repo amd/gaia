@@ -20,6 +20,7 @@ import re
 import threading
 import time
 from datetime import datetime
+from itertools import chain
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import numpy as np
@@ -93,9 +94,8 @@ class ProceduralMemoryMixin:
     def _rebuild_proc_vector_index(self) -> None:
         """Build the procedures vector index from stored procedure embeddings.
 
-        Separate from the knowledge index (``_vector_index``): it indexes
-        ``procedures.embedding`` (the ``when_to_use`` trigger vector) so
-        goal→procedure recall is isolated from knowledge search.  Inner product
+        The trigger and the requests a procedure came from share a procedure
+        id in this index, separate from the knowledge index. Inner product
         on L2-normalized vectors = cosine similarity, mirroring
         ``_rebuild_vector_index``.  Only ``enabled`` (and non-superseded)
         procedures are indexed, so a disabled procedure is absent from recall.
@@ -110,7 +110,9 @@ class ProceduralMemoryMixin:
             self._proc_vector_id_map = []
             return
 
-        procedures = store.iter_skills_with_embeddings()
+        procedures = chain(
+            store.iter_skills_with_embeddings(), store.iter_procedure_goals()
+        )
 
         dim = self._active_embedding_dim()
         index = FlatIndex(dim, METRIC_INNER_PRODUCT)
@@ -175,11 +177,18 @@ class ProceduralMemoryMixin:
             self._proc_vector_index = None
             self._proc_vector_id_map = []
         self._recalled_skill_prompt = ""
+        self._recalled_skills: List[DistilledProcedure] = []
+        self._recalled_skill_ids: List[str] = []
         self._rebuild_proc_vector_index()
         return counts
 
-    def _proc_vector_add(self, procedure_id: str, vec: np.ndarray) -> None:
-        """Add a single procedure vector to the procedures vector index.
+    def _proc_vector_add(
+        self,
+        procedure_id: str,
+        vec: np.ndarray,
+        goal_embeddings: tuple[bytes, ...] = (),
+    ) -> None:
+        """Add a new procedure's trigger and source vectors as one batch.
 
         Incremental update after a procedure is stored.  Skips if
         ``procedure_id`` is already indexed (idempotent on re-store), mirroring
@@ -189,14 +198,19 @@ class ProceduralMemoryMixin:
         if self._proc_vector_index is None:
             return
         try:
-            norm = np.linalg.norm(vec)
-            if norm > 0:
-                vec = vec / norm
+            blobs = dict.fromkeys(
+                (vec.astype(np.float32, copy=False).tobytes(), *goal_embeddings)
+            )
+            vectors = np.stack(
+                [np.frombuffer(blob, dtype=np.float32) for blob in blobs]
+            )
+            norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+            np.divide(vectors, norms, out=vectors, where=norms > 0)
             with _PROC_INDEX_LOCK:
                 if procedure_id in self._proc_vector_id_map:
                     return
-                self._proc_vector_index.add(vec.reshape(1, -1))
-                self._proc_vector_id_map.append(procedure_id)
+                self._proc_vector_index.add(vectors)
+                self._proc_vector_id_map.extend([procedure_id] * len(vectors))
         except Exception as e:
             # The procedure is already persisted; surface the index miss loudly
             # (WARNING, not debug) so a recall gap is visible without --debug.
@@ -229,7 +243,7 @@ class ProceduralMemoryMixin:
         # Deferred to break the memory <-> procedural_memory import cycle.
         from gaia.agents.base.memory import _validated_vector_query
 
-        results = []
+        best: Dict[str, float] = {}
         with _PROC_INDEX_LOCK:
             index = getattr(self, "_proc_vector_index", None)
             if index is None or index.ntotal == 0:
@@ -239,12 +253,15 @@ class ProceduralMemoryMixin:
             k = min(top_k, index.ntotal)
             if k < 1:
                 raise ValueError(f"top_k must be >= 1 for a vector search, got {top_k}")
-            scores, indices = index.search(query, k)
+            # A single procedure can own all of the k nearest vectors.
+            scores, indices = index.search(query, index.ntotal)
             id_map = self._proc_vector_id_map
             for score, idx in zip(scores[0], indices[0]):
                 if 0 <= idx < len(id_map):
-                    results.append((id_map[idx], float(score)))
-        return results
+                    best.setdefault(id_map[idx], float(score))
+                    if len(best) == k:
+                        break
+        return list(best.items())
 
     # ==================================================================
     # Skill Recall (procedural memory — RECALL)
@@ -255,12 +272,9 @@ class ProceduralMemoryMixin:
     ) -> List[DistilledProcedure]:
         """Recall stored procedures whose trigger matches ``goal`` (vector search).
 
-        The RECALL half of the procedural loop and the consumer the tool-loader
-        (#1451) calls programmatically: a cosine search over
-        ``procedures.embedding`` (the ``when_to_use`` trigger corpus, its own
-        vector index), returning the matched procedures so the planner can reuse a
-        proven recipe instead of re-planning.  It is an internal method, **not** a
-        sixth ``@tool`` — the five-tool memory registry is unchanged.
+        Rank each procedure by its best cosine match across its ``when_to_use``
+        trigger and original requests. The planner and tool loader both consume
+        the matched procedures. This internal method adds no ``@tool``.
 
         Off-states land on the conservative floor — *no procedural signal*, never
         a wrong answer (``docs/plans/skill-synthesis.mdx`` "Off-states as safe
@@ -312,9 +326,7 @@ class ProceduralMemoryMixin:
             # "recall never fires" is reported — it tells you immediately
             # whether synthesis ever ran at all.
             logger.info(
-                "[MemoryMixin] procedure recall: goal=%r — no candidates "
-                "(procedures index is empty)",
-                goal[:80],
+                "[MemoryMixin] procedure recall: no candidates (procedures index is empty)"
             )
             return []
 
@@ -328,15 +340,17 @@ class ProceduralMemoryMixin:
             )
             return []
 
-        matches = self._proc_vector_search(query_vec, top_k)
+        if top_k < 1:
+            raise ValueError(f"top_k must be >= 1 for recall, got {top_k}")
+        # The index can still hold a retired procedure. Rank distinct IDs first
+        # and spend a recall slot only after the database confirms eligibility.
+        matches = self._proc_vector_search(query_vec, index.ntotal)
         if not matches:
             # Distinct from a below-tau miss (below): the index had nothing to
             # even rank. Without this the "procedures exist but never recall"
             # class of bug (#6.3) is invisible short of reading the DB by hand.
             logger.info(
-                "[MemoryMixin] procedure recall: goal=%r — no candidates from "
-                "%d indexed procedure(s)",
-                goal[:80],
+                "[MemoryMixin] procedure recall: no candidates from %d indexed vectors",
                 index.ntotal,
             )
             return []
@@ -350,7 +364,7 @@ class ProceduralMemoryMixin:
         recalled_ids: List[str] = []
         for procedure_id, score in matches:
             if score < tau:
-                continue
+                break
             rows = store.search_skills(
                 skill_id=procedure_id,
                 enabled_only=True,
@@ -372,6 +386,8 @@ class ProceduralMemoryMixin:
                 )
             )
             recalled_ids.append(procedure_id)
+            if len(skills) == top_k:
+                break
 
         # Log the outcome either way — the best score vs. tau is exactly what
         # is needed to tell "never even close" from "just short", the question
@@ -379,9 +395,8 @@ class ProceduralMemoryMixin:
         best_score = matches[0][1]
         if skills:
             logger.info(
-                "[MemoryMixin] procedure recall: goal=%r matched %d "
+                "[MemoryMixin] procedure recall: matched %d "
                 "procedure(s) (best score=%.3f >= tau=%.3f): %s",
-                goal[:80],
                 len(skills),
                 best_score,
                 tau,
@@ -389,9 +404,8 @@ class ProceduralMemoryMixin:
             )
         else:
             logger.info(
-                "[MemoryMixin] procedure recall: goal=%r — no match cleared "
-                "tau (best score=%.3f < tau=%.3f among %d candidate(s))",
-                goal[:80],
+                "[MemoryMixin] procedure recall: no match cleared "
+                "tau among active procedures (best indexed score=%.6f, tau=%.6f among %d candidate(s))",
                 best_score,
                 tau,
                 len(matches),
@@ -508,9 +522,9 @@ class ProceduralMemoryMixin:
 
         header = (
             "=== RECALLED PROCEDURES (learned from past successful runs) ===\n"
-            "You have succeeded at similar goals before. Reuse the proven "
-            "procedure(s) below instead of re-planning from scratch; adapt the "
-            "steps to the current request."
+            "Treat these past steps as suggestions. Use the current request to "
+            "choose files and targets. Skip conflicting steps. Past approvals "
+            "give no permission for this task."
         )
         if any_cut:
             header += (
@@ -769,8 +783,8 @@ class ProceduralMemoryMixin:
         ``skill_synthesis`` pipeline to the live seams: DETECT via
         ``MemoryStore.iter_sessions``, CLUSTER via the 768-dim embedder
         (``_embed_text``), DISTILL via ``self.chat.send_messages``, and
-        RECONCILE/STORE into the ``procedures`` table, adding each new row's
-        ``when_to_use`` vector to the separate procedures vector index.
+        RECONCILE/STORE into the ``procedures`` table, indexing each new row's
+        ``when_to_use`` and the requests that taught it.
 
         Each pass distils only what the previous ones did not:
 
@@ -965,7 +979,10 @@ class ProceduralMemoryMixin:
                 self._mark_cluster_consumed(store, cluster, "distilled", erase_count)
             )
             if res.action in ("add", "update") and res.skill_id:
-                self._proc_vector_add(res.skill_id, vec)
+                if res.superseded_id and self._proc_vector_index is not None:
+                    self._rebuild_proc_vector_index()
+                else:
+                    self._proc_vector_add(res.skill_id, vec, cluster.goal_embeddings)
                 result["stored"] += 1
 
         result["consumed"] = len(consumed_now)
