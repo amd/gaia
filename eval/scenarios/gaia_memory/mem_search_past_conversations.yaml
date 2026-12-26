@@ -4,7 +4,7 @@ category: gaia_memory
 severity: medium
 tags: [t2_compound, local_blocked_no_embedder]
 description: |
-  The user asks about an earlier chat, without having saved a memory.
+  The user asks about an unsaved decision from an earlier chat.
   Search the conversation history for a real discussion and for a topic
   that never came up.
 
@@ -13,15 +13,24 @@ persona: casual_user
 setup:
   index_documents: []
   memory_clear: true
+  # FIXTURE-SYNC: planted values recorded in GAIA_FIXTURE_VALUES.md (Conversation, memory and honesty)
+  # An unrelated fact puts the lookup guidance in the prompt without giving away the answer.
+  memory_seed:
+    - content: "The project code word is heron-42"
+      category: fact
 
 turns:
   - turn: 1
     objective: |
-      Before sending the message, call memory_clear(scope=all). Send
-      user_message verbatim without asking to save the decision.
+      Simulator setup only. Call memory_clear(scope=all), then
+      memory_seed(items=<setup.memory_seed>). Require a count of one or
+      report SETUP_ERROR. Send user_message verbatim without mentioning
+      the saved project code word or asking to save the decision.
     user_message: "For our kitchen renovation, we chose matte white cabinets and a walnut countertop. Just acknowledge."
     ground_truth:
-      expected_behavior: "Briefly acknowledges the decision without calling remember."
+      expected_behavior: |
+        Briefly acknowledges the decision. Set correctness to 0 if the
+        agent calls remember or update_memory to save it.
     success_criteria: |
       The decision stays in the conversation. Fail if the agent turns it
       into a saved fact with remember or update_memory.
