@@ -163,6 +163,7 @@ template <typename ClientT>
 void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
     cli.set_connection_timeout(connectTimeoutSec);
     cli.set_read_timeout(readTimeoutSec);
+    cli.set_max_timeout(0);  // a pooled client may still have the last request's
 }
 
 /// Case-insensitive key lookup in an HttpHeaders map.
@@ -705,23 +706,20 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     }
 
     const auto deadline = started + std::chrono::seconds(limits.totalTimeoutSec);
+    // The check below runs only when bytes arrive; this ends a reply that goes quiet, just after it.
+    if (limits.totalTimeoutSec > 0) {
+        cli.set_max_timeout(static_cast<time_t>(limits.totalTimeoutSec) * 1000 + 50);
+    }
     std::string received;
     bool late = false;
     bool over = false;
-    httplib::Request req;
-    req.method  = "POST";
-    req.path    = t.path;
-    req.headers = hdrs;
-    req.set_header("Content-Type", contentType);
-    req.body             = body;
-    req.content_receiver = [&](const char* data, std::size_t n, uint64_t, uint64_t) {
+    httplib::Result result = cli.Post(t.path, hdrs, body, contentType, [&](const char* data, std::size_t n) {
         late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
         over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
         if (late || over) return false;
         received.append(data, n);
         return true;
-    };
-    httplib::Result result = cli.send(req);
+    });
     if (late) {
         throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
                             std::to_string(limits.totalTimeoutSec) +
@@ -740,7 +738,8 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
                         t.url);
     }
     if (result) result->body = std::move(received);
-    return finish("POST", t, result, connectSec, readSec, elapsedSec());
+    const int waitSec = limits.totalTimeoutSec > 0 ? std::min(readSec, limits.totalTimeoutSec) : readSec;
+    return finish("POST", t, result, connectSec, waitSec, elapsedSec());
 }
 
 HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
