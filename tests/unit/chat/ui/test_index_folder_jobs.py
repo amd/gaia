@@ -411,16 +411,18 @@ def _snapshot(db_path: str, to: str) -> None:
 
 
 class TestRestart:
-    def _killed_mid_folder(self, home, tmp_path, monkeypatch) -> tuple:
+    def _killed_mid_folder(self, home, tmp_path) -> tuple:
         """Add a three-file folder, then take the database as a kill at b.txt leaves it."""
         from gaia.ui.server import create_app
 
-        monkeypatch.setattr("gaia.ui.database.current_owner", lambda: _DEAD_OWNER)
         db_path, killed = str(tmp_path / "chat.db"), str(tmp_path / "killed.db")
         _files(home / "reports", ["a.txt", "b.txt", "c.txt"])
         gate = _Gate()
         gate.hold.set()
-        with patch("gaia.ui.server._index_document", gate):
+        with (
+            patch("gaia.ui.server._index_document", gate),
+            patch("gaia.ui.database.current_owner", lambda: _DEAD_OWNER),
+        ):
             with TestClient(create_app(db_path=db_path)) as client:
                 job_id = _start(client, home / "reports")["job_id"]
                 gate.released.add("a.txt")
@@ -428,7 +430,6 @@ class TestRestart:
                 # No shutdown hook runs in a kill: what is on disk is all there is.
                 _snapshot(db_path, killed)
                 gate.released.update({"b.txt", "c.txt"})
-        monkeypatch.undo()
         return killed, job_id
 
     def test_a_killed_server_leaves_every_unfinished_file_interrupted(
@@ -438,9 +439,8 @@ class TestRestart:
         from gaia.ui.restart_recovery import INTERRUPTED_INDEXING_ERROR
         from gaia.ui.server import create_app
 
-        killed, job_id = self._killed_mid_folder(home, tmp_path, monkeypatch)
+        killed, job_id = self._killed_mid_folder(home, tmp_path)
         monkeypatch.setattr(index_jobs, "_RUN", "later")
-        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
         with TestClient(create_app(db_path=killed)) as client:
             library = _library(client)
             assert library["a.txt"]["indexing_status"] == "complete"
@@ -518,11 +518,10 @@ class TestRestart:
 
 
 class TestOneRowPerFile:
-    def _killed_before_any_file(self, home, tmp_path, monkeypatch) -> str:
+    def _killed_before_any_file(self, home, tmp_path) -> str:
         """Add a folder of two files with the same bytes; take the database as a kill leaves it."""
         from gaia.ui.server import create_app
 
-        monkeypatch.setattr("gaia.ui.database.current_owner", lambda: _DEAD_OWNER)
         folder = home / "scans"
         folder.mkdir()
         for name in ("a.txt", "b.txt"):
@@ -530,20 +529,21 @@ class TestOneRowPerFile:
         db_path, killed = str(tmp_path / "chat.db"), str(tmp_path / "killed.db")
         gate = _Gate()
         gate.hold.set()
-        with patch("gaia.ui.server._index_document", gate):
+        with (
+            patch("gaia.ui.server._index_document", gate),
+            patch("gaia.ui.database.current_owner", lambda: _DEAD_OWNER),
+        ):
             with TestClient(create_app(db_path=db_path)) as client:
                 job_id = _start(client, folder)["job_id"]
                 _wait(client, job_id, lambda j: _states(j)["a.txt"] == "extracting")
                 _snapshot(db_path, killed)
                 gate.released.update({"a.txt", "b.txt"})
-        monkeypatch.undo()
-        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
         return killed
 
-    def test_retrying_both_copies_keeps_one_row(self, home, tmp_path, monkeypatch):
+    def test_retrying_both_copies_keeps_one_row(self, home, tmp_path):
         from gaia.ui.server import create_app
 
-        killed = self._killed_before_any_file(home, tmp_path, monkeypatch)
+        killed = self._killed_before_any_file(home, tmp_path)
         with TestClient(create_app(db_path=killed)) as client:
             rows = _library(client)
             with patch("gaia.ui.server._index_document", _Gate()):
@@ -556,12 +556,10 @@ class TestOneRowPerFile:
             assert set(library) == {"a.txt"}
             assert library["a.txt"]["indexing_status"] == "complete"
 
-    def test_adding_the_folder_again_adopts_its_interrupted_rows(
-        self, home, tmp_path, monkeypatch
-    ):
+    def test_adding_the_folder_again_adopts_its_interrupted_rows(self, home, tmp_path):
         from gaia.ui.server import create_app
 
-        killed = self._killed_before_any_file(home, tmp_path, monkeypatch)
+        killed = self._killed_before_any_file(home, tmp_path)
         with TestClient(create_app(db_path=killed)) as client:
             ids = {name: d["id"] for name, d in _library(client).items()}
             gate = _Gate()
