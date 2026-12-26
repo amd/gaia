@@ -167,6 +167,8 @@ describe("tabs", () => {
     const wc = viewOf(host, host.openTab("https://a.test/")).webContents;
     const url = "gaia-page://0123/todo.html";
     wc.emit("did-navigate", {}, url, 404);
+    wc.emit("page-title-updated", {}, url);
+    expect(last().tabs[1].title).toBe(url.split("/").pop());
     expect(last().tabs[1].notice).toEqual({ kind: "page-gone", url });
     wc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
     wc.emit("did-navigate", {}, url, 200);

@@ -2630,7 +2630,8 @@ class PaneHost {
       this.readNavigation(tab);
     }));
     wc.on("page-title-updated", update((_event, title) => {
-      s.title = title;
+      // Chromium titles an untitled page with its address; a page file shows its name instead.
+      s.title = title.startsWith(PAGE_PROTOCOL) ? title.split("/").pop() : title;
       if (s.url) this.remember(tab.chat, s.url, title);
     }));
     wc.on("did-fail-load", update((_event, code, description, url, isMainFrame) => {
