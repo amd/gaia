@@ -858,7 +858,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                         return (
                         <section key={g.label} className={`sb-group${g.label === 'Needs you' ? ' is-needs-you' : ''}${OLD_GROUPS.has(g.label) ? ' is-old' : ''}`}>
                             <h2 className="sb-group-label">{t(GROUP_LABEL[g.label])}
-                                {paged && <span className="sb-total">{g.sessions.length}</span>}
+                                {paged && <bdi dir="ltr" className="sb-total">{g.sessions.length}</bdi>}
                             </h2>
                             <ul>
                                 {visible.map((s) => {

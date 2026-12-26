@@ -1229,7 +1229,7 @@ export function DocumentLibrary() {
                         )}
                         {groups.map((group) => (
                             <section key={group.key} className="library-group" aria-label={group.title}>
-                                <h4 className="library-group-title">{group.title}{group.total > LIBRARY_PAGE && ' · ' + group.total}</h4>
+                                <h4 className="library-group-title">{group.title}{group.total > LIBRARY_PAGE && <> · <bdi dir="ltr">{group.total}</bdi></>}</h4>
                                 {group.docs.map((doc) => (
                                     <div key={doc.id} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                         <div className="doc-row-head">

@@ -5851,7 +5851,7 @@ const messages: Messages = {
     'activity.stagesEarlier': 'Bevor sich der Plan änderte',
     'activity.stagesHidden.one': '1 weiterer Punkt im Plan',
     'activity.stagesHidden.other': '{n} weitere Punkte im Plan',
-    'activity.readingFiles': 'Dateien lesen',
+    'activity.readingFiles': 'Liest Dateien',
     'activity.stepsDone.one': '1 Schritt erledigt',
     'activity.stepsDone.other': '{n} Schritte erledigt',
     'activity.cmd.list': 'Listet Dateien in {target} auf',

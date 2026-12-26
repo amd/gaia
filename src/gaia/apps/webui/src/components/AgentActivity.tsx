@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo, useRef, useLayoutEffect } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -39,7 +39,7 @@ import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
 import type { AgentStep, StageStatus } from '../types';
 import { CodeBlock } from './PermissionPrompt';
-import { useFollowScroll } from '../hooks/useFollowScroll';
+import { StepsWindow, useRevealSteps } from './StepsWindow';
 import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
@@ -1212,43 +1212,6 @@ function StageIcon({ status }: { status: StageMark }) {
 
 const STEPS_WINDOW_MIN_ROWS = 8;
 
-/** A capped, scrollable run of steps; a live one sticks to its newest row until the user scrolls up. */
-function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
-    const scrollRef = useRef<HTMLDivElement>(null);
-    const followRef = useRef(follow);
-    // Opening the live log can put its newest step behind the composer.
-    // Move only on mount, never chase the reader as more steps arrive.
-    useLayoutEffect(() => {
-        const log = scrollRef.current;
-        const chat = log?.closest<HTMLElement>('.messages-scroll');
-        if (!log || !chat || !followRef.current) return;
-        const viewport = chat.getBoundingClientRect();
-        const bottom = log.getBoundingClientRect().bottom;
-        const top = (log.closest('.flow-group') ?? log).getBoundingClientRect().top;
-        const shift = Math.min(bottom - viewport.bottom + 12, top - viewport.top);
-        if (shift > 0) chat.scrollTop += shift;
-    }, []);
-    // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
-    const markFade = useCallback(() => {
-        const el = scrollRef.current;
-        if (!el) return;
-        el.classList.toggle('scrolled', el.scrollTop > 0);
-        el.classList.toggle('more', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
-    }, []);
-    const { userScrolling, listProps } = useFollowScroll(scrollRef, followRef, markFade);
-    useLayoutEffect(() => {
-        const el = scrollRef.current;
-        if (el && follow && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
-        markFade();
-    }, [rows, follow, userScrolling, markFade]);
-    return (
-        // Focusable so the keyboard can scroll it.
-        <div ref={scrollRef} className="flow-steps-rows flow-steps-window" role="region" aria-label={label} tabIndex={0} {...listProps}>
-            {children}
-        </div>
-    );
-}
-
 function StepsActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking: workingProp, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think', flat = false, startedAt, staged = false }: AgentActivityProps & {
     /** A stage the user opened: its steps show at once, with no line to fold behind. */
     flat?: boolean;
@@ -1261,6 +1224,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const [openGroups, setOpenGroups] = useState<Set<number>>(new Set());
     // The live line is one line for the whole turn, so the card the user opened stays open as a stage is ticked off.
     const [liveOpen, setLiveOpen] = useState(false);
+    const liveCard = useRevealSteps(liveOpen);
     const [earlierOpen, setEarlierOpen] = useState(false);
     const cardIdBase = useId();
     const [expandedTools, setExpandedTools] = useState<Set<number>>(new Set());
@@ -1445,7 +1409,7 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                 {/* The live line above already wears the eyes, so the steps in its card keep still. */}
                 {cardOpen && (
                     <EyesOnLine.Provider value={live}>
-                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>
+                        <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId} ref={live ? liveCard : undefined}>
                             {live || shown.length >= STEPS_WINDOW_MIN_ROWS ? (
                                 <StepsWindow rows={shown.length} follow={live} label={t('activity.stepsWindow')}>
                                     {history}

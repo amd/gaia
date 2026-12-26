@@ -1143,7 +1143,7 @@ const messages: Messages = {
     'activity.stagesEarlier': 'قبل تغيير الخطة',
     'activity.stagesHidden.one': 'عنصر آخر في الخطة',
     'activity.stagesHidden.other': 'عناصر أخرى في الخطة: {n}',
-    'activity.readingFiles': 'قراءة الملفات',
+    'activity.readingFiles': 'جارٍ قراءة الملفات',
     'activity.stepsDone.one': 'خطوة واحدة منجزة',
     'activity.stepsDone.other': 'الخطوات المنجزة: {n}',
     'activity.planDone': 'اكتمل {done} من {total}',
