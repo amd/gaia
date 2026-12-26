@@ -1144,8 +1144,8 @@ def _send_internet_switch(
             ) from exc
         handler.print_warning(
             f"Internet was turned on as this message started, but the "
-            f"{profile.display_name} agent couldn't be told ({exc}), so this "
-            "turn stays offline. It is on from the next message."
+            f"{profile.display_name} agent couldn't be told ({exc}), so "
+            "Internet stays off for this turn. It is on from the next message."
         )
 
 
