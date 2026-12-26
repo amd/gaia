@@ -1157,6 +1157,43 @@ TEST(MemoryStoreTest, ACorrectionRetiresEveryEquallyCloseOlderWording) {
     EXPECT_EQ(h.m.count(), 1u);
 }
 
+// The same pairs as CORRECTION_PAIRS in tests/unit/test_memory_correction_supersedes.py.
+TEST(MemoryStoreTest, OnlyTheSameSubjectWithANewValueIsRetired) {
+    struct Pair {
+        const char* saved;
+        const char* correction;
+        bool retired;
+    };
+    for (const Pair& p : std::vector<Pair>{
+             {"The CPU uses build-32", "The GPU uses build-64", false},
+             {"Sam likes coffee", "Pat likes coffee", false},
+             {"Sister Ana lives in Porto", "Sister Bea lives in Porto", false},
+             {"Lab CPU uses build-32", "Lab GPU uses build-64", false},
+             {"Meeting with Ana is on Monday", "Meeting with Bob is on Monday", false},
+             {"Server 1 runs Debian", "Server 2 runs Debian", false},
+             {"Allergic to peanuts", "Daughter is not allergic to peanuts", false},
+             {"Sam is 40", "Sam is 180 cm tall", false},
+             {"Standup is at 9:05", "Standup is on Monday", false},
+             {"Standup is at 9:05", "Standup is now at 10:15", true},
+             {"Standup is at 9:10", "Standup is at 10:10", true},
+             {"Standup is at 8:00 am", "Standup is at 8:00 pm", true},
+             {"Standup is Monday at 9:05", "Standup is Tuesday at 10:15", true},
+             {"The CPU uses build-32", "The CPU now uses build-64", true},
+             {"Sam likes coffee", "Sam likes tea", true},
+             {"Rent is 900 euros a month", "Rent is now 950 euros a month", true},
+             {"Dentist appointment is 14 January", "Dentist appointment is 21 January", true},
+             {"Teal is my favourite colour", "Favourite colour is ochre, not teal", true},
+             {"Drinks coffee daily", "No longer drinks coffee daily", true},
+         }) {
+        CorrectionHost h;
+        h.remember(std::string("Remember: ") + p.saved, p.saved);
+        const json r = h.remember(std::string("Correction: ") + p.correction, p.correction);
+        ASSERT_EQ(r["status"], "success") << r.dump();
+        EXPECT_EQ(r.contains("replaced"), p.retired) << p.saved << " / " << p.correction << ": " << r.dump();
+        EXPECT_EQ(h.m.count(), p.retired ? 1u : 2u) << p.saved << " / " << p.correction;
+    }
+}
+
 TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
     for (const char* text : {"forget my old address", "Please delete that memory.", "Could you forget my phone number?",
                              "Never mind, forget my mango allergy.", "Erase what I said about Bob",

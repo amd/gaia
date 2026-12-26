@@ -724,6 +724,8 @@ std::vector<MemoryEntry> MemoryStore::recall(const std::string& query, const std
 namespace {
 
 std::set<std::string> contentStems(const std::string& text);
+std::vector<std::string> memoryTokens(const std::string& text);
+std::string stemOf(const std::string& word);
 
 // The category of memory `id`, or nullopt; a profile memory only changes under Memory.
 std::optional<std::string> chatWritableCategory(Database& db, const std::string& id, const char* doing) {
@@ -763,6 +765,7 @@ std::vector<std::string> plainFactWords(const std::string& text) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80;
     };
     std::vector<std::string> out;
+    bool afterNumber = false;  // "am" after a number is a time, not filler
     for (size_t i = 0; i < low.size();) {
         const unsigned char c = static_cast<unsigned char>(low[i]);
         if (digit(low[i])) {
@@ -778,16 +781,19 @@ std::vector<std::string> plainFactWords(const std::string& text) {
                 while (w < low.size() && wordChar(static_cast<unsigned char>(low[w]))) ++w;
                 const std::string word = low.substr(i, w - i);
                 if (!filler.count(word)) out.push_back(word);
+                afterNumber = digit(word.back());
                 i = w;
                 continue;
             }
             out.push_back(low.substr(i, end - i));
+            afterNumber = true;
             i = end;
         } else if (wordChar(c)) {
             size_t j = i + 1;
             while (j < low.size() && wordChar(static_cast<unsigned char>(low[j]))) ++j;
             const std::string word = low.substr(i, j - i);
-            if (!filler.count(word)) out.push_back(word);
+            if (!filler.count(word) || (word == "am" && afterNumber)) out.push_back(word);
+            afterNumber = digit(word.back());
             i = j;
         } else {
             ++i;
@@ -887,24 +893,108 @@ bool deniesShared(const std::string& text, const std::set<std::string>& shared) 
     return false;
 }
 
-// Whether a fact the user stated as a correction replaces `existing`: the same subject, at
-// least two shared stems covering half of the shorter statement, a word of its own (the new
-// value), and either a word of the entry's it drops (the old value) or a denial of what they
-// share ("ochre, not teal"). So a correction that only restates part of an entry leaves it
-// standing, and so does a fact that extends one ("my daughter is allergic to peanuts too" for
-// "allergic to peanuts"). Mirrors Python's correction_score.
-std::optional<std::pair<size_t, double>> correctionScore(const std::string& fact, const std::string& existing) {
+bool hasDigit(const std::string& word) { return word.find_first_of("0123456789") != std::string::npos; }
+
+// Python's _join_clock_times: lowercased, each time of day one word ("9:05 am" is "9h05am").
+std::string joinClockTimes(const std::string& text) {
+    std::string low = gaia::detail::lowerAscii(text);
+    for (auto at = low.find("\xE2\x80\x99"); at != std::string::npos; at = low.find("\xE2\x80\x99", at + 1)) {
+        low.replace(at, 3, "'");
+    }
+    static const std::regex colon("([0-9]):(?=[0-9]{2})"), suffix(R"(([0-9]) ?([ap])\.?m\b)");
+    return std::regex_replace(std::regex_replace(low, colon, "$1h"), suffix, "$1$2m");
+}
+
+// Python's _ordered_stems: what `text` states, as stems in order, up to a later "not ...".
+std::vector<std::string> orderedStems(const std::string& text) {
+    static const std::set<std::string> negation = {"not", "no", "never", "none", "neither", "nor", "without"};
+    // Words that announce a change instead of naming what changed.
+    static const std::set<std::string> change = {
+        "now",        "next",   "new",     "currently", "current", "actually", "instead",     "longer", "anymore",
+        "correction", "update", "updated", "moved",     "changed", "switched", "rescheduled"};
+    std::vector<std::string> stems;
+    for (const auto& word : memoryTokens(text)) {
+        if (negation.count(word) || gaia::detail::endsWith(word, "n't")) {
+            if (!stems.empty()) break;
+            continue;
+        }
+        const std::string stem = stemOf(word);
+        if (!stem.empty() && !change.count(word)) stems.push_back(stem);
+    }
+    return stems;
+}
+
+bool calendarStem(const std::string& stem) {
+    static const std::set<std::string> calendar = {
+        "mond", "tues", "wedn", "thur", "frid", "satu", "sund", "mon",  "tue",  "wed",  "thu",  "fri", "sat", "sun",
+        "janu", "febr", "marc", "apri", "may",  "june", "july", "augu", "sept", "octo", "nove", "dece", "jan", "feb",
+        "mar",  "apr",  "jun",  "jul",  "aug",  "sep",  "oct",  "nov",  "dec"};
+    return calendar.count(stem) > 0;
+}
+
+bool figureStem(const std::string& stem) { return hasDigit(stem) || calendarStem(stem); }
+
+// Python's _time_kinds: "clock" and/or "day" when the stems are nothing but a time, else empty.
+std::set<std::string> timeKinds(std::vector<std::string>::const_iterator from,
+                                std::vector<std::string>::const_iterator to) {
+    static const std::regex clock("[0-9]+(?:h[0-9]{2})?[ap]m|[0-9]+h[0-9]{2}");
+    std::set<std::string> kinds;
+    for (; from != to; ++from) {
+        if (!figureStem(*from)) return {};
+        if (calendarStem(*from)) kinds.insert("day");
+        // The length check keeps a long run of digits off the recursive matcher.
+        if (from->size() <= 16 && std::regex_match(*from, clock)) kinds.insert("clock");
+    }
+    return kinds;
+}
+
+// Python's _changes_the_value: the two differ in the value, not the subject. They start alike
+// and share nothing after the first difference ("sister Bea lives in Porto" is not about
+// "sister Ana lives in Porto"), except what completes a changed figure ("21 January" for
+// "14 January"). One shared stem is enough only when the rest is the same kind of time.
+bool changesTheValue(const std::vector<std::string>& fresh, const std::vector<std::string>& old, size_t shared) {
+    static const std::set<std::string> units = {"euro", "doll", "poun", "perc", "minu", "hour",
+                                                "day",  "days", "week", "mont", "year"};
+    size_t same = 0;
+    while (same < fresh.size() && same < old.size() && fresh[same] == old[same]) ++same;
+    if (same == 0) return false;
+    const auto freshRest = fresh.begin() + static_cast<std::ptrdiff_t>(same);
+    const auto oldRest = old.begin() + static_cast<std::ptrdiff_t>(same);
+    if (shared < 2) {
+        const auto kinds = timeKinds(freshRest, fresh.end());
+        return !kinds.empty() && kinds == timeKinds(oldRest, old.end());
+    }
+    for (auto it = freshRest; it != fresh.end(); ++it) {
+        if (std::find(oldRest, old.end(), *it) == old.end()) continue;
+        if (!figureStem(*freshRest) || !figureStem(*oldRest)) return false;
+        if (!figureStem(*it) && !units.count(*it)) return false;
+    }
+    return true;
+}
+
+// Whether a fact the user stated as a correction replaces `existing`: the same subject with
+// another value (changesTheValue), sharing half of the shorter statement, or a denial of all
+// the entry says ("ochre, not teal"). When the subject is unclear both facts stay, since a
+// leftover old value is easier to recover from than a lost true one. Mirrors Python's
+// correction_score.
+std::optional<std::pair<size_t, double>> correctionScore(const std::string& rawFact, const std::string& rawExisting) {
+    const std::string fact = joinClockTimes(rawFact), existing = joinClockTimes(rawExisting);
     const std::set<std::string> fresh = contentStems(fact), old = contentStems(existing);
-    if (fresh.empty() || old.empty()) return std::nullopt;
     std::set<std::string> shared;
     for (const auto& w : fresh) {
         if (old.count(w)) shared.insert(w);
     }
-    const size_t smaller = std::min(fresh.size(), old.size());
-    if (shared.size() < 2 || 2 * shared.size() < smaller) return std::nullopt;
-    if (shared.size() == fresh.size()) return std::nullopt;  // says no more than the entry
-    if (shared.size() == old.size() && !(deniesShared(fact, shared) && !deniesShared(existing, shared))) {
-        return std::nullopt;  // extends the entry, it corrects nothing
+    if (shared.empty() || shared.size() == fresh.size()) return std::nullopt;  // says no more than the entry
+    if (shared.size() >= 2 && 2 * shared.size() < std::min(fresh.size(), old.size())) return std::nullopt;
+    const std::vector<std::string> freshOrder = orderedStems(fact);
+    if (shared.size() == old.size()) {
+        const bool denied = deniesShared(fact, shared) && !deniesShared(existing, shared);
+        // "Daughter is not allergic" denies nothing said about the user.
+        if (shared.size() < 2 || !denied || (!freshOrder.empty() && !old.count(freshOrder.front()))) {
+            return std::nullopt;
+        }
+    } else if (!changesTheValue(freshOrder, orderedStems(existing), shared.size())) {
+        return std::nullopt;
     }
     const double larger = static_cast<double>(std::max(fresh.size(), old.size()));
     return std::make_pair(shared.size(), static_cast<double>(shared.size()) / larger);
@@ -1443,25 +1533,27 @@ bool MemoryStore::asksToStore(const std::string& userText) {
 }
 
 namespace {
-// Python's content_stems: content words cut to four letters; numbers, signed numbers and
-// C++/C# style words kept whole.
-std::set<std::string> contentStems(const std::string& text) {
+// Python's _stem: a content word cut to four letters; numbers, signed numbers and C++/C# style
+// words kept whole. Empty for a word that has none.
+std::string stemOf(const std::string& word) {
     static const std::set<std::string> stop = {
         "the", "and", "for", "are", "was", "were", "has", "have", "had", "not", "but", "with", "this", "that",
         "from", "they", "their", "them", "you", "your", "yours", "our", "its", "his", "her", "she", "him", "who",
         "what", "when", "where", "which", "why", "how", "all", "any", "can", "could", "would", "should", "will",
         "about", "into", "than", "then", "there", "here", "also", "just", "like", "user", "users", "user's"};
+    if (hasDigit(word) || word.back() == '+' || word.back() == '#') return word;
+    return word.size() >= 3 && !stop.count(word) ? word.substr(0, 4) : "";
+}
+
+// Python's _memory_tokens.
+std::vector<std::string> memoryTokens(const std::string& text) {
     const auto alnum = [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
     };
     std::string low = text;
     low = gaia::detail::lowerAscii(std::move(low));
-    std::set<std::string> stems;
-    const auto add = [&](const std::string& w) {
-        const bool digit = w.find_first_of("0123456789") != std::string::npos;
-        if (digit || w.back() == '+' || w.back() == '#') stems.insert(w);
-        else if (w.size() >= 3 && !stop.count(w)) stems.insert(w.substr(0, 4));
-    };
+    std::vector<std::string> tokens;
+    const auto add = [&](std::string w) { tokens.push_back(std::move(w)); };
     std::size_t i = 0;
     while (i < low.size()) {
         const char c = low[i];
@@ -1497,6 +1589,15 @@ std::set<std::string> contentStems(const std::string& text) {
             continue;
         }
         ++i;
+    }
+    return tokens;
+}
+
+// Python's content_stems.
+std::set<std::string> contentStems(const std::string& text) {
+    std::set<std::string> stems;
+    for (const auto& word : memoryTokens(text)) {
+        if (std::string stem = stemOf(word); !stem.empty()) stems.insert(std::move(stem));
     }
     return stems;
 }

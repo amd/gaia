@@ -334,3 +334,67 @@ def test_forgetting_the_current_fact_takes_its_retired_version_with_it(store):
 def test_retire_corrected_refuses_an_unknown_id(store):
     with pytest.raises(ValueError, match="no memory with id"):
         store.retire_corrected("nope")
+
+
+# Shared with cpp/tests/test_memory_store.cpp: (saved, correction, retired).
+CORRECTION_PAIRS = [
+    ("The CPU uses build-32", "The GPU uses build-64", False),
+    ("Sam likes coffee", "Pat likes coffee", False),
+    ("Sister Ana lives in Porto", "Sister Bea lives in Porto", False),
+    ("Lab CPU uses build-32", "Lab GPU uses build-64", False),
+    ("Meeting with Ana is on Monday", "Meeting with Bob is on Monday", False),
+    ("Server 1 runs Debian", "Server 2 runs Debian", False),
+    ("Allergic to peanuts", "Daughter is not allergic to peanuts", False),
+    ("Sam is 40", "Sam is 180 cm tall", False),
+    ("Standup is at 9:05", "Standup is on Monday", False),
+    ("Standup is at 9:05", "Standup is now at 10:15", True),
+    ("Standup is at 9:10", "Standup is at 10:10", True),
+    ("Standup is at 8:00 am", "Standup is at 8:00 pm", True),
+    ("Standup is Monday at 9:05", "Standup is Tuesday at 10:15", True),
+    ("The CPU uses build-32", "The CPU now uses build-64", True),
+    ("Sam likes coffee", "Sam likes tea", True),
+    ("Rent is 900 euros a month", "Rent is now 950 euros a month", True),
+    ("Dentist appointment is 14 January", "Dentist appointment is 21 January", True),
+    ("Teal is my favourite colour", "Favourite colour is ochre, not teal", True),
+    ("Drinks coffee daily", "No longer drinks coffee daily", True),
+]
+
+
+@pytest.mark.parametrize("saved, correction, retired", CORRECTION_PAIRS)
+def test_only_the_same_subject_with_a_new_value_is_retired(
+    store, saved, correction, retired
+):
+    host = _Host(store)
+    _remember(host, f"Remember: {saved}", saved)
+    result = _remember(host, f"Correction: {correction}", correction)
+    assert [r["content"] for r in result.get("replaced", [])] == (
+        [saved] if retired else []
+    )
+    assert sorted(_live(store)) == sorted(
+        [correction] if retired else [saved, correction]
+    )
+
+
+@pytest.mark.parametrize(
+    "first, second, categories",
+    [
+        ("Take my pill at 8:00 am", "Take my pill at 8:00 pm", ("fact", "fact")),
+        ("Take my pill at 8:00 pm", "Take my pill at 8:00 am", ("fact", "fact")),
+        ("Take my pill at 10am", "Take my pill at 10pm", ("fact", "fact")),
+        ("سارة تحب القهوة", "عمر يحب القهوة", ("fact", "preference")),
+        ("Анна любит кофе", "Иван не пьёт кофе вечером", ("fact", "preference")),
+        ("मेरा नाम राम है", "मेरा नाम रोम है", ("fact", "preference")),
+    ],
+)
+def test_saving_a_second_fact_never_overwrites_the_first(
+    store, first, second, categories
+):
+    for text, category in zip((first, second), categories):
+        store.store(category=category, content=text)
+    assert sorted(_live(store)) == sorted([first, second])
+
+
+def test_the_same_words_in_another_script_are_still_one_fact(store):
+    first = store.store(category="fact", content="Анна любит кофе")
+    again = store.store(category="preference", content="анна любит кофе.")
+    assert again == first
