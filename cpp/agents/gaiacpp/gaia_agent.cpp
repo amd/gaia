@@ -10203,8 +10203,8 @@ bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
     // Reads that also add something: a batch can click and type, an index keeps the document.
     static const std::set<std::string> readsThatAdd = {"browser_batch", "index_codebase", "index_document"};
     if (tracked.count(tool) || changesNothing.count(tool)) return false;
-    if (readsOnly(tool, args) && !readsThatAdd.count(tool)) return false;
-    return changesOwnState(tool) || mayChangeFiles({{tool, args, "", true}});
+    // Not by name: analyze_transcript saves a report.
+    return !readsOnly(tool, args) || readsThatAdd.count(tool);
 }
 
 bool GaiaAgent::turnMayHaveChangedFiles() const {
