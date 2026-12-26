@@ -65,6 +65,37 @@ class TestScratchHolders:
         with pytest.raises(OSError):
             ensure_scratch_dir(path)
 
+    @pytest.mark.parametrize("step", ["mkdir", "lstat", "utime"])
+    def test_deleted_by_another_process_while_it_is_being_set_up(
+        self, tmp_path, monkeypatch, step
+    ):
+        """Another GAIA process on the project may close at any moment."""
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+        deletions = []
+
+        def delete_first(real):
+            def wrapped(target, *args, **kwargs):
+                result_first = step == "mkdir"
+                result = real(target, *args, **kwargs) if result_first else None
+                if "gaia-scratch-" in str(target) and len(deletions) < 3:
+                    deletions.append(step)
+                    os.rmdir(target)
+                return result if result_first else real(target, *args, **kwargs)
+
+            return wrapped
+
+        owner = os if step == "utime" else Path
+        monkeypatch.setattr(owner, step, delete_first(getattr(owner, step)))
+        path = acquire_scratch_dir(str(tmp_path / "proj"))
+        try:
+            assert len(deletions) == 3
+            assert path.is_dir()
+            again = acquire_scratch_dir(str(tmp_path / "proj"))
+            assert again == path, "a random fallback changes the system prompt"
+            release_scratch_dir(again)
+        finally:
+            release_scratch_dir(path)
+
 
 pytest.importorskip("gaiapy")
 
