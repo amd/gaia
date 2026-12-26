@@ -245,6 +245,14 @@ TEST(RedactCredentialsTest, MasksTokensUrlUserinfoAndSecretQueryValues) {
               "origin\thttps://[redacted]@github.com/amd/gaia.git (fetch)");
     EXPECT_EQ(redactCredentials("GET https://h/x?access_token=" + kGlpat + "&page=2"),
               "GET https://h/x?access_token=[redacted]&page=2");
+    EXPECT_EQ(redactCredentials(std::string("https://alice:") + "hunter@2@example.com/api"),
+              "https://[redacted]@example.com/api");
+    EXPECT_EQ(redactCredentials(std::string("https://alice:") + "p,w@example.com/x"),
+              "https://[redacted]@example.com/x");
+    EXPECT_EQ(redactCredentials(std::string("https://a:1@h,https://b:") + "2@h"),
+              "https://[redacted]@h,https://[redacted]@h");
+    EXPECT_EQ(redactCredentials(std::string("{\"url\":\"https://a:1@h\",\"email\":\"") + "user@example.com\"}"),
+              "{\"url\":\"https://[redacted]@h\",\"email\":\"user@example.com\"}");
 }
 
 TEST(RedactCredentialsTest, LeavesOrdinaryTextAlone) {

@@ -30,7 +30,7 @@ TOKEN_SHAPES: Tuple[str, ...] = (
 #: The userinfo of a URL (``https://user:token@host``): between ``://`` and
 #: the ``@`` before the host. scp-style ``git@host:repo`` and email addresses
 #: have no ``://`` and are left alone.
-URL_USERINFO = r"(?<=://)[^/\s@?#]+(?=@)"
+URL_USERINFO = r"""(?<=://)[^/\s@?#]+(?:@[^/\s@?#,"'<>]*)*(?=@)"""
 
 #: A query parameter whose value is a credential: ``?access_token=…``.
 _SECRET_QUERY_NAME = (
@@ -239,7 +239,9 @@ def redact_tool_output(value: Any) -> Any:
 
 #: ``user:password@`` in a URL. A bare ``user@`` (``git@``, ``postgres@``) is
 #: a login name, not a secret.
-_FILE_USERINFO = re.compile(r"(?<=://)([^/\s@?#:]+)(?::([^/\s@?#]*))?(?=@)")
+_FILE_USERINFO = re.compile(
+    r"""(?<=://)([^/\s@?#:]+)(?::([^/\s@?#]*(?:@[^/\s@?#,"'<>]*)*))?(?=@)"""
+)
 
 #: A query value is a secret only at this length; ``?key=abc`` is a placeholder.
 _MIN_QUERY_SECRET = 8
