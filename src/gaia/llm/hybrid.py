@@ -552,7 +552,7 @@ class HybridRouter:
         rejects JSON mode (HTTP 400) is asked once more in plain text, and this
         process then asks that model in plain text from the start.
         """
-        from gaia.llm.lemonade_client import requested_thinking
+        from gaia.llm.lemonade_client import no_thinking_kwargs, reasoning_headroom
 
         settings = self.settings
         model = settings.classifier_model
@@ -562,20 +562,17 @@ class HybridRouter:
         ]
 
         def ask(client: Any, request_format: str) -> Any:
-            extra: Dict[str, Any] = {}
+            # Thinking would spend the whole reply limit before the label.
+            extra: Dict[str, Any] = no_thinking_kwargs(model)
             if request_format == FORMAT_JSON:
                 extra["response_format"] = {"type": "json_object"}
-            if not _is_cloud(model) and requested_thinking(model) is not None:
-                # Thinking would spend the whole reply limit before the label.
-                extra["chat_template_kwargs"] = {"enable_thinking": False}
             # No tools: the classifier only describes the request, it can't act on it.
             return client.chat(
                 messages,
                 model=model,
                 stream=False,
                 temperature=0,
-                max_tokens=CLASSIFIER_MAX_TOKENS,
-                reasoning_effort=None,
+                max_tokens=CLASSIFIER_MAX_TOKENS + reasoning_headroom(model),
                 timeout=settings.classifier_timeout_s,
                 **extra,
             )

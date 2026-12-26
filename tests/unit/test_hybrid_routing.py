@@ -15,6 +15,7 @@ from gaia.llm import hybrid
 from gaia.llm.hybrid import (
     CHEAP_KINDS,
     CLASSIFIER_SYSTEM_PROMPT,
+    DEFAULT_CHEAP_MODEL,
     DEFAULT_POLICY,
     KINDS,
     MAX_REQUEST_CHARS,
@@ -287,16 +288,18 @@ def test_classifier_call_shape():
 
 @pytest.mark.allow_network  # the fake server is on loopback
 @pytest.mark.parametrize(
-    "model, switch",
+    "model, switch, limit",
     [
-        ("Qwen4-35B-A3B-GGUF", {"enable_thinking": False}),
-        ("Qwen3.5-2B-GGUF", {"enable_thinking": False}),
-        ("my-own-model", None),
-        (CHEAP, None),
+        ("Qwen4-35B-A3B-GGUF", {"enable_thinking": False}, 200),
+        ("Qwen3.5-2B-GGUF", {"enable_thinking": False}, 200),
+        ("gpt-oss-20b-GGUF", {"reasoning_effort": "low"}, 272),
+        (DEFAULT_CHEAP_MODEL, {"enable_thinking": False}, 200),
+        ("my-own-model", None, 200),
+        (CHEAP, None, 200),
     ],
 )
-def test_the_label_request_never_asks_a_local_model_to_think(
-    model, switch, monkeypatch
+def test_the_label_request_asks_for_the_least_thinking(
+    model, switch, limit, monkeypatch
 ):
     sent = []
 
@@ -332,6 +335,7 @@ def test_the_label_request_never_asks_a_local_model_to_think(
     assert route.model == model and route.classified
     (body,) = sent
     assert body.get("chat_template_kwargs") == switch
+    assert limit in (body.get("max_tokens"), body.get("max_completion_tokens"))
 
 
 def test_classifier_prompt_keeps_the_validated_wording():
