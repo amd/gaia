@@ -2551,16 +2551,7 @@ class SSEOutputHandler(OutputHandler):
             and not widens_scope
             and not needs_person
         ):
-            self.log_auto_approval(tool_name)
-            self._emit(
-                {
-                    "type": "status",
-                    "status": "warning",
-                    "message": unasked_notice("full_access", tool_name, tool_args),
-                    # A mark on the call's own step, not a row of its own.
-                    "auto_approved": {"action": tool_name, "mode": "full_access"},
-                }
-            )
+            self._note_full_access_ran(tool_name, tool_args)
             return True
 
         if self.edit_is_auto_accepted(tool_name, tool_args):
@@ -2790,14 +2781,33 @@ class SSEOutputHandler(OutputHandler):
             ),
             stopped=self.cancelled.is_set,
         )
-        # The check takes seconds; a switch to a mode that asks counts at once.
-        return verdict if self.auto_mode or self.full_access else None
+        # The check takes seconds: the mode the chat is in now decides.
+        if self.full_access and not self.cancelled.is_set():
+            from gaia.ui.auto_mode import Verdict
+
+            return Verdict(True)
+        return verdict if self.auto_mode else None
+
+    def _note_full_access_ran(self, tool_name: str, tool_args: Any) -> None:
+        self.log_auto_approval(tool_name)
+        self._emit(
+            {
+                "type": "status",
+                "status": "warning",
+                "message": unasked_notice("full_access", tool_name, tool_args),
+                # A mark on the call's own step, not a row of its own.
+                "auto_approved": {"action": tool_name, "mode": "full_access"},
+            }
+        )
 
     def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:
         """Say in the activity that Auto ran a gated call without asking.
 
         A warning, like Full access's line, so the turn's saved record keeps it.
         """
+        if self.full_access:  # picked while the check ran
+            self._note_full_access_ran(tool_name, tool_args)
+            return
         self._last_denial = None
         self._emit(
             {
