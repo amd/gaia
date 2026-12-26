@@ -46,6 +46,8 @@
 #endif
 #include <windows.h>
 #else
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -537,9 +539,72 @@ std::mutex& scratchMu() {
     return mu;
 }
 
-// How many agents in this process hold each scratch folder, keyed by spelled().
-std::map<std::string, int>& scratchHolders() {
-    static std::map<std::string, int> holders;
+// Serialize the check and removal with the next process opening the same
+// folder. Never keep a thread-owned mutex across turns or across threads.
+std::unique_ptr<MachineLock> scratchOperation() {
+    try {
+        auto guard = std::make_unique<MachineLock>("native-scratch-cleanup");
+        if (guard->acquire(5000)) return guard;
+        std::cerr << "gaiacpp: timed out waiting for scratch folder cleanup\n";
+    } catch (const std::exception& e) {
+        std::cerr << "gaiacpp: cannot coordinate scratch folders: " << e.what() << "\n";
+    }
+    return {};
+}
+
+// The OS drops the last reference on process exit, including a crash. On
+// Windows use a named object so an open handle never blocks folder recreation.
+class ScratchLease {
+public:
+    ScratchLease(const fs::path& path, bool exclusive) {
+#ifdef _WIN32
+        Sha256 hash;
+        const auto key = spelled(path);
+        hash.update(key.data(), key.size());
+        const auto name = "Local\\gaia-scratch-holder-" + hash.hex();
+        handle_ = CreateEventA(nullptr, TRUE, FALSE, name.c_str());
+        if (handle_ && exclusive && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(handle_);
+            handle_ = nullptr;
+        }
+#else
+        fd_ = ::open(path.c_str(), O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_RDONLY);
+        if (fd_ >= 0 && ::flock(fd_, (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB) != 0) {
+            ::close(fd_);
+            fd_ = -1;
+        }
+#endif
+    }
+    ScratchLease(const ScratchLease&) = delete;
+    ScratchLease& operator=(const ScratchLease&) = delete;
+#ifdef _WIN32
+    ~ScratchLease() { if (handle_) CloseHandle(handle_); }
+    bool held() const { return handle_ != nullptr; }
+    bool covers(const fs::path&) const { return held(); }  // Named by path, independent of the directory.
+
+private:
+    HANDLE handle_ = nullptr;
+#else
+    ~ScratchLease() { if (fd_ >= 0) ::close(fd_); }
+    bool held() const { return fd_ >= 0; }
+    bool covers(const fs::path& path) const {
+        struct stat held {}, current {};
+        return fd_ >= 0 && ::fstat(fd_, &held) == 0 && ::lstat(path.c_str(), &current) == 0 &&
+               held.st_dev == current.st_dev && held.st_ino == current.st_ino;
+    }
+
+private:
+    int fd_ = -1;
+#endif
+};
+
+struct ScratchHolders {
+    int count = 0;
+    std::unique_ptr<ScratchLease> lease;
+};
+
+std::map<std::string, ScratchHolders>& scratchHolders() {
+    static std::map<std::string, ScratchHolders> holders;
     return holders;
 }
 
@@ -618,6 +683,10 @@ void removeFolder(const fs::path& dir, const std::atomic<bool>& stop, std::error
 fs::path claimStaleFolder(const fs::path& dir, fs::file_time_type cutoff, std::error_code& ec) {
     std::lock_guard<std::mutex> lock(scratchMu());
     if (scratchHolders().count(spelled(dir))) return {};
+    auto guard = scratchOperation();
+    if (!guard || !isRealFolder(dir)) return {};
+    ScratchLease removal(dir, true);
+    if (!removal.held()) return {};
     std::error_code ageEc;
     const fs::file_time_type last = lastActivity(dir, ageEc);
     if (ageEc || last > cutoff) return {};
@@ -774,6 +843,8 @@ private:
 bool removeScratchDir(const fs::path& path) {
     // Only ever a folder this code made in temp, whatever the caller passed.
     if (!isScratchFolderName(path)) return false;
+    ScratchLease removal(path, true);
+    if (!removal.held()) return false;
     std::error_code ec;
     fs::remove_all(path, ec);
     if (ec) {
@@ -804,11 +875,22 @@ std::string acquireScratchDir(const std::string& anchor) {
     {
         // Held throughout: the sweep must not take a folder between it being found here and counted as held.
         std::lock_guard<std::mutex> lock(scratchMu());
+        auto guard = scratchOperation();
+        if (!guard) return "";
         dir = stableScratchDir(anchor);
         if (dir.empty()) return dir;
-        // A folder in use must not look stale to another process's sweep.
-        touchFolder(fs::u8path(dir));
-        ++scratchHolders()[spelled(fs::u8path(dir))];
+        const auto path = fs::u8path(dir);
+        auto& held = scratchHolders()[spelled(path)];
+        if (!held.lease || !held.lease->covers(path)) {
+            held.lease = std::make_unique<ScratchLease>(path, false);
+            if (!held.lease->held()) {
+                if (!held.count) scratchHolders().erase(spelled(path));
+                std::cerr << "gaiacpp: could not hold scratch folder " << dir << "\n";
+                return "";
+            }
+        }
+        ++held.count;
+        touchFolder(path);
         sweep = !scratchSwept;
         scratchSwept = true;
     }
@@ -821,26 +903,24 @@ std::string acquireScratchDir(const std::string& anchor) {
 bool releaseScratchDir(const std::string& dir) {
     if (dir.empty()) return false;
     const fs::path path = fs::u8path(dir);
-    {
-        std::lock_guard<std::mutex> lock(scratchMu());
-        auto& holders = scratchHolders();
-        const auto it = holders.find(spelled(path));
-        if (it != holders.end() && it->second > 1) {
-            --it->second;
-            return false;
-        }
-        if (it != holders.end()) holders.erase(it);
-    }
-    return removeScratchDir(path);
+    std::lock_guard<std::mutex> lock(scratchMu());
+    auto& holders = scratchHolders();
+    const auto it = holders.find(spelled(path));
+    if (it == holders.end() || --it->second.count > 0) return false;
+    auto guard = scratchOperation();
+    holders.erase(it);
+    return guard && removeScratchDir(path);
 }
 
 void releaseAllScratchDirs() {
-    std::map<std::string, int> held;
-    {
-        std::lock_guard<std::mutex> lock(scratchMu());
-        held.swap(scratchHolders());
+    std::lock_guard<std::mutex> lock(scratchMu());
+    auto guard = scratchOperation();
+    auto& holders = scratchHolders();
+    for (auto& holder : holders) {
+        holder.second.lease.reset();
+        if (guard) removeScratchDir(fs::u8path(holder.first));
     }
-    for (const auto& holder : held) removeScratchDir(fs::u8path(holder.first));
+    holders.clear();
 }
 
 bool ensureScratchDir(const std::string& dir) {
@@ -848,11 +928,22 @@ bool ensureScratchDir(const std::string& dir) {
     const fs::path path = fs::u8path(dir);
     std::error_code ec;
     const fs::file_status st = fs::symlink_status(path, ec);
-    if (!ec && st.type() == fs::file_type::directory) return false;
+    const bool exists = !ec && st.type() == fs::file_type::directory;
+    std::lock_guard<std::mutex> lock(scratchMu());
+    auto it = scratchHolders().find(spelled(path));
+    if (exists && (it == scratchHolders().end() || it->second.lease->covers(path))) return false;
+    auto guard = scratchOperation();
+    if (!guard) throw std::runtime_error("Cannot coordinate scratch folder recreation");
     std::string err;
     if (!makePrivateDir(path, err)) {
         throw std::runtime_error("scratch folder " + dir + " was deleted and could not be re-created: " + err);
     }
+    if (it != scratchHolders().end()) {
+        auto lease = std::make_unique<ScratchLease>(path, false);
+        if (!lease->held()) throw std::runtime_error("Cannot hold re-created scratch folder " + dir);
+        it->second.lease = std::move(lease);
+    }
+    if (exists) return false;  // Another process already recreated it.
     std::cerr << "gaiacpp: scratch folder " << dir << " had been deleted; re-created it\n";
     return true;
 }
@@ -1281,7 +1372,10 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
         return starts || cmdRelative;
     };
     if (posixShell) {
-        for (const auto& p : detail::shell::pathsNamed(command, cmdLine)) pathWords.emplace_back(p.at, p.path);
+        for (const auto& p : detail::shell::pathsNamed(command, cmdLine)) {
+            if (p.unread && !looksLikePattern(p.path)) return refused(outsideRefusal(p.path.substr(0, 80) + "...", "That path is too long to check."));
+            pathWords.emplace_back(p.at, p.path);
+        }
     } else {
         // cmd.exe's own words, quotes taken out; within one, a path may also start after = : , ; and the like.
         static const std::string kBefore = "'=(:,`;", kEnds = "'`;()<>,";

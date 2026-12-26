@@ -3,7 +3,7 @@ import pytest
 # ChatAgent ships in the flagship gaia-agent-gaia wheel (#6099).
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent  # noqa: E402
 
 
 def test_system_prompt_size_under_limit():

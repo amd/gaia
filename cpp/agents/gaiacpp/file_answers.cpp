@@ -209,6 +209,8 @@ bool GaiaAgent::settlesOutsideFile(const ToolInfo& tool, const json& args) {
     const bool reads = tool.name == "file_read";
     const bool writes = tool.name == "file_write";
     if (!workspace_ || !askPathAccess_ || !fileCards_.shown) return false;
+    // A folder grant only covers the destination. Exporting private passages needs its own card.
+    if (writes && args.contains("from_document")) return false;
     if (tool.name == "file_search") {
         const std::string folder =
             workspace_->forReading()->judgePath(fileSearchScope(argOf(args, "path"), argOf(args, "pattern")).target).askPath;

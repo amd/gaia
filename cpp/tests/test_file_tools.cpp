@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -65,6 +66,84 @@ protected:
 // ---------------------------------------------------------------------------
 // file_read tests
 // ---------------------------------------------------------------------------
+
+TEST_F(FileToolsTest, FileRead_LogMetadataCountsTheWholeFileAndKeepsTimestampOutOfComponents) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    std::string text;
+    for (int i = 0; i < 1250; ++i) text += "2026-06-02 04:11:32 INFO  api: no ERROR here\r\n";
+    text += "2026-06-02 04:11:33 ERROR queue: timeout\r\n";
+    text += "2026-06-02T04:11:34Z [ERROR] [queue] timeout\n";
+    text += "at worker.py:42\nERROR no label\nWARN api: overload\nERROR mail: failure";
+    const auto file = writeFile("service.LOG", text);
+    const auto result = inspect({{"path", file}, {"metadata", true}});
+    ASSERT_TRUE(result.contains("log_summary")) << result;
+    EXPECT_EQ(result.at("preview_truncated"), true);
+    const auto summary = result.at("log_summary");
+    EXPECT_EQ(summary.at("unparsed_lines"), 1);
+    const auto& levels = summary.at("levels");
+    EXPECT_EQ(levels.at("INFO").at("lines"), 1250);
+    EXPECT_EQ(levels.at("ERROR").at("lines"), 4);
+    EXPECT_EQ(levels.at("ERROR").at("components"), (json{{"queue", 2}, {"mail", 1}}));
+    EXPECT_EQ(levels.at("ERROR").at("unlabeled"), 1);
+    EXPECT_EQ(levels.at("WARN").at("components").at("api"), 1);
+    EXPECT_FALSE(inspect({{"path", file}, {"end_line", 3}}).contains("log_summary"));
+}
+
+TEST_F(FileToolsTest, FileRead_LogMetadataOmitsPartialAndUnboundedComponentCounts) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "WARN task-" + std::to_string(i) + ": slow\n";
+    auto report = inspect({{"path", writeFile("many.log", text)}, {"metadata", true}}).at("log_summary");
+    EXPECT_EQ(report.at("levels").at("WARN").at("lines"), 100);
+    EXPECT_FALSE(report.at("levels").at("WARN").contains("components"));
+    EXPECT_TRUE(report.contains("notice"));
+    const auto huge = writeFile("huge.log", text + std::string(8 * 1024 * 1024, 'a'));
+    const auto result = inspect({{"path", huge}, {"metadata", true}});
+    EXPECT_TRUE(result.contains("notice"));
+    EXPECT_FALSE(result.contains("log_summary"));
+    EXPECT_FALSE(inspect({{"path", writeFile("plain.log", "no ERROR field")}, {"metadata", true}})
+                     .contains("log_summary"));
+}
+
+TEST_F(FileToolsTest, FileRead_MetadataCountsQuotedRecordsAndRespectsAccess) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    const std::string csv = "\"Name, full\",Qty\r\n\"one\r\nline\",3\r\nX,4\r\n";
+    auto path = writeFile("sales.CSV", csv);
+    auto result = inspect({{"path", path}, {"metadata", true}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["mime_type"], "text/csv");
+    EXPECT_EQ(result["size_bytes"], csv.size());
+    EXPECT_TRUE(result["modified_unix"].is_number());
+    EXPECT_EQ(result["lines"], 4);
+    EXPECT_EQ(result["data_rows"], 2);
+    EXPECT_EQ(result["columns"], json::array({"Name, full", "Qty"}));
+    EXPECT_EQ(result["preview"], csv);
+    EXPECT_FALSE(result.contains("content"));
+    EXPECT_TRUE(inspect({{"path", path}, {"metadata", true}, {"start_line", 1}}).contains("error"));
+    EXPECT_TRUE(inspect({{"path", writeFile(".env", "secret")}, {"metadata", true}}).contains("error"));
+    EXPECT_TRUE(inspect({{"path", writeFile("bad.csv", "\"open")}, {"metadata", true}}).contains("table_notice"));
+}
+
+TEST_F(FileToolsTest, FileRead_MetadataBoundsAndBinaryHeaders) {
+    auto inspect = [&](const std::string& path) {
+        return FileIOTools::fileRead().callback({{"path", path}, {"metadata", true}});
+    };
+    auto png = inspect(writeFile("image.bin", std::string("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x20\0\0\0\x10", 24)));
+    EXPECT_EQ(png["width"], 32);
+    EXPECT_EQ(png["height"], 16);
+    EXPECT_EQ(png["mime_type"], "image/png");
+    EXPECT_FALSE(png.contains("preview"));
+    EXPECT_TRUE(inspect(writeFile("bad.jpg", "\xff\xd8\xff\xc0\xff\xff")).contains("image_notice"));
+    auto wide = inspect(writeFile("wide.txt", std::string("\xff\xfeX\0", 4)));
+    EXPECT_EQ(wide["preview"], "X");
+    auto large = writeFile("large.tsv", std::string(8192, 'z'));
+    fs::resize_file(large, 8 * 1024 * 1024 + 1);
+    auto info = inspect(large);
+    EXPECT_TRUE(info.contains("notice"));
+    EXPECT_EQ(info["preview"].get<std::string>().size(), 1024u);
+    EXPECT_FALSE(info.contains("lines"));
+    EXPECT_FALSE(info.contains("data_rows"));
+}
 
 TEST_F(FileToolsTest, FileRead_BasicContent) {
     std::string path = writeFile("hello.txt", "line1\nline2\nline3\n");
@@ -226,12 +305,14 @@ TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
     EXPECT_NE(summary.find("Amount by Region: North 4994.50 (85.0%), south 880.00 (15.0%)"), std::string::npos)
         << summary;
     EXPECT_NE(summary.find("Amount by Date: 2026-01 4394.50"), std::string::npos) << summary;
+    EXPECT_NE(summary.find("W-SUN starts Monday, W-MON starts Tuesday"), std::string::npos) << summary;
     EXPECT_NE(summary.find("rows by Rep: Lena 1, Marco 1, Priya 2"), std::string::npos) << summary;
     EXPECT_NE(read.value("note", "").find("summary field"), std::string::npos);
 
     // Semicolons, whole numbers, and a cell that is not a number.
     const std::string ledger = writeFile("ledger.csv", "team;units\nA;3\nB;n/a\nA;4\nB;5\nA;1\n");
     const std::string units = tool.callback({{"path", ledger}}).value("summary", "");
+    EXPECT_EQ(units.find("W-SUN"), std::string::npos);
     EXPECT_NE(units.find("units: total 13 over 4 rows"), std::string::npos) << units;
     EXPECT_NE(units.find("1 cells are not numbers"), std::string::npos) << units;
     EXPECT_NE(units.find("units by team: A 8 (61.5%), B 5 (38.5%)"), std::string::npos) << units;
@@ -383,6 +464,36 @@ TEST_F(FileToolsTest, FileRead_EmptyPath) {
 // ---------------------------------------------------------------------------
 // file_write tests
 // ---------------------------------------------------------------------------
+
+TEST_F(FileToolsTest, PythonEditsReportUnboundModulesWithoutRunningTheFile) {
+    const std::string path = (tempDir_ / "settings.py").string();
+    const auto write = FileIOTools::fileWrite().callback;
+    const auto edit = FileIOTools::fileEdit().callback;
+    const auto initial = write({{"path", path}, {"content", "import sys\nvalue = sys.argv[1]\n"}});
+    ASSERT_TRUE(initial.value("success", false));
+    EXPECT_FALSE(initial.contains("check_imports"));
+    const auto changed = edit({{"path", path}, {"old_string", "sys.argv[1]"}, {"new_string", "os.getenv('COLOR')"}});
+    ASSERT_TRUE(changed.value("success", false));
+    EXPECT_EQ(changed.value("check_imports", ""), "os");
+    EXPECT_NE(changed.value("note", "").find("NameError"), std::string::npos);
+    EXPECT_EQ(readFile(path), "import sys\nvalue = os.getenv('COLOR')\n");
+    const auto fixed = edit({{"path", path}, {"old_string", "import sys"}, {"new_string", "import os"}});
+    EXPECT_TRUE(fixed.value("success", false));
+    EXPECT_FALSE(fixed.contains("check_imports"));
+    EXPECT_EQ(write({{"path", path}, {"content", "print(json.dumps({}))"}}).value("check_imports", ""), "json");
+}
+
+TEST_F(FileToolsTest, PythonImportHintSkipsCommentsStringsOtherFilesAndBindings) {
+    const auto write = FileIOTools::fileWrite().callback;
+    const std::string code = "import urllib.request\nimport pathlib as os\n# sys.exit()\n"
+                             "msg = '''use json.dumps()'''\nvalue = os.Path('.')\n"
+                             "def parse(re): return re.match('x')\nprint(ctx.time.now())\n";
+    const auto written = write({{"path", (tempDir_ / "demo.py").string()}, {"content", code}});
+    ASSERT_TRUE(written.value("success", false));
+    EXPECT_FALSE(written.contains("check_imports")) << written.dump();
+    EXPECT_FALSE(write({{"path", (tempDir_ / "notes.md").string()}, {"content", "Try os.name"}})
+                     .contains("check_imports"));
+}
 
 TEST_F(FileToolsTest, FileWrite_BasicWrite) {
     std::string path = (tempDir_ / "output.txt").string();
@@ -762,10 +873,12 @@ TEST_F(FileToolsTest, AScriptNamedAfterAProgramOnPathShadowsIt) {
 TEST_F(FileToolsTest, AScriptNamedLikeAWaitCommandCountsWithNoSuchProgramOnPath) {
     const std::string pathext = ".COM;.EXE;.BAT;.CMD";
     const fs::path work = tempDir_ / "work";
-    for (const char* name : {"sleep.bat", "sleep.cmd", "sleep.exe", "sleep.com", "Sleep.BAT"}) {
+    for (const char* name : {"sleep.bat", "sleep.cmd", "sleep.exe", "sleep.com", "Sleep.BAT",
+                             // Windows saves each of these as sleep.bat.
+                             "sleep.bat.", "sleep.bat ", "sleep.bat. .", "sleep.bat::$DATA"}) {
         EXPECT_TRUE(shadowsAProgram(work / name, "", pathext)) << name;
     }
-    for (const char* name : {"sleep.py", "sleep", "sleepy.bat"}) {
+    for (const char* name : {"sleep.py", "sleep", "sleepy.bat", "sleep.py::$DATA", "sleep."}) {
         EXPECT_FALSE(shadowsAProgram(work / name, "", pathext)) << name;
     }
 }
@@ -915,6 +1028,36 @@ TEST_F(FileToolsTest, FileEdit_EmptyOldString) {
 // ---------------------------------------------------------------------------
 // file_search tests
 // ---------------------------------------------------------------------------
+
+TEST_F(FileToolsTest, FileSearch_RecentSortsBeforeLimitingAndHonorsIgnoreRules) {
+    writeFile(".gitignore", "ignored.txt\n");
+    writeFile("ignored.txt", "ignored");
+    const auto now = fs::file_time_type::clock::now();
+    const std::map<std::string, int> ages = {{"a.txt", 23}, {"b.txt", 1}, {"c.txt", 1}, {"d.txt", 25}, {"future.txt", -1}};
+    for (const auto& [name, hours] : ages) {
+        writeFile(name, "abc");
+        fs::last_write_time(tempDir_ / name, now - std::chrono::hours(hours));
+    }
+    ToolInfo tool = FileIOTools::fileSearch();
+    json args = {{"path", tempDir_.string()}, {"pattern", "*.txt"}, {"recent_days", 1}, {"max_results", 2}};
+    auto result = tool.callback(args);
+    ASSERT_EQ(result["total"], 3) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 2u);
+    const auto& first = result["matches"][0];
+    EXPECT_EQ(fs::u8path(first.at("path").get<std::string>()).filename(), "b.txt");
+    EXPECT_EQ(first["size_bytes"], 3);
+    EXPECT_NEAR(first["age_seconds"].get<double>(), 3600, 5);
+    args["pattern"] = (tempDir_ / "d.txt").string();
+    EXPECT_EQ(tool.callback(args)["total"], 0);
+    args["content_pattern"] = "abc";
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+    args.erase("content_pattern");
+    args["recent_days"] = 0;
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+    args["recent_days"] = 30;
+    args["max_results"] = 201;
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+}
 
 TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     writeFile("alpha.cpp", "int main() {}");
@@ -1268,15 +1411,17 @@ TEST_F(FileToolsTest, ToolInfo_FileReadParams) {
     ToolInfo info = FileIOTools::fileRead();
     EXPECT_EQ(info.name, "file_read");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 3u);
+    ASSERT_EQ(info.parameters.size(), 4u);
     // First param: path (required)
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
-    // Second/third params: optional
+    // Existing line parameters keep their positions.
     EXPECT_EQ(info.parameters[1].name, "start_line");
     EXPECT_FALSE(info.parameters[1].required);
     EXPECT_EQ(info.parameters[2].name, "end_line");
     EXPECT_FALSE(info.parameters[2].required);
+    EXPECT_EQ(info.parameters[3].name, "metadata");
+    EXPECT_FALSE(info.parameters[3].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
@@ -1312,7 +1457,7 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     ToolInfo info = FileIOTools::fileSearch();
     EXPECT_EQ(info.name, "file_search");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 4u);
+    ASSERT_EQ(info.parameters.size(), 5u);
     EXPECT_EQ(info.parameters[0].name, "pattern");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "path");
@@ -1321,6 +1466,8 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     EXPECT_FALSE(info.parameters[2].required);
     EXPECT_EQ(info.parameters[3].name, "max_results");
     EXPECT_FALSE(info.parameters[3].required);
+    EXPECT_EQ(info.parameters[4].name, "recent_days");
+    EXPECT_FALSE(info.parameters[4].required);
 }
 
 // ---------------------------------------------------------------------------
@@ -1521,6 +1668,20 @@ TEST_F(FileToolsHardeningTest, FileEdit_NonMatchingOldStringIsActionable) {
     EXPECT_EQ(readFile(path), before);
 }
 
+TEST_F(FileToolsHardeningTest, FileEdit_DiagnosesDoubleEscapingWithoutChangingTheFile) {
+    const auto path = writeFile("quoted.py", "if ready:\n    print(\"hi\")\n");
+    const auto before = readFile(path);
+    const auto edit = FileIOTools::fileEdit();
+    const auto result = edit.callback({{"path", path},
+                                       {"old_string", R"edited(if ready:\n    print(\"hi\"))edited"},
+                                       {"new_string", "pass"}});
+    EXPECT_NE(result.at("error").get<std::string>().find("double-escaped"), std::string::npos);
+    EXPECT_EQ(result.at("replacements"), 0);
+    EXPECT_EQ(readFile(path), before);
+    const auto missing = edit.callback({{"path", path}, {"old_string", R"(other\nline)"}, {"new_string", "x"}});
+    EXPECT_EQ(missing.at("error").get<std::string>().find("double-escaped"), std::string::npos);
+}
+
 TEST_F(FileToolsHardeningTest, FileEdit_WhitespaceMismatchIsNamed) {
     std::string path = writeFile("indent.py", "def main():\n    return 1\n");
 
@@ -1532,6 +1693,34 @@ TEST_F(FileToolsHardeningTest, FileEdit_WhitespaceMismatchIsNamed) {
     ASSERT_TRUE(result.contains("error"));
     EXPECT_NE(result["error"].get<std::string>().find("whitespace-insensitive"),
               std::string::npos);
+}
+
+TEST_F(FileToolsHardeningTest, FileEdit_IdentifiesWrongBlankLineCountsWithoutFuzzyWriting) {
+    const auto edit = FileIOTools::fileEdit();
+    const std::string before = "start\r\n\r\n\r\nmiddle\r\nend\r\n";
+    const auto path = writeFile("parts.txt", before);
+    const auto attempt = [&](const std::string& old) {
+        return edit.callback({{"path", path}, {"old_string", old}, {"new_string", "updated"}});
+    };
+    const auto missed = attempt("start\n\nmiddle\n\nend");
+    const auto message = missed.at("error").get<std::string>();
+    EXPECT_NE(message.find("line 3 of old_string use 3 consecutive line breaks"), std::string::npos);
+    EXPECT_NE(message.find("line 5 of old_string use 1 line break"), std::string::npos);
+    EXPECT_EQ(missed.at("replacements"), 0);
+    EXPECT_EQ(readFile(path), before);
+    EXPECT_EQ(attempt("start\n    middle\nend").dump().find("blank line counts"), std::string::npos);
+    EXPECT_EQ(attempt("start\n\n\nmiddle\nend").at("replacements"), 1);
+    EXPECT_EQ(readFile(path), "updated\r\n");
+}
+
+TEST_F(FileToolsHardeningTest, FileEdit_DoesNotGuessBlankLinesFromAnAmbiguousAnchor) {
+    const std::string before = "start\n\nend\nstart\n\n\nend\n";
+    const auto path = writeFile("blocks.txt", before);
+    const auto missed = FileIOTools::fileEdit().callback(
+        {{"path", path}, {"old_string", "start\nend"}, {"new_string", "updated"}});
+    EXPECT_TRUE(missed.contains("error"));
+    EXPECT_EQ(missed.dump().find("blank line counts"), std::string::npos);
+    EXPECT_EQ(readFile(path), before);
 }
 
 TEST_F(FileToolsHardeningTest, FileWrite_RecreatesADeletedFile) {

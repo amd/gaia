@@ -3,9 +3,11 @@
 
 #include "settings.h"
 
+#include <fstream>
+#include <iostream>
 #include <stdexcept>
 
-#include "gaia/types.h"
+#include "path_utils.h"
 
 namespace gaia {
 
@@ -26,11 +28,24 @@ constexpr SettingInfo kSettings[] = {
     {Setting::MaxHelpers, "GAIA_MAX_HELPERS", "", false, "Most helpers a turn may start, 0 to 64"},
     {Setting::GaiaCtxSize, "GAIA_CTX_SIZE", "", false, "Context window for local models; GAIA_CONTEXT_SIZE wins"},
     {Setting::MemoryDisabled, "GAIA_MEMORY_DISABLED", "", false, "1 turns memory off"},
+    {Setting::ProjectContext, "GAIA_PROJECT_CONTEXT", "auto", false, "Trusted project guidance: auto, full or off"},
+    {Setting::ProjectMapAutoIndex, "GAIA_PROJECT_MAP_AUTO_INDEX", "0", false, "Start an in-memory code index on the first turn in a trusted repository"},
+    {Setting::ProjectRoot, "GAIA_PROJECT_ROOT", "", false, "Folder for trusted project instructions and skills"},
+    {Setting::DynamicTools, "GAIA_DYNAMIC_TOOLS", "", false, "0 lists all eligible tools in each new session"},
     {Setting::TurnLog, "GAIA_TURN_LOG", "", false, "File gaiacpp appends one line per turn to"},
     {Setting::StepLog, "GAIA_STEP_LOG", "", false, "File gaiacpp appends one line per step to"},
     {Setting::Learning, "GAIA_LEARNING", "", false, "1 turns skill learning on"},
     {Setting::LearningIdleSeconds, "GAIA_LEARNING_IDLE_SECONDS", "", false, "Idle seconds before learning runs"},
     {Setting::McpIdleSeconds, "GAIA_MCP_IDLE_SECONDS", "", false, "Idle seconds before a chat's MCP servers stop"},
+    {Setting::Fast, "GAIA_FAST", "", false, "Short conversational prompt with shell, CLI setup and optional searches"},
+    {Setting::SkillDiscovery, "GAIA_SKILL_DISCOVERY", "", false, "0 hides the skill catalogue and disables matching"},
+    {Setting::DynamicSkills, "GAIA_DYNAMIC_SKILLS", "", false, "0 keeps all loaded skill bodies in every prompt"},
+    {Setting::DynamicSkillsTau, "GAIA_DYNAMIC_SKILLS_TAU", "", false, "Similarity floor for skill-set bodies (default 0.20)"},
+    {Setting::SkillSuggest, "GAIA_SKILL_SUGGEST", "", false, "1 enables local skill suggestions, 0 disables them"},
+    {Setting::SkillSuggestTau, "GAIA_SKILL_SUGGEST_TAU", "", false, "Skill suggestion similarity floor (default 0.37)"},
+    {Setting::SkillAutoload, "GAIA_SKILL_AUTOLOAD", "", false, "1 auto-loads strong trusted local skill matches"},
+    {Setting::SkillAutoloadTau, "GAIA_SKILL_AUTOLOAD_TAU", "", false, "Skill auto-load similarity floor (default 0.40)"},
+    {Setting::SkillAutoloadMargin, "GAIA_SKILL_AUTOLOAD_MARGIN", "", false, "Minimum lead for skill auto-load (default 0.03)"},
     {Setting::NoLearnedSkills, "GAIA_NO_LEARNED_SKILLS", "", false, "1 hides learned skills"},
     {Setting::ConfirmTimeoutMs, "GAIA_CONFIRM_TIMEOUT_MS", "", false, "How long a tool approval waits, in ms"},
     {Setting::GaiacppConfig, "GAIACPP_CONFIG", "", false, "gaiacpp's config.json path"},
@@ -71,6 +86,25 @@ const SettingInfo& settingInfo(Setting s) {
 std::string setting(Setting s) {
     const SettingInfo& info = settingInfo(s);
     return getEnvVar(info.name, info.fallback);
+}
+
+json readGaiaConfig() {
+    const std::filesystem::path path = paths::configFile();
+    std::error_code ec;
+    if (path.empty() || !std::filesystem::is_regular_file(path, ec)) return json::object();
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        std::cerr << "[GAIA] Warning: could not read GAIA config at " << path.u8string()
+                  << "; using default settings." << std::endl;
+        return json::object();
+    }
+    json parsed = json::parse(in, nullptr, false);
+    if (parsed.is_discarded() || !parsed.is_object()) {
+        std::cerr << "[GAIA] Warning: ignoring malformed GAIA config at " << path.u8string()
+                  << "; using default settings." << std::endl;
+        return json::object();
+    }
+    return parsed;
 }
 
 EnvSettings EnvSettings::read() {

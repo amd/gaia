@@ -307,10 +307,40 @@ TEST(ShellLexer, NoPathInPlainSightIsMissed) {
             const std::string rest = line.substr(at, 4);
             if (rest != "/a/b" && rest != "C:/d" && rest.rfind("~/e", 0) != 0) continue;
             if (at > 0 && before.find(line[at - 1]) == std::string::npos) continue;
+            if (at > 1 && line[at - 1] == '\n' && line[at - 2] == '\\') continue;  // joined to the word before
             EXPECT_TRUE(named.count(at)) << "at " << at << " of: " << shown(line);
         }
         if (::testing::Test::HasFailure()) return;
     }
+}
+
+TEST(ShellLexer, ReadsAHereDocumentWithWindowsLineEndings) {
+    const Folders d;
+    Workspace ws({d.work});
+    const std::string bash = bashOnThisPc(), script = d.base.generic_string() + "/lines.sh";
+    // `@` is the command after the document, or a line of it: bash itself says which.
+    for (const char* shape : {"cat <<\"E\"\r\nx\nE\n@\n", "cat <<E\r\nx\nE\n@\n", "cat <<-'E'\r\n\tx\n\tE\n@\n", "cat <<E\nx\nE\n@\n",
+                              "cat <<\"E\"\nx\nE\r\n@\nE\n", "bash -c 'cat <<E\r\nx\nE\n@\n'", "echo \"$(cat <<E\nx\nE\r\n@\nE\n)\"",
+                              "cat <<A <<B\r\nx\nA\r\ny\nB\n@\n", "cat <<\"E\"\r\nx\r\nE\r\n@\n", "cat <<E\\\r\nF\nx\nEF\n@\n",
+                              "cat <<E\nx\\\r\nE\n@\nE\n", "cat <<E\nE\\\nE\n@\nE\n", "cat <<E\nx\n\\\nE\n@\n", "cat <<E\nE \n@\nE\n"}) {
+        const auto with = [&](const std::string& command) { return std::string(shape).replace(std::string(shape).find('@'), 1, command); };
+        const bool leaves = !judgeShellCommand(with("cat ../other/x"), d.work, {}, &ws).outsideWord.empty();
+        if (bash.empty()) continue;
+        std::ofstream(script, std::ios::binary) << with("echo ra\"\"n");
+        std::string command = "\"" + bash + "\" --noprofile --norc \"" + script + "\"";
+#ifdef _WIN32
+        command = "\"" + command + "\"";
+#endif
+        const std::string printed = "\n" + ProcessRunner::run(command, 30000).stdout_output;
+        EXPECT_EQ(leaves, printed.find("\nran") != std::string::npos) << shown(with("@")) << "\n" << printed;
+    }
+    const ShellJudgement plain = judgeShellCommand("cat <<\"E\"\r\nit's x\r\nE\r\necho hi\r\n", d.work, {}, &ws);
+    EXPECT_EQ(plain.outsideWord, "");
+    EXPECT_EQ(judgeShellCommand("cat <<\"E\"\nx\r\nE\necho hi\n", d.work, {}, &ws).opaque, "");
+#ifdef _WIN32
+    EXPECT_EQ(plain.opaque, "");
+    EXPECT_NE(judgeShellCommand("cat ../oth\rer/x", d.work, {}, &ws).outsideWord, "");
+#endif
 }
 
 TEST(ShellLexer, APlaceIsFoundHoweverTheCommandWritesIt) {
@@ -366,9 +396,18 @@ TEST(ShellLexer, APlaceIsFoundHoweverTheCommandWritesIt) {
         EXPECT_EQ(ws.judgeCommand(inside, true, d.work).refusal, "") << shown(inside).substr(0, 300);
         EXPECT_EQ(judgeShellCommand(inside, d.work, {}, &ws).outsideWord, "") << shown(inside).substr(0, 300);
     }
-    for (const char* command : {"echo $[ $(cat ../other/x) ]", "echo $((1 + `cat ../other/x`))", "echo $(( $[ $(cat ../other/x) ] ))",
-                                "cat ../other/x\r f.txt"}) {
+    for (const char* command : {"echo $[ $(cat ../other/x) ]", "echo $((1 + `cat ../other/x`))", "echo $(( $[ $(cat ../other/x) ] ))"}) {
         EXPECT_NE(judgeShellCommand(command, d.work, {}, &ws).outsideWord, "") << command;
+    }
+    std::string loop;
+    for (int i = 0; i < 1000; ++i) loop += "sub/../";
+    for (const std::string& path : {d.work + "/" + loop + "../other/x", loop + "../other/x"}) {
+        for (const std::string& command : {"python -c \"open('" + path + "')\"", "cat `echo " + path + "`", "cat " + path}) {
+            const ShellJudgement judged = judgeShellCommand(command, d.work, {}, &ws);
+            // What a relative name printed by another command leads to can't be followed, so that one is asked about.
+            const bool asked = command[4] == '`' && path[0] == 's' && !judged.opaque.empty();
+            EXPECT_TRUE(asked || !ws.judgeCommand(command, true, d.work).refusal.empty() || !judged.outsideWord.empty()) << command.substr(0, 60);
+        }
     }
     std::string many = "python -c \"x = [";
     for (int i = 0; i < 300; ++i) many += "'" + d.work + "/f" + std::to_string(i) + "', ";

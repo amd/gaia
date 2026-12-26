@@ -22,12 +22,12 @@ import os
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-#: The GAIA agent when ``flagship_agent`` is unset, on a PC a release builds it for.
+#: The GAIA agent when ``flagship_agent`` is unset, on every platform.
 DEFAULT_HARNESS = "gaiacpp"
-#: The full-featured Python agent: the default on every other PC.
+#: Legacy spelling accepted by saved configurations and older clients.
 PYTHON_HARNESS = "gaiapy"
 #: Platform keys (``gaia.daemon.sidecars.platform``) each release attaches a gaiacpp for.
-NATIVE_DEFAULT_PLATFORMS = ("win32-x64", "linux-x64", "darwin-arm64")
+NATIVE_DEFAULT_PLATFORMS = ("win32-x64", "linux-x64", "darwin-arm64", "darwin-x64")
 
 UNPROVEN_HARNESS_ENV = "GAIA_UNPROVEN_HARNESS"
 
@@ -46,13 +46,6 @@ class Harness:
 
 HARNESSES: Tuple[Harness, ...] = (
     Harness(
-        "gaiapy",
-        native=False,
-        label="Full-featured",
-        status="available",
-        runnable=True,
-    ),
-    Harness(
         "gaiacpp",
         native=True,
         label="Fast and light",
@@ -64,24 +57,14 @@ HARNESSES: Tuple[Harness, ...] = (
 
 
 def default_harness(platform_key: Optional[str] = None) -> str:
-    """The GAIA agent for a user who never chose: gaiacpp where a release builds it, else gaiapy.
-
-    *platform_key* defaults to this PC's. A PC with no gaiacpp build can never
-    download one, so defaulting it there would leave the agent unable to start.
-    GAIA run from source has no download either: gaiacpp is its default only
-    once one is on the PC, such as a build from the checkout's ``cpp/``.
-    """
-    if platform_key is None:
-        from gaia.daemon.sidecars.platform import current_platform_key
-
-        platform_key = current_platform_key()
-    if platform_key not in NATIVE_DEFAULT_PLATFORMS:
-        return PYTHON_HARNESS
-    from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-
-    if gaiacpp_fetch.runs_from_source() and fetch.native_flagship() is None:
-        return PYTHON_HARNESS
+    """Platform availability affects installation, never engine selection."""
+    del platform_key  # Retained for callers that supply a platform by keyword.
     return DEFAULT_HARNESS
+
+
+def canonical_harness(name: str) -> str:
+    """Read the former Python launcher name as an alias, preserving unknown names."""
+    return DEFAULT_HARNESS if name == PYTHON_HARNESS else name
 
 
 def harness(name: Optional[str]) -> Optional[Harness]:
@@ -102,17 +85,18 @@ def unavailable_reason(name: str) -> str:
     if known is None:
         return (
             f"The GAIA agent is set to run {name!r}, which this version of GAIA "
-            "doesn't know. A newer GAIA may have saved it. Choose another agent "
-            "program in Settings, or update GAIA."
+            "doesn't know. A newer GAIA may have saved it. Run `gaia config set flagship_agent gaiacpp` "
+            "or update GAIA."
         )
     return (
         f"The GAIA agent is set to run {name}, which isn't available in this "
-        "version of GAIA yet. Choose another agent program in Settings."
+        "version of GAIA yet. Run `gaia config set flagship_agent gaiacpp`."
     )
 
 
 def require_runnable(name: str) -> str:
     """``name`` when this version can run it; else raise naming the fix."""
+    name = canonical_harness(name)
     known = harness(name)
     if known is not None and not known.runnable:
         if os.environ.get(UNPROVEN_HARNESS_ENV, "").strip() == name:

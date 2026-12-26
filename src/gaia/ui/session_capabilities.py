@@ -74,7 +74,7 @@ def describe(session: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _relayed_program(agent_type: str) -> Optional[str]:
-    """``gaiapy`` or ``gaiacpp`` for the flagship sidecar; ``None`` for any other agent."""
+    """Return the native GAIA program for the flagship and its aliases."""
     from gaia.daemon.sidecars import fetch
 
     from .sidecar.profiles import profile_for
@@ -82,7 +82,7 @@ def _relayed_program(agent_type: str) -> Optional[str]:
     profile = profile_for(agent_type)
     if profile is None or profile.agent_id != fetch.FLAGSHIP_AGENT_ID:
         return None
-    # Switching agents stops the running one, so the chosen program is the one answering.
+    # Resolve saved legacy names through the same check the daemon uses.
     return fetch.chosen_flagship()
 
 

@@ -187,8 +187,12 @@ def build_agent_proxy_router() -> APIRouter:
     ``/v1/<agent>`` / ``/v1/nonexistent`` still yields FastAPI's 404. The
     ``/query`` routes are declared first so they win for that exact path.
     """
-    require_api_key = build_require_api_key()
-    router = APIRouter(dependencies=[Depends(require_api_key)])
+    return authenticated_agent_router(build_require_api_key())
+
+
+def authenticated_agent_router(authorize) -> APIRouter:
+    """Relay only requests admitted by the embedding app's authorization dependency."""
+    router = APIRouter(dependencies=[Depends(authorize)])
 
     @router.post("/v1/{agent_id}/query")
     async def proxy_query(agent_id: str, request: Request):

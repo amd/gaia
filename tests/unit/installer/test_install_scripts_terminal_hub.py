@@ -3,22 +3,19 @@
 
 """Coverage for the binaries installer/scripts/install.{sh,ps1} download.
 
-The frozen ``gaia`` and the terminal hub (`gaia-cli`) come from the GitHub
-release, verified against its ``gaia-core-SHA256SUMS.txt`` and
-``gaia-tui-SHA256SUMS.txt``; the flagship agent comes from the Agent Hub,
-verified against its manifest. Neither script installs Python or a PyPI
-package. Two layers, because a static check
-alone is what once let these scripts ship pointing at a channel nothing
-published to:
+The frozen ``gaia``, terminal hub (``gaia-cli``) and native agent (``gaiacpp``)
+come from the GitHub release, verified against its SHA-256 manifests. The
+optional ``gaia-agent`` compatibility launcher comes from the Agent Hub.
+Neither script installs Python or a PyPI package. Two layers, because a
+static check alone once let these scripts ship pointing at a channel
+nothing published to:
 
 * static — the URL shapes, the asset and platform names (checked against what
   publish.yml actually builds and attaches), the binary names, and the absence
   of bash-only syntax (the documented one-liner pipes into ``sh``);
-* functional — ``install_tui`` / ``install_flagship_agent`` and their
-  PowerShell twins run for real against a throwaway HTTP server shaped like
-  GitHub releases plus the Agent Hub. The hub is mandatory and the agent is
-  optional, and only running them can tell a survivable failure (no build,
-  download blip) from a fatal one (bad digest).
+* functional — both scripts run against a throwaway HTTP server shaped like
+  GitHub releases plus the Agent Hub. A missing native binary blocks chat,
+  a missing optional launcher only warns, and a bad digest aborts installation.
 """
 
 from __future__ import annotations
@@ -82,7 +79,7 @@ def _ps1_function_body(ps1_text: str, name: str) -> str:
     return match.group(1)
 
 
-# ── the channels: GitHub release for the hub, Agent Hub for the agent ───────
+# ── the channels: GitHub releases and the optional Hub launcher ───────
 
 
 def test_sh_takes_the_terminal_hub_from_the_github_release(sh_text):
@@ -104,7 +101,7 @@ def test_ps1_takes_the_terminal_hub_from_the_github_release(ps1_text):
     assert "terminal-hub" not in ps1_text
 
 
-def test_both_scripts_take_the_agent_from_the_agent_hub(sh_text, ps1_text):
+def test_both_scripts_take_the_launcher_from_the_agent_hub(sh_text, ps1_text):
     assert "GAIA_HUB_BASE_URL:-https://hub.amd-gaia.ai" in sh_text
     assert '"https://hub.amd-gaia.ai"' in ps1_text
     assert "/agents/$FLAGSHIP_AGENT_ID/manifest.json" in sh_text
@@ -390,13 +387,10 @@ def test_install_tui_refuses_an_unverified_binary(sh_text, ps1_text):
     assert "Checksum mismatch" in _ps1_function_body(ps1_text, "Install-VerifiedBinary")
 
 
-# ── the flagship agent sidecar ─────────────────────────────────────────────
-#
-# `gaia-cli` spawns `gaia-agent` as a child, so a bootstrap that installs only
-# the hub leaves a UI with no agent under it.
+# ── the optional compatibility launcher ────────────────────────────────────
 
 
-def test_both_scripts_install_the_flagship_agent(sh_text, ps1_text):
+def test_both_scripts_install_the_compatibility_launcher(sh_text, ps1_text):
     assert 'FLAGSHIP_AGENT_ID="gaia"' in sh_text
     assert '$FLAGSHIP_AGENT_ID = "gaia"' in ps1_text
     assert '"$GAIA_BIN/gaia-agent"' in sh_text
@@ -412,11 +406,13 @@ def test_agent_is_fetched_under_the_hub_key_it_is_published_as(ps1_text):
     assert "-replace '^win-', 'win32-'" in ps1_text
 
 
-def test_the_closing_banner_only_promises_an_agent_that_installed(sh_text, ps1_text):
-    """Every early return above leaves no agent; the banner must not claim one."""
-    assert "FLAGSHIP_INSTALLED=1" in sh_text
-    assert 'if [ "${FLAGSHIP_INSTALLED:-0}" = "1" ]' in sh_text
-    assert "-FlagshipInstalled" in ps1_text
+def test_the_closing_banner_requires_a_verified_native_install(sh_text, ps1_text):
+    assert "GAIACPP_INSTALLED=1" in sh_text
+    assert "FLAGSHIP_INSTALLED" not in sh_text
+    assert "$FlagshipInstalled" not in ps1_text
+    for script in (sh_text, ps1_text):
+        assert "Python GAIA agent" not in script
+        assert "will show as unavailable" not in script
 
 
 PALETTE_GO = REPO_ROOT / "tui" / "internal" / "ui" / "chat" / "palette.go"
@@ -627,6 +623,7 @@ GAIACPP_ASSETS = (
     "gaiacpp-windows-x64.exe",
     "gaiacpp-linux-x64",
     "gaiacpp-darwin-arm64",
+    "gaiacpp-darwin-x64",
 )
 
 
@@ -795,12 +792,13 @@ def fake_hub(tmp_path):
         platforms=HUB_PLATFORMS + WIN_HUB_PLATFORMS,
         digest_overrides=None,
         omit_binaries=False,
+        version=HUB_VERSION,
     ):
-        version_dir = root / "agents" / agent_id / HUB_VERSION
+        version_dir = root / "agents" / agent_id / version
         version_dir.mkdir(parents=True, exist_ok=True)
         artifacts = []
         for key in platforms:
-            blob = f"#!/bin/sh\necho {prefix} {HUB_VERSION} {key}\n".encode()
+            blob = f"#!/bin/sh\necho {prefix} {version} {key}\n".encode()
             filename = f"{prefix}-{key}" + (".exe" if key.startswith("win") else "")
             if omit_binaries:
                 # Published in the manifest, absent from the bucket: the
@@ -811,7 +809,7 @@ def fake_hub(tmp_path):
             artifacts.append(
                 {
                     "filename": filename,
-                    "path": f"agents/{agent_id}/{HUB_VERSION}/{filename}",
+                    "path": f"agents/{agent_id}/{version}/{filename}",
                     "size_bytes": len(blob),
                     "sha256": (digest_overrides or {}).get(
                         key, hashlib.sha256(blob).hexdigest()
@@ -821,10 +819,10 @@ def fake_hub(tmp_path):
             )
         manifest = {
             "id": agent_id,
-            "latest_version": HUB_VERSION,
+            "latest_version": version,
             "versions": {
-                HUB_VERSION: {
-                    "version": HUB_VERSION,
+                version: {
+                    "version": version,
                     "artifact": artifacts[0],
                     "artifacts": artifacts,
                 }
@@ -1162,9 +1160,9 @@ def test_a_bad_cli_only_value_is_refused_before_anything_installs(tmp_path, valu
     assert _steps_run(result) == []
 
 
-# ── functional: the flagship sidecar is optional, but never unverified ──────
+# ── functional: the compatibility launcher is optional, but verified ──────
 #
-# The whole point of the sidecar step is that it can fail without taking a
+# The whole point of the launcher step is that it can fail without taking a
 # complete install down with it — except on a digest mismatch. Asserting that
 # over the script's source text cannot tell the two apart, so these run it.
 
@@ -1174,7 +1172,7 @@ def _run_bootstrap(tmp_path, base_url):
     result, home = _run_sh_function(
         tmp_path,
         "DOWNLOAD_CMD=curl; resolve_release_tag; install_core; install_tui; "
-        'install_flagship_agent; echo "FLAGSHIP_INSTALLED=${FLAGSHIP_INSTALLED:-0}"',
+        "install_flagship_agent",
         _channel_env(base_url),
     )
     bin_dir = home / ".gaia" / "bin"
@@ -1183,13 +1181,12 @@ def _run_bootstrap(tmp_path, base_url):
 
 @posix_only
 @needs_curl
-def test_a_verified_agent_installs_and_arms_the_banner(tmp_path, fake_hub):
+def test_a_verified_compatibility_launcher_installs(tmp_path, fake_hub):
     result, tui, agent = _run_bootstrap(tmp_path, fake_hub.base)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert tui.is_file() and agent.is_file()
     assert os.access(agent, os.X_OK)
-    assert "FLAGSHIP_INSTALLED=1" in result.stdout
 
 
 @posix_only
@@ -1203,15 +1200,13 @@ def test_an_unpublished_agent_platform_leaves_the_hub_installed(tmp_path, fake_h
     assert result.returncode == 0, result.stdout + result.stderr
     assert tui.is_file()
     assert not agent.exists()
-    assert "Could not resolve the flagship agent" in result.stdout
-    assert "FLAGSHIP_INSTALLED=0" in result.stdout
+    assert "Could not resolve the gaia-agent compatibility launcher" in result.stdout
 
 
 @posix_only
 @needs_curl
 def test_a_failed_agent_download_leaves_the_hub_installed(tmp_path, fake_hub):
-    """A network blip after uv, the package, the hub and PATH are all in place
-    must not throw that away — the sidecar is the only thing missing."""
+    """A missing optional download must leave the installed hub intact."""
     fake_hub.publish("gaia", "gaia-agent", omit_binaries=True)
 
     result, tui, agent = _run_bootstrap(tmp_path, fake_hub.base)
@@ -1219,8 +1214,7 @@ def test_a_failed_agent_download_leaves_the_hub_installed(tmp_path, fake_hub):
     assert result.returncode == 0, result.stdout + result.stderr
     assert tui.is_file()
     assert not agent.exists()
-    assert "The GAIA agent did not install" in result.stdout
-    assert "FLAGSHIP_INSTALLED=0" in result.stdout
+    assert "The gaia-agent compatibility launcher did not install" in result.stdout
 
 
 @posix_only
@@ -1238,7 +1232,6 @@ def test_a_tampered_agent_aborts_and_writes_nothing(tmp_path, fake_hub):
     assert not agent.exists()
     # The hub landed before the agent step ran; only the agent is refused.
     assert tui.is_file()
-    assert "FLAGSHIP_INSTALLED=1" not in result.stdout
 
 
 # ── functional: the same two installs in install.ps1 ───────────────────────
@@ -1532,7 +1525,7 @@ def test_ps1_a_tampered_agent_fails_the_install(tmp_path, fake_hub):
     assert not (bin_dir / "gaia-agent.exe").exists()
 
 
-# ── #7187: the daemon starts the agent the installer placed ────────────────
+# ── #7187: verify the launcher the installer placed ────────────────
 #
 # A fresh home laid out by the real install functions, then the daemon's own
 # user-mode resolve and `gaia init --check`'s agent test, run as the frozen
@@ -1540,8 +1533,14 @@ def test_ps1_a_tampered_agent_fails_the_install(tmp_path, fake_hub):
 
 
 def _as_installed_gaia(monkeypatch, tmp_path, gaia_dir: Path, exe: str) -> None:
+    from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars import platform as plat
 
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_candidates",
+        lambda: [gaia_dir / "bin" / fetch.native_flagship_executable_name()],
+    )
     monkeypatch.setenv("GAIA_HOME", str(gaia_dir))
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
     monkeypatch.setattr(
@@ -1549,15 +1548,6 @@ def _as_installed_gaia(monkeypatch, tmp_path, gaia_dir: Path, exe: str) -> None:
     )
     monkeypatch.setattr("gaia.frozen.is_frozen", lambda: True)
     monkeypatch.setattr(sys, "executable", str(gaia_dir / "bin" / exe))
-
-
-def _daemon_spawn_argv():
-    from gaia.daemon.sidecars.manager import AgentSidecarManager
-    from gaia.daemon.sidecars.spec import builtin_specs
-
-    manager = AgentSidecarManager(builtin_specs()["gaia"], mode="user")
-    argv, _ = manager.build_spawn_command(port=9321)
-    return argv, manager.installed_binary_version
 
 
 def _check_counts_agent():
@@ -1587,31 +1577,33 @@ def _ps1_install_agent(tmp_path, base_url):
 
 @needs_powershell
 @windows_only
-def test_daemon_starts_the_agent_install_ps1_placed(tmp_path, fake_hub, monkeypatch):
+def test_verify_the_launcher_install_ps1_placed(tmp_path, fake_hub, monkeypatch):
     gaia_dir = _ps1_install_agent(tmp_path, fake_hub.base)
     agent = gaia_dir / "bin" / "gaia-agent.exe"
     _as_installed_gaia(monkeypatch, tmp_path, gaia_dir, "gaia.exe")
 
-    argv, version = _daemon_spawn_argv()
+    from gaia.daemon.sidecars import fetch
 
-    assert Path(argv[0]) == agent
-    assert version == HUB_VERSION
-    assert _check_counts_agent() is True
+    launcher = fetch.installer_verified_binary("gaia")
+    assert launcher.binary_path == agent
+    assert launcher.version == HUB_VERSION
+    assert _check_counts_agent() is False
 
 
 @needs_powershell
 @windows_only
-def test_daemon_refuses_an_agent_replaced_after_install_ps1(
+def test_verification_refuses_a_launcher_replaced_after_install_ps1(
     tmp_path, fake_hub, monkeypatch
 ):
-    from gaia.daemon.sidecars.errors import SidecarSpawnError
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
 
     gaia_dir = _ps1_install_agent(tmp_path, fake_hub.base)
     (gaia_dir / "bin" / "gaia-agent.exe").write_bytes(b"MZ swapped in later")
     _as_installed_gaia(monkeypatch, tmp_path, gaia_dir, "gaia.exe")
 
-    with pytest.raises(SidecarSpawnError) as exc_info:
-        _daemon_spawn_argv()
+    with pytest.raises(IntegrityError) as exc_info:
+        fetch.installer_verified_binary("gaia")
     msg = str(exc_info.value)
     assert "does not match the SHA-256 its installer recorded" in msg
     assert "gaia init" in msg
@@ -1635,46 +1627,28 @@ def test_an_rc_pin_records_the_candidates_agent_version(
     gaia_dir = tmp_path / "profile" / ".gaia"
     _as_installed_gaia(monkeypatch, tmp_path, gaia_dir, "gaia.exe")
 
-    _, version = _daemon_spawn_argv()
+    from gaia.daemon.sidecars import fetch
 
-    assert version == RC_AGENT_VERSION
+    assert fetch.installer_verified_binary("gaia").version == RC_AGENT_VERSION
 
 
 # ── functional: gaiacpp, beside gaia-cli and from its release ──────────────
 #
-# A machine with no build uses the Python agent. Where one is built it is GAIA's
-# default, so an install without it says what to run. Never unverified, and never
-# one that cannot start or is another release's, because gaia-cli runs it.
+# A missing engine leaves the CLI installed but cannot provide chat.
 
-PYTHON_AGENT = "only the Python GAIA agent (the default) is available"
-SWITCH = "gaia config set flagship_agent gaiapy"
+MISSING_ENGINE = "GAIA chat requires gaiacpp"
 RETRY = "run this installer again"
 
 
 def _assert_default_agent_missing(out: str, *, retry: bool) -> None:
-    assert "gaiacpp is the default GAIA agent" in out
-    assert "GAIA cannot answer without it" in out
-    assert SWITCH in out
+    assert MISSING_ENGINE in out
     assert (RETRY in out) is retry
-    assert "the default) is available" not in out
+    assert "gaia config set flagship_agent gaiapy" not in out
+    assert "You chose the Python GAIA agent" not in out
 
 
-@pytest.mark.parametrize("script", ["sh", "ps1"])
-def test_the_switch_the_installers_name_works(sh_text, ps1_text, script, tmp_path):
-    from gaia.config import GaiaConfig
-    from gaia.harnesses import PYTHON_HARNESS
-
-    assert SWITCH in (sh_text if script == "sh" else ps1_text)
-    _, _, _, key, value = SWITCH.split()
-    config = GaiaConfig()
-    config.set(key, value)
-    assert config.flagship_agent == PYTHON_HARNESS
-
-
-def test_the_installers_name_every_platform_gaiacpp_is_the_default_on(
-    sh_text, ps1_text
-):
-    """A platform the scripts call unsupported must not default to gaiacpp."""
+def test_the_installers_name_every_native_platform(sh_text, ps1_text):
+    """Every platform with a native release needs an installer entry."""
     from gaia.daemon.sidecars.gaiacpp_fetch import ASSETS
     from gaia.harnesses import NATIVE_DEFAULT_PLATFORMS
 
@@ -1699,23 +1673,24 @@ def _run_install_gaiacpp(tmp_path, base_url, tag=None):
 
 @posix_only
 @needs_curl
-def test_daemon_starts_the_agent_install_sh_placed(tmp_path, fake_hub, monkeypatch):
+def test_verify_the_launcher_install_sh_placed(tmp_path, fake_hub, monkeypatch):
     result, _, agent = _run_bootstrap(tmp_path, fake_hub.base)
-    assert "FLAGSHIP_INSTALLED=1" in result.stdout, result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr
     gaia_dir = tmp_path / "home" / ".gaia"
     _as_installed_gaia(monkeypatch, tmp_path, gaia_dir, "gaia")
 
-    argv, version = _daemon_spawn_argv()
+    from gaia.daemon.sidecars import fetch
 
-    assert Path(argv[0]) == agent
-    assert version == HUB_VERSION
-    assert _check_counts_agent() is True
+    launcher = fetch.installer_verified_binary("gaia")
+    assert launcher.binary_path == agent
+    assert launcher.version == HUB_VERSION
+    assert _check_counts_agent() is False
 
     agent.write_bytes(b"#!/bin/sh\necho swapped\n")
-    from gaia.daemon.sidecars.errors import SidecarSpawnError
+    from gaia.daemon.sidecars.errors import IntegrityError
 
-    with pytest.raises(SidecarSpawnError, match="does not match"):
-        _daemon_spawn_argv()
+    with pytest.raises(IntegrityError, match="does not match"):
+        fetch.installer_verified_binary("gaia")
     assert _check_counts_agent() is False
 
 
@@ -1733,19 +1708,43 @@ def test_gaiacpp_installs_beside_gaia_tui_from_its_release(tmp_path, fake_hub, t
 
 
 @posix_only
-def test_a_machine_with_no_gaiacpp_build_keeps_the_python_agent(tmp_path):
+@needs_curl
+@pytest.mark.parametrize("machine,arch", [("x86_64", "x64"), ("arm64", "arm64")])
+def test_each_mac_installs_its_own_verified_native_engine(
+    tmp_path, fake_hub, machine, arch
+):
+    # Remove the other archive so selecting it would fail the installation.
+    release = fake_hub.root / "releases" / "download" / RELEASE_TAG
+    other = "arm64" if arch == "x64" else "x64"
+    (release / f"gaiacpp-darwin-{other}").unlink()
+    result, home = _run_sh_function(
+        tmp_path,
+        'uname() { case "$1" in -s) echo Darwin ;; -m) echo "$TEST_MACHINE" ;; *) return 1 ;; esac; }; '
+        'DOWNLOAD_CMD=curl; resolve_release_tag; mkdir -p "$GAIA_BIN"; install_gaiacpp',
+        {**_channel_env(fake_hub.base), "TEST_MACHINE": machine},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = home / ".gaia" / "bin" / "gaiacpp"
+    assert os.access(installed, os.X_OK)
+    assert installed.read_bytes() == (release / f"gaiacpp-darwin-{arch}").read_bytes()
+
+
+@posix_only
+def test_a_machine_with_no_gaiacpp_build_reports_chat_unavailable(tmp_path):
     # Whatever machine runs this test, it stands in for one with no build.
     snippet = "gaiacpp_asset_name() { return 1; }; install_gaiacpp"
     result, home = _run_sh_function(tmp_path, snippet)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert PYTHON_AGENT in result.stdout
+    assert MISSING_ENGINE in result.stdout
     assert not (home / ".gaia" / "bin" / "gaiacpp").exists()
 
 
 @posix_only
 @needs_curl
-def test_a_release_without_gaiacpp_says_so_and_drops_a_stale_one(tmp_path, fake_hub):
+def test_a_release_without_gaiacpp_reports_chat_unavailable_and_drops_a_stale_one(
+    tmp_path, fake_hub
+):
     fake_hub.release(gaiacpp=False)
     stale = tmp_path / "home" / ".gaia" / "bin" / "gaiacpp"
     stale.parent.mkdir(parents=True)
@@ -1755,7 +1754,6 @@ def test_a_release_without_gaiacpp_says_so_and_drops_a_stale_one(tmp_path, fake_
 
     assert result.returncode == 0, result.stdout + result.stderr
     _assert_default_agent_missing(result.stdout, retry=True)
-    assert "&& gaia init" in result.stdout  # no Python agent here either
     assert not installed.exists()
 
 
@@ -1773,8 +1771,8 @@ def test_a_failed_gaiacpp_download_says_how_to_get_an_agent(tmp_path, fake_hub):
 
 @posix_only
 @needs_curl
-@pytest.mark.parametrize("saved,missing", [("gaiapy", False), ("gaiacpp", True)])
-def test_a_missing_gaiacpp_respects_the_saved_agent(tmp_path, fake_hub, saved, missing):
+@pytest.mark.parametrize("saved", ["gaiapy", "gaiacpp"])
+def test_a_missing_gaiacpp_also_stops_legacy_chat(tmp_path, fake_hub, saved):
     fake_hub.release(gaiacpp=False)
     config = tmp_path / "home" / ".gaia" / "config.json"
     config.parent.mkdir(parents=True)
@@ -1783,25 +1781,77 @@ def test_a_missing_gaiacpp_respects_the_saved_agent(tmp_path, fake_hub, saved, m
     result, _ = _run_install_gaiacpp(tmp_path, fake_hub.base)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    if missing:
-        _assert_default_agent_missing(result.stdout, retry=True)
+    _assert_default_agent_missing(result.stdout, retry=True)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        pytest.param("sh", marks=[posix_only, needs_curl]),
+        pytest.param("ps1", marks=needs_powershell),
+    ],
+)
+@pytest.mark.parametrize(
+    "case",
+    ["no-launcher", "old-launcher", "first-launcher", "stale-native", "removed-native"],
+)
+def test_chat_banner_depends_only_on_verified_native_install(
+    tmp_path, fake_hub, script, case
+):
+    """Run the install and banner against real manifests and staged binaries."""
+    if case == "no-launcher":
+        fake_hub.publish("gaia", "gaia-agent", omit_binaries=True)
+    elif case == "old-launcher":
+        fake_hub.publish("gaia", "gaia-agent", version="0.3.9")
+    elif case == "first-launcher":
+        fake_hub.publish("gaia", "gaia-agent", version="0.4.0")
+    elif case == "stale-native":
+        fake_hub.release(gaiacpp=False)
+
+    # Simulate a stale file appearing after a failed install, or a file
+    # disappearing after verification. Neither should promise working chat.
+    if script == "sh":
+        change = {
+            "stale-native": 'cp "$GAIA_BIN/gaia-cli" "$GAIA_BIN/gaiacpp"; ',
+            "removed-native": 'rm "$GAIA_BIN/gaiacpp"; ',
+        }.get(case, "")
+        result, home = _run_sh_function(
+            tmp_path,
+            "DOWNLOAD_CMD=curl; resolve_release_tag; install_core; install_tui; "
+            "install_flagship_agent; gaiacpp_asset_name() { printf 'gaiacpp-linux-x64\\n'; }; "
+            f"install_gaiacpp; {change}show_next_steps",
+            _channel_env(fake_hub.base),
+        )
+        launcher = home / ".gaia" / "bin" / "gaia-agent"
     else:
-        assert "You chose the Python GAIA agent" in result.stdout
-        assert SWITCH not in result.stdout
+        change = {
+            "stale-native": 'Copy-Item "$GAIA_BIN/gaia-cli.exe" "$GAIA_BIN/gaiacpp.exe"',
+            "removed-native": 'Remove-Item "$GAIA_BIN/gaiacpp.exe"',
+        }.get(case, "")
+        result, bin_dir = _run_ps1(
+            tmp_path,
+            fake_hub.base,
+            "Install-Tui; $null = Install-FlagshipAgent\n"
+            f"function Get-GaiacppVersion {{ param($Path) return 'gaiacpp {_gaiacpp_version(RELEASE_TAG)}' }}\n"
+            f"$ready = Install-Gaiacpp\n{change}\n"
+            "Show-NextSteps -GaiacppInstalled:$ready",
+        )
+        launcher = bin_dir / "gaia-agent.exe"
 
-
-@posix_only
-@pytest.mark.parametrize("missing", [True, False])
-def test_the_closing_banner_says_when_gaiacpp_is_missing(tmp_path, missing):
-    result, _ = _run_sh_function(
-        tmp_path,
-        f"FLAGSHIP_INSTALLED=1; GAIACPP_MISSING={int(missing)}; show_next_steps",
-    )
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert ("gaiacpp, the native GAIA agent, is not installed" in result.stdout) is (
-        missing
-    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    ready = case not in ("stale-native", "removed-native")
+    assert ("Open GAIA: gaia-cli" in output) is ready, output
+    assert ("Chat requires a verified copy of gaiacpp" in output) is not ready, output
+    assert "unavailable" not in output, output
+    assert launcher.is_file() is (case not in ("no-launcher", "old-launcher")), output
+    if case == "old-launcher":
+        assert "Hub gaia-agent 0.3.9" in output and "0.4.0 or later" in output
+        assert not (launcher.parent / "gaia-agent.install.json").exists()
+    elif case == "no-launcher":
+        assert "compatibility launcher did not install" in output
+    elif case == "stale-native":
+        _assert_default_agent_missing(output, retry=True)
 
 
 @posix_only
@@ -1877,7 +1927,7 @@ def test_ps1_gaiacpp_installs_beside_gaia_tui_from_its_release(tmp_path, fake_hu
 
 
 @needs_powershell
-def test_ps1_arm64_keeps_the_python_agent_and_drops_a_stale_gaiacpp(tmp_path):
+def test_ps1_arm64_reports_chat_unavailable_and_drops_a_stale_gaiacpp(tmp_path):
     bin_dir = tmp_path / "ps-bin"
     bin_dir.mkdir()
     (bin_dir / "gaiacpp.exe").write_text("stale", encoding="utf-8")
@@ -1885,12 +1935,12 @@ def test_ps1_arm64_keeps_the_python_agent_and_drops_a_stale_gaiacpp(tmp_path):
     result, _ = _ps1_gaiacpp(tmp_path, "http://127.0.0.1:1", arch="ARM64")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    assert PYTHON_AGENT in result.stdout
+    assert MISSING_ENGINE in result.stdout
     assert not (bin_dir / "gaiacpp.exe").exists()
 
 
 @needs_powershell
-def test_ps1_a_release_without_gaiacpp_says_how_to_get_an_agent(tmp_path, fake_hub):
+def test_ps1_a_release_without_gaiacpp_reports_chat_unavailable(tmp_path, fake_hub):
     fake_hub.release(gaiacpp=False)
 
     result, bin_dir = _ps1_gaiacpp(tmp_path, fake_hub.base, prints="'unused'")
@@ -1912,10 +1962,8 @@ def test_ps1_a_failed_gaiacpp_download_says_how_to_get_an_agent(tmp_path, fake_h
 
 
 @needs_powershell
-@pytest.mark.parametrize("saved,missing", [("gaiapy", False), ("gaiacpp", True)])
-def test_ps1_a_missing_gaiacpp_respects_the_saved_agent(
-    tmp_path, fake_hub, saved, missing
-):
+@pytest.mark.parametrize("saved", ["gaiapy", "gaiacpp"])
+def test_ps1_a_missing_gaiacpp_also_stops_legacy_chat(tmp_path, fake_hub, saved):
     fake_hub.release(gaiacpp=False)
     config = tmp_path / "profile" / ".gaia" / "config.json"
     config.parent.mkdir(parents=True)
@@ -1924,26 +1972,7 @@ def test_ps1_a_missing_gaiacpp_respects_the_saved_agent(
     result, _ = _ps1_gaiacpp(tmp_path, fake_hub.base, prints="'unused'")
 
     assert result.returncode == 0, result.stdout + result.stderr
-    if missing:
-        _assert_default_agent_missing(result.stdout, retry=True)
-    else:
-        assert "You chose the Python GAIA agent" in result.stdout
-        assert SWITCH not in result.stdout
-
-
-@needs_powershell
-def test_ps1_the_closing_banner_says_when_gaiacpp_is_missing(tmp_path, fake_hub):
-    fake_hub.release(gaiacpp=False)
-    result, _ = _run_ps1(
-        tmp_path,
-        fake_hub.base,
-        "$ready = Install-Gaiacpp -FlagshipInstalled $false\n"
-        "Show-NextSteps -FlagshipInstalled:$false -DefaultAgentReady:$ready",
-    )
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert f"{SWITCH}; gaia init" in result.stdout
-    assert "gaiacpp, the native GAIA agent, is not installed" in result.stdout
+    _assert_default_agent_missing(result.stdout, retry=True)
 
 
 @needs_powershell
@@ -2198,7 +2227,7 @@ def _rc_bootstrap_sh(tmp_path, base_url):
         tmp_path,
         base_url,
         "DOWNLOAD_CMD=curl; resolve_pin; resolve_release_tag; install_core; "
-        'install_tui; install_flagship_agent; echo "FLAGSHIP_INSTALLED=${FLAGSHIP_INSTALLED:-0}"',
+        "install_tui; install_flagship_agent",
         RC_TAG,
     )
     bin_dir = home / ".gaia" / "bin"
@@ -2208,15 +2237,16 @@ def _rc_bootstrap_sh(tmp_path, base_url):
 @posix_only
 @needs_curl
 def test_an_rc_pin_installs_the_candidates_own_agent(tmp_path, fake_hub):
-    """An RC core installs the flagship frozen on its pre-release, never the
-    hub's, so the bootstrap must hand it the same one."""
+    """A candidate pin must install the gaia-agent attached to its release."""
     result, tui, agent = _rc_bootstrap_sh(tmp_path, fake_hub.base)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert RC_TAG in tui.read_text(encoding="utf-8")
     assert f"rc-agent {RC_TAG}" in agent.read_text(encoding="utf-8")
-    assert f"GAIA agent {RC_AGENT_VERSION} installed" in result.stdout
-    assert "FLAGSHIP_INSTALLED=1" in result.stdout
+    assert (
+        f"gaia-agent compatibility launcher {RC_AGENT_VERSION} installed"
+        in result.stdout
+    )
 
 
 @posix_only
@@ -2242,7 +2272,6 @@ def test_an_rc_without_this_platforms_agent_still_installs_the_hub(tmp_path, fak
     assert tui.is_file()
     assert not agent.exists()
     assert "carries no agent for" in result.stdout + result.stderr
-    assert "FLAGSHIP_INSTALLED=0" in result.stdout
 
 
 @posix_only

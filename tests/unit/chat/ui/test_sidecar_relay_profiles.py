@@ -21,6 +21,7 @@ Two jobs:
 
 import ast
 import importlib.util
+import json
 import threading
 from pathlib import Path
 
@@ -76,7 +77,7 @@ class TestVersionFloors:
 
 
 def _registered_tool_names() -> set:
-    """Every ``@tool``-decorated function name reachable by the flagship.
+    """Native catalog plus the Python tools used by legacy events and skills.
 
     Walked with ``ast`` rather than matched with a regex: a ``@tool(...)``
     decorator's arguments span several lines, and the regex that tried to pair
@@ -120,7 +121,14 @@ def _registered_tool_names() -> set:
                 _is_tool_decorator(d) for d in node.decorator_list
             ):
                 names.add(f"{path.parent.name}/{node.name}")
-    return names | _PROGRAMMATIC_TOOLS
+    # C++ registry tests verify the catalog against the runtime. Native-only
+    # actions such as run_skill_tool have no decorated Python counterpart.
+    catalog = REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    return (
+        names
+        | _PROGRAMMATIC_TOOLS
+        | set(json.loads(catalog.read_text(encoding="utf8"))["tools"])
+    )
 
 
 #: Registered by a plain closure rather than the ``@tool`` decorator, so no
@@ -143,6 +151,7 @@ _MUST_BE_MUTATING = frozenset(
         "edit_file",
         "download_file",
         "install_skill",
+        "run_skill_tool",
     }
 )
 
@@ -220,6 +229,9 @@ class _FakeSSEHandler:
 
 
 class _FakeProxy:
+    def capabilities(self):
+        return {}
+
     def __init__(self, init_result=(200, {})):
         self._init_result = init_result
 
@@ -813,6 +825,24 @@ class TestPlainUserCopy:
         monkeypatch.setenv("GAIA_HOME", str(tmp_path))
         assert GAIA_PROFILE.stream_ended_text() == GAIA_PROFILE.stream_ended_message
 
+    @pytest.mark.parametrize("background", [False, True])
+    def test_only_foreground_turns_offer_to_answer_questions(self, background):
+        sent = []
+
+        class Proxy:
+            agent_id = "gaia"
+
+            def query_stream(self, body, **kwargs):
+                sent.append(body)
+                return iter([{"type": "final", "answer": "Done"}])
+
+        handler = _FakeSSEHandler()
+        handler.background_mode = background
+        relay_module.relay_query(
+            handler, Proxy(), query="q", context=[], profile=GAIA_PROFILE
+        )
+        assert sent[0]["can_answer_questions"] is (not background)
+
     def test_relay_shows_the_crash_text_when_the_stream_just_stops(
         self, tmp_path, monkeypatch
     ):
@@ -931,7 +961,7 @@ class TestPlainUserCopy:
 
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == [
-            f"{GAIA_PROFILE.start_failed_message} "
+            f"{GAIA_PROFILE._start_failed_message()} "
             'The agent said: "File "server.py", line 55, in <module>". '
             f"The details are in this log folder: {log_dir}"
         ]
@@ -991,7 +1021,7 @@ class TestPlainUserCopy:
     ):
         monkeypatch.setenv("GAIA_HOME", str(tmp_path))
         assert GAIA_PROFILE.start_failed_text(kind) == (
-            GAIA_PROFILE.start_failed_message
+            GAIA_PROFILE._start_failed_message()
         )
 
     def test_a_failed_start_shows_the_agents_last_line_and_its_saved_report(
@@ -1081,11 +1111,11 @@ class TestStartFailureFollowsTheChosenAgent:
 
         monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacpp")
 
-    def test_names_fast_and_light_and_offers_full_featured(self, home, fast_and_light):
+    def test_names_native_engine_and_offers_repair(self, home, fast_and_light):
         text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
 
         assert text.startswith("GAIA couldn't start its Fast and light agent.")
-        assert "Full-featured" in text
+        assert "update or reinstall GAIA" in text and "Full-featured" not in text
         assert GAIA_PROFILE.start_failed_message not in text
 
     def test_an_agent_that_never_ran_names_no_log_folder(self, home, fast_and_light):
@@ -1162,14 +1192,13 @@ class TestGaiaToolMapsMatchTheFlagship:
         # Mirrors hub/agents/gaia/python/tests/test_full_tool_bundles.py's
         # fixture: memory off for construction (no embedder in CI), store
         # faked so register_memory_tools still runs.
-        import os
+        from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-
-        previous = os.environ.get("GAIA_MEMORY_DISABLED")
-        os.environ["GAIA_MEMORY_DISABLED"] = "1"
-        try:
-            agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("GAIA_MEMORY_DISABLED", "1")
+            # An inherited local model path would require a live catalog probe.
+            config = GaiaAgentConfig(model_id="Gemma-4-E4B-it-GGUF", silent_mode=True)
+            agent = GaiaAgent(config=config)
             agent._memory_store = object()
             agent._register_tools()
             # A skill test that imports a tools.py leaves its bare-named tools in
@@ -1179,11 +1208,6 @@ class TestGaiaToolMapsMatchTheFlagship:
                 for name, entry in agent._tools_registry.items()
                 if not self._defined_in_a_skill(entry)
             }
-        finally:
-            if previous is None:
-                os.environ.pop("GAIA_MEMORY_DISABLED", None)
-            else:
-                os.environ["GAIA_MEMORY_DISABLED"] = previous
 
     @staticmethod
     def _defined_in_a_skill(entry):
