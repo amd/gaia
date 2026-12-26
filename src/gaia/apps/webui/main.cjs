@@ -109,6 +109,7 @@ const {
   quitOnTermSignal,
   RESTART_FOR_UPDATE,
 } = require("./services/quit-guard.cjs");
+const { finishPageWork } = require("./services/quit-settle.cjs");
 const AgentProcessManager = require("./services/agent-process-manager.cjs");
 const NotificationService = require("./services/notification-service.cjs");
 const KeepAwake = require("./services/keep-awake.cjs");
@@ -914,6 +915,11 @@ ipcMain.handle("window:set-titlebar-colors", (_event, colors) => {
   return true;
 });
 
+// Settings › Quit GAIA. The quit guard still asks when work would be lost.
+ipcMain.handle("app:quit", () => {
+  app.quit();
+});
+
 // Registered once: createWindow runs again on every macOS reopen, and the session is shared.
 function titleDownloadSaveDialogs() {
   // An export is a blob: download, and Chromium titles its Save dialog with the blob URL.
@@ -948,6 +954,8 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
       preload: path.join(__dirname, "preload.cjs"), // C2 fix: expose IPC via contextBridge
     },
   });
@@ -958,7 +966,11 @@ function createWindow() {
   // macOS keeps its menu, which carries copy, paste and quit.
   if (process.platform !== "darwin") {
     Menu.setApplicationMenu(null);
-    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged, onZoom: zoom.remember });
+    installWindowKeys(mainWindow.webContents, {
+      devTools: !app.isPackaged,
+      onZoom: zoom.remember,
+      onQuit: () => app.quit(),
+    });
   }
   mainWindow.setMenuBarVisibility(false);
   installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });
@@ -1610,10 +1622,17 @@ function askAboutRunningWork(action) {
 }
 
 /** Restarting into an update: the installer starts at once, so ask first. */
-function confirmUpdateRestart() {
-  return workCanBeLost() || busyTerminals() > 0
-    ? askAboutRunningWork(RESTART_FOR_UPDATE)
-    : Promise.resolve(true);
+async function confirmUpdateRestart() {
+  if (!workCanBeLost() && busyTerminals() === 0) return true;
+  if (!(await askAboutRunningWork(RESTART_FOR_UPDATE))) return false;
+  await settlePage();
+  return true;
+}
+
+/** Finish what the page still owes the backend, while both are up. */
+async function settlePage() {
+  const failed = await finishPageWork(mainWindow);
+  if (failed.length > 0) dialog.showErrorBox("GAIA", failed.join("\n\n"));
 }
 
 // Every quit asks first while an answer or index job would be lost; an
@@ -1623,6 +1642,7 @@ const quitGuard = installQuitGuard({
   updater: electronAutoUpdater,
   shouldAsk: () => !fatalQuitting && (workCanBeLost() || busyTerminals() > 0),
   confirm: () => askAboutRunningWork(QUIT),
+  settle: settlePage,
   onQuitting: () => {
     isQuitting = true;
     // Mark any subsequent backend exit as intentional so we don't pop the

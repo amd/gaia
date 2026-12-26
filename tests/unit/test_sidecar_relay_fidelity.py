@@ -631,10 +631,9 @@ class _Handler:
 
 
 def _dispatch(monkeypatch, api_version, memory, agent_type="gaia", proxy=None):
-    handle = SimpleNamespace(
-        api_version=api_version,
-        proxy=lambda: proxy or SimpleNamespace(init=lambda: (200, {})),
-    )
+    if proxy is None:
+        proxy = SimpleNamespace(init=lambda: (200, {}), capabilities=dict)
+    handle = SimpleNamespace(api_version=api_version, proxy=lambda: proxy)
     monkeypatch.setattr(
         daemon_client_module, "acquire_handle", lambda _agent_id: handle
     )

@@ -377,7 +377,7 @@ def test_always_allow_does_not_cover_a_snippet_naming_a_protected_path(home):
 def flagship_tools(tmp_path_factory):
     """The flagship's tools, registered by one ChatAgent (building one takes ~10 s)."""
     pytest.importorskip("gaiapy")
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
     from gaia.agents.base.tools import _TOOL_REGISTRY
 
@@ -387,8 +387,8 @@ def flagship_tools(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.chdir(project)
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             ChatAgent(ChatAgentConfig(silent_mode=True, allowed_paths=[str(project)]))
         try:

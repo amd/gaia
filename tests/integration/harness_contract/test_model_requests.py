@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Run each v0.28.0 regression against both harnesses in fresh installs.
+"""Run each v0.28.0 regression through both launchers in fresh installs.
 
 Use GAIA_TEST_GAIACPP to name the packaged agent. Only Lemonade and the search
 endpoint are simulated. The CLI, stdio loop, daemon, UI and tools all run.
@@ -18,7 +18,6 @@ import pytest
 
 from gaia.llm.hybrid import CLASSIFIER_SYSTEM_PROMPT
 from installer.headless.fake_model_server import LoopbackServer
-from tests.integration.harness_contract import surfaces
 from tests.integration.harness_contract.surfaces import (
     StdioAgent,
     ask_print,
@@ -38,12 +37,6 @@ HARNESSES = ("gaiacpp", "gaiapy")
 QWEN4 = "Qwen4-35B-A3B-GGUF"
 SMALL = ABSENT_MODEL  # Qwen3.5-2B, installed for the thinking test.
 ANSWER = "The lighthouse is blue."
-# Before the answer, the Python router asks a classifier. The native
-# launcher resolves Hybrid directly to the cheap model on these surfaces.
-HYBRID_CLASSIFIER = {
-    "gaiapy": {"print": True, "stdio": True, "switch": True},
-    "gaiacpp": {"print": False, "stdio": False, "switch": False},
-}
 
 
 def _wire(options: object) -> str:
@@ -54,7 +47,9 @@ def _wire(options: object) -> str:
 def _answer_steps(
     replies: list[dict], harness: str, model: str, hybrid_surface: str | None
 ) -> list[dict]:
-    classify = hybrid_surface is not None and HYBRID_CLASSIFIER[harness][hybrid_surface]
+    # Only the Python print host pre-routes Hybrid. Both stdio entry points
+    # execute the native loop, which resolves the saved cheap model directly.
+    classify = harness == "gaiapy" and hybrid_surface == "print"
     positions = [
         i
         for i, row in enumerate(replies)
@@ -199,18 +194,26 @@ def hybrid_replies():
     return [classifier, answer]
 
 
+@pytest.mark.parametrize("harness", HARNESSES)
 @pytest.mark.parametrize("surface", ["print", "stdio", "switch"])
-def test_hybrid_rejects_missing_or_extra_classifier_requests(surface, hybrid_replies):
-    """Removing a required call or adding one to the other launcher must fail."""
+def test_hybrid_rejects_missing_or_extra_classifier_requests(
+    harness, surface, hybrid_replies
+):
+    """Only the Python print host may classify, exactly once before the answer."""
     classifier, answer = hybrid_replies
-    with pytest.raises(AssertionError, match="classifier positions"):
-        _answer_steps([answer], "gaiapy", SAVED_MODEL, surface)
-    with pytest.raises(AssertionError, match="classifier positions"):
-        _answer_steps([classifier, answer], "gaiacpp", SAVED_MODEL, surface)
-    with pytest.raises(AssertionError, match="classifier positions"):
-        _answer_steps([answer, classifier], "gaiapy", SAVED_MODEL, surface)
-    with pytest.raises(AssertionError, match="classifier positions"):
-        _answer_steps([classifier, classifier, answer], "gaiapy", SAVED_MODEL, surface)
+    expected = (
+        [classifier, answer] if (harness, surface) == ("gaiapy", "print") else [answer]
+    )
+    _answer_steps(expected, harness, SAVED_MODEL, surface)
+    for replies in (
+        [answer],
+        [classifier, answer],
+        [answer, classifier],
+        [classifier, classifier, answer],
+    ):
+        if replies != expected:
+            with pytest.raises(AssertionError, match="classifier positions"):
+                _answer_steps(replies, harness, SAVED_MODEL, surface)
 
 
 @pytest.mark.parametrize("step", [0, 1], ids=["classifier", "answer"])
@@ -226,7 +229,7 @@ def _sidecar(world: World, *questions: str) -> list:
     script = Path(__file__).with_name("sidecar_client.py")
     done = world.run([sys.executable, str(script), *questions], cwd=world.src)
     assert done.returncode == 0, done.stderr
-    assert world.agent_program() == world.harness
+    assert world.agent_program() == "gaiacpp"
     return json.loads(done.stdout.splitlines()[-1])
 
 
@@ -294,10 +297,9 @@ def test_bundled_research_and_relayed_failure_on_clean_install(tmp_path, harness
         )
         answer = ask_ui(world, "/research lighthouse history")
         assert ANSWER in answer.answer, answer.said
-        assert world.agent_program() == harness
-        if harness == "gaiacpp":
-            cache = world.gaia_home / "cache" / "gaiacpp-skills"
-            assert any(cache.glob("*/research-report/SKILL.md"))
+        assert world.agent_program() == "gaiacpp"
+        cache = world.gaia_home / "cache" / "gaiacpp-skills"
+        assert any(cache.glob("*/research-report/SKILL.md"))
 
         session = ui_session(world)
         failed = ask_ui(world, "reject this turn", session=session)
@@ -359,7 +361,7 @@ def test_recall_and_tool_calls_reach_memory_dashboard(tmp_path, harness):
 
 @pytest.mark.parametrize("harness", HARNESSES)
 def test_web_search_reports_the_202_instead_of_inventing_empty_results(
-    tmp_path, harness, monkeypatch
+    tmp_path, harness
 ):
     """#10030: the model sees a rate limit and the service gets one request."""
     calls = []
@@ -372,19 +374,6 @@ def test_web_search_reports_the_202_instead_of_inventing_empty_results(
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-    # Only the native tool reads GAIA_WEB_SEARCH_URL. Point the Python
-    # client's hardcoded DDG endpoint list at the same local responder.
-    tool = "web_search"
-    if surfaces.WEB_TOOL[harness] == "search_web":
-        tool = "search_web"
-        argv = list(surfaces.OWN_GAIA)
-        argv[-1] = (
-            "import os; from gaia.web import client; "
-            "client._DDG_ENDPOINTS = (('html', os.environ['GAIA_WEB_SEARCH_URL']),); "
-            + argv[-1]
-        )
-        monkeypatch.setattr(surfaces, "OWN_GAIA", argv)
-
     with (
         packaged_world(tmp_path, harness) as world,
         LoopbackServer(("127.0.0.1", 0), Limited) as server,
@@ -395,7 +384,7 @@ def test_web_search_reports_the_202_instead_of_inventing_empty_results(
                 {
                     "when": prompt,
                     "tool_calls": [
-                        {"name": tool, "arguments": {"query": "lighthouses"}}
+                        {"name": "web_search", "arguments": {"query": "lighthouses"}}
                     ],
                     "echo_results": True,
                     "then": "Search returned:",

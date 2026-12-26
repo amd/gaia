@@ -8,6 +8,7 @@ on:
     branches: ["main"]
     paths:
       - 'src/gaia/apps/webui/**'
+      - 'src/gaia/harness_modes.json'
       # The coverage-by-area scripts and bot-PR workflow these lanes run.
       - 'util/coverage_areas.py'
       - 'util/coverage_ratchet.py'
@@ -24,6 +25,7 @@ on:
       - 'src/gaia/ui/database.py'
       - 'src/gaia/ui/models.py'
       - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.json'
       - 'src/gaia/ui/csp.py'
       - 'src/gaia/ports.py'
       - 'src/gaia/cli.py'
@@ -36,6 +38,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'src/gaia/apps/webui/**'
+      - 'src/gaia/harness_modes.json'
       # The coverage-by-area scripts and bot-PR workflow these lanes run.
       - 'util/coverage_areas.py'
       - 'util/coverage_ratchet.py'
@@ -51,6 +54,7 @@ on:
       - 'src/gaia/ui/database.py'
       - 'src/gaia/ui/models.py'
       - 'src/gaia/ui/routers/**'
+      - 'src/gaia/ui/csp.json'
       - 'src/gaia/ui/csp.py'
       - 'src/gaia/ports.py'
       - 'src/gaia/cli.py'
@@ -176,9 +180,11 @@ jobs:
 
       # Also runs src/types/apiContract.ts, the hand-written vs generated API type drift guard.
       - name: Type-check
+        shell: bash
         working-directory: src/gaia/apps/webui
         run: |
           npx tsc --noEmit
+          npx tsc -p visual/tsconfig.json --noEmit
 
       # Main pushes and dispatches measure coverage; a PR skips the cost. Only
       # the Linux lane measures it: the scripts below are bash and the artifact
@@ -296,9 +302,19 @@ jobs:
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
-      - name: Install the Agent UI's Electron
+      - &install-electron
+        name: Install the Agent UI's Electron
         working-directory: src/gaia/apps/webui
-        run: npx -y npm@11 ci
+        shell: bash
+        run: |
+          npx -y npm@11 ci
+          # Electron fetches the runtime on first require. Retry that download
+          # here so a test failure can never be mistaken for a network retry.
+          for delay in 0 5 15; do
+            sleep "$delay"
+            if node -p 'require("electron")'; then exit 0; fi
+          done
+          exit 1
 
       - name: Install xvfb
         if: runner.os == 'Linux'
@@ -358,13 +374,11 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
-      - name: Install the Agent UI's Electron
-        working-directory: src/gaia/apps/webui
-        run: npx -y npm@11 ci
+      - *install-electron
 
       - name: GAIA's clicks reach a page nobody can see
         run: node --test tests/electron/pane-asleep-electron.test.mjs

@@ -292,9 +292,9 @@ def _chat_agent_inline_tools() -> frozenset[str]:
     # job does not install; skip rather than judge the list against nothing.
     gaiapy = pytest.importorskip("gaiapy")
 
-    source = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
-        encoding="utf-8"
-    )
+    source = (
+        Path(gaiapy.__file__).parent.parent / "gaia_reference" / "chat_agent.py"
+    ).read_text(encoding="utf-8")
     inline = {
         "execute_python_file",
         "run_python",
@@ -1018,9 +1018,9 @@ def test_daily_brief_and_guide_do_not_underclaim_tts_or_scheduling():
     must stay.
     """
     gaiapy = pytest.importorskip("gaiapy")
-    source = (Path(gaiapy.__file__).parent / "chat_agent.py").read_text(
-        encoding="utf-8"
-    )
+    source = (
+        Path(gaiapy.__file__).parent.parent / "gaia_reference" / "chat_agent.py"
+    ).read_text(encoding="utf-8")
     assert "def text_to_speech(" in source
 
     daily_brief = (STARTER_ROOT / "daily-brief" / "SKILL.md").read_text(
@@ -1058,7 +1058,7 @@ def test_the_guides_run_a_skill_snippet_still_type_checks():
     followed by ``process_query``. Renaming any of those would leave the guide
     quietly wrong, which is worse than no guide at all.
     """
-    chat_agent = pytest.importorskip("gaiapy.chat_agent")
+    chat_agent = pytest.importorskip("gaia_reference.chat_agent")
 
     assert hasattr(chat_agent.ChatAgent, "load_skill")
     assert hasattr(chat_agent.ChatAgent, "unload_skill")

@@ -218,7 +218,9 @@ When using `gaia chat` with documents (via `--index` flag or `/index` command), 
 Enable debug mode to see detailed retrieval information:
 
 <Note>
-The Python examples below import `ChatAgent` from `gaiapy`, which ships in the flagship `gaia-agent-gaia` package, not in `amd-gaia`. Its PyPI publishing is paused ([#2240](https://github.com/amd/gaia/issues/2240)), so install it from the repository before running them:
+The Python example uses the `gaiapy` client from the `gaia-agent-gaia` package.
+[Install or build the native engine](/reference/harnesses#upgrading-an-existing-installation)
+and install the client for the same release.
 
 ```bash
 uv pip install "gaia-agent-gaia @ git+https://github.com/amd/gaia.git#subdirectory=hub/agents/gaia/python"
@@ -234,18 +236,11 @@ gaia chat --index document.pdf --debug
 ```
 
 ```python Python Debug
-# Python SDK with debug — ChatAgent takes a single ChatAgentConfig
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaiapy import GaiaAgent
 
-config = ChatAgentConfig(
-    rag_documents=['document.pdf'],
-    debug=True,
-    silent_mode=False,
-)
-agent = ChatAgent(config)
-
-result = agent.process_query("What is the vision statement?")
-print(result)
+with GaiaAgent(rag_documents=["document.pdf"], debug=True) as agent:
+    result = agent.process_query("What is the vision statement?", timeout=60)
+    print(result["result"])
 ```
 </CodeGroup>
 
