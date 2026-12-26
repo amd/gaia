@@ -7507,6 +7507,10 @@ for (const locale of ['en', 'ar']) {
             if (locale === 'ar') expect(icon.x).toBeGreaterThan(text.x + text.width - 1);
             else expect(icon.x + icon.width).toBeLessThan(text.x + 1);
             expect(icon.y).toBeLessThan(text.y + 20);
+            if (locale === 'ar') {
+                const [gloss, own] = await Promise.all([note.locator('.i18n-gloss').evaluate((el) => getComputedStyle(el).color), note.evaluate((el) => getComputedStyle(el).color)]);
+                expect(gloss).not.toBe(own);
+            }
             await expect(page.locator('.devices-pane [role="switch"][aria-describedby="devices-tailnet-hint"]')).toBeChecked();
             await expect(page.locator('.devices-pane .form-need')).toHaveCount(0);
             await shot(page, `devices-${locale}-tailnetWaiting-${width}-dark`);

@@ -52,6 +52,11 @@
     font-size: 13px;
 }
 
+/* The English gloss stays the hint's gray, so the amber reads as the one status. */
+.devices-route-waiting .i18n-gloss.i18n-gloss {
+    color: var(--text-secondary);
+}
+
 /* Centered on the first line of text, at the start edge. */
 .devices-route-waiting-icon {
     flex: none;
