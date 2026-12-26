@@ -5861,6 +5861,7 @@ export const enMessages = {
     'browserPane.newTabEmpty': 'Pages you open here show up in this list. Type an address above to start.',
     'browserPane.recent': 'Recent pages',
     'browserPane.notice.loadFailed': 'Couldn\'t load {url}: {message}',
+    'browserPane.notice.pageGone': 'This page\'s file isn\'t there any more. It may have been moved or deleted.',
     'browserPane.notice.permissionDenied': 'Blocked {what} for {origin}. The browser pane doesn\'t share devices or alerts with pages.',
     'browserPane.notice.googleSigninRejected': 'Google blocks sign-in in embedded browsers — use email/password, GitHub, or Passkey here',
     'browserPane.notice.thisPage': 'this page',

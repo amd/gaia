@@ -3578,7 +3578,9 @@ struct RefusalRig {
         std::ofstream(file) << "x";
     }
 
-    explicit RefusalRig(bool knowsCheckUrl = true) {
+    const fs::path cwd = fs::current_path();
+
+    explicit RefusalRig(bool knowsCheckUrl = true, const fs::path& allowed = {}) {
         const auto reply = [](httplib::Response& res, const gaia::json& body) {
             res.set_content(body.dump(), "application/json");
         };
@@ -3638,7 +3640,8 @@ struct RefusalRig {
         gaia::GaiaAgent::Options opts;
         opts.memory = opts.automations = opts.documents = opts.skills = opts.scratchDir = false;
         opts.sessionId = "chat-refuse";
-        opts.workspaceRoots = {(dir / "work").u8string()};
+        opts.workspaceRoots = {(allowed.empty() ? dir / "work" : allowed).u8string()};
+        fs::current_path(dir / "work");  // gaiacpp works in the chat's own folder
         agent = std::make_unique<TestAgent>(cfg, opts);
         agent->setToolConfirmCallback([this](const std::string&, const gaia::json&) {
             ++cards;
@@ -3655,6 +3658,7 @@ struct RefusalRig {
         bridge.stop();
         bridgeThread.join();
         std::error_code ec;
+        fs::current_path(cwd, ec);
         fs::remove(disc, ec);
         fs::remove_all(dir, ec);
     }
@@ -3742,6 +3746,32 @@ TEST(BrowserPanePageFileTest, PageOutsideTheChatsFoldersIsAskedForOnceAndGetsNot
     EXPECT_EQ(rig.pathsAsked.size(), 1u);
     EXPECT_EQ(rig.cards, 0);
     EXPECT_EQ(rig.shown["root"], rig.shown["file"]);
+}
+
+TEST(BrowserPanePageFileTest, PageKeepsToItsFolderWhenTheChatMayUseAWholeDrive) {
+    RefusalRig rig(/*knowsCheckUrl=*/true, /*allowed=*/fs::temp_directory_path().root_path());
+    const fs::path drive = rig.dir.root_path();
+    const auto rootOf = [&rig](const fs::path& page) {
+        EXPECT_EQ(rig.run("browser_open", {{"url", page.u8string()}}).value("status", ""), "ok");
+        return fs::u8path(rig.shown.value("root", ""));
+    };
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.site / "index.html"), rig.dir / "work")) << "the chat's own folder";
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.dir / "out" / "page.html"), rig.dir / "out")) << "outside it, the page's own";
+
+    RefusalRig::write(rig.dir / "work" / ".preview" / "index.html");
+    EXPECT_EQ(rootOf(rig.dir / "work" / ".preview" / "index.html").filename(), ".preview") << "a hidden folder is its own";
+
+    fs::current_path(drive);
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.site / "index.html"), rig.site)) << "a chat working in the drive itself";
+
+    fs::current_path(rig.dir);
+    EnvGuard profile("USERPROFILE", rig.dir.u8string());
+    EnvGuard home("HOME", rig.dir.u8string());
+    EXPECT_TRUE(fs::equivalent(rootOf(rig.site / "index.html"), rig.site)) << "a chat working in the home folder";
+    RefusalRig::write(rig.dir / "home.html");
+    EXPECT_EQ(rootOf(rig.dir / "home.html").filename(), "home.html") << "a page in the home folder gets only itself";
+    EXPECT_EQ(rig.cards, 0);
+    EXPECT_TRUE(rig.pathsAsked.empty());
 }
 
 TEST(BrowserPanePageFileTest, TellsPageFilesFromWebAddresses) {

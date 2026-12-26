@@ -162,6 +162,19 @@ describe("tabs", () => {
     expect(last().tabs[1].notice).toBeNull();
   });
 
+  test("a page file that is gone says so instead of leaving a blank pane", () => {
+    const { host, last } = makeHost();
+    const wc = viewOf(host, host.openTab("https://a.test/")).webContents;
+    const url = "gaia-page://0123/todo.html";
+    wc.emit("did-navigate", {}, url, 404);
+    expect(last().tabs[1].notice).toEqual({ kind: "page-gone", url });
+    wc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+    wc.emit("did-navigate", {}, url, 200);
+    expect(last().tabs[1].notice).toBeNull();
+    wc.emit("did-navigate", {}, "https://a.test/missing", 404);
+    expect(last().tabs[1].notice).toBeNull();
+  });
+
   test("history buttons drive the active page", () => {
     const { host } = makeHost();
     const id = host.openTab("https://a.test/");
@@ -415,6 +428,24 @@ describe("navigation policy", () => {
     const redirect = { url: `http://localhost:${BACKEND_PORT}/`, preventDefault: jest.fn() };
     wc.emit("will-redirect", redirect);
     expect(redirect.preventDefault).toHaveBeenCalled();
+  });
+
+  test("a page file stays put until someone clicks in it", () => {
+    const { host, last } = makeHost();
+    const wc = viewOf(host, host.openTab("https://a.test/")).webContents;
+    const leave = (url) => {
+      const event = { url, preventDefault: jest.fn(() => { event.defaultPrevented = true; }) };
+      wc.emit("will-navigate", event);
+      return !event.defaultPrevented;
+    };
+    expect(leave("https://b.test/")).toBe(true);
+    wc.emit("did-navigate", {}, "gaia-page://0123/todo.html", 200);
+    expect(leave("gaia-page://0123/about.html")).toBe(true);
+    expect(leave("https://b.test/")).toBe(false);
+    expect(leave("gaia-page://4567/other.html")).toBe(false);
+    expect(last().tabs[1].notice).toMatchObject({ kind: "blocked", url: "gaia-page://4567/other.html" });
+    wc.emit("input-event", {}, { type: "mouseDown" });
+    expect(leave("https://b.test/")).toBe(true);
   });
 
   test("a file: link Chromium refuses inside a page is still reported", () => {

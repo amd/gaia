@@ -254,6 +254,7 @@ function installSessionPolicy(ses, { blockedPorts, onPermissionDenied, savePathF
 }
 
 const POPUP_BLOCKED = "Blocked a pop-up the page opened without a click. Click the link to open it.";
+const LEAVE_BLOCKED = "This page tried to open another address by itself. Click a link in it, or type the address.";
 
 /** The site a page belongs to, or null when it isn't one the pane opens. URL.origin is "null" for page files. */
 function siteOrigin(rawUrl) {
@@ -286,6 +287,7 @@ function originOf(rawUrl) {
  *   onBlocked: (url: string, message: string) => void,
  *   stopsAgent?: (url: string) => boolean,
  *   allowPopup?: () => boolean,
+ *   mayLeave?: (url: string) => boolean,
  * }} deps
  */
 function attachTabPolicy(
@@ -296,6 +298,7 @@ function attachTabPolicy(
     onBlocked,
     stopsAgent = () => false,
     allowPopup = () => false,
+    mayLeave = () => true,
     allowAuthPopup = () => false,
     authPopupOptions = null,
   }
@@ -328,7 +331,12 @@ function attachTabPolicy(
       event.preventDefault();
     }
   };
-  webContents.on("will-navigate", (event) => guard(event, event.url));
+  webContents.on("will-navigate", (event) => {
+    guard(event, event.url);
+    if (event.defaultPrevented || mayLeave(event.url)) return;
+    event.preventDefault();
+    onBlocked(event.url, LEAVE_BLOCKED);
+  });
   webContents.on("will-redirect", (event) => guard(event, event.url));
 }
 

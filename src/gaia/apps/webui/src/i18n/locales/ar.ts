@@ -5855,6 +5855,7 @@ const messages: Messages = {
     'browserPane.newTabEmpty': 'تظهر الصفحات التي تفتحها هنا في هذه القائمة. اكتب عنوانًا في الأعلى للبدء.',
     'browserPane.recent': 'الصفحات الأخيرة',
     'browserPane.notice.loadFailed': 'تعذّر تحميل {url}: {message}',
+    'browserPane.notice.pageGone': 'لم يعد ملف هذه الصفحة موجودًا. ربما نُقل أو حُذف.',
     'browserPane.notice.permissionDenied': 'تم حظر {what} لـ {origin}. لا تشارك لوحة المتصفح الأجهزة أو التنبيهات مع الصفحات.',
     'browserPane.notice.googleSigninRejected': 'يحظر Google تسجيل الدخول في المتصفحات المدمجة — استخدم البريد الإلكتروني وكلمة المرور أو GitHub أو مفتاح المرور هنا',
     'browserPane.notice.thisPage': 'هذه الصفحة',

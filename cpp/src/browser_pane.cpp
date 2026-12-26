@@ -935,12 +935,26 @@ std::string BrowserPaneSession::pageFileAddress(const std::string& path) const {
     if (checkFilePath_) {
         if (const std::string why = checkFilePath_(path); !why.empty()) throw std::runtime_error(why);
     }
-    // The page may use the chat's whole folder, so "../" works; only itself when that is all the chat may read.
-    fs::path root = fs::u8path(path);
-    for (fs::path up = root.parent_path(); !root.empty() && up != root; up = up.parent_path()) {
-        if (checkFilePath_ && !checkFilePath_(up.u8string()).empty()) break;
-        root = up;
-        if (!checkFilePath_) break;
+    // The page may use the chat's own folder, so "../" works, else the page's own folder. A drive, the home
+    // folder or one the chat may not use is never a page's folder: there it gets only itself.
+    const fs::path file = fs::u8path(path);
+    const fs::path home = fs::u8path(paths::expandUser("~"));
+    const auto usable = [&](const fs::path& dir) {
+        std::error_code ec;
+        return dir.has_relative_path() && !fs::equivalent(dir, home, ec) &&
+               (!checkFilePath_ || checkFilePath_(dir.u8string()).empty());
+    };
+    fs::path root = usable(file.parent_path()) ? file.parent_path() : file;
+    std::error_code ec;
+    const fs::path chat = fs::current_path(ec);
+    for (fs::path up = file.parent_path(); !ec && up.has_relative_path(); up = up.parent_path()) {
+        std::error_code missing;
+        if (fs::equivalent(up, chat, missing)) {
+            if (usable(up)) root = up;
+            break;
+        }
+        // The desktop app refuses a path through a hidden folder, so a page in one keeps to its own.
+        if (up.filename().u8string()[0] == '.') break;
     }
     return postBridge("pageFile", {{"root", root.u8string()}, {"file", path}, {"secrets", credentialFileRule()},
                                    {"offline", internetOff_ && internetOff_->load()}}).value("url", "");

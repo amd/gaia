@@ -1584,6 +1584,7 @@ class PaneHost {
     }
     await this.settle(tab.view.webContents);
     if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
+    if (tab.state.notice && tab.state.notice.kind === "page-gone") throw new BridgeError("navigation_failed", "The pane couldn't read that page file. Check that it exists and isn't hidden.", { url });
   }
 
   /** Resolves when the next navigation in `wc` finishes, or rejects after LOAD_TIMEOUT_MS. */
@@ -2502,6 +2503,8 @@ class PaneHost {
         tab.popups -= 1;
         return true;
       },
+      // A page file stays put until someone clicks in it, as a page's pop-ups do.
+      mayLeave: (url) => !s.url || !s.url.startsWith(PAGE_PROTOCOL) || originOf(url) === originOf(s.url) || Date.now() - tab.gestureAt <= POPUP_GESTURE_MS,
       allowAuthPopup: () => !tab.scope && Date.now() - tab.userGestureAt <= POPUP_GESTURE_MS,
       authPopupOptions: {
         width: 520,
@@ -2603,7 +2606,9 @@ class PaneHost {
     wc.on("did-frame-navigate", () => {
       tab.frameGen += 1;
     });
-    wc.on("did-navigate", update((_event, url) => {
+    wc.on("did-navigate", update((_event, url, status) => {
+      // Moved, deleted or undone since it was shown: the empty answer would leave the pane blank.
+      if (status === 404 && url.startsWith(PAGE_PROTOCOL)) s.notice = { kind: "page-gone", url };
       tab.authNavInFlight = false;
       s.url = url;
       this.reconcileAuthCdp(tab, url);
