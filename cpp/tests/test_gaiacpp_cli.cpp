@@ -1328,7 +1328,10 @@ TEST_F(GaiacppCli, SavedThinkingWarnsOnHostedModelsUnlessOverridden) {
         SCOPED_TRACE(target);
         for (bool overrideWithAuto : {false, true}) {
             bench::MockLlmServer mock;
-            mock.setModelsList(R"({"data":[{"id":"catalogue-alias","recipe":"cloud"}]})");
+            // run() supplies mock-model unless the target names its own model.
+            mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true},
+                                           {"id":"accounts/fireworks/models/example","downloaded":true},
+                                           {"id":"catalogue-alias","recipe":"cloud"}]})");
             mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
             std::string args = target + " --config settings.json --effort high";
             if (overrideWithAuto) args += " --thinking auto";
@@ -1932,6 +1935,7 @@ TEST_F(GaiacppCli, ExplicitThinkingOnOmitsADisablingEffortOnBothSchemaRequests) 
     for (const std::string effort : {"none", "off"}) {
         SCOPED_TRACE(effort);
         bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","recipe":"llamacpp","downloaded":true}]})");
         mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
         mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
         const std::string args = " -m Qwen4-35B-A3B-GGUF --thinking on --json-schema \"" + schema.string() + "\"";
