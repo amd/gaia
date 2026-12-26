@@ -149,7 +149,7 @@ const { titleBarKind, titleBarOptions } = require("./services/window-frame.cjs")
 const { installBackendAuth } = require("./services/ui-token.cjs");
 const { resolveDevQaMode } = require("./services/dev-qa-mode.cjs");
 const { createBrowserPaneService, PANE_PARTITION } = require("./services/browser-pane/ipc.cjs");
-const { PageFiles, registerPageScheme } = require("./services/browser-pane/page-files.cjs");
+const { PageFiles, loadPageKey, registerPageScheme } = require("./services/browser-pane/page-files.cjs");
 const { DevServerSupervisor } = require("./services/browser-pane/dev-servers.cjs");
 const { servicePorts } = require("./services/browser-pane/service-ports.cjs");
 const {
@@ -1190,7 +1190,7 @@ function initializeServices() {
 
   // A browser beside the chat; its pages can't reach GAIA's own backend.
   const paneSession = session.fromPartition(PANE_PARTITION);
-  const pageFiles = new PageFiles();
+  const pageFiles = new PageFiles(loadPageKey(path.join(app.getPath("userData"), "browser-pane-page-key")));
   pageFiles.serve(paneSession);
   browserPane = createBrowserPaneService({
     ipcMain,

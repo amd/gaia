@@ -14,7 +14,7 @@ const { app, BrowserWindow, ipcMain, screen, session, shell } = require("electro
 
 const PANE = path.join(__dirname, "..", "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
 const { createBrowserPaneService, PANE_PARTITION } = require(path.join(PANE, "ipc.cjs"));
-const { PageFiles, registerPageScheme } = require(path.join(PANE, "page-files.cjs"));
+const { PageFiles, loadPageKey, registerPageScheme } = require(path.join(PANE, "page-files.cjs"));
 const { createHandlers, startBridge } = require(path.join(PANE, "bridge-server.cjs"));
 
 const HOME = process.env.HOME;
@@ -109,7 +109,7 @@ app.whenReady().then(async () => {
   if (onScreen && !process.env.CI) throw new Error("The test window would show on this screen, so it was not opened.");
   const devServers = { list: () => [] };
   const paneSession = session.fromPartition(PANE_PARTITION);
-  const pageFiles = new PageFiles();
+  const pageFiles = new PageFiles(loadPageKey(path.join(app.getPath("userData"), "browser-pane-page-key")));
   pageFiles.serve(paneSession);
   const pane = createBrowserPaneService({
     ipcMain, session: paneSession, shell, userDataDir: app.getPath("userData"),

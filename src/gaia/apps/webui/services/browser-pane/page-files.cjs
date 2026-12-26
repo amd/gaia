@@ -39,10 +39,29 @@ function headersFor(folder) {
   };
 }
 
+/** The key page addresses are made from, kept in `file`: what a page saves belongs to its address, so that must outlive a restart. */
+function loadPageKey(file) {
+  try {
+    const kept = fs.readFileSync(file);
+    if (kept.length === 32) return kept;
+    console.error(`[browser-pane] ${file} is damaged, so pages lose what they saved.`);
+  } catch (err) {
+    if (err.code !== "ENOENT") console.error(`[browser-pane] Can't read ${file}, so pages lose what they saved: ${err.message}`);
+  }
+  const key = crypto.randomBytes(32);
+  try {
+    fs.writeFileSync(file, key, { mode: 0o600 });
+  } catch (err) {
+    console.error(`[browser-pane] Can't write ${file}, so pages lose what they save when GAIA closes: ${err.message}`);
+  }
+  return key;
+}
+
 class PageFiles {
-  constructor() {
+  /** @param {Buffer} key from `loadPageKey`. */
+  constructor(key) {
     this.folders = new Map();
-    this.secret = crypto.randomBytes(32);
+    this.key = key;
   }
 
   /** Answer the scheme for `session`, and for no other. */
@@ -56,7 +75,8 @@ class PageFiles {
    */
   urlFor({ root, file, secrets, offline }) {
     const folder = { root, dir: path.dirname(file), secrets, offline };
-    const id = crypto.createHmac("sha256", this.secret).update(JSON.stringify(folder)).digest("hex").slice(0, 32);
+    // `offline` is part of it, so one chat's internet setting never changes another chat's page.
+    const id = crypto.createHmac("sha256", this.key).update(JSON.stringify([root, folder.dir, offline])).digest("hex").slice(0, 32);
     this.folders.set(id, folder);
     const inside = root === file ? path.basename(file) : path.relative(root, file);
     return `${PAGE_PROTOCOL}//${id}/${inside.split(path.sep).map(encodeURIComponent).join("/")}`;
@@ -103,4 +123,4 @@ class PageFiles {
   }
 }
 
-module.exports = { PageFiles, registerPageScheme };
+module.exports = { PageFiles, loadPageKey, registerPageScheme };
