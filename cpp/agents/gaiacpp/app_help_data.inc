@@ -5179,7 +5179,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "If the agent stops unexpectedly, what it had written stays in the conversation\n"
          "and your next message starts it again, without the earlier messages. The error\n"
-         "names a log, `~/.gaia/logs/agent-exit.log`, with the last lines the agent wrote;\n"
+         "names a log, `agent-exit.log`, with the last lines the agent wrote;\n"
          "attach it to a bug report.\n"
          "\n"
          "Mid-turn messages need agent contract 2.15 or newer. On an older one `Enter`\n"

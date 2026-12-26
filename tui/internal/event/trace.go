@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 // TraceWriter appends every canonical event the TUI receives to a JSONL file,
@@ -188,15 +191,15 @@ func (t *TraceWriter) timestamp() string {
 }
 
 // DefaultTracePath is where a bare --trace records: one file per launch under
-// ~/.gaia/traces, named so runs sort chronologically and name their agent.
+// traces in GAIA's home, named so runs sort chronologically and name their agent.
 func DefaultTracePath(agentID string, at time.Time) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("cannot locate the home directory to place the trace in: %w "+
-			"(pass --trace=<path> to choose one explicitly)", err)
+	home := gaiahome.Dir()
+	if home == "" {
+		return "", errors.New("cannot locate the home directory to place the trace in " +
+			"(pass --trace=<path> to choose one explicitly)")
 	}
 	name := fmt.Sprintf("%s-%s.jsonl", at.Format("20060102-150405"), traceSlug(agentID))
-	return filepath.Join(home, ".gaia", "traces", name), nil
+	return filepath.Join(home, "traces", name), nil
 }
 
 // traceSlug reduces an agent id to something safe in a filename on every
