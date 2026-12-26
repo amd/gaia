@@ -6860,8 +6860,25 @@ for (const locale of ['en', 'ar']) {
         await open(page, '', locale, (p) => withCloudInUse(p));
         // The customize button gives way on a phone; the menu's last item is the way in.
         await expect(page.locator('.run-mode-customize')).toBeHidden();
+        // A settled screenshot misses the frame where the animation used to cancel the sideways shift.
+        const pause = await page.addStyleTag({ content: `
+            .run-mode-menu {
+                animation-duration: 1s !important;
+                animation-delay: -500ms !important;
+                animation-play-state: paused !important;
+            }
+        ` });
         await modeChip(page).click();
-        await expect(page.getByRole('dialog').getByRole('option')).toHaveCount(2);
+        const menu = page.getByRole('dialog');
+        await expect(menu.getByRole('option')).toHaveCount(2);
+        const box = await menu.evaluate((el) => {
+            const { left, right } = el.getBoundingClientRect();
+            return { left, right, paused: el.getAnimations().some(a => a.playState === 'paused') };
+        });
+        expect(box.paused).toBe(true);
+        expect(box.left).toBeGreaterThanOrEqual(0);
+        expect(box.right).toBeLessThanOrEqual(390);
+        await pause.evaluate((el) => (el as HTMLStyleElement).remove());
         await shot(page, `run-mode-menu-phone-${locale}`);
         // The closed sidebar drawer waits off screen at this width; judge the menu and the chips.
         const problems = (await audit(page)).filter((p) => /popover|run-mode|composer|scrolls sideways/.test(p));
