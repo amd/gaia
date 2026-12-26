@@ -1374,8 +1374,7 @@ private:
         const std::string shownTool = visible(shownCall.tool, Shown::Name);
         const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
         const bool personal = (s.agent && s.agent->browserNeedsPerson(tool, args)) || needsPersonToApprove(tool, args);
-        const auto fullAccessRuns = [&] {
-            if (!s.bypass.load() || personal) return false;
+        if (s.bypass.load() && !personal) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1383,9 +1382,8 @@ private:
                            {"message", "Full access is on, so GAIA didn't ask first."},
                            {"auto_approved", {{"action", shownTool}, {"args", args}}}});
             }
-            return true;
-        };
-        if (fullAccessRuns()) return ToolConfirmResult::ALLOW_ONCE;
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
         if (!run) return ToolConfirmResult::UNATTENDED;
         if (tool == "file_write" || tool == "file_edit") {
             std::lock_guard<std::mutex> lock(s.workspaceMu);
@@ -1419,9 +1417,8 @@ private:
         if (s.autoMode.load()) {
             verdict = reviewInAuto(s, *run, tool, args, personal || !riskNote.empty() || !unchecked.empty());
             if (run->cancelled) return ToolConfirmResult::UNATTENDED;
-            // The check takes seconds: the mode the chat is in now decides.
-            if (fullAccessRuns()) return ToolConfirmResult::ALLOW_ONCE;
-            if (!s.autoMode) verdict = {};
+            // Put back in Ask while the check ran: the person decides.
+            if (!s.autoMode && !s.bypass) verdict = {};
             if (verdict.allow) {
                 run->push({{"type", "status"}, {"level", "warning"},
                            {"message", "Auto mode is on, so GAIA didn't ask first."},

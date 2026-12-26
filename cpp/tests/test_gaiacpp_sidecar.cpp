@@ -2551,28 +2551,6 @@ TEST_F(GaiacppSidecar, AnAllowThatArrivesAfterAutoWasTurnedOffStillAsks) {
     EXPECT_FALSE(fs::exists(work_ / ".prettierrc"));
 }
 
-TEST_F(GaiacppSidecar, FullAccessPickedDuringTheCheckRunsAFlaggedCall) {
-    std::promise<void> release;
-    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".prettierrc").string()}, {"content", "1"}}));
-    mock().holdNextResponse(release.get_future().share(), answerReply("CHECK"));
-    mock().pushResponse(answerReply(R"({"decision": "ask", "reason": "It changes a hidden file."})"));
-    mock().pushResponse(answerReply("Done."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
-    const json folders = json::array({work_.string()});
-    Turn turn(port_, queryBody("mid2", "write it",
-                               {{"session_id", "chat-full"}, {"allowed_paths", folders}, {"working_directory", work_.string()},
-                                {"auto", {{"enabled", true}, {"user_messages", {"write it"}}, {"folders", folders}}}}));
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-    while (mock().requestCount() < 2 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
-    const auto off = send("POST", "/v1/gaia/sessions/chat-full/bypass", bearer(), R"({"enabled": true})");
-    release.set_value();
-    ASSERT_TRUE(off);
-    EXPECT_EQ(off->status, 200) << off->body;
-    ASSERT_TRUE(turn.waitDone()) << turn.describe();
-    EXPECT_EQ(indexOf(turn.events(), "needs_confirmation"), -1) << turn.describe();
-    EXPECT_TRUE(fs::exists(work_ / ".prettierrc"));
-}
-
 TEST_F(GaiacppSidecar, AMalformedAutoFieldIsRefused) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     int n = 0;

@@ -749,31 +749,30 @@ ToolConfirmResult StdioServer::askToRead(const std::vector<std::string>& files, 
 }
 
 // gaiacpp's policy around a card: what runs unasked, and when nobody is left to ask.
-bool StdioServer::fullAccessCovers(const std::string& tool, const json& args) {
-    // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
-    // can't check could reach one, so its card still shows.
-    if (tool == kPathAccessPrompt || agent_.fileCard().outside || agent_.browserNeedsPerson(tool, args) ||
-        needsPersonToApprove(tool, args) || agent_.sendsAttachment(tool)) {
-        return false;
-    }
-    return !isShellTool(tool) || !args.is_object() || !args.contains("command") || !args["command"].is_string() ||
-           agent_.shellApprovalNote(args["command"].get<std::string>()).empty();
-}
-
 ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
                                       const std::function<ToolConfirmResult()>& ask) {
     const bool pathAccess = tool == kPathAccessPrompt;
     // Judged off the lock: it reads the filesystem and PATH.
     const bool acceptable = acceptsEdit(tool, args, options_.editRoots);
     // Read off the lock: it looks at the files the command names.
-    const bool covered = fullAccessCovers(tool, args);
+    const bool shell = isShellTool(tool);
+    const std::string command =
+        shell && args.is_object() && args.contains("command") && args["command"].is_string()
+            ? args["command"].get<std::string>()
+            : "";
+    const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
     };
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (fullAccess_ && covered) return ToolConfirmResult::ALLOW_ONCE;
+        // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
+        // can't check could reach one, so its card still shows.
+        if (fullAccess_ && !pathAccess && !agent_.fileCard().outside && !agent_.browserNeedsPerson(tool, args) && !needsPersonToApprove(tool, args) && !agent_.sendsAttachment(tool) &&
+            unchecked.empty()) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        }
         if ((acceptEdits_ || workspace_) && acceptable) return ToolConfirmResult::ALLOW_ONCE;
         if (cancelled_ || inputClosed_ || hostGone_) {
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
@@ -815,17 +814,10 @@ AutoVerdict StdioServer::reviewInAuto(const std::string& tool, const json& args,
     context.ask = [this](const std::string& prompt, int tokens) {
         return agent_.askAside(prompt, tokens, kAutoCheckSeconds);
     };
-    AutoVerdict verdict = reviewAutoCall(call, context);
-    const bool covered = fullAccessCovers(tool, args);
-    // The check takes seconds: the mode the session is in now decides.
+    const AutoVerdict verdict = reviewAutoCall(call, context);
+    // Put back in Ask while the check ran: the person decides.
     std::lock_guard<std::mutex> lock(mutex_);
-    if (fullAccess_) {
-        verdict = {};
-        verdict.allow = covered;
-    } else if (!auto_) {
-        verdict = {};
-    }
-    return verdict;
+    return auto_ || fullAccess_ ? verdict : AutoVerdict{};
 }
 
 json StdioServer::switchableModels() { return switchableChatModels(agent_); }
