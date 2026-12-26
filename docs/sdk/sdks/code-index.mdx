@@ -46,7 +46,7 @@ config = CodeIndexConfig(
 | `max_file_size_mb` | `float` | `1.0` | Skip files larger than this |
 | `chunk_overlap` | `int` | `50` | Token overlap between chunks |
 | `embedding_model` | `str` | `"user.embeddinggemma-300m-GGUF"` | Lemonade embedding model |
-| `cache_dir` | `str` | `"~/.gaia/code_index"` | Cache directory (`$GAIA_HOME/code_index` when `GAIA_HOME` is set) |
+| `cache_dir` | `str` | `"~/.gaia/code_index"` | The `code_index/` folder under `GAIA_HOME`, then `GAIA_CONFIG_DIR` if set, otherwise `~/.gaia` |
 | `embedding_base_url` | `Optional[str]` | `None` | Custom Lemonade base URL |
 
 ## CodeIndexSDK

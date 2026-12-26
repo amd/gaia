@@ -4402,6 +4402,10 @@ only by you, and reuses it after that. Present it as
 `Authorization: Bearer <token>` or as the `gaia_ui_token` cookie. A missing or
 wrong token is a **401** with `"code": "ui_token_required"`.
 
+For the shell examples, set `GAIA_HOME`, `GAIA_CONFIG_DIR` or `GAIA_UI_TOKEN_FILE`
+to an expanded path, such as `"$HOME/work"`. The shell reads a literal `~` or
+`$HOME` stored inside a variable as part of the filename.
+
 | Client | How it gets the token |
 |--------|-----------------------|
 | Desktop app | The main process adds the header to its own requests to the backend it started; the token never reaches the page or a URL |

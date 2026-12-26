@@ -158,8 +158,9 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_CONFIG_DIR": EnvVar(
         "-",
-        "GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for "
-        "`GAIA_HOME` where that is unset",
+        "GAIA's settings folder (`config.json`, `project_trust.json`). Setting it alone "
+        "leaves agent memory, the daemon and GAIA's own Lemonade Server in their "
+        "usual locations. Set `GAIA_HOME` to move them too",
     ),
     "GAIA_CONFIG_FILE": EnvVar(
         "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",
