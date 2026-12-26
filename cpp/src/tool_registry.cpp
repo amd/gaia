@@ -44,6 +44,22 @@ std::string deniedActionLabel(const std::string& tool) {
     return "This action";
 }
 
+// Argument names only GAIA sets, never the model. Same list as Python's agent.py.
+const std::set<std::string> kReservedArgs = {
+    "_exact_text", "_needs_person", "_rerun_question", "_resolved_file_path",
+    "_risk_note",  "_scratch_dir",  "_script",         "_site",
+};
+
+// The reserved names in `args`, comma-separated, or "".
+std::string reservedArgsIn(const json& args) {
+    std::string found;
+    if (!args.is_object()) return found;
+    for (const auto& name : kReservedArgs) {
+        if (args.contains(name)) found += (found.empty() ? "" : ", ") + name;
+    }
+    return found;
+}
+
 }  // namespace
 
 std::string grantKeyOf(const ToolInfo& tool, const json& args) {
@@ -470,6 +486,16 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 1. DENY check
     if (tool->policy == ToolPolicy::DENY) {
         return json{{"status", "error"}, {"error", "Tool '" + resolvedName + "' is denied by policy"}};
+    }
+
+    // Even a name the server's schema declares, as on the Python agent.
+    if (tool->mcpServer) {
+        if (const std::string reserved = reservedArgsIn(args); !reserved.empty()) {
+            return json{{"status", "error"},
+                        {"error", "Unexpected argument(s) for " + resolvedName + ": " + reserved +
+                                      ". Call the tool again without them."},
+                        {"executed", false}};
+        }
     }
 
     // 2. Argument validation (runs before confirmation so user sees clean args)
