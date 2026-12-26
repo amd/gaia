@@ -268,3 +268,16 @@ func TestAWrappedStatusStaysIndented(t *testing.T) {
 		}
 	}
 }
+
+// The warm-up stage must not cover a question whose keys still answer it.
+func TestTheTrustQuestionShowsDuringTheWarmUp(t *testing.T) {
+	c := &warmClient{followUpClient: followUpClient{supported: true}}
+	m := NewChatModel(c, "gaia", "").AskingTrust("/work/notes")
+	m.width, m.height = 100, 30
+	m.resize()
+	updated, cmd := m.Update(startWarmUpMsg{})
+	sendsIn(cmd)
+	if text := frameText(updated.(ChatModel)); !strings.Contains(text, "Trust this project?") {
+		t.Errorf("the warm-up hides the question:\n%s", text)
+	}
+}

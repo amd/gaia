@@ -22,7 +22,8 @@ var (
 		"package.json", "Cargo.toml", "go.mod", "pom.xml", "build.gradle", "build.gradle.kts",
 		"CMakeLists.txt", "Makefile", "Gemfile", "composer.json",
 	}
-	// guidance is what the agent reads only from a trusted folder.
+	// guidance is a project's own instructions and skills for an agent, which the
+	// agent loads only from a trusted folder, whatever the permission mode.
 	guidance = []string{"CLAUDE.md", "AGENTS.md", ".claude"}
 )
 
@@ -30,28 +31,43 @@ var (
 // (src/gaia/skills/human_only.py).
 const agentChildEnv = "GAIA_AGENT_CHILD"
 
-// ReadStartMode decides whether a new session in folder starts in accept
-// edits. Anything that can't be read means ask; untrusted says the only reason
-// is a project folder the person hasn't trusted.
-func ReadStartMode(folder string) (acceptEdits, untrusted bool) {
-	p := realHostProbe()
-	if TooBroadForWorkspace(folder) || asksByDefault(p) {
-		return false, false
-	}
-	project, needsTrust := projectOf(canonicalFolder(folder))
-	decision, readable := projectTrust(p, project)
-	if !readable {
-		return false, false
-	}
-	if decision == "declined" || (decision != "trusted" && needsTrust) {
-		return false, true
-	}
-	return true, false
+// StartMode is how a new session in a folder starts.
+type StartMode struct {
+	// AcceptEdits is false for ask.
+	AcceptEdits bool
+	// Note says why it asks, where the person can change that from here.
+	Note string
+	// AskTrust is the project to ask the person about: it has guidance of its
+	// own and no saved answer.
+	AskTrust string
 }
 
-// TrustProject saves that the person trusts the project folder is in, exactly
-// as `gaia trust add` does, and returns that project's folder.
-func TrustProject(folder string) (string, error) {
+// ReadStartMode decides how a new session in folder starts. Anything that can't
+// be read means ask.
+func ReadStartMode(folder string) StartMode {
+	p := realHostProbe()
+	if TooBroadForWorkspace(folder) || asksByDefault(p) {
+		return StartMode{}
+	}
+	project := projectOf(canonicalFolder(folder))
+	decision, err := projectTrust(p, project)
+	if err != nil {
+		return StartMode{Note: fmt.Sprintf("Saving files asks first: GAIA can't read which folders you trust in %s. "+
+			"Fix that file, or delete it to forget every answer.", trustStore(configPath(p)))}
+	}
+	switch {
+	case decision == "trusted" || (decision == "" && !hasAny(project, guidance)):
+		return StartMode{AcceptEdits: true}
+	case decision == "":
+		return StartMode{AskTrust: project}
+	}
+	return StartMode{Note: "Saving files asks first here. If you trust this project and its instructions, type /trust."}
+}
+
+// SaveProjectTrust saves whether the person trusts the project folder is in,
+// exactly as `gaia trust add` and `gaia trust decline` do, and returns that
+// project's folder.
+func SaveProjectTrust(folder string, trusted bool) (string, error) {
 	if os.Getenv(agentChildEnv) != "" {
 		return "", fmt.Errorf("only you can trust a folder, from a terminal you opened yourself")
 	}
@@ -62,7 +78,7 @@ func TrustProject(folder string) (string, error) {
 	if config == "" {
 		return "", fmt.Errorf("cannot locate ~/.gaia (no home directory)")
 	}
-	project, _ := projectOf(canonicalFolder(folder))
+	project := projectOf(canonicalFolder(folder))
 	_, err := editDoc(trustStore(config), func(doc map[string]any) error {
 		for key := range doc {
 			if sameFolder(filepath.Clean(key), project) {
@@ -73,8 +89,12 @@ func TrustProject(folder string) (string, error) {
 		if runtime.GOOS == "windows" {
 			key = strings.ToLower(key) // how Python's folder_key looks it up
 		}
+		decision := "declined"
+		if trusted {
+			decision = "trusted"
+		}
 		doc[key] = map[string]string{
-			"decision": "trusted", "at": time.Now().UTC().Format("2006-01-02T15:04:05+00:00"),
+			"decision": decision, "at": time.Now().UTC().Format("2006-01-02T15:04:05+00:00"),
 		}
 		return nil
 	})
@@ -101,47 +121,53 @@ func asksByDefault(p hostProbe) bool {
 	return ok && (json.Unmarshal(raw, &cfg) != nil || cfg.AskMode)
 }
 
-// A missing store means no decisions yet. A damaged store may hide a refusal.
-func projectTrust(p hostProbe, folder string) (decision string, readable bool) {
+// projectTrust is the answer saved for folder, "" when there is none. A damaged
+// store may hide a refusal, so it is an error; a damaged entry is a refusal of
+// its own folder only.
+func projectTrust(p hostProbe, folder string) (string, error) {
 	raw, err := os.ReadFile(trustStore(configPath(p)))
-	entries := map[string]struct {
-		Decision string `json:"decision"`
-	}{}
 	if os.IsNotExist(err) {
-		return "", true
+		return "", nil
 	}
-	if err != nil || json.Unmarshal(raw, &entries) != nil || entries == nil {
-		return "", false
+	if err != nil {
+		return "", err
+	}
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return "", err
+	}
+	if entries == nil {
+		return "", fmt.Errorf("not a JSON object")
 	}
 	for key, entry := range entries {
 		// The saved key is already resolved: following a link made there since
 		// would move the trust to another folder.
 		if sameFolder(filepath.Clean(key), folder) {
-			return entry.Decision, entry.Decision == "trusted" || entry.Decision == "declined"
+			var saved struct {
+				Decision string `json:"decision"`
+			}
+			if json.Unmarshal(entry, &saved) == nil && saved.Decision == "trusted" {
+				return "trusted", nil
+			}
+			return "declined", nil
 		}
 	}
-	return "", true
+	return "", nil
 }
 
 // projectOf is the folder a trust answer for folder is saved under, by the rule
 // of `gaia trust add` (resolve_project_folder in src/gaia/project_trust.py): the
 // nearest repository below the home folder, else folder itself.
 // tests/fixtures/project_folder_cases.json pins the two together.
-func projectOf(folder string) (project string, needsTrust bool) {
+func projectOf(folder string) string {
 	home, _ := os.UserHomeDir()
 	home = canonicalFolder(home)
-	// A worktree's .git file does not change the folder gaia trust add
-	// saves. Its subfolders still contain someone else's project files.
-	worktree := false
 	for at := folder; at != filepath.Dir(at) && !sameFolder(at, home); at = filepath.Dir(at) {
 		if isRepository(at) {
-			return at, true
-		}
-		if info, err := os.Lstat(filepath.Join(at, ".git")); err == nil && !info.IsDir() {
-			worktree = true
+			return at
 		}
 	}
-	return folder, worktree || hasAny(folder, guidance) || hasAny(folder, versionControl)
+	return folder
 }
 
 func isRepository(folder string) bool {
