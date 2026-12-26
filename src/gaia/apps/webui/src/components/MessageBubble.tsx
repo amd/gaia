@@ -63,7 +63,7 @@ import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
 import { dropAnswerDrafts } from '../utils/answerDrafts';
 import { DISK_FULL, diskFullRef } from '../utils/diskFull.core';
-import { describeFailedTurn, failedTurnDetails, serverMessageText } from '../utils/failedTurn';
+import { describeFailedTurn, failedTurnDetails, providerFailureText, serverMessageText } from '../utils/failedTurn';
 import { localizeServerDownReply } from '../utils/serverDownReply';
 import { localizeReplyCut, splitReplyCut } from '../utils/replyCut.core';
 import { splitUploadedImages } from '../utils/messageImages';
@@ -346,9 +346,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     );
     // A partial answer's own words say nothing about the failure; its note does.
     const failedTurn = useMemo(
-        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
-        [isError, isStreaming, message.content, replyCut],
+        () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content, message.failure) : null),
+        [isError, isStreaming, message.content, message.failure, replyCut],
     );
+    const refusal = failedTurn && providerFailureText(t, message);
     const stopState = message.role === 'assistant'
         ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
         : undefined;
@@ -649,6 +650,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 className="msg-expand-toggle"
                             />
                         </>
+                    ) : refusal ? (
+                        <p className="msg-failed-lead" style={{ whiteSpace: 'pre-wrap' }}>{refusal}</p>
                     ) : failedTurn?.raw ? (
                         <>
                             <p className="msg-failed-lead">{t(`failedTurn.${failedTurn.kind}.body`)}</p>
@@ -724,7 +727,15 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('appHelp.open.memory')}
                         </button>
                     )}
-                    {failedTurn?.sections.filter((section) => section !== 'browser' || browserPaneApi()).map((section) => (
+                    {refusal && (
+                        <button type="button" className="msg-try-again" onClick={() => window.dispatchEvent(new CustomEvent('gaia:open-model-menu'))}>
+                            <RefreshCw size={12} aria-hidden="true" />
+                            {t('setup.test.chooseAnother')}
+                        </button>
+                    )}
+                    {failedTurn?.sections.filter((section) =>
+                        (!refusal || section !== 'model') && (section !== 'browser' || browserPaneApi()),
+                    ).map((section) => (
                         <button
                             key={section}
                             type="button"
@@ -745,7 +756,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.agentLog')}
                         </button>
-                    ) : (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
+                    ) : !refusal && (isError || (message.role === 'assistant' && isModelFailure(message.content))) && message.failure !== DISK_FULL && !diskFullRef(message.content) && !isStreaming && failedTurn?.kind !== 'memoryDamaged' && (message.turnSummary?.model?.remote ?? place?.remote) === false && (
                         /* A local model failed: what Lemonade and its backend wrote says why. Older turns fall back to the picked model. */
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />

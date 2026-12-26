@@ -18,20 +18,20 @@ import json
 import math
 import os
 import secrets
-import socket
 import sys
 import time
 from pathlib import Path
 from typing import Callable, Dict, Optional
 
 from gaia.daemon.app import create_app
-from gaia.daemon.constants import HOST, RESERVED_PORT
+from gaia.daemon.constants import HOST
 from gaia.daemon.errors import DaemonStartError
 from gaia.daemon.instance import DaemonInstance, remove_instance, write_instance
 from gaia.daemon.scheduler.clock import DaemonClock, JobExecutor
 from gaia.llm.lemonade_service import install_supervisor
 from gaia.llm.lemonade_supervisor import LemonadeSupervisor
 from gaia.logger import get_logger
+from gaia.ports import find_free_port
 
 logger = get_logger(__name__)
 
@@ -39,20 +39,6 @@ logger = get_logger(__name__)
 # behind a slow in-flight ensure (a first-run binary fetch can take minutes);
 # shutdown_all() tree-kills the sidecars regardless.
 _GRACEFUL_SHUTDOWN_TIMEOUT = 5.0
-
-
-def _find_free_port(host: str = HOST) -> int:
-    """OS-assigned free loopback port. Never returns the reserved 4001."""
-    for _ in range(50):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((host, 0))
-            port = s.getsockname()[1]
-        if port != RESERVED_PORT:
-            return port
-    raise DaemonStartError(
-        "could not find a free loopback port for the daemon after 50 attempts — "
-        "the ephemeral port range may be exhausted; check `gaia daemon logs`."
-    )
 
 
 def _load_extra_specs() -> dict:
@@ -352,7 +338,7 @@ def _serve(host: str) -> None:
     # binary behind with nothing to supervise it.
     clean_up_retired_agents()
 
-    port = _find_free_port(host)
+    port = find_free_port(host)
     token = secrets.token_urlsafe(32)
     started_at = time.time()
 

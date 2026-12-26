@@ -81,10 +81,16 @@ in Settings, with the reason, and `/features` in the terminal app names it.
   </Tab>
 </Tabs>
 
-A change applies from the next message, in any chat. GAIA restarts the agent in
-the background and unloads what is no longer needed. It refuses the change
-(409) while a chat is answering or setup is running; let it finish or stop it,
-then try again.
+In the Agent UI, a change applies from the next message in any chat. GAIA
+restarts the agent in the background and unloads what is no longer needed. It
+refuses the change (409) while a chat is answering or setup is running; let it
+finish or stop it, then try again.
+
+In the terminal app, a change restarts the agent, or takes effect after
+`gaia daemon restart` when the GAIA daemon runs it.
+
+A command-line change with `gaia config set` only saves to the config file;
+restart GAIA for the change to take effect.
 
 ## The parts
 
