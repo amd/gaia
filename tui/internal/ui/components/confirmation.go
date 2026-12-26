@@ -172,6 +172,8 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"remove_automation": RiskDestructive,
 	// Not a tool: PathValidator asking to widen this session's scope by one path (reads and changes).
 	"allow_path_access": RiskAccess,
+	// Not a tool: a question an MCP server put to the user mid-call. What a yes allows is the server's to say.
+	"connector_question": RiskWrite,
 	// Not a tool: the agent asking whether to read this folder's CLAUDE.md, AGENTS.md and skills.
 	"trust_project_folder": RiskWrite,
 }
@@ -203,6 +205,7 @@ var actionTitles = map[string]string{
 	"open_url":             "Open this page in your browser?",
 	"search_documentation": "Search documentation online?",
 	"allow_path_access":    "Allow access to this location?",
+	"connector_question":   "Answer yes to this connector's question?",
 	"trust_project_folder": "Trust this folder's instructions and skills?",
 	"continue_long_turn":   "Keep going?",
 	"send_now":             "Send this email?",

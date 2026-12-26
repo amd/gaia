@@ -14,6 +14,9 @@ holds the parts the user switched away from their mode's value; an empty dict is
 the mode as shipped. A part this version doesn't know is dropped rather than
 refused, so a config written by a newer GAIA still loads.
 
+``switches`` in the table are off until the user turns them on and belong to no
+mode. ``harness_switches`` holds the ones that are on (switch -> bool).
+
 While ``image_reading`` is off, the chat model is its text-only twin: the same
 weights registered without the vision projector (:func:`sync_chat_model`).
 """
@@ -53,6 +56,11 @@ _EMBEDDER_USERS: Dict[str, Tuple[str, ...]] = {
 }
 _GAIACPP_FLAGS: Dict[str, Tuple[str, ...]] = {
     p["id"]: tuple(p["gaiacpp_flags_when_off"]) for p in _SPEC["parts"]
+}
+#: Off until the user turns them on; no mode sets them.
+SWITCHES: Tuple[str, ...] = tuple(s["id"] for s in _SPEC["switches"])
+_GAIACPP_SWITCH_FLAGS: Dict[str, Tuple[str, ...]] = {
+    s["id"]: tuple(s["gaiacpp_flags_when_on"]) for s in _SPEC["switches"]
 }
 #: Feature tier -> part -> what a chat model on that tier loses of it (``all``
 #: or ``pictures``), whatever the mode.
@@ -136,6 +144,25 @@ def validate_parts(parts: object) -> Dict[str, bool]:
         if not isinstance(value, bool):
             raise ValueError(
                 f"harness_parts.{name} must be true or false, got {value!r}."
+            )
+        out[name] = value
+    return out
+
+
+def validate_switches(switches: object) -> Dict[str, bool]:
+    """``switches`` as switch -> bool. One this version doesn't know is dropped."""
+    if not isinstance(switches, Mapping):
+        raise ValueError(
+            "harness_switches must map switch names to true or false, "
+            f"got {switches!r}."
+        )
+    out: Dict[str, bool] = {}
+    for name, value in switches.items():
+        if name not in SWITCHES:
+            continue
+        if not isinstance(value, bool):
+            raise ValueError(
+                f"harness_switches.{name} must be true or false, got {value!r}."
             )
         out[name] = value
     return out
@@ -372,6 +399,35 @@ def gaiacpp_flags_it_takes(
         else:
             left_on.append(part)
     return tuple(flags), tuple(left_on)
+
+
+def current_switches() -> Dict[str, bool]:
+    """Every switch and whether ``~/.gaia/config.json`` turns it on."""
+    from gaia.config import GaiaConfig
+
+    saved = GaiaConfig.load().harness_switches
+    return {s: saved.get(s, False) for s in SWITCHES}
+
+
+def gaiacpp_switch_flags(
+    switches: Mapping[str, bool], known: Optional[frozenset] = None
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """``(flags, switches left off)`` for the ``switches`` that are on.
+
+    With ``known`` (the flags a gaiacpp's ``--help`` lists), a switch that
+    gaiacpp lacks is left off: an older one exits on a flag it doesn't know.
+    """
+    flags: List[str] = []
+    left_off: List[str] = []
+    for switch in SWITCHES:
+        wanted = _GAIACPP_SWITCH_FLAGS[switch]
+        if not switches.get(switch, False) or not wanted:
+            continue
+        if known is None or wanted[0] in known:
+            flags += wanted
+        else:
+            left_off.append(switch)
+    return tuple(flags), tuple(left_off)
 
 
 def gaiapy_tool_patterns(setup: HarnessSetup) -> Tuple[str, ...]:

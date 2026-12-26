@@ -212,6 +212,16 @@ public:
     /// Delegates to ToolRegistry::setConfirmCallback().
     void setToolConfirmCallback(ToolConfirmCallback cb);
 
+    /// Who answers when an MCP server asks the user to confirm something mid-call (MCP
+    /// elicitation). `ask` gets kMcpQuestionPrompt and {server, message, confirms}, and must
+    /// return a person's own answer: ALLOW_ONCE is a yes, DENY a no, UNATTENDED nobody.
+    /// Unset (the default), servers are not told they may ask. Set it before connecting one.
+    void setMcpQuestionPrompt(ToolConfirmCallback ask) { mcpQuestionAsk_ = std::move(ask); }
+
+    /// True from an MCP server's question being answered no (by the person, or because nobody
+    /// could be asked) until the next turn starts.
+    bool mcpQuestionDeclinedThisTurn() const { return mcpQuestionDeclined_.load(); }
+
     /// Give up the NPU until this agent's next model call. A confirm callback calls it
     /// before it waits on a person, so other agents aren't held up meanwhile.
     void releaseNpu() { npuTurnLock_.reset(); }
@@ -651,6 +661,16 @@ protected:
     /// onTurnStart(). Override to rewrite slash commands (such as /research) into
     /// their clean user message and per-turn prompt state.
     virtual void prepareTurnMessages(std::vector<Message>& /*userMessages*/) {}
+
+    /// The first half of connectMcpServer(): start the server and shake hands. Touches no tool or
+    /// connection of this agent, so it may run on another thread while the agent is otherwise idle.
+    /// `abandoned` returning true gives the handshake up. Null with the reason in `why` on failure.
+    /// @throws std::invalid_argument for an entry that is wrong.
+    std::unique_ptr<MCPClient> openMcpClient(const std::string& name, const json& config, std::string& why,
+                                             std::function<bool()> abandoned = nullptr);
+    /// The second half: register an open client's tools. On the agent's own thread only.
+    bool adoptMcpClient(const std::string& name, const json& config, std::unique_ptr<MCPClient> client,
+                        std::string& why);
 
     /// Called once when processQueryInternal exits (normal return or exception),
     /// to clear any per-turn state installed by prepareTurnMessages().
@@ -1096,6 +1116,10 @@ private:
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;
     std::map<std::string, json> mcpServerConfigs_;
     std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
+    ToolConfirmCallback mcpQuestionAsk_;
+    std::atomic<bool> mcpQuestionDeclined_{false};
+    /// Routes a server's question to mcpQuestionAsk_; a no-op while that is unset.
+    void answerMcpQuestions(MCPClient& client);
     // The client for `name`, its server started again if it was paused; null when unknown.
     MCPClient* mcpClient(const std::string& name);
 

@@ -1,0 +1,175 @@
+---
+title: Computer Use
+description: Let GAIA change this PC's settings, windows, apps, devices and media, with your permission
+icon: "desktop"
+---
+
+# Computer Use
+
+Computer use lets GAIA work on your PC the way you would: turn on dark mode,
+set the volume, arrange windows, open and close apps, pause the music, or
+press a button inside an app you allow. Everything on the PC is something GAIA
+can find, read and change through the same nine `pc_` tools, and every change
+is recorded so it can be undone.
+
+<Info>
+Windows only for now. On other systems the tools say that computer use is not
+available. A pip or source install needs the `computer` extra:
+`pip install 'amd-gaia[computer]'`. The GAIA installer already includes it.
+</Info>
+
+## It is off until you turn it on
+
+Only you can turn on computer use at a terminal:
+
+```bash
+gaia computer-use enable                 # the 'system' level
+gaia computer-use enable --level apps    # also the controls inside apps you allow
+gaia computer-use status
+gaia computer-use disable
+```
+
+`enable` explains what the level allows and asks you to type `enable`. It
+refuses when no person is at the terminal, so an agent's own shell cannot run
+it. The level is kept in your operating system's credential store, not in a
+GAIA file, and `gaia config` has no setting for it. To keep it off on a PC
+whatever is saved, set `GAIA_COMPUTER_USE=off`.
+
+## Use it in GAIA's chat
+
+Turning computer use on does not yet put its tools in a chat. For that, also
+switch on the chat's side:
+
+```bash
+gaia config set harness_switches '{"computer_use": true}'
+```
+
+The Agent UI and the terminal app then start GAIA's agent with `--computer-use`
+(or pass that flag to `gaiacpp` yourself). The switch only asks for the tools;
+the level you saved with `gaia computer-use enable` still decides what they may
+do. With the switch on and computer use off, the chat tells you once that
+computer use is off and where you turn it on, and carries on without the tools.
+
+The tools need a larger model. A chat on a compact model such as Gemma 4 E4B is
+not offered them and says so once; switch the chat to a larger model and they
+are offered from the next message.
+
+What you see in a chat:
+
+- **Reading asks nothing.** Finding and reading settings, windows, apps and
+  devices runs without a prompt.
+- **A change asks the way any change does.** Setting a value, arranging windows
+  or launching an app shows an approval card that names the tool, the thing it
+  changes and the new value; a batch lists each step. Full access skips that
+  card, as it does for other tools.
+- **A risky change asks you, always.** Anything under
+  [What always asks you](#what-always-asks-you) shows a second card that carries
+  the computer-use server's own question. Only you answer it: full access,
+  skipped permissions and "always allow" do not, and a run with nobody to ask
+  (`gaia -p`, a scheduled task) is refused.
+- **An app asks you once per chat.** When GAIA needs the controls inside an app,
+  it asks for that app by name, with the same kind of card that only you answer.
+  The permission ends with the chat.
+
+The chat's shell tool refuses a command that would turn computer use on or
+write its saved level, in every permission mode. This stops the assistant's
+direct attempts; it is not a sandbox, and code you let run as you can still
+write your own credential store. To keep computer use off whatever is saved,
+set `GAIA_COMPUTER_USE=off`.
+
+The first message of a chat can take a few seconds longer while the tools
+start.
+
+## The three levels
+
+| Level | What GAIA may do |
+|-------|------------------|
+| `off` | Nothing. The default |
+| `system` | Change settings (dark mode, volume, wallpaper and so on), move and arrange windows, launch and quit apps, and control devices, displays and media. It cannot see or press anything inside an app's window |
+| `apps` | Everything in `system`, plus reading and pressing the controls inside the windows of apps you allow, one app at a time |
+
+## Apps you allow, and how far
+
+At the `apps` level, each app needs your permission before GAIA can read or
+operate its windows. A permission lasts for the session; nothing about it is
+saved. What a permission covers depends on the kind of app:
+
+| Kind of app | What a permission allows |
+|-------------|--------------------------|
+| Most apps | Read the window, press buttons and type |
+| System settings apps | The same, but you approve every action |
+| Terminals, code editors and remote-desktop apps | Read and click only, never type: typing there runs commands |
+| Web browsers and the file manager | Read only. GAIA's browser tools drive web pages instead |
+| Password managers, banking and trading apps, security and sign-in prompts, and GAIA itself | Never. No permission covers them |
+
+## What always asks you
+
+Some changes need your answer every time, whatever the level:
+
+- anything that can't be put back automatically;
+- paying, sending, publishing, sharing, deleting for good, installing,
+  uninstalling, restarting, signing out, or quitting with unsaved work, including
+  pressing a control whose label says so (such as **Place order** or **Send**);
+- anything that needs the system's own administrator prompt.
+
+## Undo and the action log
+
+A change is read back to confirm it took effect, then recorded. `pc_restore`
+undoes the last change, or returns the desktop to a point saved with `pc_save`.
+Each change is also written to `~/.gaia/computer/actions.log` (shown by
+`gaia computer-use status`), so you can see what was done.
+
+## Apps GAIA has a connector for
+
+For Slack, Discord, GitHub Desktop and mail apps such as Outlook, GAIA's
+[connectors](/connectors) are faster and more reliable than driving the app's
+window. When an app has one, its results carry a note saying to use the
+connector first, or that connecting it is the better route; computer use stays
+the backup.
+
+## What it never does
+
+- Raise its own level or give itself an app. Only you do that.
+- Read or type into a password field, or a field whose name says it holds a
+  secret. You type those yourself.
+- Control the apps in the "Never" row above, or press, type or click in a
+  browser.
+- Run on a system where GAIA has not proven it. Today that is everything but
+  Windows.
+
+## Use it from an MCP client
+
+`gaia mcp computer` serves the same tools to a local MCP client over stdio. It
+starts only when computer use is on **and** you set `GAIA_COMPUTER_MCP=1` for the
+server:
+
+```json
+{ "mcpServers": { "gaia-computer": {
+    "command": "gaia", "args": ["mcp", "computer"],
+    "env": { "GAIA_COMPUTER_MCP": "1" } } } }
+```
+
+Over MCP:
+
+- The level you saved with `gaia computer-use enable` is the ceiling. The server
+  never raises it, and there is no tool to ask for it.
+- When computer use is off, the server answers the client's first request with
+  an error that says so, then exits, so the client can show the reason.
+- A search that matches nothing lists the names there are to pick from, and
+  after several empty searches in a row the assistant is told to stop and ask you.
+- `request_app_access` asks you to allow one app; the permission ends when the
+  server stops.
+- Anything that always asks you is confirmed through the client (MCP
+  elicitation). A client that cannot ask is refused. The client relays your
+  answer, so connect only clients you trust to put the question to you.
+- When you say no, the assistant is told the change was not made and not to
+  reach it another way. In a GAIA chat, anything else it tries that turn asks
+  you first, whatever permission mode is on.
+- `pc_look` has no vision model; read a window's controls as text with
+  `pc_find` instead.
+
+## Related
+
+- [CLI reference: `gaia computer-use`](/reference/cli#computer-use-command)
+- [Browser Use](/guides/browser-use): web pages, in a real browser
+- [Security model: computer use](/plans/security-model#9-computer-use-security)

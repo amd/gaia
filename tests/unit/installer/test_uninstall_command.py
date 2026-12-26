@@ -83,6 +83,8 @@ def _seed_gaia_tree(home: Path) -> None:
 
     (gaia / "electron-config.json").write_text("{}")
     (gaia / "gaia.log").write_text("log line")
+    (gaia / "computer").mkdir(exist_ok=True)
+    (gaia / "computer" / "actions.log").write_text("desktop action")
     (gaia / "electron-install-state.json").write_text('{"state":"done"}')
     (gaia / "electron-install.log").write_text("install log")
 
@@ -341,6 +343,7 @@ class TestVenvRemoval:
         assert (gaia / "documents" / "note.txt").exists()
         assert (gaia / "electron-config.json").exists()
         assert (gaia / "gaia.log").exists()
+        assert (gaia / "computer" / "actions.log").read_text() == "desktop action"
         assert (gaia / "mcp_servers.json").exists()
         assert gaia.exists()  # ~/.gaia itself must remain
 
@@ -364,6 +367,7 @@ class TestPurgeRemoval:
             "chat",
             "documents",
             "lemonade",
+            "computer",
             "electron-config.json",
             "gaia.log",
             "electron-install-state.json",

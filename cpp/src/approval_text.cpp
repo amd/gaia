@@ -139,6 +139,31 @@ std::string shownBlock(const std::string& text) {
     return out.empty() ? "    (nothing)" : out;
 }
 
+// A list of flat objects (the steps of a batch) as numbered lines of "key: value" pairs, the
+// first 12 with the rest counted. "" for anything else, which is shown as its JSON.
+std::string numberedItems(const json& list) {
+    constexpr size_t kItems = 12;
+    if (!list.is_array() || list.empty()) return "";
+    std::string out;
+    for (size_t i = 0; i < list.size(); ++i) {
+        const json& item = list[i];
+        if (!item.is_object() || item.empty()) return "";
+        std::string pairs;
+        for (const auto& [key, value] : item.items()) {
+            if (!value.is_primitive()) return "";
+            const std::string text = value.is_string() ? value.get<std::string>() : dumps(value);
+            pairs += (pairs.empty() ? "" : ", ") + visible(key, Shown::Name) + ": " + visible(text, Shown::Line);
+        }
+        if (i < kItems || tUncut) out += "    " + std::to_string(i + 1) + ". " + clipCounted(pairs, 300) + "\n";
+    }
+    if (list.size() > kItems && !tUncut) {
+        out += "    … [+" + counted(static_cast<long long>(list.size() - kItems), "more item", "more items") +
+               " not shown]\n";
+    }
+    out.pop_back();
+    return out;
+}
+
 // The body of an approval prompt: what the call will do, with no tool name or JSON.
 // The command keeps its line breaks; a path, URL or id is one line, so its
 // own text can't add a line that reads as part of the card, and a joiner or
@@ -157,6 +182,21 @@ std::string promptSummary(const std::string& tool, const json& args) {
         }
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
+    }
+    if (tool == kMcpQuestionPrompt) {
+        // The server's words are set apart and indented, so they can't pass for GAIA's own.
+        std::string out = "The MCP server " + one("server") + " is asking you this, in its own words (not GAIA's):\n" +
+                          shownBlock(argOf(args, "message"));
+        std::string yes;
+        const auto confirms = args.is_object() ? args.find("confirms") : args.end();
+        if (confirms != args.end() && confirms->is_array()) {
+            for (const auto& item : *confirms) {
+                if (!item.is_string()) continue;
+                yes += "\n    " + clipCounted(visible(item.get<std::string>(), Shown::Line), 300);
+            }
+        }
+        if (!yes.empty()) out += "\n\nAllowing answers yes to:" + yes;
+        return out + "\n\nAllow sends your yes to that server only, for this one question. Deny sends a no.";
     }
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
@@ -212,6 +252,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
         for (const auto& [key, value] : args.items()) {
             if (value.is_string() && value.get<std::string>().find('\n') != std::string::npos) {
                 out += "\n" + visible(key, Shown::Name) + ":\n" + shownBlock(value.get<std::string>());
+                continue;
+            }
+            if (const std::string steps = numberedItems(value); !steps.empty()) {
+                out += "\n" + visible(key, Shown::Name) + ":\n" + steps;
                 continue;
             }
             const std::string text = value.is_string() ? value.get<std::string>() : dumps(value);

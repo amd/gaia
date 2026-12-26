@@ -59,6 +59,13 @@ BUNDLED_MODULES = [
 ]
 if sys.platform == "win32":
     BUNDLED_MODULES.append("plyer.platforms.win.notification")
+    # Computer use's Windows providers and the bindings they import lazily.
+    BUNDLED_MODULES += [
+        "gaia.mcp.servers.computer_mcp",
+        "gaia.computer.providers.windows",
+        "pycaw.api.endpointvolume",
+        "winrt.windows.media.control",
+    ]
 #: The hub agents run as their own binaries; the core must not carry them.
 NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]
 HEALTH_TIMEOUT_S = 90
@@ -94,6 +101,13 @@ if not sys.platform.startswith("linux"):
     assert kokoro_tts.sd is not None, kokoro_tts._SD_IMPORT_ERROR
 """
 
+#: Run by the frozen gaia on Windows: computer use's UI Automation wrappers load
+#: from the bundle, since a frozen app cannot generate them.
+COMPUTER_COM_CHECK = """
+import comtypes.client
+module = comtypes.client.GetModule("UIAutomationCore.dll")
+assert module.__name__ == "comtypes.gen.UIAutomationClient", module.__name__
+"""
 
 #: Run by the frozen gaia: every command its own parser registers, hidden ones
 #: included, with the arguments each one cannot start without.
@@ -155,6 +169,7 @@ NEVER_STARTED = {
     "lemonade embedded": "downloads and starts a model server",
     "eval": "runs an eval against whichever backend answers on the default port",
     "test": "runs model smoke tests that need a loaded model",
+    "computer-use disable": "writes the user's computer-use level to the OS credential store",
 }
 
 #: Commands that fail the walk today, each with its issue. Strict: once one
@@ -456,6 +471,16 @@ class Smoke:
             result.stderr[-1500:],
         )
 
+    def computer_com(self) -> None:
+        if sys.platform != "win32":
+            return
+        result = self.run("-c", COMPUTER_COM_CHECK)
+        self.check(
+            "computer use's UI Automation wrappers are bundled",
+            result.returncode == 0,
+            result.stderr[-1500:],
+        )
+
     def relaunch_forms(self) -> None:
         result = self.run("-m", "pip", "install", "x")
         self.check(
@@ -646,6 +671,7 @@ def main(argv=None) -> int:
         smoke.relaunch_forms()
         smoke.mcp_servers()
         smoke.talk_audio()
+        smoke.computer_com()
         smoke.init_check()
         # The backend starts a daemon, which the daemon checks then stop.
         smoke.backend()

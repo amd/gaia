@@ -1803,6 +1803,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `serve` | Start the Agent UI MCP server (wraps the Agent UI backend) |
 | `tui` | Start the TUI control MCP server (drives a running `gaia-cli --control`) |
 | `code-index` | Serve semantic search over a repository's code to Claude Code, Cursor, or any MCP client (stdio) |
+| `computer` | Serve GAIA computer use (settings, windows, apps, devices, media) to a local MCP client (stdio, Windows) |
 
 #### `gaia mcp start` options
 
@@ -1962,6 +1963,23 @@ and `rebuild_index(max_files, model)`. Searching before an index exists returns
 an error telling the client to call `rebuild_index` first.
 
 [→ Code Index MCP Server](/sdk/infrastructure/mcp)
+
+#### `gaia mcp computer`
+
+Serves GAIA's computer-use tools to a local MCP client over stdio. It takes no
+options. It starts only when computer use is on (`gaia computer-use enable`)
+**and** `GAIA_COMPUTER_MCP=1` is set in the server's environment; otherwise it
+exits with a message saying which is off. It never raises the saved level, and
+a change a person must approve is confirmed through the client (MCP
+elicitation) or refused. Windows only.
+
+```json
+{ "mcpServers": { "gaia-computer": {
+    "command": "gaia", "args": ["mcp", "computer"],
+    "env": { "GAIA_COMPUTER_MCP": "1" } } } }
+```
+
+[→ Computer Use guide](/guides/computer-use)
 
 [→ Full MCP Integration Guide](/integrations/mcp)
 
@@ -2158,6 +2176,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `flagship_agent` | unset | Which program is the GAIA agent in the Agent UI and the terminal UI: `gaiacpp` (Fast and light, the native C++ agent: starts quickly and uses little memory, fewer features so far) or `gaiapy` (Full-featured, the Python agent: every tool and feature). Unset runs `gaiacpp` on a PC it is built for (Windows x64, Linux x64, Apple-silicon macOS) and `gaiapy` elsewhere; `gaia init` downloads `gaiacpp` when it is the agent. A missing `gaiacpp` is an error with a download, never a switch to `gaiapy`. Both apps have the same switch: Settings > Models > Agent in the Agent UI, `/agent` in the terminal UI |
 | `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Abilities › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
 | `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory": true}'`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
+| `harness_switches` | `{}` | Capabilities that stay off until you turn them on, as JSON: `gaia config set harness_switches '{"computer_use": true}'`. They belong to no mode. `computer_use` offers the [computer-use](/guides/computer-use) tools in chats with the native agent; they work only once you have turned computer use on with `gaia computer-use enable`, and only with a model larger than the compact tier |
 | `features_notice_seen` | `false` | Suppresses the one-time notice after Automatic drops from a previous Full launch to Light or Balanced. Set when either app acknowledges the notice or changes Features, and on a first launch already below Full (which has no notice) |
 | `harness_last_mode` | unset | Effective Features mode recorded once per server launch. A previous `full` launch lets a later automatic drop to Light or Balanced trigger the notice when `features_notice_seen` is false |
 | `cloud_reasoning_effort` | `off` | `off` sends cloud models no `reasoning_effort`, leaving each in its provider's default mode. `low`, `medium` or `high` probes each cloud model once and sends that effort to the ones that reason, at the cost of more tokens and slower replies. See [Reasoning](/guides/llm-gateway#reasoning) |
@@ -4626,6 +4645,50 @@ remove them all with `gaia uninstall --purge`.
 
 ---
 
+### Computer Use Command
+
+Show, turn on or turn off GAIA's control of this PC. It is off until you turn it
+on, and only a person at an interactive terminal can: `enable` asks you to type
+`enable`, and refuses when no terminal is attached.
+
+```bash
+gaia computer-use {status,enable,disable} [OPTIONS]
+```
+
+| Action | Description |
+|--------|-------------|
+| `status` | The saved level (`off`, `system` or `apps`), whether `GAIA_COMPUTER_USE=off` locks it off, and where the action log is. The default action |
+| `enable` | Keep computer use on at `--level` until you disable it. Exits 2 without a terminal |
+| `disable` | Turn computer use off |
+
+| Flag for `enable` | Default | Description |
+|-------------------|---------|-------------|
+| `--level {system,apps}` | `system` | `system`: settings, windows, apps, devices and media. `apps`: also the controls inside app windows you allow |
+
+**Examples:**
+
+<CodeGroup>
+```bash Check whether it is on
+gaia computer-use status
+```
+
+```bash Turn it on, including the apps you allow
+gaia computer-use enable --level apps
+```
+
+```bash Turn it off
+gaia computer-use disable
+```
+</CodeGroup>
+
+The level is kept in the operating system's credential store, not in a GAIA
+file, and `gaia config` cannot change it. Setting `GAIA_COMPUTER_USE=off` keeps
+it off whatever is saved. Windows only for now.
+
+[→ Computer Use guide](/guides/computer-use)
+
+---
+
 ### Cache Command
 
 Inspect or clear GAIA's on-disk caches. They live under `~/.gaia/cache/` on every
@@ -4797,7 +4860,7 @@ API keys and tokens in GAIA's state files (`lemonade/state.json`, `host/instance
 
 Most commands support these options. They come from a shared parent parser, so
 despite the name they are **not** accepted by `gaia agent`, `gaia cache`,
-`gaia config`, `gaia connectors`, `gaia daemon`, `gaia diagnostics`, `gaia engineering`,
+`gaia computer-use`, `gaia config`, `gaia connectors`, `gaia daemon`, `gaia diagnostics`, `gaia engineering`,
 `gaia gateway`, `gaia hub`, `gaia init`, `gaia knowledge`, `gaia lemonade`, `gaia memory`, `gaia model`,
 `gaia project`, `gaia repair`, `gaia skill` or `gaia trust` — passing one there fails with `unrecognized arguments`.
 

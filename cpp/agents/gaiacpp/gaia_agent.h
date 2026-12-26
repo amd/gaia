@@ -8,6 +8,7 @@
 #pragma once
 
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -85,6 +86,9 @@ public:
         bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
         std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
+        // --computer-use: start GAIA's computer-use server and offer its tools. The server
+        // itself refuses while the user has computer use switched off.
+        bool computerUse = false;
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.
@@ -315,6 +319,13 @@ public:
 
     /// True once either file connectUserMcpServers() read has changed since it read them.
     bool mcpSettingsChanged() const;
+
+    /// With Options::computerUse: waits for the computer-use server started with this agent and
+    /// registers its tools. Runs as the first turn starts, so the tool list never changes
+    /// mid-chat; calling it earlier is safe. Does nothing after the first call.
+    void finishComputerUse();
+    /// Why computer use was asked for and has no tools ("" while it has, or was not asked for).
+    const std::string& computerUseNotice() const;
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
@@ -747,6 +758,25 @@ private:
     std::string mcpNoticeShown_;
     std::vector<std::string> mcpSettingsPaths_;
     std::string mcpSettingsAtConnect_;
+    // The computer-use server, starting on its own thread until the first turn takes it.
+    struct ComputerUseOpened {
+        std::unique_ptr<MCPClient> client;
+        json config;
+        std::string why;
+    };
+    void startComputerUse();
+    bool computerUseFitsModel() const;
+    /// Starts, collects, offers or takes away the computer-use tools for the model this turn runs on.
+    void applyComputerUseTier();
+    void syncComputerUseStatusTool();
+    bool computerUseOffered() const;
+    bool computerUseStarted_ = false;
+    std::string computerUseTierNotice_;  // set while the model is too small for computer use
+    std::future<ComputerUseOpened> computerUseOpening_;
+    std::atomic<bool> computerUseAbandoned_{false};
+    std::string computerUseNotice_;
+    std::string computerUseNoticeShown_;
+    bool computerUseOwn_ = false;  // the connected gaia-computer server is the one this agent started
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.
     // All of it is for one vision model: another model (a /model switch, --vision-model) starts over.
