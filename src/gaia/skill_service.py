@@ -372,6 +372,27 @@ class _SkillCall:
         )
         return self._reply(result, failed=failed, ran=True)
 
+    def _write_outcome(self, parsed, *, failed):
+        # Only the native host supplies starter bytes. An installed tool can
+        # return any fields, including a "sent" flag unrelated to email.
+        default = {"may_have_acted": True} if failed else {}
+        if "starter" not in self._params:
+            return default
+        if self._name == "browser-pane" and self._host.browser_call_refused:
+            return {"acted": False}
+        if self._name not in {"send-email", "calendar"} or parsed is None:
+            return default
+        if parsed.get("acted") is False:
+            return {"acted": False}
+        if self._name == "send-email" and failed:
+            # A reply may have left a draft without sending anything.
+            draft = parsed.get("draft_created")
+            if draft is True or draft == "unknown":
+                return {"draft_created": draft}
+            if parsed.get("sent") is False:
+                return {"acted": False}
+        return default
+
     def _reply(self, result, *, failed, ran=False):
         parsed = tool_result_dict(result)
         result = result if parsed is None else parsed
@@ -381,11 +402,9 @@ class _SkillCall:
             "result": result,
             "uncertain": sorted(self._host._email_uncertain_sends),
         }
+        if ran and self._changes:
+            reply.update(self._write_outcome(parsed, failed=failed))
         if failed:
-            # A change that failed may have gone through, unless the tool says it didn't.
-            if ran and self._changes and not self._host.browser_call_refused:
-                if parsed is None or parsed.get("sent") is not False:
-                    reply["may_have_acted"] = True
             fields = tool_result_error_fields(result)
             reply["error"] = str(
                 fields.get("error") or fields.get("message") or "Skill tool failed"

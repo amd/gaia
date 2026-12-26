@@ -726,7 +726,7 @@ class GmailWriteBackend(GmailReadBackend):
                     "(403). Reconnect Google in Settings -> Connectors and approve "
                     f"reading, composing and sending. (request: {where})"
                 )
-        if resp.status_code >= 500:
+        if resp.status_code == 408 or resp.status_code >= 500:
             raise MailboxOutcomeUnknown(
                 f"Gmail answered {resp.status_code} during {where}, so GAIA can't "
                 "tell whether it took effect. Check Sent and Drafts in Gmail before "

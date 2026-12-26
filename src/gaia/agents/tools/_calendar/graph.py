@@ -18,6 +18,7 @@ from gaia.agents.tools._calendar.errors import (
     CalendarEventGone,
     CalendarEventNotFound,
     CalendarWriteUnreadable,
+    request_failure,
 )
 from gaia.agents.tools._calendar.model import (
     CalendarEvent,
@@ -259,23 +260,26 @@ class GraphCalendarBackend:
         body: Optional[Dict[str, Any]] = None,
     ) -> httpx.Response:
         where = f"{method} {url.split('?', 1)[0].removeprefix(GRAPH_API_BASE)}"
+        token = self._access_token_fn()
         try:
             response = self._client.request(
                 method,
                 url,
                 headers={
-                    "Authorization": f"Bearer {self._access_token_fn()}",
+                    "Authorization": f"Bearer {token}",
                     "Prefer": _PREFER_UTC,
                 },
                 params=params,
                 json=body,
             )
         except httpx.HTTPError as exc:
-            raise CalendarError(
-                f"Couldn't reach Microsoft Graph ({type(exc).__name__}) on {where}. "
-                "If this was a change, check the calendar before retrying: it may "
-                "have gone through."
-            ) from exc
+            raise request_failure("Microsoft Graph", method, where, exc) from exc
+        if method != "GET" and (
+            response.status_code >= 500 or response.status_code == 408
+        ):
+            raise request_failure(
+                "Microsoft Graph", method, where, response.status_code
+            )
         if response.status_code >= 300:
             self._raise(response, where)
         return response

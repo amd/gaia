@@ -42,6 +42,7 @@ from gaia.agents.tools._calendar.errors import (
     CalendarError,
     CalendarEventGone,
     CalendarEventNotFound,
+    CalendarOutcomeUnknown,
     CalendarWriteUnreadable,
 )
 from gaia.agents.tools._calendar.model import (
@@ -428,6 +429,12 @@ def _refusal(action: str, error: Any, **extra: Any) -> Dict[str, Any]:
         "error": str(error),
         **extra,
     }
+    # A target mismatch is a refusal in words. The providers distinguish a
+    # refusal from a write whose reply was lost or could not be read.
+    if isinstance(error, (str, CalendarError)) and not isinstance(
+        error, (CalendarOutcomeUnknown, CalendarWriteUnreadable)
+    ):
+        result["acted"] = False
     return with_connect_card(
         result,
         error,
@@ -723,6 +730,7 @@ class _CalendarOps:
                     "success": True,
                     "action": action,
                     "already_gone": True,
+                    "acted": False,
                     "message": "That event is already gone, so nothing was changed.",
                 }
             return None, _refusal(
@@ -1188,6 +1196,7 @@ def cancel_calendar_event(
                 "status": "already_gone",
                 "success": True,
                 "already_gone": True,
+                "acted": False,
                 "message": "That event is already gone, so nothing was changed.",
             },
             indent=2,

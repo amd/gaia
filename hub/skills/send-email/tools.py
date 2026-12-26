@@ -25,7 +25,11 @@ from typing import Any, Callable, Dict, Optional
 from gaia.agents.base.call_risk import EXACT_TEXT_ARG, NEEDS_PERSON_ARG
 from gaia.agents.base.person_approval import a_person_can_answer, preapproved
 from gaia.agents.base.tools import tool
-from gaia.agents.tools._email.errors import MailboxOutcomeUnknown
+from gaia.agents.tools._email.errors import (
+    MailboxError,
+    MailboxOutcomeUnknown,
+    MailboxReplyDraftError,
+)
 from gaia.agents.tools._email.outgoing import (
     OutgoingMessage,
     checked,
@@ -116,6 +120,11 @@ def _fail(exc: Any, action: str, **extra: Any) -> str:
     """An exception as an actionable tool result; surfaced, never swallowed."""
     logger.warning("email tool failed during %s: %s", action, exc)
     payload = {"error": str(exc), "action": action, "success": False}
+    if isinstance(exc, MailboxReplyDraftError):
+        payload["draft_created"] = True if exc.confirmed else "unknown"
+    elif action in {"create_draft", "update_draft", "discard_draft"}:
+        if isinstance(exc, MailboxError) and not isinstance(exc, MailboxOutcomeUnknown):
+            payload["acted"] = False
     payload.update(extra)
     with_connect_card(
         payload,
@@ -429,6 +438,9 @@ def create_draft(
         else:
             message = new_message(to=to, subject=subject, body=body, cc=cc, bcc=bcc)
         message = checked(message)
+    except Exception as exc:
+        return _fail(exc, "create_draft", acted=False)
+    try:
         return _draft_result(writer.create_draft(message), message)
     except Exception as exc:
         return _fail(exc, "create_draft")
@@ -474,6 +486,9 @@ def update_draft(
                 "approval, so it was not edited. Call send-email/update_draft again "
                 "to show the current version."
             )
+    except Exception as exc:
+        return _fail(exc, "update_draft", acted=False)
+    try:
         writer.update_draft(draft_id, approved)
         return _draft_result(draft_id, approved)
     except Exception as exc:
@@ -493,7 +508,11 @@ def discard_draft(draft_id: str) -> str:
     try:
         mailer = _mailer()
         approved = _prepared(mailer, "discard_draft", {"draft_id": draft_id})
-        _approved_writer(mailer, OPERATION_DRAFT, approved).discard_draft(draft_id)
+        writer = _approved_writer(mailer, OPERATION_DRAFT, approved)
+    except Exception as exc:
+        return _fail(exc, "discard_draft", acted=False)
+    try:
+        writer.discard_draft(draft_id)
         return json.dumps({"success": True, "discarded": draft_id}, indent=2)
     except Exception as exc:
         return _fail(exc, "discard_draft")

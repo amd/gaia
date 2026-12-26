@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Iterable, Tuple
 
+import httpx
+
 
 class CalendarError(RuntimeError):
     """A calendar request failed in a way the caller should surface verbatim.
@@ -40,6 +42,23 @@ class CalendarEventNotFound(CalendarError):
     """404: the event is gone or the id is wrong, and the provider can't say which."""
 
 
+class CalendarOutcomeUnknown(CalendarError):
+    """A write may have reached the calendar without a conclusive reply."""
+
+
+def request_failure(provider, method, where, cause):
+    """Only a write sent without an answer needs checking before a retry."""
+    reason = str(cause) if isinstance(cause, int) else type(cause).__name__
+    message = f"{provider} request failed ({reason}) on {where}."
+    if method != "GET" and not isinstance(
+        cause, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+    ):
+        return CalendarOutcomeUnknown(
+            f"{message} Check the calendar before retrying. The change may have gone through."
+        )
+    return CalendarError(message)
+
+
 class CalendarWriteUnreadable(CalendarError):
     """A write returned 2xx and its reply couldn't be read. The write did happen."""
 
@@ -49,5 +68,7 @@ __all__ = [
     "CalendarError",
     "CalendarEventGone",
     "CalendarEventNotFound",
+    "CalendarOutcomeUnknown",
     "CalendarWriteUnreadable",
+    "request_failure",
 ]
