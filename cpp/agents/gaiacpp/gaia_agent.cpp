@@ -3,6 +3,7 @@
 
 #include "gaia_agent.h"
 #include "document_history.h"
+#include "tool_limits.h"
 
 #include <cctype>
 #include <chrono>
@@ -1599,11 +1600,14 @@ void GaiaAgent::registerTools() {
                 tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
             const std::string folder =
                 shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd();
-            if (tool.name == "bash_execute" && timedOutSuiteFolders_.count(folder) && optionalSuite(asRun)) {
-                return json{{"status", "error"}, {"executed", false},
-                            {"error", "Not run. The broad test run already timed out. Check only the tests "
-                                      "that cover the change. If the answer format permits, report that the "
-                                      "full suite did not finish."}};
+            if (tool.name == "bash_execute" && !timedOutSuiteFolders_.empty()) {
+                const auto suite = optionalSuiteFolder(asRun, folder);
+                if (suite && timedOutSuiteFolders_.count(*suite)) {
+                    return json{{"status", "error"}, {"executed", false},
+                                {"error", "Not run. The broad test run already timed out. Check only the tests "
+                                          "that cover the change. If the answer format permits, report that the "
+                                          "full suite did not finish."}};
+                }
             }
             const std::string secret = shellCredentialReadRefusal(asRun, folder);
             if (!secret.empty()) {
@@ -3264,24 +3268,12 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     rebuildSystemPrompt();
 }
 
-namespace {
-bool pytestFailureBeforeTimeout(const json& result, const std::string& command);
-}
-
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
-    if (name == "bash_execute" && result.is_object() && result.contains("timed_out") &&
-        result["timed_out"] == true && (!result.contains("cancelled") || result["cancelled"] == false) &&
+    if (name == "bash_execute" && result.is_object() && result.contains("exit_code") &&
+        result["exit_code"].is_number_integer() && (!result.contains("cancelled") || result["cancelled"] == false) &&
         (!result.contains("executed") || result["executed"] == true) &&
-        result.contains("exit_code") && result["exit_code"].is_number_integer() &&
-        args.contains("command") && args["command"].is_string() &&
-        optionalSuite(args["command"].get_ref<const std::string&>())) {
-        timedOutSuiteFolders_.insert(shellFolderNow());
-        // The turn record keeps the head and tail. A failure in the discarded middle still matters.
-        if (!result.value("output_truncated", false)) {
-            result["pytest_failures_observed"] =
-                pytestFailureBeforeTimeout(result, args["command"].get_ref<const std::string&>());
-        }
-        BashTools::noteUnfinishedSuite(result);
+        args.contains("command") && args["command"].is_string()) {
+        recordPytestRun(args, result);
     }
     if (name == "unload_skill" && result.is_object() && result.value("status", "") == "success") {
         skillMatchNote_.clear();
@@ -8056,8 +8048,8 @@ bool allowsTimeoutDetail(const std::string& request) {
 
 bool reportsSuiteTimeout(const std::string& answer) {
     static const std::regex stopped = detail::longTextRegex(
-        R"((?:^|[.,:;!?\n])\s{0,16}(?:[-*] )?(?:(?:but|and)\s+)?(?:the\s+)?(?:(?:full|whole|entire|wider)\s+)?)"
-        R"((?:(?:unit\s+)?(?:test\s+)?suite|test run|pytest):?\s+(?:timed out|hit (?:a |the |its )?timeout|)"
+        R"((?:^|[.,:;!?\n])\s{0,16}(?:[-*] )?(?:(?:but|and)\s+)?(?:the\s+)?(?:(?:full|whole|entire|wider|broad(?:er)?)\s+)?)"
+        R"((?:(?:(?:unit|pytest)\s+)?(?:test\s+)?suite|test run|pytest):?\s+(?:timed out|hit (?:a |the |its )?timeout|)"
         R"(was (?:stopped|interrupted)|(?:did not|didn't) (?:finish|complete))\b)",
         std::regex::icase);
     return std::regex_search(answer, stopped);
@@ -8149,35 +8141,90 @@ bool scopeCovers(const RunScope& wide, const RunScope& narrow) {
 }  // namespace
 
 bool GaiaAgent::optionalSuite(const std::string& command) const {
+    return optionalSuiteFolder(command, shellFolderNow()).has_value();
+}
+
+void GaiaAgent::recordPytestRun(const json& args, json& result) {
+    const bool timedOut = result.contains("timed_out") && result["timed_out"] == true;
+    if (!timedOut && timedOutSuiteFolders_.empty()) return;
+    const auto& command = args["command"].get_ref<const std::string&>();
+    const auto scope = runScope(command);
+    if (!scope.isPytest) return;
+    if (timedOut) {
+        // The turn record keeps only the head and tail. Check the full capture
+        // for failures even when the user explicitly requested this run.
+        if (!result.value("output_truncated", false)) {
+            result["pytest_failures_observed"] = pytestFailureBeforeTimeout(result, command);
+        }
+        // The recorded arguments include both the task deadline and the suite
+        // cap. A shorter attempt still permits a retry at the ordinary limit.
+        if (args.contains("timeout_ms") && args["timeout_ms"].is_number_integer() &&
+            args["timeout_ms"] > 0 && args["timeout_ms"] < detail::kShellTimeoutMs) return;
+        if (auto folder = optionalSuiteFolder(command, shellFolderNow())) {
+            timedOutSuiteFolders_.insert(*folder);
+            BashTools::noteUnfinishedSuite(result);
+        }
+        return;
+    }
+    // A compound command outside the cap can still finish the suite. Require
+    // evidence of a passing run in this folder before retiring its warning.
+    if (!broadPytest(scope) || onlySetsUpRunner(command) || onlyShowsText(command)) return;
+    const auto run = readShellRun(result.dump(-1, ' ', false, json::error_handler_t::replace));
+    if (!run.ran || !run.noHiddenFailure || run.cwd.empty()) return;
+    const auto summary = readRunnerSummary(run.text, command);
+    if (summary.ran && testRunVerdict(command, run, true, summary) == RunVerdict::Passed) {
+        timedOutSuiteFolders_.erase(comparablePath(run.cwd));
+    }
+}
+
+std::optional<std::string> GaiaAgent::optionalSuiteFolder(const std::string& command,
+                                                         const std::string& cwd) const {
     if (command.size() > 4096 || command.find("test") == std::string::npos ||
         turnToolCalls().empty() || !config().headless || !broadPytest(runScope(command)) ||
-        onlySetsUpRunner(command) || onlyShowsText(command)) return false;
+        onlySetsUpRunner(command) || onlyShowsText(command)) return std::nullopt;
     // Do not shorten a build or another operation sharing the shell call.
     const auto runner = runnerAt(command);
-    if (!runner || runner->partFrom || requestedSuite(turnRequest())) return false;
+    if (!runner || requestedSuite(turnRequest())) return std::nullopt;
     if (command.find_first_not_of("; \t\r\n", runner->partTo) != std::string::npos &&
         (command[runner->partTo] != '|' || command.compare(runner->partTo, 2, "||") == 0 ||
-         !onlyShowsText(command.substr(runner->partTo + 1)))) return false;
+         !onlyShowsText(command.substr(runner->partTo + 1)))) return std::nullopt;
 
-    const auto folder = shellFolderNow();
-    if (timedOutSuiteFolders_.count(folder)) return true;
+    auto folder = comparablePath(cwd);
+    if (runner->partFrom) {
+        // A single literal cd is only a change of directory. Leave commands
+        // that also build, install or expand shell variables to their own limit.
+        const auto prefix = command.substr(0, runner->partFrom);
+        if (prefix.size() < 2 || prefix.compare(prefix.size() - 2, 2, "&&") != 0) return std::nullopt;
+        const auto words = shellWords(prefix.substr(0, prefix.size() - 2));
+        if (words.size() != 2 || words[0] != "cd") return std::nullopt;
+        auto dir = words[1];
+        if (dir.size() >= 2 && (dir.front() == '"' || dir.front() == '\'') && dir.back() == dir.front()) {
+            dir = dir.substr(1, dir.size() - 2);
+        }
+        if (dir.empty() || dir.front() == '-' || dir.find_first_of("$%~|&;<>*?\x60'\"\r\n") != std::string::npos) {
+            return std::nullopt;
+        }
+        folder = comparablePath((fs::u8path(folder) / fs::u8path(comparablePath(dir))).lexically_normal().u8string());
+    }
+    if (timedOutSuiteFolders_.count(folder)) return folder;
     for (auto it = turnToolCalls().rbegin(); it != turnToolCalls().rend(); ++it) {
         if (!it->executed) continue;
         if (it->name == "file_write" || it->name == "file_edit") {
-            if (it->succeeded && isCodePath(strArg(it->args, "path"))) return false;
+            if (it->succeeded && isCodePath(strArg(it->args, "path"))) return std::nullopt;
             continue;
         }
         if (it->name != "bash_execute") continue;
         const auto prior = strArg(it->args, "command");
-        if (prior.size() > 4096 || (it->succeeded && shellChangesCode(prior))) return false;
+        if (prior.size() > 4096 || (it->succeeded && shellChangesCode(prior))) return std::nullopt;
         const auto scope = runScope(prior);
         if (!scope.isPytest || broadPytest(scope) || onlySetsUpRunner(prior) || onlyShowsText(prior)) continue;
         const auto run = readShellRun(it->output);
-        if (!run.ran || comparablePath(run.cwd) != comparablePath(folder)) continue;
+        if (!run.ran || comparablePath(run.cwd) != folder) continue;
         const auto summary = readRunnerSummary(run.text, prior);
-        return summary.ran && testRunVerdict(prior, run, it->succeeded, summary) == RunVerdict::Passed;
+        if (summary.ran && testRunVerdict(prior, run, it->succeeded, summary) == RunVerdict::Passed) return folder;
+        return std::nullopt;
     }
-    return false;
+    return std::nullopt;
 }
 
 std::optional<GaiaAgent::TestClaimGap> GaiaAgent::unsupportedTestClaim(

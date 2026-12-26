@@ -5503,7 +5503,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
             "program and any checker or test the task names. When practical, run the project's whole existing test suite "
             "across every package of a workspace or monorepo (cargo test --workspace, not -p one package). "
-            "If an optional broad run times out, do not repeat it. Use any current focused results, check missing "
+            "If an optional broad run uses the full timeout, do not repeat it. Use any current focused results, check missing "
             "cases for the change and, if the answer format permits, say the full suite did not finish. "
             "Confirm every output file the task names exists where it "
             "says; time the commands "

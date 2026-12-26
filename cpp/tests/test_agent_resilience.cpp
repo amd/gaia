@@ -4367,7 +4367,7 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("If an optional broad run times out, do not repeat it"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("If an optional broad run uses the full timeout, do not repeat it"), std::string::npos) << ask;
             EXPECT_NE(ask.find("if the answer format permits"), std::string::npos) << ask;
             EXPECT_NE(ask.find("say the full suite did not finish"), std::string::npos) << ask;
             EXPECT_EQ(ask.find("run the whole suite once more"), std::string::npos) << ask;

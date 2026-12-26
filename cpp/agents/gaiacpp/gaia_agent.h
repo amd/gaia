@@ -390,6 +390,8 @@ protected:
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
     bool optionalSuite(const std::string& command) const override;
+    std::optional<std::string> optionalSuiteFolder(const std::string& command, const std::string& cwd) const;
+    void recordPytestRun(const json& args, json& result);
     bool turnMayHaveChangedFiles() const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;

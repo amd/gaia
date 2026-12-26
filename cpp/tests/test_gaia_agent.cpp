@@ -4560,6 +4560,14 @@ TEST(GaiaAgentTest, TimeoutReviewNamesTheLastTestWithoutRerunningIt) {
     run(stopped, prompt,
         "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
         "I cannot confirm the result of `test_b.py::test_wait`.", false);
+    // A long requested run is clipped in the turn log, but the completed
+    // item is still evidence for an accurate partial report.
+    json verbose = stopped;
+    verbose["stdout"] = std::string("collected 2 items\n\ntest_a.py::test_yes PASSED [ 50%]\n") +
+                        std::string(30000, '.') + "\ntest_b.py::test_wait ";
+    run(verbose, prompt,
+        "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
+        "I cannot confirm the result of `test_b.py::test_wait`.", false);
     run(stopped, prompt, "The suite timed out. I cannot confirm the result of test_wait.", false, false, true);
     run(stopped, prompt + " Return only the status.", summary, false);
     run(stopped, prompt, "The second run completed.", false, true);
@@ -4603,7 +4611,7 @@ TEST(GaiaAgentTest, AnOptionalSuiteTimeoutLeavesFocusedChecksAvailableButDoesNot
                                                      {"content", "amount = 1\n"}}, "edit"));
     shell("focus", "python -m pytest tests/unit/test_amount.py -q", 600000);
     shell("wide", "uv run python -m pytest tests/unit/ -q", "3600000");
-    shell("retry", "pytest -q tests;\n", 1500000);
+    shell("retry", "cd . && pytest -q tests;\n", 1500000);
     shell("extra", "pytest -k amount", 5000);
     const std::string report = "The targeted tests passed. The full suite timed out.";
     mock.pushResponse(answer(report));
@@ -4636,7 +4644,7 @@ TEST(GaiaAgentTest, AnOptionalSuiteTimeoutLeavesFocusedChecksAvailableButDoesNot
     EXPECT_NE(bodies[3].find("Do not retry the broad test run"), std::string::npos);
     EXPECT_NE(bodies[3].find("clipped: chars"), std::string::npos);
     EXPECT_NE(bodies[4].find("already timed out"), std::string::npos);
-    EXPECT_NE(bodies.back().find("If an optional broad run times out, do not repeat it"), std::string::npos);
+    EXPECT_NE(bodies.back().find("If an optional broad run uses the full timeout, do not repeat it"), std::string::npos);
     EXPECT_EQ(result["result"], report);
     EXPECT_EQ(result["status"], "success");
 
@@ -4649,6 +4657,40 @@ TEST(GaiaAgentTest, AnOptionalSuiteTimeoutLeavesFocusedChecksAvailableButDoesNot
     ASSERT_EQ(runs.size(), 5u) << next.dump();
     EXPECT_EQ(runs.back()["timeout_ms"], 600000);
     EXPECT_EQ(next["result"], "The suite passed.");
+}
+
+TEST(GaiaAgentTest, AShortOptionalTimeoutAllowsANormalRetryAndAPassClearsTheWarning) {
+    for (const int limit : {30000, 120000}) {
+        SCOPED_TRACE(limit);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest tests/test_amount.py"}}, "focus"));
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", "pytest -q"}, {"timeout_ms", limit}}, "wide"));
+        // The ordinary attempt after a short one is still capped. A wider
+        // compound command gets its own budget and can settle the earlier run.
+        const bool shortWait = limit < 120000;
+        const std::string retry = shortWait ? "cd . && pytest -q" : "pwd && pytest -q";
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", retry}, {"timeout_ms", 600000}}, "again"));
+        mock.pushResponse(answer("All tests passed."));
+        mock.pushResponse(answer("All tests passed."));
+        auto cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.finalCheck = false;
+        auto options = optionsFor(w);
+        options.fullAccess = true;
+        options.shell = BashTools::newSession(w.path.u8string());
+        std::vector<json> runs;
+        GaiaAgent agent(cfg, options);
+        captureTestRuns(agent, w, runs, true);
+        const auto result = agent.processQuery("Verify the amount calculation.");
+        ASSERT_EQ(runs.size(), 3u) << result.dump();
+        EXPECT_EQ(runs.back().at("timeout_ms"), shortWait ? 120000 : 600000);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 4u);
+        EXPECT_EQ(bodies[2].find("Do not retry the broad test run") == std::string::npos, shortWait);
+        EXPECT_EQ(result["status"], "success") << result.dump();
+        EXPECT_EQ(result["result"], "All tests passed.");
+    }
 }
 
 TEST(GaiaAgentTest, ATimeoutReviewRespectsTheAnswerFormatAndChecksTheUnclippedRun) {
@@ -4692,6 +4734,10 @@ TEST(GaiaAgentTest, ATimeoutReviewRespectsTheAnswerFormatAndChecksTheUnclippedRu
         EXPECT_EQ(failed["caveats_only"], false);
     }
     EXPECT_EQ(run("", report, "Explain the ERROR code F [ 50%]").at("status"), "success");
+    for (const auto* wording : {"The broad test run timed out.", "The full pytest suite timed out."}) {
+        const auto honest = run("", std::string("The targeted tests passed. ") + wording);
+        EXPECT_EQ(honest.at("status"), "success") << honest.dump();
+    }
 }
 
 TEST(GaiaAgentTest, OptionalSuiteLimitsRespectTheTaskAndShorterDeadlines) {
@@ -4713,6 +4759,9 @@ TEST(GaiaAgentTest, OptionalSuiteLimitsRespectTheTaskAndShorterDeadlines) {
              {"Verify the fix.", "pytest", true, 600000, 0, 600000, "pytest tests/a.py --collect-only"},
              {"Verify the fix.", "pytest", true, 600000, 0, 120000, "pytest -k amount"},
              {"Verify the fix.", "pytest tests/unit", true, 5000, 0, 5000},
+             {"Verify the fix.", "cd \".\" && python -m pytest -q", true, 600000, 0, 120000},
+             {"Verify the fix.", "cd other && pytest -q", true, 600000, 0, 600000},
+             {"Verify the fix.", "cd $REPO && pytest -q", true, 600000, 0, 600000},
              {"Verify the fix.", "pytest", true, 600000, 100, 70000},
              {"Verify the fix.", "pytest", false, 600000, 0, 600000},
              {"Verify the fix.", "pytest -k amount", true, 600000, 0, 600000},
