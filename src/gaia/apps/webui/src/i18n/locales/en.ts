@@ -523,6 +523,7 @@ export const enMessages = {
     'msg.scheduledRun': 'Scheduled run {n} \u00b7 {time}',
     'msg.thinking': 'Thinking',
     'live.readingRequest': 'Reading your request',
+    'live.readingPromptNpu': 'Reading the prompt on the NPU',
     'live.readingResults': 'Going over what it found',
     'live.reasoning': 'Thinking it through',
     'live.reasoningWords': 'Thinking it through — {n} words so far',

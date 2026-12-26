@@ -495,6 +495,7 @@ const messages: Messages = {
     'msg.scheduledRun': 'Execução agendada {n} · {time}',
     'msg.thinking': 'Pensando',
     'live.readingRequest': 'Lendo sua solicitação',
+    'live.readingPromptNpu': 'Lendo o prompt na NPU',
     'live.readingResults': 'Revisando o que encontrou',
     'live.reasoning': 'Pensando com calma',
     'live.reasoningWords': 'Pensando com calma — {n} palavras até agora',

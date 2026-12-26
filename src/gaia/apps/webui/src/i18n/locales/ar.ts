@@ -522,6 +522,7 @@ const messages: Messages = {
     'msg.scheduledRun': 'التشغيل المجدول {n} \u00b7 {time}',
     'msg.thinking': 'جارٍ التفكير',
     'live.readingRequest': 'جارٍ قراءة طلبك',
+    'live.readingPromptNpu': 'جارٍ قراءة الطلب على وحدة NPU',
     'live.readingResults': 'جارٍ مراجعة ما وجده',
     'live.reasoning': 'جارٍ التفكير في الأمر',
     'live.reasoningWords': 'جارٍ التفكير في الأمر — الكلمات حتى الآن: {n}',
