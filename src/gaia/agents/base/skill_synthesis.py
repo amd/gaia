@@ -308,6 +308,8 @@ class GoalCluster:
 
     goal: str
     members: tuple
+    # Reuse the clustering vectors for recall without retaining more request text.
+    goal_embeddings: tuple[bytes, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def occurrences(self) -> int:
@@ -554,8 +556,13 @@ def cluster_by_goal(
             if sim >= similarity_tau:
                 members.append(embedded[j][0])
                 assigned[j] = True
+        goals = dict.fromkeys(m["goal"] for m in members)
         clusters.append(
-            GoalCluster(goal=str(seed_session["goal"]), members=tuple(members))
+            GoalCluster(
+                goal=str(seed_session["goal"]),
+                members=tuple(members),
+                goal_embeddings=tuple(embed_cache[g].tobytes() for g in goals),
+            )
         )
 
     qualifying = [
@@ -803,6 +810,7 @@ def reconcile_and_store(
                 **(carried or {}),
             },
             embedding=embedding,
+            goal_embeddings=cluster.goal_embeddings,
             erase_count=erase_count,
         )
 

@@ -61,9 +61,9 @@ def test_a_legacy_session_relays_when_the_flagship_is_a_sidecar(legacy):
 
 
 @pytest.mark.parametrize("legacy", LEGACY_IDS)
-def test_a_legacy_session_stays_in_process_with_the_flagship_wheel(legacy):
+def test_a_legacy_session_relays_even_with_the_flagship_wheel(legacy):
     registry = _Registry({"gaia": SimpleNamespace(is_sidecar=False)})
-    assert helpers._should_relay_to_sidecar(legacy, registry) is False
+    assert helpers._should_relay_to_sidecar(legacy, registry) is True
 
 
 def test_an_agent_registered_under_a_legacy_id_is_not_relayed():

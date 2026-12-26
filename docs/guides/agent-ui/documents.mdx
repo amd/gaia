@@ -44,8 +44,11 @@ that isn't attached and GAIA says so and how to attach it, instead of looking
 for it on your disk.
 
 A document you ask the agent to index ("add this file to my documents") goes
-into the library and is attached to the chat you asked in, the same as one you
-add from the library. A file outside the folders the library reads from goes in
+into the library and is attached to the chat you asked in. If GAIA says the file
+is still indexing in the background, it appears in **Documents** with your
+next message in that chat after indexing finishes.
+
+A file outside the folders the library reads from goes in
 as a copy, and the chat says so: edits to the original don't reach the copy.
 
 A document you attach in the message box (**+**, or dropped on it) goes into the
@@ -111,6 +114,11 @@ While a large document indexes, its row in the library shows how far it has
 got: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each
 with a percent. Formats without a page count show a moving bar and the count
 so far.
+
+If the row says the document search model isn't downloaded, open **Settings ›
+Models › Model provider › Manage downloads and disk space**. Select the
+search model (normally **EmbeddingGemma 300M**) and press **Apply**. When the
+download finishes, press **Retry** on each failed row.
 
 When an answer names a document from your library, the name is a link that
 opens the document. For a PDF, each page it cites ("pages 175 and 205",
@@ -364,11 +372,15 @@ Items an undo removed show as **Undone**.
 it.
 
 - **Review changes** shows each file as one diff, from before the chat's
-  first turn to after its last.
+  first turn to after its last. For a file that also changed while GAIA was
+  working, it starts from the version GAIA read again.
 - **Undo all** puts back the files GAIA edited, as they were before the
-  chat, after you confirm. Like undoing one turn, it is all or nothing: if a
-  file changed outside GAIA since, it names the file and changes nothing
-  until you choose to undo anyway. Changes made by shell commands, Python
+  chat, after you confirm. If a file also changed while GAIA was working, it
+  names the file and keeps the version GAIA read again, unless you check
+  **Restore the original file**. Like undoing one turn, it is all or nothing:
+  if a file changed outside GAIA since, it names the file and changes nothing
+  until you choose to undo anyway. It saves a copy of any version you or a
+  script left that it doesn't put back, and names the folder. Changes made by shell commands, Python
   snippets or connected tools may not be tracked; see
   [Undo a turn](#undo-a-turn).
 - When the files are in a git repository, **Commit** and **Create PR** open
@@ -409,7 +421,7 @@ When GAIA writes a Markdown or text document, it opens in a pane beside the chat
 <Accordion title="Writing, editing and reopening a document">
 
 - **It fills in as GAIA writes.** On a local model the text appears while the
-  model is still writing it, with either agent. Otherwise the pane opens as
+  model is still writing it. Otherwise the pane opens as
   soon as the file is saved.
 - **A page under the answer reopens it.** Each document an answer wrote gets a
   small page with its first lines. The document button in the chat's title bar
@@ -479,20 +491,29 @@ Before GAIA changes a file, it saves a copy. When a turn changed files, its answ
 <Accordion title="What Undo does, and when it refuses">
 
 - **Review changes** shows what the turn did to each file, as a diff.
-- **Undo this turn** puts the files GAIA edited back as they were before the
-  turn, after you confirm: edited and deleted files get their old contents,
-  new files are removed. It works after GAIA restarts too.
+- **Undo this turn** asks you to confirm. It restores edited or deleted files
+  and removes new files, even after you restart GAIA.
 
-Undo is all or nothing. If you, or a later turn, changed one of those files
-since, GAIA names it and changes nothing; you can then undo anyway and lose
-that later change. Undo the later turn first to keep it. To undo every turn at once, use
-**Undo all** in the session panel's Changes section.
+If a file changed while GAIA was working, GAIA may have read it again before
+the next edit. A script could have changed it, or you could have saved it yourself.
+By default, Undo keeps the version GAIA read again, including a deletion.
+To go back further, check **Restore the original file** next to its path.
+If the file did not exist at the start, the choice is **Remove this new file**.
+Leave a box unchecked to keep the later version. **Undo all** in the session
+panel offers the same boxes; there, the original is the file from before the chat.
 
-Undo works with both agents, Fast and light and Full-featured.
+Undo is all or nothing. If a file changed after the turn, GAIA names it and
+changes nothing. Undo the later turn first or choose **Undo anyway and save a
+copy**.
 
-On Fast and light, **Context & performance** says that the agent doesn't report
-what fills its context, unless its requests were counted, by Lemonade for a
-local model or by the provider for an online one: then it shows that count.
+Undo saves a copy of any version you or a script left that it doesn't put back,
+and names the folder. GAIA's own drafts are not saved unless you undo anyway. The
+copies stay for as long as the undo history is kept.
+
+GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares
+the current file with the bytes the agent wrote. Even an edit you made before
+the answer appeared can trigger a conflict. For shell commands, GAIA checks
+the state of the recorded files at the end of the turn.
 
 On macOS, undoing a change in Documents, Desktop or Downloads can need its own
 permission, separate from the one the agent got for making the change. If macOS
@@ -504,33 +525,24 @@ Folders**.
 
 <Accordion title="Commands and code Undo can't reverse">
 
-GAIA can't copy what a shell command, a Python snippet or a connected (MCP)
-tool is about to change. When a turn ran one that could have changed files,
-the answer says **Undo doesn't cover 2 commands**. Click that to read why and
-see each one, identical ones once. A snippet or script is left out only when GAIA can
-tell from its code that it just reads files, and no files changed in the folders
-it ran in. When in doubt — a library GAIA doesn't know, a file opened in a mode
-it can't read off the code — it is listed.
+Before running a simple shell command, GAIA can back up files it expects
+the command to delete, move, rename, copy over or write with `>`. This can
+include wildcards and folders. The limits are 64 MB per named file and up to
+1,000 files or 128 MB across folders per command. On Windows, shell tracking
+requires Git Bash.
 
-A plain shell delete of named files in your workspace, such as `del notes.txt`,
-`rm notes.txt` or `powershell Remove-Item notes.txt`, is the exception: GAIA copies those
-files first, so they show as deleted files with a diff and Undo puts them back.
-On Full-featured, a delete with a wildcard, a variable, a folder or a file
-outside the workspace is still listed as a command Undo can't reverse.
+If a command, script or connected tool may have changed files outside these
+backups, the answer lists what Undo cannot cover. Click the notice to see
+the actions and why they may need a separate check.
 
-Fast and light copies more: files a plain command deletes, moves, renames,
-copies over or writes with `>` can be undone too, wildcards and folders
-included, up to 64 MB a file and 1,000 files or 128 MB of folders for one
-command. That needs Git Bash on Windows; without it, every command that may
-write is listed.
+When a script names a folder by its full path, GAIA can save that folder’s
+files within the same limits. For example, if a script sorts your inbox into
+subfolders, Undo can return the recorded files to their old locations. A
+folder above the limit or with a file GAIA can’t copy may be left out.
 
-A Python snippet or script that may change files gets the same care for the
-folders its code names by full path, such as a "tidy my inbox folder" snippet
-that moves and renames files into subfolders: GAIA copies the files in those
-folders before it runs, so Undo puts each file back under its old name and
-removes the new files and folders. Up to 1,000 files and 128 MB are copied
-for one run; a folder past that, or with a file another app has locked, isn't. The snippet is still listed as one Undo can't reverse,
-because it could also have changed files somewhere else.
+Review the list of actions outside Undo before restoring files. A script
+can also write elsewhere. Installations, changes to connected services and
+other unrecorded effects remain after Undo.
 
 </Accordion>
 
@@ -677,5 +689,6 @@ you from it stays under **About you** in Memory. The chat menus and the
 | `Ctrl+Shift+S` | [Select an element](/guides/agent-ui/desktop#send-page-elements-to-the-chat) in the browser pane |
 | `` Ctrl+` `` | Show or hide the [terminal](/guides/agent-ui/desktop#terminal) (desktop app) |
 | `Ctrl` and `+`, `-` or `0` | [Zoom](/guides/agent-ui/desktop#text-size-and-zoom) in, out or back to normal size (desktop app) |
+| `Ctrl+Q` | Quit GAIA (desktop app) |
 
 On macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.

@@ -14,7 +14,7 @@ import { promisify } from "node:util";
 
 import { ConfigError } from "./errors.js";
 import { expandPath, gaiaHome } from "./home.js";
-import { type BinaryLock, currentPlatformKey, platformsFor } from "./platform.js";
+import { currentPlatformKey } from "./platform.js";
 
 /** `gaia.daemon.sidecars.fetch.NATIVE_INSTALL_RECORD_NAME`. */
 export const GAIACPP_RECORD_NAME = "gaiacpp.install.json";
@@ -66,13 +66,9 @@ export function savedAgentProgram(): string | undefined {
   return value.trim().toLowerCase();
 }
 
-/** The program the daemon starts: the saved one, else gaiacpp where it is built, else gaiapy. */
-export function agentProgramFor(
-  lock: BinaryLock,
-  platformKey: string,
-  saved: string | undefined,
-): string {
-  return saved ?? (platformsFor(lock, "gaiacpp").includes(platformKey) ? "gaiacpp" : "gaiapy");
+/** Mirror default_harness and canonical_harness. A missing build is an install error. */
+export function agentProgramFor(saved: string | undefined): string {
+  return saved === undefined || saved === "gaiapy" ? "gaiacpp" : saved;
 }
 
 interface Version {

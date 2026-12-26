@@ -145,7 +145,7 @@ def test_a_relayed_agent_that_cant_take_it_is_refused(
     monkeypatch.setattr(
         session_environment,
         "workspace_refusal",
-        lambda agent: "The installed GAIA agent is too old for Workspace access.",
+        lambda agent, **kwargs: "The installed GAIA agent is too old for Workspace access.",
     )
     session_environment.grant_folder(db, sid, str(folder))
     resp = client.put(f"/api/chat/permissions/{sid}", json={"mode": "workspace"})

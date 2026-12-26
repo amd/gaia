@@ -48,7 +48,7 @@ class TestDefaultMaxSteps(unittest.TestCase):
         # ChatAgentConfig ships in the flagship gaia-agent-gaia wheel (#6099).
         pytest.importorskip("gaiapy")
 
-        from gaiapy.chat_agent import ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgentConfig
 
         with mock.patch.dict(os.environ, {"GAIA_AGENT_MAX_STEPS": "42"}):
             self.assertEqual(ChatAgentConfig().max_steps, 42)

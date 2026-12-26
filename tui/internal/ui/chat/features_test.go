@@ -75,7 +75,7 @@ func TestFeaturesListsTheModeAndEveryPart(t *testing.T) {
 		"Features: Light (customized). Recommended: Full for this PC (64 GB of memory)\n",
 		"Remember things across chats", "Search documents by meaning", "Look things up on the web",
 		"Create pictures, music and speech", "Helper agents", "Full-size model server (full_model_server)",
-		"0.8 GB embedder", "Not used by the Full-featured agent", "changed from Light",
+		"0.8 GB embedder", "Not used by the gaiapy agent", "changed from Light",
 		"Image reading (image_reading)",
 		"Add documents to your library and search them by meaning. Off: no document library, and the 0.8 GB search model is never loaded.",
 		// What off does, with the window Python loads at; never a window on promises.
@@ -206,14 +206,14 @@ func TestFeaturesUnhostedSavesForNextLaunch(t *testing.T) {
 	}
 }
 
-// On gaiacpp, the Python-only parts say so and the embedder is not offered as a saving.
-func TestFeaturesOnTheNativeAgentMarksPythonOnlyParts(t *testing.T) {
+// Media creation is now native. Only document search uses the embedder.
+func TestFeaturesOnTheNativeAgentIncludesMedia(t *testing.T) {
 	featuresConfig(t, "")
 	m := nativeChat(t).WithAgentPrograms()
 	m.setupChecking = false
 	_, out, _ := runFeatures(t, m, "/features")
-	if !strings.Contains(out, "Not used by the Fast and light agent") {
-		t.Errorf("no Python-only part is marked:\n%s", out)
+	if strings.Contains(out, "Not used by the Fast and light agent") || !strings.Contains(out, "Create pictures") {
+		t.Errorf("expected native media controls:\n%s", out)
 	}
 	// On gaiacpp only document search loads the search model, so memory offers no such saving.
 	if strings.Contains(out, "embedder") || strings.Contains(out, "Memory uses that model too") {
