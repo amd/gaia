@@ -825,14 +825,15 @@ void TurnRecorder::noteCreated(const std::vector<std::pair<std::string, std::vec
     if (!last.empty()) saveNote();
 }
 
-void TurnRecorder::noteUntracked(const std::string& kind, const std::string& detail) {
+void TurnRecorder::noteUntracked(const std::string& kind, const std::string& detail, bool uncertain) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (closed_) return;
     const std::string text = utf8Clip(cleanUtf8(detail), kMaxDetailBytes);
     json& all = manifest_["untracked"];
     // wait_for_condition runs one command many times over.
-    if (!all.empty() && all.back()["kind"] == kind && all.back()["detail"] == text) return;
+    if (kind == "shell" && !all.empty() && all.back()["kind"] == kind && all.back()["detail"] == text) return;
     all.push_back({{"kind", kind}, {"detail", text}, {"paths", json::array()}, {"may_write", true}});
+    if (uncertain) all.back()["uncertain"] = true;
     saveNote();
 }
 

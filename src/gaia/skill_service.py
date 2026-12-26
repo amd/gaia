@@ -22,6 +22,7 @@ from gaia.agents.base.tool_outcome import (
     tool_result_dict,
     tool_result_error_fields,
     tool_result_failed,
+    watch_changes,
 )
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
@@ -185,6 +186,10 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         ) or self.browser_call_needs_confirmation(name, args)
 
 
+#: Changes something outside this PC without needing a yes: it sends nothing.
+_CHANGES_WITHOUT_ASKING = {"send-email/create_draft"}
+
+
 class _SkillImports:
     """Gives one call its own helper modules and forgets them when it ends."""
 
@@ -261,6 +266,7 @@ class _SkillCall:
         self._call = None
         self._bound = None
         self._entry = None
+        self._changes = False
         self._imports = None
 
     def close(self):
@@ -310,7 +316,7 @@ class _SkillCall:
         refused, shown, asks = self._check()
         if refused is not None:
             return {"refused": refused}
-        return {"asks": asks, "shown": shown}
+        return {"asks": asks, "changes": self._changes, "shown": shown}
 
     def _check(self):
         """The skill's own check: ``(refusal, what the card shows, whether to ask)``."""
@@ -343,6 +349,7 @@ class _SkillCall:
         one_time = any(
             shown.get(key) for key in (RISK_NOTE_ARG, NEEDS_PERSON_ARG, EXACT_TEXT_ARG)
         )
+        self._changes = asks or qualified in _CHANGES_WITHOUT_ASKING
         asks = asks and not host.console.call_is_granted(qualified, shown)
         return None, shown, asks or one_time
 
@@ -357,15 +364,35 @@ class _SkillCall:
                     "Only the skills that ship with GAIA can do that here, so nothing ran."
                 )
         self._host.browser_call_failed = False
-        result = self._call.wrap(self._entry["function"])(**self._kwargs)
+        self._host.browser_call_refused = False
+        with watch_changes() as changed:
+            result = self._call.wrap(self._entry["function"])(**self._kwargs)
         # Materialize before replying so invalid tool results become RPC errors.
         json.dumps(result, allow_nan=False)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
-        return self._reply(result, failed=failed)
+        return self._reply(result, failed=failed, changed=changed)
 
-    def _reply(self, result, *, failed):
+    def _write_outcome(self, parsed, changed, *, failed):
+        """What a changing call did, when it wasn't plainly what it was asked for."""
+        # An installed tool can return any fields and change things GAIA can't see.
+        if "starter" not in self._params:
+            return {"may_have_acted": True} if failed else {}
+        parsed = parsed or {}
+        if not failed:
+            return {"acted": False} if parsed.get("acted") is False else {}
+        # A reply may have left a draft without sending anything.
+        draft = parsed.get("draft_created")
+        if draft is True or draft == "unknown":
+            return {"draft_created": draft}
+        host = self._host
+        in_browser = host.browser_call_failed and not host.browser_call_refused
+        if parsed.get("sent") is False or not (changed or in_browser):
+            return {"acted": False}
+        return {"may_have_acted": True}
+
+    def _reply(self, result, *, failed, changed=None):
         parsed = tool_result_dict(result)
         result = result if parsed is None else parsed
         reply = {
@@ -374,6 +401,8 @@ class _SkillCall:
             "result": result,
             "uncertain": sorted(self._host._email_uncertain_sends),
         }
+        if changed is not None and self._changes:
+            reply.update(self._write_outcome(parsed, changed, failed=failed))
         if failed:
             fields = tool_result_error_fields(result)
             reply["error"] = str(

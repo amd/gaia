@@ -1,32 +1,20 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Wording for work a turn ran that GAIA could not copy for undo (#5225). */
+/** Wording for work a turn ran that GAIA could not copy for undo (#5225), in the step list's own words. */
 
-import { tEn, type Translate } from '../i18n/useT';
-import type { MessageKey, PluralKey } from '../i18n/types';
+import { stepsSummary, type ActivityRow } from '../components/AgentActivity';
+import { plainTranslator, tEn, type Translate } from '../i18n/useT';
 import type { UntrackedWork } from '../types/changes';
 
-interface KindKeys {
-    /** "{n} command" / "{n} commands". */
-    count: PluralKey;
-    /** "Command: {label}", for a single entry. */
-    one: MessageKey;
-    /** "Command", for a single entry with no description. */
-    bare: MessageKey;
-    /** "Commands", the heading over several entries. */
-    many: MessageKey;
-}
-
-const KINDS: Record<string, KindKeys> = {
-    shell: { count: 'untracked.count.shell', one: 'untracked.one.shell', bare: 'untracked.bare.shell', many: 'untracked.many.shell' },
-    run_python: { count: 'untracked.count.python', one: 'untracked.one.python', bare: 'untracked.bare.python', many: 'untracked.many.python' },
-    execute_python_file: { count: 'untracked.count.script', one: 'untracked.one.script', bare: 'untracked.bare.script', many: 'untracked.many.script' },
-    mcp: { count: 'untracked.count.mcp', one: 'untracked.one.mcp', bare: 'untracked.bare.mcp', many: 'untracked.many.mcp' },
-    install_cli: { count: 'untracked.count.install', one: 'untracked.one.install', bare: 'untracked.bare.install', many: 'untracked.many.install' },
-    late_write: { count: 'untracked.count.lateWrite', one: 'untracked.one.lateWrite', bare: 'untracked.bare.lateWrite', many: 'untracked.many.lateWrite' },
+/** Recorded kinds that aren't the step list's name for the tool. */
+const TOOL_OF_KIND: Record<string, string> = {
+    shell: 'run_shell_command',
+    late_write: 'write_file',
+    run_skill_tool: 'load_skill',
 };
 
+const SKILL_TOOL = /^[\w.-]+\/[\w.-]+$/;
 const MAX_LABEL = 120;
 
 function truncate(text: string): string {
@@ -43,70 +31,94 @@ export interface UntrackedEntry {
 }
 
 export interface UntrackedGroup {
-    kind: string;
-    /** "Python snippets ×7", or "Python: counts errors by hour" for one entry. */
+    tool: string;
+    /** "Ran 7 commands", or "Ran 1 command: npm test" for one entry. */
     title: string;
     count: number;
     /** Distinct entries, identical ones counted once. */
     entries: UntrackedEntry[];
 }
 
-/** A kind GAIA has no words for is shown by its own name. */
-function countOf(kind: string, n: number, t: Translate): string {
-    const keys = KINDS[kind];
-    return keys ? t.plural(keys.count, n) : `${n} ${kind}`;
+/** Chats saved before a skill call was one entry hold two: "python" naming the tool, then "run_skill_tool". */
+function oneEntryPerCall(list: UntrackedWork[]): UntrackedWork[] {
+    const named = list.map((u) => (u.kind === 'python' && SKILL_TOOL.test(u.detail) ? { ...u, kind: u.detail, detail: '' } : u));
+    const skillNamed = named.some((u) => u.kind.includes('/'));
+    return named
+        .filter((u) => u.kind !== 'run_skill_tool' || !skillNamed)
+        .map((u) => (u.detail === `Changes made by ${u.kind} are outside file undo.` ? { ...u, detail: '' } : u));
 }
 
-function titleOf(kind: string, count: number, entries: UntrackedEntry[], t: Translate): string {
-    const keys = KINDS[kind];
-    if (entries.length !== 1) return `${keys ? t(keys.many) : kind} ×${count}`;
-    const only = entries[0];
-    let title: string;
-    if (!keys) title = only.label ? `${kind}: ${only.label}` : kind;
-    else title = only.label ? t(keys.one, { label: only.label }) : t(keys.bare);
-    return only.count > 1 ? `${title} ×${only.count}` : title;
+function rowOf(u: UntrackedWork, id: number): ActivityRow {
+    const row = { id, type: 'tool' as const, label: '', active: false, success: true, timestamp: 0, uncertain: !!u.uncertain };
+    if (u.kind !== 'mcp') return { ...row, tool: TOOL_OF_KIND[u.kind] ?? u.kind };
+    const server = u.detail.split(': ')[0];
+    return { ...row, tool: 'mcp_call', mcpServerLabel: server || undefined };
 }
 
-/** Untracked work by kind, in the order it ran, identical entries merged. */
+function summary(list: UntrackedWork[], t: Translate, maxKinds?: number): string {
+    return stepsSummary(list.map(rowOf), t, false, maxKinds);
+}
+
+/** What nothing can bring back is named first, so a long list never folds it into "and 2 more". */
+const GONE_FOR_GOOD = ['forget_everything', 'forget'];
+const goneFirst = (list: UntrackedWork[]) => [
+    ...GONE_FOR_GOOD.flatMap((kind) => list.filter((u) => u.kind === kind)),
+    ...list.filter((u) => !GONE_FOR_GOOD.includes(u.kind)),
+];
+
+/** Where the person can still change it: only for work that has such a place. */
+const WAYS_BACK = [
+    { say: 'untracked.back.memory', kinds: ['remember', 'update_memory'] },
+    { say: 'untracked.back.automations', kinds: ['create_automation', 'edit_automation', 'pause_automation', 'resume_automation'] },
+] as const;
+
+/** Untracked work by what it did, in the order it ran, identical entries merged. */
 export function groupUntracked(list: UntrackedWork[], t: Translate = tEn): UntrackedGroup[] {
-    const groups = new Map<string, { kind: string; count: number; entries: Map<string, UntrackedEntry> }>();
-    for (const u of list) {
-        let group = groups.get(u.kind);
-        if (!group) {
-            group = { kind: u.kind, count: 0, entries: new Map() };
-            groups.set(u.kind, group);
-        }
-        group.count += 1;
-        const detail = (u.detail ?? '').trim();
-        const entry = group.entries.get(detail);
-        if (entry) entry.count += 1;
-        else group.entries.set(detail, { label: truncate(detail), detail, count: 1 });
+    const groups = new Map<string, UntrackedWork[]>();
+    for (const u of oneEntryPerCall(list)) {
+        const key = summary([u], t);
+        groups.set(key, [...(groups.get(key) ?? []), u]);
     }
-    return [...groups.values()].map(({ kind, count, entries }) => {
+    return [...groups.values()].map((works) => {
+        const entries = new Map<string, UntrackedEntry>();
+        for (const u of works) {
+            // The connector is already in the title.
+            const detail = (u.kind === 'mcp' ? u.detail.split(': ').slice(1).join(': ').replace(/_/g, ' ') : u.detail).trim();
+            const entry = entries.get(detail);
+            if (entry) entry.count += 1;
+            else entries.set(detail, { label: truncate(detail), detail, count: 1 });
+        }
         const distinct = [...entries.values()];
-        return { kind, title: titleOf(kind, count, distinct, t), count, entries: distinct };
+        const title = summary(works, t);
+        const only = distinct.length === 1 ? distinct[0].label : '';
+        return {
+            tool: rowOf(works[0], 0).tool!, count: works.length, entries: distinct,
+            title: only ? t.bare('live.toolAction', { action: title, detail: only }) : title,
+        };
     });
 }
 
-/** "7 Python snippets", "2 commands and 3 Python snippets". */
-export function describeUntracked(list: UntrackedWork[], t: Translate = tEn): string {
-    const parts = groupUntracked(list, t).map((g) => countOf(g.kind, g.count, t));
-    if (parts.length === 0) return t('untracked.work');
-    if (parts.length === 1) return parts[0];
-    return t('untracked.and', { list: parts.slice(0, -1).join(t('untracked.sep')), last: parts[parts.length - 1] });
+/** "Saved a draft in your mailbox", "Ran 2 commands, clicked on page". */
+export function describeUntracked(list: UntrackedWork[], t: Translate = tEn, maxKinds?: number): string {
+    return summary(goneFirst(oneEntryPerCall(list)), t, maxKinds);
 }
 
-/**
- * The warning under a turn or a chat that ran work GAIA could not copy.
- *
- * @param also   the turn changed tracked files too, so this is in addition.
- * @param inChat the warning covers the whole chat, not one turn.
- */
+/** "Undo doesn't cover this: …", the whole line written once per language. */
+export function untrackedChip(list: UntrackedWork[], t: Translate = tEn): string {
+    return t.compose((say, code) => say('untracked.chip', { work: describeUntracked(list, plainTranslator(code)) }));
+}
+
+/** The warning under a turn, or (`inChat`) under a whole chat: all the work GAIA could not copy, and what can still be changed. */
 export function untrackedWarning(
     list: UntrackedWork[],
-    { also = false, inChat = false }: { also?: boolean; inChat?: boolean } = {},
+    { inChat = false }: { inChat?: boolean } = {},
     t: Translate = tEn,
 ): string {
-    const base: PluralKey = inChat ? 'untracked.warningChat' : also ? 'untracked.warningAlso' : 'untracked.warning';
-    return t.plural(base, list.length, { work: describeUntracked(list, t) });
+    return t.compose((say, code) => [
+        say(inChat ? 'untracked.warningChat' : 'untracked.warning', { work: describeUntracked(list, plainTranslator(code), Infinity) }),
+        ...WAYS_BACK.filter(({ kinds }) => list.some((u) => (kinds as readonly string[]).includes(u.kind))).map((way) => say(way.say, {
+            memory: say('mem.title'), settings: say('settings.title'), abilities: say('settings.group.abilities'),
+            automations: say('settings.section.automations'),
+        })),
+    ].join(' '));
 }

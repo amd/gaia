@@ -3561,6 +3561,36 @@ std::vector<std::pair<std::string, json>> Agent::stepCallsLeft() const {
     return left;
 }
 
+namespace {
+bool flagged(const json& result, const char* key, bool otherwise) {
+    const auto it = result.find(key);
+    return it != result.end() && it->is_boolean() ? it->get<bool>() : otherwise;
+}
+
+/// False when the call was stopped before reaching the tool.
+bool wasExecuted(const json& result) {
+    if (!result.is_object()) return true;
+    if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
+    if (flagged(result, "not_executed", false)) return false;
+    return !(result.contains("status") && result["status"].is_string() &&
+             detail::lowerAscii(result["status"].get<std::string>()) == "denied");
+}
+}  // namespace
+
+Agent::CallOutcome Agent::callOutcome(const json& result, bool brokeOff) {
+    if (!wasExecuted(result)) return CallOutcome::DidNothing;
+    const auto failure = toolFailure(result);
+    if (result.is_object()) {
+        if (flagged(result, "uncertain", false)) return CallOutcome::MayHaveActed;
+        if (result.contains("status") && result["status"] == "skipped") return CallOutcome::DidNothing;
+        // "acted" outranks the status: a click can go through and the page be unreadable afterwards.
+        if (result.contains("acted") && result["acted"].is_boolean())
+            return result["acted"].get<bool>() ? CallOutcome::Acted : CallOutcome::DidNothing;
+    }
+    if (!failure) return CallOutcome::Acted;
+    return brokeOff ? CallOutcome::MayHaveActed : CallOutcome::DidNothing;
+}
+
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
@@ -3616,6 +3646,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     double wall = 0.0;
     toolApprovalWait_ = 0.0;
     json result;
+    bool brokeOff = false;
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
@@ -3641,7 +3672,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             const std::string shownAs = tools_.resolveName(toolName);
             LiveCommandOutput live(console(), shownAs.empty() ? toolName : shownAs);
             CommandOutputScope showOutput([&live](const std::string& piece) { live.take(piece); });
-            return tools_.executeTool(toolName, toolArgs);
+            json out = tools_.executeTool(toolName, toolArgs);
+            brokeOff = ToolRegistry::lastCallBrokeOff();
+            return out;
         };
         result = toolRunner_ ? toolRunner_(tool, run) : run();
     } catch (const std::exception& e) {
@@ -3667,24 +3700,13 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         output = output.substr(0, head) + "\n[...]\n" + output.substr(tail);
     }
     const auto failure = toolFailure(result);
-    const bool executed = [&result]() {
-        if (!result.is_object()) return true;
-        if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
-        if (result.contains("not_executed") && result["not_executed"].is_boolean() &&
-            result["not_executed"].get<bool>())
-            return false;
-        if (result.contains("status") && result["status"].is_string()) {
-            std::string s = result["status"].get<std::string>();
-            s = detail::lowerAscii(std::move(s));
-            if (s == "denied") return false;
-        }
-        return true;
-    }();
+    const bool executed = wasExecuted(result);
     turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : recordedArgs,
                               !failure.has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall),
                               executed, failure.value_or(""),
-                              failure ? "" : shellCommandFailure(recordedName, result).value_or("")});
+                              failure ? "" : shellCommandFailure(recordedName, result).value_or(""),
+                              callOutcome(result, brokeOff)});
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();

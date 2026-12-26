@@ -4,6 +4,7 @@
 #include "skill_packages.h"
 #include "embedded_skills.h"
 #include "python_service.h"
+#include <gaia/agent.h>
 #include <gaia/file_changes.h>
 #include <gaia/security.h>
 #include "text_util.h"
@@ -105,7 +106,8 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
             return preview;
         }
         preview.asks = checked.value("asks", true);
-        if (preview.asks) call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
+        if (checked.value("changes", preview.asks))
+            call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
         if (checked.contains("shown")) {
             json shown = checked["shown"];
             if (shown.contains("_risk_note")) {
@@ -122,19 +124,43 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         const auto call = state->checked.lock();
         if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
         // The Python worker cannot record file snapshots in the desktop turn.
-        // Only mark calls that passed the gate and are about to run.
-        if (!call->untracked.empty()) noteUntrackedWork("python", call->untracked);
-        json result = call->request("run_skill_tool", json::object());
+        json result;
+        try {
+            result = call->request("run_skill_tool", json::object());
+        } catch (...) {
+            if (!call->untracked.empty()) noteUntrackedWork(call->untracked, "", true);
+            throw;
+        }
+        // The service's "uncertain" lists the chat's unconfirmed emails; a result's own says it of this call.
         if (result.contains("uncertain")) {
             state->uncertain = result["uncertain"];
             result.erase("uncertain");
         }
+        if (result.value("may_have_acted", false)) result["uncertain"] = true;
+        result.erase("may_have_acted");
+        recordSkillOutcome(call->untracked, result);
         return result;
     };
     return tool;
 }
 
 }  // namespace
+
+void recordSkillOutcome(const std::string& kind, const json& result) {
+    if (kind.empty()) return;
+    // A reply can stop at the draft, before the email was sent.
+    if ((kind == "send-email/reply_to_message" || kind == "send-email/create_draft") &&
+        result.contains("draft_created")) {
+        const auto& draft = result["draft_created"];
+        if (draft == true || draft == "unknown") {
+            noteUntrackedWork("send-email/create_draft", "", draft == "unknown");
+            return;
+        }
+    }
+    const auto outcome = Agent::callOutcome(result);
+    if (outcome != Agent::CallOutcome::DidNothing)
+        noteUntrackedWork(kind, "", outcome == Agent::CallOutcome::MayHaveActed);
+}
 
 std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary& skills, bool web,
                                              std::function<json()> context, std::function<bool()> cancelled) {

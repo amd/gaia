@@ -58,6 +58,20 @@ def test_list_diff_undo_round_trip(client, session_id, tmp_path, home):
     assert "already undone" in again.json()["detail"]
 
 
+def test_a_connector_is_named_as_people_know_it(client, session_id):
+    with fs.recording_turn(session_id) as rec:
+        fs.note_untracked("mcp", "mcp-slack: send_message")
+        fs.note_untracked("mcp", "my-server: do_it")
+        fs.note_untracked("shell", "git: status")
+    rec.link_message(7)
+    turn = client.get(f"/api/sessions/{session_id}/changes").json()["turns"][0]
+    assert [u["detail"] for u in turn["untracked"]] == [
+        "Slack: send_message",
+        "my-server: do_it",
+        "git: status",
+    ]
+
+
 def test_conflict_is_409_with_the_files_named(client, session_id, tmp_path):
     target = tmp_path / "doc.txt"
     turn = _edit_turn(session_id, target, b"old", b"new")

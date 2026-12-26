@@ -208,6 +208,8 @@ public:
     /// Enforces policy, argument validation, and confirmation before invoking.
     /// @return Tool execution result as JSON.
     json executeTool(const std::string& name, const json& args);
+    /// Whether the last executeTool() on this thread ended in a tool that threw partway, so it may have acted.
+    static bool lastCallBrokeOff();
 
     /// Validate tool arguments against declared ToolParameter schemas.
     /// Called automatically by executeTool() when no custom validateArgs is set.

@@ -22,6 +22,8 @@ export interface UntrackedWork {
     paths: string[];
     /** Always true in a listing; work known not to write files is left out. */
     may_write?: boolean;
+    /** The call ended without saying whether it happened. */
+    uncertain?: boolean | null;
 }
 
 export interface TurnChanges {

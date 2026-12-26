@@ -25,7 +25,10 @@ from typing import Any, Callable, Dict, Optional
 from gaia.agents.base.call_risk import EXACT_TEXT_ARG, NEEDS_PERSON_ARG
 from gaia.agents.base.person_approval import a_person_can_answer, preapproved
 from gaia.agents.base.tools import tool
-from gaia.agents.tools._email.errors import MailboxOutcomeUnknown
+from gaia.agents.tools._email.errors import (
+    MailboxOutcomeUnknown,
+    MailboxReplyDraftError,
+)
 from gaia.agents.tools._email.outgoing import (
     OutgoingMessage,
     checked,
@@ -116,6 +119,8 @@ def _fail(exc: Any, action: str, **extra: Any) -> str:
     """An exception as an actionable tool result; surfaced, never swallowed."""
     logger.warning("email tool failed during %s: %s", action, exc)
     payload = {"error": str(exc), "action": action, "success": False}
+    if isinstance(exc, MailboxReplyDraftError):
+        payload["draft_created"] = True if exc.confirmed else "unknown"
     payload.update(extra)
     with_connect_card(
         payload,

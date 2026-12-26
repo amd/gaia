@@ -2768,8 +2768,8 @@ private:
                 liveAgent->toolRegistry().setChangeRecorder(changes);
                 json r = s->agent->processQuery(text, maxSteps);
                 if (changes) {
-                    for (const auto& name : s->agent->untrackedFileTools()) {
-                        changes->noteUntracked(name, "Changes made by " + name + " are outside file undo.");
+                    for (const auto& [name, uncertain] : s->agent->untrackedFileTools()) {
+                        changes->noteUntracked(name, "", uncertain);
                     }
                 }
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.

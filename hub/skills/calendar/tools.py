@@ -723,6 +723,7 @@ class _CalendarOps:
                     "success": True,
                     "action": action,
                     "already_gone": True,
+                    "acted": False,
                     "message": "That event is already gone, so nothing was changed.",
                 }
             return None, _refusal(
@@ -1188,6 +1189,7 @@ def cancel_calendar_event(
                 "status": "already_gone",
                 "success": True,
                 "already_gone": True,
+                "acted": False,
                 "message": "That event is already gone, so nothing was changed.",
             },
             indent=2,

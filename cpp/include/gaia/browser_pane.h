@@ -159,6 +159,9 @@ public:
     /// Release any unanswered page dialog opened during this turn.
     void releaseDialogsIfTouched();
 
+    /// Run one tool call on the page. A failure says whether the page got it, in "acted" and "uncertain".
+    json runStep(const std::function<json()>& step);
+
     /// Register browser-pane tools on `registry`.
     static void registerTools(ToolRegistry& registry,
                               std::shared_ptr<BrowserPaneSession> session,
@@ -192,6 +195,8 @@ private:
     std::function<bool(const std::string& origin)> isOriginAlwaysAllowed_;
     std::function<std::string(const std::string& path)> checkFilePath_;
 
+    enum class Sent { Nothing, Maybe, All };
+    mutable std::atomic<Sent> sent_{Sent::Nothing};
     mutable std::mutex mu_;
     int generation_ = 0;
     std::map<std::string, RefMeta> refMeta_;      // ref -> metadata from latest snapshot

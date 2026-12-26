@@ -20,6 +20,7 @@ from gaia.agents.tools._email.errors import (
     MailboxAuthError,
     MailboxError,
     MailboxOutcomeUnknown,
+    MailboxReplyDraftError,
 )
 from gaia.agents.tools._email.outgoing import (
     OutgoingMessage,
@@ -28,6 +29,7 @@ from gaia.agents.tools._email.outgoing import (
     SourceMessage,
 )
 from gaia.agents.tools._email.scopes import MICROSOFT_CONNECTOR_ID
+from gaia.agents.tools.provider_change import send_change
 
 logger = logging.getLogger(__name__)
 
@@ -529,37 +531,24 @@ class OutlookWriteBackend(OutlookReadBackend):
     ) -> Dict[str, Any]:
         where = f"{method} {path}"
         headers = self._headers()
-        try:
-            resp = self._client.request(
-                method,
-                f"{GRAPH_API_BASE}{path}",
-                headers=headers,
-                json=payload,
-            )
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise MailboxError(
-                f"Could not reach Microsoft Graph for {where} "
-                f"({type(exc).__name__}), so the request never went out. Check "
-                "network connectivity, then retry."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise MailboxOutcomeUnknown(
-                f"The connection to Microsoft Graph failed during {where} "
-                f"({type(exc).__name__}), so GAIA can't tell whether it took "
-                "effect. Check Sent Items and Drafts before trying again."
-            ) from exc
+        resp = send_change(
+            self._client,
+            method,
+            f"{GRAPH_API_BASE}{path}",
+            provider="Microsoft Graph",
+            where=where,
+            check="Sent Items and Drafts",
+            failed=MailboxError,
+            unknown=MailboxOutcomeUnknown,
+            headers=headers,
+            json=payload,
+        )
         if resp.status_code == 403:
             raise MailboxAuthError(
                 "Microsoft Graph refused this because the connection can't write "
                 "mail (403). Reconnect Microsoft in Settings -> Connectors and "
                 "approve reading and sending mail. (request: "
                 f"{where}; code: {_error_detail(resp) or 'forbidden'})"
-            )
-        if resp.status_code >= 500:
-            raise MailboxOutcomeUnknown(
-                f"Microsoft Graph answered {resp.status_code} during {where}, so "
-                "GAIA can't tell whether it took effect. Check Sent Items and Drafts "
-                "before trying again."
             )
         if resp.status_code not in (200, 201, 202, 204):
             self._raise(resp, where)
@@ -605,13 +594,29 @@ class OutlookWriteBackend(OutlookReadBackend):
     def _new_reply_draft(self, message: OutgoingMessage) -> str:
         """A threaded draft whose every field is *message*'s, not Graph's defaults."""
         source = quote(message.reply_to_id, safe="")
-        draft_id = self._write("POST", f"/me/messages/{source}/createReply")["id"]
+        try:
+            created = self._write("POST", f"/me/messages/{source}/createReply")
+            draft_id = created.get("id") if isinstance(created, dict) else None
+            if not isinstance(draft_id, str) or not _MESSAGE_ID_RE.fullmatch(draft_id):
+                raise MailboxOutcomeUnknown(
+                    "Microsoft Graph accepted createReply without a usable draft ID."
+                )
+        except MailboxOutcomeUnknown as exc:
+            # This request only creates a draft. No send has been attempted.
+            raise MailboxReplyDraftError(
+                "Outlook may have created a reply draft. Nothing was sent. "
+                "Check Drafts before trying again.",
+                confirmed=False,
+                cause=exc,
+            ) from exc
         try:
             self.update_draft(draft_id, message)
         except MailboxError as exc:
-            raise MailboxError(
+            raise MailboxReplyDraftError(
                 f"Graph started a reply draft ({draft_id}) but could not fill it "
-                f"in, so nothing was sent. Discard that draft in Outlook. {exc}"
+                f"in, so nothing was sent. Discard that draft in Outlook. {exc}",
+                confirmed=True,
+                cause=exc,
             ) from exc
         return draft_id
 
@@ -636,7 +641,18 @@ class OutlookWriteBackend(OutlookReadBackend):
 
     def send(self, message: OutgoingMessage) -> Dict[str, Any]:
         if message.reply_to_id:
-            return self.send_draft(self._new_reply_draft(message))
+            draft_id = self._new_reply_draft(message)
+            try:
+                return self.send_draft(draft_id)
+            except MailboxOutcomeUnknown:
+                # Only here can a lost reply mean the email went out.
+                raise
+            except MailboxError as exc:
+                raise MailboxReplyDraftError(
+                    f"Outlook saved a reply draft ({draft_id}) but did not send it. {exc}",
+                    confirmed=True,
+                    cause=exc,
+                ) from exc
         self._write(
             "POST",
             "/me/sendMail",

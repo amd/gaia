@@ -39,7 +39,7 @@ describe('browser pre-tool commentary', () => {
         ['browser_open', 'Opening page: example.com', /^Opened 1 page$/, 'Opened page: example.com'],
         ['browser_browse', 'Browsing pages: example.com', /^Browsed pages$/, 'Browsed pages: example.com'],
         ['browser_wait_for_login', 'Waiting for sign-in in browser', /^Paused for sign-in$/, 'Paused for sign-in'],
-        ['browser-pane/browser_screenshot', 'Taking screenshot', /^Used browser screenshot$/, 'Taking screenshot'],
+        ['browser-pane/browser_screenshot', 'Taking screenshot', /^Took a picture of the page$/, 'Taking screenshot'],
     ])('folds commentary before %s out of top-level notes and hides it when collapsed', (tool, narration, summaryPattern, rowText) => {
         const text = "I'll help you navigate to that page now.";
         const rows: ActivityRow[] = [

@@ -257,6 +257,8 @@ class BrowserUseToolsMixin:
     _dev_pending: Optional[Tuple[Tuple[Any, str, str], "DevServerSpec", bool]] = None
     #: A browser tool's answer was a failure; whoever reads it resets it.
     browser_call_failed: bool = False
+    #: That failure was a refusal, so the page was never touched.
+    browser_call_refused: bool = False
     #: This chat is the one open in GAIA desktop's window, as of startup.
     _browser_pane_attached: bool = False
     #: Tool name -> body for the browser-pane skill; empty without a pane.
@@ -1289,6 +1291,7 @@ class BrowserUseToolsMixin:
 
         def _fail(e: Exception) -> str:
             mixin.browser_call_failed = True
+            mixin.browser_call_refused = isinstance(e, _Refused)
             # BrowserError messages are already written for the model: what
             # failed, what to do, where to look. Anything else gets a prefix so
             # the model can tell a browser failure from a tool-arg mistake.

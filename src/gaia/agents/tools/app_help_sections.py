@@ -883,7 +883,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn",
-        "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, such as **Undo doesn't cover 1 command**; click it to see what ran.",
+        "Before GAIA changes a file, it saves a copy. When a turn changed files, its answer shows **Review changes** and **Undo this turn**. Undo asks you to confirm, then puts back the files GAIA edited itself. When the turn ran something Undo can't put back, the answer adds a small note, in the same words as its steps, such as **Undo doesn't cover this: Ran 1 command** or **Saved a draft in your mailbox**; click it to see everything that stays. It also lists what changed in GAIA's memory and automations: a memory it erased, one you asked it to save, or a reminder it set, changed, paused or removed. Where you can still change it, the note says where.",
     ),
     (
         "agent_ui",
@@ -898,7 +898,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › Commands and code Undo can't reverse",
-        "Before running a simple shell command, GAIA can back up files it expects\nthe command to delete, move, rename, copy over or write with `>`. This can\ninclude wildcards and folders. The limits are 64 MB per named file and up to\n1,000 files or 128 MB across folders per command. On Windows, shell tracking\nrequires Git Bash.\n\nIf a command, script or connected tool may have changed files outside these\nbackups, the answer lists what Undo cannot cover. Click the notice to see\nthe actions and why they may need a separate check.\n\nWhen a script names a folder by its full path, GAIA can save that folder’s\nfiles within the same limits. For example, if a script sorts your inbox into\nsubfolders, Undo can return the recorded files to their old locations. A\nfolder above the limit or with a file GAIA can’t copy may be left out.\n\nReview the list of actions outside Undo before restoring files. A script\ncan also write elsewhere. Installations, changes to connected services and\nother unrecorded effects remain after Undo.",
+        'Before running a simple shell command, GAIA can back up files it expects\nthe command to delete, move, rename, copy over or write with `>`. This can\ninclude wildcards and folders. The limits are 64 MB per named file and up to\n1,000 files or 128 MB across folders per command. On Windows, shell tracking\nrequires Git Bash.\n\nIf a command, script or connected tool may have changed files outside these\nbackups, the answer lists what Undo cannot cover. Click the notice to see\nthe actions and why they may need a separate check. "Possibly" in front of an\naction means GAIA lost touch before it ended, so check whether it happened.\n\nWhen a script names a folder by its full path, GAIA can save that folder’s\nfiles within the same limits. For example, if a script sorts your inbox into\nsubfolders, Undo can return the recorded files to their old locations. A\nfolder above the limit or with a file GAIA can’t copy may be left out.\n\nReview the list of actions outside Undo before restoring files. A script\ncan also write elsewhere. Installations, changes to connected services and\nother unrecorded effects remain after Undo.',
     ),
     (
         "agent_ui",

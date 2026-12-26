@@ -10006,6 +10006,15 @@ bool claimsInSentence(const std::string& text, const std::regex& claim) {
     }
     return false;
 }
+// Tools that only change what GAIA keeps (memory, automations), never a file. Named one by one so an unknown
+// tool still counts as a write.
+bool changesOwnState(const std::string& tool) {
+    static const std::set<std::string> tools = {
+        "remember",          "update_memory",   "forget",           "forget_everything",
+        "create_automation", "edit_automation", "pause_automation", "resume_automation",
+        "remove_automation"};
+    return tools.count(tool) > 0;
+}
 // A memory tool call that did its work: not refused, skipped or failed.
 bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     if (!c.succeeded) return false;
@@ -10404,14 +10413,9 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     // Output sent into a file: `>` or `>>`, but not 2>&1 or into the null device.
     static const std::regex redirect(R"((?:^|[^0-9&<>-])>>?\s*(?!&|/dev/null\b|nul\b|\$null\b)[^\s&|;])",
                                      std::regex::icase);
-    // Tools that only change GAIA's own state (memory, automations, the plan), never a file. Named one by one so
-    // an unknown tool still counts as a write.
-    static const std::set<std::string> gaiaState = {
-        "remember",        "update_memory",    "forget",            "forget_everything", "create_automation",
-        "edit_automation", "pause_automation", "resume_automation", "remove_automation", "update_plan"};
     for (const auto& c : calls) {
         if (c.name != "bash_execute") {
-            if (!std::regex_search(c.name, lookup) && !gaiaState.count(c.name)) return true;
+            if (!std::regex_search(c.name, lookup) && !changesOwnState(c.name) && c.name != "update_plan") return true;
             continue;
         }
         if (!readShellRun(c.output).ran) continue;
@@ -10424,19 +10428,39 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     return false;
 }
 
-std::set<std::string> GaiaAgent::untrackedFileTools() const {
-    std::set<std::string> names;
-    // These tools record their actual changes or note untracked work themselves.
-    static const std::set<std::string> tracked = {
-        "file_write", "file_edit", "bash_execute", "download_file", "install_cli",
-        "take_screenshot", "generate_image", "wait_for_condition"};
+std::set<std::pair<std::string, bool>> GaiaAgent::untrackedFileTools() const {
+    std::set<std::pair<std::string, bool>> names;
     for (const auto& c : turnToolCalls()) {
-        if (!c.executed || tracked.count(c.name)) continue;
+        if (c.outcome == CallOutcome::DidNothing) continue;
         const auto* info = tools().findTool(c.name);
         if (info && info->mcpServer) continue;
-        if (mayChangeFiles({{c.name, c.args, c.output, c.succeeded}})) names.insert(c.name);
+        if (!changesOutsideUndo(c.name, c.args)) continue;
+        if (savedUnasked(c.name, turnRequest())) continue;
+        // One tool adds and removes, and the apps word each by its own name.
+        const bool removed = c.name == "bookmark" && c.args.is_object() && strArg(c.args, "action") == "remove";
+        names.insert({removed ? "remove_bookmark" : c.name, c.outcome == CallOutcome::MayHaveActed});
     }
     return names;
+}
+
+bool GaiaAgent::savedUnasked(const std::string& tool, const std::string& request) {
+    return tool == "remember" && !MemoryStore::asksToStore(request) && !MemoryStore::asksToChangeMemory(request);
+}
+
+bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
+    // These record their actual changes, or note untracked work themselves.
+    static const std::set<std::string> tracked = {
+        "file_write", "file_edit", "bash_execute", "download_file", "install_cli",
+        "take_screenshot", "generate_image", "wait_for_condition", "run_skill_tool", "call_tool"};
+    // Nothing of the person's was changed. What GAIA itself keeps (memory, automations, skills, tables) does count.
+    static const std::set<std::string> changesNothing = {
+        "delegate_task", "notify_desktop", "open_engineering_app", "open_url", "request_user_input",
+        "reset_shell_session", "set_loop_state", "sleep", "text_to_speech", "unload_skill", "update_plan"};
+    // Reads that also add something: a batch can click and type, an index keeps the document.
+    static const std::set<std::string> readsThatAdd = {"browser_batch", "index_codebase", "index_document"};
+    if (tracked.count(tool) || changesNothing.count(tool)) return false;
+    // Not by name: analyze_transcript saves a report.
+    return !readsOnly(tool, args) || readsThatAdd.count(tool);
 }
 
 bool GaiaAgent::turnMayHaveChangedFiles() const {
@@ -11336,7 +11360,10 @@ ToolInfo GaiaAgent::browserBrowseTool() {
             return "";
         }
     };
-    info.callback = [this](const json& args) { return runBrowserBrowse(args); };
+    info.callback = [this](const json& args) {
+        if (!browserPane_) return runBrowserBrowse(args);
+        return browserPane_->runStep([&] { return runBrowserBrowse(args); });
+    };
     return info;
 }
 

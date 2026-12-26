@@ -20,6 +20,7 @@ from gaia.ui.sidecar.native_tools import (
     NATIVE_TOOL_NAMES,
     as_flagship_call,
     native_result_summary,
+    skill_tool_call,
 )
 from gaia.ui.sidecar.profiles import GAIA_PROFILE
 
@@ -63,6 +64,38 @@ def _relay(*events):
             offers_always=True,
         )
     return handler
+
+
+def test_a_skill_tool_reads_as_itself_not_as_its_runner():
+    args = {
+        "skill": "send-email",
+        "tool": "create_draft",
+        "arguments": {"to": "sam@example.com"},
+    }
+    handler = _relay(
+        {
+            "type": "tool_call",
+            "run_id": "r1",
+            "tool": "run_skill_tool",
+            "args": args,
+            "narration": "Running create_draft from send-email",
+        },
+        {
+            "type": "tool_result",
+            "run_id": "r1",
+            "tool": "run_skill_tool",
+            "data": {"status": "success", "result": {}},
+        },
+    )
+    start = next(e for e in handler.events if e["type"] == "tool_start")
+    result = next(e for e in handler.events if e["type"] == "tool_result")
+    assert start["tool"] == result["tool"] == "send-email/create_draft"
+    # The wording nameOnlyNarration (AgentActivity.tsx) swaps for the tool's label.
+    assert start["narration"] == "Running send email/create draft"
+    shown = next(e for e in handler.events if e["type"] == "tool_args")
+    assert shown["args"] == {"to": "sam@example.com"}
+    for bad in ({}, {"skill": "x"}, {"skill": 1, "tool": "y"}, None):
+        assert skill_tool_call("run_skill_tool", bad)[0] == "run_skill_tool"
 
 
 def test_a_held_back_tool_reads_as_itself_not_as_its_wrapper():
