@@ -4,6 +4,7 @@
 import { act } from 'react';
 import { createRoot } from 'test-renderer';
 
+import { enMessages } from '@webui/i18n/locales/en';
 import type { GaiaNotification } from '@webui/types/agent';
 
 import { PermissionPrompt } from './PermissionPrompt';
@@ -100,7 +101,8 @@ describe('PermissionPrompt', () => {
         const local = await mount(prompt({ ...command, alwaysScope: 'bash_execute:chat:curl localhost:8123' }));
         expect(local.shown()).not.toContain('perm-always-note');
         const chained = await mount(prompt({ ...command, alwaysScope: undefined, noAlways: 'delete' }));
-        expect(chained.shown()).toContain('this command also deletes files');
+        expect(chained.shown()).toContain(enMessages['prompt.noAlways.delete']);
+        expect(Object.keys(buttons).some((label) => label.startsWith('Always allow'))).toBe(false);
     });
 
     it('hides the buttons at the deadline and reports it once', async () => {
