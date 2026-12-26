@@ -2213,6 +2213,8 @@ const messages: Messages = {
     'prompt.always.newFiles': 'arquivos novos em {folder}',
     'prompt.always.reading': 'ler arquivos em {folder}',
     'prompt.always.browser': 'usar o GAIA Browser em {site}',
+    'prompt.always.drafts': 'novos rascunhos no seu e-mail',
+    'prompt.always.deckStyle': 'mudanças no seu estilo de apresentação salvo',
     'prompt.path.title.files': 'Permitir que o GAIA use estes arquivos?',
     'prompt.path.askFiles': 'O GAIA quer usar estes {n} arquivos. Esta conversa ainda não tem acesso a eles. Permitir nesta conversa?',
     'prompt.files.added': 'Adicionado ao final',

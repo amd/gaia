@@ -3480,6 +3480,8 @@ TEST_F(GaiacppSidecar, AnAgentUiUnattendedRunExplainsApprovalInPlainWords) {
     EXPECT_NE(answer.find("GAIA stopped this unattended run at \"Writing file\""), std::string::npos) << answer;
     EXPECT_NE(answer.find("scheduled tasks and autonomous goals"), std::string::npos) << answer;
     EXPECT_NE(answer.find("Ask GAIA in a chat instead"), std::string::npos) << answer;
+    EXPECT_NE(answer.find("Not saved: "), std::string::npos) << answer;
+    EXPECT_NE(answer.find("unapproved.txt"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("session_id"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("needs_confirmation"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia -p"), std::string::npos) << answer;

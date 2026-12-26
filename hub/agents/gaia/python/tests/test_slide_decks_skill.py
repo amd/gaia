@@ -113,6 +113,94 @@ def run(agent, tool, **args):
     return agent._execute_tool(f"{SKILL}/{tool}", args)
 
 
+@pytest.fixture
+def unattended(flagship, tmp_path, gaia_home, monkeypatch):
+    """The skill in a run nobody watches: any prompt it raises is a refusal."""
+    asked = []
+    monkeypatch.setattr(
+        flagship.console,
+        "confirm_tool_execution",
+        lambda tool, args: asked.append(tool) or False,
+    )
+    monkeypatch.setattr(flagship, "_skill_files_made", {}, raising=False)
+    flagship.load_skill(
+        SKILL,
+        manager=SkillManager(
+            agent_skill_dirs=flagship.SKILL_DIRS,
+            user_skills_root=tmp_path / "user-skills",
+            include_claude_roots=False,
+        ),
+    )
+    try:
+        yield flagship, asked
+    finally:
+        flagship.unload_skill(SKILL)
+
+
+def test_an_unattended_run_builds_a_new_deck_and_edits_its_own(unattended, work):
+    agent, asked = unattended
+    target = work / "unattended.pptx"
+    built = run(agent, "build_deck", outline=OUTLINE, output_path=str(target))
+    assert target.is_file(), built
+    slide = {"type": "bullets", "title": "More", "bullets": ["a", "b"]}
+    added = run(agent, "add_slide", deck_path=str(target), slide=slide)
+    assert added.get("slides") == 4 or added.get("status") != "error", added
+    changed = run(agent, "update_slide", deck_path=str(target), index=2, slide=slide)
+    assert changed.get("status") != "error", changed
+    assert asked == []
+
+
+def test_an_unattended_run_never_replaces_a_file_that_changed_or_was_there(
+    unattended, work
+):
+    agent, asked = unattended
+    theirs = work / "theirs.pptx"
+    theirs.write_bytes(b"theirs")
+    refused = run(agent, "build_deck", outline=OUTLINE, output_path=str(theirs))
+    assert refused["status"] == "denied" and theirs.read_bytes() == b"theirs"
+    ours = work / "ours-then-edited.pptx"
+    run(agent, "build_deck", outline=OUTLINE, output_path=str(ours))
+    ours.write_bytes(ours.read_bytes() + b"edited by a person")
+    edited = ours.read_bytes()
+    refused = run(agent, "build_deck", outline=OUTLINE, output_path=str(ours))
+    assert refused["status"] == "denied" and ours.read_bytes() == edited
+    assert asked == [f"{SKILL}/build_deck"] * 2
+
+
+@pytest.mark.parametrize("where", [".git/a.pptx", ".hidden/a.pptx", "../out.pptx"])
+def test_an_unattended_run_saves_nothing_in_a_protected_or_other_folder(
+    unattended, work, where
+):
+    agent, _ = unattended
+    target = work / where
+    target.parent.mkdir(exist_ok=True)
+    result = run(agent, "build_deck", outline=OUTLINE, output_path=str(target))
+    assert result["status"] in ("denied", "error"), result
+    assert not target.exists()
+
+
+def test_an_unattended_run_does_not_change_saved_preferences(unattended, gaia_home):
+    agent, _ = unattended
+    result = run(agent, "update_deck_prefs", feedback="dark theme")
+    assert result["status"] == "denied"
+    assert not (gaia_home / "skill-preferences").exists()
+
+
+def test_a_model_cannot_name_its_own_new_files(unattended, work):
+    agent, _ = unattended
+    theirs = work / "theirs-too.pptx"
+    theirs.write_bytes(b"theirs")
+    result = run(
+        agent,
+        "build_deck",
+        outline=OUTLINE,
+        output_path=str(theirs),
+        _new_files=[str(theirs)],
+    )
+    assert result["status"] in ("denied", "error")
+    assert theirs.read_bytes() == b"theirs"
+
+
 def test_loading_registers_the_tools_and_unloading_removes_them(
     flagship, tmp_path, monkeypatch
 ):

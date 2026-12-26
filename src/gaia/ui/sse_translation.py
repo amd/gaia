@@ -78,6 +78,7 @@ from gaia.agents.base.call_risk import (
     CODE_RISK_NOTE,
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    NEW_FILES_ARG,
     RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
@@ -729,6 +730,9 @@ class CanonicalTranslator:
         # The script a file-running call runs, as read when the prompt was built.
         if isinstance(args.get(SCRIPT_ARG), dict):
             prompt_context["script"] = args[SCRIPT_ARG]
+        # Files a skill call may only add; Auto and workspace access go by them.
+        if args.get(NEW_FILES_ARG):
+            prompt_context["new_files"] = list(args[NEW_FILES_ARG])
         if prompt_context:
             canonical["prompt_context"] = prompt_context
         return [canonical]
@@ -974,6 +978,7 @@ PROMPT_ONLY_ARGS = frozenset(
         EXACT_TEXT_ARG,
         RESOLVED_PATH_ARG,
         NEEDS_PERSON_ARG,
+        NEW_FILES_ARG,
         RERUN_QUESTION_ARG,
         SCRIPT_ARG,
         SITE_ARG,

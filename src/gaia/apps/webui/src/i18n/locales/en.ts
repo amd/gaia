@@ -2257,6 +2257,8 @@ export const enMessages = {
     'prompt.always.newFiles': 'new files in {folder}',
     'prompt.always.reading': 'reading files in {folder}',
     'prompt.always.browser': 'using GAIA Browser on {site}',
+    'prompt.always.drafts': 'new drafts in your mailbox',
+    'prompt.always.deckStyle': 'changes to your saved deck style',
     'prompt.path.title.files': 'Let GAIA use these files?',
     'prompt.path.askFiles': "GAIA wants to use these {n} files. This chat can't reach them yet. Allow them for this chat?",
     'prompt.files.added': 'Added to the end',

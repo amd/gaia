@@ -59,6 +59,7 @@ from gaia.skills.context import (
     temp_dir,
 )
 from gaia.skills.errors import SkillPermissionError
+from gaia.skills.saves import AlwaysForChat, SavesFiles
 
 log = get_logger(__name__)
 
@@ -814,6 +815,42 @@ def _fresh_name(p: Path, notes: List[str]) -> Path:
     return found
 
 
+def _named_deck(path: Any, outline: Dict[str, Any], warnings: List[str]) -> Path:
+    """The .pptx *path* asks for; just a file name when it names no folder."""
+    given = str(path or "").strip()
+    wanted = Path(given).expanduser() if given else Path(_deck_name(outline))
+    if wanted.suffix.lower() != ".pptx":
+        if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", wanted.suffix):
+            warnings.append(
+                f"output_path ended in '{wanted.suffix}', but a deck is a .pptx "
+                f"file, so it was saved as '{wanted.stem}.pptx'."
+            )
+            wanted = wanted.with_suffix(".pptx")
+        else:
+            wanted = wanted.with_name(wanted.name + ".pptx")
+    return wanted
+
+
+def _open_folder(call: Any, folder: Path, name: str) -> bool:
+    """Whether a deck called *name* may be saved in this default folder."""
+    target = folder / name
+    return folder.is_dir() and not _in_skill_folder(target) and _may_write(call, target)
+
+
+def _deck_to_save(outline: Any, path: Any) -> List[Path]:
+    """The file :func:`_writable_deck` will pick, without writing or asking."""
+    data = dict(load_outline(outline))
+    data["slides"] = _scoped_slides(data["slides"])
+    wanted = _named_deck(path, data, [])
+    if wanted.is_absolute():
+        return [wanted]
+    call = current()
+    for folder in _default_folders(call):
+        if _open_folder(call, folder, wanted.name):
+            return [_fresh_name(folder / wanted.name, [])]
+    return []
+
+
 def _writable_deck(
     path: Any, outline: Dict[str, Any], warnings: List[str], notes: List[str]
 ) -> Path:
@@ -827,17 +864,7 @@ def _writable_deck(
         OutlineError: the skill's own folder, or no folder to write in.
         SkillPermissionError: *path* is outside the folders this chat may write.
     """
-    given = str(path or "").strip()
-    wanted = Path(given).expanduser() if given else Path(_deck_name(outline))
-    if wanted.suffix.lower() != ".pptx":
-        if re.fullmatch(r"\.[A-Za-z0-9]{1,5}", wanted.suffix):
-            warnings.append(
-                f"output_path ended in '{wanted.suffix}', but a deck is a .pptx "
-                f"file, so it was saved as '{wanted.stem}.pptx'."
-            )
-            wanted = wanted.with_suffix(".pptx")
-        else:
-            wanted = wanted.with_name(wanted.name + ".pptx")
+    wanted = _named_deck(path, outline, warnings)
     if wanted.is_absolute():
         if _in_skill_folder(wanted):
             raise OutlineError(
@@ -862,11 +889,7 @@ def _writable_deck(
     for folder in _default_folders(call):
         target = folder / wanted.name
         tried.append(str(folder))
-        if (
-            not folder.is_dir()
-            or _in_skill_folder(target)
-            or not _may_write(call, target)
-        ):
+        if not _open_folder(call, folder, wanted.name):
             continue
         target = _fresh_name(target, notes)
         try:
@@ -928,7 +951,12 @@ def _renderer():
 # ----------------------------------------------------------------------
 
 
-@tool(display_label="Building slide deck")
+@tool(
+    display_label="Building slide deck",
+    preflight=SavesFiles(
+        "build_deck", lambda a: _deck_to_save(a["outline"], a.get("output_path"))
+    ),
+)
 def build_deck(
     outline: dict,
     output_path: str = "",
@@ -1080,7 +1108,25 @@ def _build_from(
         }
 
 
-@tool(display_label="Building slide deck from Markdown", draft_argument="markdown")
+def _markdown_outline(markdown: Any, count: int) -> Dict[str, Any]:
+    markdown = str(markdown or "")
+    if "\n" not in markdown and "\\n" in markdown:
+        # The model escaped its line breaks twice; the deck is one line otherwise.
+        markdown = markdown.replace("\\n", "\n")
+    return _md.outline_from_markdown(markdown, count or None)
+
+
+@tool(
+    display_label="Building slide deck from Markdown",
+    draft_argument="markdown",
+    preflight=SavesFiles(
+        "build_deck_from_markdown",
+        lambda a: _deck_to_save(
+            _markdown_outline(a["markdown"], _whole(a.get("expected_slides"))),
+            a.get("output_path"),
+        ),
+    ),
+)
 def build_deck_from_markdown(
     markdown: str,
     output_path: str = "",
@@ -1112,13 +1158,9 @@ def build_deck_from_markdown(
         expect: Counts the request asks for, e.g. {"min_charts": 2,
             "min_tables": 1, "slides": 8}; a deck short of it fails.
     """
-    markdown = str(markdown or "")
-    if "\n" not in markdown and "\\n" in markdown:
-        # The model escaped its line breaks twice; the deck is one line otherwise.
-        markdown = markdown.replace("\\n", "\n")
     count = _whole(expected_slides)
     try:
-        outline = _md.outline_from_markdown(markdown, count or None)
+        outline = _markdown_outline(markdown, count)
     except OutlineError as exc:
         return _error(
             OutlineError([f"{p} For example: {_MINIMAL_CALL}" for p in exc.problems])
@@ -1211,7 +1253,35 @@ def verify_deck(
         }
 
 
-@tool(display_label="Saving slide as an image", timeout=RENDER_TIMEOUT_S + 60)
+def _image_files(
+    deck: Path, slides: List[int], ext: str, output_path: str
+) -> List[Path]:
+    if output_path and len(slides) == 1:
+        named = _absolute(output_path, "output_path")
+        if named.suffix.lower().lstrip(".") not in ("png", "jpg", "jpeg"):
+            named = named.with_suffix(f".{ext}")
+        return [named]
+    return [deck.with_name(f"{deck.stem} - slide {k}.{ext}") for k in slides]
+
+
+def _image_ext(image_format: Any) -> str:
+    return "jpg" if _image_engine().image_format(image_format) == "jpeg" else "png"
+
+
+def _images_to_save(args: Dict[str, Any]) -> Optional[List[Path]]:
+    slide = _whole(args.get("slide", 1))
+    if slide < 1:
+        return None  # every slide: how many is known only once it is drawn
+    deck = _built_deck(args["deck_path"], "deck_path")
+    ext = _image_ext(args.get("image_format", "png"))
+    return _image_files(deck, [slide], ext, args.get("output_path") or "")
+
+
+@tool(
+    display_label="Saving slide as an image",
+    timeout=RENDER_TIMEOUT_S + 60,
+    preflight=SavesFiles("export_slide_image", _images_to_save),
+)
 def export_slide_image(
     deck_path: str,
     slide: int = 1,
@@ -1259,14 +1329,10 @@ def export_slide_image(
                 ]
             )
         pages = list(range(1, total + 1)) if n == 0 else [n]
-        ext = "jpg" if fmt == "jpeg" else "png"
-        if output_path and len(pages) == 1:
-            outs = [_absolute(output_path, "output_path")]
-            if outs[0].suffix.lower().lstrip(".") not in ("png", "jpg", "jpeg"):
-                outs = [outs[0].with_suffix(f".{ext}")]
-        else:
-            outs = [deck.with_name(f"{deck.stem} - slide {k}.{ext}") for k in pages]
-        outs = [check_write(o) for o in outs]
+        outs = [
+            check_write(o)
+            for o in _image_files(deck, pages, _image_ext(image_format), output_path)
+        ]
         images = _image_engine().save_pages(
             pdf, pages, outs, fmt, max(320, min(_whole(width) or 1920, 4096))
         )
@@ -1333,7 +1399,11 @@ def _edit(deck_path: str, slide: Any, run) -> dict:
         return {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
 
 
-@tool(display_label="Adding slides")
+def _deck_changed(args: Dict[str, Any]) -> List[Path]:
+    return [_absolute(args["deck_path"], "deck_path")]
+
+
+@tool(display_label="Adding slides", preflight=SavesFiles("add_slide", _deck_changed))
 def add_slide(deck_path: str, slide: dict, position: int = 0) -> dict:
     """Add one slide (or a list of slides) to an existing deck, in its theme.
 
@@ -1363,7 +1433,10 @@ def add_slide(deck_path: str, slide: dict, position: int = 0) -> dict:
     )
 
 
-@tool(display_label="Replacing a slide")
+@tool(
+    display_label="Replacing a slide",
+    preflight=SavesFiles("update_slide", _deck_changed),
+)
 def update_slide(
     deck_path: str, index: int, slide: dict, replace_cover: bool = False
 ) -> dict:
@@ -1470,7 +1543,7 @@ def deck_outline_from_markdown(markdown: str) -> dict:
         return _error(exc)
 
 
-@tool(display_label="Saving deck preferences")
+@tool(display_label="Saving deck preferences", preflight=AlwaysForChat())
 def update_deck_prefs(feedback: str = "", changes: Optional[dict] = None) -> dict:
     """Save the user's deck style preferences from their feedback, for future decks.
 

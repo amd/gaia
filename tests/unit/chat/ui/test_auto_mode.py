@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
-from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RISK_NOTE_ARG
+from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui import permissions
 from gaia.ui.auto_mode import (
@@ -89,6 +89,41 @@ class TestFixedRoutes:
         assert _FRESH_CONSENT_TOOLS <= ALWAYS_ASKED_TOOLS
         assert _UNGRANTABLE_TOOLS <= ALWAYS_ASKED_TOOLS
         assert "trust_project_folder" in ALWAYS_ASKED_TOOLS
+
+    def test_a_tool_leaves_the_ask_every_time_lists_only_by_name(self):
+        """Dropping a tool here lets a mode or a saved "always" answer for it."""
+        from gaia.ui.sidecar.relay import _FRESH_CONSENT_TOOLS
+
+        no_always = {
+            "allow_path_access",
+            "append_engineering_context",
+            "approve_engineering_code",
+            "capture_skill",
+            "open_engineering_app",
+            "revoke_engineering_context",
+            "share_engineering_context",
+            "start_gaia_fix",
+            "trust_project_folder",
+        }
+        assert _FRESH_CONSENT_TOOLS == no_always
+        assert ALWAYS_ASKED_TOOLS == no_always | {
+            "forget_everything",
+            "install_cli",
+            "sign_in_cli",
+        }
+
+    def test_a_long_new_deck_in_the_chats_folder_is_saved_unasked(self, tmp_path):
+        reviewer = AutoReviewer(
+            folders=[str(tmp_path)], user_messages=["make a deck"], ask_model=None
+        )
+        deck = "slide-decks/build_deck_from_markdown"
+        args = {"markdown": "x" * 6000}
+        assert reviewer.review(deck, args).code == "too_long"
+        for folder, allowed in ((tmp_path, True), (tmp_path.parent, False)):
+            files = [str(folder / "garden.pptx")]
+            assert (
+                reviewer.review(deck, {**args, NEW_FILES_ARG: files}).allow is allowed
+            )
 
     def test_a_call_too_long_to_show_whole_is_asked_unchecked(self, tmp_path):
         model = ScriptedModel("ALLOW")

@@ -9446,6 +9446,26 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
 }
 
+TEST(ToolAccess, OnlyTheseChangesMayBeAnsweredWithoutAPerson) {
+    // A mode or a saved "always" may answer these. Every other gated change waits for a person:
+    // name a tool here only when that is meant.
+    const std::set<std::string> answerable = {
+        "analyze_transcript", "bash_execute", "browser_browse", "browser_click", "browser_login", "browser_type",
+        "create_automation", "dictate_document", "edit_automation", "edit_image", "export_transcript", "file_edit",
+        "file_write", "forget", "forget_everything", "generate_3d_model", "generate_image", "generate_music",
+        "generate_sound_effect", "notify_desktop", "open_url", "pause_automation", "refine_transcript", "remember",
+        "remove_automation", "resume_automation", "text_to_speech", "transcribe_media", "update_memory",
+        "upscale_image", "wait_for_condition", "write_clipboard",
+    };
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
+    ASSERT_TRUE(in) << "tests/fixtures/gaiacpp_tools.json";
+    const json listed = json::parse(in);
+    std::set<std::string> found;
+    for (const auto& name : listed["gated"].get<std::set<std::string>>())
+        if (!readsOnly(name) && !needsPersonToApprove(name)) found.insert(name);
+    EXPECT_EQ(found, answerable);
+}
+
 TEST(ToolAccess, ABookmarkCallIsAReadOnlyWhenItLists) {
     EXPECT_TRUE(readsOnly("bookmark", json::object()));
     EXPECT_TRUE(readsOnly("bookmark", {{"action", "list"}}));
@@ -9481,6 +9501,17 @@ TEST(GaiaAgentTest, ASkillToolsCardIsItsOwn) {
     checked["_shown"] = {{"to", "dana@example.com"}, {"_exact_text", "To: dana@example.com\nHello"}, {"_needs_person", true}};
     EXPECT_EQ(cardCall("run_skill_tool", checked).tool, "send-email/send_now");
     EXPECT_EQ(cardCall("run_skill_tool", checked).args, checked["_shown"]);
+    // A path a call only reads is never named as a file it failed to save.
+    const json paths = {{"path", "in.pptx"}, {"deck_path", "deck.pptx"}};
+    EXPECT_EQ(savedFileOf({"file_write", paths}), "in.pptx");
+    EXPECT_EQ(savedFileOf({"file_read", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/export_slide_image", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/verify_deck", paths}), "");
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", paths}), "deck.pptx");
+    json saved = paths;
+    saved["output_path"] = "new.pptx";
+    EXPECT_EQ(savedFileOf({"slide-decks/update_slide", saved}), "new.pptx");
+    EXPECT_EQ(savedFileOf({"slide-decks/build_deck", saved}), "new.pptx");
     EXPECT_TRUE(needsPersonToApprove("run_skill_tool", checked));
     EXPECT_NE(approvalSummary("run_skill_tool", checked).find("Hello"), std::string::npos);
     checked["_shown"].erase("_needs_person");

@@ -34,6 +34,9 @@ struct CardCall {
 };
 GAIA_API CardCall cardCall(const std::string& tool, const json& args);
 
+/// The file a call would save, or "" where its paths name only what it reads.
+GAIA_API std::string savedFileOf(const CardCall& call);
+
 /// The body of an approval card: what the call will do, with no tool name or JSON,
 /// and `shellNote` (see JsonEventOptions::shellNote) under a command.
 GAIA_API std::string approvalSummary(const std::string& tool, const json& args,

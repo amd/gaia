@@ -179,6 +179,7 @@ struct Run {
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
     std::string refusedBinary;   // the program, when that tool was an install
+    std::string refusedFile;     // the file, when that tool was to save one
     bool refusedNeedsPerson = false;  // no switch could have answered it
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
@@ -1342,7 +1343,7 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
-        if (tool == "file_write" || tool == "file_edit") {
+        if (tool == "file_write" || tool == "file_edit" || tool == "run_skill_tool") {
             std::lock_guard<std::mutex> lock(s.workspaceMu);
             if (!s.workspaceFolders.empty() && acceptsEdit(tool, args, s.workspaceFolders)) {
                 run->push({{"type", "status"}, {"level", "warning"},
@@ -1364,6 +1365,7 @@ private:
                 run->refusedAction = shownCall.tool;
                 run->refusedNeedsPerson = personal;
                 if (tool == "install_cli" && args.is_object()) run->refusedBinary = args.value("binary", "");
+                run->refusedFile = visible(savedFileOf(shownCall), Shown::Line);
             }
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
@@ -1484,6 +1486,11 @@ private:
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
         }
         if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
+        if (tool == "run_skill_tool") {
+            const json files = shownCall.args.value("_new_files", json::array());
+            if (!files.empty()) ev["prompt_context"]["new_files"] = files;
+            ev["args"].erase("_new_files");
+        }
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
@@ -1973,6 +1980,7 @@ private:
                      "Unattended runs, such as scheduled tasks and autonomous goals, "
                      "can't use steps that ask first, such as writing files or running commands. "
                      "Ask GAIA in a chat instead, where you can approve it.";
+            if (!run.refusedFile.empty()) answer += " Not saved: " + run.refusedFile;
         } else {
             answer = "I stopped before running '" + run.refusedAction +
                      "' because it needs your explicit approval, and this request has nobody to ask: it "

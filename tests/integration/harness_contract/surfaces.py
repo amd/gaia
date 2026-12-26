@@ -78,7 +78,8 @@ class Turn:
         return f"{self.answer}\n{self.error}"
 
 
-Decide = Callable[[Dict[str, Any]], bool]
+#: True, False, or "always".
+Decide = Callable[[Dict[str, Any]], Any]
 
 
 def write_call(harness: str, path: os.PathLike, content: str) -> Dict[str, Any]:
@@ -152,9 +153,11 @@ def ask_ui(
                 assert (
                     decide is not None
                 ), f"the agent asked and nobody answers: {event}"
+                verdict = decide(event)
                 answer = {
                     "session_id": session,
-                    "approved": decide(event),
+                    "approved": bool(verdict),
+                    "always": verdict == "always",
                     "confirm_id": event.get("confirm_id"),
                 }
                 done = world.api("POST", "/api/chat/confirm-tool", json=answer)

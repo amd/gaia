@@ -134,6 +134,7 @@ def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_t
         "skill_tool": "test-ledger/check_ledger",
         "result": {"value": "confirmed"},
         "uncertain": [],
+        "made": {},
     }
     assert Path("imported").exists()
 

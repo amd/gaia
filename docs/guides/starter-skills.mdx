@@ -287,6 +287,10 @@ slide it replaced and replaces a cover with a content slide only with
   `list_blueprints`, `outline_from_blueprint`, `deck_outline_from_markdown`,
   `update_deck_prefs`, and `export_slide_image` (a slide as a PNG, or a JPEG
   if you ask, drawn from the real slide; needs LibreOffice).
+- **Asks** — a new deck in the chat's folder is approved like any file edit, and a
+  scheduled run saves it with nobody there.
+  Changing a deck GAIA didn't make in this chat asks each time. Saving
+  preferences asks once, with **Always allow** for the rest of the chat.
 - **Configure** — nothing. Saved preferences (theme, brand colours, density,
   notes, template) apply automatically; pairs with `report-from-sources`.
 
@@ -493,7 +497,8 @@ account, through the mailbox the flagship's reading tools use.
 
 - **Demonstrates** — a tool-providing skill built on an agent's own mixin: its
   tools reach the agent's mailbox connection while they run, and its manifest
-  marks every send, draft edit and draft deletion `requires_confirmation: true`.
+  marks every send and every draft it saves, changes or deletes
+  `requires_confirmation: true`.
   The prompt shows the sending account and the exact message. Full access
   doesn't skip a send, and a run with nobody to ask refuses it.
 - **Provides** — `send-email/list_drafts`, `send-email/create_draft`,

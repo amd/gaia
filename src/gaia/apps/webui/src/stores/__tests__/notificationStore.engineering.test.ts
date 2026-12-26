@@ -8,7 +8,7 @@ import type { GaiaNotification } from '../../types/agent';
 
 vi.mock('../../services/api');
 
-const tools = ['share_engineering_context', 'append_engineering_context', 'approve_engineering_code'];
+const tools = ['share_engineering_context', 'append_engineering_context', 'approve_engineering_code', 'start_gaia_fix', 'open_engineering_app', 'revoke_engineering_context'];
 function notification(tool: string, sessionId?: string): GaiaNotification {
     return { id: 'decision', type: 'permission_request', agentId: 'session-1', sessionId, agentName: 'GAIA', title: 'Approve?', message: 'Selected scope', timestamp: 1, read: false, dismissed: false, priority: 'high', tool, confirmId: 'c-1', alwaysScope: tool };
 }

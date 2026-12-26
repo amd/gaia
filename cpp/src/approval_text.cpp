@@ -246,7 +246,7 @@ std::string promptSummary(const std::string& tool, const json& args, bool inspec
         // The skill's own text is the decision: the email as it will go out.
         if (const std::string exact = argOf(card.args, "_exact_text"); !exact.empty()) return shownBlock(exact);
         json rest = card.args;
-        for (const char* marker : {"_risk_note", "_needs_person", "_site"}) rest.erase(marker);
+        for (const char* marker : {"_risk_note", "_needs_person", "_site", "_new_files"}) rest.erase(marker);
         const std::string site = argOf(card.args, "_site");
         return "Run " + visible(card.tool, Shown::Name) + (site.empty() ? "" : " on " + visible(site, Shown::Name)) + "?\n" +
                shownBlock(dumps(rest));
@@ -356,6 +356,14 @@ CardCall cardCall(const std::string& tool, const json& args) {
     return {argOf(args, "skill") + "/" + argOf(args, "tool"), args["_shown"]};
 }
 
+std::string savedFileOf(const CardCall& call) {
+    if (call.tool == "file_write" || call.tool == "file_edit") return argOf(call.args, "path");
+    if (call.tool.find('/') == std::string::npos) return "";
+    const std::string output = argOf(call.args, "output_path");
+    const bool changesDeck = call.tool == "slide-decks/add_slide" || call.tool == "slide-decks/update_slide";
+    return output.empty() && changesDeck ? argOf(call.args, "deck_path") : output;
+}
+
 std::string approvalSummary(const std::string& tool, const json& args, const std::string& shellNote) {
     // The person reads the summary as the card's body, so the warning goes under the command.
     return promptSummary(tool, args) + (shellNote.empty() ? "" : "\n\n" + visible(shellNote, Shown::Line));
@@ -428,6 +436,8 @@ std::string grantLabel(const std::string& key) {
                                       {"notify_desktop", "desktop notifications"}}) {
         if (key.substr(0, key.find(':')) == tool) return words;
     }
+    if (key == "run_skill_tool:send-email/create_draft") return "new drafts in your mailbox";
+    if (key == "run_skill_tool:slide-decks/update_deck_prefs") return "changes to your saved deck style";
     const size_t colon = key.find(':');
     if (colon != std::string::npos) {
         const std::string scope = key.substr(colon + 1);

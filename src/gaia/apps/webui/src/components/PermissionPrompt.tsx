@@ -29,6 +29,7 @@ import {
     PROMPT_CODE_PREVIEW_LINES,
     SCOPE_COMMAND_CHARS,
     chatOnlyScope,
+    endsWithChat,
     exactCommandRef,
     formatCountdown,
     offeredScope,
@@ -407,6 +408,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const scope = offeredScope(notification);
     // Opens a folder outside the chat's own, so it ends with the chat: "Keep for every chat" isn't offered on it.
     const chatOnly = chatOnlyScope(scope);
+    const thisChatOnly = endsWithChat(scope);
     const changesFolder = notification.changesScope && alwaysScopeRef({ ...notification, alwaysScope: visibleStrict(notification.changesScope) }, shortPath);
     // Shell scopes are already the command itself, so only file and skill grants carry a label.
     // It names a file or skill the model chose, so its hidden characters show as codes.
@@ -431,6 +433,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
     const [everywhere, setEverywhere] = useState(readEverywhere);
+    const scopeEverywhere = everywhere && !thisChatOnly;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
         saveEverywhere(on);
@@ -648,11 +651,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
             {suggestAlways && !chatOnly && !expired && (
                 <p className="perm-card-hint">
                     <MarkedText
-                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(everywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
+                        text={t.compose((say) => `${say(pluralKey('prompt.repeated', repeats), { n: repeats })} ${say(scopeEverywhere ? 'prompt.alwaysHintEverywhere' : 'prompt.alwaysHint', { scope: alwaysHintScope })}`)}
                     />
                 </p>
             )}
-            {scope && !chatOnly && !expired && everywhereBox}
+            {scope && !thisChatOnly && !expired && everywhereBox}
             {changesFolder && !expired && (
                 <div className="perm-card-more">
                     <button type="button" className="perm-card-args-toggle" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore}>
@@ -686,7 +689,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                         <button
                             type="button"
                             className={`perm-btn is-lasting${suggestAlways ? ' is-suggested' : ''}`}
-                            onClick={() => answer(everywhere && !chatOnly ? 'always_everywhere' : 'always')}
+                            onClick={() => answer(scopeEverywhere ? 'always_everywhere' : 'always')}
                             disabled={busy}
                             title={scopeText}
                             data-testid="perm-always"
@@ -694,7 +697,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             <span className="perm-btn-label"><MarkedText
                                 text={chatOnly
                                     ? t(chatOnly.kind === 'new' ? 'prompt.files.allowFolder' : 'prompt.files.allowReading', { folder: markLtr(visibleStrict(shortPath(chatOnly.folder))) })
-                                    : t(everywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
+                                    : t(scopeEverywhere ? 'prompt.alwaysAllowEverywhere' : 'prompt.alwaysAllow', { scope: alwaysButtonScope })}
                             /></span>
                         </button>
                     )}

@@ -662,6 +662,20 @@ class TestConfirmEverywhereRelayed:
         assert self._answer(client, relayed).status_code == 200
         assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
 
+    def test_new_drafts_are_allowed_for_this_chat_only(self, client, relayed):
+        card = self._files_card(
+            relayed,
+            action="send-email/create_draft",
+            args=None,
+            always_scope="run_skill_tool:send-email/create_draft",
+            changes_scope=None,
+        )
+        assert card["always_scope"] == "run_skill_tool:send-email/create_draft"
+        assert self._answer(client, relayed, everywhere=True).status_code == 409
+        assert self._answer(client, relayed).status_code == 200
+        assert relayed.proxy.decisions == [("run-1", "always", "c-files")]
+        assert saved_grants.saved() == []
+
     def test_a_stale_relayed_click_saves_nothing(self, client, relayed):
         resp = client.post(
             "/api/chat/confirm-tool",

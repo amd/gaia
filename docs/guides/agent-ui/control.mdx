@@ -601,6 +601,9 @@ question then says why it stopped.
   the action, never the tool output or the agent's replies, so text planted in
   a file or a web page can't talk it into a yes. When you asked for that exact
   action, it usually runs, though a delete may still get a question.
+- **Decks and workbooks.** A starter skill's new file in the chat's folder is
+  saved like any other file. Changing a deck or workbook GAIA didn't make in
+  this chat, or that changed since, still asks.
 - **Smaller models ask more.** On a small local model such as Qwen3.5-2B,
   Auto asks about some routine commands too. It errs toward asking, never
   toward running something risky.
@@ -641,8 +644,8 @@ each action, wherever it reaches, and stops before risky ones. Workspace asks
 no model: inside the chat's folders the sandbox, not a check, keeps commands
 from writing anywhere else, and everything outside them asks as in Ask.
 
-- **File edits** in those folders run without asking, as under Accept edits in
-  the terminal UI. A file that runs code on its own (`.env`, anything under
+- **File edits** in those folders, and a starter skill's new files such as a
+  deck, run without asking, as under Accept edits in the terminal UI. A file that runs code on its own (`.env`, anything under
   `.git` or `.github`, a file in a folder on your `PATH`) still asks, and so
   does a file a loaded skill would then run.
 - **Shell commands** that start in those folders run without asking, inside a
