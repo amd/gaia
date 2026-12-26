@@ -42,8 +42,8 @@ GITHUB_RELEASE_TAG_BASE = "https://github.com/lemonade-sdk/lemonade/releases/tag
 # tests/integration/test_lemonade_embeddable_assets.py checks them against the
 # live release.
 INSTALLER_SHA256 = {
-    "v2026.51.5/lemonade.msi": "1eef0c998c83453002b2214d25d59823bc083994796776f79cccb8a4772abf1a",
-    "v2026.51.5/lemonade-server-minimal.msi": "9280aa54fc64a25f548fd387222cd1646debfe7b01f75029e0f860f84fa17e5f",
+    "v2026.52.0/lemonade.msi": "1a608a3778b03de75dd4dac3872c513df212684bd2559a112d411219a6f43e95",
+    "v2026.52.0/lemonade-server-minimal.msi": "3a968d2a817f17bf297a1365b1b7f959c4ba9d6a29eca77674e27a2395805e46",
 }
 
 #: The oldest Lemonade release GAIA can remove when it upgrades a PC. Older
@@ -130,6 +130,8 @@ LEGACY_MSI_SHA256 = {
     "v2026.50.7/lemonade.msi": "f9c1db897e683ac83cc23764762a33538819fdb120d3c7667bb9612f7e032c1b",
     "v2026.50.10/lemonade.msi": "c87504de80beec45337ac98c0fda5620f91ab487a97fb625d4c10771449b94b5",
     "v2026.50.10/lemonade-server-minimal.msi": "1e976521d4ca91144ae511626f3659c6945df9799890180682b76c56bde78699",
+    "v2026.51.5/lemonade.msi": "1eef0c998c83453002b2214d25d59823bc083994796776f79cccb8a4772abf1a",
+    "v2026.51.5/lemonade-server-minimal.msi": "9280aa54fc64a25f548fd387222cd1646debfe7b01f75029e0f860f84fa17e5f",
 }
 
 # platform.machine() varies by OS/libc for the same hardware.
