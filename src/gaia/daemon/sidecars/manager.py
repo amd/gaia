@@ -34,7 +34,6 @@ from __future__ import annotations
 import atexit
 import os
 import secrets
-import socket
 import stat
 import subprocess
 import sys
@@ -65,6 +64,7 @@ from gaia.daemon.sidecars.errors import (
 from gaia.daemon.sidecars.spec import AgentSidecarSpec
 from gaia.harnesses import HarnessUnavailableError, require_runnable
 from gaia.logger import get_logger
+from gaia.ports import find_free_port
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -87,17 +87,6 @@ _READINESS_TIMEOUT = 2.0
 # Shutdown-time survivor probe budget: short, because it runs on the stop path
 # after a kill and only has to tell "port still served" from "port dead".
 _PROBE_TIMEOUT = 1.5
-
-
-def find_free_port(host: str = _HOST) -> int:
-    """Bind to port 0 to get an OS-assigned free port. Never the daemon's reserved port."""
-    for _ in range(50):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind((host, 0))
-            port = s.getsockname()[1]
-        if port != RESERVED_PORT:
-            return port
-    raise SidecarSpawnError("could not find a free ephemeral port for the sidecar")
 
 
 def _version_tuple(version: str) -> tuple:

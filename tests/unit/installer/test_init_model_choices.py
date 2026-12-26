@@ -625,8 +625,7 @@ def test_the_chat_model_line_counts_the_memory_kept_for_other_apps(monkeypatch):
     )
 
 
-def test_an_8gb_laptop_hears_the_2b_is_the_smallest_and_shares_memory(monkeypatch):
-    """With nothing left for models, the line must not read as "it doesn't fit"."""
+def test_an_8gb_laptop_hears_the_risk_and_cloud_option(monkeypatch):
     from gaia.installer import init_command
     from gaia.llm.model_fit import MachineCapacity
 
@@ -645,11 +644,10 @@ def test_an_8gb_laptop_hears_the_2b_is_the_smallest_and_shares_memory(monkeypatc
     said = []
     monkeypatch.setattr(cmd, "_print", lambda text, *a, **k: said.append(text))
     cmd._chat_model(object())
-    assert said[0] == (
-        f"   Chat model: {TINY_DEFAULT_MODEL_NAME}, the smallest model GAIA offers. "
-        "It shares memory with your other apps: this PC has 0 GB for models "
-        "once 10 GB is kept for other apps (AMD iGPU)"
-    )
+    assert TINY_DEFAULT_MODEL_NAME in said[0]
+    assert "0 GB for models" in said[0]
+    assert "may slow down" in said[0]
+    assert "cloud model" in said[0]
 
 
 def _laptop16(monkeypatch):
@@ -1254,6 +1252,40 @@ def test_server_only_still_saves_the_model_choice(clean_pc, monkeypatch, home):
     assert _gaia_init(monkeypatch, *flags) == 0
     assert fake.pulls == []
     assert _config(home)["default_model"] == TINY_DEFAULT_MODEL_NAME
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_only_an_installed_skipped_embedder_counts_in_init(
+    lemonade, home, monkeypatch, installed
+):
+    from gaia.installer.init_command import _floor_without_room, resolve_init_chat_model
+
+    fake = lemonade(vram_gb=2, downloaded=[EMBEDDER] if installed else [])
+    info = fake.get_system_info()
+    info["Physical Memory"] = "16 GB"
+    info["OS Version"] = "Windows 11 Pro"
+    info["devices"]["amd_igpu"]["virtual_mem_gb"] = 7
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: info)
+    _saved(home, harness_mode="full", skipped_models=[DEFAULT_EMBEDDING_MODEL])
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert _floor_without_room(fake, choice) is installed
+
+
+def test_plan_warns_about_a_tight_pick_before_any_download(
+    lemonade, monkeypatch, capsys
+):
+    fake = lemonade(vram_gb=2)
+    info = fake.get_system_info()
+    info["Physical Memory"] = "12 GB"
+    info["OS Version"] = "Windows 11 Pro"
+    info["devices"]["amd_igpu"]["virtual_mem_gb"] = 5
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: info)
+    assert _gaia_init(monkeypatch, "--plan") == 0
+    plan = capsys.readouterr().out
+    assert TINY_DEFAULT_MODEL_NAME in plan
+    assert "Leaves your other apps little memory" in plan
+    assert "gaia init --skip-models" in plan and "cloud model" in plan
+    assert not fake.pulls
 
 
 def test_plan_with_use_model_names_the_command_that_starts_the_server(

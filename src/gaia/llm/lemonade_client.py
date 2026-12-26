@@ -53,6 +53,7 @@ from gaia.harness_modes import (
     COMPACT_LLAMACPP_ARGS,
     vision_original,
 )
+from gaia.home import default_gaia_home
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
@@ -374,7 +375,7 @@ def _embedded_lemonade_state_path() -> Optional[Path]:
     ``gaia.logger._home_log_file`` for the same guard).
     """
     try:
-        return Path.home() / ".gaia" / "lemonade" / "state.json"
+        return default_gaia_home() / "lemonade" / "state.json"
     except RuntimeError:
         return None
 
@@ -2369,21 +2370,59 @@ def co_resident_reserve_gb(_capacity) -> float:
     return total
 
 
-def kv_cache_for(requirement: "ModelRequirement", capacity) -> float:
-    """KV cache, in GB, at the window *requirement*'s model loads with here,
-    plus what its engine holds beyond that (``engine_extra_gb``).
+# Peak private memory through 200 turns on a Radeon 8060S, Vulkan. The
+# 64K, three-slot Qwen3.5 2B vision server and its search server were
+# measured separately. Neither number includes the rest of the app.
+TINY_VISION_PEAK_MIB = 5674
+EMBEDDING_GEMMA_MIB = 795
 
-    What the fit check charges, so a model is judged at the window it gets.
+
+def kv_cache_for(
+    requirement: "ModelRequirement",
+    capacity,
+    *,
+    size_gb: Optional[float] = None,
+    embedder_available: bool = True,
+) -> float:
+    """Memory beyond the weights and standard buffers for the fit check.
+
+    Includes the KV cache at the chosen window and any extra runtime memory.
+    *size_gb* is the weight size being judged when it came from the server.
+    Setup knows when the embedder is neither installed nor selected. Without
+    that evidence leave room for it whenever document search is enabled.
     """
-    from gaia.llm.model_fit import kv_cache_gb
+    from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
 
-    return (
-        kv_cache_gb(
-            requirement.kv_bytes_per_token,
-            context_for_capacity(requirement, capacity),
-        )
+    window = context_for_capacity(requirement, capacity)
+    extra = (
+        kv_cache_gb(requirement.kv_bytes_per_token, window)
         + requirement.engine_extra_gb
     )
+    if (
+        requirement.model_id != TINY_DEFAULT_MODEL_NAME
+        or capacity.memory_source != "AMD iGPU"
+        or not capacity.installed_ram_gb
+    ):
+        return extra
+
+    from gaia import harness_modes
+    from gaia.config import GaiaConfig
+
+    cfg = GaiaConfig.load()
+    setup = harness_modes.resolve(
+        cfg.harness_mode,
+        cfg.harness_parts,
+        ram_gb=capacity.installed_ram_gb,
+        chat_model=requirement.model_id,
+    )
+    if setup.on("full_model_server") and setup.on("image_reading"):
+        # The high-water mark already includes the weights, projector and KV.
+        base = required_memory_gb(size_gb or requirement.size_gb)
+        extra = max(extra, TINY_VISION_PEAK_MIB / 1024 - base)
+    if embedder_available and setup.needs_embedder("gaiacpp"):
+        # The context calculation leaves room for search but does not charge it.
+        extra += EMBEDDING_GEMMA_MIB / 1024
+    return extra
 
 
 def context_for_capacity(requirement: "ModelRequirement", capacity) -> int:
@@ -4248,7 +4287,12 @@ def _engine_unavailable_for(client, requirement) -> Optional[str]:
 
 
 def ladder_verdict(
-    client, model_id: str, capacity, judge_free_memory: bool = True
+    client,
+    model_id: str,
+    capacity,
+    judge_free_memory: bool = True,
+    *,
+    embedder_available: bool = True,
 ) -> Tuple[Optional[bool], Optional[str]]:
     """Whether ladder model *model_id* may be the default on *capacity*.
 
@@ -4284,11 +4328,12 @@ def ladder_verdict(
     judged = with_app_headroom(capacity)
     if not above:
         judged = replace(judged, disk_free_gb=None)
-    verdict = check_fit(size, judged, kv_cache_for(mr, judged))
+    kv = kv_cache_for(mr, judged, embedder_available=embedder_available)
+    verdict = check_fit(size, judged, kv)
     if not verdict.fits and judged.disk_free_gb is not None and client is not None:
         # A model already on disk needs no room to download.
         no_disk = replace(judged, disk_free_gb=None)
-        no_disk_verdict = check_fit(size, no_disk, kv_cache_for(mr, no_disk))
+        no_disk_verdict = check_fit(size, no_disk, kv)
         if no_disk_verdict.fits and client.check_model_available(model_id):
             judged, verdict = no_disk, no_disk_verdict
     if not verdict.fits:
@@ -4904,7 +4949,7 @@ def streams_ok(model_id: Optional[str]) -> bool:
     return model_id not in _CLOUD_NON_STREAMING
 
 
-def _remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
+def remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
     """Record a cloud model's 404 in ``gateway.json``, or clear it on success.
 
     A bookkeeping failure must not replace the call's own outcome, so it is
@@ -8373,11 +8418,11 @@ class LemonadeClient:
                 except (CloudKeyError, GatewayError, requests.RequestException) as e:
                     if isinstance(e, CloudDisabledError):
                         raise
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from e
                 if not found:
                     # The 404 was Lemonade's own; it says nothing about the model.
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from error
                 self.log.warning(
                     f"GAIA's Lemonade Server had found no {provider} models; it "
@@ -8627,7 +8672,7 @@ class LemonadeClient:
                     f"Approximate response length: {token_count} characters"
                 )
             if self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
             return result
 
@@ -9105,7 +9150,7 @@ class LemonadeClient:
                 f"Completed streaming chat completion. Generated {tokens_generated} tokens."
             )
             if tokens_generated and self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
         except ModelOutputCorruptedError:
             raise
@@ -10247,7 +10292,7 @@ class LemonadeClient:
                 "another level, or to off, in ~/.gaia/config.json."
             )
         if isinstance(error, CloudModelUnavailableError):
-            _remember_cloud_availability(model, ok=False)
+            remember_cloud_availability(model, ok=False)
         error.http_status = status
         return error
 

@@ -18,6 +18,7 @@
 import { useChatStore } from '../stores/chatStore';
 import { useTerminalStore } from '../stores/terminalStore';
 import type { AgentTerminalEvent, AgentTerminalRun } from '../types/agent';
+import { takeOutput } from './earlyOutput';
 import { createSession, focusTab, setStatus, type Session } from './terminalSessions';
 
 interface ChatTab {
@@ -60,7 +61,7 @@ function show(entry: ChatTab, id: string, display: string, startedAt: number) {
     session.onUserInput = undefined;
     entry.current = { id, startedAt };
     // The command as GAIA wrote it, dimmed. Only this tab shows it; GAIA's own capture never includes it.
-    session.term.write(`\r\n\x1b[2m$ ${printable(display)}\x1b[0m\r\n`);
+    session.term.write(`\r\n\x1b[2m$ ${printable(display)}\x1b[0m\r\n${takeOutput(id)}`);
     useTerminalStore.getState().patchTab(session.key, { command: printable(display) });
     setStatus(session.key, { kind: 'running' });
 }
@@ -116,6 +117,7 @@ export function restore(runs: AgentTerminalRun[]) {
         useTerminalStore.getState().patchTab(session.key, { command: printable(run.display) });
         if (run.running) {
             session.id = run.id;
+            session.term.write(takeOutput(run.id));
             entry.current = { id: run.id, startedAt: Date.now() };
             setStatus(session.key, { kind: 'running' });
         } else {

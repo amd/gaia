@@ -491,6 +491,16 @@ export interface SetupScene {
     reach: (page: Page) => Promise<void>;
 }
 
+// The smallest model fits in the raw pool but leaves less room than setup reserves for other apps.
+const LOW_MEMORY_PC = {
+    hardware: { ...HARDWARE, ram_gb: 12 },
+    plan: {
+        ...PLAN_SMALL_PC, capacity_gb: 2.1, memory_gb: 2, left_for_apps_gb: 8.5,
+        system: { ...PLAN.system, physical_memory: '12.00 GB' },
+        catalog: [{ ...QWEN_2B, tight: true, need_gb: 4.2, capacity_gb: 7.5 }, { ...EMBED, capacity_gb: 7.5 }],
+    },
+};
+
 /** Every setup screen, in its running, failed and long-content states. */
 export const SETUP_SCENES: SetupScene[] = [
     {
@@ -591,6 +601,25 @@ export const SETUP_SCENES: SetupScene[] = [
             await toPlan(page);
             // Private up front; evaluated, small PC and fits behind More about this.
             await expect(page.locator('.setup-where-card').first().locator('.setup-card-lines p, .setup-reasons li')).toHaveCount(4);
+        },
+    },
+    {
+        name: 'plan-low-memory',
+        answers: LOW_MEMORY_PC,
+        reach: async (page) => {
+            await toPlan(page);
+            await expect(hero(page).locator('.setup-card-lines [role="note"]')).toBeVisible();
+        },
+    },
+    {
+        name: 'plan-low-memory-confirm',
+        answers: LOW_MEMORY_PC,
+        reach: async (page) => {
+            await toPlan(page);
+            await page.locator('.setup-footer .btn-primary').click();
+            const dialog = page.getByRole('alertdialog');
+            await expect(dialog).toBeVisible();
+            await expect(dialog).toContainText('Qwen3.5 2B');
         },
     },
     {
@@ -717,7 +746,14 @@ export const SETUP_SCENES: SetupScene[] = [
             await toModels(page);
             // A model too big for this PC is not offered; untested ones wait behind a closed disclosure.
             await expect(page.locator('.mc-job .mc-name', { hasText: 'Qwen3.6' })).toHaveCount(0);
-            await expect(page.locator('.mc-job details.mc-more')).not.toHaveAttribute('open');
+            const chat = page.locator('.mc-job').first();
+            await expect(chat.locator('.mc-pill')).toHaveCount(1);
+            await expect(page.locator('.mc-row:has(.mc-pill) .is-verified')).toHaveCount(0);
+            await expect(chat.locator('details.mc-more')).not.toHaveAttribute('open');
+            await expect(chat.locator('.mc-more + .experimental-backends')).toBeVisible();
+            const chatBox = await chat.boundingBox();
+            const deviceBox = await page.locator('.setup-backend').boundingBox();
+            expect(deviceBox!.y).toBeGreaterThanOrEqual(chatBox!.y + chatBox!.height);
             await expect(page.locator('.mc-chip.is-untested')).toBeHidden();
             await expect(page.locator('.mc-row.is-off')).toBeVisible();
             await expect(page.getByRole('checkbox', { name: /Keep trying if the connection drops|واصل المحاولة/ })).toBeChecked();

@@ -227,6 +227,7 @@ func (m Model) modelsKey(k string) (Model, tea.Cmd) {
 			chat = *m.plan.RecommendedModel
 		}
 		m.sel.resetToRecommended(chat)
+		m.ackedFit = map[string]bool{}
 		m.showVision = false
 		m.ackedDisk = false
 	case "c":
@@ -287,6 +288,7 @@ func (m Model) chooseItem(it item) Model {
 		m.note = it.row.name + " is on this PC and setup no longer downloads it, so there is nothing to untick. /models can remove it (x)."
 	}
 	m.ackedDisk = false
+	m.ackedFit = map[string]bool{}
 	m.clampFocus()
 	return m
 }
@@ -310,6 +312,7 @@ func (m Model) pickKey(k string) (Model, tea.Cmd) {
 		}
 	case "enter", " ", "space":
 		if m.pick < len(cands) {
+			m.ackedFit = map[string]bool{}
 			if m.radio() {
 				m.sel.pickChat(cands[m.pick].id)
 			} else {

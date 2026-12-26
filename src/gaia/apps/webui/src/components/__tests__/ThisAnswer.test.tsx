@@ -1,17 +1,14 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** "This answer" in the session panel: sources, files, and where the turn's data went (#5222). */
+/** "This answer" in the session panel: sources and where the turn's data went (#5222). */
 
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FILE_RECHECK_MS, ThisAnswer, liveDataFailed } from '../SideRail';
+import { render, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ThisAnswer, liveDataFailed } from '../SideRail';
 import type { Message, TurnSummary } from '../../types';
-import * as api from '../../services/api';
 
 vi.mock('../../services/api');
-
-const mockedApi = vi.mocked(api);
 
 const LOCAL_MODEL = { remote: false, provider: 'lemonade', provider_name: 'Lemonade on this machine', name: 'Gemma-4-E4B-it-GGUF' };
 const CLOUD_MODEL = { remote: true, provider: 'fireworks', provider_name: 'Fireworks AI', name: 'glm-5p3-flash' };
@@ -42,21 +39,12 @@ function rail() {
 }
 
 function Host(props: Parameters<typeof ThisAnswer>[0]) {
-    return <div data-testid="host"><ThisAnswer sessionId="session-1" {...props} /></div>;
+    return <div data-testid="host"><ThisAnswer {...props} /></div>;
 }
 
 beforeEach(() => {
     vi.clearAllMocks();
     window.localStorage.clear();
-    mockedApi.openFileInApp.mockResolvedValue({ status: 'ok', path: '' });
-    mockedApi.openFileOrFolder.mockResolvedValue({ status: 'ok', path: '' });
-    mockedApi.getFileStatus.mockImplementation(async (paths) => ({
-        files: paths.map((path) => ({ path, exists: true, mtime: 100 })),
-    }));
-});
-
-afterEach(() => {
-    vi.useRealTimers();
 });
 
 const USER_FOLLOW_UP: Message = { id: 9, session_id: 's', role: 'user', content: 'next', created_at: '', rag_sources: null };
@@ -91,38 +79,6 @@ describe('ThisAnswer', () => {
     it("hides a previous answer's data when the latest message has no answer yet", () => {
         render(<Host messages={[...turn(summary()), USER_FOLLOW_UP]} />);
         expect(rail()).toBeEmptyDOMElement();
-    });
-
-    it('shows a file an Undo removed as gone, with nothing to open', async () => {
-        vi.useFakeTimers();
-        render(<Host messages={turn(summary({
-            files: [{ path: 'C:/out/report.md', name: 'report.md', openable: true, mtime: 100 }],
-        }))} />);
-        await act(async () => { await Promise.resolve(); });
-        expect(screen.getByRole('button', { name: 'Open' })).toBeInTheDocument();
-
-        mockedApi.getFileStatus.mockResolvedValue({ files: [{ path: 'C:/out/report.md', exists: false }] });
-        await act(async () => { vi.advanceTimersByTime(FILE_RECHECK_MS); await Promise.resolve(); });
-        expect(screen.getByText('No longer on disk')).toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: /Show in folder/ })).not.toBeInTheDocument();
-    });
-
-    it('marks a file restored or edited after the turn as changed', async () => {
-        mockedApi.getFileStatus.mockResolvedValue({ files: [{ path: 'C:/out/data.csv', exists: true, mtime: 250 }] });
-        render(<Host messages={turn(summary({
-            files: [{ path: 'C:/out/data.csv', name: 'data.csv', openable: true, mtime: 100 }],
-        }))} />);
-        expect(await screen.findByText('Changed since this turn')).toBeInTheDocument();
-        expect(mockedApi.getFileStatus).toHaveBeenCalledWith(['C:/out/data.csv']);
-    });
-
-    it('says so when the files cannot be re-checked', async () => {
-        mockedApi.getFileStatus.mockRejectedValue(new Error('server down'));
-        render(<Host messages={turn(summary({
-            files: [{ path: 'C:/out/a.md', name: 'a.md', openable: true, mtime: 1 }],
-        }))} />);
-        expect(await screen.findByText(/Couldn't check whether these files changed: server down/)).toBeInTheDocument();
     });
 
     it('lists the pages a web-research answer used, as links', () => {
@@ -214,30 +170,6 @@ describe('ThisAnswer', () => {
         expect(screen.getByText('Not reported for this answer')).toBeInTheDocument();
     });
 
-    it('opens a written file or shows it in its folder', async () => {
-        render(<Host messages={turn(summary({
-            files: [
-                { path: 'C:/out/recommendation.md', name: 'recommendation.md', openable: true },
-                { path: 'C:/out/build.py', name: 'build.py', openable: false },
-            ],
-        }))} />);
-        const [md, py] = screen.getAllByRole('listitem');
-        await act(async () => { fireEvent.click(within(md).getByRole('button', { name: 'Open' })); });
-        expect(mockedApi.openFileInApp).toHaveBeenCalledWith('C:/out/recommendation.md', 'session-1');
-        expect(within(py).queryByRole('button', { name: 'Open' })).not.toBeInTheDocument();
-        await act(async () => { fireEvent.click(within(py).getByRole('button', { name: /Show in folder/ })); });
-        expect(mockedApi.openFileOrFolder).toHaveBeenCalledWith('C:/out/build.py', true, 'session-1');
-    });
-
-    it('says so when a file cannot be opened', async () => {
-        mockedApi.openFileInApp.mockRejectedValue(new Error('Path not found'));
-        render(<Host messages={turn(summary({
-            files: [{ path: 'C:/out/gone.md', name: 'gone.md', openable: true }],
-        }))} />);
-        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open' })); });
-        expect(screen.getByRole('alert')).toHaveTextContent("Couldn't open gone.md: Path not found");
-    });
-
     it("labels the answer \"couldn't get live data\" only when every live-data tool failed", () => {
         const failed = summary({ live_data: { attempted: 2, failed: 2 } });
         expect(liveDataFailed(failed)).toBe(true);
@@ -255,18 +187,12 @@ describe('ThisAnswer', () => {
 });
 
 describe('ThisAnswer marks hidden characters in names', () => {
-    it('shows a right-to-left override in a file or document name as a code', async () => {
+    it('shows a right-to-left override in a source name as a code', () => {
         render(<Host messages={turn(summary({
-            files: [{ path: 'C:/out/invoice\u202Etxt.md', name: 'invoice\u202Etxt.md', openable: true, mtime: 100 }],
             documents: [{ name: 'plan\u202Efdp.md', path: 'C:/u/plan\u202Efdp.md', pages: [], passages: 1 }],
         }))} />);
-        await act(async () => { await Promise.resolve(); });
-        const names = [...rail().querySelectorAll('.side-rail-name')];
-        expect(names.map((n) => n.textContent)).toEqual(['plan[U+202E]fdp.md', 'invoice[U+202E]txt.md']);
-        expect(names.map((n) => n.getAttribute('title'))).toEqual(['plan[U+202E]fdp.md', 'C:/out/invoice[U+202E]txt.md']);
+        const name = screen.getByText('plan[U+202E]fdp.md');
+        expect(name).toHaveAttribute('title', 'plan[U+202E]fdp.md');
         expect(rail().textContent).not.toContain('\u202E');
-
-        fireEvent.click(screen.getByRole('button', { name: 'Open' }));
-        expect(mockedApi.openFileInApp).toHaveBeenCalledWith('C:/out/invoice\u202Etxt.md', 'session-1');
     });
 });

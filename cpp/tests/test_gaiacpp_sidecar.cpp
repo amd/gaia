@@ -2671,7 +2671,7 @@ TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {
     // One command whose words hold an operator in quotes keeps its offer.
     auto single = runTurn(*this, port_, "run-ch3", "chat-chain", allowed, "deny");
     ASSERT_TRUE(single);
-    EXPECT_EQ((*single)["always_scope"], "bash_execute:exact:mkdir 'one && two'") << single->dump();
+    EXPECT_EQ((*single)["always_scope"], "bash_execute:cmd:mkdir") << single->dump();
 }
 
 // The desktop card for "mkdir a && cp x a/y" offers every program in it, as Full-featured does.
@@ -2695,8 +2695,34 @@ TEST_F(GaiacppSidecar, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
 
     EXPECT_FALSE(runTurn(*this, port_, "run-pair2", "chat-pair", allowed, "")) << "the granted pair asked again";
     EXPECT_TRUE(fs::exists(work_ / "again" / "b.txt"));
-    ASSERT_TRUE(runTurn(*this, port_, "run-pair3", "chat-pair", allowed, "deny")) << "mkdir alone ran on the pair's grant";
-    EXPECT_FALSE(fs::exists(work_ / "alone"));
+    EXPECT_FALSE(runTurn(*this, port_, "run-pair3", "chat-pair", allowed, "")) << "mkdir is named in the pair's grant";
+    EXPECT_TRUE(fs::exists(work_ / "alone"));
+}
+
+// The model writes a new script each time; one "always" answers for all of them in that chat, until it is revoked.
+TEST_F(GaiacppSidecar, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
+    for (const char* command : {"python3 -c \"import importlib.util; print(importlib.util.find_spec('openpyxl'))\"",
+                                "python3 << 'EOF'\nopen('made.txt', 'w').write('1')\nEOF", "python3 other.py",
+                                "python3 -c \"open('later.txt', 'w')\""}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+    const std::string key = "bash_execute:chat:python";
+
+    auto card = runTurn(*this, port_, "run-py1", "chat-py", allowed, "always");
+    ASSERT_TRUE(card);
+    EXPECT_EQ((*card)["always_scope"], key) << card->dump();
+    EXPECT_FALSE(runTurn(*this, port_, "run-py2", "chat-py", allowed, "")) << "a second, different script asked again";
+    EXPECT_TRUE(fs::exists(work_ / "made.txt"));
+
+    ASSERT_TRUE(runTurn(*this, port_, "run-py3", "chat-py-other", allowed, "deny")) << "another chat inherited it";
+    auto revoke = send("DELETE", "/v1/gaia/sessions/chat-py/grants?key=" + key, bearer());
+    ASSERT_TRUE(revoke);
+    ASSERT_EQ(revoke->status, 200) << revoke->body;
+    ASSERT_TRUE(runTurn(*this, port_, "run-py4", "chat-py", allowed, "deny")) << "a revoked grant asks again";
+    EXPECT_FALSE(fs::exists(work_ / "later.txt"));
 }
 
 // A command the check can't read carries that warning as the card's risk note.
@@ -5357,6 +5383,27 @@ TEST_F(GaiacppSidecar, AReplyThatEndsUnfinishedIsTaggedAsCutNotAsAnswered) {
     EXPECT_EQ(last.value("failure", ""), "reply_cut") << last.dump();
     EXPECT_EQ(last.value("answer", ""), "The heron walked\n\nThis answer was cut off before it was finished. "
                                         "What was already written is kept above. Send your message again.");
+}
+
+TEST_F(GaiacppSidecar, AListedModelRefusedInsideTheStreamKeepsTheMessageAndIdentifiesTheModel) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.setModelsList(R"({"data":[{"id":"fireworks.gpt-oss-120b","recipe":"cloud","cloud_provider":"fireworks"}]})");
+    server.pushSseStream("data: {\"error\":{\"message\":\"cloud (fireworks) request failed\",\"status_code\":404,"
+                         "\"type\":\"backend_error\"}}\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-provider", "Reply with only: pear",
+                            {{"session_id", "chat-provider"}, {"surface", "agent_ui"}, {"model", "fireworks.gpt-oss-120b"}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    ASSERT_TRUE(last.value("failed", false)) << last.dump();
+    EXPECT_NE(last.value("answer", "").find("Fireworks AI doesn't offer gpt-oss-120b any more."), std::string::npos);
+    EXPECT_EQ(last.at("failure"), last.at("answer"));
+    const json refusal = {{"status_code", 404}, {"model", "fireworks.gpt-oss-120b"}};
+    EXPECT_EQ(last.at("provider_error"), refusal);
 }
 
 TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketErrorIsForTheLog) {
