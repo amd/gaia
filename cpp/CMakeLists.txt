@@ -324,6 +324,7 @@ add_library(gaia_core
     src/file_change_scope.cpp
     src/file_changes.cpp
     src/file_tools.cpp
+    src/disk_usage.cpp
     src/ignore.cpp
     src/git_tools.cpp
     src/session.cpp

@@ -50,4 +50,15 @@ inline size_t utf8SequenceLength(const std::string& s, size_t i) {
     return len;
 }
 
+/// @p s with every byte that isn't part of a well-formed character shown as U+FFFD.
+inline std::string cleanUtf8(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size();) {
+        const size_t length = utf8SequenceLength(s, i);
+        out += length ? s.substr(i, length) : "\xEF\xBF\xBD";
+        i += length ? length : 1;
+    }
+    return out;
+}
+
 }  // namespace gaia

@@ -274,6 +274,11 @@ def native_result_summary(tool: str, data: Any) -> Optional[str]:
         total = data.get("total")
         found = total if isinstance(total, int) else len(data["matches"])
         return f"Found {_count(found, 'match', 'matches')}"
+    if tool == "file_search" and "largest_folders" in data:
+        so_far = " so far" if data.get("incomplete") else ""
+        return (
+            f"Added up {_count(data['files'], 'file', 'files')}: {data['size']}{so_far}"
+        )
     if tool == "bash_execute" and "exit_code" in data:
         return _shell_summary(data)
     if tool == "web_fetch" and isinstance(data.get("total_chars"), int):

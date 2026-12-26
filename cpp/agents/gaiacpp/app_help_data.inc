@@ -1671,6 +1671,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 Find anything on your PC \342\200\272 See what is filling your disk",
+     "> *\"What's using the most space on this PC\?\"*\n"
+         "\n"
+         "GAIA adds up the largest folders and files in one step that takes at most about 20 seconds. It only reads names and sizes: it opens, moves and deletes nothing, and never downloads a file kept in the cloud. If the drive is outside the folders this chat may use, it asks you once first. On a very full drive the time can run out; GAIA then says which folders it didn't finish, and you can ask about one of those.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 The folder GAIA works in",
      "A new chat names the project folder GAIA works in, in the message box, when you started it from one. Choose **Add a folder** in the **+** menu to give the chat another folder it may read and write.",
      "",

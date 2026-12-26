@@ -20,6 +20,15 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 using namespace gaia;
 
@@ -1301,7 +1310,7 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     ToolInfo info = FileIOTools::fileSearch();
     EXPECT_EQ(info.name, "file_search");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 4u);
+    EXPECT_EQ(info.parameters.size(), 5u);
     EXPECT_EQ(info.parameters[0].name, "pattern");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "path");
@@ -1974,6 +1983,167 @@ TEST_F(FileToolsTest, FileSearch_DoesNotWalkIntoAFolderLinkOutOrBackIn) {
     fs::remove(back, ec);
     fs::remove_all(outside, ec);
 }
+
+namespace {
+json largestIn(const fs::path& dir, const std::string& pattern = "*") {
+    return FileIOTools::fileSearch().callback({{"pattern", pattern}, {"path", dir.u8string()}, {"largest", true}});
+}
+
+// The names of a result's rows, largest first.
+std::vector<std::string> rowNames(const json& rows) {
+    std::vector<std::string> names;
+    for (const auto& row : rows) names.push_back(fs::u8path(row["path"].get<std::string>()).filename().u8string());
+    return names;
+}
+}  // namespace
+
+TEST_F(FileToolsTest, Largest_AddsUpEveryFolderIgnoredOnesIncluded) {
+    writeFile(".gitignore", "node_modules/\n");
+    writeFile("app/node_modules/dep/big.bin", std::string(3000000, 'x'));
+    writeFile("app/src/main.cpp", std::string(500000, 'x'));
+    writeFile("app/src/deep/more.cpp", std::string(400000, 'x'));
+    std::ofstream(tempDir_ / fs::u8path("\xE5\x86\x99\xE7\x9C\x9F.mp4"), std::ios::binary) << std::string(2000000, 'x');
+
+    const json all = largestIn(tempDir_);
+    ASSERT_FALSE(all.contains("error")) << all.dump();
+    EXPECT_EQ(all["files"], 5) << all.dump();
+    EXPECT_FALSE(all.contains("incomplete")) << all.dump();
+    EXPECT_EQ(rowNames(all["largest_files"]),
+              (std::vector<std::string>{"big.bin", "\xE5\x86\x99\xE7\x9C\x9F.mp4", "main.cpp", "more.cpp", ".gitignore"}));
+    // node_modules is all "dep", so only "dep" is listed.
+    EXPECT_EQ(rowNames(all["largest_folders"]), (std::vector<std::string>{"app", "dep", "src", "deep"})) << all.dump();
+    EXPECT_EQ(all["largest_folders"][0]["size"], "3.72 MB") << "a folder counts what is below it";
+    EXPECT_EQ(toolResultPreview("file_search", all).rfind("Added up 5 files: ", 0), 0u);
+
+    const json videos = largestIn(tempDir_, "**/*.mp4");
+    EXPECT_EQ(videos["files"], 1) << videos.dump();
+    EXPECT_TRUE(largestIn(tempDir_, "app/*.cpp").contains("error")) << "a folder in the pattern would be ignored silently";
+}
+
+TEST_F(FileToolsTest, Largest_NeverFollowsAFolderLinkOutOrBackIn) {
+    const fs::path outside = fs::temp_directory_path() / testsupport::perProcess("gaia_file_tools_far");
+    std::error_code ec;
+    fs::create_directories(outside);
+    std::ofstream(outside / "beyond.bin", std::ios::binary) << std::string(900000, 'x');
+    writeFile("sub/inside.bin", std::string(1000, 'x'));
+    const fs::path out = tempDir_ / "sub" / "far", back = tempDir_ / "sub" / "circular";
+    for (const auto& [link, target] : {std::pair{out, outside}, std::pair{back, tempDir_}}) {
+#ifdef _WIN32
+        const std::string make = "cmd /c mklink /J \"" + link.string() + "\" \"" + target.string() + "\" >nul";
+        ASSERT_EQ(std::system(make.c_str()), 0) << make;
+#else
+        fs::create_directory_symlink(target, link, ec);
+        ASSERT_FALSE(ec) << ec.message();
+#endif
+    }
+    const json found = largestIn(tempDir_);
+    EXPECT_EQ(found["files"], 1) << found.dump();
+    EXPECT_EQ(rowNames(found["largest_files"]), std::vector<std::string>{"inside.bin"}) << found.dump();
+    EXPECT_FALSE(found.contains("incomplete")) << found.dump();
+    fs::remove(out, ec);
+    fs::remove(back, ec);
+    fs::remove_all(outside, ec);
+}
+
+TEST_F(FileToolsTest, Largest_ReadsFoldersPastTheUsualPathLength) {
+#ifdef _WIN32
+    const fs::path top = L"\\\\?\\" + fs::canonical(tempDir_).make_preferred().wstring();
+#else
+    const fs::path top = tempDir_;
+#endif
+    // One at a time: MinGW's create_directories and remove_all misread a \\?\ path.
+    std::vector<fs::path> made = {top / "nested"};
+    for (int i = 0; i < 60; ++i) made.push_back(made.back() / ("folder" + std::to_string(i)));
+    for (const auto& dir : made) ASSERT_TRUE(fs::create_directory(dir));
+    std::ofstream(made.back() / "bottom.bin", std::ios::binary) << std::string(5000, 'x');
+    const json found = largestIn(tempDir_);
+    EXPECT_EQ(found["files"], 1) << found.dump();
+    ASSERT_EQ(rowNames(found["largest_folders"]), std::vector<std::string>{"folder59"}) << found.dump();
+    EXPECT_EQ(found["largest_folders"][0]["path"].get<std::string>().find("\\\\?"), std::string::npos) << found.dump();
+    fs::remove(made.back() / "bottom.bin");
+    for (auto dir = made.rbegin(); dir != made.rend(); ++dir) fs::remove(*dir);
+}
+
+TEST_F(FileToolsTest, Largest_AFolderItCannotOpenIsNamedNotSkippedSilently) {
+    writeFile("open.txt", "x");
+    writeFile("locked/hidden.txt", "x");
+    const fs::path locked = tempDir_ / "locked";
+#ifdef _WIN32
+    const std::string acl = "icacls \"" + locked.string() + "\" ";
+    ASSERT_EQ(std::system((acl + "/deny *S-1-1-0:(RD) >nul").c_str()), 0);
+#else
+    if (geteuid() == 0) GTEST_SKIP() << "root opens every folder";
+    fs::permissions(locked, fs::perms::none);
+#endif
+    const json found = largestIn(tempDir_);
+#ifdef _WIN32
+    ASSERT_EQ(std::system((acl + "/remove:d *S-1-1-0 >nul").c_str()), 0);
+#else
+    fs::permissions(locked, fs::perms::owner_all);
+#endif
+    EXPECT_EQ(found["files"], 1) << found.dump();
+    EXPECT_NE(found["note"].get<std::string>().find("1 folder(s) could not be opened: "), std::string::npos) << found.dump();
+    EXPECT_NE(found["note"].get<std::string>().find("locked"), std::string::npos) << found.dump();
+}
+
+TEST_F(FileToolsTest, Largest_StoppedOrOutOfTimeSaysWhatItDidNotReach) {
+    for (int i = 0; i < 3000; ++i) writeFile("flat/f" + std::to_string(i), "xxxxxxxxxx");
+    writeFile("small/a.bin", std::string(200000, 'x'));
+    json cut;
+    {
+        int checks = 0;
+        const CommandCancelScope stop([&checks] { return ++checks > 5; });
+        cut = largestIn(tempDir_);
+    }
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_LT(cut.value("files", 0), 3001) << cut.dump();
+    const std::string note = cut.value("note", "");
+    EXPECT_NE(note.find("PARTIAL: the scan was stopped"), std::string::npos) << note;
+    EXPECT_NE(cut["not_fully_read"].dump().find("flat"), std::string::npos) << cut.dump();
+    for (const auto& row : cut["largest_folders"]) {
+        if (fs::u8path(row["path"].get<std::string>()).filename() == "flat") EXPECT_TRUE(row.value("at_least", false));
+    }
+    const json noTime = FileIOTools::fileSearch(std::chrono::milliseconds(0))
+                            .callback({{"pattern", "*"}, {"path", tempDir_.u8string()}, {"largest", true}});
+    EXPECT_NE(noTime.value("note", "").find("ran out of time"), std::string::npos) << noTime.dump();
+    EXPECT_EQ(largestIn(tempDir_)["files"], 3001);
+}
+
+// A real drive's largest folder went unmentioned: a neighbour's many small files used up the time.
+TEST_F(FileToolsTest, Largest_ManySmallFilesDoNotHideALargerNeighbour) {
+    for (int a = 0; a < 20; ++a) {
+        for (int b = 0; b < 20; ++b) {
+            writeFile("many/m" + std::to_string(a) + "/n" + std::to_string(b) + "/d/e/f.txt", "xxxxxxxxxx");
+        }
+    }
+    writeFile("home/me/apps/data/models/large.bin", std::string(300000, 'x'));
+    const auto cutAfter = [&](int most) {
+        int checks = 0;
+        const CommandCancelScope stop([&] { return ++checks > most; });
+        return largestIn(tempDir_);
+    };
+    const json cut = cutAfter(100);
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    ASSERT_FALSE(cut["largest_files"].empty()) << cut.dump();
+    EXPECT_EQ(rowNames(cut["largest_files"]).front(), "large.bin") << cut.dump();
+    EXPECT_EQ(rowNames(cut["not_fully_read"]), std::vector<std::string>{"many"}) << cut.dump();
+    // Cut before it got that far, it still names the folder that may be the largest.
+    const json early = cutAfter(5);
+    const auto unread = rowNames(early["not_fully_read"]);
+    EXPECT_NE(std::find(unread.begin(), unread.end(), "home"), unread.end()) << early.dump();
+    EXPECT_NE(early.value("note", "").find("never the largest"), std::string::npos) << early.dump();
+}
+
+#ifdef _WIN32
+// What OneDrive leaves in place of a file it keeps only in the cloud.
+TEST_F(FileToolsTest, Largest_AFileOnlyTheCloudHoldsTakesNoSpaceHere) {
+    const std::string cloud = writeFile("cloud.mp4", std::string(700000, 'x'));
+    writeFile("local.bin", std::string(1000, 'x'));
+    ASSERT_TRUE(SetFileAttributesA(cloud.c_str(), FILE_ATTRIBUTE_OFFLINE));
+    const json found = largestIn(tempDir_);
+    EXPECT_EQ(rowNames(found["largest_files"]), std::vector<std::string>{"local.bin"}) << found.dump();
+}
+#endif
 
 TEST_F(FileToolsTest, FileWrite_ReplacesTheFileWholeAndLeavesNoTemporaryFile) {
     const std::string path = writeFile("keep.sh", "old\n");

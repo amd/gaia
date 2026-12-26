@@ -395,6 +395,21 @@ class TestActivityLines:
         assert [e["tool"] for e in handler.events] == ["search_file_content"] * 3
         assert handler.events[-1]["summary"] == "Found 1 match"
 
+    def test_what_uses_the_disk_is_summed_up_in_words(self):
+        data = {"largest_folders": [], "files": 1200, "size": "3.1 GB"}
+        for incomplete, tail in ((False, ""), (True, " so far")):
+            handler = _relay(
+                {"type": "tool_call", "tool": "file_search", "args": {"largest": True}},
+                {
+                    "type": "tool_result",
+                    "tool": "file_search",
+                    "data": {**data, "incomplete": True} if incomplete else data,
+                },
+            )
+            assert (
+                handler.events[-1]["summary"] == f"Added up 1,200 files: 3.1 GB{tail}"
+            )
+
     def test_a_tool_with_no_python_twin_still_reads_in_words(self):
         handler = _relay({"type": "tool_call", "tool": "git_status", "args": {}})
 

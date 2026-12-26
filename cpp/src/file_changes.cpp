@@ -41,16 +41,6 @@ namespace {
 constexpr int kManifestVersion = 1;
 constexpr std::size_t kMaxDetailBytes = 500;
 
-std::string cleanUtf8(const std::string& text) {
-    std::string out;
-    for (std::size_t i = 0; i < text.size();) {
-        const std::size_t length = utf8SequenceLength(text, i);
-        out += length ? text.substr(i, length) : "\xEF\xBF\xBD";
-        i += length ? length : 1;
-    }
-    return out;
-}
-
 // UTC, to the second, as Python's isoformat writes it: 2026-11-28T21:50:03+00:00.
 std::string nowIso() {
     const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
