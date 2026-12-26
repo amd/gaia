@@ -4,15 +4,10 @@ Native double-click installers for the GAIA Terminal UI (`gaia-cli`). Each one
 puts these executables on disk and on `PATH`:
 
 - **`gaia-cli`** — the Terminal UI itself (built from [`tui/`](../../tui))
-- **`gaia-agent`** — the flagship agent the Terminal UI spawns as a child process
-  (`TransportSubprocess` in `tui/internal/catalog/catalog.go`)
-- **`gaiacpp`** — the native flagship agent, on Windows x64, Linux x64 and Apple
-  silicon. The Terminal UI runs it from beside `gaia-cli` (`FindNative` in
-  `tui/internal/catalog/native.go`) unless the user picks `gaia-agent` with
-  `/agent gaiapy`; an Intel Mac package has none, so it runs `gaia-agent`
-
-Shipping only the first installs a front end with nothing behind it, which is
-why the sidecar is bundled rather than fetched on first run.
+- **`gaiacpp`** runs the chat session. The terminal launches it directly on
+  Windows x64, Linux x64 and both Mac architectures.
+- **`gaia-agent`** keeps older launch commands working by starting `gaiacpp`.
+  Both programs must be in the payload before packaging.
 
 **On Windows this is the one GAIA installer.** `nsis/gaia-setup.nsi` asks for the
 desktop app (Agent UI), the terminal, or both — at least one — and installs the
@@ -41,19 +36,22 @@ those platform keys rather than let a half-empty installer get built.
 ## Staging a payload
 
 All three builders take `--payload <dir>` holding `gaia-cli` and `gaia-agent`
-(with `.exe` suffixes on Windows), `gaiacpp` where one is built, and `core/`: the frozen `gaia` and its
+(with `.exe` suffixes on Windows), the matching `gaiacpp`, and `core/`: the frozen `gaia` and its
 `_internal` folder, unpacked from a `gaia-core-<platform>` build of
 [`build_core.yml`](../../.github/workflows/build_core.yml). The terminal UI runs
 setup and starts the daemon with that `gaia`, so the PC needs no Python. The Windows and macOS builders read
 `LICENSE.md` from that directory too; the Linux one reads it from the repo root
 instead, because it already resolves the repo for its `.desktop` file and icon.
-Stage all three and every builder is satisfied. Build the first, fetch the
-second:
+For a release that includes the four native builds, set `TAG` to its tag and
+`VERSION` to its version without the leading `v`. Stage the frozen core under
+`stage/core/`, then add the executables and license.
 
 ```bash
 cd tui && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o ../stage/gaia-cli ./cmd/gaia && cd ..
 cp LICENSE.md stage/
 python installer/tui/fetch_gaiapy.py --platform linux-x64 --out stage
+python installer/tui/fetch_gaiacpp.py release --tag "$TAG" --version "$VERSION" --out verified
+python installer/tui/fetch_gaiacpp.py stage --dir verified --platform linux-x64 --version "$VERSION" --dest stage
 ```
 
 `fetch_gaiapy.py` verifies the downloaded sidecar's SHA-256 against the digest

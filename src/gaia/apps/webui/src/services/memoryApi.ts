@@ -26,13 +26,13 @@ function toQuery(params: Record<string, unknown>): string {
 
 export type MemoryAgent = 'gaiapy' | 'gaiacpp';
 
-/** What the selected agent can do with the memory both agents share. */
+/** Capabilities reported by the memory store. */
 export interface MemoryStoreSupports {
-    /** Background goals run on Full-featured only. */
+    /** The native agent supports goals. Older backends may not. */
     goals: boolean;
 }
 
-/** The selected agent; both read and write the one memory the endpoints below serve. */
+/** The agent name includes the legacy alias for compatibility with older backends. */
 export interface MemoryStore {
     agent: MemoryAgent;
     supports: MemoryStoreSupports;

@@ -17,6 +17,10 @@ import runpy
 import sys
 from typing import Optional, Sequence
 
+# Set only by installer/core/entry.py. Other frozen apps, including the
+# standalone Hub wrapper, cannot relaunch the core's private services.
+core_executable: Optional[str] = None
+
 
 def is_frozen() -> bool:
     """Whether this is the PyInstaller build, where ``sys.executable`` is the app."""
@@ -29,6 +33,18 @@ def _runs_here(name: str) -> bool:
 
 def dispatch(argv: Sequence[str]) -> Optional[int]:
     """Exit status when *argv* is a ``-m``/``-c`` relaunch, else None for the CLI."""
+    # Native PythonService uses isolated imports and disables bytecode.
+    # PyInstaller already supplies a private, bundled module search path.
+    if len(argv) == 4 and tuple(argv[:3]) == ("-I", "-B", "-m"):
+        if argv[3] not in {
+            "gaia.data_service",
+            "gaia.media_service",
+            "gaia.mail_service",
+            "gaia.skill_service",
+        }:
+            print("gaia: unsupported native service", file=sys.stderr)
+            return 2
+        argv = argv[2:]
     if len(argv) < 2 or argv[0] not in ("-m", "-c"):
         return None
     flag, target, rest = argv[0], argv[1], list(argv[2:])

@@ -39,7 +39,6 @@ import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionI
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
 import './ChatView.css';
-import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
@@ -1913,7 +1912,6 @@ export function ChatView({ sessionId }: ChatViewProps) {
         <>
             <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
             <RunModeChip />
-            <AgentChip />
             <div className="composer-meters">
                 <ContextMeter
                     usage={contextUsage}

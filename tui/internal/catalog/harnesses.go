@@ -58,7 +58,7 @@ func platformKey(goos, goarch string) string {
 }
 
 // DefaultFlagshipChoice is the flagship_agent value that runs when none is
-// saved: gaiacpp on a PC a release builds it for, else gaiapy. It mirrors
+// saved: gaiacpp on every platform. It mirrors
 // gaia.harnesses.default_harness, so both apps run the same program.
 func DefaultFlagshipChoice() string {
 	return defaultFlagshipChoiceFor(runtime.GOOS, runtime.GOARCH)
@@ -85,7 +85,7 @@ func HarnessNamed(name string) (Harness, bool) {
 }
 
 // HarnessLabel is the name both apps show for the harness called name:
-// "Full-featured" or "Fast and light". A name this build does not know is
+// A name this build does not know is
 // returned unchanged, so a caller still has something to show.
 func HarnessLabel(name string) string {
 	if h, ok := HarnessNamed(name); ok && h.Label != "" {

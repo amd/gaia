@@ -63,6 +63,16 @@ def sort_key(tag: str) -> Tuple[int, int, int, int]:
     return major, minor, patch, rc if rc is not None else 1 << 30
 
 
+def requires_native(
+    tag: str, assets: Dict[str, str], *, intel_mac: bool = False
+) -> bool:
+    """Some 0.28.2 candidates shipped gaiacpp on every host except Intel Macs."""
+    major, minor, patch, rc = parse_tag(tag)
+    if intel_mac and (major, minor, patch) == (0, 28, 2) and rc is not None:
+        return "gaiacpp-darwin-x64" in assets
+    return (major, minor, patch) >= (0, 28, 2)
+
+
 def asset_version(tag: str) -> str:
     """v0.25.1-rc2 -> 0.25.1-rc.2 (npm/electron-builder form); v0.25.1 -> 0.25.1."""
     major, minor, patch, rc = parse_tag(tag)
@@ -548,6 +558,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         # Older raw binaries used the tag spelling, e.g. v0.25.1-rc2.
         "tui_version": tag[1:],
         "core_version": core_version(tag),
+        # Earlier terminal releases can lack the engine, notably on Intel Macs.
+        "requires_native": requires_native(tag, assets),
+        "requires_native_intel": requires_native(tag, assets, intel_mac=True),
         "prerelease": parse_tag(tag)[3] is not None,
         "assets": {i: n for i, n in names.items() if n in assets},
         "missing": {i: n for i, n in names.items() if n not in assets},
