@@ -1038,6 +1038,8 @@ without a question and still asks before commands and anything risky. It starts 
 - the folder is a code project you haven't trusted. Type `/trust` to trust it: the
   session switches to `accept edits` right away, later ones start in it, and GAIA
   can use the project's own instructions and skills. `gaia trust forget` undoes it
+- GAIA can't read `project_trust.json`, where your answers about folders are saved. A
+  note names the file: fix it, or delete it to forget every answer
 - GAIA runs through the background service, which has no `accept edits`
 
 `Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you

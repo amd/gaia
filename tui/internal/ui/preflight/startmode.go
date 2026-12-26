@@ -31,22 +31,23 @@ var (
 const agentChildEnv = "GAIA_AGENT_CHILD"
 
 // ReadStartMode decides whether a new session in folder starts in accept
-// edits. Anything that can't be read means ask; untrusted says the only reason
-// is a project folder the person hasn't trusted.
-func ReadStartMode(folder string) (acceptEdits, untrusted bool) {
+// edits. Anything that can't be read means ask; note says why, where the person
+// can change it from here.
+func ReadStartMode(folder string) (acceptEdits bool, note string) {
 	p := realHostProbe()
 	if TooBroadForWorkspace(folder) || asksByDefault(p) {
-		return false, false
+		return false, ""
 	}
 	project, needsTrust := projectOf(canonicalFolder(folder))
-	decision, readable := projectTrust(p, project)
-	if !readable {
-		return false, false
+	decision, err := projectTrust(p, project)
+	if err != nil {
+		return false, fmt.Sprintf("Saving files asks first: GAIA can't read which folders you trust in %s. "+
+			"Fix that file, or delete it to forget every answer.", trustStore(configPath(p)))
 	}
-	if decision == "declined" || (decision != "trusted" && needsTrust) {
-		return false, true
+	if decision == "trusted" || (decision == "" && !needsTrust) {
+		return true, ""
 	}
-	return true, false
+	return false, "Saving files asks first here. If you trust this project and its instructions, type /trust."
 }
 
 // TrustProject saves that the person trusts the project folder is in, exactly
@@ -101,26 +102,38 @@ func asksByDefault(p hostProbe) bool {
 	return ok && (json.Unmarshal(raw, &cfg) != nil || cfg.AskMode)
 }
 
-// A missing store means no decisions yet. A damaged store may hide a refusal.
-func projectTrust(p hostProbe, folder string) (decision string, readable bool) {
+// projectTrust is the answer saved for folder, "" when there is none. A damaged
+// store may hide a refusal, so it is an error; a damaged entry is a refusal of
+// its own folder only.
+func projectTrust(p hostProbe, folder string) (string, error) {
 	raw, err := os.ReadFile(trustStore(configPath(p)))
-	entries := map[string]struct {
-		Decision string `json:"decision"`
-	}{}
 	if os.IsNotExist(err) {
-		return "", true
+		return "", nil
 	}
-	if err != nil || json.Unmarshal(raw, &entries) != nil || entries == nil {
-		return "", false
+	if err != nil {
+		return "", err
+	}
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return "", err
+	}
+	if entries == nil {
+		return "", fmt.Errorf("not a JSON object")
 	}
 	for key, entry := range entries {
 		// The saved key is already resolved: following a link made there since
 		// would move the trust to another folder.
 		if sameFolder(filepath.Clean(key), folder) {
-			return entry.Decision, entry.Decision == "trusted" || entry.Decision == "declined"
+			var saved struct {
+				Decision string `json:"decision"`
+			}
+			if json.Unmarshal(entry, &saved) == nil && saved.Decision == "trusted" {
+				return "trusted", nil
+			}
+			return "declined", nil
 		}
 	}
-	return "", true
+	return "", nil
 }
 
 // projectOf is the folder a trust answer for folder is saved under, by the rule

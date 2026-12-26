@@ -5516,6 +5516,8 @@ constexpr SectionEntry kSections[] = {
          "- the folder is a code project you haven't trusted. Type `/trust` to trust it: the\n"
          "  session switches to `accept edits` right away, later ones start in it, and GAIA\n"
          "  can use the project's own instructions and skills. `gaia trust forget` undoes it\n"
+         "- GAIA can't read `project_trust.json`, where your answers about folders are saved. A\n"
+         "  note names the file: fix it, or delete it to forget every answer\n"
          "- GAIA runs through the background service, which has no `accept edits`\n"
          "\n"
          "`Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you\n"

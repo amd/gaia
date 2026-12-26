@@ -779,12 +779,12 @@ func startMode(agent catalog.Agent, c chat.ChatModel) chat.ChatModel {
 	if err != nil || agent.ID != catalog.FlagshipID {
 		return c
 	}
-	acceptEdits, untrusted := preflight.ReadStartMode(folder)
+	acceptEdits, note := preflight.ReadStartMode(folder)
 	if acceptEdits {
 		return c.StartInAcceptEdits()
 	}
-	if untrusted && c.CanStartInAcceptEdits() {
-		return c.WithNotice("Saving files asks first here. If you trust this project and its instructions, type /trust.")
+	if note != "" && c.CanStartInAcceptEdits() {
+		return c.WithNotice(note)
 	}
 	return c
 }

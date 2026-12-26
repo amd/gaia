@@ -116,8 +116,49 @@ func TestUnreadableTrustDecisionsKeepAPlainFolderInAsk(t *testing.T) {
 	for _, damaged := range []string{"{", "null", "[]"} {
 		home, _ := startHome(t, "")
 		writeFile(t, filepath.Join(home, "project_trust.json"), damaged)
-		wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAsk)
+		m := launched(t, fresh(false), catalog.FlagshipID)
+		wantMode(t, m, onAsk)
+		if !says(m, "project_trust.json") {
+			t.Errorf("%s: nothing says why it asks", damaged)
+		}
 	}
+}
+
+func TestADamagedTrustEntryCountsForItsOwnFolderOnly(t *testing.T) {
+	for _, damaged := range []string{`"x"`, `null`, `{"decision": 3}`, `{"decision": "maybe"}`} {
+		home, folder := startHome(t, "")
+		store := func(of string) {
+			real, err := filepath.EvalSymlinks(of)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key, _ := json.Marshal(real)
+			writeFile(t, filepath.Join(home, "project_trust.json"), "{"+string(key)+": "+damaged+"}")
+		}
+		other := filepath.Join(home, "other")
+		if err := os.Mkdir(other, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		store(other)
+		wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAcceptEdits)
+		store(folder)
+		m := launched(t, fresh(false), catalog.FlagshipID)
+		wantMode(t, m, onAsk)
+		if !says(m, "type /trust") {
+			t.Errorf("%s: nothing names /trust", damaged)
+		}
+		wantMode(t, typeTrust(t, m), onAcceptEdits)
+		wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAcceptEdits)
+	}
+}
+
+func says(m FlagshipModel, text string) bool {
+	for _, msg := range m.chat.Messages() {
+		if strings.Contains(msg.Content, text) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAHomeFolderOrDriveRootStartsInAsk(t *testing.T) {
