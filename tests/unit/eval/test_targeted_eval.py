@@ -240,6 +240,31 @@ def test_repeated_category_flags_reach_runner_selection(
     assert card["config"]["plan"]["category"] == ["cat_a", "cat_b"]
 
 
+def test_unknown_category_is_refused_when_another_is_valid(
+    scenario_dir, tmp_path, monkeypatch, capsys
+):
+    _stub_the_run(monkeypatch)
+    ran = []
+    monkeypatch.setattr(
+        runner, "run_scripted_scenario", lambda *a, **k: ran.append(a) or {}
+    )
+    from gaia.cli import build_parser
+
+    args = build_parser().parse_args(
+        ["eval", "agent", "--category", "cat_a", "--category", "context_retension"]
+    )
+    eval_runner = AgentEvalRunner(results_dir=tmp_path / "results")
+    with pytest.raises(SystemExit) as exc:
+        eval_runner._run_locked(category=args.category)
+    assert exc.value.code == 1
+    assert not ran
+    err = capsys.readouterr().err
+    assert "Requested selection would not run as asked" in err
+    assert "Unknown --category" in err
+    assert "context_retension" in err
+    assert "Valid categories:" in err
+
+
 # --- driver usage ------------------------------------------------------------
 
 

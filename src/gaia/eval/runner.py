@@ -4561,17 +4561,29 @@ class AgentEvalRunner:
             tags=self.tags or None,
             exclude_tags=self.exclude_tags or None,
         )
+        known_categories = {
+            data.get("category")
+            for _path, data in find_scenarios(extra_dirs=self.extra_scenario_dirs)
+        }
+        unknown = [
+            c for c in (parse_categories(category) or []) if c not in known_categories
+        ]
+        if unknown:
+            problems.append(
+                f"Unknown --category {unknown!r}. Valid categories: {', '.join(sorted(str(c) for c in known_categories))}"
+            )
         if not scenarios or problems:
             filter_desc = f"id={requested_ids}, category={category}"
             if self.tags:
                 filter_desc += f", tags={self.tags}"
             if self.exclude_tags:
                 filter_desc += f", exclude_tags={self.exclude_tags}"
-            headline = (
-                "No scenarios found"
-                if not scenarios
-                else "Not every requested --scenario would run"
-            )
+            if unknown:
+                headline = "Requested selection would not run as asked"
+            elif not scenarios:
+                headline = "No scenarios found"
+            else:
+                headline = "Not every requested --scenario would run"
             print(f"[ERROR] {headline} ({filter_desc})", file=sys.stderr)
             for line in problems:
                 print(f"  - {line}", file=sys.stderr)
