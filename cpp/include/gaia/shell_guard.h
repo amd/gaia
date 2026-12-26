@@ -89,7 +89,8 @@ struct ShellJudgement {
 GAIA_API ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                           const std::map<std::string, std::string>& env, const Workspace* ws);
 
-/// A script can be run from another folder, for example `cd sub && sh ../fix.sh`.
+/// The working directory at a script invocation (`cd sub && sh ../fix.sh`)
+/// or at a Black formatter target (language "black").
 struct ShellScriptInvocation {
     std::string language, path, cwd;
 };

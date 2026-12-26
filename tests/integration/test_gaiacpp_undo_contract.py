@@ -219,6 +219,34 @@ def test_edit_after_a_script_preserves_the_original_for_undo(world, chat):
 
 
 @needs_posix_shell
+def test_undo_after_rereading_a_python_rewrite_restores_the_original(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    (folder / "fix.py").write_bytes(
+        b"from pathlib import Path\nPath('notes.txt').write_bytes(b'formatted')\n"
+    )
+    turn = _turn(
+        world,
+        session,
+        [
+            _call("file_write", path=str(path), content="draft"),
+            _call(
+                "bash_execute", command=f'"{Path(sys.executable).as_posix()}" fix.py'
+            ),
+            _call("file_read", path=str(path)),
+            _call(
+                "file_edit", path=str(path), old_string="formatted", new_string="done"
+            ),
+        ],
+    )
+    assert path.read_bytes() == b"done"
+    assert turn["incomplete"]
+    assert _undo(world, session, turn).status_code == 200
+    assert path.read_bytes() == b"original"
+
+
+@needs_posix_shell
 def test_a_command_gaia_cannot_follow_says_undo_may_be_incomplete(world, chat):
     session, folder = chat
     (folder / "a.txt").write_bytes(b"a")

@@ -1342,6 +1342,26 @@ private:
 
     // Whether path() will see everything this program changes, and where cp and mv put things.
     void noteWrites(const std::string& name, const std::vector<Field>& fields, size_t from, const State& st) {
+        // Only the Undo planner asks for invocations. Keep the normal shell
+        // judgement opaque even when Black can report individual rewrites.
+        if (invocations_) {
+            size_t tool = from;
+            if (interpreterLanguage(name) == "python" && from + 2 < fields.size() && fields[from + 1].text() == "-m")
+                tool += 2;
+            if ((tool == from ? name : fields[tool].text()) == "black") {
+                out_.writes.complete = false;
+                for (size_t i = tool + 1; i < fields.size(); ++i) {
+                    const auto arg = fields[i].text();
+                    if (arg == "--check" || arg == "--diff" || arg == "--help" || arg == "--version") return;
+                }
+                for (size_t i = tool + 1; i < fields.size(); ++i) {
+                    if (isOption(fields[i]) || fields[i].text() == "-" || fields[i].unknown) continue;
+                    for (const auto& base : st.folders)
+                        invocations_->push_back({"black", joined(base, fields[i].text()), base});
+                }
+                return;
+            }
+        }
         // Programs whose every change is a file they name, with the options that keep it so.
         static const std::map<std::string, std::string> letters = {
             {"rm", "rRfivdI"}, {"unlink", ""}, {"rmdir", "pv"}, {"mv", "finuv"},    {"cp", "rRafinupvPdL"},
@@ -1708,7 +1728,14 @@ private:
                 }
                 opaque("it runs the program file " + named(name) + ", which GAIA can't inspect" +
                        std::string(certutilHash ? "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows" : ""));
-                noteScript("file", first, st);
+                // An absolute interpreter path stays opaque to the policy
+                // check. The recorder still needs the script and its cwd.
+                if (!ws_ && invocations_ && interpreterLanguage(baseName) == "python") {
+                    noteWrites(baseName, fields, from, st);
+                    interpreter(fields, from, st, call, baseName, "python");
+                } else {
+                    noteScript("file", first, st);
+                }
                 looseOperands(fields, from + 1, st);
                 return;
             }

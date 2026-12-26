@@ -58,24 +58,36 @@ public:
                       const std::function<std::string()>& apply);
 
     /// Record a successful file_read or a deletion observed by file_write
-    /// (empty hash) as a possible new base for the next direct edit.
+    /// (empty hash) as a possible new base for the next direct or shell edit.
     /// Reading alone never changes what the user can undo.
     void noteRead(const std::string& path, const std::string& hash);
 
     /// Did this turn's command replace exactly the version the file tool saw?
     bool shellRewrote(const std::string& path, const std::string& prior, const std::string& current);
 
+    /// Compare a reported formatter output to the checked target set.
+    static std::string fileKey(const std::string& path);
+
     /// Refuse a shell write to a direct edit or its parent if the saved
     /// version has changed. Returns true if the file itself is already saved.
-    bool checkShellTarget(const std::string& path, bool directory, std::set<std::string>& priorWrites);
+    bool checkShellTarget(const std::string& path, bool directory, std::set<std::string>& priorWrites,
+                          bool pythonOnly = false);
 
     /// Batch snapshots for one command. Failure blocks an explicit target.
     /// A best-effort folder watch instead reports incomplete coverage (false).
     bool captureShellFiles(const std::vector<std::string>& paths, const std::string& tool,
                            std::set<std::string>& priorWrites, bool explicitTargets);
 
+    /// Stage re-read versions only after all command targets pass preflight.
+    struct ReviewedFile {
+        std::string hash, blob;
+        json entry;
+    };
+    using ShellReviews = std::map<std::string, ReviewedFile>;
+    ShellReviews prepareShell(const std::set<std::string>& targets);
+
     /// Save the command's results before a later user edit can affect undo.
-    void reconcileShellChanges(const std::set<std::string>& watchedKeys);
+    void reconcileShellChanges(const std::set<std::string>& watchedKeys, const ShellReviews& reviews = {});
 
     /// Record each {path, folders made for it} as new since a command ran.
     void noteCreated(const std::vector<std::pair<std::string, std::vector<std::string>>>& created,
@@ -94,6 +106,7 @@ public:
 private:
     void start();
     bool captureLocked(const std::string& path, const std::string& tool, bool watched);
+    void reviewedBase(json& entry, const std::string& hash, const std::string& blob);
     void saveOrThrow(const std::string& target);
     void save();
     void saveNote();

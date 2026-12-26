@@ -16,6 +16,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -170,15 +171,26 @@ public:
         const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
         std::string source = inlineCode ? command : "";
         for (const auto& [language, script, cwd] : scripts) {
+            if (language == "black") {
+                const auto path = hostPath(script);
+                if (!path.empty()) {
+                    std::error_code ec;
+                    const bool directory = fs::is_directory(fs::u8path(path), ec);
+                    FileChangeScope::current()->checkShellTarget(path, directory, candidates_, true);
+                    formatters_.insert(hostPath(cwd));
+                }
+                continue;
+            }
             const fs::path file = fs::u8path(hostPath(script));
             std::error_code ec;
             if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) > kMaxScriptBytes || ec) continue;
             std::ifstream in(file, std::ios::binary);
             const std::string body(std::istreambuf_iterator<char>(in), {});
             source += "\n" + body;
-            // Keep the command marked incomplete. Only named writes in a shell
-            // script can refresh an earlier edit. An unrelated user edit while
-            // an opaque process runs must not become part of that process's undo.
+            // Keep the command marked incomplete. Refresh only writes
+            // attributable to this script, never all files open in the turn.
+            if (language == "python" || (language == "file" && file.extension() == ".py"))
+                pythonWrites(body, cwd);
             if (language == "sh" || (language == "file" && file.extension() == ".sh")) {
                 const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr);
                 plan(inner.writes, true);
@@ -186,6 +198,9 @@ public:
         }
         // No snapshots until every explicit target has passed its conflict
         // check. An aborted compound command must not claim later user edits.
+        auto targets = priorWrites_;
+        targets.insert(candidates_.begin(), candidates_.end());
+        reviews_ = FileChangeScope::current()->prepareShell(targets);
         FileChangeScope::current()->captureShellFiles(files_, "bash_execute", priorWrites_, true);
         for (const auto& folder : folders_) watch(folder);
         if (complete_) return;
@@ -194,10 +209,28 @@ public:
     }
 
     // Records what the command made. Returns what to tell the model when that failed.
-    std::string after() {
+    std::string after(const ProcessResult& result) {
         if (!recording_) return "";
         try {
-            FileChangeScope::current()->reconcileShellChanges(priorWrites_);
+            // Black can skip files in a directory (exclusions, ignored
+            // files, unchanged files). Only adopt results that it reported.
+            if (!formatters_.empty()) {
+                std::istringstream lines(result.stderrText());
+                for (std::string line; std::getline(lines, line);) {
+                    if (line.rfind("reformatted ", 0) != 0) continue;
+                    if (line.back() == '\r') line.pop_back();
+                    auto path = fs::u8path(line.substr(12));
+                    if (path.is_relative()) {
+                        // A compound command can run Black in two folders
+                        // containing the same name. Do not guess which one.
+                        if (formatters_.size() != 1 || formatters_.begin()->empty()) continue;
+                        path = fs::u8path(*formatters_.begin()) / path;
+                    }
+                    const auto key = TurnRecorder::fileKey(path.u8string());
+                    if (candidates_.count(key)) priorWrites_.insert(key);
+                }
+            }
+            FileChangeScope::current()->reconcileShellChanges(priorWrites_, reviews_);
             for (const auto& watched : watches_) noteFolderChanges(watched);
             for (const auto& [path, missing] : absent_) {
                 std::error_code ec;
@@ -236,6 +269,32 @@ private:
 #else
         return written;
 #endif
+    }
+
+    // Inspect only top-level literal write statements. Unknown Python stays
+    // untracked. A write example in a comment or string is not a destination.
+    void pythonWrites(const std::string& source, const std::string& cwd) {
+        if (source.find("\"\"\"") != std::string::npos || source.find("'''") != std::string::npos) return;
+        static const std::regex write(
+            R"py(^(?:(?:from pathlib import Path|import pathlib);[ \t]*)?)py"
+            R"py((?:(?:pathlib\.)?Path\((['"])([^'"\\]+)\1\)\.write_(?:text|bytes)\()py"
+            R"py(|(?:with[ \t]+)?open\((['"])([^'"\\]+)\3,[ \t]*['"][aw]))py");
+        std::istringstream lines(source);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty() || line.front() == '#') continue;
+            if (line.size() > 2048) return;
+            std::smatch match;
+            if (!std::regex_search(line, match, write)) {
+                // Do not interpret nested, conditional or unreachable code.
+                if (line == "from pathlib import Path" || line == "import pathlib") continue;
+                return;
+            }
+            const auto literal = match[2].matched ? match[2].str() : match[4].str();
+            const auto file = fs::u8path(hostPath(cwd)) / fs::u8path(literal);
+            if (file.is_absolute()) before(file.u8string(), true);
+            return;
+        }
     }
 
     // A script is opaque, but its named destinations need the same conflict
@@ -297,7 +356,8 @@ private:
     bool complete_ = true;
     FolderWatchLimits left_;
     std::vector<std::string> files_, folders_;
-    std::set<std::string> priorWrites_;
+    std::set<std::string> priorWrites_, candidates_, formatters_;
+    TurnRecorder::ShellReviews reviews_;
     std::vector<FolderWatch> watches_;
     std::vector<std::pair<std::string, std::vector<std::string>>> absent_;
 };
@@ -323,7 +383,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
     }
     const ProcessResult result =
         session.run(command, timeoutMs, detail::kCommandOutputHeadBytes, detail::kCommandOutputTailBytes);
-    const std::string notRecorded = changes->after();
+    const std::string notRecorded = changes->after(result);
 
     json out = {
         {"stdout", result.stdoutText()},

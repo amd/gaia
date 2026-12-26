@@ -202,6 +202,86 @@ TEST_F(FileChangesTest, OpaqueFormatterAllowsAnotherEditAndPreservesTheOriginalF
     EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "finished");
 }
 
+TEST_F(FileChangesTest, RereadingAnOpaqueRewriteDoesNotDiscardTheOriginal) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    // The destination is computed at run time and is not in the shell plan.
+    put(work_ / "fix.sh", "printf formatted > \"$(printf notes).txt\"");
+    ASSERT_EQ(shell("sh fix.sh").value("exit_code", -1), 0);
+    ASSERT_EQ(bytesOf(file), "formatted");
+    EXPECT_FALSE(write(file, "blind").value("success", false));
+    ASSERT_TRUE(read(file).contains("content"));
+    ASSERT_TRUE(edit(file, "formatted", "finished").value("success", false));
+    const auto e = entry(finished(), file);
+    // A computed target could equally have been a concurrent user edit.
+    EXPECT_EQ(before(e), "formatted");
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["original_blob"].get<std::string>()), "original");
+}
+
+TEST_F(FileChangesTest, ShellDeleteAfterRereadRestoresTheReviewedVersion) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    put(file, "old");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user version");
+    ASSERT_TRUE(read(file).contains("content"));
+    const auto result = shell("rm notes.txt");
+    ASSERT_EQ(result.value("exit_code", -1), 0) << result;
+    ASSERT_FALSE(fs::exists(file));
+    const auto e = entry(finished(), file);
+    EXPECT_EQ(before(e), "user version");
+    EXPECT_EQ(e["after_exists"], false);
+}
+
+TEST_F(FileChangesTest, ShellReviewIsVersionSpecificAndConsumedOnlyByAChange) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "first");
+    ASSERT_TRUE(read(file).contains("content"));
+    ASSERT_EQ(shell("false && rm notes.txt").value("exit_code", -1), 1);
+    put(file, "second");
+    EXPECT_TRUE(shell("rm notes.txt").value("not_executed", false));
+    EXPECT_EQ(bytesOf(file), "second");
+    const auto e = entry(finished(), file);
+    EXPECT_EQ(before(e), "original");
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "draft");
+}
+
+TEST_F(FileChangesTest, CommentsAndExamplesAreNotPythonWrites) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user");
+    put(work_ / "example.py", "# open('notes.txt', 'w')\nprint(\"Path('notes.txt').write_text('text')\")\n");
+    // Python itself is optional in the C++ suite. Preflight runs before
+    // command lookup, including when the interpreter is not installed.
+    EXPECT_FALSE(shell("python example.py").value("not_executed", false));
+    put(work_ / "unused.py", "def unused():\n    Path('notes.txt').write_text('text')\n");
+    EXPECT_FALSE(shell("python unused.py").value("not_executed", false));
+    put(work_ / "change.py", "with open('notes.txt', 'w') as f: f.write('text')\n");
+    EXPECT_TRUE(shell("python change.py").value("not_executed", false));
+    EXPECT_EQ(bytesOf(file), "user");
+}
+
+TEST_F(FileChangesTest, FormatterScopeFollowsItsInvocationAndIgnoresReadOnlyModes) {
+    const auto targets = [&](const std::string& command) {
+        std::vector<ShellScriptInvocation> found;
+        judgeShellCommandWithScripts(command, work_.generic_u8string(), {}, nullptr, &found);
+        return found;
+    };
+    fs::create_directory(work_ / "sub");
+    const auto found = targets("cd sub && python -m black .");
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found.front().language, "black");
+    EXPECT_TRUE(fs::equivalent(fs::u8path(found.front().path), work_ / "sub"));
+    EXPECT_TRUE(targets("black . --check").empty());
+    EXPECT_TRUE(targets("python -m black --diff .").empty());
+}
+
 TEST_F(FileChangesTest, RereadingAnExternalEditPreservesItAsTheNewUndoBase) {
     const auto file = work_ / "notes.txt";
     ASSERT_TRUE(write(file, "draft").value("success", false));
@@ -351,8 +431,11 @@ TEST_F(FileChangesTest, UnrelatedUserEditDuringAnOpaqueCommandStaysProtected) {
     ASSERT_TRUE(fs::exists(work_ / "started"));
     EXPECT_FALSE(write(file, "stale").value("success", false));
     EXPECT_EQ(bytesOf(file), "user version");
+    ASSERT_TRUE(read(file).contains("content"));
+    ASSERT_TRUE(edit(file, "user", "updated").value("success", false));
     const auto e = entry(finished(), file);
-    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "draft");
+    EXPECT_EQ(before(e), "user version");
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "updated version");
 }
 
 TEST_F(FileChangesTest, LaterShellWriteUpdatesAnEarlierDirectWrite) {
