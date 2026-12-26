@@ -1094,7 +1094,7 @@ gaia agent import PATH [--yes]
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `--output <path>` | string | Destination `.zip` file (default: `~/.gaia/export.zip`) |
+| `--output <path>` | string | Destination `.zip` file (default: `~/.gaia/export.zip`, or `$GAIA_HOME/export.zip`) |
 
 **Import options:**
 
@@ -1710,7 +1710,7 @@ gaia mcp test --query "Hello from GAIA MCP!"
 | `--auth-token` | `$GAIA_MCP_AUTH_TOKEN` | Require `Authorization: Bearer <token>` on every request except `/health` |
 | `--allow-remote` | off | Allow a non-loopback `--host`; requires an auth token |
 | `--no-streaming` | off | Disable SSE streaming; reply synchronously |
-| `--background` | off | Detach; use `gaia mcp stop` to terminate |
+| `--background` | off | Detach; `gaia mcp stop` terminates it, from any folder |
 | `--log-file` | `gaia.mcp.log` | Log file path for `--background` mode |
 | `--verbose` | off | Verbose logging |
 | `--ctx-size` | `32768` | Context window hint passed to Lemonade for loaded models |
