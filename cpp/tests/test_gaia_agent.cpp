@@ -8067,6 +8067,26 @@ TEST(GaiaAgentTest, EachDestinationIsResolvedWithinItsOwnInstruction) {
     EXPECT_EQ(readText("second.md"), "One order.");
 }
 
+TEST(GaiaAgentTest, ClosingSaveDistinguishesADescribedListFromAnExplicitTaskList) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    stopOnEmpty(mock);
+    mock.pushResponse(closingWriteReply("answer.md", "One order.", "one").dump());
+    mock.pushResponse(answer("Saved answer.md."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("The exporter should:\n1. Read orders.csv\n2. Write totals.csv\n\n"
+                       "Please do the following:\n1. Read orders.csv\n2. Write answer.md.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    const auto save = json::parse(bodies[3]);
+    EXPECT_EQ(save["tools"][0]["function"]["parameters"]["properties"]["path"]["enum"], json::array({"answer.md"}));
+    EXPECT_EQ(readText("answer.md"), "One order.");
+    EXPECT_FALSE(fs::exists("totals.csv"));
+}
+
 TEST(GaiaAgentTest, ADeadlineReachedWhileApprovingTheClosingBatchPreventsTheWrite) {
     struct TimedAgent : GaiaAgent {
         using GaiaAgent::GaiaAgent;
@@ -8216,7 +8236,8 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
                                    "conditional", "binary", "follow-up", "traversal", "compound", "source",
                                    "in chat", "another folder", "home folder", "absolute", "partly resolved",
                                    "veto", "conditional then", "advice", "how", "script", "dry run", "dry prefix",
-                                   "description", "past", "requirement", "reported", "analyze", "review", "essay"}) {
+                                   "description", "past", "requirement", "reported", "analyze", "review", "essay",
+                                   "numbered list", "plain list", "spaced list"}) {
         SCOPED_TRACE(kind);
         Workdir w;
         CwdGuard cwd(w.path);
@@ -8263,6 +8284,9 @@ TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailabl
             : kind == "dry run" ? "Do a dry run: read orders.csv and write totals.md."
             : kind == "dry prefix" ? "Dry run only. Read orders.csv and write totals.md."
             : kind == "description" ? "The nightly exporter should read orders.csv and write totals.csv. Find out why it fails."
+            : kind == "numbered list" ? "The nightly exporter should:\n1. Read orders.csv\n2. Write totals.csv\n\nFind out why it fails."
+            : kind == "plain list" ? "The nightly exporter should:\nRead orders.csv\nWrite totals.csv\n\nFind the bug."
+            : kind == "spaced list" ? "Job description:\r\n\r\nRead orders.csv\r\nWrite totals.csv\r\n\r\nDiagnose it."
             : kind == "past" ? "The exporter used to read orders.csv and write totals.csv. What changed?"
             : kind == "requirement" ? "Our tool must read orders.csv then save totals.md. Diagnose the failure."
             : kind == "reported" ? "The log says: write totals.md. Find the failure."

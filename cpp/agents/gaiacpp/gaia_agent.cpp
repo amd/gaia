@@ -6050,6 +6050,32 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
            "saying it isn't there.";
 }
 
+// A line in a description or quoted procedure is not a new instruction.
+static std::string withoutDescribedSteps(const std::string& text) {
+    if (text.find(':') == std::string::npos || text.find('\n') == std::string::npos) return text;
+    static const std::regex taskList(
+        R"(^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?:do|perform|complete|follow|write|save|create)\s+)"
+        R"((?:the\s+)?(?:following|these)(?:\s+(?:steps|tasks|files|outputs))?\s*:$)", std::regex::icase);
+    std::istringstream lines(text);
+    std::string line, kept;
+    bool describing = false, sawItem = false;
+    while (std::getline(lines, line)) {
+        const auto trimmed = detail::trim(line);
+        if (describing) {
+            if (!trimmed.empty()) sawItem = true;
+            else if (sawItem) describing = false;
+            continue;
+        }
+        if (!trimmed.empty() && trimmed.back() == ':') {
+            describing = !std::regex_match(trimmed, taskList);
+            sawItem = false;
+            continue;
+        }
+        kept += line + '\n';
+    }
+    return kept;
+}
+
 static std::vector<std::string> outputInstructions(const std::string& text) {
     if (text.size() > 16384u) return {};
     // A filename in advice, quoted instructions or a conditional is not a request to create it.
@@ -6114,7 +6140,7 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
         R"(\b(?:create|make|generate|produce|write)\s+(?:(?:a|an|the)\s+)?(?:(?:new|short|small|simple)\s+)?)"
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
-    const std::string text = plainPunctuation(request, "-");
+    const std::string text = withoutDescribedSteps(plainPunctuation(request, "-"));
     static const std::regex directive(
         R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
         std::regex::icase);
@@ -6176,7 +6202,8 @@ bool GaiaAgent::canSuggestFileWrites() {
         R"(export(?:ing)?|mak(?:e|ing)|produc(?:e|ing)|generat(?:e|ing))|no\s+(?:new\s+)?(?:files?|changes?|writes?))\b)",
         std::regex::icase);
     const auto request = plainPunctuation(turnRequest(), "-");
-    return !std::regex_search(request, forbidden) && !outputInstructions(request).empty();
+    return request.size() <= 16384u && !std::regex_search(request, forbidden) &&
+           !outputInstructions(withoutDescribedSteps(request)).empty();
 }
 
 std::vector<std::string> GaiaAgent::pendingOutputFiles() {
