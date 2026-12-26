@@ -1649,8 +1649,8 @@ bool inOpenList(View text) {
     return depth > 0;
 }
 
-// True when a whole template such as {{ name }}, ${{ name }} or $(command) starts at pos.
-bool flagTemplateAt(View text, size_t pos) {
+// Where the template such as {{ name }}, ${NAME} or $(command) that starts at pos ends, or npos.
+size_t flagTemplateEnd(View text, size_t pos) {
     const auto at = [&](size_t i) { return i < text.size() ? text[i] : '\0'; };
     size_t end = View::npos;
     const auto closes = [&](size_t from, const char* stops, View close) {
@@ -1668,7 +1668,15 @@ bool flagTemplateAt(View text, size_t pos) {
         if (at(brace + 1) == '{') closes(brace + 2, "{}", "}}");
         else closes(brace + 1, "{}", "}");
     }
-    return end != View::npos && (end >= text.size() || View(" \t,;\"'`])}").find(text[end]) != View::npos);
+    if (end < text.size() && View(" \t,;\"'`])}").find(text[end]) == View::npos) return View::npos;
+    return end;
+}
+
+// {{ name }} or ${{ name }}, without a value of its own such as a default.
+bool namedTemplate(View value) {
+    if (value.substr(0, 1) == "$") value.remove_prefix(1);
+    return value.size() >= 4 && value.substr(0, 2) == "{{" && value.find_first_of("{}\"'", 2) == value.size() - 2 &&
+           hasSuffix(value, "}}");
 }
 
 // What follows a flag in a sentence: "use --password to set it".
@@ -1718,7 +1726,7 @@ std::pair<size_t, size_t> flagValue(View text, size_t flag, size_t nameEnd, size
         pos = quote + 1;
         return {pos, std::min(row.find(mark, pos), rowEnd)};
     }
-    if (flagTemplateAt(row, pos)) return {};
+    if (const auto end = flagTemplateEnd(row, pos); end != View::npos) return {pos, end};
     auto end = pos;
     if (item) {
         while (end < rowEnd) {
@@ -1758,8 +1766,12 @@ std::string maskFlagValues(const std::string& masked) {
         if (rowEnd < pos) rowEnd = lineEnd(text, pos);
         const auto [at, end] = flagValue(text, start, pos, rowEnd);
         const View value = text.substr(at, end - at);
-        if (value.substr(0, 1) == "-" || value.substr(0, 2) == "$(" || sentenceWord(value) ||
-            !secretSettingValue(lowerCopy(std::string(name)), value)) continue;
+        if (value.substr(0, 1) == "-" || value.substr(0, 2) == "$(" || sentenceWord(value) || namedTemplate(value)) {
+            continue;
+        }
+        // {{ pw | default('x') }} holds a value of its own.
+        const bool own = value.find("{{") != View::npos && value.find_first_of("\"'") != View::npos;
+        if (!own && !secretSettingValue(lowerCopy(std::string(name)), value)) continue;
         out += text.substr(copied, at - copied);
         out += kRedacted;
         copied = end;

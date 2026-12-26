@@ -367,6 +367,7 @@ _FLAG_TEMPLATE = re.compile(
     r"(?:\$?\{\{[^{}]*\}\}|\$?\{[^{}]*\}|\$\([^()]*\)|%\([^()]*\)[sd]|<[^<>]*>)"
     r"(?=[ \t,;\"'`\])}]|$)"
 )
+_NAMED_TEMPLATE = re.compile(r"\$?\{\{[^{}\"']*\}\}")
 #: What follows a flag in a sentence: "use --password to set it".
 _SENTENCE_WORDS = frozenset(
     "a an and are as at but by can flag for from has if in instead is isn't it must "
@@ -939,8 +940,9 @@ def _flag_value(text: str, flag: "re.Match[str]", row_end: int) -> Tuple[int, in
         at += len(mark)
         end = text.find(mark, at, row_end)
         return at, row_end if end < 0 else end
-    if _FLAG_TEMPLATE.match(text, at, row_end):
-        return 0, 0
+    template = _FLAG_TEMPLATE.match(text, at, row_end)
+    if template:
+        return template.span()
     if item:
         plain = _ITEM_TEXT.match(text, at, row_end)
         return (0, 0) if ": " in plain.group() else plain.span()
@@ -961,8 +963,12 @@ def _mask_flag_values(text: str) -> str:
         if (
             value.startswith(("-", "$("))
             or value.rstrip(".,:;").lower() in _SENTENCE_WORDS
-            or not _secret_value(name, value)
+            or _NAMED_TEMPLATE.fullmatch(value)
         ):
+            continue
+        # {{ pw | default('x') }} holds a value of its own.
+        own = "{{" in value and ("'" in value or '"' in value)
+        if not own and not _secret_value(name, value):
             continue
         out += [text[copied:at], REDACTED]
         copied = end
