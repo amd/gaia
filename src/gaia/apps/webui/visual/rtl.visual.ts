@@ -799,6 +799,26 @@ for (const locale of ['en', 'ar']) {
         await expect.poll(async () => (await menu.boundingBox())!.y, 'the list runs off the top of the window').toBeGreaterThanOrEqual(0);
     });
 
+    test(`an open skill list follows the message box when it moves without resizing (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 420 });
+        const skills = Array.from({ length: 24 }, (_, i) => ({ ...SKILL_LIST[0], name: `skill-${String(i).padStart(2, '0')}` }));
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/skills', (route) =>
+            route.fulfill({ json: { skills, invalid: {} } })));
+        await page.locator('.new-chat textarea').first().fill('/');
+        const menu = page.locator('.skill-menu');
+        await expect(menu.getByRole('option')).toHaveCount(24);
+        const composer = page.locator('.new-chat .composer');
+        await nextFrames(page);
+        const before = (await composer.boundingBox())!.y;
+        const shift = await menu.evaluate((el) => el.classList.contains('is-below') ? 36 : -36);
+        await composer.evaluate((el, dy) => { el.style.transform = `translateY(${dy}px)`; }, shift);
+        await expect.poll(async () => (await composer.boundingBox())!.y).toBeCloseTo(before + shift, 0);
+        await expect.poll(async () => {
+            const m = (await menu.boundingBox())!;
+            return m.y >= 0 && m.y + m.height <= 420;
+        }, 'the list is clipped after a position change').toBe(true);
+    });
+
     for (const [width, height] of [[1280, 800], [390, 844], [1280, 420]]) {
         test(`a long skill list stays inside a ${width}x${height} window (${locale})`, async ({ page }) => {
             await page.setViewportSize({ width, height });
@@ -809,6 +829,7 @@ for (const locale of ['en', 'ar']) {
             await box.fill('/');
             const menu = page.locator('.skill-menu');
             await expect(menu.getByRole('option')).toHaveCount(24);
+            await nextFrames(page);
             await shot(page, `skill-menu-long-${width}x${height}-${locale}`);
 
             const [menuBox, composerBox] = [(await menu.boundingBox())!, (await page.locator('.new-chat .composer').boundingBox())!];
