@@ -2,7 +2,7 @@
 name: browser-pane
 description: Screenshots, console and network logs, keys, page boxes, screen sizes, tabs, scripts and dev servers in the browser pane beside a GAIA desktop chat.
 license: MIT
-version: 1.0.1
+version: 1.0.2
 metadata:
   gaia:
     security_tier: community
@@ -178,7 +178,10 @@ addresses that are not this chat's dev servers or an "always" site, and
    the page shows a box. `browser-pane/browser_batch` runs a known sequence, such
    as filling in a form, and stops before any step that needs approval: call that
    step on its own.
-5. **To serve a site the user built**, call
+5. **To show an HTML page the user built**, pass its full path to `browser_open`
+   when that tool's description says it takes an .html file: no server, and
+   opening it again shows an edit. Otherwise, and for an app with its own dev
+   command, call
    `browser-pane/dev_server(action="start", project="<folder>")`. A folder of
    plain HTML needs no setup and no launch.json: don't write one to run
    `python -m http.server`. An app with its own dev command needs

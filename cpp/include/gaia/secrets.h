@@ -49,6 +49,9 @@ GAIA_API bool holdsCredentials(const std::string& text);
 /// On Windows the name is judged as Windows opens it, so ".env." and ".env::$DATA" count.
 GAIA_API bool isCredentialFileName(const std::string& name);
 
+/// The names and extensions isCredentialFileName() refuses, for the desktop app to hold a page's files to.
+GAIA_API json credentialFileRule();
+
 /// The credential folder @p path is in (~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube, ~/.docker
 /// or gcloud's), as written or once links are resolved; "" when it is in none. Every file
 /// there is a key or a tool's credentials, whatever it is called (~/.ssh/config, ~/.kube/config).

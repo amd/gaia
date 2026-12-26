@@ -257,6 +257,9 @@ browser tool result says which browser answered.
   to open the window.
 - **GAIA doesn't ask about an address the pane can't open,** such as the port
   one of GAIA's own services uses. It is told why and what to use instead.
+- **A page file in this chat's folders needs no approval.** Ask GAIA to open a
+  web page it built and it shows in the pane straight away. See
+  [Pages saved on this PC](#pages-saved-on-this-pc).
 - **Dev servers GAIA started need no approval.** A server GAIA started for
   this chat is read straight away, so previewing what it built just works.
 - **Any other site asks first, `localhost` included,** with **Allow once**,
@@ -295,6 +298,35 @@ browser tool result says which browser answered.
   "Delete account?". If GAIA opened the box and its turn ends without an
   answer, the box is cancelled, so the page is never left frozen. GAIA never
   answers a box in a tab you paused or made private.
+
+</Accordion>
+
+</AccordionGroup>
+
+### Pages saved on this PC
+
+Ask "build a one-page website and open it", or "open report.html in the browser pane". A page in a folder this chat may use opens without a question and without a server. For a page anywhere else, GAIA asks once for that file. After GAIA edits a page, it opens it again to show the change.
+
+<AccordionGroup>
+
+<Accordion title="What a page file can and can't load">
+
+- **Files in the chat's folder load:** styles, scripts, images and data, also
+  from folders above the page's own. Hidden files, passwords and keys (`.env`,
+  `.git`, `*.pem`) never do. If you allowed only the page file, nothing beside it
+  loads.
+- **Libraries and fonts load** from jsDelivr, cdnjs, unpkg, Tailwind and Google
+  Fonts, unless this chat's internet is off.
+- **Requests to every other website are blocked.** A picture linked from another
+  site shows as missing: ask GAIA to save it next to the page. The page can still
+  move to another website, as any link does, so open only pages you trust.
+- **Its address works only in GAIA's browser pane.** Share the file, not the
+  address.
+- **`.html` and `.htm` files only.** An app with its own dev command needs a
+  [dev server](#dev-servers).
+
+This works with GAIA's default agent program, gaiacpp. The Python agent, gaiapy,
+starts a [dev server](#dev-servers) for the folder instead.
 
 </Accordion>
 

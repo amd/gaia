@@ -14,13 +14,48 @@ const { app, BrowserWindow, ipcMain, screen, session, shell } = require("electro
 
 const PANE = path.join(__dirname, "..", "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
 const { createBrowserPaneService, PANE_PARTITION } = require(path.join(PANE, "ipc.cjs"));
+const { PageFiles, registerPageScheme } = require(path.join(PANE, "page-files.cjs"));
 const { createHandlers, startBridge } = require(path.join(PANE, "bridge-server.cjs"));
 
 const HOME = process.env.HOME;
 const TOKEN = "pane-agent-test";
 const SESSION = "chat-pane-agent";
 
+app.commandLine.appendSwitch("enable-unsafe-swiftshader"); // CI runners have no GPU for WebGL
 app.setPath("userData", process.env.USER_DATA);
+registerPageScheme();
+
+/** A page as GAIA builds them: a big script beside it, a stylesheet a folder up, a module, a worker and WebGL. */
+function writeSite(folder) {
+  const site = path.join(folder, "Solar System #1");
+  const files = {
+    "../shared/a.css": "h1 { color: rgb(1, 2, 3) }",
+    "js/three.min.js": `window.lib = 1; /*${"x".repeat(600_000)}*/`,
+    "js/main.mjs": 'import { planets } from "./data.mjs"; window.planets = planets;',
+    "js/data.mjs": "export const planets = 8;",
+    "js/worker.js": "postMessage(5)",
+    "data.json": '{"moons":1}',
+    ".env": "KEY=1",
+    "server.pem": "key",
+    "../../beyond.txt": "outside the chat's folder",
+    "index.html": `<!doctype html><meta charset="utf-8"><title>first</title><link rel="stylesheet" href="../shared/a.css">
+<script src="js/three.min.js"></script><script type="module" src="js/main.mjs"></script>
+<h1>S\u00f8lar</h1><canvas id="c"></canvas><p id="out"></p><script>addEventListener("load", async () => {
+  const get = (url) => fetch(url).then((r) => (r.ok ? r.text() : String(r.status)), () => "blocked");
+  const work = await new Promise((done) => { const w = new Worker("js/worker.js"); w.onmessage = (e) => done(e.data); w.onerror = () => done("failed"); });
+  const g = c.getContext("webgl"); const px = new Uint8Array(4);
+  if (g) { g.clearColor(1, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px); }
+  out.textContent = JSON.stringify({ lib, planets, work, red: px[0], css: getComputedStyle(document.querySelector("h1")).color,
+    h1: document.querySelector("h1").textContent, data: await get("data.json"), env: await get(".env"), pem: await get("server.pem"),
+    beyond: await get("../../beyond.txt"), climb: await get("..%2f..%2fbeyond.txt"), site: await get("SITE") });
+});</script>`,
+  };
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(site, name)), { recursive: true });
+    fs.writeFileSync(path.join(site, name), text);
+  }
+  return path.join(site, "index.html");
+}
 
 const listen = async (handler) => {
   const server = http.createServer(handler);
@@ -70,8 +105,11 @@ app.whenReady().then(async () => {
     b.x < d.x + d.width && b.x + b.width > d.x && b.y < d.y + d.height && b.y + b.height > d.y);
   if (onScreen && !process.env.CI) throw new Error("The test window would show on this screen, so it was not opened.");
   const devServers = { list: () => [] };
+  const paneSession = session.fromPartition(PANE_PARTITION);
+  const pageFiles = new PageFiles();
+  pageFiles.serve(paneSession);
   const pane = createBrowserPaneService({
-    ipcMain, session: session.fromPartition(PANE_PARTITION), shell, userDataDir: app.getPath("userData"),
+    ipcMain, session: paneSession, shell, userDataDir: app.getPath("userData"),
     savePathFor: (name) => path.join(HOME, name), blockedPorts: () => [gaiaPort], devServers,
   });
   pane.attach(win);
@@ -81,7 +119,7 @@ app.whenReady().then(async () => {
   const discoveryFile = path.join(HOME, "pane.json");
   await startBridge({
     discoveryFile,
-    handlers: createHandlers({ getHost: () => pane.getHost(), devServers, appVersion: "0.0.0" }),
+    handlers: createHandlers({ getHost: () => pane.getHost(), devServers, pageFiles, appVersion: "0.0.0" }),
   });
 
   const port = await new Promise((free) => {
@@ -142,7 +180,25 @@ app.whenReady().then(async () => {
   const opened = await turn(["browser_open", { url: `http://127.0.0.1:${sitePort}/` }]);
   const ref = (opened.said.join().match(/g\d+e\d+/) || [])[0];
   refused.click = await turn(["browser_click", { ref }]);
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, refused, opened })}`);
+
+  const page = async (code) => {
+    const host = pane.getHost();
+    return host.tabs.get(host.activeTabId).view.webContents.executeJavaScript(code);
+  };
+  const file = writeSite(process.env.FOLDER);
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("SITE", `http://127.0.0.1:${sitePort}/`));
+  const local = await turn(["browser_open", { url: file }]);
+  let loaded = "";
+  for (let i = 0; !loaded && i < 100; i += 1) {
+    loaded = await page("out.textContent");
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  fs.writeFileSync(file, "<title>second</title>");
+  const again = await turn(["browser_open", { url: file }]);
+  const title = await page("document.title");
+  const seen = await win.webContents.session.fetch(pane.getHost().tabs.get(pane.getHost().activeTabId).state.url).then((r) => r.status, () => "none");
+  local.page = { ...JSON.parse(loaded || "{}"), title, askedAgain: again.asked, appWindow: seen };
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, refused, opened, local })}`);
   app.quit();
 }).catch((err) => {
   console.error(err);

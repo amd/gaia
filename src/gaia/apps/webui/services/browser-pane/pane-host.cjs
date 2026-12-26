@@ -22,7 +22,7 @@
 "use strict";
 
 const { WebContentsView, nativeImage } = require("electron");
-const { appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
+const { PAGE_PROTOCOL, appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService, siteOrigin: originOf } = require("./navigation-policy.cjs");
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
@@ -140,21 +140,14 @@ const LIVE_VIEW_CAP = 12;
 
 /** True when an agent op may read or land on `url`: an origin the user approved, or one of the chat's dev servers (the bridge adds those). */
 function inScope(url, allowedOrigins) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  if (parsed.href === "about:blank") return true;
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  return allowedOrigins.includes(parsed.origin);
+  return url === "about:blank" || allowedOrigins.includes(originOf(url));
 }
 
-/** True for a page on this computer (localhost, 127.x, ::1, *.localhost): the only pages browser_eval runs on. */
+/** True for a page on this computer (a page file, localhost, 127.x, ::1, *.localhost): the only pages browser_eval runs on. */
 function isLoopbackUrl(url) {
   try {
     const parsed = new URL(url);
+    if (parsed.protocol === PAGE_PROTOCOL) return true;
     return (parsed.protocol === "http:" || parsed.protocol === "https:") && isLocalPageHost(parsed.hostname);
   } catch {
     return false;
@@ -221,15 +214,6 @@ ${body}
   const text = json === undefined ? "undefined" : json;
   return { text: text.slice(0, ${MAX_SCRIPT_RESULT}), truncated: text.length > ${MAX_SCRIPT_RESULT} };
 })()`;
-}
-
-function originOf(url) {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.origin : null;
-  } catch {
-    return null;
-  }
 }
 
 function withTimeout(promise, ms, what) {

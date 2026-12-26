@@ -3344,18 +3344,21 @@ constexpr SectionEntry kSections[] = {
          "  to open the window.\n"
          "- **GAIA doesn't ask about an address the pane can't open,** such as the port\n"
          "  one of GAIA's own services uses. It is told why and what to use instead.\n"
+         "- **A page file in this chat's folders needs no approval.** Ask GAIA to open a\n"
+         "  web page it built and it shows in the pane straight away. See\n"
+         "  Pages saved on this PC.\n"
          "- **Dev servers GAIA started need no approval.** A server GAIA started for\n"
          "  this chat is read straight away, so previewing what it built just works.\n"
          "- **Any other site asks first, `localhost` included,** with **Allow once**,\n"
          "  **Always allow** (pages on that site, for this chat) or **Deny**. Other\n"
-         "  programs on this PC listen on `localhost` too, so a local page is not\n"
-         "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
-         "  page moves to another site while GAIA is reading it,",
+         "  programs on this PC listen on `localhost` too, so a local page is not",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 When GAIA asks first",
-     "  the move is stopped, and if it moves on its own later, you still see it but\n"
+     "  assumed to be yours. GAIA never reads a site you haven't approved: if a\n"
+         "  page moves to another site while GAIA is reading it,\n"
+         "  the move is stopped, and if it moves on its own later, you still see it but\n"
          "  GAIA is told only where it went.\n"
          "- **Frames from another site ask for that site.** GAIA can read, click and\n"
          "  type inside frames, including ones from another site, but a frame doesn't\n"
@@ -3385,6 +3388,31 @@ constexpr SectionEntry kSections[] = {
          "  \"Delete account\?\". If GAIA opened the box and its turn ends without an\n"
          "  answer, the box is cancelled, so the page is never left frozen. GAIA never\n"
          "  answers a box in a tab you paused or made private.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 Pages saved on this PC",
+     "Ask \"build a one-page website and open it\", or \"open report.html in the browser pane\". A page in a folder this chat may use opens without a question and without a server. For a page anywhere else, GAIA asks once for that file. After GAIA edits a page, it opens it again to show the change.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 Pages saved on this PC \342\200\272 What a page file can and can't load",
+     "- **Files in the chat's folder load:** styles, scripts, images and data, also\n"
+         "  from folders above the page's own. Hidden files, passwords and keys (`.env`,\n"
+         "  `.git`, `*.pem`) never do. If you allowed only the page file, nothing beside it\n"
+         "  loads.\n"
+         "- **Libraries and fonts load** from jsDelivr, cdnjs, unpkg, Tailwind and Google\n"
+         "  Fonts, unless this chat's internet is off.\n"
+         "- **Requests to every other website are blocked.** A picture linked from another\n"
+         "  site shows as missing: ask GAIA to save it next to the page. The page can still\n"
+         "  move to another website, as any link does, so open only pages you trust.\n"
+         "- **Its address works only in GAIA's browser pane.** Share the file, not the\n"
+         "  address.\n"
+         "- **`.html` and `.htm` files only.** An app with its own dev command needs a\n"
+         "  dev server.\n"
+         "\n"
+         "This works with GAIA's default agent program, gaiacpp. The Python agent, gaiapy,\n"
+         "starts a dev server for the folder instead.",
      "",
      ""},
     {"agent_ui",

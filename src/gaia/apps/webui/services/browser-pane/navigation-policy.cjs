@@ -12,7 +12,9 @@
 const dns = require("dns");
 const net = require("net");
 
-const PANE_SCHEMES = new Set(["http:", "https:"]);
+/** Page files on this PC; see page-files.cjs. */
+const PAGE_PROTOCOL = "gaia-page:";
+const PANE_SCHEMES = new Set(["http:", "https:", PAGE_PROTOCOL]);
 
 /** Permissions a pane page gets; everything else (camera, mic, location, notifications, ...) is denied. */
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write"]);
@@ -253,6 +255,17 @@ function installSessionPolicy(ses, { blockedPorts, onPermissionDenied, savePathF
 
 const POPUP_BLOCKED = "Blocked a pop-up the page opened without a click. Click the link to open it.";
 
+/** The site a page belongs to, or null when it isn't one the pane opens. URL.origin is "null" for page files. */
+function siteOrigin(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol === PAGE_PROTOCOL) return `${PAGE_PROTOCOL}//${url.host}`;
+    return PANE_SCHEMES.has(url.protocol) ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 function originOf(rawUrl) {
   try {
     return new URL(rawUrl).origin;
@@ -321,6 +334,7 @@ function attachTabPolicy(
 
 module.exports = {
   ALLOWED_PERMISSIONS,
+  PAGE_PROTOCOL,
   appServiceMessage,
   attachTabPolicy,
   chromeUserAgent,
@@ -335,4 +349,5 @@ module.exports = {
   reachesAppService,
   isLoopbackHost,
   isPermissionAllowed,
+  siteOrigin,
 };

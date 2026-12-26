@@ -893,6 +893,10 @@ std::string redactFileText(const std::string& text) {
 
 bool holdsCredentials(const std::string& text) { return !text.empty() && redactFileText(text) != text; }
 
+json credentialFileRule() {
+    return {{"names", credentialFileNames()}, {"extensions", credentialFileExtensions()}};
+}
+
 bool isCredentialFileName(const std::string& name) {
 #ifdef _WIN32
     const std::string lowered = lowerCopy(detail::windowsOpenedName(name));

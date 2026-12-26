@@ -11,6 +11,8 @@
 
 "use strict";
 
+const { siteOrigin } = require("./navigation-policy.cjs");
+
 /** @typedef {import("./contract").LogEntry} LogEntry */
 /** @typedef {import("./contract").NetworkEntry} NetworkEntry */
 
@@ -452,19 +454,14 @@ class TabCdp {
 }
 
 /**
- * The http(s) origin a frame's content belongs to, or null. A blank or srcdoc
+ * The site a frame's content belongs to, or null. A blank or srcdoc
  * frame holds what the frame around it wrote, so it counts as that frame.
  */
 function siteOf(frames, id) {
   for (let f = frames.get(id), hops = 0; f && hops < MAX_FRAME_DEPTH; f = frames.get(f.parentId), hops += 1) {
-    let url;
-    try {
-      url = new URL(f.url);
-    } catch {
-      return null;
-    }
-    if (url.protocol === "http:" || url.protocol === "https:") return url.origin;
-    if (url.href !== "about:blank" && url.href !== "about:srcdoc") return null;
+    const site = siteOrigin(f.url);
+    if (site) return site;
+    if (f.url !== "about:blank" && f.url !== "about:srcdoc") return null;
   }
   return null;
 }
