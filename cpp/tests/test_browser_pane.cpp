@@ -3707,6 +3707,7 @@ TEST(BrowserPaneRefusalTest, AddressThePaneWouldRefuseIsNeverPutToTheUser) {
     refused("browser_open", {{"url", "http://127.0.0.1:8765/"}}, "Use another port");
     refused("browser_open", {{"url", "localhost:8765"}}, "Use another port");
     refused("browser_open", {{"url", "file:///C:/site/index.html"}}, "Serve the folder");
+    EXPECT_EQ(rig.run("browser_open", {{"url", "file:///C:/site/index.html"}}).value("error", "").find("file://"), std::string::npos);
     refused("browser_open", {{"url", "ftp://example.com/"}}, "http");
     refused("browser_browse", {{"goal", "read it"}, {"start_url", "http://localhost:8765/"}}, "Use another port");
     refused("browser_wait_for_login", {{"url", "http://localhost:8765/"}}, "Use another port");

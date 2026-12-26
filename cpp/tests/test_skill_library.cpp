@@ -387,6 +387,8 @@ TEST(SkillUnavailableReasonTest, OptionalFeaturesFollowTheSession) {
     EXPECT_TRUE(unavailableFeaturesPrompt("m", false, false, all).empty());
     const auto missing = unavailableFeaturesPrompt("m", false, false, none);
     EXPECT_NE(missing.find("transcribe"), std::string::npos);
+    // What is missing depends on the chat, and it is no news until someone asks for it.
+    EXPECT_NE(missing.find("## Only if asked for one of these\nIn this session you can't "), std::string::npos) << missing;
     EXPECT_NE(missing.find("install skills"), std::string::npos);
     EXPECT_NE(missing.find("browser pane"), std::string::npos);
     const auto desktop = unavailableFeaturesPrompt("m", false, false, [](const std::string& name) {

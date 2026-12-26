@@ -318,15 +318,15 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
     }
     std::string block;
     if (!missing.empty()) {
-        block = " In this session the built-in tools cannot " + detail::join(missing, ", ") + ".";
+        block = "In this session you can't " + detail::join(missing, ", ") + ".";
     }
     if (compact && !imageModelSet) {
-        block += " The model in use, " + modelId +
+        block += std::string(block.empty() ? "" : " ") + "The model in use, " + modelId +
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "
                  "model list.";
     }
     if (block.empty()) return "";
-    return "\n\n## Not available here\n" + block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
+    return "\n\n## Only if asked for one of these\n" + block + " If asked, say so in a sentence and stop: don't work around it with the shell, "
                    "scripts or connector setup, and never make up a result.";
 }
 

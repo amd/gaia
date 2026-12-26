@@ -561,7 +561,7 @@ ToolInfo BashTools::getShellState(std::shared_ptr<ShellSession> session) {
     ToolInfo info;
     info.name = "get_shell_state";
     info.description =
-        "Read the shell session's state: its current working directory and starting directory. "
+        "Read the shell session's state: its current working folder and the folder it started in. "
         "Runs no command and reports no environment variables. Shell commands share one session, "
         "so a 'cd' from an earlier command stays in effect.";
     info.parameters = {};

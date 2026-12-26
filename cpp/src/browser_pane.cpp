@@ -429,7 +429,7 @@ std::string normalizeBrowserUrl(const std::string& rawUrl) {
     const std::string lower = detail::lowerAscii(url);
     if (lower.rfind("file:", 0) == 0) {
         throw std::invalid_argument(
-            "GAIA Browser does not open file:// URLs directly. Serve the folder over http://localhost first.");
+            "GAIA Browser opens web addresses, not files on disk. Serve the folder on http://localhost and open that.");
     }
     if (lower.rfind("http://", 0) != 0 && lower.rfind("https://", 0) != 0) {
         if (lower.find("://") != std::string::npos) {
