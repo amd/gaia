@@ -12,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include "gaia/types.h"
 #include "path_utils.h"
 #include "text_util.h"
 
@@ -166,16 +165,6 @@ std::vector<std::pair<std::string, fs::path>> namedUserFolders(const fs::path& h
 bool pathSaysMore(const std::string& name, const fs::path& folder, const fs::path& home) {
     const auto same = [&](const fs::path& p) { return lowerAscii(p.generic_u8string()) == lowerAscii(folder.generic_u8string()); };
     return !folder.empty() && !same(home / name) && !same(home / "OneDrive" / name);
-}
-
-std::string whereWithoutPath(const std::string& name, const fs::path& folder, const fs::path& home) {
-    for (const char* variable : {"OneDrive", "OneDriveCommercial"}) {
-        const std::string value = getEnvVar(variable);
-        if (!value.empty() && keyOf(fs::u8path(value) / name) == keyOf(folder)) {
-            return "$" + std::string(variable) + "/" + name + " in the shell";
-        }
-    }
-    return sameOrAbove(keyOf(home), keyOf(folder)) ? "moved, look in the home folder" : "moved, ask the user where";
 }
 
 }  // namespace gaia::detail

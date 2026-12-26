@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "gaia/export.h"
+
 namespace gaia::detail {
 
 /// Whether `folder` (absolute, links resolved) holds too much of the person's life or their PC for one
@@ -18,14 +20,10 @@ bool isBroadFolder(const std::filesystem::path& folder);
 
 /// The person's Desktop, Documents, Downloads and Pictures and where each really is: Windows and Linux can
 /// keep them elsewhere, such as in OneDrive or under a translated name. An empty path is one that isn't there.
-std::vector<std::pair<std::string, std::filesystem::path>> namedUserFolders(const std::filesystem::path& home);
+GAIA_API std::vector<std::pair<std::string, std::filesystem::path>> namedUserFolders(const std::filesystem::path& home);
 
 /// Whether the path of the `name` folder says more than the home path does: anything but <home>/<name> and
 /// <home>/OneDrive/<name>, such as "OneDrive - Company".
-bool pathSaysMore(const std::string& name, const std::filesystem::path& folder, const std::filesystem::path& home);
-
-/// How to find such a folder without saying its path.
-std::string whereWithoutPath(const std::string& name, const std::filesystem::path& folder,
-                             const std::filesystem::path& home);
+GAIA_API bool pathSaysMore(const std::string& name, const std::filesystem::path& folder, const std::filesystem::path& home);
 
 }  // namespace gaia::detail
