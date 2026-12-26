@@ -74,6 +74,12 @@ the same as a foreground index, so no second tool call is needed. If it fails
 instead, `documents_failed_indexing(self.rag)` returns `(path, reason)` until
 the document is indexed again, and `ChatAgent` tells the model to report it.
 
+For an explicit `index_document` call that returned `in_progress`, a retained
+agent reports the finished file on its next chat turn. The Agent UI uses the
+resolved path and chunk count to add the file to the library and attach it
+to that chat. The report goes through the current output handler, including
+when the agent runs in a sidecar. A failed, removed or changed file is left out.
+
 Of the five, only `self.rag` is enforced at the point of use: `query_documents`
 and `query_specific_file` read it through a helper that raises a
 `MissingHostAttributeError` naming the host class, the attribute, and this

@@ -1123,6 +1123,15 @@ class SSEOutputHandler(OutputHandler):
 
     # === Tool Execution Methods ===
 
+    def report_indexed_document(self, path: str, chunks: int) -> None:
+        """Deliver the background result as a complete call on this stream."""
+        self.print_tool_usage("index_document")
+        self.pretty_print_json({"file_path": path}, "Arguments")
+        self.pretty_print_json(
+            {"status": "success", "file_path": path, "num_chunks": chunks}, "Result"
+        )
+        self.print_tool_complete()
+
     def record_tool_started(self, tool_name: str) -> None:
         """Note a tool starting in the turn's ledger and start its timer."""
         self._tool_count += 1

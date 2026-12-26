@@ -1420,9 +1420,33 @@ class RAGToolsMixin:
             self.rebuild_system_prompt()
         return save_warning
 
+    def _report_background_indexes(self) -> None:
+        """Send each finished index once, over the next live chat stream."""
+        pending = getattr(self, "_pending_index_reports", None)
+        if not pending:
+            return
+        report = getattr(self.console, "report_indexed_document", None)
+        if report is None:
+            return
+        for path, job in list(pending.items()):
+            if not job.done.is_set():
+                continue
+            # The user may have removed or replaced the file between turns.
+            if (
+                job.failure() is None
+                and path in self.indexed_files
+                and self.rag
+                and self.rag.is_current(path)
+            ):
+                report(path, job.result.get("num_chunks", 0))
+            del pending[path]
+
     def register_rag_tools(self) -> None:
         """Register RAG-related tools."""
         from gaia.agents.base.tools import tool
+
+        if not hasattr(self, "_pending_index_reports"):
+            self._pending_index_reports: Dict[str, _IndexJob] = {}
 
         @tool(
             atomic=True,
@@ -2579,6 +2603,8 @@ class RAGToolsMixin:
 
                 # Resolve to real path for consistent validation
                 real_file_path = os.path.realpath(file_path)
+                # A retry supplies its own result, even if it joins the same job.
+                self._pending_index_reports.pop(real_file_path, None)
                 # Before the guard: a background index can finish right after it.
                 asked_at = time.perf_counter()
 
@@ -2621,6 +2647,10 @@ class RAGToolsMixin:
                     since=asked_at,
                 )
                 if result is None:
+                    if hasattr(
+                        getattr(self, "console", None), "report_indexed_document"
+                    ):
+                        self._pending_index_reports[real_file_path] = job
                     return _indexing_in_progress(job)
 
                 if result.get("success"):

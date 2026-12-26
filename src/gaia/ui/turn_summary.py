@@ -331,7 +331,8 @@ class TurnLedger:
         path = data.get("file_path")
         if isinstance(path, str) and os.path.isabs(path):
             chunks = data.get("num_chunks")
-            found[path] = chunks if isinstance(chunks, int) else 0
+            # An "already indexed" retry can omit the count reported on completion.
+            found[path] = chunks if isinstance(chunks, int) else found.get(path, 0)
         TurnLedger._collect_indexed_items(data.get("indexed"), found)
 
     @staticmethod
@@ -445,7 +446,7 @@ class TurnLedger:
                     if path != kept and isinstance(kept, str):
                         item["copy_of"] = kept
                     out.append(item)
-            elif tool in _INDEX_TOOLS:
+            elif tool in _INDEX_TOOLS and status != "in_progress":
                 path = args.get(_INDEX_TOOLS[tool])
                 if isinstance(path, str) and path:
                     path = os.path.expanduser(path)
