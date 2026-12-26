@@ -199,6 +199,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "Half the window",
         "Prompt tokens past which old tool results are evicted",
     ),
+    "GAIA_FEATURE_TIER": EnvVar(
+        "Unset",
+        "Removed. Unset this and choose a size under Features or use `--all-features`",
+    ),
     "GAIA_FINAL_CHECK": EnvVar(
         "`1`",
         "`0` takes a `-p` run's first answer as given, as `--no-final-check`",
