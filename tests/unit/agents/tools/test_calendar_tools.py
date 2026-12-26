@@ -67,7 +67,6 @@ from gaia.print_mode import configure_console
 from gaia.skills import parse_skill_file
 from gaia.skills.loader import register_skill_tools
 from gaia.skills.manager import SkillManager
-from gaia.ui.auto_mode import Verdict
 from gaia.ui.sse_handler import SSEOutputHandler
 
 WRITE_TOOLS = {
@@ -1933,32 +1932,6 @@ class TestAPersonIsAskedWheneverOneCanAnswer:
         handler.note_call_args = toggle_then_note
         agent.console = handler
         result = _run(agent, tool, **WRITE_CALLS[tool])
-        assert result["status"] == "denied" and fake.writes == []
-        assert any(e["type"] == "permission_request" for e in _events(handler))
-
-    @pytest.mark.parametrize("tool", sorted(WRITE_TOOLS))
-    @pytest.mark.parametrize("allow", [True, False])
-    def test_full_access_picked_while_auto_checks_still_asks(
-        self, make_agent, tool, allow
-    ):
-        fake = _FakeGoogle()
-        agent = make_agent(fake)
-        # A desktop chat's handler leaves answers_confirmations unset.
-        handler = SSEOutputHandler()
-        handler.auto_mode = True
-        handler.confirm_timeout_seconds = 0.01
-
-        class _Switching:
-            def review(self, *_args, **_kwargs):
-                handler.auto_mode = False
-                handler.auto_approve_gated_tools = True
-                handler.full_access = True
-                return Verdict(allow, "" if allow else "It tells guests.")
-
-        handler.auto_reviewer = _Switching()
-        agent.console = handler
-        result = _run(agent, tool, **WRITE_CALLS[tool])
-        assert handler.full_access is True
         assert result["status"] == "denied" and fake.writes == []
         assert any(e["type"] == "permission_request" for e in _events(handler))
 

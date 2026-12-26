@@ -543,7 +543,7 @@ class _CalendarPreflight:
         if self._needs_target:
             # The event as the provider holds it: a case-insensitive match lets
             # the model's spelling differ from who is really told.
-            event = self._target(args)
+            event = (self._mixin._calendar_targets or {}).pop(_call_key(args), None)
             if event is None:
                 raise CalendarError(_UNCHECKED_TARGET_MESSAGE)
             told = _who_gets_told(event)
