@@ -3151,6 +3151,7 @@ export const enMessages = {
     'modelNeeded.notNow': 'Not now',
     'modelNeeded.download': 'Download and continue',
     'setup.server.ownFailed': "GAIA couldn't download or start its AI engine. Check your internet connection, then try again.",
+    'setup.server.fedoraOpenSSL': 'GAIA needs the OpenSSL 3 libraries on Fedora 45. Run this command in a terminal, then try again.',
     'setup.goBack.title': 'Go back to a version that worked',
     'setup.goBack.lead': 'GAIA {version} finished setup on this PC on {date}.',
     'setup.goBack.fixes': "GAIA {version} doesn't have the fixes released since, security fixes included. Update again once a fixed version is out.",

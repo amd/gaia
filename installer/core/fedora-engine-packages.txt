@@ -8,7 +8,8 @@ findutils
 which
 procps-ng
 libatomic
-openssl-libs
+# Provided by openssl-libs through Fedora 44 and openssl3-libs on Fedora 45.
+libssl.so.3()(64bit)
 libdrm
 libzstd
 zlib-ng-compat

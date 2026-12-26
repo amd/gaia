@@ -249,7 +249,10 @@ FPM_COMMON=(
 # rpm owns only the files it is told about, so without --directories removing
 # the package left the core's folder tree behind; dpkg tracks directories itself.
 RPM_ONLY=(--rpm-rpmbuild-define '_build_id_links none')
-[ "$WITHOUT_CORE" -eq 1 ] || RPM_ONLY+=(--directories "/${CORE_DIR}")
+if [ "$WITHOUT_CORE" -eq 0 ]; then
+    # Let dnf fetch the engine's OpenSSL 3 provider without requiring a mirror offline.
+    RPM_ONLY+=(--directories "/${CORE_DIR}" --rpm-tag 'Recommends: libssl.so.3()(64bit)')
+fi
 
 build_one() {
     target="$1"; arch="$2"; output="$3"

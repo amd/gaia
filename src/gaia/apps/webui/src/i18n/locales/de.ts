@@ -2849,6 +2849,7 @@ const messages: Messages = {
     'modelNeeded.notNow': 'Nicht jetzt',
     'modelNeeded.download': 'Herunterladen und fortfahren',
     'setup.server.ownFailed': 'GAIA konnte seine KI-Engine nicht herunterladen oder starten. Prüfe deine Internetverbindung und versuch es dann erneut.',
+    'setup.server.fedoraOpenSSL': 'GAIA benötigt unter Fedora 45 die OpenSSL-3-Bibliotheken. Führe diesen Befehl im Terminal aus und versuch es dann erneut.',
     'setup.goBack.title': 'Zu einer Version zurückkehren, die funktioniert hat',
     'setup.goBack.lead': 'GAIA {version} hat die Einrichtung auf diesem PC am {date} abgeschlossen.',
     'setup.goBack.fixes': 'GAIA {version} fehlen die seitdem veröffentlichten Korrekturen, auch Sicherheitskorrekturen. Aktualisiere erneut, sobald eine korrigierte Version erscheint.',

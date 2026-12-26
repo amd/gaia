@@ -3149,6 +3149,7 @@ const messages: Messages = {
     'modelNeeded.notNow': 'ليس الآن',
     'modelNeeded.download': 'تنزيل ومتابعة',
     'setup.server.ownFailed': 'تعذّر على GAIA تنزيل محرك الذكاء الاصطناعي الخاص به أو تشغيله. تحقق من اتصالك بالإنترنت، ثم حاول مجددًا.',
+    'setup.server.fedoraOpenSSL': 'يحتاج GAIA إلى مكتبات OpenSSL 3 على Fedora 45. نفّذ هذا الأمر في الطرفية، ثم حاول مجددًا.',
     'setup.goBack.title': 'الرجوع إلى إصدار كان يعمل',
     'setup.goBack.lead': 'أكمل ⁦GAIA {version}⁩ الإعداد على هذا الكمبيوتر في {date}.',
     'setup.goBack.fixes': 'لا يتضمن ⁦GAIA {version}⁩ الإصلاحات الصادرة بعده، ومنها إصلاحات الأمان. حدّث مجددًا عند صدور إصدار يصلح المشكلة.',

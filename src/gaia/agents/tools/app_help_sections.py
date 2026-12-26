@@ -192,6 +192,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "Getting started › Setup in detail › Check this PC › Check this PC and Your setup, in full",
+        "**Fedora 45** ships OpenSSL 4. If **Check this PC** asks for OpenSSL 3,\ninstall the `openssl3-libs` compatibility package using the command shown,\nthen select **Try again**. Both versions can stay installed.",
+    ),
+    (
+        "agent_ui",
         "Getting started › Setup in detail › Connect a cloud model",
         "The cloud and gateway cards each open their own connect screen. Nothing downloads until you press **Continue** there.",
     ),
