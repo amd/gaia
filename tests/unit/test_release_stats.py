@@ -261,6 +261,56 @@ def test_bullet_mentions_closed_issues_when_github_is_read():
     )
 
 
+def test_opening_line_counts_types_candidates_and_community_prs(repo):
+    for rc in ("v1.1.0-rc1", "v1.1.0-rc2", "v1.1.1-rc1"):
+        _git(repo, "tag", rc)
+    stats = release_stats.collect("v1.0.0", "v1.1.0", ["Kalin Ovtcharov"], cwd=repo)
+
+    assert release_stats.opening(stats, {"closed": 1, "opened": 9}) == (
+        "5 PRs merged in 10 days: 1 bug fix and 1 new feature, closing 1 issue, "
+        "across 2 release candidates. 1 of those PRs came from 1 community contributor."
+    )
+
+
+def test_opening_line_leaves_out_what_a_release_does_not_have():
+    stats = {
+        "prs": 1,
+        "days": 0,
+        "types": {"fix": 0, "feat": 0, "perf": 0},
+        "release_candidates": 0,
+        "community": [],
+    }
+
+    assert release_stats.opening(stats) == "1 PR merged in 1 day."
+
+
+def test_an_outside_commit_with_no_pr_is_not_counted_as_a_pr(repo):
+    _commit(repo, "x.txt", "direct push", author=OUTSIDER)
+    stats = release_stats.collect("v1.0.0", "HEAD", ["Kalin Ovtcharov"], cwd=repo)
+
+    assert stats["community"] == [("Ada Contributor", 1)]
+    assert stats["release_candidates"] == 0
+
+
+def test_issues_are_counted_between_the_two_moments_not_whole_days(monkeypatch):
+    queries = []
+    monkeypatch.setattr(release_stats.shutil, "which", lambda _name: "gh")
+    monkeypatch.setattr(
+        release_stats,
+        "_gh_json",
+        lambda args: queries.append(args[-1]) or {"total_count": 3},
+    )
+    start = release_stats.datetime.fromisoformat("2026-01-01T08:32:25+00:00")
+    end = release_stats.datetime.fromisoformat("2026-01-08T03:11:17+00:00")
+
+    release_stats.github_stats("o/r", start, end)
+
+    assert queries[0] == (
+        "q=repo:o/r is:issue "
+        "closed:2026-01-01T08:32:25+00:00..2026-01-08T03:11:17+00:00"
+    )
+
+
 def test_a_hung_git_fails_with_an_actionable_error(monkeypatch):
     def hang(*_args, **kwargs):
         assert kwargs.get("timeout"), "every git call must carry a timeout"

@@ -1,53 +1,60 @@
-# Discord release announcement — template + format rules
+# Release announcement: Discord and Teams
 
-The house format for the `#announcements` Discord post, cut at the end of Phase 6 of the
-[`gaia-release`](../SKILL.md) skill. This is the v0.22.0 shape — the format the maintainer
-actually posts.
+The post the maintainer makes at the end of Phase 6 of the [`gaia-release`](../SKILL.md)
+skill. This is the v0.28.1 shape, the one that was actually posted.
 
-Populate the highlights from the just-shipped `docs/releases/v<version>.mdx` — reuse its
-`What's New` bullets near-verbatim. Same rules as the notes (*Notes format* in the skill):
-one bullet per highlight, plain, factual, no emoji, no pitch.
+The Discord and Teams versions carry **the same words**. Only the formatting differs.
 
-## Template (copy verbatim, fill the bracketed fields)
-
-Reproduce the markdown exactly — the role mention, the backticked version, the fenced
-install block, and the `- ` bullets are all load-bearing.
+## Discord template
 
 ````
-@gaia **GAIA v<version> Release**
+<@&1408086489832751214> **GAIA v<version> Release**
 
-Hi all, `v<version>` is <one-clause framing — examples: "a patch release with X and Y", "out — focused on X, Y, and Z", "a hotfix for X">. Upgrade in one command:
+<the paragraph `python util/release_stats.py v<previous> v<version> --opening` prints>
 
-```
-npm install -g @amd-gaia/agent-ui
-gaia-ui
-```
+- **<Highlight, 2–5 words>** — <one plain sentence on what the user gets, with a measured number where one exists.>
+- **<Highlight>** — <...>
 
-Currently tested on Strix Halo w/ 32GB+ or Radeon GPU w/ 24GB+ on Windows and Ubuntu.
+Thank you to our community contributors: <login> (<N> PRs), <login> (<N>), <login>, <login> and <login>.
 
-**What's new in v<version>**
-
-- **<Highlight title>** — <One-sentence what + why, plain English. 1–2 sentences max per bullet.>
-- **<Highlight title>** — <...>
-- **<Highlight title>** — <...>
-
-The agent can search files, run commands, and use MCP tools — but only after you approve each action.
-
-Agent UI guide: https://amd-gaia.ai/docs/guides/agent-ui
-v<version> release notes: https://amd-gaia.ai/docs/releases/v<version>
-
-Note this is a beta release of the UI, if you notice any bugs or issues please report them here or create an issue!
+Release notes: https://amd-gaia.ai/docs/releases/v<version>
 ````
 
-## Format rules
+## Teams version
 
-- **Open with the `@gaia` role mention**, then the bold title: `@gaia **GAIA v<version> Release**`.
-- The version in the "Hi all" line is **backticked** — `` `v0.22.0` ``.
-- The `npm install` / `gaia-ui` lines **go in a fenced code block**, with a blank line before it.
-- `**What's new in v<version>**` is **bold with no trailing colon** — it is not a `##` heading.
-- Highlights **are `- ` bullets**, each `- **Title** — Description`.
-- 3–5 highlights for a patch, 5–7 for a minor. Anything more becomes a wall of text.
-- The "agent can search files…" and "Note this is a beta release of the UI…" sentences are **fixed boilerplate** — copy them verbatim every release.
-- First-line framing reflects the release character: patches = "a patch release with X and Y"; minor/major = "out — focused on X, Y, and Z"; hotfixes = "a hotfix for X". Match the actual scope, don't oversell.
-- Carry the release notes' beta framing into the announcement where it applies — this channel is where users hit the rough edges first, so don't oversell here.
+The same text with the Discord marks taken out: no role mention, no `**`, and `•` in place of
+`- `. Teams often shows pasted marks as plain characters.
 
+## Rules
+
+- **`<@&1408086489832751214>` is the `@gaia` role.** Written as `@gaia`, a pasted message
+  notifies nobody.
+- **The opening paragraph comes from the tool, not from memory.** Spell out a number of days
+  under ten.
+- **About six highlights**, copied word for word from the notes' `## Summary`, most important
+  first. A highlight can join two related changes. Leave out what most people won't notice.
+- **Numbers are measured, before and after**, with the hardware and model where they matter.
+  Say "experimental" where the app does.
+- **Thank everyone outside the team who has a PR in the release**, by GitHub login, most PRs
+  first. Give the count for two or more, and write "PRs" only on the first.
+  `python util/release_stats.py v<previous> v<version>` lists names and counts; the notes'
+  `## Contributors` has the logins. No `@`: it could notify a stranger with the same name.
+- **Keep the Discord version under 2,000 characters**, or Discord refuses it.
+- **No fixed sentences about how GAIA behaves.** The old line "only after you approve each
+  action" stopped being true when Auto became the default.
+
+## Example
+
+```
+<@&1408086489832751214> **GAIA v0.28.1 Release**
+
+470 PRs merged in nine days: 319 bug fixes, 42 new features and 9 speed-ups, closing 218 issues, across 16 release candidates. 95 of those PRs came from 11 community contributors.
+
+- **Fast and light is the default agent** — quicker and lighter, now creates images, reads Excel and PowerPoint files, and summarizes long chats instead of dropping older turns.
+- **Faster and lighter** — long chats open 3.5x faster (3.3 s to 0.9 s), replies stream at more than twice the frame rate, and attached documents use a third of the memory.
+- **Steadier chats** — a message sent right after Stop is answered, and a model restart no longer loses your message.
+
+Thank you to our community contributors: bniladridas (49 PRs), tylerbea (26), rapuckett, fl0rianr, theonlychant, joshuaraja1, inaki321, eshitakundu, KrBeTect2025, lumpenop and akshat-lakhera.
+
+Release notes: https://amd-gaia.ai/docs/releases/v0.28.1
+```
