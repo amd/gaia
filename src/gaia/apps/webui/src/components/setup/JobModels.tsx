@@ -13,7 +13,7 @@ import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
     canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, isVisionChoice, pickChat, pickImage, pickVision, resolveVision,
-    sdxlOf, visionOffOnNpu, toggle, VISION_NONE, type Selection,
+    sdxlOf, visionOffOnNpu, toggle, VISION_NONE, withModelBudget, type Selection,
 } from './selection';
 
 interface RadioRowProps {
@@ -188,7 +188,7 @@ export function JobModels({ plan, selection, onSelection, onRecheck, gpuOption, 
                 <h3 className="mc-job-title" id={`${groupId}-chat`}><MessageSquare size={18} className="duo" data-hue="sky" aria-hidden="true" /> {t('setup.job.chat')}</h3>
                 <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-chat`}>
                     {verified.map((e) => (
-                        <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={e} checked={e.id === selection.defaultChat} recommended={e.id === plan.recommended_model} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
+                        <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={withModelBudget(e, plan)} checked={e.id === selection.defaultChat} recommended={e.id === plan.recommended_model && !e.tight && e.fits !== false} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
                     ))}
                 </ul>
                 {untested.length > 0 && (
@@ -197,7 +197,7 @@ export function JobModels({ plan, selection, onSelection, onRecheck, gpuOption, 
                         <p className="setup-hint">{t('setup.job.untestedNote')}</p>
                         <ul className="mc-list" role="radiogroup" aria-label={t('setup.job.untestedLabel')}>
                             {untested.map((e) => (
-                                <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={e} checked={e.id === selection.defaultChat} recommended={false} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
+                                <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={withModelBudget(e, plan)} checked={e.id === selection.defaultChat} recommended={false} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
                             ))}
                         </ul>
                     </details>
@@ -230,7 +230,7 @@ export function JobModels({ plan, selection, onSelection, onRecheck, gpuOption, 
                 {!onNpu && (!builtIn || showVision) && (
                     <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-vision`}>
                         {visionRows.map((e) => (
-                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={e} checked={visionPick === e.id} recommended={e.id === visionAdvice && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
+                            <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={withModelBudget(e, plan)} checked={visionPick === e.id} recommended={e.id === visionAdvice && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
                         ))}
                         <li className={`mc-row${useChatOrSkip ? ' is-ticked' : ''}`}>
                             <label className="mc-row-main">

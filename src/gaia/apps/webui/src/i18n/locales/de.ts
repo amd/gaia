@@ -2486,7 +2486,7 @@ const messages: Messages = {
     'setup.plan.why.privateRemote': 'Läuft auf deinem eigenen Modellserver, nicht in der Cloud. Chats gehen über dein Netzwerk dorthin.',
     'setup.plan.why.bigger': '{name} ist ein größeres Modell, das besser antwortet, aber es braucht etwa {need} Speicher, und dieser PC hat {have}.',
     'setup.plan.why.biggerRemote': '{name} ist ein größeres Modell, das besser antwortet, aber es braucht etwa {need} Speicher, und dein Modellserver hat {have}.',
-    'setup.plan.why.headroom': 'Lässt {left} Speicher für deine anderen Apps frei, damit dein PC flott bleibt, während GAIA läuft.',
+    'setup.plan.why.headroom': 'Lässt {left} Speicher für deine anderen Apps frei.',
     'setup.plan.start': 'Herunterladen und starten',
     'setup.plan.startNoDownload': 'Testen und starten',
     'setup.plan.customize': 'Anpassen',

@@ -189,13 +189,15 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 First-time setup \342\200\272 Your setup",
      "A model is the part of GAIA that answers you. Choose where it runs:\n"
          "\n"
-         "- **On this PC**, marked **Recommended for this PC** and already picked. Private, and works offline.\n"
+         "- **On this PC** is selected first. It keeps your messages private and works offline. Look for **Recommended for this PC** when the model leaves enough memory for your other apps.\n"
          "- **Use a cloud model**. No big download, but you need an API key (a password from the provider, who charges for use), and each message goes to the provider.\n"
          "- **Use the AMD LLM Gateway**, shown only on AMD's network or VPN. Models AMD hosts for its employees; messages go to AMD's gateway, not a third party.\n"
          "\n"
          "Each card shows the essentials; **More about this** opens the rest.\n"
          "\n"
-         "Not sure\? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.\n"
+         "Press **Download and start** to use the local model. **Customize** lets you pick the models yourself.\n"
+         "\n"
+         "If even the smallest model would leave your other apps little memory, GAIA warns you and asks before downloading. Choose **Use it anyway** to stay local, or **Change models** to go back and select **Use a cloud model**.\n"
          "\n"
          "With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See Connect a cloud model.",
      "",
@@ -317,8 +319,9 @@ constexpr SectionEntry kSections[] = {
          "and keeps its own copy of each model, or **Use the one I have**, which\n"
          "keeps one copy of each model. **Continue** saves that choice and opens\n"
          "**Your setup**, unless GAIA's own server still has to be installed: that runs first. **Your setup** offers two cards of equal\n"
-         "weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its\n"
-         "download size and the reasons for that recommendation, and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.\n"
+         "weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them.\n"
+         "The local card shows the download size and warns if the model would leave your other apps little memory.\n"
+         "**Use a cloud model** downloads no chat model, needs an API key and sends each message to the provider.\n"
          "**Download and start** takes the local setup; with the cloud or gateway card picked,\n"
          "**Continue** opens that card's connect screen. Each step's main action is at the\n"
          "bottom right, and the language can be changed from the first screen.",
@@ -1419,11 +1422,19 @@ constexpr SectionEntry kSections[] = {
          "  saved in the chat either way.\n"
          "- GAIA summarizes older turns itself when the next message\n"
          "  needs the room, so the panel says so and **Switch anyway** changes the size\n"
-         "  without hiding any.\n"
+         "  without hiding any.",
+     "",
+     "settings.agent"},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Long chats \342\200\272 Change the context size from the chat \342\200\272 The sizes, and what happens when the history doesn't fit",
+     "If a local model's window shrinks during a request on a server GAIA manages,\n"
+         "the default agent tries once to restore the size and retry the same step.\n"
+         "Completed tools don't run again. If the request still won't fit, GAIA tries\n"
+         "to shorten earlier results to make room.\n"
          "\n"
          "A cloud model's window is its provider's, so the section shows no size to pick.",
      "",
-     "settings.agent"},
+     ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 See how full the context is",
      "Click the meter for a breakdown of what fills the window. For more, choose **Details: context & performance** in the breakdown.",
@@ -1540,9 +1551,10 @@ constexpr SectionEntry kSections[] = {
          "In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide\n"
          "the values of settings whose names end in a word such as `password`, `secret`,\n"
          "`token` or `credential`, or in a key such as `api_key` or `private_key`, before it\n"
-         "indexes them. The setting's name stays searchable. A secret under another name, such\n"
-         "as `license_key`, isn't recognized, so keep files that hold real secrets out of the\n"
-         "library.",
+         "indexes them. That includes settings that are commented out and command-line flags\n"
+         "such as `--password`. The setting's name stays searchable. A secret under another name,\n"
+         "such as `license_key`, isn't recognized, so keep files that hold real secrets out of\n"
+         "the library.",
      "",
      ""},
     {"agent_ui",
@@ -1603,7 +1615,11 @@ constexpr SectionEntry kSections[] = {
          "copy: add the file again and remove the old one.\n"
          "\n"
          "If a document was moved, renamed or deleted, or another program has it locked,\n"
-         "GAIA says it can't read it instead of answering from its old text.",
+         "GAIA says it can't read it instead of answering from its old text.\n"
+         "\n"
+         "If the PDF reader times out, split the file into smaller PDFs and try again.\n"
+         "If it stops with an exit code, open the PDF in a viewer, save a new copy\n"
+         "and attach that copy.",
      "",
      ""},
     {"agent_ui",
@@ -5316,38 +5332,43 @@ constexpr SectionEntry kSections[] = {
      "settings.privacy"},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "Local models see a limited window, so the status bar shows how full it is after\n"
-         "each answer: `ctx 41%`. The figure counts what the model sees before older turns\n"
-         "leave its view, so 100% is the point where they start to drop. Past 80% it reads\n"
-         "`ctx 86% nearly full` and stays visible ahead of the scroll hints; on a narrow\n"
-         "terminal it is the first thing to give way. `/context` prints the breakdown.\n"
-         "The meter needs an agent the TUI launches itself, such as the flagship; an agent\n"
-         "reached through the daemon doesn't report it to the TUI yet, so there the meter\n"
-         "stays hidden.\n"
+     "When the agent reports context use, the status bar shows how full the model's\n"
+         "context window is, for example `ctx 41%`. At 80% or more, the meter adds\n"
+         "`nearly full` and takes priority over scroll hints. `/context` shows the\n"
+         "breakdown.\n"
          "\n"
-         "Once the history is three quarters of the way there, one line under the answer\n"
-         "says which turns the next messages will push out of the model's view, oldest\n"
-         "first. It is said again only when that list grows:\n"
+         "By default, GAIA summarizes the oldest turns as the space for chat history\n"
+         "fills up. This can happen before the meter reaches 100% because GAIA also\n"
+         "needs room for the reply. A notice such as \342\200\234Summarized 6 earlier turns\342\200\235\n"
+         "means the model now reads a short summary alongside recent messages.\n"
+         "The original messages stay in the transcript.\n"
+         "\n"
+         "To turn summaries off, run `gaia config set history_compaction false` in\n"
+         "your shell. Use `true` to turn them back on. The environment variable\n"
+         "`GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides this setting.\n"
+         "\n"
+         "If summaries are off, the window is too small or a summary fails, older\n"
+         "turns can leave the model's view without a summary. Repeat any details\n"
+         "the model still needs.\n"
+         "\n"
+         "If the agent reports which turns are at risk, a warning like this appears\n"
+         "under the answer. It repeats only when the list grows.\n"
          "\n"
          "```\n"
          "  [!] Context is nearly full: the next messages push the oldest 2 turns, from \"Review the 8\n"
          "  contracts in ./contracts and build\342\200\246\" out of the model's view. It stays saved, and GAIA can\n"
          "  recall it if you ask.\n"
-         "```\n"
-         "\n"
-         "Nothing is summarised or compacted. Turns that leave the view stay in the\n"
-         "session's saved history, and GAIA's memory and document search are how it finds\n"
-         "them again.\n"
-         "\n"
-         "Commands the current agent can't run drop out of `/help` and the `/` palette on\n"
-         "their own \342\200\224 `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`\n"
-         "needs a peer new enough to serve it (see the memory guide).\n"
-         "`/agents` is always available.",
+         "```",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "Native sessions support `/sessions`, `--resume` and `/skills`.\n"
+     "Commands the current agent can't run drop out of `/help` and the `/` palette on\n"
+         "their own \342\200\224 `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`\n"
+         "needs a peer new enough to serve it (see the memory guide).\n"
+         "`/agents` is always available.\n"
+         "\n"
+         "Native sessions support `/sessions`, `--resume` and `/skills`.\n"
          "On `gaiacpp`, `/context` and the status-bar meter show only what was counted:\n"
          "by the provider for an online model, by Lemonade for a local one. They fill\n"
          "after the first counted model call, and stay empty on another local model server.\n"
@@ -5364,16 +5385,16 @@ constexpr SectionEntry kSections[] = {
          "readiness gate for it; the transcript stays on screen with a divider noting the\n"
          "switch, but the new agent never sees the conversation above that line. Backing\n"
          "out of the picker (`Esc`) returns to the chat you were already in \342\200\224 it does not\n"
-         "quit the TUI.\n"
-         "\n"
-         "Typing `/` as the first character of an empty composer opens a palette listing every\n"
-         "command above with a one-line description, so there's no need to already know them or\n"
-         "open `/help` first:",
+         "quit the TUI.",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "```\n"
+     "Typing `/` as the first character of an empty composer opens a palette listing every\n"
+         "command above with a one-line description, so there's no need to already know them or\n"
+         "open `/help` first:\n"
+         "\n"
+         "```\n"
          "         \342\225\255\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\225\256\n"
          "         \342\224\202  Slash Commands                                            \342\224\202\n"
          "         \342\224\202  \342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200  \342\224\202\n"
@@ -5393,18 +5414,18 @@ constexpr SectionEntry kSections[] = {
          "Keep typing to narrow the list (`/mo` above narrows to `/model`), `\342\206\221`/`\342\206\223` to move the\n"
          "selection, `Enter` to run it, `Esc` to close the palette without touching the composer\n"
          "or cancelling a running turn. A `/` typed mid-sentence is just a slash \342\200\224 the palette\n"
-         "only opens on an otherwise-empty line.\n"
-         "\n"
-         "The mouse works the same list: hovering a row moves the selection there, and\n"
-         "clicking the row that is already selected runs it \342\200\224 the common case, since hovering\n"
-         "already selects before you click. Clicking outside the box closes the palette, same\n"
-         "as `Esc`. None of this needs a mouse: every path above is reachable from the keyboard\n"
-         "alone.",
+         "only opens on an otherwise-empty line.",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "When an agent asks a follow-up question mid-turn \342\200\224 \"Gmail or Outlook\?\", say \342\200\224 its\n"
+     "The mouse works the same list: hovering a row moves the selection there, and\n"
+         "clicking the row that is already selected runs it \342\200\224 the common case, since hovering\n"
+         "already selects before you click. Clicking outside the box closes the palette, same\n"
+         "as `Esc`. None of this needs a mouse: every path above is reachable from the keyboard\n"
+         "alone.\n"
+         "\n"
+         "When an agent asks a follow-up question mid-turn \342\200\224 \"Gmail or Outlook\?\", say \342\200\224 its\n"
          "options are the same: `\342\206\221`/`\342\206\223` (or `Tab`) to move between them, a number key to pick\n"
          "one directly, `Enter` to answer, and the mouse works identically to the palette above.\n"
          "`Esc` cancels the turn rather than the question, since abandoning it is the only way\n"

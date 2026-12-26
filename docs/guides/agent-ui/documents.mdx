@@ -34,9 +34,10 @@ Drag files into the chat, or attach them with **+** in the message box, and ask 
 In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide
 the values of settings whose names end in a word such as `password`, `secret`,
 `token` or `credential`, or in a key such as `api_key` or `private_key`, before it
-indexes them. The setting's name stays searchable. A secret under another name, such
-as `license_key`, isn't recognized, so keep files that hold real secrets out of the
-library.
+indexes them. That includes settings that are commented out and command-line flags
+such as `--password`. The setting's name stays searchable. A secret under another name,
+such as `license_key`, isn't recognized, so keep files that hold real secrets out of
+the library.
 
 </Accordion>
 
@@ -101,6 +102,10 @@ copy: add the file again and remove the old one.
 
 If a document was moved, renamed or deleted, or another program has it locked,
 GAIA says it can't read it instead of answering from its old text.
+
+If the PDF reader times out, split the file into smaller PDFs and try again.
+If it stops with an exit code, open the PDF in a viewer, save a new copy
+and attach that copy.
 
 </Accordion>
 

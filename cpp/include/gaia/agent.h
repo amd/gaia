@@ -548,6 +548,9 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// Chat and tools that call the same model share a temporary window through the end of the turn.
+    void ensureTurnModelLoaded(const AgentConfig& cfg);
+
     /// The time left before this turn's time limit, if it has one.
     std::optional<std::chrono::steady_clock::duration> turnTimeLeft(bool reserveAnswer = false) const;
 
@@ -642,6 +645,9 @@ protected:
     /// multi-package project (one Cargo package of a workspace), as a note naming the command for
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
+
+    /// A broader test run after focused checks passed may use at most the usual shell timeout.
+    virtual bool optionalSuite(const std::string& /*command*/) const { return false; }
 
     /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
     json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
@@ -807,7 +813,7 @@ private:
                       std::optional<bool> thinkingOverride = std::nullopt);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
-    /// one retry after eliding old tool output when the context overflows.
+    /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
     LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
                                const std::string& systemPrompt, const AgentConfig& cfg, bool allowTools = true,
@@ -1048,6 +1054,15 @@ private:
     // of them followed an HTTP 429. Reset at the start of each turn.
     int turnLlmRetries_ = 0;
     int turnRateLimited_ = 0;
+    struct WindowRetry {
+        enum Phase { None, Restore, UseServerWindow } phase = None;
+        std::string modelId;
+        int size = 0;
+
+        bool usingServerWindow(const std::string& model) const {
+            return phase == UseServerWindow && modelId == model;
+        }
+    } turnWindowRetry_;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

@@ -994,6 +994,10 @@ std::vector<std::vector<float>> LemonadeClient::embeddings(const std::string& mo
 }
 
 json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int timeoutSec) {
+    return loadWithPolicy(modelName, ctxSize, timeoutSec, WindowPolicy::Configured);
+}
+
+json LemonadeClient::loadWithPolicy(const std::string& modelName, int ctxSize, int timeoutSec, WindowPolicy policy) {
     json payload = {{"model_name", modelName}};
 
     const json gaiaCfg = readGaiaConfig();
@@ -1122,8 +1126,8 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
         payload["ctx_size"] = ctxSize;
     }
     const bool saveOptions =
-        ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" && !usersServer_ &&
-        !isUsersServerUrl(baseUrl_, gaiaCfg) &&
+        policy == WindowPolicy::Configured && ctxSize > 0 && savedUserArgs.empty() && recipe != "cloud" &&
+        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) &&
         // A server GAIA doesn't run gets the matrices' placement for this load only.
         !(matricesPlaced && envNamesServer(gaiaCfg));
     if (saveOptions) {
@@ -1152,6 +1156,15 @@ bool LemonadeClient::wouldReload(int loadedCtx, int ctxSize) const {
 }
 
 void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize) {
+    ensureWithPolicy(modelName, ctxSize, WindowPolicy::Configured);
+}
+
+void LemonadeClient::keepModelWindow(const std::string& modelName, int lastWorkingSize) {
+    if (modelName.empty() || lastWorkingSize <= 0) throw std::invalid_argument("Expected a model and its window size");
+    ensureWithPolicy(modelName, lastWorkingSize, WindowPolicy::Temporary);
+}
+
+void LemonadeClient::ensureWithPolicy(const std::string& modelName, int ctxSize, WindowPolicy policy) {
     std::string effectiveModel = modelName.empty() ? model_ : modelName;
     int effectiveCtx = (ctxSize < 0) ? contextSize_ : ctxSize;
 
@@ -1188,7 +1201,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         recipeModel_ = effectiveModel;
         const bool cloud = loadedRecipe_ == "cloud";
         const int loadedCtx = loadedContextSize(*entry);
-        if (cloud || !wouldReload(loadedCtx, effectiveCtx)) {
+        if (cloud || policy == WindowPolicy::Temporary || !wouldReload(loadedCtx, effectiveCtx)) {
             if (debug_) {
                 std::cerr << "[Lemonade] Model already loaded: " << effectiveModel
                           << " ctx=" << loadedCtx << std::endl;
@@ -1206,7 +1219,7 @@ void LemonadeClient::ensureModelLoaded(const std::string& modelName, int ctxSize
         waitUntilModelUnloaded(effectiveModel);
     }
 
-    loadModel(effectiveModel, effectiveCtx);
+    loadWithPolicy(effectiveModel, effectiveCtx, LEMONADE_MODEL_LOAD_TIMEOUT, policy);
 }
 
 std::pair<bool, std::string> LemonadeClient::validateContextSize(int tokens) {

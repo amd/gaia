@@ -24,11 +24,24 @@ FileSearchToolsMixin provides agent-agnostic file search and management operatio
 - Directory search with depth control
 - Generic file writing with directory creation
 
-`write_file` and `edit_file` share the [file-state guard](/spec/file-io-tools-mixin#concurrent-file-changes):
-an existing file the agent has not read, or one whose mtime or size changed
-since it did, is refused before anything is written or backed up — see
-[Read before edit](/spec/file-io-tools-mixin#read-before-edit) for what counts
-as a read. Overwriting an existing file is also refused, and the file left
+File Search registers `write_file` and `edit_file` from [File I/O](/spec/file-io-tools-mixin).
+Bind `self.path_validator` to a `PathValidator` before using them. Both tools
+refuse changes if the host has no validator. Existing File Search hosts that
+use `self._path_validator` can keep that binding. `project_dir` sets the base
+for relative paths and does not grant access to a folder.
+
+During an agent build, File I/O provides `read_file` if registered. Otherwise
+File Search provides it ahead of File System. For `browse_directory`, File
+Search keeps its `directory_path` argument even when you also register File
+System. This order also applies when a subclass registers another mixin
+after `super().__init__()`. Using File System alone keeps its original tool
+signatures.
+
+The [file-state guard](/spec/file-io-tools-mixin#concurrent-file-changes)
+refuses an edit or overwrite before making a backup if the agent has
+not read the file or its size or modification time has changed.
+See [Read before edit](/spec/file-io-tools-mixin#read-before-edit) for what
+counts as a read. Overwriting an existing file is also refused, and the file left
 unchanged, when its backup cannot be made. Successful writes become the
 baseline for later edits.
 
@@ -238,7 +251,8 @@ class FileSearchToolsMixin:
     def write_file(
         file_path: str,
         content: str,
-        create_dirs: bool = True
+        create_dirs: bool = True,
+        project_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Write content to file.
@@ -251,6 +265,7 @@ class FileSearchToolsMixin:
             file_path: Target path
             content: File content
             create_dirs: Create parent dirs (default: True)
+            project_dir: Base folder for a relative file_path
 
         Returns:
             {
@@ -267,6 +282,7 @@ class FileSearchToolsMixin:
         file_path: str,
         old_content: str,
         new_content: str,
+        project_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Edit a file by replacing old content with new content.
@@ -300,12 +316,14 @@ class FileSearchToolsMixin:
         old_content too. A single echoed line and lines of punctuation such as
         closing braces may repeat.
 
-        A `.py` edit that would turn a file with valid syntax into one without
-        is refused too. The semantics live in `gaia.agents.tools.file_edit`,
-        shared by every edit tool.
+        With File Search alone, an edit that would break a valid `.py`
+        file is refused. If you also register File I/O, in either order,
+        use `edit_python_file` for that check. Its general `edit_file`
+        saves the edit and reports Python parsing errors in `syntax_error`.
 
         Args:
             file_path: File to edit
+            project_dir: Base folder for a relative file_path
             old_content: Exact text to find and replace; must be unique in the
                 file — include surrounding lines until it is
             new_content: Text that replaces old_content only, not the whole file

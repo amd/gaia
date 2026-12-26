@@ -20,6 +20,9 @@ inline constexpr size_t kMaxToolGlob = 256;
 /// already refuses past 64, and the cap keeps a glob's cost on a name bounded.
 inline constexpr size_t kMaxToolName = 256;
 
+/// Shared by the shell and the agent when it limits extra verification.
+inline constexpr int kShellTimeoutMs = 120000;
+
 /// What a shell or git tool keeps of each output stream: this much of its start and, when it is
 /// longer, this much of its end. The agent clips what the model sees and stores the rest for
 /// read_tool_output, so the caps bound memory, not the conversation.
