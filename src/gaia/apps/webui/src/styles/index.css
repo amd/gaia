@@ -814,6 +814,8 @@ textarea:focus-visible {
 @media (prefers-reduced-motion: reduce) {
     /* Near-zero, not none: elements still land on their final frame, and delays
        still hold (a toast's fade-out waits its turn). */
+    /* transition-property starts as `all`: without this the duration below gives every element a one-frame lag. */
+    *, *::before, *::after { transition-property: none; }
     *, *::before, *::after {
         animation-duration: 0.01ms !important;
         animation-iteration-count: 1 !important;

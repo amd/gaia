@@ -419,9 +419,11 @@ jobs:
         # extras declare, so `pip install -e ".[dev]"` cannot even collect these
         # tests. That is what the old `|| pip install -e .` fallback was papering
         # over -- it dropped pytest itself, and the pytest failure was swallowed
-        # in turn.
+        # in turn. [rag] and the flagship package: folder indexing and whole-turn
+        # tests need them, and test_unit.yml installs both.
         run: |
-          pip install -e ".[dev,api]"
+          pip install -e ".[dev,api,rag]"
+          pip install -e hub/agents/gaia/python
           python -m pytest tests/unit/chat/ui/ -x --tb=short
 
       - name: Upload built frontend
@@ -941,10 +943,7 @@ jobs:
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
           cache-dependency-path: tui/go.sum
 
-      # Go links no Windows resource unless a .syso sits beside the main
-      # package, so without this the .exe has no icon and a blank Details tab.
-      # Same script and version as tui_installers.yml, so this copy and the one
-      # inside the Windows setup describe themselves the same way.
+      # Both the raw download and the Windows setup use this executable.
       - name: Generate Windows resources (icon + version)
         if: matrix.goos == 'windows'
         working-directory: .
@@ -952,10 +951,7 @@ jobs:
           VERSION: ${{ needs.validate.outputs.npm_version }}
         run: tui/scripts/gen-winres.sh --version "${VERSION}"
 
-      # Stamped with the release version (0.25.1, or 0.25.1-rc.2 for an RC), not
-      # the branch name: `gaia version` is the first thing asked for in a bug
-      # report, and "main" tells nobody which build they are on. No `v`, to
-      # match tui_installers.yml's builds of the same release.
+      # The installer version has no leading v and spells an RC as X.Y.Z-rc.N.
       - name: Build
         env:
           CGO_ENABLED: '0'
@@ -967,10 +963,7 @@ jobs:
           if [ "${{ matrix.goos }}" = "windows" ]; then EXT=".exe"; fi
           PKG=github.com/amd/gaia/tui/internal/cli
           mkdir -p ../release-assets
-          # The COMMIT's timestamp, never `now` — this is the third workflow that
-          # builds these same targets, and a wall-clock stamp guarantees all
-          # three disagree byte-for-byte on one version. -trimpath keeps the
-          # runner's absolute paths out of the binary.
+          # Keep rebuilds reproducible across runners.
           DATE="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
           go build -trimpath -ldflags="-s -w \
             -X ${PKG}.version=${VERSION} \
@@ -1012,19 +1005,20 @@ jobs:
   # (installer/tui/linux/README.md). approve-publish requires
   # tui-installers-complete: a release whose terminal packages do not install is
   # not one to publish.
-  # The six binaries need no sidecar, so they build at once; the Windows setup
-  # waits on them, not on the macOS and Linux packages and their smoke tests.
+  # Stage the same build that the early RC and full release attach.
   tui-binaries:
     name: Terminal binaries
-    needs: [validate, build-gaiacpp]
+    needs: [validate, build-tui, build-gaiacpp]
     if: >-
       !cancelled() &&
       needs.validate.result == 'success' &&
+      needs.build-tui.result == 'success' &&
       needs.build-gaiacpp.result == 'success'
     uses: ./.github/workflows/tui_installers.yml
     with:
       version: ${{ needs.validate.outputs.npm_version }}
       installers: false
+      release_binaries: true
       gaiacpp: artifact
       gaiacpp_tag: ${{ needs.validate.outputs.tag_name }}
 
@@ -1396,8 +1390,7 @@ jobs:
       # only as a CI artifact that expires in 14 days, so nothing can install it
       # — install.sh has no URL to fetch and the docs describe a command users
       # cannot obtain.
-      # build-tui's six artifacts only. The run also holds the tui-binaries job's
-      # `tui-binaries`, which is the setup's input, not a release asset.
+      # Exclude the installers' renamed copies in the tui-binaries artifact.
       - &release-tui
         name: Download TUI binaries
         uses: actions/download-artifact@v8

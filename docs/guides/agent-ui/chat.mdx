@@ -38,8 +38,8 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   be remembered (**Remember across chats: on**); click it to choose **Private
   chat**, or, when memory is off, to open the setting.
 - **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)
-  or **Full-featured** (`gaiapy`), and how much of it runs: Light, Balanced or
-  Full. Click it to switch agents, or for the way to **Settings › Abilities ›
+  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:
+  Balanced**. Click it to switch agents, or for the way to **Settings › Abilities ›
   Features** and **Settings › Models › Agent**.
 - **Research:** in the **+** menu. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
@@ -95,7 +95,9 @@ One quiet line with GAIA's eyes says what it is doing now, opens to a card of it
   folder it ran in and its exit code.
 - **Once the answer is in**, the whole turn folds into one muted line above it
   ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same
-  card, with the notes and steps. A turn with stages opens to its stages, all
+  card, with the notes and steps. The line says what GAIA did for you: picking up
+  a skill, looking up a tool, or a web page another one replaced shows only in
+  the card. A turn with stages opens to its stages, all
   ticked off. Reopened chats show it folded too. A turn that failed, was
   stopped or was cut off stays open, so you can see what happened, and a
   stopped turn marks the stage it reached and shows its steps.
@@ -229,7 +231,7 @@ fault is shown in the connection's own words.
 
 ## Edit a message or try again
 
-Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.
+Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished. **Delete message** takes one message out of the chat, with **Undo** for a few seconds.
 
 <Accordion title="Edit shortcuts and what gets replaced">
 
@@ -245,6 +247,15 @@ closed. The earlier answer and the turns after it come back, with their file
 changes still undoable, and the failed try is shown under them with the reason
 and "Your earlier answer is still above." Press **Try again** there to ask once
 more. An answer you stop partway is kept too, below the earlier one.
+
+</Accordion>
+
+<Accordion title="Deleting one message">
+
+**Delete message**, the bin under a message, takes it away at once and shows
+**Undo** above the message box for 6 seconds. Undo puts it back where it was.
+Sending a new message or leaving the chat finishes the delete straight away, so
+GAIA never reads a message you removed.
 
 </Accordion>
 

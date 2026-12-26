@@ -18,7 +18,6 @@ import { buildPersonalizePrompt, PERSONALIZE_EVENT, type PersonalizeRequest } fr
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { Presence, Swap } from './components/motion';
-import { UndoBar } from './components/UndoBar';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
@@ -1157,7 +1156,6 @@ function App() {
                     <Swap keyed={mainPage} className="main-swap">{main}</Swap>
                 </ErrorBoundary>
             </div>
-            <UndoBar />
             {paneApi && <BrowserPane api={paneApi} />}
             {!showMemoryDashboard && !showSchedules && <ArtifactPane />}
 

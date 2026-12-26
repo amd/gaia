@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 export { useMotion, useReducedMotion, type Motion } from './useMotion';
-export { enterFor, exitFor, DURATION, UNDO_HOLD, SLIDE_OFFSET, type MotionSpec, type PresenceKind } from './spec';
+export { enterFor, exitFor, DURATION, SLIDE_OFFSET, type MotionSpec, type PresenceKind } from './spec';
 export { Presence, type PresenceProps } from './Presence';
 export { Swap, type SwapProps } from './Swap';
 export { AnimatedRows, mergeKeys, type AnimatedRowsProps } from './AnimatedRows';

@@ -1,44 +1,28 @@
-/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
-/* SPDX-License-Identifier: MIT */
-
-.undo-region {
-    position: fixed;
-    inset-inline: 0;
-    bottom: 20px;
-    z-index: 300;
-    display: flex;
-    justify-content: center;
-    pointer-events: none;
-}
-
+/* What was just deleted, and the way back. It settles in where the eye already is. */
 .undo-bar {
-    pointer-events: auto;
     display: flex;
     align-items: center;
-    gap: 12px;
-    max-width: min(480px, calc(100vw - 32px));
-    padding: 8px 8px 8px 14px;
-    border: 1px solid var(--border);
+    gap: 8px;
+    margin-block-end: 8px;
+    padding: 8px 12px;
     border-radius: var(--radius-md);
-    background: var(--bg-card);
-    color: var(--text-primary);
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
     font-size: 13px;
+    line-height: 1.4;
+    animation: queueIn var(--duration) var(--ease);
 }
-
-.undo-bar-text {
-    min-width: 0;
-    overflow-wrap: anywhere;
-}
-
-.undo-bar-action {
+.undo-bar > svg { flex-shrink: 0; }
+.undo-bar > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.undo-bar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex-shrink: 0;
-    padding: 4px 10px;
+    padding: 2px 6px;
     border-radius: var(--radius-sm);
     color: var(--accent);
-    font-weight: var(--fw-title);
+    font-weight: var(--fw-text);
+    white-space: nowrap;
 }
-
-.undo-bar-action:hover {
-    background: var(--bg-hover);
-}
+.undo-bar-btn:hover { background: var(--bg-hover); }

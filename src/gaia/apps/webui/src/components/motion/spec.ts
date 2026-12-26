@@ -7,9 +7,6 @@ export type PresenceKind = 'fade' | 'slideUp' | 'slideDown' | 'height';
 /** The token durations in ms (--duration-fast, --duration, --duration-slow in styles/index.css; motion.test.ts pins them). */
 export const DURATION = { fast: 120, standard: 200, slow: 320 } as const;
 
-/** How long a removal stays undoable, in ms. */
-export const UNDO_HOLD = 5000;
-
 /** The distance a slide covers, in pixels (--presence-offset in motion.css). */
 export const SLIDE_OFFSET = 8;
 

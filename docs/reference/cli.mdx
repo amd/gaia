@@ -3209,7 +3209,10 @@ Skills are discovered from these roots, highest precedence first:
     NAME                         VERSION    TIER          ROOT           TOOLS
     demo-skill                   0.1.0      experimental  user           example_tool
     gaia-testing                 -          experimental  claude-import  -
+    pdf-tools                    1.0.0      community     built-in       -
     ```
+
+    `built-in` marks the skills GAIA itself comes with (`agent-bundled` in `--json` and `--root`). They are listed once `gaiacpp`, the default agent program, has run on this PC.
 
     A skill shadowed by a higher-precedence copy of the same name is reported on stderr rather than hidden. A skill directory that fails to parse is listed with its error and the command exits `4`. One under the read-only `claude-import` roots belongs to another tool, so it is listed as a warning (`import_errors` in `--json`) and does not change the exit code.
   </Tab>

@@ -3088,11 +3088,12 @@ long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<s
             }
         }
         // Say outright the text is absent: a small model otherwise answers from the stub.
-        const std::string digest = resultDigest(body);
+        // Do not copy any part of the result into the stub. Even a short digest can contain
+        // the exact fact the user asks for, and a model may treat that stale excerpt as the
+        // current file contents instead of calling read_tool_output.
         const std::string stub = "[evicted: " + what + "; " + std::to_string(body.size()) +
-                                 " chars, not shown to save context" +
-                                 (digest.empty() ? "" : ". Key lines:\n" + digest + "\nFull text") +
-                                 "; read_tool_output(output_id=" + std::to_string(id) + ") returns it]";
+                                 " chars, not shown to save context; read_tool_output(output_id=" +
+                                 std::to_string(id) + ") returns it]";
         freed += estimateTokens(body) - estimateTokens(stub);
         std::string stubbed = m.content.substr(0, at) + stub;
         originals[stubbed] = std::move(m.content);
@@ -3123,8 +3124,8 @@ void Agent::registerBuiltinTools() {
     info.description =
         "Read part of an earlier tool output that was clipped or removed from the "
         "conversation. Use the output_id named in the clipped output. A result shown as "
-        "[evicted: ...] is saved, not lost: read it here when its key lines do not answer the "
-        "question, before running the tool again.";
+        "[evicted: ...] is saved, not shown in the conversation: read it here before answering "
+        "about its contents, or run the original tool again if the output is unavailable.";
     info.policy = ToolPolicy::ALLOW;
     info.usesWorkingFolder = false;
     info.parameters = {
@@ -5003,7 +5004,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                (retriedWithoutThinking ? ", even without extended reasoning" : "") + ". Try rephrasing it.";
     };
     std::vector<std::string> autoStages;
-    size_t autoStageIdx = 0;
     bool modelUpdatedPlan = false;
 
     auto buildPlanArgs = [](const std::vector<std::string>& stages, size_t activeIdx) {
@@ -5860,7 +5860,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             bool loopDetected = false;
-            bool batchHadRealToolSuccess = false;
             loopCycleCap = std::max(loopCycleCap, std::min(static_cast<int>(llmResult.toolCalls.size()),
                                                            kMaxBatchLoopPeriod));
             struct StepScope {
@@ -5947,18 +5946,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     retireNote();  // it acted: the hand-back has served
                 } else {
                     toolSucceeded(tc.name, sameCall);
-                    if (tc.name == "update_plan") {
-                        modelUpdatedPlan = true;
-                    } else {
-                        batchHadRealToolSuccess = true;
-                    }
+                    if (tc.name == "update_plan") modelUpdatedPlan = true;
                 }
-            }
-
-            if (!loopDetected && batchHadRealToolSuccess && !lastToolFailed && !autoStages.empty() &&
-                !modelUpdatedPlan && autoStageIdx + 2 < autoStages.size()) {
-                ++autoStageIdx;
-                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
             }
 
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
@@ -6188,10 +6177,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 readsSeen.clear();
                 continue;
             }
-            if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size() &&
-                !(errorCount > 0 && lastToolFailed)) {
-                autoStageIdx = autoStages.size();
-                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
+            if (!autoStages.empty() && !modelUpdatedPlan && !(errorCount > 0 && lastToolFailed)) {
+                emitAutoPlan(autoStages.size(), /*seedHistory=*/false);
             }
             finalAnswer = withUnresolved(parsed.answer.value());
             markCutOff(llmResult.finishReason);
@@ -6577,7 +6564,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (h.running && h.modelId == cfg.modelId) window = (std::max)(window, cappedLoadedWindow(cfg, h.contextSize));
             const long room = historyRoom(window, cfg.maxTokens);
             if (tokens > room && evictor) {
-                // Earlier turns keep their key lines; the whole text stays readable by id.
+                // Earlier turns keep only a retrieval stub; the whole text stays readable by id.
                 size_t lastTurn = 0;
                 for (size_t i = 0; i < messages.size(); ++i) {
                     if (messages[i].role == MessageRole::USER && !isToolResultMessage(messages[i])) lastTurn = i;

@@ -50,10 +50,8 @@
 # even when an installer leg fails, because install.ps1 and install.sh depend on
 # them.
 #
-# A release calls this twice: once with `installers: false` for the binaries,
-# which need no sidecar, and once with `build_binaries: false` for the packages,
-# which reuse them. The Windows setup then waits on the binaries, not on the
-# macOS and Linux packages, their frozen cores and their smoke tests.
+# publish.yml supplies the raw downloads for the installers. Other callers
+# build locally. The Windows setup can start before the macOS and Linux packages.
 
 name: TUI installers
 
@@ -108,9 +106,13 @@ on:
         required: false
         default: false
         type: boolean
+      release_binaries:
+        description: 'Stage the six raw binaries from this run of publish.yml instead of compiling them again.'
+        type: boolean
+        default: false
       build_binaries:
         description: >-
-          Build the six binaries here. false: reuse the tui-binaries artifact
+          Prepare the six binaries here. false: reuse the tui-binaries artifact
           (same artifact_prefix) an earlier installers: false call in this run
           uploaded; binaries_ok is then empty.
         required: false
@@ -132,7 +134,7 @@ permissions:
 
 jobs:
   tui-build:
-    name: Build TUI binaries
+    name: Prepare TUI binaries
     if: inputs.build_binaries
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -142,6 +144,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
+        if: ${{ !inputs.release_binaries }}
         with:
           go-version-file: tui/go.mod
           # Release builds restore no cache: any job that writes main's cache could poison them.
@@ -157,34 +160,60 @@ jobs:
       # generic console icon and a blank Details tab. goversioninfo is a pinned
       # `tool` dependency in tui/go.mod, so this needs no extra install.
       - name: Generate Windows resources (icon + version)
+        if: ${{ !inputs.release_binaries }}
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
         run: tui/scripts/gen-winres.sh --version "${VERSION}"
 
-      # Cross-compile the same 6 targets build_tui.yml produces, stamped with
-      # the release version. CGO_ENABLED=0 keeps each binary static.
-      - name: Build all targets
+      - name: Download release binaries
+        uses: actions/download-artifact@v8
+        if: inputs.release_binaries
+        id: download_release
+        continue-on-error: true
+        timeout-minutes: 5
+        with: &release-binaries
+          pattern: tui-{linux,darwin,windows}-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Download release binaries (second try)
+        uses: actions/download-artifact@v8
+        if: steps.download_release.outcome == 'failure'
+        timeout-minutes: 5
+        with: *release-binaries
+
+      - name: Prepare all targets
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
+          RELEASE_BINARIES: ${{ inputs.release_binaries }}
         run: |
           set -euo pipefail
           mkdir -p bin
-          PKG=github.com/amd/gaia/tui/internal/cli
-          # The COMMIT's timestamp, never `now` — a wall-clock stamp makes every
-          # rebuild of the same commit differ, so re-publishing a released
-          # version can never reconcile against the bytes already stored.
-          DATE="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+          if [ "${RELEASE_BINARIES}" != true ]; then
+            PKG=github.com/amd/gaia/tui/internal/cli
+            # The commit timestamp keeps rebuilds reproducible.
+            DATE="$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+          fi
           cd tui
           while read -r goos goarch platform; do
             EXT=""
             [ "${goos}" = "windows" ] && EXT=".exe"
-            # -trimpath keeps the runner's absolute paths out of the binary.
-            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath \
-              -ldflags="-s -w -X ${PKG}.version=${VERSION} -X ${PKG}.commit=${GITHUB_SHA} -X ${PKG}.date=${DATE}" \
-              -o "../bin/gaia-${platform}${EXT}" ./cmd/gaia
-            echo "built gaia-${platform}${EXT}"
+            dest="../bin/gaia-${platform}${EXT}"
+            if [ "${RELEASE_BINARIES}" = true ]; then
+              src="../release-assets/gaia-cli-${goos}-${goarch}${EXT}"
+              if [ ! -s "${src}" ]; then
+                echo "::error::Missing or empty ${src}. Re-run the Build TUI binary job for ${goos}/${goarch}."
+                exit 1
+              fi
+              # Artifact downloads lose the executable bit.
+              install -m 755 "${src}" "${dest}"
+            else
+              CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" go build -trimpath \
+                -ldflags="-s -w -X ${PKG}.version=${VERSION} -X ${PKG}.commit=${GITHUB_SHA} -X ${PKG}.date=${DATE}" \
+                -o "${dest}" ./cmd/gaia
+            fi
           done <<'TARGETS'
           linux   amd64 linux-x64
           linux   arm64 linux-arm64
@@ -200,14 +229,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          # `version` is a cobra subcommand — rootCmd sets no Version field, so
-          # `--version` is an unknown flag and exits 1.
-          # The linux-x64 build is the only one this runner can execute. A
-          # stamped-but-wrong version would otherwise only surface to a user.
-          got="$(./bin/gaia-linux-x64 version 2>&1 || true)"
+          got="$(./bin/gaia-linux-x64 version)"
           echo "gaia version -> ${got}"
           case "${got}" in
-            *"${VERSION}"*) echo "✓ version stamp present" ;;
+            "gaia ${VERSION} (commit: "*) echo "✓ version stamp present" ;;
             *) echo "::error::built binary does not report ${VERSION} (got: ${got})"; exit 1 ;;
           esac
 
@@ -228,6 +253,7 @@ jobs:
         with:
           name: ${{ inputs.artifact_prefix }}tui-binaries
           path: bin/
+          if-no-files-found: error
           retention-days: 7
 
       # Set last: binaries_ok must mean "built, stamped, icon-checked AND
