@@ -139,8 +139,8 @@ reply = client.chat.completions.create(
 - It binds `127.0.0.1`, refuses browser requests unless you allow their origin
   with `--allow-origin`, and answers `GET /health` without a key for readiness
   checks.
-- The file, git and shell tools stay inside the working folder plus any folder
-  added with `--allow-dir`.
+- The file, git and shell tools stay inside the working folder (`--cwd`, the
+  current directory by default) plus any folder added with `--allow-dir`.
 - Each request carries its whole conversation; the server keeps nothing between
   requests and runs one at a time (a second gets 409).
 - With `stream: true`, steps and tool calls arrive as they happen. See
