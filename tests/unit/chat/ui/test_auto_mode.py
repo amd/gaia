@@ -547,10 +547,10 @@ class _DecisionProxy:
 
 
 class _SwitchingReviewer(FixedReviewer):
-    """Clears the call after the person picked another mode."""
+    """Answers after the person picked another mode."""
 
-    def __init__(self, mode):
-        super().__init__(Verdict(True, checked=True))
+    def __init__(self, mode, verdict):
+        super().__init__(verdict)
         self.mode, self.perms = mode, permissions.SessionPermissions()
 
     def review(self, *args, **kwargs):
@@ -558,9 +558,9 @@ class _SwitchingReviewer(FixedReviewer):
         return super().review(*args, **kwargs)
 
 
-def switching_handler(mode):
-    reviewer = _SwitchingReviewer(mode)
-    handler = auto_handler(reviewer.verdict)
+def switching_handler(mode, verdict=Verdict(True, checked=True)):
+    reviewer = _SwitchingReviewer(mode, verdict)
+    handler = auto_handler(verdict)
     reviewer.perms.set_mode(permissions.MODE_AUTO)
     reviewer.perms.attach(handler)
     handler.auto_reviewer = reviewer
@@ -570,12 +570,12 @@ def switching_handler(mode):
 class TestAModeChangeDuringTheCheck:
     """A mode change takes effect for a call still being checked."""
 
-    def _relay(self, mode):
-        handler = switching_handler(mode)
-        return TestRelayedGate()._dispatch(handler)
+    def _relay(self, *switch):
+        return TestRelayedGate()._dispatch(switching_handler(*switch))
 
-    def test_a_relayed_call_asks_once_the_chat_is_back_in_ask(self):
-        decisions, events = self._relay(permissions.MODE_ASK)
+    @pytest.mark.parametrize("mode", [permissions.MODE_ASK, permissions.MODE_WORKSPACE])
+    def test_a_relayed_call_asks_in_a_mode_that_asks(self, mode):
+        decisions, events = self._relay(mode)
         assert decisions == []
         asked = [e for e in events if e["type"] == "permission_request"]
         assert len(asked) == 1 and "auto_reason" not in asked[0]
@@ -589,10 +589,17 @@ class TestAModeChangeDuringTheCheck:
         )
         assert [e for e in _events(handler) if e["type"] == "permission_request"]
 
-    def test_full_access_picked_meanwhile_adds_no_question(self):
+    def test_full_access_picked_meanwhile_keeps_what_the_check_decided(self):
         decisions, events = self._relay(permissions.MODE_FULL_ACCESS)
         assert decisions == [("r1", "allow", "c-1")]
         assert not [e for e in events if e["type"] == "permission_request"]
+
+        # The person hasn't seen the warning yet, so a flagged call still asks.
+        flagged = Verdict(False, "Pushes over main.", checked=True, code="flagged")
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS, flagged)
+        assert decisions == []
+        asked = [e for e in events if e["type"] == "permission_request"]
+        assert asked[0]["auto_reason"] == "Pushes over main."
 
 
 class TestRelayedGate:
