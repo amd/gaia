@@ -124,7 +124,7 @@ describe('PermissionPrompt: always allow code', () => {
 
         useNotificationStore.getState().addNotification({ ...code(`${tool}:chat:python`), tool });
         render(<PermissionPrompt sessionId="chat-1" />);
-        expect(screen.getByTestId('perm-always-note')).toHaveTextContent("read and change any file you can");
+        expect(screen.getByTestId('perm-always-note')).toHaveTextContent('This lets GAIA read and change any file you can, start other programs and use the internet.');
         expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Always allow running Python code in this chat' }));
         await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));

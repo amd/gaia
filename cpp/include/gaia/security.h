@@ -38,7 +38,9 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// What an "always allow" for a shell command covers: the program for a short
 /// list of single-purpose programs ("pytest", "mkdir") unless a flag makes it
 /// run another program or write a file (rg --pre, sort -o), program + subcommand
-/// for tools whose subcommands differ in risk ("git status", "npm test"), and
+/// for tools whose subcommands differ in risk ("git status", "npm test") unless
+/// a build tool or runner (make, npm, cmake) is given a quoted argument, or text
+/// from a here-doc or a pipe other than plain words (echo y | npm init), and
 /// the exact command for everything else: interpreters, wrappers, unknown
 /// programs, and anything that quotes, substitutes or redirects. A line joined
 /// by && || ; | covers every program in it ("cmd:mkdir, cp"), leaving out a cd
@@ -49,7 +51,7 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 
 /// shellCommandScope() for a call that may be granted, or "" for one approved a single time only
-/// (approvedOneTimeOnly()).
+/// (approvedOneTimeOnly()) or that GAIA can't read with certainty (ShellJudgement::uncertain).
 GAIA_API std::string shellGrantScope(const std::string& command, bool posixShell = true);
 
 /// Whether a yes to `command` covers that one run only (`gh auth token`, `git push`), so no "always".

@@ -1133,7 +1133,7 @@ TEST(ShellPrivateFetchTest, OnlyAServerOfTheChatsFolderAndItsPortCarryNoWarning)
              "python -m http.server 8123 --bind 127.0.0.1 --cgi", "python -m http.server 8123 --bind 127.0.0.1 -d ../..",
              "python -m http.server 8123 --bind 127.0.0.1 -d /", "PYTHONPATH=x python -m http.server 8123 --bind 127.0.0.1",
              "PYTHONPATH=site; python -m http.server 8123 --bind 127.0.0.1",
-             "cp index.html http.py && " + serve, "echo x > socket.py && " + serve, serve + " && python x.py",
+             "cp index.html http.py && " + serve, serve + "\r", "((1 + 1)); " + serve, "curl -s https://example.com/\r", "echo x > socket.py && " + serve, serve + " && python x.py",
              serve + " && curl -s http://127.0.0.1:8124/", serve + " && curl -s http://10.0.0.5:8123/",
              serve + " && curl -s -d x=1 http://127.0.0.1:8123/", serve + " && curl -sL http://127.0.0.1:8123/",
              serve + " && curl -s http://127.0.0.1:13305/api/v1/health",
@@ -1182,7 +1182,7 @@ TEST(ShellPrivateFetchTest, TheNoteComesWithItsReasonAsAFixedWord) {
     for (const char* line : {"python x.py", "curl -s https://example.com/ && python -c 'print(1)'", "python -m pip install x", "python -m pip install x && python -c 'print(1)'",
                              "python -c 'print(1)' && python x.py", "python -c 'print(1)' && make", "make && python -c 'print(1)'",
                              "python -c 'print(1)' && ssh host ls", "python -c \"$CODE\"", "python -c \"$(cat a.txt)\"", "python x.py << 'EOF'\n1\nEOF",
-                             "cat a.txt | python", "PYTHONPATH=x python -c 'print(1)'", "export PYTHONPATH=x && python -c 'print(1)'", "node -e 'console.log(1)'", "sh -c \"$X\""}) {
+                             "cat a.txt | python", "python -c \"print(1)\r\n\"", "((1 + 1)); python -c 'print(1)'", "PYTHONPATH=x python -c 'print(1)'", "export PYTHONPATH=x && python -c 'print(1)'", "node -e 'console.log(1)'", "sh -c \"$X\""}) {
         EXPECT_EQ(reason(line), "unchecked") << line;
     }
     EXPECT_EQ(reason("curl -s http://localhost:8765/ && python -c 'print(1)'"), "local_address");

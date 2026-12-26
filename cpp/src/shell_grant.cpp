@@ -21,6 +21,7 @@ namespace gaia {
 
 namespace {
 std::string oneCommandFamily(const ShellPart& part, bool& chatOnly);
+bool isRunner(std::string name);
 
 // The commands of a line, or false when they can't all be told apart.
 bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPart>& parts) {
@@ -34,6 +35,9 @@ bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPa
     for (const auto& words : segments) {
         parts.push_back({words, words.empty() ? "" : words[0]});
         for (size_t i = 1; i < words.size(); ++i) parts.back().text += " \"" + words[i] + "\"";
+        // Which word was quoted is lost in the split, so a quote counts for every part.
+        parts.back().quotes = command.find('"') != std::string::npos;
+        parts.back().fed = command.find('|') != std::string::npos;
     }
     return true;
 }
@@ -51,24 +55,30 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
     static const std::set<std::string> deletes = {"rm",          "del",           "rmdir",     "git clean",
                                                   "git reset",   "git restore",   "git push",  "git branch",
                                                   "git stash",   "git checkout"};
-    // They change nothing and read nothing.
+    // They change nothing and read nothing. None is built into cmd.exe, which would run a file by that name.
     static const std::set<std::string> idle = {"sleep", "true", "wait", ":"};
     std::vector<std::string> families, readers, asks;  // `asks` leaves out every part that only reads
     bool chatOnly = false;
+    bool fedRunner = false, plain = true;  // `plain`: every part has a name of its own
     for (const ShellPart& part : parts) {
         const std::string program = part.words.empty() ? "" : part.words[0];
-        const bool quiet = !part.redirects && (idle.count(program) || (filters.count(program) && isReadOnlyShellCommand(part.text, posixShell)));
+        const bool quiet = !part.redirects && ((posixShell && idle.count(program)) || (filters.count(program) && isReadOnlyShellCommand(part.text, posixShell)));
+        if (quiet && oneCommandFamily(part, chatOnly).empty()) plain = false;
         if (quiet && program == "cd") continue;
         const std::string family = quiet ? program : oneCommandFamily(part, chatOnly);
         // A delete's grant covers one plain command, never a line or a quoted word.
         if (deletes.count(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) return exact;
         if (family.empty()) return exact;
+        fedRunner = fedRunner || (part.fed && isRunner(family));
         auto& list = quiet ? readers : families;
         if (std::find(list.begin(), list.end(), family) == list.end()) list.push_back(family);
         if (!quiet && !isReadOnlyShellCommand(part.text, posixShell) && std::find(asks.begin(), asks.end(), family) == asks.end()) {
             asks.push_back(family);
         }
     }
+    // What a runner reads may be its program (`uv run python -`, `make -f -`). Only unquoted words on one
+    // line (`echo y | npm init`) keep the runner's name.
+    if (fedRunner && (chatOnly || !plain || cmd.find_first_of("\"'\\$`(<\n") != std::string::npos)) return exact;
     if (chatOnly) families = asks;
     // A line that only reads (`cat a | head`) is granted as its first program.
     if (families.empty()) families.push_back(readers.empty() ? "cd" : readers.front());
@@ -78,6 +88,8 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
 }
 
 std::string shellGrantScope(const std::string& command, bool posixShell) {
+    if (command.find('\r') != std::string::npos) return "";
+    if (posixShell && judgeShellCommand(command, "", {}, nullptr).uncertain) return "";
     const std::string scope = shellCommandScope(command, posixShell);
     std::vector<ShellPart> parts;
     // Named parts are judged alone: text on a program's standard input is not a command.
@@ -93,6 +105,25 @@ const std::set<std::string>& withSubcommand() {
         "git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "cargo", "go", "docker",
         "kubectl", "gh", "make", "dotnet", "brew", "apt", "apt-get", "winget"};
     return names;
+}
+
+// Whether the program a grant names (`uv run`, `python -m uv run`) runs what it is given. git and gh are
+// given messages, which run nothing.
+bool isRunner(std::string name) {
+    static const std::set<std::string> builders = {"cmake", "ctest", "ninja"};
+    static const std::string module = "python -m ";
+    if (name.rfind(module, 0) == 0) name.erase(0, module.size());
+    name.resize((std::min)(name.find(' '), name.size()));
+    return name != "git" && name != "gh" && (withSubcommand().count(name) || builders.count(name));
+}
+
+// Whether `program` is a runner and one of its arguments is more than a plain word. A grant then covers
+// the line only as written.
+bool runsAGivenArgument(const std::string& program, const ShellPart& part) {
+    if (!isRunner(program)) return false;
+    return part.quotes || std::any_of(part.words.begin(), part.words.end(), [](const std::string& w) {
+        return w.find_first_of(" \t\r\n$") != std::string::npos;
+    });
 }
 
 // A subcommand or module as a grant may name it: not a flag, and nothing that reads as a second name.
@@ -118,7 +149,7 @@ std::string codeFamily(const ShellPart& part, const std::string& language) {
         if (w[at] != 'm') return w == "--version" ? language : "";
         std::string module = w.substr(at + 1);
         if (module.empty() && ++i < words.size()) module = words[i];
-        if (part.expands || !isPlainName(module)) return "";
+        if (part.expands || !isPlainName(module) || runsAGivenArgument(module, part)) return "";
         if (!withSubcommand().count(module)) return "python -m " + module;
         return i + 1 < words.size() && isPlainName(words[i + 1]) ? "python -m " + module + " " + words[i + 1] : "";
     }
@@ -151,7 +182,7 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
         if (!part.expands && !loopbackServerPort(part.words).empty()) return "python -m http.server on 127.0.0.1";
         return codeFamily(part, runs->second);
     }
-    if (part.redirects || part.expands) return "";
+    if (part.redirects || part.expands || runsAGivenArgument(program, part)) return "";
     const auto& given = part.words;
     if (program == "curl") {
         const std::string port = loopbackPort(given);

@@ -12,7 +12,9 @@
 #include <utility>
 #include <vector>
 
+#include <gaia/file_tools.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 #include <gaia/tool_registry.h>
 #include <gaia/types.h>
 
@@ -245,6 +247,176 @@ TEST(CodeGrantTest, AGrantForAPortReachesNothingElse) {
         EXPECT_EQ(shell.asked, 1) << "ran on another grant: " << line;
         EXPECT_EQ(shell.ran, 0) << line;
     }
+}
+
+TEST(CodeGrantTest, ALineReadWithoutCertaintyAsksEveryTime) {
+    for (const char* line : {
+             // A carriage return, wherever it stands.
+             "python x.py\r", "python x.py\r\n", "python x.py\r\npython y.py", "python -c \"print(1)\r\n\"",
+             "python << 'EOF'\r\nprint(1)\r\nEOF\r\n", "python << 'EOF'\nprint('a\r')\nEOF",
+             // A here-doc marker that isn't a plain or simply quoted word.
+             "python << E\\OF\nprint(1)\nEOF", "python << E'O'F\nprint(1)\nEOF", "python << 'E'\"OF\"\nprint(1)\nEOF",
+             "python << $EOF\nprint(1)\n$EOF", "python << $'EOF'\nprint(1)\nEOF", "python << \"$EOF\"\nprint(1)\n$EOF",
+             "python << ''\nprint(1)\n\n", "python <<- E\\OF\n\tprint(1)\n\tEOF",
+             // A here-doc whose own line ends inside a word.
+             "python - << EOF 'a\nb'\nprint(1)\nEOF",
+             // A joined line inside a here-doc the shell expands, or after `$`.
+             "python << EOF\nprint(1, \\\n2)\nEOF", "python <<- EOF\n\tprint(1, \\\n2)\n\tEOF",
+             "python x.py $\\\nX", "python x.py \"$\\\nX\"", "python x.py $X\\\nY",
+             // Two operator characters on joined lines, and a double parenthesis.
+             "python x.py &\\\n& python y.py", "((1 + 1))\npython x.py",
+             // A NUL in ANSI-C quotes, however it is spelled.
+             "python x.py $'a\\0b'", "python x.py $'a\\x00b'", "python x.py $'a\\000b'",
+             // Old arithmetic, in a word, in double quotes and in a here-doc the shell expands.
+             "python x.py $[1+1]", "python x.py \"$[1+1]\"", "python << EOF\nprint($[1+1])\nEOF",
+         }) {
+        const ShellJudgement judged = judgeShellCommand(line, "", {}, nullptr);
+        EXPECT_TRUE(judged.uncertain && judged.unlisted) << line;
+        EXPECT_EQ(shellGrantScope(line), "") << line;
+
+        Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
+        shell.grants->addAlwaysAllowed("bash_execute:chat:python");
+        shell.grants->addAlwaysAllowed("bash_execute:exact:" + std::string(line));
+        shell.run(line);
+        shell.run(line);
+        EXPECT_EQ(shell.asked, 2) << "an answer was kept for: " << line;
+        EXPECT_EQ(shell.ran, 2) << line;
+        EXPECT_EQ(shell.grants->allAllowed().size(), 2u) << line;
+    }
+    EXPECT_EQ(shellGrantScope("python x.py\r\n", /*posixShell=*/false), "") << "under cmd.exe too";
+}
+
+TEST(CodeGrantTest, OrdinaryHereDocsAndLongLinesKeepTheirAlways) {
+    for (const char* line : {
+             "python << EOF\nprint(1)\nEOF", "python <<EOF\nprint(1)\nEOF\n", "python << 'EOF'\nprint(1)\nEOF",
+             "python << \"EOF\"\nprint(1)\nEOF", "python <<- EOF\n\tprint(1)\n\tEOF", "python - <<'PY_1' 2>&1\nprint(1)\nPY_1",
+             "python << 'END OF FILE'\nprint(1)\nEND OF FILE", "python << END-1.0\nprint(1)\nEND-1.0",
+             "python << 'EOF'\nprint(1, \\\n2)  # $X\nEOF", "python << EOF\nprint('C:\\\\a')\nEOF",
+             "python x.py \\\n  --out a.txt", "python x.py && \\\npython y.py", "python -c \"print(1, \\\n2)\"",
+             "python - 'a\nb' << EOF\nprint(1)\nEOF", "python x.py $'a\\tb'", "python x.py '$[1]'",
+             "python << 'EOF'\nprint('$[1]')\nEOF", "cat << 'EOF' | python\nprint(1)\nEOF",
+         }) {
+        EXPECT_FALSE(judgeShellCommand(line, "", {}, nullptr).uncertain) << line;
+        EXPECT_EQ(shellGrantScope(line), "chat:python") << line;
+    }
+    // A file written from a here-doc is still allowed as written.
+    const std::string saved = "cat > a.txt << 'EOF'\none \\\ntwo $X\nEOF";
+    EXPECT_EQ(shellGrantScope(saved), "exact:" + saved);
+}
+
+TEST(CodeGrantTest, WindowsLineEndingsInAFilesContentChangeNothing) {
+    const auto dir = std::filesystem::temp_directory_path() / testsupport::perProcess("gaia-crlf-grant");
+    std::filesystem::create_directories(dir);
+    const ToolInfo write = FileIOTools::fileWrite();
+    const std::string path = (dir / "a.txt").u8string();
+    const std::string key = grantKeyOf(write, {{"path", path}, {"content", "one\ntwo\n"}});
+    EXPECT_NE(key, "");
+    EXPECT_EQ(grantKeyOf(write, {{"path", path}, {"content", "one\r\ntwo\r\n"}}), key);
+    std::filesystem::remove_all(dir);
+}
+
+TEST(RunnerGrantTest, AQuotedArgumentIsCoveredOnlyAsWritten) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"make test \"ARGS=-k one\"", "make test \"ARGS=-k two\""},
+        {"make test ARGS=-k\\ one", "make test ARGS=-k\\ two"},
+        {"make test 'NAME=$one'", "make test 'NAME=$two'"},
+        {"npm test -- -t \"adds one\"", "npm test -- -t \"adds two\""},
+        {"npm run build -- 'one'", "npm run build -- 'two'"},
+        {"uv run python -c \"print(1)\"", "uv run python -c \"print(2)\""},
+        {"docker run img sh -c 'echo 1'", "docker run img sh -c 'echo 2'"},
+        {"cmake -S . -B build \"-DFLAGS=-O2 -g\"", "cmake -S . -B build \"-DFLAGS=-O3 -g\""},
+        {"just test 'one two'", "just test 'one three'"},
+        {"npx jest -t 'one two'", "npx jest -t 'one three'"},
+        {"python -m uv run 'one two'", "python -m uv run 'one three'"},
+    };
+    for (const auto& [first, other] : cases) {
+        EXPECT_EQ(shellGrantScope(first), "exact:" + first);
+        Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
+        shell.run(first);
+        shell.run(first);
+        EXPECT_EQ(shell.asked, 1) << "the same command asked again: " << first;
+        shell.run(other);
+        EXPECT_EQ(shell.asked, 2) << "ran on another argument's grant: " << other;
+        EXPECT_EQ(shell.ran, 3) << first;
+    }
+
+    // A subcommand allowed with plain words does not take in a quoted one.
+    Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
+    shell.run("make test");
+    shell.run("make test -j4");
+    EXPECT_EQ(shell.asked, 1);
+    shell.run("make test \"ARGS=-k one\"");
+    EXPECT_EQ(shell.asked, 2);
+
+    // Under cmd.exe a quote counts wherever it stands.
+    EXPECT_EQ(shellGrantScope("npm test -- \"adds one\"", /*posixShell=*/false), "exact:npm test -- \"adds one\"");
+    EXPECT_EQ(shellGrantScope("npm test -- --watch", /*posixShell=*/false), "cmd:npm test");
+}
+
+TEST(RunnerGrantTest, TextOnItsInputIsCoveredOnlyAsWritten) {
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"uv run python - << 'EOF'\nprint(1)\nEOF", "uv run python - << 'EOF'\nprint(2)\nEOF"},
+        {"uv run python - << EOF\nprint(1)\nEOF", "uv run python - << EOF\nprint(2)\nEOF"},
+        {"make all -f - << 'EOF'\nall:\n\techo 1\nEOF", "make all -f - << 'EOF'\nall:\n\techo 2\nEOF"},
+        {"docker run -i img sh << 'EOF'\necho 1\nEOF", "docker run -i img sh << 'EOF'\necho 2\nEOF"},
+        {"python -m uv run python - << 'EOF'\nprint(1)\nEOF", "python -m uv run python - << 'EOF'\nprint(2)\nEOF"},
+        {"python -m uv run python - <<< 'print(1)'", "python -m uv run python - <<< 'print(2)'"},
+        {"echo 'print(1)' | uv run python -", "echo 'print(2)' | uv run python -"},
+        {"echo \"print(1)\" | cat | uv run python -", "echo \"print(2)\" | cat | uv run python -"},
+        {"echo print\\(1\\) | uv run python -", "echo print\\(2\\) | uv run python -"},
+        {"(echo 'print(1)') | uv run python -", "(echo 'print(2)') | uv run python -"},
+        {"(echo import os; echo os.abort) | uv run python -", "(echo import os; echo os.getcwd) | uv run python -"},
+        {"echo 'print(1)' | (uv run python -)", "echo 'print(2)' | (uv run python -)"},
+        {"{ echo 'print(1)'; } | uv run python -", "{ echo 'print(2)'; } | uv run python -"},
+        {"echo 'print(1)' | { uv run python -; }", "echo 'print(2)' | { uv run python -; }"},
+        {"cat << 'EOF' | uv run python -\nprint(1)\nEOF", "cat << 'EOF' | uv run python -\nprint(2)\nEOF"},
+        {"python one.py | uv run python -", "python two.py | uv run python -"},
+        {"cat ~/one.py | uv run python -", "cat ~/two.py | uv run python -"},
+    };
+    for (const auto& [first, other] : cases) {
+        EXPECT_EQ(shellGrantScope(first), "exact:" + first);
+        // Naming the runner and the language allows neither line.
+        Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
+        for (const char* key : {"cmd:uv run", "cmd:make all", "cmd:docker run", "chat:python", "chat:python -m uv run"}) {
+            shell.grants->addAlwaysAllowed("bash_execute:" + std::string(key));
+        }
+        shell.run(first);
+        shell.run(first);
+        EXPECT_EQ(shell.asked, 1) << first;
+        shell.run(other);
+        EXPECT_EQ(shell.asked, 2) << "ran on another text's grant: " << other;
+    }
+
+    // Plain words piped in, and text a runner doesn't read, change nothing.
+    EXPECT_EQ(shellGrantScope("echo print | uv run python -"), "cmd:uv run");
+    EXPECT_EQ(shellGrantScope("echo y | npm init"), "cmd:npm init");
+    EXPECT_EQ(shellGrantScope("npm test 2>&1 | grep 'not ok'"), "cmd:npm test");
+    EXPECT_EQ(shellGrantScope("(npm test) | tail -5"), "cmd:npm test");
+    EXPECT_EQ(shellGrantScope("echo 'building' && make test"), "cmd:make test");
+    EXPECT_EQ(shellGrantScope("make test | python parse.py"), "chat:make test, python");
+
+    // Under cmd.exe ' and ( are ordinary letters.
+    for (const char* line : {"echo 'print(1)' | uv run python -", "echo \"print(1)\" | uv run python -", "echo print(1) | uv run python -",
+                             "echo 'x' | uv run python -"}) {
+        EXPECT_EQ(shellGrantScope(line, /*posixShell=*/false), std::string("exact:") + line);
+    }
+    EXPECT_EQ(shellGrantScope("echo print | uv run python -", /*posixShell=*/false), "cmd:uv run");
+}
+
+TEST(RunnerGrantTest, AWaitIsLeftOutOnlyWhereTheShellHasIt) {
+    for (const char* program : {"sleep 5", "true", "wait", ":"}) {
+        const std::string line = std::string(program) + " && make test";
+        EXPECT_EQ(shellGrantScope(line), "cmd:make test") << line;
+        // cmd.exe has none of them, so it would run a file by that name.
+        EXPECT_EQ(shellGrantScope(line, /*posixShell=*/false), "exact:" + line);
+    }
+}
+
+TEST(RunnerGrantTest, ProgramsThatOnlyReadTheirTextKeepTheWiderGrant) {
+    EXPECT_EQ(shellGrantScope("git commit -m \"first try\""), "cmd:git commit");
+    EXPECT_EQ(shellGrantScope("gh issue comment 1 --body 'looks good'"), "cmd:gh issue comment");
+    EXPECT_EQ(shellGrantScope("pytest -k 'one or two'"), "cmd:pytest");
+    EXPECT_EQ(shellGrantScope("mkdir 'my folder'"), "cmd:mkdir");
 }
 
 TEST(CodeGrantTest, ALineAllowedBeforeItHadANameStaysAllowed) {

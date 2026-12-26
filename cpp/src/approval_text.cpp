@@ -279,7 +279,7 @@ std::string grantLabel(const std::string& key) {
                 code = code || (languages.count(name.substr(0, name.find(' '))) && name != "python -m http.server on 127.0.0.1");
             }
             return "Run " + (language != languages.end() ? language->second + " code" : visible(scope.substr(5), Shown::Name) + " commands") +
-                   (code ? ", which can read and change any file you can" : "");
+                   (code ? ", which can read and change any file you can, start other programs and use the internet" : "");
         }
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";
