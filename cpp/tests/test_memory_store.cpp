@@ -2365,8 +2365,10 @@ TEST(MemoryStoreTest, AStatedSecretIsMaskedInTheStoredTurnAndInSearch) {
     ASSERT_EQ(turns.size(), 2u);
     ToolRegistry reg;
     m.registerTools(reg);
-    const json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
+    json found = reg.executeTool("search_past_conversations", json{{"query", "trip notes"}});
     ASSERT_EQ(found["count"], 2) << found.dump();
+    // A time's microseconds can hold a PIN's four digits by chance.
+    for (auto& turn : found["results"]) turn.erase("timestamp");
     for (const auto& secret : stated) {
         for (const auto& t : turns) EXPECT_EQ(t.content.find(secret), std::string::npos) << t.content;
         EXPECT_EQ(found.dump().find(secret), std::string::npos) << found.dump();

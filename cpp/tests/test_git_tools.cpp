@@ -394,7 +394,7 @@ class TempRepo {
 public:
     explicit TempRepo(const std::string& settings) {
         dir_ = tfs::temp_directory_path() / testsupport::perProcess("gaia-git-settings");
-        tfs::remove_all(dir_);
+        removeRepo();
         tfs::create_directories(dir_);
         const std::string id = "git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false ";
         ok_ = gaia::ProcessRunner::run("git init -q", 10000, dir_.string()).exitCode == 0;
@@ -409,13 +409,25 @@ public:
     }
     ~TempRepo() {
         tfs::current_path(before_);
-        std::error_code ec;
-        tfs::remove_all(dir_, ec);
+        removeRepo();
     }
     bool ok() const { return ok_; }
     tfs::path path() const { return dir_; }
 
 private:
+    // git marks its objects read-only, and MinGW's remove_all doesn't delete those on Windows.
+    void removeRepo() {
+        std::error_code ec;
+        for (tfs::recursive_directory_iterator it(dir_, ec), end; !ec && it != end; it.increment(ec)) {
+            std::error_code left;
+            if (it->is_regular_file(left) && !it->is_symlink(left)) {
+                tfs::permissions(it->path(), tfs::perms::owner_write, tfs::perm_options::add, left);
+            }
+        }
+        tfs::remove_all(dir_, ec);
+        EXPECT_FALSE(tfs::exists(dir_)) << ec.message();
+    }
+
     tfs::path dir_;
     tfs::path before_;
     bool ok_ = false;
