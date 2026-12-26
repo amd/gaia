@@ -102,6 +102,25 @@ describe('DevicesSettings', () => {
         expect(toggle).toHaveAccessibleDescription(/through Tailscale, at .*100\.101\.102\.103/);
     });
 
+    it('shows the Tailscale route as on while it waits for Tailscale, and turning it off stops it', async () => {
+        const off = { kind: 'tailnet' as const, on: false, wanted: false, origin: null, error_code: null };
+        const waiting = { ...off, wanted: true };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [waiting] } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Also allow from my Tailscale network' });
+        expect(toggle).toBeChecked();
+        expect(screen.getByRole('status')).toHaveTextContent('On. Waiting for Tailscale to start on this PC.');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        replies['DELETE /devices/routes/tailnet'] = { body: { ...STATUS, routes: [off] } };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [off] } };
+        await act(async () => { fireEvent.click(toggle); });
+        expect(sentKeys()).toContain('DELETE /devices/routes/tailnet');
+        expect(sentKeys()).not.toContain('POST /devices/routes/tailnet');
+        await waitFor(() => expect(toggle).not.toBeChecked());
+        await waitFor(() => expect(screen.queryByText(/Waiting for Tailscale/)).not.toBeInTheDocument());
+    });
+
     it('shows a listener waiting for the home network as on, with why, and turning it off stops the wait', async () => {
         const off = { ...STATUS, listening: false };
         const waiting = { ...off, waiting_for_home: true, error_code: 'no_home_network' as const, error_detail: 'This PC has no IPv4 default route.' };

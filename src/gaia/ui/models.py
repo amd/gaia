@@ -1416,6 +1416,8 @@ class AwayRouteStatus(BaseModel):
 
     kind: AwayRouteKind
     on: bool
+    #: Turned on by the PC; with ``on`` false it waits for its network to start.
+    wanted: bool = False
     origin: Optional[str] = None
     error_code: Optional[str] = None
 

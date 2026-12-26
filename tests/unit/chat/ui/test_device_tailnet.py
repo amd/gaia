@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gaia.config import GaiaConfig
+from gaia.ui.devices import access as access_module
 from gaia.ui.devices import tailnet as tailnet_module
 from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices.listener import DeviceGate
@@ -143,6 +144,7 @@ def test_switch_from_the_pc(setup):
     assert off == {
         "kind": "tailnet",
         "on": False,
+        "wanted": False,
         "origin": None,
         "error_code": "no_tailscale_address",
     }
@@ -152,14 +154,15 @@ def test_switch_from_the_pc(setup):
     assert on == {
         "kind": "tailnet",
         "on": True,
+        "wanted": True,
         "origin": TAILNET["origin"],
         "error_code": None,
     }
 
-    # Tailscale stops: the route stops carrying devices and says why.
+    # Tailscale stops: the route stops carrying devices but stays on, waiting.
     address["value"] = None
     gone = _route_status(pc.get("/api/devices/status").json())
-    assert (gone["on"], gone["error_code"]) == (False, "no_tailscale_address")
+    assert (gone["on"], gone["wanted"], gone["error_code"]) == (False, True, None)
     address["value"] = OWN
 
     # Only the PC may flip it; an allowed device can't, even from home.
@@ -212,3 +215,59 @@ async def test_saved_switch_survives_tailscale_starting_late(setup, tmp_path):
 
     address["value"] = OWN  # Tailscale gets its address
     assert (route.on, route.error_code) == (True, None)
+
+
+def test_off_while_waiting_stays_off_when_tailscale_returns(setup):
+    app, access, _, address = setup
+    pc = TestClient(app, client=PC)
+    path = "/api/devices/routes/tailnet"
+    pc.post(path)
+    address["value"] = None
+
+    off = _route_status(pc.delete(path).json())
+    assert (off["on"], off["wanted"]) == (False, False)
+
+    address["value"] = OWN
+    back = _route_status(pc.get("/api/devices/status").json())
+    assert (back["on"], back["wanted"], back["origin"]) == (False, False, None)
+    assert not access.routes.get("tailnet").on
+    assert access.routes.origins() == []
+
+
+async def test_stop_all_stops_a_route_waiting_for_tailscale(setup):
+    _, access, _, address = setup
+    await access.set_route("tailnet", True)
+    address["value"] = None
+    assert access.routes.get("tailnet").wanted
+
+    await access.routes.stop_all()
+
+    address["value"] = OWN
+    route = access.routes.get("tailnet")
+    assert (route.on, route.wanted) == (False, False)
+
+
+async def test_reset_while_tailscale_is_down_keeps_the_route_off(setup, monkeypatch):
+    app, access, token, address = setup
+    access._store = access._open_store()
+    await access.set_route("tailnet", True)
+    address["value"] = None
+
+    class _Stoppable(_Listening):
+        async def stop(self):
+            pass
+
+    async def fake_start():
+        access._listener = _Stoppable()
+        await access._resume_routes(access._existing_store())
+
+    access._listener = _Stoppable()
+    monkeypatch.setattr(access, "_start", fake_start)
+    monkeypatch.setattr(access_module, "_reset_discord_pairing", lambda ids: None)
+    await access.reset()
+
+    address["value"] = OWN
+    assert not access.routes.get("tailnet").on
+    assert not access.routes.get("tailnet").wanted
+    device = _device(app, access, TAILNET_PEER, OWN, token)
+    assert device.get(ROUTES).status_code == 403

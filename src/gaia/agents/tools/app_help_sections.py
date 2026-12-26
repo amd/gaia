@@ -1668,7 +1668,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Phones and tablets",
-        "The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. See the Phone App guide.",
+        "The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. If Tailscale stops on this PC while its switch is on, the switch stays on and says it is waiting for Tailscale; devices connect through Tailscale again once it starts, and turning the switch off stops it for good. See the Phone App guide.",
     ),
     (
         "agent_ui",
