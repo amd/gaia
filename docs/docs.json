@@ -367,6 +367,7 @@
             "group": "Command Line",
             "pages": [
               "reference/cli",
+              "reference/environment",
               "reference/tui-dev",
               "reference/features"
             ]

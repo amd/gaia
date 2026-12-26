@@ -13,6 +13,7 @@
 #include <mutex>
 #include <thread>
 
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/wait_until.h"
 
@@ -295,6 +296,35 @@ TEST(AgentTest, SetDebugUpdatesConfig) {
 
     agent.setDebug(true);
     EXPECT_TRUE(agent.config().debug);
+}
+
+TEST(AgentTest, DeprecatedEnvironmentNamesWarnOnlyWhenUsed) {
+    testsupport::EnvGuard url("GAIA_BASE_URL"), oldUrl("GAIA_CPP_BASE_URL");
+    testsupport::EnvGuard window("GAIA_CONTEXT_SIZE"), oldWindow("GAIA_CPP_CTX_SIZE");
+    url.clear();
+    window.clear();
+    oldUrl.set("http://127.0.0.1:1/api/v1");
+    oldWindow.set("32000");
+    AgentConfig cfg;
+    cfg.silentMode = true;
+
+    testing::internal::CaptureStderr();
+    const MockAgent legacy(cfg);
+    const std::string warnings = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(legacy.config().baseUrl, "http://127.0.0.1:1/api/v1");
+    EXPECT_EQ(legacy.config().contextSize, 32000);
+    EXPECT_NE(warnings.find("GAIA_CPP_BASE_URL is deprecated; use GAIA_BASE_URL"), std::string::npos);
+    EXPECT_NE(warnings.find("GAIA_CPP_CTX_SIZE is deprecated; use GAIA_CONTEXT_SIZE"), std::string::npos);
+
+    url.set("http://127.0.0.1:2/api/v1");
+    window.set("64000");
+    testing::internal::CaptureStderr();
+    const MockAgent current(cfg);
+    const std::string output = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(current.config().baseUrl, "http://127.0.0.1:2/api/v1");
+    EXPECT_EQ(current.config().contextSize, 64000);
+    EXPECT_EQ(output.find("GAIA_CPP_BASE_URL"), std::string::npos);
+    EXPECT_EQ(output.find("GAIA_CPP_CTX_SIZE"), std::string::npos);
 }
 
 #ifndef _WIN32
