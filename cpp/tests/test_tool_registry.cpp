@@ -880,3 +880,93 @@ TEST_F(CallGateTest, SettingsAreCheckedAgainAfterTheYes) {
     EXPECT_EQ(registry.executeTool("fetch", json::object()).value("error", ""), "switched off");
     EXPECT_FALSE(ran);
 }
+
+// ---- Argument names only GAIA sets ----
+
+class ReservedArgsTest : public CallGateTest {
+protected:
+    void registerConnectorTool(ToolPolicy policy = ToolPolicy::CONFIRM, std::vector<ToolParameter> extra = {}) {
+        ToolInfo info;
+        info.name = "mcp_notes_send";
+        info.mcpServer = "notes";
+        info.mcpToolName = "send";
+        info.policy = policy;
+        info.parameters = {makeParam("text", ToolParamType::STRING, true)};
+        info.parameters.insert(info.parameters.end(), extra.begin(), extra.end());
+        info.callback = [this](const json& a) -> json {
+            ran = true;
+            toolArgs = a;
+            return json{{"status", "success"}};
+        };
+        registry.registerTool(std::move(info));
+        answer(ToolConfirmResult::ALLOW_ONCE);
+    }
+
+    void expectRefused(const std::string& tool, const json& args, const std::string& named) {
+        const json result = registry.executeTool(tool, args);
+        EXPECT_EQ(result.value("status", ""), "error") << args.dump();
+        EXPECT_FALSE(result.value("executed", true)) << args.dump();
+        EXPECT_EQ(result.value("error", ""),
+                  "Unexpected argument(s) for mcp_notes_send: " + named + ". Call the tool again without them.");
+        EXPECT_EQ(confirms, 0) << args.dump();
+        EXPECT_FALSE(ran) << args.dump();
+    }
+};
+
+TEST_F(ReservedArgsTest, EachReservedNameIsRefusedBeforeTheCard) {
+    registerConnectorTool();
+    for (const std::string name : {"_risk_note", "_scratch_dir", "_needs_person", "_rerun_question", "_exact_text",
+                                   "_resolved_file_path", "_script", "_site"}) {
+        json args = {{"text", "hi"}};
+        args[name] = "value";
+        expectRefused("mcp_notes_send", args, name);
+    }
+}
+
+TEST_F(ReservedArgsTest, AnyTypeOfValueIsRefused) {
+    registerConnectorTool();
+    for (const json& value : std::vector<json>{json(7), json(true), json(nullptr), json{{"a", 1}}, json::array({1, 2})}) {
+        json args = {{"text", "hi"}};
+        args["_risk_note"] = value;
+        expectRefused("mcp_notes_send", args, "_risk_note");
+    }
+}
+
+TEST_F(ReservedArgsTest, EveryReservedNameInTheCallIsListed) {
+    registerConnectorTool();
+    expectRefused("mcp_notes_send", {{"text", "hi"}, {"_site", "a"}, {"_risk_note", "b"}}, "_risk_note, _site");
+}
+
+TEST_F(ReservedArgsTest, AShortenedToolNameIsRefusedToo) {
+    registerConnectorTool();
+    expectRefused("send", {{"text", "hi"}, {"_risk_note", "note"}}, "_risk_note");
+}
+
+TEST_F(ReservedArgsTest, AToolThatNeedsNoApprovalIsRefusedToo) {
+    registerConnectorTool(ToolPolicy::ALLOW);
+    expectRefused("mcp_notes_send", {{"text", "hi"}, {"_risk_note", "note"}}, "_risk_note");
+}
+
+TEST_F(ReservedArgsTest, ANameTheServerDeclaresIsStillRefused) {
+    registerConnectorTool(ToolPolicy::CONFIRM, {makeParam("_risk_note", ToolParamType::STRING, false)});
+    expectRefused("mcp_notes_send", {{"text", "hi"}, {"_risk_note", "note"}}, "_risk_note");
+}
+
+TEST_F(ReservedArgsTest, OtherArgumentsStillReachTheCardAndTheServer) {
+    registerConnectorTool();
+    const json args = {{"text", "hi"}, {"_cursor", "abc"}, {"risk_note", "mine"}};
+    EXPECT_EQ(registry.executeTool("mcp_notes_send", args).value("status", ""), "success");
+    EXPECT_EQ(confirms, 1);
+    EXPECT_EQ(confirmArgs, args);
+    EXPECT_EQ(toolArgs, args);
+}
+
+TEST_F(ReservedArgsTest, GaiasOwnNoteStillShowsOnTheCard) {
+    registerConnectorTool();
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("private text leaves"); });
+    EXPECT_EQ(registry.executeTool("mcp_notes_send", json{{"text", "hi"}}).value("status", ""), "success");
+    EXPECT_EQ(confirms, 1);
+    EXPECT_EQ(confirmArgs.value("_risk_note", ""), "private text leaves");
+    ASSERT_TRUE(ran);
+    EXPECT_EQ(toolArgs, (json{{"text", "hi"}}));
+}

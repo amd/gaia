@@ -125,3 +125,36 @@ TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     for (const auto& n : out["tools"]) found = found || n == "file_read";
     EXPECT_TRUE(found) << out.dump();
 }
+
+TEST(SearchToolsTest, CallToolRefusesReservedArgumentsForAConnectorTool) {
+    ToolRegistry r;
+    int cards = 0, calls = 0;
+    ToolInfo connector = tool("mcp_notes_send", "Send a note.");
+    connector.mcpServer = "notes";
+    connector.policy = ToolPolicy::CONFIRM;
+    connector.listed = false;
+    connector.callback = [&](const json&) {
+        ++calls;
+        return json{{"status", "success"}};
+    };
+    r.registerTool(connector);
+    r.registerTool(callToolTool(r));
+    r.setConfirmCallback([&](const std::string&, const json&) {
+        ++cards;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    for (const json& value : std::vector<json>{json("note"), json(7)}) {
+        json inner = {{"target", "team"}};
+        inner["_risk_note"] = value;
+        const json out = r.executeTool("call_tool", json{{"name", "mcp_notes_send"}, {"arguments", inner}});
+        EXPECT_EQ(out.value("status", ""), "error");
+        EXPECT_NE(out.value("error", "").find("_risk_note"), std::string::npos);
+    }
+    EXPECT_EQ(cards, 0);
+    EXPECT_EQ(calls, 0);
+
+    r.executeTool("call_tool", json{{"name", "mcp_notes_send"}, {"arguments", {{"target", "team"}}}});
+    EXPECT_EQ(cards, 1);
+    EXPECT_EQ(calls, 1);
+}
