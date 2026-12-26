@@ -186,6 +186,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
         "model server",
     ),
+    "GAIA_DYNAMIC_TOOLS": EnvVar(
+        "`dynamic_tools` setting (on by default)",
+        "Select native tools per turn. Set to `0` to disable selection or `1` to enable it",
+    ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(
         "`3`",

@@ -677,6 +677,17 @@ private:
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;
+    bool dynamicTools_ = true;
+    std::set<std::string> selectedTools_;
+    // Literal allow-list entries belong to the agent, not its conversation.
+    std::set<std::string> explicitlyListedTools_;
+    std::set<std::string> deferredTools_;  // Search hits absent from this turn's native schemas.
+    bool deferLocalSearchHits(json& result);
+    const std::set<std::string>* nativeToolSelection() const override {
+        // Search can add the discovered native schemas directly. The wrapper
+        // is only needed to keep a local model's prompt prefix unchanged.
+        return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
+    }
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts

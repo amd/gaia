@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "settings.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -714,7 +715,9 @@ TEST(GaiaAgentTest, AFollowUpLeavesTheFirstMessageAsTheModelReadIt) {
 // A model server reads again everything after the first changed byte, the tool list included, so a
 // turn that reads files or finds another tool may only add to the end of the chat. A saved memory is
 // left out: the system prompt lists memories, so saving one does change it.
-TEST(GaiaAgentTest, EachRequestOfAChatStartsWithTheOneBeforeIt) {
+static void checkChatPrefix(bool dynamic) {
+    testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
+    mode.set(dynamic ? "1" : "0");
     Workdir w;
     writeText(w.path / "notes.txt", "The launch is on Friday.\n");
     bench::MockLlmServer mock;
@@ -748,13 +751,30 @@ TEST(GaiaAgentTest, EachRequestOfAChatStartsWithTheOneBeforeIt) {
         const json before = json::parse(bodies[i - 1]);
         const json after = json::parse(bodies[i]);
         ASSERT_FALSE(before.value("tools", json::array()).empty());
-        EXPECT_EQ(before["tools"].dump(), after["tools"].dump()) << "request " << i << " changed the tool list";
+        auto expected = before.at("tools");
+        if (dynamic && i == 4) {
+            // The third user request explicitly asks for a screenshot. Allow
+            // exactly that addition, then require a stable prefix again.
+            ASSERT_EQ(after.at("tools").size(), expected.size() + 1);
+            const auto& added = after.at("tools").back();
+            ASSERT_EQ(added.at("function").at("name"), "take_screenshot");
+            expected.push_back(added);
+        }
+        EXPECT_EQ(expected.dump(), after["tools"].dump()) << "request " << i << " changed the tool list";
         ASSERT_GT(after["messages"].size(), before["messages"].size()) << "request " << i;
         for (size_t m = 0; m < before["messages"].size(); ++m) {
             EXPECT_EQ(before["messages"][m].dump(), after["messages"][m].dump())
                 << "request " << i << " changed message " << m;
         }
     }
+}
+
+TEST(GaiaAgentTest, EachRequestOfAChatStartsWithTheOneBeforeIt) {
+    checkChatPrefix(false);
+}
+
+TEST(GaiaAgentTest, DynamicRoutingChangesThePrefixOnlyOnExplicitDiscovery) {
+    checkChatPrefix(true);
 }
 
 TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
@@ -3248,7 +3268,14 @@ bool has(const std::vector<std::string>& v, const std::string& x) {
 }
 }  // namespace
 
+// Inventory tests compare every enabled schema across switches, independent of request ranking.
+struct FullToolList {
+    testsupport::EnvGuard mode{settingName(Setting::DynamicTools)};
+    FullToolList() { mode.set("off"); }
+};
+
 TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponses(answer("Hi."), 2);
@@ -6073,6 +6100,7 @@ std::string systemMessageText(const std::string& requestBody) {
 }  // namespace
 
 TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Memory is off for this chat."));
@@ -6144,6 +6172,7 @@ TEST(GaiaAgentTest, ASaveClaimedWhileMemoryIsOffIsCorrectedNotContradicted) {
 }
 
 TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereToTurnItOn) {
+    FullToolList inventory;
     Workdir w;
     std::ofstream(w.path / "report.txt") << "Total Active Units: 1,480 robots.";
     bench::MockLlmServer mock;
@@ -6303,6 +6332,7 @@ TEST(GaiaAgentTest, PrivateChatTellsTheModelToSayNothingIsSavedInsteadOfHunting)
 }
 
 TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryToolsOff) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Off."));
@@ -6378,6 +6408,7 @@ TEST(GaiaAgentTest, ACompactModelCanForgetEverythingItWasToldToRemember) {
 }
 
 TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Private."));
