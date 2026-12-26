@@ -7928,6 +7928,468 @@ TEST(GaiaAgentTest, AnAdmissionThatStartsWithTheFileNameCounts) {
     EXPECT_TRUE(GaiaAgent::unwrittenOutputNote(ask, "Here is the summary: 4 open items.", none, {}, false));
 }
 
+namespace {
+
+json closingWriteReply(const std::string& path, const std::string& content, const std::string& id) {
+    auto reply = json::parse(toolCallResponse("file_write", {{"path", path}, {"content", content}}, id));
+    reply["choices"][0]["finish_reason"] = "tool_calls";
+    return reply;
+}
+
+void stopOnEmpty(bench::MockLlmServer& mock) {
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+    mock.pushResponse(answer(""));
+    mock.pushResponse(answer(""));
+}
+
+}  // namespace
+
+TEST(GaiaAgentTest, EmptyRepliesLeaveOneWriteBatchForEachMissingOutputThenOnlyAnAnswer) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id,status\n831,ok\n937,bad\n");
+    bench::MockLlmServer mock;
+    stopOnEmpty(mock);
+    auto batch = closingWriteReply("clean.csv", "id\n831\n", "one");
+    auto& calls = batch["choices"][0]["message"]["tool_calls"];
+    calls.push_back(closingWriteReply("out/rejected.csv", "id\n937\n", "two")["choices"][0]["message"]["tool_calls"][0]);
+    mock.pushResponse(batch.dump());
+    mock.pushResponse(answer("Saved clean.csv and out/rejected.csv."));
+    auto cfg = cfgFor(mock);
+    cfg.headless = true;
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Read orders.csv and write clean.csv and out/rejected.csv.");
+    EXPECT_EQ(readText("clean.csv"), "id\n831\n") << result.dump();
+    EXPECT_EQ(readText("out/rejected.csv"), "id\n937\n");
+    EXPECT_EQ(result["status"], "incomplete");
+    EXPECT_EQ(result["stop_reason"], "empty");
+    EXPECT_EQ(result["tool_calls"], 3);
+    EXPECT_EQ(result["tool_errors"], 0);
+    EXPECT_EQ(result["steps_taken"], 4);
+    EXPECT_EQ(result["llm_calls"], 5);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    const auto save = json::parse(bodies[3]);
+    ASSERT_EQ(save["tools"].size(), 1u);
+    const auto& fn = save["tools"][0]["function"];
+    EXPECT_EQ(fn["name"], "file_write");
+    EXPECT_EQ(fn["parameters"]["properties"]["path"]["enum"], json::array({"clean.csv", "out/rejected.csv"}));
+    const auto summary = json::parse(bodies[4]);
+    EXPECT_EQ(summary["tool_choice"], "none");
+    const auto& msgs = summary["messages"];
+    ASSERT_GE(msgs.size(), 4u);
+    EXPECT_EQ(msgs[msgs.size() - 3]["tool_call_id"], "one");
+    EXPECT_EQ(msgs[msgs.size() - 2]["tool_call_id"], "two");
+    for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Save before stopping]"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, AClosingWriteNeverOverwritesOrRetriesARefusedFile) {
+    for (const bool appeared : {false, true}) {
+        SCOPED_TRACE(appeared);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        stopOnEmpty(mock);
+        mock.pushResponse(closingWriteReply("totals.md", "One order.", "one").dump());
+        mock.pushResponse(answer("Saved totals.md."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        int asked = 0;
+        agent.setToolConfirmCallback([&](const auto& name, const auto&) {
+            EXPECT_EQ(name, "file_write");
+            ++asked;
+            if (appeared) writeText("totals.md", "User's copy");
+            return appeared ? ToolConfirmResult::ALLOW_ONCE : ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Read orders.csv and write totals.md.");
+        EXPECT_EQ(asked, 1);
+        EXPECT_EQ(result["status"], "incomplete");
+        EXPECT_EQ(result["tool_errors"], 1);
+        EXPECT_NE(result["result"].get<std::string>().find("did not save totals.md"), std::string::npos);
+        EXPECT_EQ(fs::exists("totals.md"), appeared);
+        if (appeared) EXPECT_EQ(readText("totals.md"), "User's copy");
+        EXPECT_EQ(mock.requestCount(), 5);
+    }
+}
+
+TEST(GaiaAgentTest, StoppingDuringTheClosingCallOrItsApprovalPreventsTheWrite) {
+    for (bool cancelAtApproval : {false, true}) {
+        SCOPED_TRACE(cancelAtApproval);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        stopOnEmpty(mock);
+        auto batch = closingWriteReply("totals.md", "One order.", "one");
+        batch["usage"] = {{"prompt_tokens", 100}, {"completion_tokens", 20}};
+        mock.pushResponse(batch.dump());
+        auto cfg = cfgFor(mock);
+        if (!cancelAtApproval) cfg.maxTurnTokens = 100;
+        GaiaAgent agent(cfg, optionsFor(w));
+        int asked = 0;
+        agent.setToolConfirmCallback([&](const auto&, const auto&) {
+            ++asked;
+            agent.requestCancel();
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto result = agent.processQuery("Read orders.csv and save totals.md.");
+        EXPECT_EQ(result["status"], cancelAtApproval ? "cancelled" : "incomplete");
+        if (cancelAtApproval) EXPECT_FALSE(result.contains("stop_reason"));
+        else EXPECT_EQ(result["stop_reason"], "token_limit_reached");
+        EXPECT_EQ(asked, cancelAtApproval ? 1 : 0);
+        EXPECT_FALSE(fs::exists("totals.md"));
+        EXPECT_EQ(mock.requestCount(), 4);
+    }
+}
+
+TEST(GaiaAgentTest, EachDestinationIsResolvedWithinItsOwnInstruction) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    stopOnEmpty(mock);
+    auto batch = closingWriteReply("first.csv", "id\n831\n", "one");
+    batch["choices"][0]["message"]["tool_calls"].push_back(
+        closingWriteReply("second.md", "One order.", "two")["choices"][0]["message"]["tool_calls"][0]);
+    mock.pushResponse(batch.dump());
+    mock.pushResponse(answer("Saved both files."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Read orders.csv. Do not modify the original. Write first.csv. Save the summary to second.md.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 5u);
+    const auto proposal = json::parse(bodies[3]);
+    EXPECT_EQ(proposal["tools"][0]["function"]["parameters"]["properties"]["path"]["enum"],
+              json::array({"first.csv", "second.md"}));
+    EXPECT_EQ(readText("orders.csv"), "id\n831\n");
+    EXPECT_EQ(readText("first.csv"), "id\n831\n");
+    EXPECT_EQ(readText("second.md"), "One order.");
+}
+
+TEST(GaiaAgentTest, ADeadlineReachedWhileApprovingTheClosingBatchPreventsTheWrite) {
+    struct TimedAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using Agent::advanceClockForTest;
+    };
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    stopOnEmpty(mock);
+    mock.pushResponse(closingWriteReply("totals.md", "One order.", "one").dump());
+    auto cfg = cfgFor(mock);
+    cfg.timeLimitSec = 600;
+    TimedAgent agent(cfg, optionsFor(w));
+    int asked = 0;
+    agent.setToolConfirmCallback([&](const auto&, const auto&) {
+        ++asked;
+        agent.advanceClockForTest(std::chrono::seconds(601));
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const auto result = agent.processQuery("Read orders.csv and write totals.md.");
+    EXPECT_EQ(asked, 1);
+    EXPECT_FALSE(fs::exists("totals.md"));
+    EXPECT_NE(result["status"], "success");
+    EXPECT_NE(result["result"].get<std::string>().find("did not save totals.md"), std::string::npos);
+    EXPECT_EQ(mock.requestCount(), 4);
+}
+
+TEST(GaiaAgentTest, AReadLoopLeavesJustOneClosingWriteStep) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i)
+        mock.pushResponse(toolCallResponse("file_read", {{"path", "orders.csv"}}, "r" + std::to_string(i)));
+    mock.pushResponse(closingWriteReply("totals.md", "One order.", "one").dump());
+    mock.pushResponse(answer("Saved totals.md."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Read orders.csv and write totals.md.");
+    EXPECT_EQ(readText("totals.md"), "One order.") << result.dump();
+    EXPECT_EQ(result["status"], "incomplete");
+    EXPECT_EQ(result["stop_reason"], "loop");
+    EXPECT_EQ(result["tool_calls"], 2);
+    EXPECT_EQ(result["steps_taken"], 4);
+    EXPECT_EQ(mock.requestCount(), 5);
+}
+
+TEST(GaiaAgentTest, APartialClosingBatchNamesWhatIsStillMissingEvenIfTheAnswerClaimsSuccess) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    stopOnEmpty(mock);
+    mock.pushResponse(closingWriteReply("clean.csv", "id\n831\n", "one").dump());
+    mock.pushResponse(answer("Saved both files."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = agent.processQuery("Read orders.csv and save two CSVs: clean.csv and rejected.csv.");
+    EXPECT_EQ(result["status"], "incomplete");
+    EXPECT_EQ(readText("clean.csv"), "id\n831\n");
+    EXPECT_FALSE(fs::exists("rejected.csv"));
+    const auto text = result["result"].get<std::string>();
+    EXPECT_EQ(text.find("GAIA did not save rejected.csv."), 0u);
+    EXPECT_EQ(text.find("did not save clean.csv"), std::string::npos);
+    ASSERT_FALSE(agent.history().empty());
+    EXPECT_NE(agent.history().back().content.find("did not save rejected.csv"), std::string::npos);
+    EXPECT_EQ(mock.requestCount(), 5);
+}
+
+TEST(GaiaAgentTest, ClosingCallsCannotRunAnotherToolOrWriteTruncatedOrUnrequestedContent) {
+    for (const std::string kind : {"other tool", "other path", "append", "length", "malformed", "empty", "duplicate", "plain text"}) {
+        SCOPED_TRACE(kind);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        stopOnEmpty(mock);
+        auto batch = closingWriteReply(kind == "other path" ? "extra.md" : "totals.md", "831", "save");
+        auto& choice = batch["choices"][0];
+        auto& fn = choice["message"]["tool_calls"][0]["function"];
+        if (kind == "other tool") fn["name"] = "file_read";
+        if (kind == "length") choice["finish_reason"] = "length";
+        if (kind == "malformed") fn["arguments"] = "{";
+        if (kind == "empty") fn["arguments"] = R"({"path":"totals.md","content":"  "})";
+        if (kind == "duplicate") {
+            const auto copy = choice["message"]["tool_calls"][0];
+            choice["message"]["tool_calls"].push_back(copy);
+        }
+        if (kind == "append") fn["arguments"] = R"({"path":"totals.md","content":"831","append":true})";
+        mock.pushResponse(kind == "plain text" ? answer("Saved totals.md.") : batch.dump());
+        mock.pushResponse(answer("Saved totals.md."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setToolConfirmCallback([](const auto&, const auto&) {
+            ADD_FAILURE() << "Nothing in this batch can run";
+            return ToolConfirmResult::DENY;
+        });
+        const auto result = agent.processQuery("Read orders.csv and write totals.md.");
+        EXPECT_FALSE(fs::exists("totals.md"));
+        EXPECT_FALSE(fs::exists("extra.md"));
+        EXPECT_EQ(result["tool_calls"], 1);
+        EXPECT_EQ(result["status"], "incomplete");
+        EXPECT_NE(result["result"].get<std::string>().find("did not save totals.md"), std::string::npos);
+        EXPECT_LE(mock.requestCount(), 5);
+    }
+}
+
+TEST(GaiaAgentTest, NoClosingWriteWithoutAnUnambiguousMissingOutputAndAnAvailableTool) {
+    for (const std::string kind : {"existing", "disabled", "denied", "no tools", "no steps", "question", "negated", "input",
+                                   "conditional", "binary", "follow-up", "traversal", "compound", "source",
+                                   "in chat", "another folder", "home folder", "absolute", "partly resolved",
+                                   "veto", "conditional then", "advice", "how", "script", "dry run", "dry prefix"}) {
+        SCOPED_TRACE(kind);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        if (kind == "existing") writeText("totals.md", "Keep");
+        bench::MockLlmServer mock;
+        stopOnEmpty(mock);
+        mock.pushResponse(answer("The order is 831."));
+        auto cfg = cfgFor(mock);
+        if (kind == "no steps") cfg.maxSteps = 3;
+        if (kind == "no tools") cfg.toolChoice = "none";
+        GaiaAgent agent(cfg, optionsFor(w));
+        if (kind == "disabled") agent.toolRegistry().withholdTools({"file_write"});
+        if (kind == "denied") {
+            auto& tools = agent.toolRegistry();
+            auto write = *tools.findTool("file_write");
+            write.policy = ToolPolicy::DENY;
+            ASSERT_TRUE(tools.removeTool("file_write"));
+            tools.registerTool(std::move(write));
+            agent.rebuildSystemPrompt();
+        }
+        if (kind == "follow-up") agent.setStepLogger([&](const json& line) {
+            if (line.value("kind", "") == "llm" && line.value("step", 0) == 1)
+                EXPECT_TRUE(agent.queueFollowup("Don't save anything after all."));
+        });
+        const std::string request =
+            kind == "question" ? "How do I write totals.md?"
+            : kind == "negated" ? "Read orders.csv but do not write totals.md."
+            : kind == "input" ? "Summarize totals.md."
+            : kind == "conditional" ? "If I approve, write totals.md."
+            : kind == "traversal" ? "Write ../totals.md."
+            : kind == "compound" ? "Write totals.md.exe."
+            : kind == "source" ? "Save input.csv as orders.csv."
+            : kind == "in chat" ? "Write totals.md in your response only."
+            : kind == "another folder" ? "Write totals.md in the output folder."
+            : kind == "home folder" ? "Save totals.md in ~/Downloads."
+            : kind == "absolute" ? "Save input.csv as /tmp/clean.csv."
+            : kind == "partly resolved" ? "Write clean.csv and totals.md to ~/Downloads."
+            : kind == "veto" ? "Write totals.md. Do not save any files."
+            : kind == "conditional then" ? "If I approve then write totals.md."
+            : kind == "advice" ? "Explain how to read orders.csv and write totals.md."
+            : kind == "how" ? "How can I read orders.csv and write totals.md?"
+            : kind == "script" ? "Create a script to read orders.csv then write totals.md."
+            : kind == "dry run" ? "Do a dry run: read orders.csv and write totals.md."
+            : kind == "dry prefix" ? "Dry run only. Read orders.csv and write totals.md."
+            : kind == "binary" ? "Read orders.csv and write totals.xlsx."
+            : "Read orders.csv and write totals.md.";
+        agent.processQuery(request);
+        ASSERT_EQ(mock.requestCount(), 4);
+        const auto closing = json::parse(mock.receivedBodies().back());
+        EXPECT_EQ(closing["tool_choice"], "none");
+    }
+}
+
+TEST(GaiaAgentTest, ARefusalOnAnEarlierStepIsNotAskedAgainAtTheEnd) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+    mock.pushResponse(closingWriteReply("totals.md", "One order.", "once").dump());
+    mock.pushResponse(answer(""));
+    mock.pushResponse(answer(""));
+    mock.pushResponse(answer("No file saved."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asked = 0;
+    agent.setToolConfirmCallback([&](const auto&, const auto&) {
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.processQuery("Read orders.csv and write totals.md.");
+    EXPECT_EQ(asked, 1);
+    EXPECT_FALSE(fs::exists("totals.md"));
+    ASSERT_EQ(mock.requestCount(), 5);
+    EXPECT_EQ(json::parse(mock.receivedBodies().back())["tool_choice"], "none");
+}
+
+TEST(GaiaAgentTest, AnEmptyStreamIsChargedBeforeAnyRetryOrClosingWrite) {
+    const auto stream = [](const json& fields, const char* finish, const json& usage = nullptr) {
+        const json event = {{"choices", json::array({{{"index", 0}, {"delta", fields}, {"finish_reason", finish}}})}};
+        std::string body = "data: " + event.dump() + "\n\n";
+        if (!usage.is_null()) body += "data: " + json{{"choices", json::array()}, {"usage", usage}}.dump() + "\n\n";
+        return body + "data: [DONE]\n\n";
+    };
+    for (const bool atLimit : {true, false}) {
+        SCOPED_TRACE(atLimit);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        mock.enableSseStreaming(true);
+        auto read = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}))["choices"][0]["message"];
+        read["tool_calls"][0]["index"] = 0;
+        mock.pushSseStream(stream(read, "tool_calls"));
+        mock.pushSseStream(stream(json::object(), "stop",
+                                  {{"prompt_tokens", 80}, {"completion_tokens", 20}, {"total_tokens", 100}}));
+        mock.pushResponse(closingWriteReply("totals.md", "One order.", "one").dump());
+        mock.pushSseStream(stream({{"content", "Saved totals.md."}}, "stop"));
+        auto cfg = cfgFor(mock);
+        cfg.streaming = true;
+        cfg.llmRetries = atLimit ? 1 : 0;
+        cfg.maxTurnTokens = atLimit ? 100 : 1000;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery("Read orders.csv and save totals.md.");
+        EXPECT_EQ(result["usage"]["prompt_tokens"], 80);
+        EXPECT_EQ(result["usage"]["completion_tokens"], 20);
+        EXPECT_EQ(result["status"], "incomplete");
+        EXPECT_EQ(result["llm_retries"], 0);
+        const auto bodies = mock.receivedBodies();
+        if (atLimit) {
+            EXPECT_EQ(result["stop_reason"], "token_limit_reached");
+            EXPECT_FALSE(fs::exists("totals.md"));
+            EXPECT_EQ(bodies.size(), 2u);
+        } else {
+            EXPECT_EQ(readText("totals.md"), "One order.") << result.dump();
+            ASSERT_EQ(bodies.size(), 4u);
+            EXPECT_FALSE(json::parse(bodies[2]).value("stream", false));
+            EXPECT_EQ(json::parse(bodies[3])["tool_choice"], "none");
+        }
+    }
+}
+
+TEST(GaiaAgentTest, AnActualOverflowAfterSavingKeepsTheOutcomeInTheNextTurn) {
+    for (bool closing : {false, true}) {
+        SCOPED_TRACE(closing);
+        Workdir w;
+        CwdGuard cwd(w.path);
+        writeText("orders.csv", "id\n831\n");
+        bench::MockLlmServer mock;
+        if (closing) {
+            stopOnEmpty(mock);
+        } else {
+            auto read = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+            read["x_lemonade_context"] = {{"last_prompt_tokens", 41000}, {"capacity_tokens", 65536}};
+            mock.pushResponse(read.dump());
+        }
+        mock.pushResponse(closingWriteReply("totals.md", "One order.", "one").dump());
+        for (int i = 0; i < 10; ++i)
+            mock.pushResponse(R"({"error":{"message":"request exceeds the available context size"}})", 400);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+        const auto result = agent.processQuery("Read orders.csv and save totals.md.");
+        EXPECT_EQ(readText("totals.md"), "One order.");
+        EXPECT_EQ(result["status"], "error");
+        EXPECT_NE(result["result"].get<std::string>().find("totals.md"), std::string::npos);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().role, MessageRole::ASSISTANT);
+        EXPECT_NE(history.back().content.find("totals.md"), std::string::npos);
+        EXPECT_EQ(history.back().content.find("nothing was done"), std::string::npos);
+        mock.clearQueue();
+        mock.pushResponse(answer("The report was saved."));
+        agent.processQuery("Which report was saved?");
+        const auto resumed = mock.receivedBodies().back();
+        EXPECT_NE(resumed.find("totals.md"), std::string::npos);
+        EXPECT_EQ(resumed.find("nothing was done"), std::string::npos);
+    }
+}
+
+TEST(GaiaAgentTest, CacheAndNewToolOutputTogetherTriggerAReminderEvenForAnUnresolvedDestination) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", std::string(4096, 'a'));
+    bench::MockLlmServer mock;
+    auto read = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+    read["usage"] = {{"prompt_tokens", 42}, {"completion_tokens", 20}};
+    read["x_lemonade_context"] = {{"last_prompt_tokens", 39200}, {"capacity_tokens", 65536}};
+    mock.pushResponse(read.dump());
+    mock.pushResponse(answer(""));
+    mock.pushResponse(answer(""));
+    mock.pushResponse(answer("No file was saved."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.processQuery("Read orders.csv. Do not modify the original. Save totals.md in ~/Downloads.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    EXPECT_EQ(bodies[0].find("[Context]"), std::string::npos);
+    EXPECT_NE(bodies[1].find("[Context]"), std::string::npos);
+    EXPECT_EQ(json::parse(bodies.back())["tool_choice"], "none");
+    EXPECT_FALSE(fs::exists("totals.md"));
+}
+
+TEST(GaiaAgentTest, AFullPromptIncludingTheCacheWarnsOnceWhileFilesCanStillBeWritten) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    writeText("orders.csv", "id\n831\n");
+    writeText("other.csv", "id\n937\n");
+    bench::MockLlmServer mock;
+    auto request = json::parse(toolCallResponse("file_read", {{"path", "orders.csv"}}));
+    request["usage"] = {{"prompt_tokens", 42}, {"completion_tokens", 20}};
+    request["x_lemonade_context"] = {{"last_prompt_tokens", 41000}, {"capacity_tokens", 65536}};
+    mock.pushResponse(request.dump());
+    mock.pushResponse(toolCallResponse("file_read", {{"path", "other.csv"}}, "two"));
+    mock.pushResponse(closingWriteReply("totals.md", "Two orders.", "write").dump());
+    mock.pushResponse(answer("Saved totals.md."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.setToolConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.processQuery("Read orders.csv and other.csv and write a summary to the file totals.md.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 4u);
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        const auto body = json::parse(bodies[i]);
+        int notices = 0;
+        for (const auto& m : body["messages"])
+            if (m["role"] == "user" && m["content"].get<std::string>().find("[Context]") == 0) ++notices;
+        EXPECT_EQ(notices, i ? 1 : 0);
+    }
+    EXPECT_EQ(readText("totals.md"), "Two orders.");
+    for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("[Context]"), std::string::npos);
+}
+
 TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     using V = std::vector<std::string>;
     EXPECT_EQ(GaiaAgent::requestedOutputs(

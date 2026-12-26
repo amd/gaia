@@ -665,24 +665,25 @@ namespace {
 thread_local std::function<void()>* t_folderRelease = nullptr;
 }  // namespace
 
-void saveDownload(const std::string& path, const std::string& bytes) {
+static void saveNewFile(const std::string& path, const std::string& bytes, const std::string& tool) {
+    const bool download = tool == "download_file";
     std::string leftover;
-    const auto error = recordedWrite(path, "download_file", bytes, [&]() -> std::string {
+    const auto error = recordedWrite(path, tool, bytes, [&]() -> std::string {
         const auto target = fs::u8path(path);
-        fs::create_directories(target.parent_path());
-        const auto temp = target.parent_path() / (".gaia-download-" + secureRandomHex(32));
+        if (target.has_parent_path()) fs::create_directories(target.parent_path());
+        const auto temp = target.parent_path() / ((download ? ".gaia-download-" : ".gaia-write-") + secureRandomHex(32));
 #ifdef _WIN32
         auto* out = _wfopen(temp.c_str(), L"wbx");
 #else
         auto* out = std::fopen(temp.c_str(), "wbx");
 #endif
-        if (!out) return "Cannot create a temporary download beside " + path;
+        if (!out) return (download ? "Cannot create a temporary download beside " : "Cannot create a temporary file beside ") + path;
         const auto n = std::fwrite(bytes.data(), 1, bytes.size(), out);
         const auto closed = std::fclose(out);
         std::error_code ec;
         if (n != bytes.size() || closed != 0) {
             fs::remove(temp, ec);
-            return "Cannot finish writing the download";
+            return download ? "Cannot finish writing the download" : "Cannot finish writing " + path;
         }
         // A destination created while the transfer was running wins, including a dangling symlink.
         fs::create_hard_link(temp, target, ec);
@@ -696,7 +697,14 @@ void saveDownload(const std::string& path, const std::string& bytes) {
         return {};
     });
     if (!error.empty()) throw std::runtime_error(error);
-    if (!leftover.empty()) throw std::runtime_error("Download written but cannot remove temporary file: " + leftover);
+    if (!leftover.empty()) {
+        throw std::runtime_error(std::string(download ? "Download" : "File") +
+                                 " written but cannot remove temporary file: " + leftover);
+    }
+}
+
+void saveDownload(const std::string& path, const std::string& bytes) {
+    saveNewFile(path, bytes, "download_file");
 }
 
 WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
@@ -2002,6 +2010,10 @@ void notePythonImports(json& result, const std::string& path, const std::string&
 } // namespace
 
 ToolInfo FileIOTools::fileWrite() {
+    return fileWrite({});
+}
+
+ToolInfo FileIOTools::fileWrite(std::function<bool()> createOnly) {
     ToolInfo info;
     info.name = "file_write";
     info.description =
@@ -2017,7 +2029,9 @@ ToolInfo FileIOTools::fileWrite() {
         {"new_line", ToolParamType::BOOLEAN, /*required=*/false,
          "With append, to add a line: start it on a new line. Not for parts of one file"},
     };
-    info.callback = doFileWrite;
+    info.callback = [createOnly = std::move(createOnly)](const json& args) {
+        return doFileWrite(args, createOnly && createOnly());
+    };
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
@@ -2055,7 +2069,7 @@ FileIOTools::AppendLanding FileIOTools::appendLanding(const std::string& path, c
     return landing;
 }
 
-json FileIOTools::doFileWrite(const json& args) {
+json FileIOTools::doFileWrite(const json& args, bool createOnly) {
     try {
         const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
@@ -2083,6 +2097,7 @@ json FileIOTools::doFileWrite(const json& args) {
         bool keepCrlf = false;
         std::error_code existsEc;
         if (fs::exists(fs::u8path(path), existsEc) && !existsEc) {
+            if (createOnly) return json{{"error", "Not written. The file already exists: " + path}};
             const auto divergence = tracker.checkFile(path);
             if (divergence.diverged) {
                 return staleRejection(path, "file_write", divergence);
@@ -2128,15 +2143,19 @@ json FileIOTools::doFileWrite(const json& args) {
         const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
         whole += lineBreak;
         whole += content;
-        const auto writeError = recordedWrite(path, "file_write", whole, [&] {
-            if (filePath.has_parent_path()) {
-                std::error_code ec;
-                fs::create_directories(filePath.parent_path(), ec);
-                if (ec) return "Failed to create parent directories: " + ec.message();
-            }
-            return replaceFileContents(path, whole);
-        });
-        if (!writeError.empty()) return json{{"error", writeError}};
+        if (createOnly) {
+            saveNewFile(path, whole, "file_write");
+        } else {
+            const auto writeError = recordedWrite(path, "file_write", whole, [&] {
+                if (filePath.has_parent_path()) {
+                    std::error_code ec;
+                    fs::create_directories(filePath.parent_path(), ec);
+                    if (ec) return "Failed to create parent directories: " + ec.message();
+                }
+                return replaceFileContents(path, whole);
+            });
+            if (!writeError.empty()) return json{{"error", writeError}};
+        }
 
         tracker.recordWrite(path, whole);
 

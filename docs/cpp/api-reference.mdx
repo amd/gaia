@@ -45,7 +45,7 @@ Your application should check the `status` field (`success`, `incomplete` when t
 
 `maxTurnTokens` and `maxTurnSeconds` cap one `processQuery()` turn; 0 (the default) is no limit, and each turn starts with the whole budget.
 
-- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. The reply that crosses the limit still has its tool calls run; the next call is the one not made. A server that reports no token counts can't be held to it, and the agent warns once.
+- **Tokens** are input plus output, summed over the turn's model calls, and checked before each model call. gaiacpp's helpers count too, and stop when the turn's budget is spent; an agent your own tool runs inside a turn counts once you call `helper.countTokensToward(parent)`. An ordinary reply that reaches the limit still runs its tool calls, then the agent stops before the next model call. The optional closing file batch runs only if tokens remain after its proposal arrives. A server that reports no token counts can't be held to it, and the agent warns once.
 - **Seconds** count from the start of the turn, and also end a model call, a shell command or an MCP call in flight, and a wait at a `JsonEventOutputHandler` approval card (refused, never approved).
 - From a config file, `maxTurnTokens` must be a whole number and `maxTurnSeconds` a number; anything else is refused naming the key. A negative token count from a model server counts as zero.
 

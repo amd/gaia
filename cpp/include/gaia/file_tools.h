@@ -239,6 +239,8 @@ public:
     /// since it was read.
     /// On error: {"error": string}
     static ToolInfo fileWrite();
+    /// The host can require atomic creation even when another process writes during approval.
+    static ToolInfo fileWrite(std::function<bool()> createOnly);
 
     /// file_edit: Surgical string replacement in a file.
     /// Args: {"path": string, "old_string": string, "new_string": string}
@@ -309,7 +311,7 @@ public:
 private:
     // Implementation callbacks
     static json doFileRead(const json& args);
-    static json doFileWrite(const json& args);
+    static json doFileWrite(const json& args, bool createOnly);
     static json doFileEdit(const json& args);
     static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
 };
