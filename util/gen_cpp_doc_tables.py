@@ -124,8 +124,9 @@ ENV_VARS: dict[str, EnvVar] = {
         "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`)",
     ),
     "GAIA_BROWSER_TRACE_LOG": EnvVar(
-        "`<gaiaHome>/logs/browser-actions.jsonl`",
-        "File `browser_browse` appends its per-step JSONL diagnostics to. `off` writes none",
+        "-",
+        "Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. "
+        "Set to `off` or `0` to disable logging.",
     ),
     "GAIA_AGENT_SURFACE": EnvVar(
         "`tui`",

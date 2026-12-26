@@ -50,7 +50,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ## Flags
 
-"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config`, the three `--browser-*` limits and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
+"Modes" says where a flag matters. **All** means interactive, `-p`, `--stdio`, `acp`, `serve` and `--mcp`. The daemon mode reads only `--host`, `--port`, `-m`, `--native-tools`, `--feature-tier`, `--ctx-size`, `--max-helpers`, `--skill-manifest`, `--skill-set`, `--config`, `--learning`, the three `--browser-*` limits and the `--no-*` feature flags. `--mcp` contacts no model, so the model flags do nothing there.
 
 ### Model and endpoint
 
@@ -87,6 +87,8 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--append-system-prompt-file FILE` | A file | `-p` | The same, read from a file. Not with `--append-system-prompt` |
 | `--resume ID` | A `session_id` an earlier run reported | Interactive, `-p` | Carries on that saved session. See [Follow-up turns](/cpp/gaia-agent#follow-up-turns-with-resume-and-continue) |
 | `--continue` | | Interactive, `-p` | Carries on the session saved last in the working folder. Not with `--resume` |
+| `--history-file PATH` | A SQLite file (none) | `--stdio` | Keeps the session's conversation in this file and carries on from what is already there. Env `GAIA_HISTORY_FILE` |
+| `--session-kind KIND` | `chat`, or another word a host hides by default (none) | `--stdio` | Keeps a listing beside `--history-file`, which it needs, so a host can show and reopen the session. Env `GAIA_SESSION_KIND` |
 | `--no-session-persistence` | | Interactive, `-p` | Doesn't save this run's session; the record has no `session_id` |
 | `--json-schema FILE\|JSON` | A JSON Schema file, or the schema itself | `-p` | The answer must be JSON that meets it, returned as `structured_result`; one repair, then the run fails. See [A checked JSON answer](/cpp/gaia-agent#a-checked-json-answer-with-json-schema) |
 | `-y`, `--yes` | | Interactive, `-p`, `models pull` | Downloads a missing model without asking. Without it, a missing model asks at a terminal and stops a run with no terminal |
@@ -140,6 +142,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--allowed-tools TOOLS` | All but daemon | The only tools the agent may see or call, written as for `--disallowed-tools` (`file_read,mcp_github_get_*`). Fails closed: a tool an MCP server or skill adds later stays out, and a tool both lists name is withheld. Tools you name are offered to the model directly, even ones it otherwise looks up with `search_tools`. Repeating the flag adds to one list; with the settings file's `allowedTools` it narrows that list. Listing a tool doesn't approve it. A name that matches no tool stops the run, and lists that leave no tool are a warning on stderr. Refused in the daemon: use `allowedTools` or each request's `allowed_tools` |
 | `--skill-manifest FILE` | All, daemon | Experimental. A `gaia-agent.yaml` whose skills load at start; see [Giving the agent a role](#giving-the-agent-a-role) |
 | `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
+| `--learning` | Daemon only | When the chat is idle, suggests [skill corrections](/cpp/gaia-agent#learning-off-by-default) for your review. Off by default. Env `GAIA_LEARNING=1` |
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` and `transcribe_media` with this model, such as `Whisper-Base` |
@@ -310,7 +313,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
 | `GAIA_BROWSER_PYTHON` | gaiacpp | - | Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane |
-| `GAIA_BROWSER_TRACE_LOG` | gaiacpp | `<gaiaHome>/logs/browser-actions.jsonl` | File `browser_browse` appends its per-step JSONL diagnostics to. `off` writes none |
+| `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. Set to `off` or `0` to disable logging. |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
 | `GAIA_CONFIG_FILE` | library | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
@@ -440,12 +443,9 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-The available tools depend on the platform, session, feature tier and installed models.
-Use `GET /health` on `gaiacpp serve` for its tool count or `get_tools_info()` in the
-Python SDK for the current session. Installed skills can provide additional tools. MCP servers
-can add their own.
+The tools a model can use depend on its tier, the session, flags, installed skills and connected MCP servers. Some tools are available through `search_tools` and `call_tool` without appearing in the initial prompt. In `gaiacpp serve`, the `tools` field of `GET /health` counts all registered tools, including those disabled on the compact tier. `get_tools_info()` in the Python SDK lists the current session's tools.
 
-**Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `--mcp` without `--dangerously-skip-permissions`, and in `-p` started with `--accept-edits`; a plain `-p` run approves them); **Free** tools just run.
+**Policy** describes the tool's own approval check. **Ask** tools request approval. A plain `-p` run approves them, while `-p --accept-edits` approves only qualifying file edits and `--mcp` denies them without `--dangerously-skip-permissions`. **Free** tools run without this check. A separate check can ask before a web or MCP call sends private information.
 
 | Group | Tool | Policy | When it's there |
 |---|---|---|---|
@@ -455,8 +455,15 @@ can add their own.
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check that names no dot-file | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
 | Shell | `env_inspect` (shell, OS, developer tools, and which Python libraries for documents are installed) | Free | Not on the compact tier |
-| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Free | Not on the compact tier |
-| Web | `web_search`, `web_fetch`, `open_url` (opens a public link in the default browser) | Free | Not with `--no-web`, `--bare` |
+| Git | `git_status`, `git_diff`, `git_log`, `git_show` | Ask if the repository's settings name a program to run or can't be read | Not on the compact tier |
+| Web | `web_search` | Free | Not with `--no-web`, `--bare` |
+| Web | `web_fetch` | Ask when the link sends another site's address to a third party | Not with `--no-web`, `--bare` |
+| Web | `open_url` (opens a public link in the default browser) | Ask unless you typed the link this turn | Not with `--no-web`, `--bare` |
+| Browser pane | `browser_back`, `browser_find`, `browser_scroll`, `browser_tabs`, `browser_batch` | Free. A batch stops before an unapproved site or a destructive action | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_open`, `browser_wait_for_login` | Ask when given a URL | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_snapshot` | Ask for a site you haven't allowed | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_browse`, `browser_click`, `browser_type` | Ask unless a site approval covers the action | Saved Agent UI chats with a browser pane |
+| Browser pane | `browser_upload` | Ask each time | Saved Agent UI chats with a browser pane |
 | Documents | `index_document`, `query_documents`, `list_indexed_documents` | Free | Not with `--no-documents`, `--bare` |
 | Code | `index_codebase`, `search_code`, `get_index_status`, `clear_code_index` | Free | Not with `--no-documents`, `--bare`, or on the compact tier |
 | Memory | `remember`, `recall`, `search_past_conversations` | Free | Not with `--no-memory`, `--bare` |
@@ -464,14 +471,16 @@ can add their own.
 | Memory | `update_memory` | Ask, unless your own message asked for the change | Not with `--no-memory`, `--bare`, or on the compact tier (`forget` then `remember` replaces a fact there) |
 | Automations | `list_automations` | Free | Always |
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
+| Learning | `list_skill_suggestions` | Free | With `--learning` or `GAIA_LEARNING=1` on the full tier, with skills, learned corrections and non-private memory enabled |
+| Learning | `review_skill_suggestion`, `dismiss_skill_suggestion`, `undo_skill_changes` | Ask each time | Same as `list_skill_suggestions` |
 | Skills | `search_skill_hub` | Free | Interactive chat with the skill service and web access |
 | Skills | `capture_skill`, `install_skill`, `remove_skill` | Ask each time | Interactive chat with the skill service. Hub installs and URL capture need web access |
 | Skills | `list_skills`, `skill_status`, `load_skill`, `unload_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
 | Desktop | `read_clipboard`, `write_clipboard`, `list_windows`, `notify_desktop` | Ask, with "always" | Interactive, non-API stdio and persistent Agent UI sessions, subject to desktop support |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
-| Images | `list_sd_models`, `get_generation_history` | Free | Full tier without `--no-media` |
-| Images | `generate_image` | Ask | Full tier without `--no-media` |
+| Images | `generate_image` (uses [GAIA's saved `image_model`](/cpp/gaia-agent#audio-and-image-generation) or `SDXL-Turbo` unless overridden) | Ask only when `output_path` is set | Full tier without `--no-media`. On compact models, also use `--image-model` or set `imageModel` in the settings file |
+| Images | `list_sd_models`, `get_generation_history` | Free | Same as `generate_image` |
 | Images | `edit_image`, `upscale_image` | Ask each time | With `--enable-sd-edit-tools` and image generation enabled. Each operation reads the source and saves new PNG files. |
 | Audio | `list_audio_generation_models` | Free | Full tier without `--no-media` |
 | Dictation | `dictate_document` | Ask before reading | Windows and Linux without `--no-media`. Reads text, PDF or Office documents. [Listening mode](/reference/harnesses#speech-recordings) uses the configured chat model and saves a script. |
@@ -479,7 +488,7 @@ can add their own.
 | Audio | `generate_music`, `generate_sound_effect` | Ask for a copy outside the cache | Full tier without `--no-media`. Uses downloaded ACE-Step, ThinkSound or OpenMOSS models and returns a WAV. |
 | Audio | `transcribe_media` | Ask | Transcription model with segment timing support. Writes a new text file and timing file |
 | Audio | `refine_transcript`, `analyze_transcript`, `export_transcript` | Ask | Require a timed transcript. Disabled by `--no-media` |
-| Audio | `transcribe_audio` | Free | Local Agent UI sessions default to `Whisper-Large-v3-Turbo`. Other launches require `--transcribe-model`. Disabled by `--no-media` |
+| Audio | `transcribe_audio` | Free | Local Agent UI sessions default to `Whisper-Large-v3-Turbo`. Other launches require `--transcribe-model` or `transcribeModel` in the settings file. Disabled by `--no-media` |
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `sign_in_cli` | Ask | Interactive desktop sessions with web access. Uses the sign-in command from `check_cli_setup` |
@@ -502,4 +511,4 @@ search for `content_pattern`, which counts matching lines.
 
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 
-The tool names and which ones ask are pinned by `tests/fixtures/gaiacpp_tools.json`.
+The apps use `tests/fixtures/gaiacpp_tools.json` to check their labels for tools and approval prompts.

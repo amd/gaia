@@ -4,6 +4,7 @@
 and letter variants, and the text shown to users stays as written."""
 
 import threading
+import unicodedata
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -126,3 +127,16 @@ def test_a_chunk_that_grows_when_normalized_still_fits_the_embedder(sdk):
 def test_text_too_long_once_normalized_is_refused(sdk):
     with pytest.raises(ValueError, match=str(EMBED_MAX_CHARS)):
         sdk._encode_texts([_EXPANDING * 200])
+
+
+def test_plain_ascii_is_already_in_search_form(monkeypatch):
+    """A big table is all ASCII; folding it held up every other request."""
+    from gaia.rag import normalize
+
+    every_pair = "".join(chr(a) + chr(b) for a in range(128) for b in range(128))
+    folded = unicodedata.normalize("NFKC", every_pair)
+    folded = normalize._ARABIC_MARKS.sub("", folded).translate(normalize._FOLDS)
+    assert normalize._NON_ASCII_DIGIT.sub("?", folded) == every_pair
+
+    monkeypatch.setattr(normalize, "unicodedata", None)  # any folding fails
+    assert normalize.search_form(every_pair) == every_pair

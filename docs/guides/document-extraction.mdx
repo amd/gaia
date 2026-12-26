@@ -1,31 +1,47 @@
 ---
-title: "Complete document inventories"
-description: "Extract every requested item from a long text file while retaining fields and source evidence."
+title: "Build a document inventory"
+description: "List exercises, action items, or findings in a text file and check each entry against the source."
+icon: "list-check"
 ---
 
-When you need every exercise, action item, or finding in a document, ask GAIA for
-an exhaustive inventory and name the fields to retain:
+Attach a text file in the Agent UI or give GAIA a path it can read. Ask for
+every occurrence, name the fields to keep, and request a quote you can check.
 
 ```text
-Use document-extract to list every exercise in workshop.txt
-with fields: name, reps, cue. Save the complete inventory to exercises.json.
+Read all of workshop.txt. List every exercise in order with fields: name, reps, cue.
+Keep repeated exercises separate. Include a short exact quote for each entry.
+Mark missing fields "not stated". Save the list to exercises.json.
+Tell me if you couldn't read any part of the file.
 ```
-
-Attach the source file in the Agent UI or provide a path permitted in your
-session. The extractor accepts UTF-8 text files; convert other document formats
-to text first. For an ordinary summary, ask for a summary instead.
 
 ## How it works
 
-The default skill routes the task to `document-extract`. GAIA reads small,
-overlapping sections sequentially and checks each section again for omissions.
-Each retained item includes the requested fields, an exact source quotation,
-and character positions. A missing field is marked `not stated`.
+[`gaiacpp`](/reference/harnesses) is the default engine for `gaia -p` and
+for the apps on supported platforms. It uses its file tools for this task. Its
+[instructions](https://github.com/amd/gaia/blob/main/cpp/agents/gaiacpp/gaia_voice.cpp)
+tell it to read the whole document when you ask for every item. It doesn't
+include the `document-extract` skill or its automatic second pass.
 
-The framework appends the retained inventory to GAIA's answer, so the answer
-can add analysis but can never condense forty extracted items into fifteen. For a requested file,
-the exporter writes that same inventory as JSON, CSV, or readable text and checks
-the saved contents before reporting completion.
+Open `exercises.json` and compare the quotes with the source. Check the count
+if you know it. If a long transcript has gaps, ask for one section at a time
+and save each list under a different name.
+
+## Extraction with the standalone Python agent
+
+Only the standalone Python agent (`gaiapy`) includes `document-extract`.
+If your Agent UI offers **Full-featured** under **Settings → Models → Agent**,
+select it before sending the request above. If `gaiapy` starts `gaiacpp`,
+the [default workflow](#how-it-works) applies.
+
+The Python extractor accepts UTF-8 text files. Convert other formats to text
+first. It reads small, overlapping sections and checks each again for omissions.
+Each entry includes the requested fields and an exact source quotation.
+A missing field is marked `not stated`.
+
+The [Python extraction tools](/sdk/core/agent-system#exhaustive-document-extraction)
+append the retained inventory to the answer. If you request a file, the exporter
+writes that inventory as JSON, CSV, or readable text and checks the saved contents.
+JSON and CSV also include the start and end positions of each quote.
 
 Full page coverage does not guarantee that a model recognized every implicit
 item. Review ambiguous passages and compare against a known item count when one
@@ -33,11 +49,11 @@ is available. When two extractions might be the same item, both are kept and the
 later one is marked "(may repeat item N)" for you to check. Failed pages, denied
 access, changed sources, and exceeded limits are reported as incomplete.
 
-![Flagship Agent UI showing the complete two-item validation inventory with source references](/assets/document-extraction-validation.png)
+![The standalone Python agent lists two exercises with source quotes and character positions](/assets/document-extraction-validation.png)
 
-## Memory and follow-ups
+### Memory and follow-ups
 
-Outside private mode, existing memory records the extraction action, source
+With memory enabled outside private mode, GAIA records the extraction action, source
 fingerprint, coverage, count, and final answer. Long extraction answers are kept
 as one bounded conversation record so later items remain searchable. Ask GAIA
 to search past conversations for details from a previous inventory.
@@ -46,20 +62,19 @@ A remembered inventory describes the earlier source. GAIA must revalidate the
 current file before using it as evidence that a new extraction task is complete.
 Private mode suppresses memory persistence.
 
-## Limits and validation
+### Limits and validation
 
 Each source is limited to 256,000 characters, 512 occurrences, 100,000 characters
 of retained item text and quotations, and 30 minutes of extraction time. Saved
-conversation records are limited to 256,000 characters; a longer answer is not
-saved to memory, and GAIA logs an error. Other limits end the extraction as
-incomplete.
-The backend must support JSON-schema responses; the Claude provider ignores the schema, so there each page relies on the prompt alone. Small local models can take
-around 17 minutes for a 40-item, 79K-character document. Two passes per page
-require at least 40 calls at that size; retries and slower models can exceed
-the 30-minute deadline.
+conversation records are limited to 256,000 characters. GAIA logs an error
+and leaves a longer answer out of memory.
 
-Developers can run the repeatable live benchmark with either a local model or a
-configured Fireworks model:
+The extractor requests a JSON schema for each page. The Claude provider
+ignores the schema and relies on the prompt alone. Each page takes at least
+two model calls, so long files can reach the deadline.
+
+Developers can test the Python extractor with a local model or a configured
+Fireworks model. Replace `MODEL` with the model ID.
 
 ```bash
 python scripts/dev/validate_document_extraction.py MODEL /tmp/extraction-validation
