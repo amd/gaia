@@ -2611,7 +2611,7 @@ class SSEOutputHandler(OutputHandler):
                 and person_check[0] == tool_name
                 and person_check[1]()
             ):
-                if not self.answers_confirmations:
+                if self.nobody_answers or self.background_mode:
                     return self._deny_without_person(tool_name)
                 verdict = None
             if verdict is not None and verdict.allow:

@@ -669,7 +669,7 @@ def test_full_access_picked_while_auto_checks_still_asks(
 ):
     handler = SSEOutputHandler()
     handler.auto_mode = True
-    handler.answers_confirmations = watching
+    handler.nobody_answers = not watching
     handler.confirm_timeout_seconds = 0.01
 
     class _Switching:
@@ -695,6 +695,26 @@ def test_full_access_picked_while_auto_checks_still_asks(
         assert NEEDS_PERSON_ARG not in requests[0]["args"]
     else:
         assert not result.get("timed_out")
+
+
+def test_a_call_that_cannot_be_rechecked_asks(mailbox, agent_for):
+    handler = SSEOutputHandler()
+    handler.auto_mode = True
+    handler.confirm_timeout_seconds = 0.01
+    agent = agent_for(handler, _Gmail())
+
+    class _Switching:
+        def review(self, *_args, **_kwargs):
+            handler.auto_approve_gated_tools = True
+            handler.full_access = True
+            agent._email_prepared.clear()  # the tool can't build its card again
+            return Verdict(True)
+
+    handler.auto_reviewer = _Switching()
+    result = agent._execute_tool("send_now", SEND_NOW)
+    assert result["status"] == "denied"
+    assert agent.transport.calls == []
+    assert "permission_request" in [e["type"] for e in handler.event_queue.queue]
 
 
 def test_full_access_with_nobody_watching_refuses(mailbox, agent_for):
