@@ -1893,6 +1893,39 @@ TEST_F(GaiacppCli, SchemaRepairKeepsTheLocalThinkingChoiceAndTheHostedEffort) {
     }
 }
 
+TEST_F(GaiacppCli, SchemaRepairUsesTheEffectiveQwenThinkingChoiceOnlyForLocalModels) {
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    for (const std::string effort : {"none", "off", "high"}) {
+        SCOPED_TRACE(effort);
+        for (const bool cloud : {false, true}) {
+            SCOPED_TRACE(cloud);
+            bench::MockLlmServer mock;
+            if (cloud) {
+                mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","labels":["cloud"]}]})");
+            } else {
+                mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","recipe":"llamacpp","downloaded":true}]})");
+            }
+            mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+            mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+            const auto r = run(mock, "", " -m Qwen4-35B-A3B-GGUF --effort " + effort +
+                                             " --json-schema \"" + schema.string() + "\"");
+            ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+            const auto bodies = mock.receivedBodies();
+            ASSERT_EQ(bodies.size(), 2u);
+            for (const auto& body : bodies) {
+                const json request = json::parse(body);
+                EXPECT_EQ(request.value("reasoning_effort", ""), effort);
+                if (cloud) {
+                    EXPECT_FALSE(request.contains("chat_template_kwargs"));
+                } else {
+                    EXPECT_EQ(request.at("chat_template_kwargs"), (json{{"enable_thinking", effort == "high"}}));
+                }
+            }
+        }
+    }
+}
+
 TEST_F(GaiacppCli, AnAnswerStillOffTheSchemaAfterTheRepairFailsTheRunNeverFreeText) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(finalAnswer(R"({"todos": "fix the parser"})"), 50, 0, 5));
