@@ -4,6 +4,7 @@
   "ops": [
     "hello",
     "attach",
+    "checkUrl",
     "tabs",
     "navigate",
     "evaluate",

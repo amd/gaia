@@ -395,7 +395,7 @@ class TestAgentThreadsDevice:
 class TestChatAgentConfigDeviceField:
     def test_config_has_device_and_ctx(self):
         pytest.importorskip("gaiapy")
-        from gaiapy.chat_agent import ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgentConfig
 
         cfg = ChatAgentConfig(device="npu", min_context_size=4096)
         assert cfg.device == "npu"
@@ -403,7 +403,7 @@ class TestChatAgentConfigDeviceField:
 
     def test_config_device_defaults_none(self):
         pytest.importorskip("gaiapy")
-        from gaiapy.chat_agent import ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgentConfig
 
         cfg = ChatAgentConfig()
         assert cfg.device is None

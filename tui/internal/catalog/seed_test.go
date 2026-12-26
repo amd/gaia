@@ -79,6 +79,7 @@ func TestSetMockBinaryMakesTheSubprocessAgentLaunchable(t *testing.T) {
 // wording is the fix, not an implementation detail — pin it.
 func TestResolveExecutableNamesAnUnverifiedInstall(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("GAIA_HOME", "")
 	t.Setenv("HOME", home)        // os.UserHomeDir on POSIX
 	t.Setenv("USERPROFILE", home) // ... and on Windows
 	dir := filepath.Join(home, ".gaia", "agents", "gaia")

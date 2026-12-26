@@ -64,7 +64,7 @@ def _client(
         monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
     else:
         monkeypatch.setenv(caller_auth.TOKEN_ENV_VAR, token)
-    from gaiapy.server import build_app
+    from gaia_reference.server import build_app
 
     return TestClient(build_app(), base_url=_BASE_URL)
 
@@ -103,16 +103,15 @@ def test_a_malformed_authorization_header_is_rejected(monkeypatch):
 def test_the_correct_token_gets_past_auth(monkeypatch):
     """The positive case — proves the gate is not simply refusing everything.
 
-    The run then fails on its own terms (no Lemonade in a unit env); all that is
-    asserted here is that it was NOT turned away at the door.
+    An invalid body reaches request validation without starting a real model.
     """
     client = _client(monkeypatch, token=_TOKEN)
     r = client.post(
         "/v1/gaia/query",
-        json=_QUERY_BODY,
+        json={},
         headers={"Authorization": f"Bearer {_TOKEN}"},
     )
-    assert r.status_code != 401, r.text
+    assert r.status_code == 422, r.text
 
 
 def test_every_route_on_the_router_is_gated(monkeypatch):
@@ -123,7 +122,7 @@ def test_every_route_on_the_router_is_gated(monkeypatch):
     still passed. Anything mounted under /v1/gaia now has to answer 401 without
     a token, whether or not whoever added it thought to come here.
     """
-    from gaiapy import server as server_mod
+    from gaia_reference import server as server_mod
 
     client = _client(monkeypatch, token=_TOKEN)
     run = _QUERY_BODY["run_id"]
@@ -226,7 +225,7 @@ def test_without_a_token_the_sidecar_refuses_to_start(monkeypatch):
 
 
 def test_serve_refuses_to_start_without_a_token(monkeypatch, capsys):
-    from gaiapy import server
+    from gaia_reference import server
 
     monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
     monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
@@ -250,7 +249,7 @@ def test_the_developer_opt_in_lets_requests_pass_but_browsers_still_cannot(
     """
     client = _client(monkeypatch, token=None, allow_no_token=True)
     assert client.get("/health").status_code == 200
-    assert client.post("/v1/gaia/query", json=_QUERY_BODY).status_code != 401
+    assert client.post("/v1/gaia/query", json={}).status_code == 422
     assert (
         client.get("/health", headers={"Origin": "https://evil.com"}).status_code == 403
     )
@@ -392,7 +391,7 @@ def test_exempt_paths_never_matches_a_guarded_route(monkeypatch):
 def test_serve_refuses_a_non_loopback_host_even_with_the_dev_opt_out(
     monkeypatch, capsys, host
 ):
-    from gaiapy import server
+    from gaia_reference import server
 
     monkeypatch.setenv(caller_auth.ALLOW_NO_TOKEN_ENV_VAR, "1")
     started = []
@@ -404,6 +403,6 @@ def test_serve_refuses_a_non_loopback_host_even_with_the_dev_opt_out(
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "[::1]", "localhost"])
 def test_serve_accepts_loopback_hosts(host):
-    from gaiapy import server
+    from gaia_reference import server
 
     assert server._is_loopback_host(host)

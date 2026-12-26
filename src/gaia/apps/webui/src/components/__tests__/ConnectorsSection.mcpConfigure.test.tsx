@@ -3,6 +3,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { stripIsolates } from '../../i18n/registry';
 import type { ConnectorRow } from '../../types';
 
 vi.mock('../../services/api', () => ({
@@ -489,6 +490,27 @@ describe('MCP connector configure panel', () => {
         );
 
         expect(screen.queryByRole('button', { name: 'Generate a new key' })).toBeNull();
+    });
+
+    it.each([
+        ['GitHub', ['GITHUB_TOKEN'], /deletes the key you saved for GitHub/],
+        ['Git', [], /stops using Git and forgets what you allowed/],
+    ])('asks before disconnecting %s, and says what goes', async (name, keys, body) => {
+        const server = mcpRow({ id: 'mcp-x', display_name: name, configured: true, mcp_env_keys: keys });
+        mocked.getConnector.mockResolvedValue(server);
+        await openTile(server);
+
+        fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+        const sheet = screen.getByRole('alertdialog');
+        expect(stripIsolates(sheet.textContent ?? '')).toContain(`Disconnect ${name}?`);
+        expect(stripIsolates(sheet.textContent ?? '')).toMatch(body);
+        fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
+        expect(screen.queryByRole('alertdialog')).toBeNull();
+        expect(mocked.disconnectConnector).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
+        await waitFor(() => expect(mocked.disconnectConnector).toHaveBeenCalledWith('mcp-x'));
     });
 
     it('asks before disconnecting a connector whose key GAIA generated', async () => {

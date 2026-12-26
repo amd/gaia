@@ -744,7 +744,7 @@ def _bases_of(path: pathlib.Path, class_name: str) -> list:
 def test_project_map_mixin_precedes_the_base_agent_in_gaia_agent():
     """Listed after ChatAgent, ``Agent``'s no-op hook would shadow the override."""
     bases = _bases_of(
-        _REPO / "hub" / "agents" / "gaia" / "python" / "gaiapy" / "agent.py",
+        _REPO / "hub" / "agents" / "gaia" / "python" / "gaia_reference" / "agent.py",
         "GaiaAgent",
     )
     assert bases[0] == "ProjectMapMixin"
@@ -845,7 +845,9 @@ def test_a_wrong_base_order_fails_at_class_definition():
 # mixins rather than importing ``GaiaAgent`` (same editable-install reason as
 # above); the AST test keeps the two from drifting apart.
 
-_FLAGSHIP_AGENT = _REPO / "hub" / "agents" / "gaia" / "python" / "gaiapy" / "agent.py"
+_FLAGSHIP_AGENT = (
+    _REPO / "hub" / "agents" / "gaia" / "python" / "gaia_reference" / "agent.py"
+)
 
 
 def _load_code_search_start():
