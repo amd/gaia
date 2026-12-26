@@ -946,7 +946,11 @@ TEST(HttpClientTest, PostWithLimitsEndsAReplyThatNeverFinishes) {
         EXPECT_EQ(e.status(), 0);
     }
     const auto waited = std::chrono::steady_clock::now() - t0;
-    EXPECT_NE(failure.find("still arriving 1s after"), std::string::npos) << failure;
+    // The next burst can arrive after the socket deadline, even on a busy sender.
+    // Either the receive callback or that deadline must enforce the one-second limit.
+    EXPECT_TRUE(failure.find("still arriving 1s after") != std::string::npos ||
+                failure.find("no complete response within the 1s read timeout") != std::string::npos)
+        << failure;
     EXPECT_GE(waited, std::chrono::milliseconds(950));
     EXPECT_LT(waited, std::chrono::seconds(10));
     HttpReplyLimits roomy;
