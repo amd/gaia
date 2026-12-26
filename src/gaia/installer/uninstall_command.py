@@ -90,6 +90,7 @@ from gaia.config import (
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
+from gaia.home import default_gaia_home
 from gaia.home import gaia_home as configured_gaia_home
 from gaia.installer._stdin import stdin_is_tty
 from gaia.log_rotation import log_family
@@ -132,8 +133,7 @@ def _gaia_home(home: Optional[Path] = None) -> Path:
     """
     if _home_variable():
         return configured_gaia_home().resolve()
-    base = home if home is not None else Path.home()
-    return base / ".gaia"
+    return default_gaia_home(home)
 
 
 def _lemonade_models_dir(home: Optional[Path] = None) -> Path:
@@ -375,18 +375,13 @@ def _daemon_host_dir() -> Path:
     return paths.host_dir()
 
 
-def _installer_gaia_dir(home: Optional[Path] = None) -> Path:
-    """The ``~/.gaia`` the one-line installers hardcode, ignoring ``GAIA_HOME``."""
-    return (home if home is not None else Path.home()) / ".gaia"
-
-
 def _purges_installer_home(home: Optional[Path] = None) -> bool:
     """Whether this purge targets the directory the installer's PATH edits name.
 
     With ``GAIA_HOME`` pointing elsewhere, the rc/PATH entries still serve the
     untouched ``~/.gaia`` install, so removing them would break it.
     """
-    return _gaia_home(home).resolve(strict=False) == _installer_gaia_dir(home).resolve(
+    return _gaia_home(home).resolve(strict=False) == default_gaia_home(home).resolve(
         strict=False
     )
 
@@ -560,7 +555,7 @@ _RC_FILES = (".zshrc", ".bashrc", ".bash_profile", ".profile")
 
 
 def _installer_posix_path_dirs(home: Optional[Path] = None) -> set:
-    gaia = _installer_gaia_dir(home)
+    gaia = default_gaia_home(home)
     return {str(gaia / "venv" / "bin"), str(gaia / "bin")}
 
 
@@ -664,7 +659,7 @@ def _is_windows() -> bool:
 
 def _installer_windows_path_dirs(user_home) -> List[str]:
     """What installer/scripts/install.ps1 adds to the user PATH."""
-    gaia = ntpath.join(str(user_home), ".gaia")
+    gaia = ntpath.normpath(default_gaia_home(Path(user_home)))
     return [ntpath.join(gaia, "venv", "Scripts"), ntpath.join(gaia, "bin")]
 
 
@@ -895,7 +890,7 @@ def _assert_purgeable_home(
         raise UnsafeGaiaHomeError(
             f"Refusing to uninstall: the GAIA home resolves to the filesystem "
             f"root {resolved}. {hint} Point {variable or 'GAIA_HOME'} at a dedicated GAIA data "
-            f"directory (the default is {user_home / '.gaia'})."
+            f"directory (the default is {default_gaia_home(user_home)})."
         )
 
     if reason == GAIA_HOME_HOLDS_USER_HOME:
@@ -904,7 +899,7 @@ def _assert_purgeable_home(
             f"which is your home directory (or contains it). Purging it would "
             f"delete {resolved / 'documents'} — on Windows and macOS that is "
             f"your real Documents folder. {hint} Point {variable or 'GAIA_HOME'} at a dedicated "
-            f"GAIA data directory (the default is {user_home / '.gaia'})."
+            f"GAIA data directory (the default is {default_gaia_home(user_home)})."
         )
 
     if resolved in _shared_config_dirs(user_home):
@@ -1023,10 +1018,10 @@ def build_plan(
         if not plan.clear_credentials:
             plan.notes.append(
                 f"GAIA's saved sign-ins and API keys ({CREDENTIAL_SERVICE}) are "
-                f"shared with {_installer_gaia_dir(home)}, so a purge of another "
+                f"shared with {default_gaia_home(home)}, so a purge of another "
                 "GAIA home leaves them alone."
             )
-            default_home = _installer_gaia_dir(home)
+            default_home = default_gaia_home(home)
             if default_home.is_dir():
                 plan.notes.append(
                     f"GAIA may also keep data in {default_home}: some parts of it, "

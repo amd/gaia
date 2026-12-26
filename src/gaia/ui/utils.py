@@ -31,8 +31,7 @@ from gaia.config import (
     UnsafeGaiaHomeError,
     unsafe_gaia_home_reason,
 )
-from gaia.home import DOCUMENT_COPIES_SUBDIR
-from gaia.llm import lemonade_embedded
+from gaia.home import DOCUMENT_COPIES_SUBDIR, default_gaia_home, runtime_home
 from gaia.ui.event_narration import UNASKED_NOTICES, unasked_mode
 from gaia.utils.document_formats import FOLDER_INDEX_EXTENSIONS
 from gaia.utils.hashing import sha256_file
@@ -379,8 +378,7 @@ def _ui_gaia_home() -> Path:
             ``uploads_dir()`` is called from ``create_app()``, where one would
             surface as a raw traceback rather than something a user can act on.
     """
-    # Looked up on the module each call, so a relocated home is always seen.
-    home = lemonade_embedded.gaia_home()
+    home = runtime_home()
     resolved = home.resolve()
     user_home = Path.home().resolve()
 
@@ -397,7 +395,7 @@ def _ui_gaia_home() -> Path:
         f"The Agent UI cannot start: GAIA_HOME resolves to {resolved}, which "
         f"{problem}, so GAIA would treat {resolved / 'documents'} as its own "
         f"storage and delete from it. Point GAIA_HOME at a dedicated directory "
-        f"(the default is {user_home / '.gaia'}) and restart the Agent UI."
+        f"(the default is {default_gaia_home(user_home)}) and restart the Agent UI."
     )
 
 

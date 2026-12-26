@@ -4397,7 +4397,7 @@ these to install the GAIA agent when it is missing.
 ### API token
 
 The token is per install: the backend creates it on first start as
-`agent-ui-token` in GAIA's home folder (`~/.gaia`, or `GAIA_HOME`), readable
+`agent-ui-token` in the [GAIA folder](/reference/cli#configuration), readable
 only by you, and reuses it after that. Present it as
 `Authorization: Bearer <token>` or as the `gaia_ui_token` cookie. A missing or
 wrong token is a **401** with `"code": "ui_token_required"`.
@@ -4431,7 +4431,9 @@ file and start it again; browsers then need a new launch link.
 </Warning>
 
 ```bash
-curl -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" \
+gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
+curl -H "Authorization: Bearer $(cat "$token_file")" \
   http://localhost:4200/api/sessions
 ```
 
