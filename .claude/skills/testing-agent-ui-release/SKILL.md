@@ -225,6 +225,11 @@ granted as itself:
 request_access(apps=["C:\\gaia-test\\app-v0.25.4-rc3\\gaia-desktop.exe"], clipboardWrite=true)
 ```
 
+**A script that answers approval cards must deny commands that open the person's own browser or apps**
+(`explorer`, `start`, `webbrowser`, `rundll32`). An off-screen test once approved
+`explorer.exe todo.html`, and the page opened in the person's Chrome. Deny writes outside the test
+home too. Read the whole card, not a cut-off copy.
+
 **Never call `open_application` on GAIA.** It launches a new GAIA on the person's real
 profile, and one such launch started upgrading their own `~/.gaia/venv`. Bring the test
 window forward by clicking it. When Windows *Click to Do* covers it, grant `clicktodo.exe`
