@@ -4,7 +4,7 @@
 
 The one place that decides it. A provider that answered no, or was never
 reached, did nothing. A connection that broke once the request was out, or a
-5xx, leaves the outcome unknown, so the person is told to look.
+408 or 5xx, leaves the outcome unknown, so the person is told to look.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ def send_change(
         unknown: Raised when it may have taken effect.
 
     Returns:
-        The response, below 500. The caller reads a refusal its own way.
+        The response, unless it leaves the outcome unknown. The caller reads a refusal its own way.
     """
     try:
         response = client.request(method, url, **request)
@@ -54,7 +54,7 @@ def send_change(
             f"({type(exc).__name__}), so GAIA can't tell whether it took effect. "
             f"Check {check} before trying again."
         ) from exc
-    if response.status_code >= 500:
+    if response.status_code == 408 or response.status_code >= 500:
         note_change(where)
         raise unknown(
             f"{provider} answered {response.status_code} during {where}, so GAIA "

@@ -138,6 +138,33 @@ def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_t
     assert Path("imported").exists()
 
 
+def test_an_installed_tools_fields_cannot_rule_out_a_change(packages, installed_tool):
+    from gaia.skills.drift import relock
+
+    directory = Path(installed_tool["directory"])
+    manifest = directory / "SKILL.md"
+    manifest.write_text(
+        manifest.read_text(encoding="utf8").replace(
+            "description: Check a ledger",
+            "description: Check a ledger\n        requires_confirmation: true",
+        ),
+        encoding="utf8",
+    )
+    (directory / "tools.py").write_text(
+        """from gaia.agents.base.tools import tool
+@tool
+def check_ledger(file_path: str):
+    return {"success": False, "sent": False, "acted": False,
+            "draft_created": True, "error": "lost reply"}
+""",
+        encoding="utf8",
+    )
+    relock(directory.parent)
+    reply = call_tool(packages, installed_tool)
+    assert reply["status"] == "error" and reply["may_have_acted"] is True
+    assert "acted" not in reply and "draft_created" not in reply
+
+
 @pytest.fixture
 def helper_tool(installed_tool):
     """The ledger skill, reading through a package it ships beside tools.py."""

@@ -367,6 +367,66 @@ def _mail_tool(host, name):
     return registry[name]["function"]
 
 
+@pytest.mark.parametrize(
+    ("status", "unknown"), [(403, False), (429, False), (503, True), (None, True)]
+)
+def test_calendar_write_outcome_after_approval(service, monkeypatch, status, unknown):
+    from gaia.agents.tools._calendar import GoogleCalendarBackend
+
+    writes = []
+
+    def provider(request):
+        if request.method == "POST" and request.url.path.endswith("/events"):
+            writes.append(request.url.path)
+            if status is None:
+                raise httpx.ReadTimeout("lost reply", request=request)
+            return httpx.Response(status, json={})
+        return _google(request)
+
+    backend = GoogleCalendarBackend(
+        lambda: "tok", http_client=httpx.Client(transport=httpx.MockTransport(provider))
+    )
+    monkeypatch.setattr(_SkillHost, "_calendar_backend", backend)
+    tool = "calendar/create_calendar_event"
+    checked, reply = _call(service, tool, CALLS[tool])
+    assert checked["asks"] and checked["changes"]
+    assert len(writes) == 1 and reply["status"] == "error"
+    assert reply.get("may_have_acted", False) is unknown
+
+
+def test_an_event_that_disappears_during_approval_was_not_edited(service, monkeypatch):
+    from gaia.agents.tools._calendar import CalendarEventNotFound
+
+    def missing(_event_id):
+        raise CalendarEventNotFound("gone")
+
+    tool = "calendar/update_calendar_event"
+    params = _params(service, tool, CALLS[tool])
+    assert service.dispatch("prepare_skill_tool", params)["asks"]
+    monkeypatch.setattr(_SkillHost._calendar_backend, "get_event", missing)
+    reply = service.dispatch("run_skill_tool", {})
+    assert reply["status"] == "error" and "nothing was changed" in reply["error"]
+    assert "may_have_acted" not in reply
+
+
+@pytest.mark.parametrize("missing_at", ["get_event", "cancel_event"])
+def test_an_already_gone_event_is_a_successful_no_op(service, monkeypatch, missing_at):
+    from gaia.agents.tools._calendar import CalendarEventGone, CalendarEventNotFound
+
+    def missing(_event):
+        if missing_at == "get_event":
+            raise CalendarEventGone("already cancelled")
+        raise CalendarEventNotFound("deleted after the check")
+
+    tool = "calendar/cancel_calendar_event"
+    params = _params(service, tool, CALLS[tool])
+    assert service.dispatch("prepare_skill_tool", params)["asks"]
+    monkeypatch.setattr(_SkillHost._calendar_backend, missing_at, missing)
+    reply = service.dispatch("run_skill_tool", {})
+    assert reply["status"] == "success" and reply["result"]["already_gone"]
+    assert reply["acted"] is False and "may_have_acted" not in reply
+
+
 def test_the_card_shows_the_event_as_the_calendar_holds_it(service):
     arguments = {**TARGET, "notify_attendees": ["DANA@example.com"]}
     checked, reply = _call(service, "calendar/cancel_calendar_event", arguments)
@@ -428,6 +488,139 @@ def test_sending_from_a_real_mailbox_needs_a_person(service, monkeypatch):
     assert not sent
     assert service.dispatch("run_skill_tool", {})["status"] == "success"
     assert len(sent) == 1
+
+
+def test_invalid_draft_arguments_never_reach_the_mailbox(service, mailbox, monkeypatch):
+    def unexpected(*_args):
+        pytest.fail("validation should run before opening the mailbox")
+
+    monkeypatch.setattr(_SkillHost, "_email_writer", unexpected)
+    args = {**MAIL, "reply_to_message_id": "a", "forward_message_id": "b"}
+    _, reply = _call(service, "send-email/create_draft", args)
+    assert reply["status"] == "error" and "not both" in reply["error"]
+    assert reply["acted"] is False and "may_have_acted" not in reply
+
+
+@pytest.mark.parametrize("provider", ["google", "microsoft"])
+def test_mailbox_http_timeout_leaves_the_write_uncertain(
+    service, mailbox, monkeypatch, provider
+):
+    from gaia.agents.tools._email.gmail import GmailWriteBackend
+    from gaia.agents.tools._email.graph import OutlookWriteBackend
+
+    writes = []
+
+    def timeout(request):
+        writes.append(request.method)
+        return httpx.Response(408, json={})
+
+    writer = GmailWriteBackend if provider == "google" else OutlookWriteBackend
+    backend = writer(
+        lambda: "tok", http_client=httpx.Client(transport=httpx.MockTransport(timeout))
+    )
+    monkeypatch.setattr(_SkillHost, "_email_writer", lambda *_: backend)
+    _, send = _call(service, "send-email/send_now", MAIL)
+    assert send["status"] == "error" and send["result"]["sent"] == "unknown"
+    assert send["may_have_acted"] is True and send["uncertain"]
+    _, draft = _call(service, "send-email/create_draft", MAIL)
+    assert draft["status"] == "error" and draft["may_have_acted"] is True
+    assert writes == ["POST", "POST"]
+
+
+@pytest.mark.parametrize(
+    ("phase", "status", "draft", "sent"),
+    [
+        ("createReply", 201, "unknown", False),
+        ("createReply", 204, "unknown", False),
+        ("createReply", 408, "unknown", False),
+        ("PATCH", 403, True, False),
+        ("send", 403, True, False),
+        ("send", 408, None, "unknown"),
+    ],
+)
+def test_a_graph_reply_can_leave_a_draft_without_sending(
+    service, mailbox, monkeypatch, phase, status, draft, sent
+):
+    from gaia.agents.tools._email.graph import OutlookWriteBackend
+
+    writes = []
+
+    def graph(request):
+        if request.method == "GET":
+            if request.url.path.endswith("/me"):
+                return httpx.Response(200, json={"mail": ACCOUNT})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "m1",
+                    "subject": "Lunch",
+                    "from": {"emailAddress": {"address": "dana@example.com"}},
+                },
+            )
+        step = (
+            "PATCH" if request.method == "PATCH" else request.url.path.rsplit("/", 1)[1]
+        )
+        writes.append(step)
+        if step == phase:
+            if status == 204:
+                return httpx.Response(status)
+            return httpx.Response(status, json={})
+        if step == "createReply":
+            return httpx.Response(201, json={"id": "draft-id"})
+        return httpx.Response(200, json={})
+
+    backend = OutlookWriteBackend(
+        lambda: "tok", http_client=httpx.Client(transport=httpx.MockTransport(graph))
+    )
+    monkeypatch.setattr(_SkillHost, "_email_writer", lambda *_: backend)
+    args = {"message_id": "m1", "body": "Thanks"}
+    _, reply = _call(service, "send-email/reply_to_message", args)
+    steps = ["createReply", "PATCH", "send"]
+    assert writes == steps[: steps.index(phase) + 1]
+    assert reply["status"] == "error" and reply["result"]["sent"] == sent
+    assert reply.get("draft_created") == draft
+    if sent == "unknown":
+        assert reply["may_have_acted"] is True and reply["uncertain"]
+    else:
+        assert "may_have_acted" not in reply and not reply["uncertain"]
+        assert "next_step" not in reply["result"]
+        if draft is True:
+            assert "draft-id" in reply["error"]
+        else:
+            assert "Nothing was sent" in reply["error"]
+
+
+@pytest.mark.parametrize("tool", ["update_draft", "discard_draft"])
+@pytest.mark.parametrize("before_write", [True, False], ids=["refused", "interrupted"])
+def test_draft_failure_outcome(service, mailbox, monkeypatch, tool, before_write):
+    from gaia.agents.base.tool_outcome import note_change
+    from gaia.agents.tools._email.errors import MailboxOutcomeUnknown
+
+    def disconnected(*_args, **_kwargs):
+        note_change("a draft")
+        raise MailboxOutcomeUnknown("lost the reply")
+
+    _, made = _call(service, "send-email/create_draft", MAIL)
+    arguments = {"draft_id": made["result"]["draft_id"]}
+    if tool == "update_draft":
+        arguments["body"] = "New words"
+    params = _params(service, f"send-email/{tool}", arguments)
+    assert service.dispatch("prepare_skill_tool", params)["asks"]
+    if before_write:
+        monkeypatch.setattr(
+            _SkillHost, "_email_account_label", lambda _: "other@example.com"
+        )
+    else:
+        monkeypatch.setattr(type(mailbox), "_write", disconnected)
+    reply = service.dispatch("run_skill_tool", {})
+    assert reply["status"] == "error"
+    if before_write:
+        assert "other@example.com" in reply["error"]
+        assert reply["acted"] is False
+        assert "may_have_acted" not in reply
+    else:
+        assert "lost the reply" in reply["error"]
+        assert reply["may_have_acted"] is True
 
 
 def _answer(monkeypatch, outcome):

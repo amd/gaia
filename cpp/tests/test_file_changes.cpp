@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "../agents/gaiacpp/bash_tools.h"
+#include "../agents/gaiacpp/skill_packages.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 
@@ -912,6 +913,33 @@ TEST_F(FileChangesTest, TwoSkillCallsAreTwoEntriesButAPolledCommandIsOne) {
     for (int i = 0; i < 2; ++i) turn_->noteUntracked("send-email/create_draft", "");
     for (int i = 0; i < 2; ++i) turn_->noteUntracked("shell", "make all");
     EXPECT_EQ(finished()["untracked"].size(), 3u);
+}
+
+TEST_F(FileChangesTest, OnlyTheDraftRemainsAfterAnUnsentReplyAndAnAlreadyGoneEvent) {
+    {
+        const FileChangeScope active(turn_);
+        recordSkillOutcome("calendar/cancel_calendar_event", {{"status", "success"}, {"acted", false}});
+        recordSkillOutcome("send-email/reply_to_message",
+                           {{"status", "error"}, {"draft_created", true}, {"result", {{"sent", false}}}});
+        recordSkillOutcome("custom/write", {{"status", "error"}, {"result", {{"draft_created", true}}}});
+    }
+    const json m = finished();
+    ASSERT_EQ(m["untracked"].size(), 1u);
+    EXPECT_EQ(m["untracked"][0]["kind"], "send-email/create_draft");
+    EXPECT_FALSE(m["untracked"][0].contains("uncertain"));
+}
+
+TEST_F(FileChangesTest, AReplyTimeoutNamesOnlyTheStepThatMayHaveHappened) {
+    {
+        const FileChangeScope active(turn_);
+        recordSkillOutcome("send-email/reply_to_message", {{"status", "error"}, {"draft_created", "unknown"}});
+        recordSkillOutcome("send-email/reply_to_message", {{"status", "error"}, {"uncertain", true}});
+    }
+    const json m = finished();
+    ASSERT_EQ(m["untracked"].size(), 2u);
+    EXPECT_EQ(m["untracked"][0]["kind"], "send-email/create_draft");
+    EXPECT_EQ(m["untracked"][1]["kind"], "send-email/reply_to_message");
+    for (const auto& work : m["untracked"]) EXPECT_EQ(work["uncertain"], true);
 }
 
 TEST_F(FileChangesTest, OnlyACallWithAnUnknownEndIsMarkedSo) {

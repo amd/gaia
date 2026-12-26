@@ -43,8 +43,26 @@ class MailboxAuthError(MailboxError):
     """The mailbox rejected our credentials or refused the requested scope."""
 
 
+class MailboxReplyDraftError(MailboxError):
+    """Nothing was sent. The mailbox created a reply draft or may have done so."""
+
+    def __init__(self, message: str, *, confirmed: bool, cause: MailboxError):
+        super().__init__(
+            message,
+            connect=cause.connect,
+            reconnect=cause.reconnect,
+            scopes=cause.scopes,
+        )
+        self.confirmed = confirmed
+
+
 class MailboxOutcomeUnknown(MailboxError):
     """A write went out and no clear answer came back, so it may have taken effect."""
 
 
-__all__ = ["MailboxAuthError", "MailboxError", "MailboxOutcomeUnknown"]
+__all__ = [
+    "MailboxAuthError",
+    "MailboxError",
+    "MailboxOutcomeUnknown",
+    "MailboxReplyDraftError",
+]

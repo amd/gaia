@@ -17,6 +17,7 @@ from gaia.agents.tools._calendar import (
     CalendarError,
     CalendarEventGone,
     CalendarEventNotFound,
+    CalendarOutcomeUnknown,
     CalendarWindow,
     CalendarWriteUnreadable,
     CancelOutcome,
@@ -76,6 +77,37 @@ class TestAWriteThatWentThrough:
         with pytest.raises(CalendarError) as caught:
             build(refused).create_event(NewEvent("Sync", TIMED))
         assert not isinstance(caught.value, CalendarWriteUnreadable)
+
+    @pytest.mark.parametrize(
+        ("cause", "unknown"),
+        [
+            (403, False),
+            (429, False),
+            (httpx.ConnectTimeout, False),
+            (httpx.PoolTimeout, False),
+            (httpx.ReadTimeout, True),
+            (408, True),
+            (503, True),
+        ],
+    )
+    def test_a_lost_reply_is_different_from_a_refusal(self, build, cause, unknown):
+        def failed(request):
+            if isinstance(cause, int):
+                return httpx.Response(cause, json={})
+            raise cause("no answer", request=request)
+
+        backend = build(failed)
+        for write in (
+            lambda: backend.create_event(NewEvent("Sync", TIMED)),
+            lambda: backend.update_event(_event(), EventPatch(title="New")),
+            lambda: backend.cancel_event(_event()),
+        ):
+            with pytest.raises(CalendarError) as caught:
+                write()
+            assert isinstance(caught.value, CalendarOutcomeUnknown) is unknown
+        with pytest.raises(CalendarError) as read:
+            backend.list_events(WINDOW, limit=1)
+        assert not isinstance(read.value, CalendarOutcomeUnknown)
 
     def test_an_unreadable_read_is_a_plain_error(self, build):
         with pytest.raises(ValueError):

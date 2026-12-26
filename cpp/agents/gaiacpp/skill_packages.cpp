@@ -124,15 +124,11 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         const auto call = state->checked.lock();
         if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
         // The Python worker cannot record file snapshots in the desktop turn.
-        const auto note = [&call](Agent::CallOutcome outcome) {
-            if (!call->untracked.empty() && outcome != Agent::CallOutcome::DidNothing)
-                noteUntrackedWork(call->untracked, "", outcome == Agent::CallOutcome::MayHaveActed);
-        };
         json result;
         try {
             result = call->request("run_skill_tool", json::object());
         } catch (...) {
-            note(Agent::CallOutcome::MayHaveActed);
+            if (!call->untracked.empty()) noteUntrackedWork(call->untracked, "", true);
             throw;
         }
         // The service's "uncertain" lists the chat's unconfirmed emails; a result's own says it of this call.
@@ -142,13 +138,29 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
         }
         if (result.value("may_have_acted", false)) result["uncertain"] = true;
         result.erase("may_have_acted");
-        note(Agent::callOutcome(result));
+        recordSkillOutcome(call->untracked, result);
         return result;
     };
     return tool;
 }
 
 }  // namespace
+
+void recordSkillOutcome(const std::string& kind, const json& result) {
+    if (kind.empty()) return;
+    // A reply can stop at the draft, before the email was sent.
+    if ((kind == "send-email/reply_to_message" || kind == "send-email/create_draft") &&
+        result.contains("draft_created")) {
+        const auto& draft = result["draft_created"];
+        if (draft == true || draft == "unknown") {
+            noteUntrackedWork("send-email/create_draft", "", draft == "unknown");
+            return;
+        }
+    }
+    const auto outcome = Agent::callOutcome(result);
+    if (outcome != Agent::CallOutcome::DidNothing)
+        noteUntrackedWork(kind, "", outcome == Agent::CallOutcome::MayHaveActed);
+}
 
 std::function<void()> registerSkillPackages(ToolRegistry& registry, SkillLibrary& skills, bool web,
                                              std::function<json()> context, std::function<bool()> cancelled) {

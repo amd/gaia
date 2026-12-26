@@ -17,6 +17,7 @@ from gaia.agents.tools._calendar.errors import (
     CalendarError,
     CalendarEventGone,
     CalendarEventNotFound,
+    CalendarOutcomeUnknown,
     CalendarWriteUnreadable,
 )
 from gaia.agents.tools._calendar.model import (
@@ -277,7 +278,7 @@ class GraphCalendarBackend:
                 where=where,
                 check="the calendar",
                 failed=CalendarError,
-                unknown=CalendarError,
+                unknown=CalendarOutcomeUnknown,
                 **request,
             )
         else:
