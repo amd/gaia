@@ -3920,9 +3920,9 @@ TEST_F(GaiacppCli, IsolatedReadsSettingsAndSkillsFromGaiaHomeOnly) {
     EXPECT_EQ(listed.find("users-own"), std::string::npos) << listed;
     EXPECT_NE(listed.find("apps-own"), std::string::npos) << listed;
 
-    const auto refused = [&](const std::string& expected) {
-        const auto r = gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl(), 60000,
-                                                (dir_ / "work").string(), env);
+    const auto refused = [&](const std::string& expected, const std::string& flags = "") {
+        const auto r = gaia::ProcessRunner::run(bin + " -p hi -m mock-model --base-url " + mock.baseUrl() + flags,
+                                                60000, (dir_ / "work").string(), env);
         EXPECT_NE(r.exitCode, 0);
         EXPECT_NE(r.stderr_output.find(expected), std::string::npos) << r.stderr_output;
     };
@@ -3933,6 +3933,16 @@ TEST_F(GaiacppCli, IsolatedReadsSettingsAndSkillsFromGaiaHomeOnly) {
     refused("GAIACPP_ISOLATED needs GAIA_HOME");
     env["GAIA_CONFIG_DIR"] = own.string();
     refused("GAIACPP_ISOLATED needs GAIA_HOME");
+
+    // Explicit settings may override the file, never the required state folder.
+    write(dir_ / "work" / "explicit.json", json{{"temperature", 0.25}}.dump());
+    refused("GAIACPP_ISOLATED needs GAIA_HOME", " --no-skills --config explicit.json");
+    env["GAIACPP_CONFIG"] = (dir_ / "work" / "explicit.json").string();
+    refused("GAIACPP_ISOLATED needs GAIA_HOME", " --no-skills");
+    env["GAIA_HOME"] = own.string();
+    EXPECT_DOUBLE_EQ(temperature(), 0.25);
+    env["GAIACPP_ISOLATED"] = "maybe";
+    refused("neither on nor off", " --no-skills");
 }
 
 // A user:password@ part in the model-server address authenticates requests and never reaches output.

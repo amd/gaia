@@ -254,7 +254,7 @@ An app that ships `gaiacpp` can keep it apart from whatever GAIA setup the user 
 | `GAIA_HOME` | A folder your app owns. Memory, saved sessions, grants, automations, installed skills and logs live there |
 | `GAIACPP_ISOLATED` | `1` |
 
-With both set, `gaiacpp` never reads the user's own settings file or the skills in their `~/.claude`. It reads `$GAIA_HOME/gaiacpp.json` when that exists, in the [settings file](#settings-file) format, and the skills in `$GAIA_HOME/skills` beside the built-in ones. `--config` and `GAIACPP_CONFIG` still name a file of your choice.
+With both set, `gaiacpp` skips the user's default settings file and the skills in their `~/.claude`. It reads `$GAIA_HOME/gaiacpp.json` when that exists, in the [settings file](#settings-file) format, and the skills in `$GAIA_HOME/skills` beside the built-in ones. `--config` and `GAIACPP_CONFIG` still name a file of your choice. Even with an explicit settings file and skills disabled, isolation requires `GAIA_HOME`.
 
 `GAIACPP_ISOLATED` without `GAIA_HOME`, or with a value that is neither on nor off, stops the run with the reason. This separates data; it is not a sandbox, so what the agent's tools may reach is still set by [its folders and approvals](/cpp/security).
 

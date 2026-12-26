@@ -312,7 +312,7 @@ void printUsage() {
         "                            $XDG_CONFIG_HOME/gaiacpp/config.json or\n"
         "                            ~/.config/gaiacpp/config.json when present;\n"
         "                            %APPDATA%\\gaiacpp\\config.json on Windows;\n"
-        "                            with GAIACPP_ISOLATED=1, $GAIA_HOME/gaiacpp.json only)\n"
+        "                            with GAIACPP_ISOLATED=1, $GAIA_HOME/gaiacpp.json instead)\n"
         "  --no-web                  No web access: leave out web_search/web_fetch and refuse shell fetches\n"
         "  --no-skills               Leave out installed SKILL.md skills (a skill set named by\n"
         "                            --skill-manifest / --skill-set still loads)\n"
@@ -2546,6 +2546,9 @@ int main(int argc, char** argv) {
 #endif
     try {
         startupEnv();
+        // An explicit config and --no-skills can skip both default path lookups.
+        // Validate isolation before touching any user state, even in that case.
+        (void)gaia::paths::isolated();
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
