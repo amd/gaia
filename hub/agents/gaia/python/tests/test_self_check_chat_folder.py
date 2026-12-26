@@ -8,7 +8,7 @@ folder (#8629)."""
 import os
 
 import pytest
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
 from gaia.agents.base.completion import CompletionEvidence
 

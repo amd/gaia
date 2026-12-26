@@ -158,11 +158,12 @@ func TestTurnedOffThisSessionSaysTheSessionKeepsIt(t *testing.T) {
 	}
 }
 
-func TestTheNativeAgentHoldsItBack(t *testing.T) {
+func TestNativeDeveloperModeExplainsTheMissingService(t *testing.T) {
+	t.Setenv("GAIA_ENGINEERING_PYTHON", "")
 	f := &fakeStore{cfg: preflight.DeveloperModeConfig{Enabled: true}}
 	got := view(newWith(f.store(), Session{ModelID: RecommendedModel, Native: true}, 120, 40))
-	if !strings.Contains(got, "gaiacpp can't work on GAIA's code") || !strings.Contains(got, "/agent gaiapy") {
-		t.Errorf("gaiacpp must be named as what stops it:\n%s", got)
+	if !strings.Contains(got, "GAIA_ENGINEERING_PYTHON") || strings.Contains(got, "/agent gaiapy") {
+		t.Errorf("missing service must be explained:\n%s", got)
 	}
 }
 

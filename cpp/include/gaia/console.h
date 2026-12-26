@@ -166,6 +166,12 @@ public:
     /// Wire consoles emit the canonical `answer_check` retraction instead of
     /// leaking the internal review prompt; terminal consoles print `detail`.
     virtual void printAnswerRetracted(const std::string& detail) { printWarning(detail); }
+
+    /// Structured fields for progress cards. Plain terminals still see the current operation.
+    virtual void printStructuredProgress(const std::string& phase, const std::string& message,
+                                         const json& /*fields*/) {
+        printToolProgress(phase, message);
+    }
 };
 
 /// Terminal console with ANSI color output.

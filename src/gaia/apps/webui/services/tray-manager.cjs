@@ -432,7 +432,7 @@ class TrayManager {
     if (this.closeAction === "minimize") {
       return {
         message: "GAIA is still running, minimized.",
-        detail: `Click GAIA in your dock or the Activities overview to bring it back. To stop it, right-click GAIA there and choose Quit. ${memory}`,
+        detail: `Click GAIA in your dock or the Activities overview to bring it back. To stop it, open GAIA and press Ctrl+Q, or choose Quit GAIA in Settings. ${memory}`,
       };
     }
     const where = process.platform === "darwin" ? "menu bar" : "tray";

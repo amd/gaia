@@ -490,6 +490,17 @@ TEST(TypesTest, AToolResultWithNoCallIdIsSentAsAUserMessage) {
     EXPECT_EQ(msg.toJson()["content"], "[Result from tool]: {\"ok\":true}");
 }
 
+TEST(IsLoopbackUrlTest, OnlyCompleteHttpAuthoritiesWithValidPortsAreLocal) {
+    for (const auto* url : {"http://[::1]", "https://[::1]:443/api/v1", "http://localhost",
+                            "http://127.0.0.2:65535/"})
+        EXPECT_TRUE(isLoopbackUrl(url)) << url;
+    for (const auto* url : {"other://localhost", "http://localhost?x", "http://localhost#x",
+                            "http://localhost:0", "http://localhost:", "http://127.0.0.1:65536",
+                            "http://127.0.0.1.", "http://127.00.0.1", "http://[::1]extra", "http://[::1]:bad",
+                            "http://[::1]:443:80", "https://[::1]:80#x", "http://[::1]?x@invalid.example/"})
+        EXPECT_FALSE(isLoopbackUrl(url)) << url;
+}
+
 TEST(IsLoopbackUrlTest, AnAddressWithASignInPartIsNeverTreatedAsLoopback) {
     EXPECT_TRUE(isLoopbackUrl("http://127.0.0.1:13305/api/v1"));
     EXPECT_TRUE(isLoopbackUrl("http://localhost:13305/api/v1"));

@@ -1,22 +1,18 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 /**
- * Process lifecycle for the two binaries this package installs.
+ * Process lifecycle for the native engine, optional wrapper and TUI.
  *
- * **Sidecar** — locate the frozen binary, spawn it, poll `GET /health`, check the
- * contract version via `GET /version`, and shut it down killing the whole process
- * tree. Tree-kill matters: a PyInstaller one-file build spawns a child uvicorn
- * process that `child.kill()` on the parent does NOT reap, leaving the port held.
+ * **Sidecar** — spawn the chosen executable, poll `GET /health`, check the
+ * contract via `GET /version` and shut down its whole process tree. A wrapper
+ * can launch a native child which would otherwise keep the port bound.
  *
  * **TUI** — exec it with stdio inherited and propagate its exit code, so the
  * terminal UI owns the terminal completely.
  *
- * Note on who spawns the sidecar in the normal `gaia` flow: the GAIA daemon does.
- * The TUI reaches agents through the daemon's relay and deliberately never holds a
- * sidecar bearer token, so `gaia run` stages the *verified* sidecar binary into the
- * daemon's cache and lets the daemon own its process. The helpers below are the
- * direct path — used by `gaia serve` and by programmatic integrators who want the
- * REST surface without a daemon.
+ * `gaia run` installs the verified native engine and launches the terminal UI.
+ * The TUI owns chat startup. The helpers below let `gaia serve` and library
+ * callers run the engine's HTTP sidecar directly without a terminal or daemon.
  */
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -51,14 +47,14 @@ const log = createLogger("lifecycle");
 
 export const DEFAULT_HOST = "127.0.0.1";
 
-/** Matches `gaiapy.server.DEFAULT_PORT`. NEVER 4001 (repo-reserved). */
+/** Default loopback port for the npm launcher. NEVER 4001 (repo-reserved). */
 export const DEFAULT_PORT = 8141;
 
 /** Repo-wide reserved port. Nothing here may ever bind it. */
 export const RESERVED_PORT = 4001;
 
-/** The apiVersion this package is built against (`server.py: API_VERSION`). */
-export const API_VERSION = "2.35";
+/** The apiVersion this package is built against (`gaiacpp/sidecar.cpp: kApiVersion`). */
+export const API_VERSION = "2.27";
 
 /** The agent id in the sidecar's route prefix (`/v1/gaia/...`). */
 export const AGENT_ID = "gaia";
@@ -78,15 +74,45 @@ export function generateSessionToken(): string {
 export interface HealthResponse {
   status: string;
   service?: string;
+  active_runs?: number;
 }
 
 /** `GET /version` response — the key names are a contract, not a convention. */
 export interface VersionResponse {
   apiVersion: string;
   agentVersion: string;
+  /** Probe these before using optional fields, even on the same API major. */
+  capabilities?: {
+    one_shot_fields?: string[];
+    vision_model?: boolean;
+    reasoning_effort?: boolean;
+    ctx_size?: boolean;
+    workspace_folders?: boolean;
+    workspace_commands_ask?: string | null;
+    turns_complete?: boolean;
+    end_session?: boolean;
+  };
+  harness_settings?: {
+    memory?: boolean;
+    web?: boolean;
+    skills?: boolean;
+    documents?: boolean;
+    vision?: boolean;
+    media?: boolean;
+    file_tools?: boolean;
+    browser?: boolean;
+    scratchpad?: boolean;
+    step_list?: boolean;
+    image_generation?: boolean;
+    image_editing?: boolean;
+    mesh_generation?: boolean;
+    audio_generation?: boolean;
+    max_helpers?: number | null;
+    ctx_size?: number;
+  };
 }
 
-/** Basename the sidecar executable is written as (matches the lock). */
+/** Basename of the optional compatibility wrapper (the lock's sidecar component). */
 export function sidecarExecutableName(
   platform: NodeJS.Platform = process.platform,
 ): string {
@@ -578,7 +604,7 @@ function majorOf(v: string): number {
 }
 
 export interface VersionCheckOptions {
-  /** apiVersion this package was built against. Default API_VERSION ("2.35"). */
+  /** apiVersion this package was built against. Default API_VERSION ("2.27"). */
   expectedApiVersion?: string;
 }
 

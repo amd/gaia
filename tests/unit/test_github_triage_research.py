@@ -133,7 +133,11 @@ def test_a_posted_body_is_fixed_on_github_not_in_the_draft(skill):
 
 def test_doubt_about_gh_is_checked_not_refused(skill):
     assert "Never refuse a GitHub request up front" in skill
-    assert 'run `check_cli_setup("gh")` and act on its `state`' in skill
+    assert '`check_cli_setup` tool with `{"binary":"gh"}`' in skill
+    assert "act on its `state`" in skill
+    assert "Never put their names in a shell command" in skill
+    assert "`bash_execute`" in skill
+    assert "check_cli_setup(" not in skill
 
 
 def test_a_wide_question_clones_before_listing_or_searching(skill):

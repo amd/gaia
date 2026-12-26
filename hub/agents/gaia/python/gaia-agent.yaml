@@ -1,6 +1,6 @@
 id: gaia
 name: GAIA
-version: 0.3.15
+version: 0.4.0
 description: "The flagship GAIA agent — conversation, document Q&A, data analysis, and web research, with persistent memory and add-on skills"
 author: AMD
 license: MIT
@@ -35,19 +35,16 @@ icon: sparkles
 tools_count: 109
 
 language: python
-# ChatAgent (gaiapy.chat_agent) calls RAGSDK.document_scripts (#6165)
-# and init_memory(session_id=) (#5931); 0.25.4 is the first core that ships
-# them. (0.25.1 added reasoning_tools;
-# 0.25.0 added the allowed-folders check, #4656; 0.24.1 was the first whose
-# daemon can supervise this, #2932.)
-min_gaia_version: "0.28.2"
+# The native wrapper needs gaia.gaiacpp_client. Raise both floors together
+# with pyproject.toml when the first compatible core ships.
+min_gaia_version: "0.28.3"
 models: [Gemma-4-E4B-it-GGUF]
 
 python:
   entry_module: gaiapy
   entry_class: GaiaAgent
   dependencies:
-    - "amd-gaia>=0.28.2"
+    - "amd-gaia>=0.28.3"
 
 interfaces:
   tui: true
