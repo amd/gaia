@@ -842,6 +842,54 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
 }
 #endif
 
+TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
+    // Pages 1 and 4 draw text; 2, 3 and 5 are what a scanner leaves: no text layer.
+    const std::string content = "BT /F1 12 Tf 72 700 Td (The deposit is forty dollars) Tj ET";
+    const std::string text = " /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R";
+    std::vector<std::string> objects = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /Count 5 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "\nendstream"};
+    for (int page = 1; page <= 5; ++page) {
+        objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]" +
+                          (page == 1 || page == 4 ? text : std::string()) + " >>");
+    }
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        offsets.push_back(pdf.size());
+        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const size_t xref = pdf.size();
+    pdf += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t offset : offsets) {
+        const std::string digits = std::to_string(offset);
+        pdf += std::string(10 - digits.size(), '0') + digits + " 00000 n \n";
+    }
+    pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" +
+           std::to_string(xref) + "\n%%EOF\n";
+
+    TempDir d;
+    const std::string mixed = d.write("mixed.pdf", pdf);
+    DocumentIndex idx;
+    ToolRegistry registry;
+    idx.registerTools(registry);
+    const json indexed = registry.executeTool("index_document", {{"path", mixed}});
+    ASSERT_EQ(indexed.value("status", ""), "success") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0].value("pages_without_text", ""), "2-3, 5") << indexed.dump();
+    EXPECT_NE(indexed.value("note", "").find("scanned"), std::string::npos) << indexed.dump();
+    const json found = registry.executeTool("query_documents", {{"query", "deposit"}});
+    ASSERT_EQ(found["pages_without_text"].size(), 1u) << found.dump();
+    EXPECT_EQ(found["pages_without_text"].begin().value(), "2-3, 5");
+    const json listed = registry.executeTool("list_indexed_documents", json::object());
+    EXPECT_EQ(listed["documents"][0].value("pages_without_text", ""), "2-3, 5") << listed.dump();
+    // Once the file has text throughout, nothing is left over from the earlier version.
+    d.write("mixed.pdf", "");
+    fs::copy_file(kNorthwind, fs::u8path(mixed), fs::copy_options::overwrite_existing);
+    EXPECT_FALSE(registry.executeTool("index_document", {{"path", mixed}}).contains("note"));
+}
+
 #ifndef _WIN32
 TEST(DocumentIndexTest, ALockedPdfTellsTheAgentToAskForThePassword) {
     TempDir d;

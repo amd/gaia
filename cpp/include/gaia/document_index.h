@@ -78,7 +78,9 @@ public:
     void setCapacity(size_t maxFiles, size_t maxTotalChunks);
 
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
-    static std::vector<std::pair<int, std::string>> extractPages(const std::string& path);
+    /// `withoutText`, if given, collects the PDF pages that hold no text: blank, or a scan.
+    static std::vector<std::pair<int, std::string>> extractPages(const std::string& path,
+                                                                 std::vector<int>* withoutText = nullptr);
 
     /// A PDF page's text with each run of unreadable glyphs (U+FFFD, e.g. a
     /// table's dot leaders) and stray control characters made one space.
@@ -155,6 +157,9 @@ public:
     /// Indexed files and their chunk counts.
     std::map<std::string, size_t> files() const;
 
+    /// The PDF pages of an indexed file that held no text, so nothing on them can be found.
+    std::vector<int> pagesWithoutText(const std::string& path) const;
+
     /// One file's chunk texts, in order; empty when it isn't indexed.
     std::vector<std::string> passages(const std::string& path) const;
 
@@ -212,6 +217,7 @@ private:
         bool operator()(const std::string& a, const std::string& b) const;
     };
     mutable std::map<std::string, uint64_t, FileLess> lastUsed_;
+    std::map<std::string, std::vector<int>, FileLess> pagesWithoutText_;
     std::unique_ptr<VectorIndex> vectors_;
 
     struct WatchedFolder {
