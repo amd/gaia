@@ -53,7 +53,7 @@ browser and desktop controls in v0.21.0, and autonomous execution safety in v0.2
 | RAG cache | Pickle deserialization (RCE) | No pickle: chunks are HMAC-signed JSON, vectors are `.npy` loaded with `allow_pickle=False` (`src/gaia/rag/sdk.py`) — shipped in v0.17.3 | Done |
 | Credentials | Secret leakage via logs/env | Env vars (`ATLASSIAN_SITE_URL`, `GITHUB_TOKEN`, etc.) | Encrypted credential vault |
 | Browser automation | Navigation to malicious URLs | No URL restrictions on Playwright MCP | URL allowlist + domain restrictions (#459) |
-| Desktop control | Unauthorized system modification | Not yet implemented | Opt-in model with screenshot permissions (#461) |
+| Desktop control | Unauthorized system modification | Computer use, off by default (Windows) | Terminal-only opt-in, per-app grants, app tiers, person-only approval for risky calls (#461) |
 | Messaging adapters | Prompt injection from untrusted input | Not yet implemented | Restricted tool set, input sanitization (#635) |
 | Skill marketplace | Malicious third-party skills | No marketplace yet | Code signing + declared permissions |
 
@@ -557,50 +557,57 @@ The Playwright MCP tool wrapper intercepts `browser_navigate` calls:
 
 ---
 
-## 9. Desktop Control Security
+## 9. Computer Use Security
 
-**GitHub issue:** #461 (v0.21.0)
+**GitHub issue:** #461. User guide: [Computer Use](/guides/computer-use).
 
 ### 9.1 Opt-In Model
 
-Desktop control (CUA) capabilities are disabled by default. Users must explicitly
-enable them:
+Computer use is off by default. Only a person at an interactive terminal turns
+it on, by typing a confirmation:
 
 ```bash
-# CLI opt-in
-gaia config set desktop_control.enabled true
-
-# Or via Electron UI: Settings > Security > Desktop Control > Enable
+gaia computer-use enable [--level system|apps]
+gaia computer-use disable
 ```
 
-### 9.2 Permission Tiers
+The level (`off`, `system`, `apps`) is kept in the OS credential store, not in a
+GAIA file, so GAIA's file tools cannot write it and `gaia config` has no key for
+it. `GAIA_COMPUTER_USE=off` keeps it off whatever is saved. Any program running
+as the user can still write the user's own credential store, so code the user
+lets run (a shell under full access, or anything outside GAIA) is outside this
+protection.
 
-| Permission | Description | Default | Requires Confirmation |
-|-----------|-------------|---------|----------------------|
-| `screenshot` | Capture screen regions | Off | Yes (first time) |
-| `mouse_move` | Move mouse cursor | Off | Yes (per session) |
-| `mouse_click` | Click at coordinates | Off | Yes (per action) |
-| `keyboard_type` | Type text | Off | Yes (per action) |
-| `keyboard_shortcut` | Press key combinations | Off | Yes (per action) |
-| `window_manage` | Resize, move, close windows | Off | Yes (per action) |
+### 9.2 Levels, Grants and App Tiers
 
-### 9.3 Screenshot Permissions
+| Control | Rule |
+|---------|------|
+| `system` level | Settings, windows, apps, devices, displays and media. No pointer, keys or app windows |
+| `apps` level | Adds reading and operating the windows of apps a person grants, one app at a time. Grants last for the session and are never saved |
+| App tiers | Most apps: full. System settings apps: every action approved. Terminals, editors and remote-desktop apps: click only. Browsers and the file manager: view only. Credential, money and security-prompt apps, and GAIA itself: never |
 
-Screenshots capture potentially sensitive information. Controls:
+The agent cannot raise its level or grant itself an app: both take an approval
+that only a real person's answer produces.
 
-- Screenshots are stored in `~/.gaia/screenshots/` with session-scoped filenames.
-- Screenshots are auto-deleted after session ends (configurable retention).
-- Screenshots are never sent to external services (processed locally via VLM).
-- The Electron UI displays a persistent indicator when screenshot capture is active.
+### 9.3 What Always Asks a Person
 
-### 9.4 Safety Constraints
+A call that cannot be undone automatically, is consequential (pay, send,
+publish, share, delete for good, install, restart, sign out), or needs the OS
+administrator prompt asks a person every time, whatever the level or permission
+mode. That includes pressing a control whose label names such an action.
+Password and secret fields are never read or typed into.
 
-- Desktop control actions execute with a minimum 500ms delay between actions
-  (prevents runaway automation).
-- A global kill switch: pressing `Escape` three times rapidly cancels all pending
-  desktop control actions.
-- Desktop control is not available over messaging adapters (CLI and desktop UI only).
-- CUA sessions are time-bounded (default: 5 minutes, configurable).
+### 9.4 Undo, Audit and Limits
+
+- Each change is recorded; `pc_restore` undoes the last one or returns to a
+  `pc_save` point.
+- Every change is written to `~/.gaia/computer/actions.log`.
+- A `pc_batch` runs at most 20 steps and 120 seconds, and stops at the first
+  failure; every OS call has a timeout.
+- Over MCP (`gaia mcp computer`, which also needs `GAIA_COMPUTER_MCP=1`) the
+  saved level is the ceiling and is never raised; calls that ask a person are
+  confirmed through MCP elicitation or refused.
+- Windows only for now.
 
 ---
 
@@ -634,7 +641,7 @@ Dangerous mode CANNOT be:
 - Enabled via config file (must be per-session, explicit).
 - Activated over messaging adapters (Discord, Slack, Telegram).
 - Activated via the API server (only CLI and desktop UI).
-- Combined with desktop control permissions (CUA always requires confirmation).
+- Used to skip computer use's person-only approvals: risky computer-use calls always ask a person.
 
 ### 10.3 What Changes in Dangerous Mode
 
@@ -857,7 +864,7 @@ document once on first use.
 | #438 | Tool execution guardrails | v0.18.2 | Risk tiers, confirmation flow |
 | #447 | Pickle deserialization vulnerability in RAG cache | v0.17.2 | Serialization safety |
 | #459 | Browser use security policy and URL allowlisting | v0.21.0 | Browser domain restrictions |
-| #461 | Desktop control security policy and opt-in model | v0.21.0 | CUA permissions |
+| #461 | Desktop control security policy and opt-in model | v0.21.0 | Computer use levels, grants and app tiers |
 | #559 | Dangerous mode -- opt-in guardrail bypass | v0.23.0 | Autonomous execution |
 | #612 | Agent registry | v0.18.2 | Tool discovery trust |
 | #635 | Messaging adapters | v0.23.0 | Input sanitization, restricted tools |

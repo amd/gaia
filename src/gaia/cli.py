@@ -3688,6 +3688,10 @@ afterwards (or `swebench <run_dir>` does, later).
     # `gaia connectors configure`; a custom server is an entry in
     # mcp_servers.json until `gaia connectors mcp` exists (#977).
 
+    mcp_subparsers.add_parser(
+        "computer", help="Serve GAIA computer use to local MCP clients (stdio)"
+    )
+
     mcp_list_parser = mcp_subparsers.add_parser(
         "list", help="List configured MCP servers"
     )
@@ -3913,6 +3917,11 @@ afterwards (or `swebench <run_dir>` does, later).
     from gaia import cache_cli
 
     cache_cli.add_subparser(subparsers)
+
+    # Computer use: only a person at a terminal turns it on and keeps it on.
+    from gaia import computer_use_cli
+
+    computer_use_cli.add_subparser(subparsers)
 
     # Memory command (agent memory management)
     memory_parser = subparsers.add_parser(
@@ -6774,6 +6783,11 @@ Let me know your answer!
 
         cache_cli.handle(args)
         return
+
+    if args.action == "computer-use":
+        from gaia import computer_use_cli
+
+        sys.exit(computer_use_cli.handle(args))
 
     # Handle Knowledge command — see gaia.knowledge_cli
     if args.action == "knowledge":
@@ -10625,6 +10639,12 @@ def handle_mcp_command(args):
             code_index_main([] if args.repo is None else ["--repo", str(args.repo)])
         except ImportError as e:
             _exit_mcp_server_unavailable("the code index MCP server", e)
+    elif args.mcp_action == "computer":
+        try:
+            from gaia.mcp.servers.computer_mcp import main as computer_main
+        except ImportError as e:
+            _exit_mcp_server_unavailable("the computer-use MCP server", e)
+        computer_main([])
     elif args.mcp_action == "list":
         handle_mcp_list(args)
     elif args.mcp_action == "tools":
