@@ -337,8 +337,44 @@ func TestNoTrustQuestionWhereTheModeIsAlreadyChosen(t *testing.T) {
 	}
 }
 
+// A yes also lets GAIA start servers the project names, so both texts say so.
+func TestTheTrustQuestionNamesTheProjectsToolServers(t *testing.T) {
+	const line = "It can also start this project's own tool servers."
+	for _, tc := range []struct {
+		name, title string
+		files       []string
+		servers     bool
+	}{
+		{"instructions", "instructions for agents", []string{"AGENTS.md"}, false},
+		{"servers", "tool servers", []string{"mcp_servers.json"}, true},
+		{"both", "instructions for agents", []string{"AGENTS.md", "mcp_servers.json"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, project := startHome(t, "")
+			for _, file := range tc.files {
+				writeFile(t, filepath.Join(project, file), "{}")
+			}
+			m := launched(t, fresh(false), catalog.FlagshipID)
+			wantMode(t, m, onAsk)
+			asked := strings.Join(strings.Fields(screenAt(m, 110)), " ")
+			if !strings.Contains(asked, "Trust this project? It has its own "+tc.title+".") {
+				t.Errorf("wrong question:\n%s", asked)
+			}
+			if strings.Contains(asked, line) != tc.servers {
+				t.Errorf("the question names tool servers: %v", !tc.servers)
+			}
+			m = tapKey(m, "y")
+			wantMode(t, m, onAcceptEdits)
+			if says(m, line) != tc.servers {
+				t.Errorf("the trust note names tool servers: %v", !tc.servers)
+			}
+		})
+	}
+}
+
 func TestTheTrustQuestionFitsNarrowWindows(t *testing.T) {
-	guided(t, "")
+	_, project := guided(t, "")
+	writeFile(t, filepath.Join(project, "mcp_servers.json"), "{}")
 	m := launched(t, fresh(false), catalog.FlagshipID)
 	for _, width := range []int{40, 80, 110} {
 		screen := screenAt(m, width)
