@@ -25,6 +25,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Enable C++ exception handling on MSVC (required for try/catch/throw)
 if(MSVC)
     add_compile_options(/EHsc)
+    # Its word table holds German, Spanish and Arabic.
+    set_source_files_properties(src/memory_correction.cpp PROPERTIES COMPILE_OPTIONS /utf-8)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -347,6 +349,7 @@ add_library(gaia_core
     src/shell_guard.cpp
     src/document_index.cpp
     src/pdf_text.cpp
+    src/memory_correction.cpp
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp

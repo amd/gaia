@@ -1,0 +1,703 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Decide whether a fact the user stated as a correction replaces a stored one.
+
+A stored fact is replaced only when both are about the same thing and the value
+differs. Anything less certain keeps both: a stale fact is a nuisance, a true one
+removed is lost. No model is asked, so a save costs no extra time.
+
+gaiacpp applies the same rule in ``cpp/src/memory_correction.cpp``. The word table is
+the same text in both, and ``tests/fixtures/memory_correction_cases.json`` runs
+against both.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from typing import Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple
+
+#: One word class per line. gaiacpp holds a copy; a unit test compares the two.
+WORD_TABLE = """
+self: i my me mine user users user's users' mein meine meinen meiner meines ich mi mis yo
+the: the der die das den dem el la los las
+indefinite: a an one another some ein eine einen einer un una uno
+who: i we ich wir yo that which who
+unclear: he she it they this that these those his her its their sie er ihr él ella ellos esto eso
+lead: correction corrected update updated actually please remember note that korrektur aktualisierung eigentlich corrección actualización تصحيح تحديث
+label: correction corrected korrektur corrección تصحيح
+gate: update actually correction corrected now anymore longer moved switched changed rescheduled instead korrektur aktualisierung eigentlich jetzt mehr umgezogen corrección actualización realidad ahora ya cambió يعد تصحيح تحديث الآن
+strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
+now: now currently anymore jetzt ahora ya الآن
+not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
+longer: longer mehr يعد
+also: also too another both second other additionally auch zusätzlich beide también además otro otra أيضا
+joiner: and or but und oder aber y o pero و أو
+condition: if when unless except sometimes usually maybe perhaps might while during only until temporarily wenn falls manchmal nur vielleicht si cuando solo أحيانا فقط إذا today tonight tomorrow heute morgen hoy mañana اليوم غدا week weekend weekends weekdays mondays tuesdays wednesdays thursdays fridays saturdays sundays
+place: at in on with for by from to of near after before without bei mit für von zu nach vor en con para de por في من إلى مع
+auxiliary: has have had is was been got
+move: moved changed rescheduled pushed shifted verschoben
+is: is are ist sind es son está están هو هي
+have: have has
+habe: habe
+hat: hat
+tengo: tengo
+tiene: tiene
+use: use uses verwende nutze uso
+uses3: verwendet nutzt usa
+need: need needs
+take: take takes nehme tomo
+cost: cost costs kostet cuesta
+amount: beträgt
+run: run runs
+listen: listen listens
+weigh: weigh weighs wiegt pesa
+start: start starts begin begins beginnt startet empieza
+end: end ends finish finishes endet termina
+open: open opens öffnet abre
+close: close closes schließt cierra
+leave: leave leaves
+arrive: arrive arrives
+last: lasts dauert dura
+live: live lives wohne wohnt vivo vive
+work: work works arbeite arbeitet
+call: heißt heiße llama llamo
+called: called named
+weak: start end cost open close use need take live work leave finish begin run listen
+third: hat tiene uses3 cuesta
+clockword: at um las الساعة
+timeword: at on in by the of o'clock uhr um am las la el a de due set scheduled planned الساعة يوم في
+timed: is start end open close leave arrive
+weekday: monday tuesday wednesday thursday friday saturday sunday montag dienstag mittwoch donnerstag freitag samstag sonntag lunes martes miércoles jueves viernes sábado domingo الاثنين الثلاثاء الأربعاء الخميس الجمعة السبت الأحد
+month: january february march april may june july august september october november december januar februar märz mai juni juli oktober dezember enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر
+clock: noon midnight mittag mitternacht mediodía medianoche
+zerocopula: الساعة يوم
+favorite: favorite favourite favorito favorita المفضل
+favoritecolor: lieblingsfarbe
+colorkind: color لوني
+color: red orange yellow green blue purple violet indigo pink brown black white gray grey teal ochre turquoise cyan magenta maroon navy beige gold silver lavender lilac mint olive coral crimson scarlet burgundy cream ivory peach salmon mustard khaki aqua amber emerald rot gelb grün blau lila rosa braun schwarz weiß grau türkis rojo naranja amarillo verde azul morado marrón negro blanco gris dorado plateado roja amarilla morada negra blanca dorada plateada الأحمر الأزرق الأخضر الأصفر الأسود الأبيض البنفسجي البرتقالي الوردي البني الرمادي
+shade: light dark bright deep pale hell dunkel claro oscuro
+namekind: name
+spot: gate seat room platform desk
+kind: model codename version flight seat gate email username timezone
+"""
+
+#: Spellings and number words read as one.
+SAME_WORDS = (
+    "favourite=favorite colour=color one=1 two=2 three=3 four=4 five=5 six=6 seven=7 "
+    "eight=8 nine=9 ten=10 eleven=11 twelve=12 zwei=2 drei=3 vier=4 fünf=5 sechs=6 "
+    "sieben=7 acht=8 neun=9 zehn=10 dos=2 tres=3 cuatro=4 cinco=5 seis=6 siete=7 "
+    "ocho=8 nueve=9 diez=10"
+)
+
+_WORDS: Dict[str, FrozenSet[str]] = {
+    name: frozenset(words.split())
+    for name, _, words in (
+        line.partition(":") for line in WORD_TABLE.strip().splitlines()
+    )
+}
+_SAME = dict(pair.split("=") for pair in SAME_WORDS.split())
+_RELATIONS = (
+    "is have habe hat tengo tiene use uses3 need take cost weigh start end open "
+    "close leave arrive last live work call amount run listen"
+).split()
+_RELATION_OF = {word: name for name in _RELATIONS for word in _WORDS[name]}
+
+_MAX_TOKENS = 40
+_MAX_VALUE = 8
+
+END, COMMA, COLON, OTHER = ".", ",", ":", "("
+_PAUSES = (COMMA, COLON)
+
+
+class Token(NamedTuple):
+    text: str
+    #: "U" upper case, "l" lower case, "d" digit, "o" a script without case.
+    shape: str
+
+
+def _lower(ch: str) -> str:
+    # ASCII and Latin-1 only, as gaiacpp does: another script must match as written.
+    if "A" <= ch <= "Z" or ("À" <= ch <= "Þ" and ch != "×"):
+        return chr(ord(ch) + 32)
+    return ch
+
+
+def _digit(ch: str) -> bool:
+    return "0" <= ch <= "9"
+
+
+def _word_char(ch: str) -> bool:
+    if ch < "\x80":
+        return ch == "_" or _digit(ch) or "a" <= _lower(ch) <= "z"
+    cp = ord(ch)
+    return not (
+        cp in (0xA0, 0xA1, 0xAB, 0xB7, 0xBB, 0xBF, 0x60C, 0x61B, 0x61F, 0x6D4)
+        or 0x2000 <= cp <= 0x206F
+        or 0x3000 <= cp <= 0x3002
+    )
+
+
+def _shape(ch: str) -> str:
+    if _digit(ch) or ch in "+-":
+        return "d"
+    if _lower(ch) != ch:
+        return "U"
+    return "l" if "a" <= ch <= "z" or "ß" <= ch <= "ÿ" else "o"
+
+
+_PLAIN = str.maketrans(
+    {"’": "'", "‘": "'", **{chr(0x660 + d): str(d) for d in range(10)}}
+)
+
+
+def _scan(text: str) -> List[Token]:
+    text = text.translate(_PLAIN)
+    out: List[Token] = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        signed = (
+            ch in "+-"
+            and i + 1 < n
+            and _digit(text[i + 1])
+            and (i == 0 or text[i - 1] in " \t\n")
+        )
+        if not _word_char(ch) and not signed:
+            if ch in ".!?\n؟۔。":
+                out.append(Token(END, "o"))
+            elif ch in ",;،؛–—":
+                out.append(Token(COMMA, "o"))
+            elif ch == ":":
+                out.append(Token(COLON, "o"))
+            elif ch in "()[]{}":
+                out.append(Token(OTHER, "o"))
+            elif ch in "%$&":
+                out.append(Token(ch, "o"))
+            i += 1
+            continue
+        j = i + 1
+        while j < n:
+            if _word_char(text[j]):
+                j += 1
+                continue
+            after = text[j + 1] if j + 1 < n else " "
+            both_digits = _digit(text[j - 1]) and _digit(after)
+            if text[j] in "-./'@" and _word_char(after):
+                j += 2
+            elif text[j] in ",:" and both_digits:
+                j += 2
+            else:
+                break
+        while j < n and text[j] in "+#" and not _digit(text[j - 1]):
+            j += 1
+        out.append(Token("".join(map(_lower, text[i:j])), _shape(ch)))
+        i = j
+    return out
+
+
+def _contraction(word: str) -> Optional[List[str]]:
+    if word == "cannot" or word == "can't":
+        return ["can", "not"]
+    if word == "won't":
+        return ["will", "not"]
+    if word.endswith("n't"):
+        return [word[:-3], "not"]
+    for suffix, full in (("'m", "is"), ("'re", "are"), ("'ve", "have")):
+        if word.endswith(suffix):
+            return [word[: -len(suffix)], full]
+    if word in ("it's", "that's", "he's", "she's", "who's", "there's"):
+        return [word[:-2], "is"]
+    return None
+
+
+@lru_cache(maxsize=4096)
+def tokens_of(text: str) -> Tuple[Token, ...]:
+    """The words and clause marks of *text*, lower-cased, contractions opened."""
+    out: List[Token] = []
+    for tok in _scan(text):
+        word = _SAME.get(tok.text, tok.text)
+        parts = _contraction(word)
+        if parts:
+            out += [Token(part, tok.shape) for part in parts]
+        elif word in ("am", "pm", "a.m", "p.m", "ص", "م") and _ends_in_digit(out):
+            out[-1] = Token(out[-1].text + word.replace(".", ""), "d")
+        elif word == "am" and (not out or out[-1].text in (END, *_PAUSES, "i")):
+            out.append(Token("is", tok.shape))
+        else:
+            out.append(Token(word, tok.shape))
+    return tuple(out)
+
+
+def _ends_in_digit(out: Sequence[Token]) -> bool:
+    return bool(out) and _digit(out[-1].text[-1])
+
+
+def _is(word: str, name: str) -> bool:
+    return word in _WORDS[name]
+
+
+def _sentences(tokens: Sequence[Token]) -> List[List[Token]]:
+    out: List[List[Token]] = [[]]
+    for tok in tokens:
+        if tok.text == END:
+            out.append([])
+        else:
+            out[-1].append(tok)
+    return [s for s in out if s]
+
+
+def _split_denied(tokens: List[Token]) -> Tuple[List[Token], List[Token]]:
+    """``X is ochre, not teal`` into ``X is ochre`` and ``teal``."""
+    for i, tok in enumerate(tokens):
+        following = tokens[i + 1].text if i + 1 < len(tokens) else ""
+        if i and tok.text == COMMA and _is(following, "not"):
+            start = i + 2
+            if start < len(tokens) and _is(tokens[start].text, "longer"):
+                start += 1
+            return tokens[:i], tokens[start:]
+        if i and (tok.text, following) in (("instead", "of"), ("rather", "than")):
+            return tokens[:i], tokens[i + 2 :]
+        if i and tok.text == "statt":
+            return tokens[:i], tokens[i + 1 :]
+    return tokens, []
+
+
+def _core(tokens: Sequence[Token]) -> List[Token]:
+    return [
+        t
+        for t in tokens
+        if not (_is(t.text, "self") or _is(t.text, "the") or _is(t.text, "now"))
+    ]
+
+
+class _Value(NamedTuple):
+    subject: Tuple[str, ...]
+    #: The subject up to a phrase about it: "model" in "the model I test with".
+    head: Tuple[str, ...]
+    relation: str
+    moved: bool
+    tail: Tuple[Token, ...]
+
+
+class _Statement(NamedTuple):
+    core: Tuple[Token, ...]
+    negated: bool
+    #: "not" came with "do", so the verb lost its ending ("does not like").
+    helper: bool
+    denied: Tuple[Token, ...]
+    #: Whose it is: "the" car need not be "my" car.
+    owner: str
+    value: Optional[_Value]
+
+
+@lru_cache(maxsize=4096)
+def _statement(text: str) -> Optional[_Statement]:
+    tokens = list(tokens_of(text))
+    while tokens and (tokens[0].text in _PAUSES or _is(tokens[0].text, "lead")):
+        tokens.pop(0)
+    while tokens and tokens[-1].text == END:
+        tokens.pop()
+    if not tokens or len(tokens) > _MAX_TOKENS:
+        return None
+    if any(t.text in (END, OTHER) for t in tokens):
+        return None
+    tokens, denied = _split_denied(tokens)
+    if not tokens:
+        return None
+    first = tokens[0].text
+    owner = "the" if _is(first, "the") else "self" if _is(first, "self") else ""
+
+    kept: List[Token] = []
+    negated = helper = False
+    for tok in tokens:
+        if _is(tok.text, "not"):
+            negated = True
+            if kept and kept[-1].text in ("do", "does", "did"):
+                kept.pop()
+                helper = True
+            continue
+        if negated and _is(tok.text, "longer"):
+            continue
+        kept.append(tok)
+    return _Statement(
+        tuple(_core(kept)),
+        negated,
+        helper,
+        tuple(_core(denied)),
+        owner,
+        None if negated else _turned(_value(kept)),
+    )
+
+
+def _value(tokens: List[Token]) -> Optional[_Value]:
+    """The one ``subject relation value`` the words state, or None."""
+    words = [t.text for t in tokens]
+    at = [i for i, w in enumerate(words) if w in _RELATION_OF and not _is(w, "weak")]
+    at = at or [i for i, w in enumerate(words) if w in _RELATION_OF]
+    moved = False
+    move = next((i for i, w in enumerate(words) if _is(w, "move")), None)
+    if move is not None:
+        to = next(
+            (
+                i
+                for i in range(move + 1, len(words))
+                if words[i] in ("to", "for", "auf")
+            ),
+            None,
+        )
+        if to is None or any(i > move for i in at):
+            return None
+        if to != move + 1 and words[move + 1] != "from":
+            return None
+        start = move
+        while start and _is(words[start - 1], "auxiliary"):
+            start -= 1
+        if any(i < start for i in at):
+            return None
+        relation, moved, end = "is", True, to + 1
+    elif len(at) == 1:
+        start, end = at[0], at[0] + 1
+        relation = _RELATION_OF[words[start]]
+    elif not at:
+        # "Favorite color: teal", or Arabic's "my meeting, the hour 9:05".
+        start = next(
+            (
+                i
+                for i, w in enumerate(words)
+                if i and (w == COLON or _is(w, "zerocopula"))
+            ),
+            None,
+        )
+        if start is None:
+            return None
+        relation, end = "is", start + (words[start] == COLON)
+    else:
+        return None
+
+    subject = [t.text for t in _core(tokens[:start])]
+    if subject and subject[0] in ("next", "upcoming"):
+        subject.pop(0)
+    if any(
+        _is(w, "indefinite") or _is(w, "unclear") or w in _PAUSES for w in words[:start]
+    ):
+        return None
+    if not subject and (_is(relation, "third") or _is(words[start], "third") or moved):
+        return None
+
+    tail = [t for t in tokens[end:] if not _is(t.text, "now")]
+    if tail and relation == "is" and _is(tail[0].text, "called"):
+        relation, tail = "call", tail[1:]
+    if relation in ("live", "work"):
+        place = ("in", "en") if relation == "live" else ("at", "bei")
+        if not tail or tail[0].text not in place:
+            return None
+        tail = tail[1:]
+    if not tail or len(tail) > _MAX_VALUE:
+        return None
+    return _Value(tuple(subject), _head(words[:start]), relation, moved, tuple(tail))
+
+
+def _head(words: Sequence[str]) -> Tuple[str, ...]:
+    out: List[str] = []
+    for word in words:
+        if _is(word, "place") or (out and _is(word, "who")):
+            break
+        if not (_is(word, "self") or _is(word, "the")):
+            out.append(word)
+    return tuple(out)
+
+
+def _has_digit(word: str) -> bool:
+    return any(map(_digit, word))
+
+
+_CLOCK = re.compile(r"[0-9]{1,2}[:.][0-9]{2}(?:am|pm|ص|م)?|[0-9]{1,2}(?:am|pm|ص|م)")
+_DAY = re.compile(r"[0-9]{1,2}(?:st|nd|rd|th)?")
+_YEAR = re.compile(r"(?:19|20)[0-9]{2}")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _times(tail: Sequence[Token]) -> Dict[str, str]:
+    """The clock time, weekday and date *tail* names; empty if it says more."""
+    out: Dict[str, str] = {}
+    words = [t.text for t in tail]
+    for i, word in enumerate(words):
+        before = words[i - 1] if i else ""
+        around = words[max(0, i - 2) : i] + words[i + 1 : i + 3]
+        if _CLOCK.fullmatch(word) or _is(word, "clock"):
+            kind = "clock"
+        elif _is(word, "weekday"):
+            kind = "weekday"
+        elif _is(word, "month"):
+            kind = "month"
+        elif _DATE.fullmatch(word):
+            kind = "day"
+        elif _DAY.fullmatch(word) and any(_is(w, "month") for w in around):
+            kind = "day"
+        elif _DAY.fullmatch(word) and (
+            _is(before, "clockword") or words[i + 1 : i + 2] in (["uhr"], ["o'clock"])
+        ):
+            kind = "clock"
+        elif _YEAR.fullmatch(word):
+            kind = "year"
+        elif _is(word, "timeword"):
+            continue
+        else:
+            return {}
+        if kind in out:
+            return {}
+        out[kind] = word
+    return out
+
+
+def _new_time(new: _Value, old: _Value) -> bool:
+    """Whether *new* gives another time and repeats every part *old* had."""
+    after, before = _times(new.tail), _times(old.tail)
+    if not after or not before or not set(before) <= set(after):
+        return False
+    changed = [kind for kind in before if before[kind] != after[kind]]
+    if len(changed) <= 1 or new.moved:
+        return bool(changed)
+    # Another weekday at another hour can be a second slot; a dated event moved.
+    return "day" in before
+
+
+def _mask(word: str) -> str:
+    return re.sub(r"[0-9]+(?:[-.:/,][0-9]+)*", "#", word.lstrip("+-"))
+
+
+def _new_number(new: _Value, old: _Value) -> bool:
+    """Whether the values are the same words around one other number."""
+    a, b = [t.text for t in new.tail], [t.text for t in old.tail]
+    if len(a) != len(b):
+        return False
+    changed = [i for i in range(len(a)) if a[i] != b[i]]
+    if len(changed) != 1:
+        return False
+    at = changed[0]
+    x, y = a[at], b[at]
+    if new.relation in ("have", "habe", "hat", "tengo", "tiene") and a[0] != x:
+        return False
+    if at and _is(a[at - 1], "spot") and _code_kind(x) == _code_kind(y) == "#":
+        return True  # from gate C4 to gate D11
+    return _has_digit(x) and _has_digit(y) and _mask(x) == _mask(y)
+
+
+def _new_name(new: _Value, old: _Value, strong: bool) -> bool:
+    """Whether a thing that has one name, home or favorite color got another."""
+    a, b = new.tail, old.tail
+    for tail in (a, b):
+        if any(
+            _is(t.text, name) or t.text in _PAUSES
+            for t in tail
+            for name in ("indefinite", "joiner", "place", "weekday", "month")
+        ):
+            return False
+    if [t.text for t in a] == [t.text for t in b]:
+        return False
+    named = a[0].shape == b[0].shape == "U" and len(a) <= 4 and len(b) <= 4
+    if new.relation in ("live", "work", "call"):
+        return strong and named
+    if new.relation != "is" or new.moved or old.moved:
+        return False
+    colors = all(_is(t.text, "color") or _is(t.text, "shade") for t in (*a, *b))
+    head = new.head
+    last = head[-1] if head else ""
+    if _is(last, "namekind"):
+        return strong and named
+    if any(_is(w, "favoritecolor") for w in head) or (
+        any(_is(w, "favorite") for w in head) and any(_is(w, "colorkind") for w in head)
+    ):
+        # "My favorite color is calming" says something else about it.
+        return colors
+    if colors and strong:
+        return True
+    if _is(last, "kind") and len(a) == len(b) == 1:
+        return _code_kind(a[0].text) == _code_kind(b[0].text) != "" or (
+            named and last == "codename"
+        )
+    if last == "address":
+        return all(t[0].shape == "d" and any(w.shape == "U" for w in t) for t in (a, b))
+    return last == "number" and all(t.shape == "d" for t in (*a, *b))
+
+
+def _code_kind(word: str) -> str:
+    """ "@" for an email address, "#" for a mix such as BA117, else empty."""
+    if "@" in word:
+        return "@"
+    letters = any(not _digit(ch) and _word_char(ch) for ch in word)
+    return "#" if letters and _has_digit(word) else ""
+
+
+def _turned(value: Optional[_Value]) -> Optional[_Value]:
+    """``Teal is my favorite color`` read as ``my favorite color is teal``."""
+    if value is None:
+        return None
+    words = [t.text for t in value.tail]
+    if value.relation != "is" or not value.subject or not _is(words[0], "self"):
+        return value
+    core = tuple(t.text for t in _core(value.tail))
+    if not any(_is(w, "favorite") for w in core):
+        return value
+    return _Value(core, core, "is", False, tuple(Token(w, "") for w in value.subject))
+
+
+def states_correction(said: str) -> bool:
+    """Whether a sentence of the user's message, not a question, marks a change."""
+    asked = re.split(r"(?<=[.!?\n؟])(?=\s|$)", said)
+    return any(
+        _is(tok.text, "gate")
+        for sentence in asked
+        if not sentence.rstrip().endswith(("?", "؟"))
+        for tok in tokens_of(sentence)
+    )
+
+
+class _Evidence(NamedTuple):
+    #: The user's own words say this value is a change.
+    strong: bool
+    #: Words of theirs that add or limit rather than replace.
+    limits: Set[str]
+    denied: List[Tuple[Set[str], Tuple[str, ...]]]
+
+
+def _evidence(fact: str, value: Optional[_Value], said: str) -> _Evidence:
+    tail = {t.text for t in value.tail} if value else set()
+    limits: Set[str] = set()
+    denied: List[Tuple[Set[str], Tuple[str, ...]]] = []
+    strong = any(_is(t.text, "strong") for t in tokens_of(fact))
+    sentences = _sentences(tokens_of(said))
+    about = [s for s in sentences if tail and tail <= {t.text for t in s}]
+    for sentence in about or sentences:
+        limits |= {
+            t.text
+            for t in sentence
+            if _is(t.text, "also") or _is(t.text, "condition") or _is(t.text, "weekday")
+        }
+    for sentence in sentences:
+        body, no = _split_denied(sentence)
+        if no:
+            words = tuple(t.text for t in _core(no))
+            denied.append(({t.text for t in body}, words))
+    for sentence in about:
+        labelled = _is(sentence[0].text, "label")
+        clause: List[str] = []
+        for tok in [*sentence, Token(COMMA, "o")]:
+            if tok.text not in _PAUSES and not _is(tok.text, "joiner"):
+                clause.append(tok.text)
+                continue
+            content = [w for w in clause if not _is(w, "lead")]
+            if tail <= set(clause) and (
+                labelled or any(_is(w, "strong") for w in clause)
+            ):
+                strong = True
+            if content:
+                labelled = False
+            clause = []
+    limits |= {t.text for t in tokens_of(fact) if _is(t.text, "also")}
+    return _Evidence(strong, limits, denied)
+
+
+def _denies_same(new: _Statement, old: _Statement) -> bool:
+    """One says the other is not so: ``not allergic to nuts anymore``."""
+    if new.negated == old.negated:
+        return False
+    a, b = [t.text for t in new.core], [t.text for t in old.core]
+    if len(a) != len(b) or not a:
+        return False
+    changed = [(x, y) for x, y in zip(a, b) if x != y]
+    if not changed:
+        return True
+    x, y = changed[0]
+    return (
+        len(changed) == 1
+        and (new.helper or old.helper)
+        and (x + "s" == y or y + "s" == x or {x, y} <= {"have", "has"})
+    )
+
+
+def _names_old(
+    new: _Statement, old: _Statement, denied: List[Tuple[Set[str], Tuple[str, ...]]]
+) -> bool:
+    """The user named the old value as wrong: ``ochre, not teal``."""
+    if new.negated or old.negated:
+        return False
+    a, b = [t.text for t in new.core], tuple(t.text for t in old.core)
+    options = [(set(a), tuple(t.text for t in new.denied)), *denied]
+    for spoken, no in options:
+        keep = len(b) - len(no)
+        if not no or keep < 1 or keep >= len(a) or b != (*a[:keep], *no):
+            continue
+        value = a[keep:]
+        extra = [
+            w
+            for w in value
+            if w not in no
+            and (
+                _is(w, "place")
+                or _is(w, "condition")
+                or _is(w, "weekday")
+                or _is(w, "joiner")
+                or w in _PAUSES
+            )
+        ]
+        if (
+            set(value) <= spoken
+            and len(value) <= len(no) + 2
+            and (len(value) == len(no) or not extra)
+        ):
+            return True
+    return False
+
+
+def replaced_facts(fact: str, existing: Sequence[str], said: str = "") -> List[int]:
+    """Indexes of the *existing* facts that *fact* replaces.
+
+    *said* is the user's own message, which holds what a stored fact often drops:
+    the value they called wrong, or that the new one is only for Fridays. When
+    several stored facts differ from each other, which one was meant is unknown and
+    none is replaced, unless the user named it.
+    """
+    new = _statement(fact)
+    if new is None:
+        return []
+    value = new.value
+    evidence = _evidence(fact, value, said)
+    known = {t.text for t in tokens_of(fact)}
+    out: Set[int] = set()
+    named: Set[Tuple[str, ...]] = set()
+    changed: Dict[Tuple[str, ...], List[int]] = {}
+    for i, text in enumerate(existing):
+        old = _statement(text)
+        if old is None or {new.owner, old.owner} == {"the", "self"}:
+            continue
+        before = old.value
+        if _denies_same(new, old) or _names_old(new, old, evidence.denied):
+            out.add(i)
+            if before is not None:
+                named.add(tuple(t.text for t in _core(before.tail)))
+            continue
+        if value is None or before is None:
+            continue
+        if (value.subject, value.relation) != (before.subject, before.relation):
+            continue
+        seen = known | {t.text for t in tokens_of(text)}
+        if any(_is(w, "also") or w not in seen for w in evidence.limits):
+            continue
+        if (
+            (_is(value.relation, "timed") and _new_time(value, before))
+            or (
+                not _times(value.tail)
+                and not _times(before.tail)
+                and _new_number(value, before)
+            )
+            or _new_name(value, before, evidence.strong)
+        ):
+            key = tuple(t.text for t in _core(before.tail))
+            changed.setdefault(key, []).append(i)
+    if not out and len(changed) == 1:
+        named = set(changed)
+    for key in named:
+        out.update(changed.get(key, ()))
+    return sorted(out)

@@ -440,6 +440,8 @@ When the LLM detects a contradiction (e.g., user says "actually we switched to V
 2. Call `update_memory(knowledge_id="abc-123", content="Project uses Vue 3")` -> updates in place
 3. Or if it's a complete replacement: `forget` + `remember`
 
+A plain `remember` of a fact the user states as a correction also supersedes the entry it corrects, but only when the subject and relation match and the value differs (`memory_correction.py`). When that is not certain, both entries stay.
+
 **Level 3: Confidence decay (time layer)**
 
 Stale facts naturally lose confidence. If "Project uses React 18" hasn't been referenced in 30+ days, its confidence decays. New facts start at 0.5 and grow with use. Outdated facts gradually disappear from the session context in favor of actively-used knowledge.
