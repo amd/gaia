@@ -2863,8 +2863,13 @@ private:
                 try {
                     changes->finish();
                 } catch (const std::exception& e) {
-                    terminal = {{"type", "error"}, {"status", 500},
-                                {"detail", std::string("Could not finish undo history: ") + e.what()}};
+                    // The work is done and answered; only undoing it is lost.
+                    std::cerr << "turn " << run->id << ": could not finish undo history: " << e.what() << std::endl;
+                    const std::string note = std::string("GAIA couldn't save the undo history for this answer, so its "
+                                                         "file changes may not be undoable: ") + e.what();
+                    const std::string said = terminal.value("answer", "");
+                    if (terminal.value("type", "") == "final" && !said.empty()) terminal["answer"] = said + "\n\n" + note;
+                    else run->push({{"type", "status"}, {"level", "warning"}, {"message", note}});
                 }
             }
             if (!routedModel.empty() && terminal.value("type", "") == "final") {

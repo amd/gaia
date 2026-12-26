@@ -6421,6 +6421,42 @@ TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
     }
 }
 
+
+TEST_F(GaiacppSidecar, AFailedUndoRecordKeepsTheAnswer) {
+    const fs::path target = work_ / "kept.txt";
+    const fs::path home = root_ / "undo-home";
+    const fs::path record = home / "snapshots" / "chat-undo" / "20260102030405-0123abcd";
+    mock().pushResponse(toolReply("file_write", writeArgs(target, "saved")));
+    // The record's folder turns into a file before the turn closes it.
+    std::atomic<bool> recorded{false};
+    mock().setResponder([&](const std::string&) {
+        std::error_code ec;
+        if (fs::is_directory(record, ec)) {
+            recorded = true;
+            fs::remove_all(record, ec);
+            std::ofstream(record) << "x";
+        }
+        return answerReply("The file is written.");
+    });
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_HOME", home.string()}}));
+    Turn t(port_, queryBody("run-undo", "write it",
+                            {{"session_id", "chat-undo"},
+                             {"changes_turn_id", record.filename().string()},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    const auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    const auto decided = decideFor("run-undo", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decided && decided->status == 200);
+    ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
+    mock().setResponder({});
+    ASSERT_TRUE(recorded) << "no undo record was made, so nothing was tested: " << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
+    const std::string answer = t.events().back().value("answer", "");
+    EXPECT_EQ(answer.rfind("The file is written.", 0), 0u) << answer;
+    EXPECT_NE(answer.find("couldn't save the undo history"), std::string::npos) << answer;
+    EXPECT_EQ(readFile(target), "saved");
+}
+
 TEST_F(GaiacppSidecar, FullAccessWritesOutsideTheFoldersWithoutAsking) {
     const fs::path target = root_ / "outside" / "out.md";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "far away")));
