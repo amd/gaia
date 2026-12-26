@@ -265,6 +265,46 @@ func TestTrustPutsTheSessionInAcceptEditsAtOnce(t *testing.T) {
 	wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAcceptEdits)
 }
 
+func TestTrustDescribesTheModeThatRemainsActive(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		bar  string
+		note string
+	}{
+		{"ask", onAsk, "It still asks before saving files"},
+		{"accept edits", onAcceptEdits, "It saves files here without asking. Commands still ask."},
+		{"workspace", onWorkspace, "This session stays in workspace mode."},
+		{"full access", onFullAccess, "This session stays in full access mode."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, folder := startHome(t, "")
+			writeFile(t, filepath.Join(folder, "package.json"), "{}")
+			switch tc.name {
+			case "ask":
+				writeFile(t, filepath.Join(home, "config.json"), `{"ask_mode": true}`)
+			case "workspace":
+				raw, err := json.Marshal(map[string]any{"workspace_folders": []string{folder}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(home, "config.json"), string(raw))
+			}
+			m := typeTrust(t, launched(t, fresh(tc.name == "full access"), catalog.FlagshipID))
+			wantMode(t, m, tc.bar)
+			for _, msg := range m.chat.Messages() {
+				if strings.Contains(msg.Content, "[✓] Trusted ") {
+					if !strings.Contains(msg.Content, tc.note) ||
+						(tc.bar != onAcceptEdits && strings.Contains(strings.ToLower(msg.Content), "commands still ask")) {
+						t.Errorf("trust note %q does not describe %s", msg.Content, tc.name)
+					}
+					return
+				}
+			}
+			t.Fatal("missing project trust confirmation")
+		})
+	}
+}
+
 func TestTrustKeepsAskWhenAskModeIsOn(t *testing.T) {
 	home, project := startHome(t, `{"ask_mode": true}`)
 	writeFile(t, filepath.Join(project, "package.json"), "{}")
