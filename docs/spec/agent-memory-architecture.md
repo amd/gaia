@@ -234,6 +234,13 @@ CREATE INDEX IF NOT EXISTS idx_proc_enabled ON procedures(enabled)
 CREATE INDEX IF NOT EXISTS idx_proc_superseded ON procedures(superseded_by)
     WHERE superseded_by IS NOT NULL;
 
+-- The Python store also indexes source requests under the same procedure.
+-- Memory repair reads these rows by rowid. Both agents delete them on erase.
+CREATE TABLE IF NOT EXISTS procedure_goals (
+    procedure_id TEXT NOT NULL,
+    embedding    BLOB NOT NULL,
+    PRIMARY KEY (procedure_id, embedding)
+);
 
 -- Table 5: meta
 -- Internal key/value bookkeeping (consolidation cursors, the embedder id,

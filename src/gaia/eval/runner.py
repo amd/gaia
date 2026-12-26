@@ -34,6 +34,7 @@ from typing import Optional
 import requests
 import yaml
 
+from gaia.eval import model_log
 from gaia.eval.agent_corpus import from_env as agent_corpus_from_env
 from gaia.eval.claude_credential import announce, resolve_claude_credential
 from gaia.eval.claude_outage import (
@@ -2756,6 +2757,7 @@ def run_scenario_subprocess(
                 "cost_estimate": {"turns": 0, "estimated_usd": 0.0},
             }
 
+    log_cursor = model_log.begin(scenario_data.get("tags") or [])
     print(f"\n[RUN] {scenario_id} — invoking claude -p ...", flush=True)
     start = time.time()
     cli_raw = None
@@ -2932,6 +2934,7 @@ def run_scenario_subprocess(
 
     if scenario_backend is not None:
         scenario_backend.finish(result)
+    model_log.finish(log_cursor, result)
 
     # Inject category from scenario YAML — eval agent doesn't include this field
     result.setdefault("category", scenario_data.get("category", "unknown"))

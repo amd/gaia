@@ -2614,9 +2614,7 @@ private:
                 json r = s->agent->processQuery(text, maxSteps);
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
-                const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-                json usage = {{"steps", r.value("steps_taken", 0)}, {"tools_used", s->console->toolsUsed()},
-                              {"elapsed", elapsed}};
+                json usage = {{"steps", r.value("steps_taken", 0)}, {"tools_used", s->console->toolsUsed()}};
                 if (r.contains("usage") && r["usage"].is_object()) {
                     // "tokens" is what the model wrote: the UI prices it at the output rate.
                     usage["tokens"] = r["usage"].value("completion_tokens", 0);
@@ -2757,7 +2755,9 @@ private:
                     outcome = "failed";
                     why = terminal.value("failure", "");
                 }
+                // The turn includes saving the reply and finalizing undo history.
                 const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (terminal.contains("usage")) terminal["usage"]["elapsed"] = secs;
                 std::lock_guard<std::mutex> lock(tally->mu);
                 json end = {{"outcome", outcome},          {"seconds", std::round(secs * 10) / 10},
                             {"model_calls", tally->modelCalls}, {"tool_calls", tally->toolCalls},

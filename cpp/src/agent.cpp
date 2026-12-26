@@ -5004,7 +5004,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                (retriedWithoutThinking ? ", even without extended reasoning" : "") + ". Try rephrasing it.";
     };
     std::vector<std::string> autoStages;
-    size_t autoStageIdx = 0;
     bool modelUpdatedPlan = false;
 
     auto buildPlanArgs = [](const std::vector<std::string>& stages, size_t activeIdx) {
@@ -5861,7 +5860,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             bool loopDetected = false;
-            bool batchHadRealToolSuccess = false;
             loopCycleCap = std::max(loopCycleCap, std::min(static_cast<int>(llmResult.toolCalls.size()),
                                                            kMaxBatchLoopPeriod));
             struct StepScope {
@@ -5948,18 +5946,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     retireNote();  // it acted: the hand-back has served
                 } else {
                     toolSucceeded(tc.name, sameCall);
-                    if (tc.name == "update_plan") {
-                        modelUpdatedPlan = true;
-                    } else {
-                        batchHadRealToolSuccess = true;
-                    }
+                    if (tc.name == "update_plan") modelUpdatedPlan = true;
                 }
-            }
-
-            if (!loopDetected && batchHadRealToolSuccess && !lastToolFailed && !autoStages.empty() &&
-                !modelUpdatedPlan && autoStageIdx + 2 < autoStages.size()) {
-                ++autoStageIdx;
-                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
             }
 
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
@@ -6189,10 +6177,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 readsSeen.clear();
                 continue;
             }
-            if (!autoStages.empty() && !modelUpdatedPlan && autoStageIdx < autoStages.size() &&
-                !(errorCount > 0 && lastToolFailed)) {
-                autoStageIdx = autoStages.size();
-                emitAutoPlan(autoStageIdx, /*seedHistory=*/false);
+            if (!autoStages.empty() && !modelUpdatedPlan && !(errorCount > 0 && lastToolFailed)) {
+                emitAutoPlan(autoStages.size(), /*seedHistory=*/false);
             }
             finalAnswer = withUnresolved(parsed.answer.value());
             markCutOff(llmResult.finishReason);
