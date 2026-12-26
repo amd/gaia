@@ -293,7 +293,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
@@ -320,7 +320,6 @@ jobs:
       - name: Install npm dependencies
         working-directory: src/gaia/apps/webui
         shell: bash
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
         # Install scripts stay on: electron and node-pty need them for the packaged app.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.

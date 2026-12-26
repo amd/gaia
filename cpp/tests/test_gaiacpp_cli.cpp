@@ -309,6 +309,27 @@ TEST_F(GaiacppCli, QuietStillPrintsWhyAModelErrorFailedTheRun) {
     }
 }
 
+// The library's error carries the TUI's advice; a -p user has --model, not /model.
+TEST_F(GaiacppCli, AnUnknownModelNamesTheModelFlagNotTheTuiCommand) {
+    const std::string cliHint = "Pick another model with --model, or change the default with "
+                                "`gaia config set default_model <model-id>`.";
+    for (const std::string format : {"text", "json"}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model 'mock-model' was not found.",)"
+                          R"("type":"model_not_found"}})");
+        const gaia::ProcessResult r = run(mock, "", " --output-format " + format + " --no-final-check");
+        ASSERT_EQ(r.exitCode, 1) << format << ": " << r.stderr_output;
+        const std::string answer =
+            format == "json" ? json::parse(r.stdout_output).value("result", "") : r.stdout_output;
+        EXPECT_NE(answer.find("There is no model called `mock-model`"), std::string::npos) << format << ": " << answer;
+        EXPECT_NE(answer.find(cliHint), std::string::npos) << format << ": " << answer;
+        for (const std::string& stream : {r.stdout_output, r.stderr_output}) {
+            EXPECT_EQ(stream.find("/model in the TUI"), std::string::npos) << format << ": " << stream;
+        }
+    }
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
@@ -2262,6 +2283,25 @@ TEST_F(GaiacppCli, TheReplyLimitFollowsTheLoadedWindowUnlessOneIsGiven) {
     }
 }
 
+// A model GAIA finds already loaded with a larger window (a Loom bundle's is fixed at 1M) keeps to the
+// user's cap, on every way of starting a turn, and is not reloaded for it.
+TEST_F(GaiacppCli, TheSavedCapHoldsOnAModelAlreadyLoadedWithALargerWindow) {
+    fs::create_directories(dir_ / "gaia-home");
+    std::ofstream(dir_ / "gaia-home" / "config.json") << R"({"max_context_tokens":32768})";
+    const auto limit = [&](const std::string& args) {
+        bench::MockLlmServer mock;
+        mock.setHealth(R"({"status":"ok","all_models_loaded":[
+            {"model_name":"mock-model","recipe":"loom","max_context_window":1048576}]})");
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", args);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (mock.receivedBodies().empty()) return -1;
+        return json::parse(mock.receivedBodies().back()).value("max_tokens", 0);
+    };
+    EXPECT_EQ(limit(""), 8192) << "a quarter of the 32K cap";
+    EXPECT_EQ(limit(" --ctx-size 65536"), 16384) << "a window asked for wins over the cap";
+}
+
 TEST_F(GaiacppCli, MaxHelpersMustBeAWholeNumber) {
     bench::MockLlmServer mock;
     const gaia::ProcessResult r = run(mock, "", " --max-helpers many");
@@ -2409,6 +2449,73 @@ TEST_F(GaiacppCli, TheUsersOwnServerKeepsItsLoadedWindow) {
     const gaia::ProcessResult other = run(mock, "", " --ctx-size 65536");
     ASSERT_EQ(other.exitCode, 0) << other.stderr_output;
     EXPECT_GE(mock.loadRequestCount(), 1) << "a window too small on a server GAIA sizes is reloaded";
+}
+
+// A server GAIA doesn't run may be serving another app: its loaded model keeps its window.
+TEST_F(GaiacppCli, AModelLoadedOnAServerGaiaDoesNotRunIsNotReloaded) {
+    bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const gaia::ProcessResult r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(mock.unloadRequestCount(), 0) << "another app's model was unloaded";
+    EXPECT_EQ(mock.loadRequestCount(), 0) << "another app's model was reloaded at GAIA's window";
+    ASSERT_EQ(mock.receivedBodies().size(), 1u);
+    EXPECT_LE(json::parse(mock.receivedBodies()[0])["max_tokens"].get<int>(), 8192) << "sized to the loaded window";
+
+    // --stdio with a named server is another app's agent, not the terminal UI's.
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "hi"}}.dump() << "\n";
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    const auto s = gaia::ProcessRunner::run(bin + " --stdio -m mock-model --base-url " + mock.baseUrl() +
+                                                " --native-tools always --no-memory --no-skills --no-web < \"" +
+                                                script.string() + "\"",
+                                            60000, (dir_ / "work").string(), isolated());
+    EXPECT_NE(s.stdout_output.find("\"final\""), std::string::npos) << s.stdout_output << s.stderr_output;
+    EXPECT_EQ(mock.loadRequestCount() + mock.unloadRequestCount(), 0);
+}
+
+// The first turn starts before the model is reloaded, or before anything tells its window.
+TEST_F(GaiacppCli, ANamedServersFirstTurnIsSizedToTheWindowItWillRunAt) {
+    const auto entry = [](const std::string& options) {
+        return R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe_options":)" + options + "}]}";
+    };
+    struct Case {
+        std::string health, flags;
+        int loads, replyRoom;
+    };
+    for (const Case& c : std::vector<Case>{{entry(R"({"ctx_size":16384})"), " --ctx-size 65536", 1, 16384},
+                                           {entry(R"({"ctx_size":4096})"), "", 1, 8192},
+                                           {entry(R"({"ctx_size":131072})"), " --ctx-size 65536", 0, 32768},
+                                           {entry("{}"), " --ctx-size 65536", 0, 16384}}) {
+        bench::MockLlmServer mock;
+        mock.setHealth(c.health);
+        mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+        const gaia::ProcessResult r = run(mock, "", c.flags);
+        ASSERT_EQ(r.exitCode, 0) << c.health << c.flags << r.stderr_output;
+        EXPECT_EQ(mock.loadRequestCount(), c.loads) << c.health << c.flags;
+        ASSERT_FALSE(mock.receivedBodies().empty());
+        EXPECT_EQ(json::parse(mock.receivedBodies()[0])["max_tokens"].get<int>(), c.replyRoom) << c.health << c.flags;
+    }
+}
+
+// `gaia init` can leave GAIA on a system Lemonade it doesn't start itself. Nobody named that
+// server, so a model Lemonade loaded small still gets GAIA's window.
+TEST_F(GaiacppCli, AModelLoadedSmallOnTheServerGaiaFindsItselfIsReloaded) {
+    bench::MockLlmServer mock;  // reports mock-model loaded at ctx_size 16384
+    mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+    auto env = isolated();
+    env["LEMONADE_BASE_URL"] = mock.baseUrl() + "/api/v1";  // how GAIA's own apps start --stdio
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "hi"}}.dump() << "\n";
+    const auto r = gaia::ProcessRunner::run(
+        bin + " --stdio -m mock-model --native-tools always --no-memory --no-skills --no-web < \"" + script.string() + "\"",
+        60000, (dir_ / "work").string(), env);
+    EXPECT_NE(r.stdout_output.find("\"final\""), std::string::npos) << r.stdout_output << r.stderr_output;
+    EXPECT_GE(mock.loadRequestCount(), 1) << "the window was left at 16384";
 }
 
 // gaia -p reopens on the last pick; the apps' --stdio child starts on the saved default.
@@ -2937,6 +3044,7 @@ TEST_F(GaiacppCli, MemoryDisabledInTheEnvironmentKeepsTheMemoryStoreClosedInEver
             mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true}]})");
             mock.pushResponses(withUsage(finalAnswer("ok"), 50, 0, 5), 3);
             auto env = isolated();
+            env["GAIA_MEMORY_DB"] = db.string();  // a developer's own setting would move the store
             env["GAIA_MEMORY_DISABLED"] = value;
             env["SERVE_KEY"] = "test-key";
             const auto r = gaia::ProcessRunner::run(

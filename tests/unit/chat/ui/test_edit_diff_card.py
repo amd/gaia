@@ -12,7 +12,6 @@ import importlib
 import json
 import queue
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -20,9 +19,7 @@ from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.security import PathValidator
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui import sse_handler as sse_handler_module
-from gaia.ui.database import ChatDatabase
 from gaia.ui.models import ChatRequest
-from gaia.ui.run_manager import RunManager
 from gaia.ui.sidecar.relay import _dispatch_one
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import CanonicalTranslator
@@ -307,22 +304,6 @@ class _EditingAgent:
                 {"role": "assistant", "content": self._answer},
             ],
         }
-
-
-@pytest.fixture
-def chat_runtime():
-    db = ChatDatabase(":memory:")
-    manager = RunManager()
-    helpers._agent_cache.clear()
-    with (
-        patch("gaia.ui.run_manager.run_manager", manager),
-        patch.object(helpers, "_agent_registry", None),
-        patch.object(helpers, "_maybe_load_expected_model"),
-        patch.object(helpers, "_maybe_update_session_title", AsyncMock()),
-    ):
-        yield db
-    helpers._agent_cache.clear()
-    db.close()
 
 
 @pytest.fixture
