@@ -3338,7 +3338,8 @@
           {
             "enum": [
               "timeout",
-              "disabled"
+              "disabled",
+              "settings_changed"
             ],
             "type": "string"
           },

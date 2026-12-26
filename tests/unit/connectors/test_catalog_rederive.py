@@ -126,10 +126,80 @@ def test_hand_added_plain_env_value_is_kept(gaia_home):
 
 
 @pytest.mark.asyncio
-async def test_connector_test_passes_for_a_token_saved_before_rename(
+@pytest.mark.parametrize(
+    "change, field",
+    [
+        ({"command": "private-command.exe"}, "command"),
+        ({"args": ["private-argument"]}, "argument list"),
+        ({"env": {"TOKEN": {"$keyring": "private-reference"}}}, "environment"),
+        ({"type": "http", "url": "https://private-url.invalid"}, "transport"),
+        ({"url": "https://private-url.invalid"}, "transport"),
+    ],
+)
+async def test_check_refuses_a_different_saved_launch(
+    gaia_home, monkeypatch, caplog, change, field
+):
+    path = gaia_home / "mcp_servers.json"
+    entry = {"command": _MEMORY.mcp_command, "args": list(_MEMORY.mcp_args), **change}
+    _write(path, {_MEMORY.id: entry})
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        "gaia.connectors.mcp_server._start_once",
+        lambda *_: pytest.fail("Check must not start either command"),
+    )
+
+    result = await McpServerHandler().test(_MEMORY)
+
+    assert result["ok"] is False
+    assert result["reason"] == "settings_changed"
+    assert field in result["detail"] and "mcp_servers.json" in result["detail"]
+    assert "gaia connectors configure" not in result["detail"]
+    assert "private-" not in str(result) + caplog.text
+    assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_check_reports_a_renamed_environment_before_starting(
     gaia_home, monkeypatch
 ):
     _save_github_before_rename(gaia_home)
+    path = gaia_home / "mcp_servers.json"
+    entry = json.loads(path.read_text())["mcpServers"][_GITHUB.id]
+    entry["args"] = list(_GITHUB.mcp_args)
+    _write(path, {_GITHUB.id: entry})
+    monkeypatch.setattr(
+        "gaia.connectors.mcp_server._start_once",
+        lambda *_: pytest.fail("chat would send the key under its old name"),
+    )
+
+    result = await McpServerHandler().test(_GITHUB)
+
+    assert result["ok"] is False
+    assert result["reason"] == "settings_changed"
+    assert "environment" in result["detail"]
+    assert "ghp_saved_before_rename" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_check_accepts_a_current_launch_using_a_token_from_the_old_slot(
+    gaia_home, monkeypatch
+):
+    keyring.set_password(SERVICE_NAME, OLD_GITHUB_SLOT, "ghp_saved_before_rename")
+    _write(
+        gaia_home / "mcp_servers.json",
+        {
+            _GITHUB.id: {
+                "command": _GITHUB.mcp_command,
+                "args": list(_GITHUB.mcp_args),
+                "env": {
+                    "GITHUB_PERSONAL_ACCESS_TOKEN": {
+                        "$keyring": f"{SERVICE_NAME}:{OLD_GITHUB_SLOT}"
+                    },
+                    "GITHUB_HOST": "https://github.example.com",
+                },
+            }
+        },
+    )
     # Test starts the server; a unit test stands in for the real npx process.
     started = []
     monkeypatch.setattr(
@@ -163,12 +233,19 @@ async def test_get_credential_returns_a_token_saved_before_rename(gaia_home):
 async def test_connector_test_still_reports_a_missing_token(gaia_home):
     _write(
         gaia_home / "mcp_servers.json",
-        {_GITHUB.id: {"command": "npx", "args": [], "env": {}, "disabled": False}},
+        {
+            _GITHUB.id: {
+                "command": _GITHUB.mcp_command,
+                "args": list(_GITHUB.mcp_args),
+                "env": _rederived_env(_GITHUB, {}),
+            }
+        },
     )
 
     result = await McpServerHandler().test(_GITHUB)
 
     assert result["ok"] is False
+    assert "missing keyring entries" in result["detail"]
 
 
 def test_hand_added_server_is_left_as_written(gaia_home):

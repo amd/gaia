@@ -856,6 +856,27 @@ def _handle_test(args: argparse.Namespace) -> int:
 
     ok = result.get("ok", False)
     detail = result.get("detail", "")
+    if result.get("reason") == "settings_changed":
+        from gaia.connectors.registry import REGISTRY
+
+        spec = REGISTRY.get(args.connector_id)
+        if spec.mcp_mint:
+            detail += (
+                " Do not disconnect or replace the key. GAIA may have the only copy."
+                " If you saved a copy, paste the same key in Settings > Connectors"
+                " and choose Save. Otherwise, turn off chat access and get help"
+                " restoring just the launch settings."
+            )
+        elif spec.mcp_env_keys:
+            detail += (
+                " To restore the catalog settings, enter your credentials again"
+                " in Settings > Connectors and choose Save."
+            )
+        else:
+            detail += (
+                " Back up any custom settings, then run"
+                f" `gaia connectors configure {spec.id}` to restore the catalog settings."
+            )
     status = "OK" if ok else "FAIL"
     sys.stdout.write(f"{args.connector_id}: {status}  {detail}\n")
     return 0 if ok else 1
