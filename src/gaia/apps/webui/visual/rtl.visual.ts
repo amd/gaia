@@ -10,6 +10,8 @@
  *   npm run test:rtl
  */
 
+import { readFileSync } from 'node:fs';
+
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
@@ -14379,5 +14381,62 @@ for (const locale of ['en', 'ar']) {
         expect(box.y + box.height, 'the panel covers the model name').toBeLessThanOrEqual(label.y);
         expect(box.y, 'the panel runs off the top').toBeGreaterThanOrEqual(0);
         await shot(page, `footer-long-model-panel-${locale}`);
+    });
+}
+
+for (const dir of ['ltr', 'rtl'] as const) {
+    test(`the browser pane cursor's label stays whole at every edge (${dir} page)`, async ({ page }) => {
+        const world = readFileSync(new URL('../services/browser-pane/cursor-world.js', import.meta.url), 'utf8');
+        await page.setViewportSize({ width: 485, height: 500 });
+        await page.setContent(`<!doctype html><html dir="${dir}"><body style="height:3000px"><h1>Page</h1></body></html>`);
+        await page.evaluate((source) => {
+            const attach = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function () { return attach.call(this, { mode: 'open' }); };
+            (0, eval)(`(${source})({})`);
+        }, world);
+        const look = () => page.evaluate(() => {
+            const host = document.querySelector('gaia-agent-cursor')!;
+            const box = (sel: string) => host.shadowRoot!.querySelector(sel)!.getBoundingClientRect();
+            const [pill, tip, arrow, view] = [box('.pill'), box('.cursor'), box('.pointer'), host.getBoundingClientRect()];
+            return {
+                cut: pill.left < view.left || pill.top < view.top || pill.right > view.right || pill.bottom > view.bottom,
+                tip: [tip.left, tip.top],
+                // The arrow floats a few pixels around the spot it points at.
+                onSpot: Math.hypot(arrow.left - tip.left, arrow.top - tip.top) < 8,
+                side: [pill.left > tip.left ? 'right' : 'left', pill.top > tip.top ? 'below' : 'above'].join(' '),
+            };
+        });
+        const call = (method: 'move' | 'setStatus', arg: object) => page.evaluate(([m, a]) => {
+            (globalThis as unknown as { __gaiaAgentCursor: Record<string, (x: unknown) => void> }).__gaiaAgentCursor[m as string](a);
+        }, [method, arg] as const);
+        const labels = ['Thinking...', 'Liest die Seite...', 'جارٍ قراءة الصفحة...', 'Clicking the Documentation link in the page header', 'النقر على رابط الوثائق في أعلى الصفحة الرئيسية للموقع'];
+
+        for (const width of [485, 160]) {
+            await page.setViewportSize({ width, height: 500 });
+            for (const label of labels) {
+                for (const x of [0, Math.round(width / 2), width - 1]) {
+                    for (const y of [0, 250, 499]) {
+                        await call('move', { x, y, label });
+                        const seen = await look();
+                        expect(seen, `${label} at ${x},${y} in ${width}px`).toMatchObject({ cut: false, tip: [x, y], onSpot: true });
+                    }
+                }
+            }
+        }
+
+        await page.setViewportSize({ width: 485, height: 500 });
+        const at = async (x: number, y: number) => { await call('move', { x, y, label: 'Thinking...' }); return (await look()).side; };
+        expect(await at(120, 100)).toBe('right below');
+        expect(await at(120, 490)).toBe('right above');
+        expect(await at(430, 60)).toBe('left below');
+        await shot(page, `pane-cursor-right-edge-${dir}`);
+
+        await call('move', { x: 330, y: 200, label: 'GAIA' });
+        expect((await look()).side).toBe('right below');
+        await call('setStatus', { label: labels[3] });
+        expect(await look(), 'a longer label is placed again').toMatchObject({ cut: false, tip: [330, 200], side: 'left below' });
+        await call('move', { x: 150, y: 200, label: labels[3] });
+        await page.setViewportSize({ width: 300, height: 215 });
+        await expect.poll(async () => (await look()).cut, 'a pane made smaller places it again').toBe(false);
     });
 }
