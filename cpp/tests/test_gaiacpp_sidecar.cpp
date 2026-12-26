@@ -4407,15 +4407,16 @@ TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillA
                             {{"session_id", "chat-skill-files"}, {"allowed_paths", json::array({work_.string()})}}));
     // Commands GAIA can't prove read-only still show their own card: approved here, as the person would.
     std::set<std::string> answered;
-    std::vector<json> folderCards;
+    std::vector<json> outsideCards;
     for (;;) {
         auto card = t.waitEvent([&](const json& e) {
             return e.value("type", "") == "needs_confirmation" && !answered.count(e.value("confirm_id", ""));
         });
         if (!card) break;
         answered.insert((*card)["confirm_id"].get<std::string>());
-        if (isFolderCard(*card)) folderCards.push_back(*card);
-        auto r = decide("run-skill-files", isFolderCard(*card) ? "deny" : "allow",
+        const bool outside = isFolderCard(*card) || (*card).value("prompt_context", json::object()).contains("places");
+        if (outside) outsideCards.push_back(*card);
+        auto r = decide("run-skill-files", outside ? "deny" : "allow",
                         (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(r);
         ASSERT_EQ(r->status, 200) << r->body;
@@ -4437,8 +4438,8 @@ TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillA
         EXPECT_NE(results[i]["data"].dump().find("LAYOUT_RULES_5521"), std::string::npos)
             << reads[i - 2] << ": " << results[i].dump();
     }
-    ASSERT_EQ(folderCards.size(), 1u) << "only the write asks: " << t.describe();
-    EXPECT_NE(folderCards[0]["args"].value("path", "").find("deck-notes"), std::string::npos) << folderCards[0].dump();
+    ASSERT_EQ(outsideCards.size(), 1u) << "only the write asks: " << t.describe();
+    EXPECT_NE(outsideCards[0]["prompt_context"]["places"].dump().find("deck-notes"), std::string::npos) << outsideCards[0].dump();
     EXPECT_EQ(results[5]["data"].value("status", ""), "error") << results[5].dump();
     EXPECT_FALSE(fs::exists(skill / "references" / "new.md")) << "a loaded skill's folder was written";
 }
