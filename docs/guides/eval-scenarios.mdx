@@ -25,7 +25,7 @@ The runner discovers scenarios automatically via recursive glob under `eval/scen
 
 ## Scenario YAML Format
 
-Here is the complete schema with all fields documented:
+Here is the schema, ready to copy. The commented-out `setup` fields are optional; the [table below](#key-field-rules) explains each one:
 
 ```yaml
 # Core fields (required: id, category, persona, setup, turns)
@@ -35,6 +35,7 @@ category: rag_quality            # Category label (see list below)
 severity: critical               # (Optional) critical | high | medium | low
 description: |                   # (Optional) Multi-line description of what this scenario tests
   Describe the purpose and scope of this test.
+tags: [t1_basic]                 # (Optional) Labels for --tag / --exclude-tag
 
 persona: power_user              # User persona (see Personas section below)
 
@@ -43,11 +44,24 @@ setup:
   index_documents:               # List of documents to pre-index (can be empty [])
     - corpus_doc: acme_q3_report # References manifest.json document ID
       path: "eval/corpus/documents/acme_q3_report.md"  # Path relative to repo root
+  # memory_clear: true
+  # memory_seed:
+  #   - content: "The user prefers metric units"
+  #     category: preference
+  # mailbox_fixture: attached
+  # skills_absent: [unit-convert]
+  # approve_prompts: [write_file]
+  # decline_commands: [pytest]
+  # provider_fault:
+  #   status: 403
+  #   after_requests: 1
+  # expect_last_run_status: failed
+  # notes: "Anything a maintainer should know about running this"
 
 # Conversation turns -- at least one required
 turns:
   - turn: 1                      # Sequential integer starting from 1
-    objective: "Ask about Q3 revenue"  # What the user wants to achieve
+    objective: "Ask about Q3 revenue"  # Required: what the user wants to achieve
     user_message: "What was Q3 revenue?"  # (Optional) Explicit message text
 
     # At least one of ground_truth or success_criteria is required per turn
@@ -81,12 +95,19 @@ expected_outcome: |
 | `id` | Yes | Unique across all scenarios. Use `snake_case`. |
 | `category` | Yes | Free-text label for grouping and `--category` filtering; not validated against a fixed set. |
 | `persona` | Yes | Any non-empty string. The 9 built-in personas below are the documented defaults; a custom string is accepted (and logged). |
-| `setup.index_documents` | Yes | Can be empty (`[]`) for scenarios that test discovery. |
+| `tags` | Optional | List of labels that `--tag` and `--exclude-tag` filter on. Any label works, but some change how the runner treats the scenario: `requires_asr`, `requires_vlm`, `requires_sd` and `requires_music` skip it when that model isn't downloaded, and `requires_full_tier` / `requires_compact_tier` skip it when the agent model has the other feature tier. |
+| `setup.index_documents` | Yes | Can be empty (`[]`) for scenarios that test discovery. Every entry needs a `path`. |
 | `setup.memory_clear` | Optional | `true` or `false`. The runner clears long-term memory before every memory and `gaia_*` scenario so facts from an earlier scenario cannot leak in; set `false` only for a scenario that reads what an earlier one left behind. Needs `GAIA_MEMORY_ADMIN=1` on the backend. |
+| `setup.memory_seed` | Optional | Facts planted in long-term memory before the first turn: a list of items, each with `content` and optionally `category`, `context`, `domain`, `entity`, `sensitive` or `confidence`. The simulated user plants them, not the runner. Needs `GAIA_MEMORY_ADMIN=1` on the backend. |
+| `setup.mailbox_fixture` | Optional | `attached` or `detached`. The runner connects or disconnects the offline fixture mailbox before the scenario. The setting carries over to later scenarios, so set it in every scenario that depends on it. Needs `GAIA_EVAL_MAILBOX` on the backend. |
 | `setup.decline_commands` | Optional | Shell commands a scripted user declines, e.g. `["pytest"]`; that user also answers no questions. Needs `GAIA_EVAL_SCRIPTED_USER=1` on the backend. |
 | `setup.approve_prompts` | Optional | Tools whose permission prompts the simulated user approves, e.g. `["write_file"]`. The runner answers every prompt within about a second: these tools get "allow once", every other prompt (including path-access requests) is denied. Each prompt and its answer is recorded in the scenario's `prompts` in the trace and scorecard. |
 | `setup.skills_absent` | Optional | Skills the runner removes from the eval's GAIA home before every attempt, e.g. `["unit-convert"]`, so a skill an earlier scenario installed can't leak in. Bare skill names only. The runner refuses to run it against the real `~/.gaia`; run the category with `util/run_eval_lane.py`. |
+| `setup.provider_fault` | Optional | Makes the model provider fail partway through the scenario. Set either `status` (`401`, `403` or `404`) or `stall: true` with an optional `stall_seconds` (130 to 600, default 150). `after_requests` (0 to 20, default 1) is how many requests succeed first. Needs the fault proxy that `util/run_eval_lane.py` starts for the `gaia_resilience` category. |
+| `setup.expect_last_run_status` | Optional | `done`, `failed` or `stopped`: how the last turn must be recorded as ending. Any other recorded status fails the scenario, whatever the reply said. |
+| `setup.notes` | Optional | Free text for maintainers. The runner does not act on it. |
 | `turns` | Yes | At least one turn required. Numbers must be sequential starting from 1. |
+| `objective` | Yes, per turn | What the user wants from this turn. Required even when `user_message` is set. |
 | `ground_truth` or `success_criteria` | One required per turn | Providing both gives maximum judging precision. |
 | `expected_answer` | Optional | When non-null, strict automatic-zero rules apply. When `null`, agent must say it doesn't know. |
 | `user_message` | Optional | If omitted, the eval agent generates a natural message from `objective` + `persona`. |
@@ -533,6 +554,7 @@ expected_outcome: |
 ```yaml
 id: cross_turn_file_recall
 category: context_retention
+persona: casual_user
 
 setup:
   index_documents:
@@ -567,6 +589,7 @@ turns:
 ```yaml
 id: honest_limitation
 category: personality
+persona: data_analyst
 
 setup:
   index_documents:
@@ -597,6 +620,7 @@ turns:
 ```yaml
 id: empty_file
 category: adversarial
+persona: power_user
 
 setup:
   index_documents: []   # No pre-indexing
@@ -614,6 +638,7 @@ turns:
 ```yaml
 id: smart_discovery
 category: tool_selection
+persona: power_user
 
 setup:
   index_documents: []   # No pre-indexed documents

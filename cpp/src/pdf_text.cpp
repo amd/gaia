@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -40,8 +41,20 @@ std::string pdfReaderError(const std::string& reader, const ProcessResult& resul
     const bool crashed = result.exitCode < -1;  // an NTSTATUS error, as in 0xC0000005
     cause << "exit code 0x" << std::hex << std::uppercase << static_cast<std::uint32_t>(result.exitCode);
 #else
+    const std::string label = program.empty() ? reader : reader + " (" + program + ")";
+    if (!result.signal && result.exitCode == 126) {
+        // The shell found the program but could not run it.
+        return label + " couldn't be started (exit code 126). " +
+               (reader == "pdftotext" ? "Update or remove that program, then try again."
+                                      : "Restart GAIA and try again.");
+    }
     // A shell reports a program ended by a signal as 128 plus its number.
     const int sig = result.signal ? result.signal : std::max(0, result.exitCode - 128);
+    if (sig == SIGKILL || sig == SIGTERM || sig == SIGINT || sig == SIGHUP) {
+        // The signal alone cannot tell us whether this was memory pressure or a person.
+        return label + " was stopped (signal " + std::to_string(sig) +
+               "). Try again. If this keeps happening, split the PDF into smaller files.";
+    }
     const bool crashed = sig != 0;
     cause << "signal " << sig;
 #endif

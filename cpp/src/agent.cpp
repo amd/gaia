@@ -861,7 +861,7 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
-/// A cloud provider's refusal (HTTP 401, 402, 403, 412 or 429), already worded for the user.
+/// A cloud provider's refusal, already worded for the user.
 struct ProviderRefusal : HttpError {
     using HttpError::HttpError;
 };
@@ -917,8 +917,11 @@ void throwCloudAccountRefusal(const std::exception& e, const std::string& provid
     }
 }
 
-/// When the cloud provider behind `modelId` refused it inside the stream with a 404, 403 or 429, throws
-/// that in plain words for the user (ModelNotListed for the 404, else ProviderRefusal); returns otherwise.
+/// A refusal inside the stream, distinct from an account error or a model missing at load time.
+struct StreamedProviderRefusal : ProviderRefusal {
+    using ProviderRefusal::ProviderRefusal;
+};
+
 void throwProviderRefusal(const std::exception& e, const std::string& provider, const std::string& modelId) {
     const auto* http = dynamic_cast<const HttpError*>(&e);
     if (!http || provider.empty()) return;
@@ -936,15 +939,16 @@ void throwProviderRefusal(const std::exception& e, const std::string& provider, 
     const std::string model = dot == std::string::npos ? modelId : modelId.substr(dot + 1);
     // The TUI's hint sentence, which the Agent UI and the CLI swap for their own (surface_hints.py).
     const std::string pick = "Pick another model with /model in the TUI.";
-    if (status == 404) throw ModelNotListed(who + " doesn't offer " + model + " any more. " + pick);
     // A streamed 403 can be a denied account or a content filter: the event doesn't say which.
-    const std::string said = status == 403
+    const std::string said = status == 404
+                                 ? who + " doesn't offer " + model + " any more. " + pick
+                             : status == 403
                                  ? who + " refused this request for " + model +
                                        ": your account may not have access to it, or its content filter blocked "
                                        "the message. Resending it is refused again; reword the message if it may "
                                        "have been filtered. " + pick
                                  : who + " is over its rate limit for " + model + ", so try again shortly. " + pick;
-    throw ProviderRefusal(said, http->url(), status, http->body(), false, http->retryAfter());
+    throw StreamedProviderRefusal(said, http->url(), status, http->body(), false, http->retryAfter());
 }
 
 /// Whether the server lists another model under `modelId`'s provider prefix, which means
@@ -1226,6 +1230,7 @@ std::string errorKindOf(const std::exception& e) {
     if (dynamic_cast<const CloudDisabledError*>(&e)) return "refused";
     if (dynamic_cast<const ReplyLimitReached*>(&e) || dynamic_cast<const TimeLimitReached*>(&e)) return "limit";
     if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
+        if (http->status() == 404 && dynamic_cast<const StreamedProviderRefusal*>(&e)) return "model_missing";
         if (http->status() == 0) return "model_unreachable";
         if (http->status() == 401 || http->status() == 403) return "auth";
         if (http->status() == 402 || http->status() == 412 || http->status() == 429) return "limit";
@@ -1450,6 +1455,18 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Silence from a hosted model means it is stuck; a local one can be reading a long prompt.
     const bool hosted = runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty() || !resolveCloudProvider(cfg).empty();
     const int silenceSec = cfg.streaming && hosted ? hostedSilenceSec() : 0;
+
+    // A new NPU chat can take a long time to read its first prompt. Report it here,
+    // after indexing, waiting for other agents and loading the model have all finished.
+    if (turnStep_ == 1 && chatCall_ && sideCallTimeoutSec_ == 0 && allowTools &&
+        npuTurnLock_ && npuTurnLock_->held()) {
+        bool newChat;
+        {
+            std::lock_guard<std::mutex> lock(configMutex_);
+            newChat = conversationHistory_.empty();
+        }
+        if (newChat) console_->printToolProgress("reading", "Reading the prompt on the NPU");
+    }
 
     // ---- Streaming path ----
     if (cfg.streaming) {
@@ -5063,11 +5080,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             loopWarned = false;
         }
     };
-    // Reads that worked since the last call that may have changed something, keyed by name and
-    // arguments (keys sorted), with how often an identical call was refused since.
-    std::map<std::string, int> readsSeen;
+    struct SeenRead {
+        size_t resultIndex;
+        bool restored = false;
+        bool warned = false;
+    };
+    std::map<std::string, SeenRead> readsSeen;
     std::string lastCwd;  // a read-only `cd` changes what the next read sees
-    auto readKey = [&](const std::string& name, const json& args) -> std::string {
+    enum class ReadAction { Run, Reuse, Stop };
+    auto checkRead = [&](const std::string& name, const json& args) -> std::pair<std::string, ReadAction> {
         std::string named = name;
         const ToolInfo* tool = tools_.findTool(name);
         if (!tool) {
@@ -5076,8 +5097,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 tool = tools_.findTool(named);
             }
         }
-        if (!repeatableRead(tool, named, args)) return "";
-        return named + '\n' + args.dump(-1, ' ', false, json::error_handler_t::replace);
+        if (!repeatableRead(tool, named, args)) return {"", ReadAction::Run};
+        std::string key = named + '\n' + args.dump(-1, ' ', false, json::error_handler_t::replace);
+        if (auto seen = readsSeen.find(key); seen != readsSeen.end()) {
+            // A retrieval stub no longer gives the model the file or page it needs.
+            if ((named == "file_read" || named == "read_tool_output") &&
+                evictedOriginals.count(messages.at(seen->second.resultIndex).content)) {
+                // One restoration per key. A longer cycle can keep evicting its own results.
+                if (seen->second.restored) return {"", ReadAction::Stop};
+            } else {
+                if (seen->second.warned) return {"", ReadAction::Stop};
+                seen->second.warned = true;
+                return {"", ReadAction::Reuse};
+            }
+        }
+        return {std::move(key), ReadAction::Run};
     };
     auto noteCallRan = [&](const std::string& key, const json& result, bool failed) {
         std::string cwd;
@@ -5087,7 +5121,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const bool moved = !cwd.empty() && !lastCwd.empty() && cwd != lastCwd;
         if (!cwd.empty()) lastCwd = cwd;
         if (key.empty() || moved) readsSeen.clear();
-        if (!key.empty() && !failed) readsSeen.emplace(key, 0);
+        if (key.empty()) return;
+        if (failed) {
+            readsSeen.erase(key);
+            return;
+        }
+        // Both protocols append this result next. Call IDs can be reused or absent.
+        const bool restored = readsSeen.count(key) != 0;
+        readsSeen.insert_or_assign(key, SeenRead{messages.size(), restored});
     };
     std::string cutOffReport;   // how the server reported that cut-off, when not as "length"
     std::string endedBy;        // budget | limit | empty: the kind of reply that ended the turn
@@ -5287,9 +5328,17 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     int lastBudget = cfg.reasoningBudget;  // the reasoning budget of the last request
     std::string llmError;       // the model call failure that ended the loop
     std::string llmErrorKind;   // its errorKindOf, "" when none applies
+    int providerStatus = 0;
     bool atReplyLimit = false;  // that failure was the reply limit, not the server
     // The failure is already a sentence for the user: no such model, or the provider refused it.
     bool saidPlainly = false;
+    const auto classifyLlmFailure = [&](const std::exception& e) {
+        llmErrorKind = errorKindOf(e);
+        const auto* refusal = dynamic_cast<const StreamedProviderRefusal*>(&e);
+        providerStatus = refusal ? refusal->status() : 0;
+        atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
+        saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e);
+    };
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
     bool connectionLost = false;  // no reply arrived: the connection to the model broke
     // Why a model call failed, for the user: the limit is the model's doing, not an "LLM error".
@@ -5814,9 +5863,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                            : std::string(e.what());
             const bool cut = replyBrokeOff(e);
             if (!droppedBy.empty() && cfg.debug) std::cerr << "[LLM] " << llmError << std::endl;
-            llmErrorKind = errorKindOf(e);
-            atReplyLimit = limit != nullptr;
-            saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e);
+            classifyLlmFailure(e);
             if (stepLogger_) {
                 stepLogger_({{"kind", "llm_error"},
                              {"step", stepsTaken},
@@ -6020,9 +6067,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // A reworded description is still the same call to the loop guard.
                 const json sameCall = tools_.callIdentity(tc.name, toolArgs);
 
-                const std::string key = readKey(tc.name, toolArgs);
-                if (auto seen = readsSeen.find(key); !key.empty() && seen != readsSeen.end()) {
-                    if (++seen->second > 1) {
+                const auto [key, action] = checkRead(tc.name, toolArgs);
+                if (action != ReadAction::Run) {
+                    if (action == ReadAction::Stop) {
                         console_->printWarning("The model kept repeating the same read. Stopping.");
                         loopDetected = true;
                         stopReason = "loop";
@@ -6353,9 +6400,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             malformedStreak = 0;
             const json sameCall = tools_.callIdentity(toolName, toolArgs);
 
-            const std::string key = readKey(toolName, toolArgs);
-            if (auto seen = readsSeen.find(key); !key.empty() && seen != readsSeen.end()) {
-                if (++seen->second > 1) {
+            const auto [key, action] = checkRead(toolName, toolArgs);
+            if (action != ReadAction::Run) {
+                if (action == ReadAction::Stop) {
                     console_->printWarning("The model kept repeating the same read. Stopping.");
                     stopReason = "loop";
                     break;
@@ -6529,7 +6576,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     halt(true);
                 } else {
                     const bool cut = replyBrokeOff(e);
-                    if (cut) cutReply(e);
+                    if (cut) {
+                        cutReply(e);
+                    } else if (answerBeforeCheck.empty() && dynamic_cast<const StreamedProviderRefusal*>(&e)) {
+                        // No answer to keep: the provider refused the closing request itself.
+                        llmError = e.what();
+                        classifyLlmFailure(e);
+                        stopReason = "error";
+                    }
                     console_->printError(cut ? finalAnswer
                                              : "Closing answer failed: " + (droppedBy.empty() ? std::string(e.what()) : droppedBy));
                 }
@@ -6800,6 +6854,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     if (!stopReason.empty()) result["stop_reason"] = stopReason == "cap" ? "step_limit" : stopReason;
     if (failed && atReplyLimit) result["stop_reason"] = "reply_limit";
     if (failed && !llmErrorKind.empty()) result["error_kind"] = llmErrorKind;
+    if (failed && providerStatus) result["provider_error"] = {{"status_code", providerStatus}, {"model", cfg.modelId}};
     if (failed && replyCut.is_object()) result["reply_cut"] = replyCut;
     if (budgetStopped) result["stop_reason"] = RunBudget::reason(budgetStop);
     json toolCallLog = json::array();

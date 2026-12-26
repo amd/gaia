@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <csignal>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -159,6 +160,35 @@ TEST(PdfTextTest, AReaderThatCannotStartIsNotCalledACrash) {
     EXPECT_NE(why.find("couldn't be started"), std::string::npos) << why;
     EXPECT_EQ(why.find("crashed"), std::string::npos) << why;
 }
+
+#ifndef _WIN32
+TEST(PdfTextTest, AReaderTheShellCannotRunIsNotADamagedDocument) {
+    gaia::ProcessResult result;
+    result.exitCode = 126;
+    result.stderr_output = "permission denied at /private/file";
+    const auto error = pdfReaderError("pdftotext", result, "/opt/tools/pdftotext");
+    for (const auto* part : {"/opt/tools/pdftotext", "couldn't be started", "Update or remove"})
+        EXPECT_NE(error.find(part), std::string::npos) << error;
+    for (const auto* part : {"crashed", "damaged", "new copy", "/private/file"})
+        EXPECT_EQ(error.find(part), std::string::npos) << error;
+    EXPECT_EQ(pdfReaderError("the macOS PDF reader", result).find("remove"), std::string::npos);
+}
+
+TEST(PdfTextTest, AnExternalStopDoesNotImplyTheReaderCrashed) {
+    for (int sig : {SIGKILL, SIGTERM, SIGINT, SIGHUP}) {
+        for (bool viaShell : {false, true}) {
+            gaia::ProcessResult result;
+            result.exitCode = viaShell ? 128 + sig : -1;
+            result.signal = viaShell ? 0 : sig;
+            const auto error = pdfReaderError("pdftotext", result, "/opt/tools/pdftotext");
+            EXPECT_NE(error.find("was stopped (signal " + std::to_string(sig)), std::string::npos) << error;
+            EXPECT_NE(error.find("split the PDF"), std::string::npos) << error;
+            for (const auto* part : {"crashed", "damaged", "remove", "new copy"})
+                EXPECT_EQ(error.find(part), std::string::npos) << error;
+        }
+    }
+}
+#endif
 
 TEST(PdfTextTest, APasswordAfterLongSyntaxWarningsStillWins) {
     gaia::ProcessResult result;
