@@ -178,7 +178,7 @@ class PaneUnreachable(BrowserError):
     def __init__(self, detail: str) -> None:
         super().__init__(
             f"The browser pane in GAIA desktop is not responding: {detail}\n"
-            "  Restart GAIA desktop, then try again. Its log is "
+            "  Ask the user to restart GAIA desktop. Its log is "
             "~/.gaia/electron-main.log."
         )
 

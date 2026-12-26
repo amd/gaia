@@ -1301,7 +1301,9 @@ class _Shop:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
-                self.wfile.write(SHOP.encode() if self.path == "/" else b"ok")
+                self.wfile.write(
+                    SHOP.encode() if self.path[:2] in ("/", "/?") else b"ok"
+                )
 
             def log_message(self, *_args):
                 pass
@@ -1318,11 +1320,16 @@ class _Shop:
 SHOP = """<!doctype html><title>Shop</title><body><script>
 const order = () => { const x = new XMLHttpRequest(); x.open("GET", "/order", false); x.send(); };
 const stall = (ms) => { const end = Date.now() + ms; while (Date.now() < end); };
+const freeze = new URLSearchParams(location.search).get("freeze");
+if (freeze) addEventListener(freeze, () => stall(2500), { capture: true, once: true });
 </script>
 <button onclick="order()">Order</button>
 <button onclick="order(); location.href = 'http://10.0.0.1/secret'">Leave</button>
 <button onclick="order(); stall(6000)">Stall</button>
 <input aria-label="Name" onkeydown="if (event.key === 'Enter') order()">
+<input aria-label="Code" oninput="order()">
+<select aria-label="Size" onchange="order()"><option>Small<option>Large</select>
+<input aria-label="Locked" disabled>
 </body>"""
 
 
@@ -1398,3 +1405,49 @@ def test_a_covered_button_was_not_clicked(shop, shopper):
         shopper.click(ref)
     assert not isinstance(failed.value, StepDone)
     assert shop.orders == 0
+
+
+@pytest.mark.parametrize("limit", ["the step's", "GAIA's"])
+@pytest.mark.parametrize(
+    "event,name,text,orders",
+    [
+        ("mousedown", "Order", None, 1),
+        ("mouseup", "Order", None, 1),
+        ("click", "Order", None, 1),
+        ("input", "Code", "SAVE10", 1),
+        ("change", "Size", "Large", 1),
+        ("input", "Name", "Ada", 0),
+        ("keydown", "Name", "Ada", 1),
+        ("keyup", "Name", "Ada", 1),
+    ],
+)
+def test_what_is_said_of_a_step_is_what_a_frozen_page_got(
+    shop, shopper, event, name, text, orders, limit
+):
+    ref = _ref(shopper.goto(f"{shop.url}?freeze={event}"), name)
+    if limit == "GAIA's":
+        shopper._op_timeout_s = 1.0
+    else:
+        shopper._nav_timeout_ms = 1000
+    said = None
+    try:
+        if text is None:
+            shopper.click(ref)
+        else:
+            shopper.type_text(ref, text, press_enter=name == "Name")
+    except StepDone as e:
+        said = e
+    time.sleep(3)
+    if said is None:
+        orders = 1
+    elif not orders:
+        assert said.missing or isinstance(said, StepUnanswered)
+    assert shop.orders == orders
+
+
+def test_a_locked_field_was_not_typed_into(shop, shopper):
+    ref = _ref(shopper.goto(shop.url), "Locked")
+    shopper._nav_timeout_ms = 1000
+    with pytest.raises(BrowserError) as failed:
+        shopper.type_text(ref, "Ada")
+    assert not isinstance(failed.value, (StepDone, StepUnanswered))

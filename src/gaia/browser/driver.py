@@ -36,6 +36,7 @@ from gaia.browser.errors import (
     NavigationFailed,
     NavigationGuardFailed,
     StepDone,
+    StepOutcome,
     StepUnanswered,
 )
 from gaia.browser.snapshot import (
@@ -96,6 +97,9 @@ NO_SPECULATIVE_LOADS = {
 
 #: In Playwright's error for a click once the mouse press was on its way to the page.
 CLICK_SENT = "performing click action"
+
+_CHOSEN_JS = "el => el.selectedOptions[0]?.label"
+_TYPED_JS = "el => el.value ?? el.innerText"
 
 _SHUTDOWN = object()
 
@@ -414,7 +418,7 @@ class PlaywrightDriver:
         step = _Step()
         try:
             return self._submit(lambda: fn(step), waiting=step)
-        except StepDone:
+        except StepOutcome:
             raise
         except Exception as e:  # noqa: BLE001 — re-raised, or named in the result
             if not step.did:
@@ -521,6 +525,7 @@ class PlaywrightDriver:
                     ref, "type into", "Use browser_login to sign in by hand."
                 )
             typed = False
+            before = target.evaluate(_CHOSEN_JS if tag == "select" else _TYPED_JS)
             try:
                 if tag == "select":
                     step.sending(f"Chose the option in {ref}.")
@@ -550,6 +555,20 @@ class PlaywrightDriver:
                         self._page.keyboard.press("Enter")
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
                 if typed or self._page.is_closed():
+                    raise
+                # Playwright also times out on a page that is busy with the text it just got.
+                try:
+                    now = target.evaluate(
+                        _CHOSEN_JS if tag == "select" else _TYPED_JS,
+                        timeout=self._nav_timeout_ms,
+                    )
+                except Exception as lost:  # noqa: BLE001 — named in the result
+                    raise StepUnanswered(f"In detail: {_first_line(lost)}.") from e
+                if now != before:
+                    if press_enter and tag != "select":
+                        step.sending(
+                            f"Typed into {ref}, but Enter was not pressed.", whole=False
+                        )
                     raise
                 step.not_sent()
                 action = "select an option in" if tag == "select" else "type into"

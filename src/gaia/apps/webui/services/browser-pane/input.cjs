@@ -435,16 +435,18 @@ const windowHiddenError = () =>
 
 async function clickAt(ctx, { x, y }, did, whole) {
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-  markSent(ctx, did, whole);
+  markSent(ctx, "The mouse button was pressed but not released, so the click may not have counted.", false);
   await ctx.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
+  markSent(ctx, did, whole);
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
 }
 
-async function pressKey(ctx, name, did = `${name} was pressed.`) {
+async function pressKey(ctx, name, did = `${name} was pressed.`, before = "") {
   const def = keyFor(name);
-  markSent(ctx, did);
+  markSent(ctx, `${before}${name} was pressed but not released, so it may not have counted.`, false);
   const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode };
   await ctx.send("Input.dispatchKeyEvent", def.text ? { type: "keyDown", ...base, text: def.text, unmodifiedText: def.text } : { type: "rawKeyDown", ...base });
+  markSent(ctx, did);
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
@@ -454,9 +456,10 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
     if (ctx.cursor) {
       await ctx.cursor.moveTo(at.x, at.y, { label });
     }
-    markSent(ctx, "The option was chosen.");
+    markSent(ctx, "The option was chosen, but the page had not finished taking it in.", false);
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
     if (!res || res.fail) markSent(ctx, "", false);
+    else markSent(ctx, "The option was chosen.");
     if (res && res.fail === "option") {
       throw new BridgeError("not_actionable", `That dropdown has no option "${text}". Its options: ${res.options.join(", ")}.`);
     }
@@ -477,12 +480,12 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
   await ctx.exec(frame, call(SELECT_TEXT_JS, selector));
   const typed = text ? "The text was typed" : "The field was emptied";
   if (text) {
-    markSent(ctx, `${typed}.`);
+    markSent(ctx, pressEnter ? `${typed}, but Enter was not pressed.` : `${typed}.`, !pressEnter);
     await ctx.send("Input.insertText", { text });
   } else await pressKey(ctx, "Backspace", `${typed}.`);
   if (pressEnter) {
     markSent(ctx, `${typed}, but Enter was not pressed.`, false);
-    await pressKey(ctx, "Enter", `${typed} and Enter was pressed.`);
+    await pressKey(ctx, "Enter", `${typed} and Enter was pressed.`, `${typed}. `);
   }
 }
 

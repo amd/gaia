@@ -934,7 +934,7 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
         try {
             out = takeSnapshot("Observing page...");
         } catch (const BridgeHttpError& e) {
-            approvalNeeded = approvalNeeded || e.code() == "off_scope";
+            approvalNeeded = approvalNeeded || e.code() == "off_scope" || e.code() == "blocked_navigation";
             if (e.code() != "off_scope") {
                 next += std::string(" GAIA could not read the page afterwards: ") + e.what();
             } else if (next.find(" The page is now on ") == std::string::npos) {

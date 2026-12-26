@@ -395,6 +395,91 @@ describe("a step the page already got never comes back as a failure", () => {
     expect(host.activeTabId).not.toBe(tab.state.id);
   });
 
+  // Every step, at every point it can break, in each way it can break. The gaiacpp and Python clients read the same table.
+  describe.each(fixture("step_outcomes.json").map((row) => [`${row.step}, broken at ${row.breaks_at}`, row]))("%s", (_name, row) => {
+    const STEPS = {
+      click: [CLICK],
+      type: [{ kind: "fill", text: "Ada", pressEnter: false }, { tag: "input", type: "text" }],
+      "type and press Enter": [TEXT, { tag: "input", type: "text" }],
+      "choose an option": [{ kind: "fill", text: "Pro", pressEnter: false }, { tag: "select" }],
+      "press a key": [{ kind: "press", key: "Enter" }, { tag: "input", type: "text" }],
+      upload: [{ kind: "upload", files: [__filename] }],
+      scroll: [{ kind: "scroll", deltaY: 300 }],
+    };
+    const [action, looks = {}] = STEPS[row.step];
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    // Waiting for the page to settle has its own time limit, so there it can only break.
+    test.each(row.breaks_at === "settle" ? ["breaks"] : ["freezes", "breaks", "shows a box"])("the page %s", async (how) => {
+      const { host, tab, wc, cdp } = makeHost();
+      const breakNow = () => {
+        if (how === "breaks") return Promise.reject(new Error("detached"));
+        if (how === "shows a box") {
+          host.openDialog(tab, { type: "confirm", message: "Sure?", defaultText: "", url: "http://127.0.0.1:5000/form.html" }, () => {});
+        }
+        return hang();
+      };
+      const at = (point, then) => (point === row.breaks_at ? breakNow() : Promise.resolve(then));
+      wc.mainFrame.focused = true;
+      wc.focusedFrame = wc.mainFrame;
+      wc.mainFrame.executeJavaScript.mockImplementation((code) => {
+        if (code.includes("isFile")) return Promise.resolve({ found: true, isFile: false });
+        if (code.includes("scrollIntoView")) return Promise.resolve({ ...POINT, ...looks });
+        if (code.includes("options")) return at("choosing", { chosen: "Pro" });
+        return Promise.resolve(true);
+      });
+      let openPicker = () => {};
+      cdp.onPageEvent = (_method, fn) => { openPicker = fn; return () => {}; };
+      const sent = [];
+      cdp.send.mockImplementation((method, p) => {
+        const point = (p && p.type) || method.split(".")[1];
+        if (method.startsWith("Input.") || point === "setFileInputFiles") sent.push(point);
+        if (method === "Page.getFrameTree") return Promise.resolve({ frameTree: { frame: { id: "f", securityOrigin: "http://127.0.0.1:5000", url: "http://127.0.0.1:5000/form.html" } } });
+        if (point === "mouseReleased" && action.kind === "upload") {
+          if (row.breaks_at === "file picker") return Promise.resolve(how === "breaks" ? openPicker({ mode: "selectSingle" }) : how === "freezes" ? {} : void breakNow());
+          openPicker({ mode: "selectSingle", backendNodeId: 7, frameId: "f" });
+        }
+        return at(point, {});
+      });
+      if (row.breaks_at === "settle") host.settle = breakNow;
+
+      const acting = host.agentAct("chat-1", null, action, action.kind === "scroll" ? null : TARGET, APP).then((reply) => ({ reply }), (error) => ({ error }));
+      await jest.advanceTimersByTimeAsync(30000);
+      const { reply, error } = await acting;
+
+      const got = sent.length;
+      if (row.sent === "nothing") expect(error).toBeInstanceOf(Error);
+      else {
+        expect(error).toBeUndefined();
+        expect(reply.did).toBe(row.did);
+        if (how === "shows a box") expect(reply.dialog).toMatchObject({ message: "Sure?" });
+        else expect(reply.after).toHaveLength(1);
+      }
+      await jest.advanceTimersByTimeAsync(30000);
+      expect(sent).toHaveLength(got);
+    });
+  });
+
+  test("an upload that fails after its click says why", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, tab, wc, cdp } = makeHost();
+      cdp.onPageEvent = jest.fn(() => () => {});
+      wc.mainFrame.executeJavaScript.mockImplementation((code) =>
+        Promise.resolve(code.includes("scrollIntoView") ? POINT : code.includes("isFile") ? { found: true, isFile: false } : true)
+      );
+      const acting = host.agentAct("chat-1", null, { kind: "upload", files: [__filename] }, TARGET, APP);
+      await jest.advanceTimersByTimeAsync(20000);
+      const reply = await acting;
+      expect(reply).toMatchObject({ tabId: tab.state.id, did: "The upload button was clicked, but no file was attached." });
+      expect(reply.after).toEqual([expect.stringMatching(/did not open a file picker/)]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("a page that never answers: the rest of the step is not sent later", async () => {
     jest.useFakeTimers();
     try {
@@ -415,8 +500,8 @@ describe("a step the page already got never comes back as a failure", () => {
   });
 
   test.each([
-    ["Input.insertText", undefined, undefined],
-    ["Input.dispatchKeyEvent", "keyDown", undefined],
+    ["Input.insertText", undefined, "The text was typed, but Enter was not pressed."],
+    ["Input.dispatchKeyEvent", "keyUp", undefined],
   ])("typing that breaks at %s says what the page got", async (method, type, did) => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, { ...POINT, tag: "input", type: "text" });

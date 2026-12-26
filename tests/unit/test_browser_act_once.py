@@ -58,7 +58,10 @@ def test_trouble_after_a_step_says_the_step_was_done(
     out = tool(agent, name)(**args)
     assert bridge.ops().count("act") == 1
     assert says in out
-    assert "again" in out
+    assert (
+        "Don't do it again" in out or "don't do it again" in out or "Don't start" in out
+    )
+    assert "try again" not in out
     assert "Nothing was done" not in out
 
 
@@ -93,3 +96,36 @@ def test_answering_a_box_counts_even_if_the_page_cannot_be_read(
 def test_a_step_the_page_never_got_is_still_a_failure(agent, bridge):  # noqa: F811
     bridge.replies["act"] = _error("not_actionable")
     assert "Nothing was done" in tool(agent, "browser_click")(ref="g1e2")
+
+
+TABLE_STEPS = {
+    "click": ("browser_click", {"ref": "g1e2"}),
+    "type": ("browser_type", {"ref": "g1e1", "text": "Ada"}),
+    "type and press Enter": (
+        "browser_type",
+        {"ref": "g1e1", "text": "Ada", "press_enter": True},
+    ),
+    "choose an option": ("browser_type", {"ref": "g1e1", "text": "Pro"}),
+    "press a key": ("browser_press", {"key": "Enter"}),
+}
+
+
+@pytest.mark.parametrize(
+    "row",
+    [r for r in fixture("step_outcomes.json") if r["step"] in TABLE_STEPS],
+    ids=lambda r: f"{r['step']} at {r['breaks_at']}",
+)
+def test_what_the_page_got_is_what_the_model_hears(agent, bridge, row):  # noqa: F811
+    """The same table the pane's own tests and gaiacpp run."""
+    busy = {"after": ["The page was still busy when GAIA stopped waiting for it."]}
+    did = {"did": row["did"]} if "did" in row else {}
+    nothing = row["sent"] == "nothing"
+    bridge.replies["act"] = (
+        _error("not_actionable") if nothing else {**fixture("act.json"), **busy, **did}
+    )
+    name, args = TABLE_STEPS[row["step"]]
+    out = tool(agent, name)(**args)
+    assert bridge.ops().count("act") == 1
+    assert ("The step is done; don't do it again." in out) == (row["sent"] == "all")
+    assert ("Only part of the step was done." in out) == (row["sent"] == "part")
+    assert row.get("did", "") in out

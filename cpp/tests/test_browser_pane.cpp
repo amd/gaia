@@ -3770,6 +3770,9 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
          {}, false, "tried to go to", true},
         {"page moved while read", none, {"off_scope", "The page is on https://shop.example, which this call was not approved to read."},
          false, "a site the user hasn't approved", false},
+        {"page left while read", none,
+         {"blocked_navigation", "Stopped the page from going to https://shop.example; https://shop.example was not approved."},
+         false, "https://shop.example was not approved", false},
         {"tab closed", none, {"no_such_tab", "That tab is gone."}, false, "That tab is gone.", false},
         {"element gone", none, {"element_not_found", "Gone."}, false, "Gone.", false},
         {"page too slow", none, {"timeout", "Took too long."}, false, "Took too long.", false},
@@ -3802,12 +3805,51 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
             EXPECT_EQ(res.value("status", ""), "ok") << res.dump();
             EXPECT_TRUE(res.value("acted", false)) << res.dump();
             EXPECT_EQ(res.value("page_read", true), t.pageRead) << res.dump();
+            const bool leaves = t.reply.contains("blockedUrl") || t.readError.first == "off_scope" || t.readError.first == "blocked_navigation";
+            EXPECT_EQ(res.value("approval_needed", false), leaves) << res.dump();
             const std::string message = res.value("message", "");
             EXPECT_NE(message.find(t.says), std::string::npos) << message;
             EXPECT_NE(message.find("again"), std::string::npos) << message;
             EXPECT_EQ(message.find("Nothing was done"), std::string::npos) << message;
         }
     }
+}
+
+// The same table the browser pane's own tests and the Python client run.
+TEST(BrowserPaneActOnceTest, WhatThePageGotIsWhatTheModelHears) {
+    std::ifstream in(fs::path(GAIA_TEST_FIXTURES_DIR) / "browser_pane" / "bridge" / "step_outcomes.json");
+    const auto rows = gaia::json::parse(in);
+    const std::map<std::string, std::pair<std::string, gaia::json>> steps = {
+        {"click", {"browser_click", {{"ref", "g1e3"}}}},
+        {"type", {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}}}},
+        {"type and press Enter", {"browser_type", {{"ref", "g1e3"}, {"text", "Ada"}, {"press_enter", true}}}},
+        {"choose an option", {"browser_type", {{"ref", "g1e3"}, {"text", "Pro"}}}},
+        {"scroll", {"browser_scroll", gaia::json::object()}},
+    };
+    RefusalRig rig;
+    int ran = 0;
+    for (const auto& row : rows) {
+        const auto step = steps.find(row.value("step", ""));
+        if (step == steps.end()) continue;  // no such tool here, or it needs a file on disk
+        SCOPED_TRACE(row.dump());
+        ++ran;
+        rig.actError.clear();
+        rig.actReply = gaia::json::object();
+        rig.acts = 0;
+        rig.tabUrl = "https://example.com/row" + std::to_string(ran);
+        ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+        const std::string sent = row.value("sent", "");
+        if (sent == "nothing") rig.actError = "internal";
+        else rig.actReply = {{"after", {"The page was still busy when GAIA stopped waiting for it."}}};
+        if (sent == "part") rig.actReply["did"] = row["did"];
+        const auto res = rig.run(step->second.first, step->second.second);
+        const std::string message = res.value("message", "");
+        EXPECT_EQ(res.value("status", ""), sent == "nothing" ? "error" : "ok") << res.dump();
+        EXPECT_EQ(message.find("This step is done; don't do it again.") != std::string::npos, sent == "all") << res.dump();
+        EXPECT_EQ(message.find("Only part of this step was done.") != std::string::npos, sent == "part") << res.dump();
+        if (sent == "part") EXPECT_NE(message.find(row.value("did", "")), std::string::npos) << res.dump();
+    }
+    EXPECT_GT(ran, 12);
 }
 
 TEST(BrowserPaneActOnceTest, ABatchStopsAtAStepThatWasDoneAndSaysSo) {

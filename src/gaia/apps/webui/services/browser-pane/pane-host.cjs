@@ -1933,8 +1933,10 @@ class PaneHost {
           // The page waits on the box, so the rest of this action must never land after it is answered.
           // Keep tab.dispatching true through settle() so delayed CDP input-event echoes from heavy
           // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
-          if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
-          else {
+          if (done.dialog) {
+            stop.reason = STOPPED_FOR_DIALOG;
+            if (!sent.did) throw this.dialogError(done.dialog);
+          } else {
             await this.settle(wc);
             if (tab.cursor && tab.state.control === "shared") {
               tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
@@ -2001,6 +2003,7 @@ class PaneHost {
     else if (crashed) after.push("The page stopped working; it needs a reload.");
     else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read.`);
     else if (trouble && trouble.code === "timeout") after.push("The page was still busy when GAIA stopped waiting for it.");
+    else if (trouble instanceof BridgeError && !["blocked_navigation", "dialog_open"].includes(trouble.code)) after.push(trouble.message);
     else if (trouble) after.push("GAIA could not check the page afterwards.");
     const reply = { tabId: tab.state.id, url: readable ? url : originOf(url) || "", title: readable && !gone ? wc.getTitle() : "" };
     if (after.length) reply.after = after;
