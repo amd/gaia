@@ -2479,12 +2479,19 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     if (isUndoStore(file)) throw std::runtime_error("GAIA's undo copies are never indexed.");
     std::vector<DocumentChunk> fresh;
-    std::string extracted;
+    Extract extracted{};
+    // Other readers number chapters or slides, which are not PDF page numbers.
+    const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
     std::vector<int> withoutText;
     for (const auto& [page, text] : extractPages(file, &withoutText)) {
         if (retainText_) {
-            if (!extracted.empty()) extracted += "\n\n";
-            extracted += text;
+            if (!extracted.text.empty()) extracted.text += "\n\n";
+            extracted.text += text;
+            if (trackPages && page > 0) {
+                const auto last = text.find_last_not_of(" \t\r\n\f\v");
+                if (last != std::string::npos)
+                    extracted.pageEnds.emplace_back(page, extracted.text.size() - text.size() + last + 1);
+            }
         }
         auto pieces = splitTextIntoChunks(text, chunking_);
         // A row cut off from its column names can't be found by them.
@@ -2550,7 +2557,10 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     if (!fresh.empty()) {
         lastUsed_[file] = ++accessOrder_;
         if (!withoutText.empty()) pagesWithoutText_[file] = std::move(withoutText);
-        if (retainText_) extracts_[file] = {++nextRevision_, std::move(extracted)};
+        if (retainText_) {
+            extracted.revision = ++nextRevision_;
+            extracts_[file] = std::move(extracted);
+        }
     }
     return fresh.size();
 }
@@ -2559,7 +2569,7 @@ uint64_t DocumentIndex::exportRevision(const std::string& file) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = extracts_.find(file);
     if (it == extracts_.end()) throw std::invalid_argument("Use an exact path from list_indexed_documents");
-    return it->second.first;
+    return it->second.revision;
 }
 
 std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const {
@@ -2572,11 +2582,31 @@ std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const 
 std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = extracts_.find(file);
-    if (it == extracts_.end() || it->second.first != revision) {
+    if (it == extracts_.end() || it->second.revision != revision) {
         throw std::invalid_argument("The indexed document changed or was detached. Request a new export.");
     }
     lastUsed_.at(file) = ++accessOrder_;
-    return it->second.second;
+    return it->second.text;
+}
+
+DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file, uint64_t revision,
+                                                         size_t bytes) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = extracts_.find(file);
+    if (it == extracts_.end() || it->second.revision != revision) {
+        throw std::invalid_argument("The indexed document changed or was detached. Request a new summary.");
+    }
+    std::vector<int> covered, partial, missing;
+    size_t previous = 0;
+    for (const auto& [page, end] : it->second.pageEnds) {
+        if (end <= bytes) covered.push_back(page);
+        else if (previous < bytes) partial.push_back(page);
+        else missing.push_back(page);
+        previous = end;
+    }
+    const auto blank = pagesWithoutText_.find(file);
+    return {pageRanges(covered), pageRanges(partial), pageRanges(missing),
+            blank == pagesWithoutText_.end() ? "" : pageRanges(blank->second)};
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
