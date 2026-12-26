@@ -440,7 +440,29 @@ Show the user the run URL, the **release PR number** (`#$RELEASE_PR`), and the *
 | `release` branch, post-release notes check (`claude.yml` `release-notes`) | run | skipped |
 | Release notes | `docs/releases/v<version>.mdx` | the same file — no RC-specific notes |
 
-`version.py` stays `<version>`; the pipeline stamps the RC suffix from the tag (`util/release_tag.py`), so the final can be tagged on the RC's commit with no further version bump. Every tag, RC or final, carries the terminal's `.pkg` (arm64 + x64) and `.deb`/`.rpm` with `gaia-installers-SHA256SUMS.txt` — for an RC named `gaia-X.Y.Z-rc.N-darwin-<arch>.pkg`, `gaia_X.Y.Z-rc.N_amd64.deb` and `gaia-X.Y.Z-rc.N.x86_64.rpm`: `publish.yml`'s `tui-installers` builds them (around the RC's own flagship, or for a final the one the lock pins), a final's `approve-publish` and an RC's `github-release` refuse to go on unless every leg installed cleanly, and `github-release-installers` attaches them. Inside, an RC's `.deb`/`.rpm` say `X.Y.Z~rc.N`, so the final upgrades over them (`installer/tui/linux/README.md`). Every tag also carries the one-step Windows setup (`gaia-<npm version>-win-x64-setup.exe`, built by `publish.yml`'s `windows-setup` around that run's own desktop app build — never published to R2), the desktop app installers, the raw terminal binaries, and the wheel/sdist. A failed setup turns the run red via `windows-setup-missing`: a final publishes nothing until it passes, and an RC ships without it and says so in its notes. A missing `.pkg`/`.deb`/`.rpm` blocks an RC too, unless its tag asked for `[allow missing installers]` (step 3). The Intel Mac (darwin-x64) files are the exception, RC or final: their builds (`rc-flagship-intel`, `tui-installers-intel`, 30-minute freeze timeouts) run beside the release, nothing that publishes waits for them, and `github-release-intel` attaches the `.pkg`, core and RC agent with their checksums once they land, or adds a note to the release saying they are not attached (the run then goes red; `gh run rerun <run-id> --failed` retries only them). `release-assets-complete` then reads the published release and fails the run, naming each file, if a promised installer is not on it (`util/check_release_assets.py`). `release_components.yml` no longer attaches anything on a tag, so a green publish run is what proves a complete release. None of the installer jobs takes an environment, so a final's installers never wait on `release_components.yml`'s `agent-publish` approval.
+`version.py` stays `<version>`. The pipeline stamps the RC suffix from the tag
+(`util/release_tag.py`), so the final can use the same commit.
+
+- **Terminal installers.** For an RC, `tui-installers` builds
+  `gaia-X.Y.Z-rc.N-darwin-arm64.pkg`, `gaia_X.Y.Z-rc.N_amd64.deb` and
+  `gaia-X.Y.Z-rc.N.x86_64.rpm`. The Linux packages use `X.Y.Z~rc.N` internally
+  so the final upgrades them (`installer/tui/linux/README.md`). The packages
+  must pass their install tests and `tui-installers-complete` must find each
+  file before `github-release` adds the desktop installers and full notes.
+  `github-release-installers` then attaches the terminal packages and
+  `gaia-installers-SHA256SUMS.txt`. For a final, `approve-publish`
+  requires packages for each platform the flagship lock pins except Intel Mac.
+- **Windows setup.** `windows-setup` wraps this run's desktop app in
+  `gaia-<npm version>-win-x64-setup.exe`. A failed setup turns the run red via
+  `windows-setup-missing`. A final waits for it. An RC can attach the other
+  installers and its notes explain the missing setup.
+- **Intel Mac.** The Intel builds run separately for RCs and finals.
+  `github-release-intel` attaches the core, the `darwin-x64` package when
+  built and the RC agent with their checksums. If a build fails, the job
+  adds a note to the release and the run fails.
+- **Verification.** `release-assets-complete` checks the published files using
+  `util/check_release_assets.py` and names each missing installer. The installer
+  jobs never wait for the separate `release_components.yml` approval.
 
 ### Steps
 
@@ -458,13 +480,17 @@ Show the user the run URL, the **release PR number** (`#$RELEASE_PR`), and the *
    git push origin v<version>-rc1
    ```
 
-3. **Monitor exactly as in Phase 5, minus the approval:** an RC publishes as soon as its builds pass; `ci-green` only reports CI on an RC (warnings, never a block). Tagging `-rc(N+1)` does not cancel `-rcN`; if `-rcN` is still building, it stops itself right before publishing (red, "superseded by"), so only the newest RC reaches `next`. `redeploy-website` asks the website to rebuild so the RC entry appears (it does the same for a final).
+3. **Monitor both stages as in Phase 5.** An RC needs no approval.
+   `ci-green` reports warnings without blocking it. A newer RC can cancel an
+   older run that has yet to start publishing. A run that already started
+   publishing can finish. `redeploy-website` requests a rebuild for the RC
+   entry.
 
-   **One installer leg lost to infra** (a runner died with no failed step), so `tui-installers-complete` failed and nothing published (an Intel Mac leg no longer can: it attaches after the release): first `gh run rerun <run-id> --failed`. If that is too slow or fails again, tag the next RC with the override in its message:
-   ```bash
-   git tag -a v<version>-rc(N+1) <sha> -m "Release candidate v<version>-rc(N+1) [allow missing installers]"
-   ```
-   `tui-installers-complete` then warns instead of failing, the pre-release notes name each missing installer, and `release-assets-complete` excuses only those files. Re-running the blocked tag cannot pick this up: a run reads `publish.yml` from the tagged commit, and RC tags are never moved. A dispatch on an RC tag whose commit has this override can set `allow_missing_installers` instead. A final never takes the override: it needs every installer.
+   **If an installer runner fails**, choose **Re-run failed jobs** on the
+   same run (`gh run rerun <run-id> --failed`). A failed build, failed smoke
+   test or missing required terminal package blocks the installer step even
+   if the pre-release is already visible. Verify the attachments after the
+   retry. If the code needs a fix, follow step 5.
 
 4. **Personal test pass** on a machine that does not already have the release installed (CLAUDE.md: test from the user's real initial state):
    ```bash
