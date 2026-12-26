@@ -45,6 +45,10 @@ a test reads what the model was told. A rule with no ``tool_calls`` answers
 ``then`` straight away, and ``delay`` seconds pass before each of a rule's
 replies.
 
+With --answer-delay-file FILE it is a server too busy to answer, or hung: every
+request waits the number of seconds in FILE first. It is read on every request, so a
+test can slow the server down once the app is up; no file or an empty one is no wait.
+
 With --catalog it plays a Lemonade on a PC that has downloaded nothing, for the
 first-run setup journey. Only --model ids start downloaded. /pull streams
 Lemonade's progress events, slowly enough for a bar to move, and refuses the
@@ -215,6 +219,7 @@ _api_key = ""
 _api_key_header = ""
 _admin_key = ""
 _script_path: Optional[Path] = None
+_answer_delay_path: Optional[Path] = None
 
 
 def _log(entry: Dict[str, Any]) -> None:
@@ -748,8 +753,15 @@ class Handler(BaseHTTPRequestHandler):
         self._json(401, {"error": {"message": "Invalid or missing API key"}})
         return True
 
+    def _hold(self) -> None:
+        """Wait as long as --answer-delay-file says before answering."""
+        if not _answer_delay_path or not _answer_delay_path.exists():
+            return
+        time.sleep(float(_answer_delay_path.read_text(encoding="utf-8").strip() or 0))
+
     # ── GET ──
     def do_GET(self) -> None:  # noqa: N802 - stdlib name
+        self._hold()
         self._request_body, self._unrecorded = None, True
         path = self._path()
         if self._refused_for_key():
@@ -806,6 +818,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # ── POST ──
     def do_POST(self) -> None:  # noqa: N802 - stdlib name
+        self._hold()
         path = self._path()
         body = self._body()
         self._request_body, self._unrecorded = body, True
@@ -1172,7 +1185,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main(argv: Optional[List[str]] = None) -> int:
     global _log_path, _lemonade_version, _pull_failures_left, _api_key, _script_path
-    global _api_key_header, _admin_key
+    global _api_key_header, _admin_key, _answer_delay_path
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1211,7 +1224,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument(
         "--script", help="JSON rules for chat replies that call tools; see above"
     )
+    ap.add_argument(
+        "--answer-delay-file", help="wait the seconds in this file before each reply"
+    )
     args = ap.parse_args(argv)
+    _answer_delay_path = (
+        Path(args.answer_delay_file) if args.answer_delay_file else None
+    )
     _api_key = args.api_key
     _api_key_header = args.api_key_header
     _admin_key = args.admin_key
