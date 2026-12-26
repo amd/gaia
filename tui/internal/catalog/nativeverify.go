@@ -35,10 +35,8 @@ type NativeIntegrityError struct {
 func (e *NativeIntegrityError) Error() string {
 	return fmt.Sprintf(
 		"%s was not run: %s (download record: %s).\n"+
-			"Fix:        download gaiacpp again in the Agent UI (Settings › Models), "+
-			"or switch to %s with /agent %s (at launch: --agent-program %s)\n"+
-			"look:       %s",
-		e.Binary, e.Reason, e.Record, HarnessLabel(PythonAgentChoice), PythonAgentChoice, PythonAgentBinary, AgentChoiceDocsURL)
+			"Fix:        download gaiacpp again or reinstall GAIA. See %s",
+		e.Binary, e.Reason, e.Record, AgentChoiceDocsURL)
 }
 
 // nativeExecutableName is the exact file name the Agent UI downloads to.

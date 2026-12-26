@@ -6,6 +6,7 @@ package control
 import (
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -54,5 +55,60 @@ func TestJoinTypedRunsJoinsSurrogatePairs(t *testing.T) {
 	msgs := []tea.Msg{half('a'), half(0xD83D), half(0xDE42), half('b')}
 	if got := typed(tea.JoinTypedRuns(msgs)); got != "a🙂b" {
 		t.Errorf("got %q", got)
+	}
+}
+
+func TestConsoleVTKeepsPasteAndImmediateEnterSeparate(t *testing.T) {
+	var vt tea.ConsoleVT
+	input := "x\x1b[200~one\r\ntwo\x1b[201~\r"
+	msgs := tea.JoinTypedRuns(vt.Decode(utf16.Encode([]rune(input)), false))
+	if len(msgs) != 3 || msgs[0].(tea.KeyMsg).String() != "x" ||
+		!msgs[1].(tea.KeyMsg).Paste || string(msgs[1].(tea.KeyMsg).Runes) != "one\r\ntwo" ||
+		msgs[2].(tea.KeyMsg).Type != tea.KeyEnter {
+		t.Fatalf("typing, paste and Enter produced %v", msgs)
+	}
+}
+
+func TestConsoleVTEscapeBeforePaste(t *testing.T) {
+	const text = "before\ufffd\rafter"
+	units := utf16.Encode([]rune("\x1b\x1b[200~" + text + "\x1b[201~"))
+	for split := 0; split <= len(units); split++ {
+		var vt tea.ConsoleVT
+		msgs := vt.Decode(units[:split], split < len(units))
+		msgs = append(msgs, vt.Decode(units[split:], false)...)
+		if len(msgs) != 2 || msgs[0].(tea.KeyMsg).Type != tea.KeyEscape ||
+			!msgs[1].(tea.KeyMsg).Paste || string(msgs[1].(tea.KeyMsg).Runes) != text {
+			t.Errorf("at split %d, expected Esc and a single paste, got %v", split, msgs)
+		}
+	}
+}
+
+func TestConsoleVTKeepsKeysAndMouse(t *testing.T) {
+	var vt tea.ConsoleVT
+	decode := func(text string) []tea.Msg {
+		return tea.JoinTypedRuns(vt.Decode(utf16.Encode([]rune(text)), false))
+	}
+	for input, want := range map[string]string{
+		"\r": "enter", "\x1b": "esc", "\x1b\r": "alt+enter", "\x16": "ctrl+v",
+		"\x1b[A": "up", "\x1b[Z": "shift+tab", "\x08": "ctrl+h", "\x7f": "backspace",
+		"\x1b[3;5~": "ctrl+delete", "\x03": "ctrl+c",
+	} {
+		if got := decode(input); len(got) != 1 || got[0].(tea.KeyMsg).String() != want {
+			t.Errorf("decoded %q as %v, want %q", input, got, want)
+		}
+	}
+	if got := decode("ab\r"); len(got) != 3 || typed(got[:2]) != "ab" || got[2].(tea.KeyMsg).Type != tea.KeyEnter {
+		t.Fatalf("immediate Enter did not follow the typed keys: %v", got)
+	}
+	if got := decode("\x1b[<0;8;"); len(got) != 0 {
+		t.Fatalf("partial mouse sequence produced %v", got)
+	}
+	got := decode("13M")
+	if len(got) != 1 {
+		t.Fatalf("mouse press produced %v", got)
+	}
+	mouse, ok := got[0].(tea.MouseMsg)
+	if !ok || mouse.Button != tea.MouseButtonLeft || mouse.X != 7 || mouse.Y != 12 {
+		t.Fatalf("mouse press moved: %v", got)
 	}
 }

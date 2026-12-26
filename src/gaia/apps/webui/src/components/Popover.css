@@ -14,6 +14,13 @@
     box-shadow: var(--shadow-md);
 }
 
+/* Four permission modes, their explanations and any command restrictions. */
+.permission-mode-popover {
+    width: min(360px, calc(100vw - 32px));
+    min-width: 0;
+    max-height: min(80vh, var(--popover-room, 100vh));
+}
+
 .popover-above { bottom: calc(100% + 6px); }
 .popover-below { top: calc(100% + 6px); }
 .popover-start { inset-inline-start: 0; }

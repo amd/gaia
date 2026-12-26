@@ -21,6 +21,9 @@ inline constexpr int kWaitMaxPollInterval = 60;
 /// One probe is a quick check, not the work.
 inline constexpr int kWaitProbeTimeoutSeconds = 30;
 
+/// A bounded timer that runs no commands and observes the agent's cancellation and turn budget.
+ToolInfo sleepTool(std::function<bool()> cancelled);
+
 /// wait_for_condition, built on `shell` (the agent's bash_execute as registered, so every
 /// approval rule, confinement and grant that covers a shell command covers the probes).
 /// `cancelled` is polled while waiting so Stop ends the wait within a moment.

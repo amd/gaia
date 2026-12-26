@@ -1,21 +1,17 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The dev launch scripts must actually point the TUI at this checkout.
+"""Dev launchers expose the checkout's gaia-agent compatibility wrapper.
 
-The TUI spawns the flagship as a child and resolves ``gaia-agent`` from PATH
-before ``~/.gaia/agents/``. The repo's own install does not create that
-executable — ``setup.py`` ships ``gaia`` and ``gaia-mcp`` only —
-so without a shim on PATH a developer runs the last *installed* build and
-concludes their new tool "doesn't work". PYTHONPATH cannot rescue that: the
-installed agent is a frozen binary and ignores it.
-
-These tests pin the two halves of that contract: the shim exists and launches
-the source agent, and each launch script puts it on PATH.
+The TUI and wrapper run a separate native engine. Set GAIA_GAIACPP_PATH
+to choose a local gaiacpp build while developing.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -32,19 +28,51 @@ class TestAgentShim:
     @pytest.mark.parametrize("name", ["gaia-agent", "gaia-agent.cmd"])
     def test_shim_exists(self, name):
         """One per platform — a POSIX shell has no use for the .cmd and vice versa."""
-        assert (DEV_BIN / name).is_file(), (
-            f"{name} is missing from scripts/dev/bin. Without it the TUI "
-            "silently runs the installed agent instead of this checkout."
-        )
+        assert (DEV_BIN / name).is_file()
 
     @pytest.mark.parametrize("name", ["gaia-agent", "gaia-agent.cmd"])
-    def test_shim_runs_the_source_agent(self, name):
-        """It must invoke the agent's stdio entry point, not any built binary."""
+    def test_shim_runs_the_native_launcher(self, name):
         body = (DEV_BIN / name).read_text(encoding="utf-8")
-        assert "gaiapy.server" in body, (
-            f"{name} must exec `python -m gaiapy.server` so the TUI gets "
-            "this checkout's source."
+        assert re.search(r"-m\s+gaiapy\s+", body)
+
+    @pytest.mark.parametrize("module", ["gaiapy", "gaiapy.server"])
+    def test_stdio_launcher_without_ui_extra(self, tmp_path, module):
+        """Both the current and legacy command can dispatch without FastAPI."""
+        env = os.environ.copy()
+        env.update(
+            HOME=str(tmp_path),
+            USERPROFILE=str(tmp_path),
+            GAIA_HOME=str(tmp_path / ".gaia"),
         )
+        env["PYTHONPATH"] = os.pathsep.join(
+            str(REPO_ROOT / path) for path in ("src", "hub/agents/gaia/python")
+        )
+        probe = """
+import os, runpy, sys
+sys.modules["fastapi"] = None
+from gaia import harness_cli
+
+def launch(argv):
+    assert argv == ["native-test", "--stdio", "--model", "test-model"]
+    raise SystemExit(41)
+
+harness_cli.resolve_gaiacpp = lambda: "native-test"
+harness_cli.run_program = launch
+harness_cli.native_command = lambda argv: (argv, {})
+os.execve = lambda executable, argv, env: launch(argv)
+module = sys.argv[1]
+sys.argv = [module, "--model", "test-model"]
+runpy.run_module(module, run_name="__main__")
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", probe, module],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 41, result.stderr
 
     @pytest.mark.parametrize("name", ["gaia-agent", "gaia-agent.cmd"])
     def test_shim_exports_the_checkout_on_pythonpath(self, name):
@@ -61,17 +89,13 @@ class TestAgentShim:
 class TestPosixExecutability:
     """Mode is checked in git, not on disk — Windows checkouts report 0666.
 
-    Go's exec.LookPath, which is how the TUI finds the shim, requires the
-    executable bit on POSIX. Committed non-executable, the shim is invisible
-    there and the TUI falls back to the installed agent with no error.
+    Both commands must be executable when invoked from a POSIX shell.
     """
 
     @pytest.mark.parametrize(
         "relative", ["scripts/dev/bin/gaia-agent", "scripts/dev/run-tui.sh"]
     )
     def test_committed_mode_is_executable(self, relative):
-        import subprocess
-
         result = subprocess.run(
             ["git", "ls-files", "-s", "--", relative],
             cwd=REPO_ROOT,
@@ -93,10 +117,9 @@ class TestLaunchScripts:
     def test_launcher_prepends_the_shim_directory(self, name):
         """Prepended, not appended: an installed gaia-agent must not win."""
         body = LAUNCHERS[name].read_text(encoding="utf-8")
-        assert re.search(r"PATH\s*=.*scripts[\\/]dev[\\/]bin", body), (
-            f"{name} must prepend scripts/dev/bin to PATH — that is the only "
-            "hook the TUI offers for running the agent from source."
-        )
+        assert re.search(
+            r"PATH\s*=.*scripts[\\/]dev[\\/]bin", body
+        ), f"{name} must expose the checkout's gaia-agent shim on PATH."
 
     @pytest.mark.parametrize("name", sorted(LAUNCHERS))
     def test_launcher_does_not_promise_a_dev_mode_env_var(self, name):
@@ -109,5 +132,5 @@ class TestLaunchScripts:
         assert "GAIA_GAIA_AGENT_MODE" not in body, (
             f"{name} sets GAIA_GAIA_AGENT_MODE, which only affects the daemon "
             "sidecar path. The TUI spawns the flagship as a subprocess and "
-            "ignores it; PATH is what decides which agent runs."
+            "ignores it."
         )

@@ -372,60 +372,40 @@ class AgentSidecarManager:
         self.shutdown()
 
     def _native_flagship_command(self, port: int):
-        """The command for ``gaiacpp``, the agent the user chose in Settings."""
+        """The command for ``gaiacpp``, the native GAIA agent."""
         try:
             binary = fetch.verified_native_flagship()
         except IntegrityError as e:
             raise SidecarSpawnError(
-                f"Cannot start the GAIA agent: {e} Or switch back to the Python "
-                f"agent in Settings › Models. Sidecar logs: {self.log_dir}."
+                f"Cannot start the GAIA agent: {e} Run `gaia init` to repair gaiacpp. Sidecar logs: {self.log_dir}."
             ) from e
         if binary is None:
             looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
             raise SidecarSpawnError(
                 "Cannot start the GAIA agent: it is gaiacpp, which is not "
                 f"installed on this PC (looked in: {looked}). Download it in "
-                "Settings › Models or run `gaia init`, or switch to the "
-                f"Python agent there. Sidecar logs: {self.log_dir}."
+                f"Settings › Models › Agent or run `gaia init`. Sidecar logs: {self.log_dir}."
             )
         try:
             self.installed_binary_version = fetch.native_flagship_version(binary)
         except PlatformError as e:
             raise SidecarSpawnError(
-                f"Cannot start the GAIA agent: {e}. Switch back to the Python "
-                f"agent in Settings › Models. Sidecar logs: {self.log_dir}."
+                f"Cannot start the GAIA agent: {e}. Run `gaia init` to repair gaiacpp. Sidecar logs: {self.log_dir}."
             ) from e
         # A binary of its own: the dev-mode source launch does not apply to it.
         self.resolved_mode = "user"
         self.mode_agnostic = True
-        from gaia.agents.base.model_features import tier_override
-
-        argv = [str(binary), "--host", self.host, "--port", str(port)]
-        try:
-            tier, locked = tier_override()
-        except ValueError as e:
-            raise SidecarSpawnError(
-                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
-            ) from e
-        # Forward the saved developer setting; when GAIA_FEATURE_TIER is set
-        # (locked), gaiacpp reads the env var directly so it keeps precedence.
-        if tier and not locked:
-            argv.extend(["--feature-tier", tier])
-        from gaia import harness_modes
         from gaia.config import GaiaConfigError
+        from gaia.daemon.sidecars import native_launch
 
         try:
-            setup = harness_modes.current()
-            flags, left_on = harness_modes.gaiacpp_flags(setup), ()
-            if flags:
-                flags, left_on = harness_modes.gaiacpp_flags_it_takes(
-                    setup, fetch.native_flagship_flags(binary)
-                )
+            flags, left_on = native_launch.settings_flags(binary)
+            helpers = native_launch.helper_env()
         except (GaiaConfigError, ValueError, PlatformError) as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
             ) from e
-        argv.extend(flags)
+        argv = [str(binary), "--host", self.host, "--port", str(port), *flags]
         if left_on:
             logger.warning(
                 "This gaiacpp (%s) is older than GAIA and cannot turn off: %s. "
@@ -433,44 +413,23 @@ class AgentSidecarManager:
                 self.installed_binary_version,
                 ", ".join(left_on),
             )
-        env = self._external_lemonade_key_env()
+        env = {**helpers, **self._external_lemonade_key_env()}
         return argv, ({"env": env} if env else {})
 
     def _external_lemonade_key_env(self) -> dict:
-        """The saved key of the user's own Lemonade, for gaiacpp to send it.
-
-        gaiacpp can't read GAIA's credential store, and sends
-        ``LEMONADE_API_KEY`` only to a loopback server or the one
-        ``LEMONADE_BASE_URL`` names, so the address goes with the key.
-        """
-        from gaia.llm.lemonade_choice import (
-            LemonadeChoiceError,
-            external_api_key,
-            external_lemonade_url,
-            external_mode_active,
-        )
+        """The saved key of the user's own Lemonade, noted so a changed one restarts gaiacpp."""
+        from gaia.daemon.sidecars import native_launch
+        from gaia.llm.lemonade_choice import LemonadeChoiceError
 
         self._handed_external_key_for = None
-        own_export = os.environ.get("GAIA_LEMONADE_EMBEDDED", "").strip() == "1"
-        if os.environ.get("LEMONADE_API_KEY", "").strip() and not own_export:
-            return {}  # the user's own key wins, as in resolve_lemonade_api_key
         try:
-            if not external_mode_active():
-                return {}
-            url = external_lemonade_url()
-            key = external_api_key(url)
+            env = native_launch.external_key_env()
         except LemonadeChoiceError as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
             ) from e
-        if not key:
-            return {}
-        self._handed_external_key_for = url
-        return {
-            "LEMONADE_BASE_URL": url,
-            "LEMONADE_API_KEY": key,
-            "GAIA_LEMONADE_EMBEDDED": "",
-        }
+        self._handed_external_key_for = env.get("LEMONADE_BASE_URL")
+        return env
 
     def build_spawn_command(self, *, port: int):
         if port == RESERVED_PORT:
@@ -490,14 +449,12 @@ class AgentSidecarManager:
             self.program = harness
             if harness == fetch.NATIVE_FLAGSHIP:
                 return self._native_flagship_command(port)
-            if harness != fetch.PYTHON_FLAGSHIP:
-                # Never let the Python agent answer for a harness with no launcher here.
-                raise SidecarSpawnError(
-                    f"Cannot start the GAIA agent: this version of GAIA has no way to "
-                    f"start {harness} yet. Choose another agent program in Settings › "
-                    f"Models. Sidecar logs: {self.log_dir}.",
-                    kind=KIND_HARNESS_UNAVAILABLE,
-                )
+            raise SidecarSpawnError(
+                f"Cannot start the GAIA agent: this version of GAIA has no way to "
+                f"start {harness} yet. Run `gaia config set flagship_agent gaiacpp`. "
+                f"Sidecar logs: {self.log_dir}.",
+                kind=KIND_HARNESS_UNAVAILABLE,
+            )
         if self.mode == "user":
             try:
                 result = fetch.fetch_binary(
@@ -771,6 +728,10 @@ class AgentSidecarManager:
             self._atexit_registered = True
 
     def _binary_reads_keychain_file(self) -> bool:
+        # gaiacpp only deletes credentials supplied by older daemons. Its
+        # version must never be compared with the Python agent's cutoff.
+        if self.program == fetch.NATIVE_FLAGSHIP:
+            return False
         minimum = self.spec.keychain_file_min_version
         # Dev mode runs ``uvicorn server:app``, which never reaches entry.main()
         # to read and delete the file. Its interpreter doesn't change on update.

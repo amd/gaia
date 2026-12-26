@@ -91,6 +91,46 @@ def _sleep_watch(command: str):
         raise SystemExit(3)
 
 
+def try_acquire(command: str) -> int | None:
+    """Take the machine lock if free. Its caller must release the returned fd."""
+    fd = os.open(str(LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        if try_lock(fd):
+            HOLDER_FILE.write_text(
+                json.dumps(
+                    {"pid": os.getpid(), "command": command, "started": time.time()}
+                ),
+                encoding="utf-8",
+            )
+            return fd
+    except BaseException:
+        # Closing the descriptor also releases any lock just taken.
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
+def release(fd: int) -> None:
+    """Remove the status file while we still own it, then always release the lock."""
+    try:
+        # A Windows waiter may be reading the holder description just as the
+        # owner finishes. Retry only that sharing violation, for a bounded time.
+        for attempt in range(6):
+            try:
+                HOLDER_FILE.unlink(missing_ok=True)
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) != 32 or attempt == 5:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
+    finally:
+        try:
+            unlock(fd)
+        finally:
+            os.close(fd)
+
+
 @contextlib.contextmanager
 def exclusive_eval(command: str):
     """Hold the machine-wide eval lock for the duration of *command*.
@@ -104,9 +144,8 @@ def exclusive_eval(command: str):
             yield
         return
 
-    fd = os.open(str(LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
-    if not try_lock(fd):
-        os.close(fd)
+    fd = try_acquire(command)
+    if fd is None:
         print(
             f"[ERROR] Another eval is already running on this machine: "
             f"{_holder_description()}.\n"
@@ -117,14 +156,8 @@ def exclusive_eval(command: str):
             file=sys.stderr,
         )
         raise SystemExit(2)
-    HOLDER_FILE.write_text(
-        json.dumps({"pid": os.getpid(), "command": command, "started": time.time()}),
-        encoding="utf-8",
-    )
     try:
         with stay_awake(required=True), _sleep_watch(command):
             yield
     finally:
-        HOLDER_FILE.unlink(missing_ok=True)
-        unlock(fd)
-        os.close(fd)
+        release(fd)

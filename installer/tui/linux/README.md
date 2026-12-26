@@ -35,14 +35,13 @@ dist/gaia_1.4.0_amd64.deb
 dist/gaia-1.4.0.x86_64.rpm
 ```
 
-- `--payload` is a directory that already contains two executables named
-  `gaia-cli` and `gaia-agent`, no extension, and `core/`, the frozen `gaia` with
+- `--payload` is a directory that already contains three executables named
+  `gaia-cli`, `gaia-agent` and `gaiacpp`, no extension, and `core/`, the frozen `gaia` with
   its `_internal` folder. The script copies them; it does not build them. The
   `gaia-agent.install.json` that `fetch_gaiapy.py` writes beside `gaia-agent`
   is installed next to it, and a record that does not match `gaia-agent` stops
-  the build: GAIA's daemon would refuse that agent. A
-  `gaiacpp` there, the native agent a user can switch `gaia-cli` to, is
-  packaged too; `tui_installers.yml` stages it from the release's own build. The
+  the build. The terminal runs `gaiacpp` directly. The installer workflow
+  stages it from the release's own build. The
   core installs to `/usr/lib/gaia`, linked as `/usr/bin/gaia`, and a pre-remove
   script stops a daemon running it before the package is removed or upgraded.
   `--without-core` leaves the core out, as packages before it shipped one did;

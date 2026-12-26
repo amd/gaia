@@ -121,7 +121,7 @@ describe('DesktopAppSettings', () => {
             const keep = /keep running when the window closes/i;
             await waitFor(() => expect(toggle(keep)).toBeEnabled());
             expect(toggle(keep)).toBeChecked();
-            expect(toggle(keep)).toHaveAccessibleDescription(/minimizes GAIA.*right-click it there and choose Quit/i);
+            expect(toggle(keep)).toHaveAccessibleDescription(/minimizes GAIA.*press Ctrl\+Q or choose Quit GAIA in Settings/i);
             await userEvent.click(toggle(keep));
             expect(setConfig).toHaveBeenCalledExactlyOnceWith({ tray: { minimizeToTray: false } });
         },

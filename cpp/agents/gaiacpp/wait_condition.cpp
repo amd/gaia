@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <ctime>
 #include <string>
 #include <thread>
 
@@ -59,6 +61,55 @@ std::string waitCommandAsRun(const json& args) {
     const auto dir = args.find("working_directory");
     const std::string directory = dir != args.end() && dir->is_string() ? paths::expandUser(dir->get<std::string>()) : "";
     return directory.empty() ? command : "cd " + singleQuoted(directory) + " && " + command;
+}
+
+ToolInfo sleepTool(std::function<bool()> cancelled) {
+    ToolInfo info;
+    info.name = "sleep";
+    info.description = "Wait for a requested delay or a rate limit reset. Do not chain waits. "
+                       "Use wait_for_condition to poll a command.";
+    info.parameters = {
+        {"seconds", ToolParamType::NUMBER, true, "Seconds to wait, greater than zero and at most 300."},
+        {"reason", ToolParamType::STRING, false, "Why the pause is necessary."},
+    };
+    info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
+    info.callback = [cancelled = std::move(cancelled)](const json& args) -> json {
+        if (!cancelled) return refusal("Cannot wait without a cancellation check.");
+        const double seconds = args.value("seconds", 0.0);
+        if (!std::isfinite(seconds) || seconds <= 0 || seconds > 300)
+            return refusal("Wait more than 0 and at most 300 seconds. For longer delays, tell the user when to retry.");
+        const auto start = Clock::now();
+        const auto until = start + std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(seconds));
+        bool stopped = false;
+        for (;;) {
+            if (cancelled()) {
+                stopped = true;
+                break;
+            }
+            const auto now = Clock::now();
+            if (now >= until) break;
+            std::this_thread::sleep_until(std::min(until, now + std::chrono::milliseconds(100)));
+        }
+        const auto elapsed = std::chrono::duration<double>(Clock::now() - start).count();
+        const std::time_t finished = std::time(nullptr);
+        std::tm local{};
+#ifdef _WIN32
+        localtime_s(&local, &finished);
+#else
+        localtime_r(&finished, &local);
+#endif
+        char stamp[48]{};
+        std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S%z", &local);
+        json result = {{"status", stopped ? "cancelled" : "success"}, {"slept_seconds", std::round(elapsed * 100) / 100},
+                       {"reason", args.value("reason", "")}, {"finished_at", stamp}};
+        if (stopped) {
+            result["requested_seconds"] = seconds;
+            result["message"] = "Wait interrupted by cancellation or the turn limit.";
+        }
+        return result;
+    };
+    return info;
 }
 
 std::string onceOnlyWaitRefusal(const json& args) {
