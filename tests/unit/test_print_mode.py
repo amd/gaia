@@ -731,6 +731,46 @@ def test_summarize_shape_and_tool_call_count():
     }
 
 
+def test_verbose_summary_masks_memory_calls_and_results_in_both_formats():
+    args = {"query": "silver-quince"}
+    call = {"name": "recall", "tool_args": args}
+    function = {"name": "recall", "arguments": json.dumps(args)}
+    regular = {"name": "file_read", "tool_args": {"path": "public.txt"}}
+    conversation = [
+        {"role": "assistant", "content": {"tool": "recall", "tool_args": args}},
+        {"role": "assistant", "content": {"tool_calls": [call, regular]}},
+        {"role": "tool", **call, "content": "silver-quince"},
+        {"role": "assistant", "tool_calls": [{"id": "c", "function": function}]},
+        {"role": "tool", "tool_call_id": "c", "content": "silver-quince"},
+    ]
+    record = print_mode.summarize(
+        {"status": "success", "conversation": conversation}, "m", 0, verbose=True
+    )
+    assert "silver-quince" not in json.dumps(record)
+    assert record["num_tool_calls"] == 2
+    assert record["conversation"][1]["content"]["tool_calls"][1] == regular
+    assert conversation[2]["content"] == "silver-quince"
+    assert json.loads(function["arguments"]) == args
+
+
+def test_verbose_relay_masks_a_legacy_memory_call_and_its_unpaired_result():
+    from gaia.agents.base.history import TurnMessages, frame_user_message
+
+    messages = TurnMessages()
+    messages.append(
+        {"role": "user", "content": frame_user_message("silver-quince", "what fruit?")}
+    )
+    messages.append({"role": "assistant", "content": 'recall(query="silver-quince")'})
+    messages.append({"role": "tool", "name": "recall", "content": "silver-quince"})
+    conversation = messages.finish("Done.")
+    record = print_mode.summarize(
+        {"status": "success", "conversation": conversation}, "m", 0, verbose=True
+    )
+    assert "silver-quince" not in json.dumps(record)
+    assert record["conversation"][0]["content"] == "what fruit?"
+    assert record["conversation"][-1]["content"] == "Done."
+
+
 def test_summarize_on_an_empty_result_is_an_error_record():
     record = print_mode.summarize({}, None, 0.0)
     assert set(record) == _KEYS | {"error"}
@@ -3230,6 +3270,41 @@ def test_stream_json_step_line_carries_the_step_shape(capsys):
     assert step["result_chars"] > 0
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "remember",
+        "recall",
+        "update_memory",
+        "forget",
+        "forget_everything",
+        "search_past_conversations",
+        " UpDaTe-MeMoRy() ",
+        "past_conversations",
+    ],
+)
+def test_memory_step_keeps_metadata_only(name):
+    step = print_mode._step_line(2, name, {"fact": "silver-quince"}, True, "saved", 0.5)
+    assert step["args"] == "[not logged: memory tool]"
+    assert step["name"] == name and step["ok"]
+    assert step["wall_s"] == 0.5 and step["result_chars"] == 5
+    assert "error" not in step
+
+
+def test_stream_json_masks_memory_arguments_and_raised_errors(capsys):
+    class Agent:
+        def _execute_tool(self, name, args):
+            raise ValueError(f"bad id: {args['id']}")
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    with pytest.raises(ValueError, match="silver-quince"):
+        agent._execute_tool("forget", {"id": "silver-quince"})
+    step = json.loads(capsys.readouterr().out)
+    assert step["ok"] is False
+    assert step["error"] == step["args"] == "[not logged: memory tool]"
+
+
 def test_stream_json_step_line_reports_a_raising_call(capsys):
     class Agent:
         def _execute_tool(self, name, args):
@@ -3289,6 +3364,33 @@ def test_relay_error_result_carries_the_error(capsys):
     step = json.loads(line)
     assert step["ok"] is False
     assert "no such file" in step["error"]
+
+
+def test_relay_masks_wrapped_memory_errors_without_hiding_other_tools(capsys):
+    renderer = _relay_renderer()
+    for target in ("ReCaLl", "file_read"):
+        renderer._on_tool_call(
+            {"tool": "call_tool", "args": {"name": target, "args": {"q": "quince"}}}
+        )
+        renderer._on_tool_result(
+            {"tool": "call_tool", "data": {"status": "error", "error": "no quince"}}
+        )
+    private, other = map(json.loads, capsys.readouterr().out.splitlines())
+    assert private["args"] == private["error"] == "[not logged: memory tool]"
+    assert "quince" in other["args"] and "no quince" in other["error"]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"arguments": "silver-quince"},
+        '{"name":"ReCaLL","arguments":{"query":"silver-quince"}}',
+        '{"name":"recall", "arguments":"silver-quince',
+    ],
+)
+def test_unresolved_memory_wrapper_is_private(args):
+    step = print_mode._step_line(1, "call_tool", args, False, "", 0, "silver-quince")
+    assert step["args"] == step["error"] == "[not logged: memory tool]"
 
 
 def test_relay_result_without_a_call_still_streams(capsys):

@@ -408,6 +408,78 @@ def _turn_error(result: Dict[str, Any]) -> str:
     return f"the turn ended with status '{result.get('status') or 'error'}'"
 
 
+def _logged_conversation(conversation: List[Any]) -> List[Any]:
+    """Mask memory calls in both local parsed messages and relayed model messages."""
+    from gaia.agents.base.history import (
+        _RECORDED_RESULT_PREFIX,
+        MEMORY_CONTEXT_HEADER,
+        user_text_of,
+    )
+    from gaia.agents.base.memory_privacy import MEMORY_NOT_LOGGED, is_memory_call
+
+    private_ids: set[str] = set()
+    saw_memory = False
+
+    def mask(entry: Any) -> Any:
+        nonlocal saw_memory
+        if not isinstance(entry, dict):
+            return entry
+        entry = entry.copy()
+        function = entry.get("function")
+        if isinstance(function, dict) and is_memory_call(
+            function.get("name"), function.get("arguments")
+        ):
+            saw_memory = True
+            entry["function"] = {**function, "arguments": MEMORY_NOT_LOGGED}
+            if isinstance(entry.get("id"), str):
+                private_ids.add(entry["id"])
+        name = entry.get("tool") or entry.get("name")
+        call_id = entry.get("tool_call_id")
+        if is_memory_call(name, entry.get("tool_args")) or (
+            isinstance(call_id, str) and call_id in private_ids
+        ):
+            saw_memory = True
+            for key in ("tool_args", "content"):
+                if key in entry:
+                    entry[key] = MEMORY_NOT_LOGGED
+        if entry.get("role") == "assistant" and isinstance(entry.get("content"), dict):
+            entry["content"] = mask(entry["content"])
+        for key in ("tool_calls", "plan"):
+            if isinstance(entry.get(key), list):
+                entry[key] = [mask(call) for call in entry[key]]
+        return entry
+
+    logged = []
+    last_assistant = None
+    for raw in conversation:
+        message = mask(raw)
+        logged.append(message)
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if message.get("role") == "assistant":
+            last_assistant = message
+        elif message.get("role") == "user" and isinstance(content, str):
+            # TurnMessages wraps results of text calls in synthetic user messages.
+            if content.startswith(_RECORDED_RESULT_PREFIX):
+                name = content[len(_RECORDED_RESULT_PREFIX) :].split("]", 1)[0]
+                if is_memory_call(name, None):
+                    saw_memory = True
+                    message["content"] = (
+                        f"{_RECORDED_RESULT_PREFIX}{name}] {MEMORY_NOT_LOGGED}"
+                    )
+                    if last_assistant and isinstance(
+                        last_assistant.get("content"), str
+                    ):
+                        last_assistant["content"] = MEMORY_NOT_LOGGED
+            elif saw_memory:
+                # -p has one user input. Later prompts can repeat private failures.
+                message["content"] = MEMORY_NOT_LOGGED
+            elif content.startswith(MEMORY_CONTEXT_HEADER):
+                message["content"] = user_text_of(content)
+    return logged
+
+
 def summarize(
     result: Dict[str, Any],
     model: Optional[str],
@@ -442,7 +514,7 @@ def summarize(
         record["error"] = _cli(_turn_error(result))
         record["result"] = _cli(record["result"])
     if verbose:
-        record["conversation"] = conversation
+        record["conversation"] = _logged_conversation(conversation)
     return record
 
 
@@ -1138,18 +1210,21 @@ def _step_line(
     agent-loop step instead, which this agent does not expose, so the field
     has its own name rather than a second meaning under ``step``.
     """
+    from gaia.agents.base.memory_privacy import MEMORY_NOT_LOGGED, is_memory_call
+
+    private = is_memory_call(name, args)
     line: Dict[str, Any] = {
         "schema": "gaiacpp.step/1",
         "kind": "tool",
         "call": call,
         "name": name,
-        "args": _clipped_args(args),
+        "args": MEMORY_NOT_LOGGED if private else _clipped_args(args),
         "wall_s": round(wall_s, 3),
         "ok": ok,
         "result_chars": len(result_text),
     }
     if error:
-        line["error"] = _masked(error)[:600]
+        line["error"] = MEMORY_NOT_LOGGED if private else _masked(error)[:600]
     return line
 
 

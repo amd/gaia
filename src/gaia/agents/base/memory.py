@@ -78,6 +78,8 @@ from gaia.agents.base.checks import (
 from gaia.agents.base.console import SilentConsole
 from gaia.agents.base.history import MEMORY_CONTEXT_HEADER, frame_user_message
 from gaia.agents.base.memory_privacy import (  # noqa: F401  # pylint: disable=unused-import
+    MEMORY_TOOLS,
+    is_memory_call,
     memory_off_reason,
     memory_writes_refused,
 )
@@ -1498,17 +1500,7 @@ Item A (stored {date_a}): {content_a}
 Item B (stored {date_b}): {content_b}"""
 
 
-# Memory tools that should NOT be logged to tool_history
-_MEMORY_TOOLS = frozenset(
-    {
-        "remember",
-        "recall",
-        "update_memory",
-        "forget",
-        "forget_everything",
-        "search_past_conversations",
-    }
-)
+_MEMORY_TOOLS = MEMORY_TOOLS
 
 #: Guards the one-time creation of each instance's extraction bookkeeping.
 _EXTRACTION_STATE_LOCK = threading.Lock()
@@ -5266,7 +5258,7 @@ class MemoryMixin(ProceduralMemoryMixin):
         Failed tools auto-store errors as knowledge for future avoidance.
         """
         # Skip logging for memory tools
-        if tool_name in _MEMORY_TOOLS:
+        if is_memory_call(tool_name, tool_args):
             result = super()._execute_tool(tool_name, tool_args)
             # Only a forget that erased something stands in for extraction's delete.
             if (

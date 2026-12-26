@@ -1823,6 +1823,17 @@ class TestToolExecutionLogging:
         stats = mixin_with_tools.memory_store.get_tool_stats("remember")
         assert stats["total_calls"] == 0
 
+    @pytest.mark.parametrize(
+        ("name", "args"),
+        [
+            (" ReMeMbEr() ", {"fact": "silver-quince"}),
+            ("call_tool", {"tool": "remember", "args": {"fact": "silver-quince"}}),
+        ],
+    )
+    def test_memory_aliases_stay_out_of_history(self, mixin_host, name, args):
+        assert mixin_host._execute_tool(name, args)["status"] == "ok"
+        assert mixin_host.memory_store.get_tool_history(name) == []
+
     def test_execute_tool_records_duration(self, mixin_host):
         """_execute_tool records execution duration in milliseconds."""
         mixin_host._execute_tool("slow_tool", {"arg": "value"})
