@@ -79,6 +79,7 @@ export function PermissionsSettings() {
         holdUndo({
             message,
             onUndo: unhide,
+            pauseOnInteract: false,
             onCommit: async (reason) => {
                 try {
                     await act(() => run(reason === 'hidden'));
