@@ -12,7 +12,7 @@ description: >-
 
 inputs:
   platforms:
-    description: 'Space-separated platforms: win-x64, linux-x64, darwin-arm64'
+    description: 'Space-separated platforms: win-x64, linux-x64, darwin-arm64, darwin-x64'
     required: true
 
 runs:
@@ -35,7 +35,7 @@ runs:
         for platform in $PLATFORMS; do
           case "$platform" in
             win-x64) asset=gaiacpp-windows-x64.exe ;;
-            linux-x64 | darwin-arm64) asset="gaiacpp-$platform" ;;
+            linux-x64 | darwin-arm64 | darwin-x64) asset="gaiacpp-$platform" ;;
             *) echo "::error::no gaiacpp release asset for '$platform'"; exit 1 ;;
           esac
           binary="$(python3 util/fetch_ci_gaiacpp.py --platform "$platform" --out "$RUNNER_TEMP/fetched-$platform" "${from[@]}")"

@@ -1,0 +1,28 @@
+/* What was just deleted, and the way back. It settles in where the eye already is. */
+.undo-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-block-end: 8px;
+    padding: 8px 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    font-size: 13px;
+    line-height: 1.4;
+    animation: queueIn var(--duration) var(--ease);
+}
+.undo-bar > svg { flex-shrink: 0; }
+.undo-bar > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.undo-bar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    font-weight: var(--fw-text);
+    white-space: nowrap;
+}
+.undo-bar-btn:hover { background: var(--bg-hover); }

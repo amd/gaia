@@ -570,29 +570,15 @@ def close_store() -> None:
 # Which agent the page serves
 # ---------------------------------------------------------------------------
 #
-# Both agents keep one memory (memory.db), so the page always reads it here.
-# Goals run with either agent: gaiacpp through its set_loop_state tool.
-
-_GAIACPP = "gaiacpp"
-_GAIAPY = "gaiapy"
-
-
-def _memory_agent() -> str:
-    """``gaiacpp`` when it is the saved agent, else ``gaiapy``."""
-    from gaia.daemon.sidecars import fetch
-
-    if fetch.saved_flagship() == fetch.NATIVE_FLAGSHIP:
-        return _GAIACPP
-    return _GAIAPY
+# The dashboard reads memory.db without starting a chat or contacting the daemon.
 
 
 @router.get("/api/memory/store")
 def memory_store_info() -> Dict:
-    """The selected agent, and whether it runs goals (both do).
+    """Return the flagship's canonical name, including for pre-upgrade settings."""
+    from gaia.daemon.sidecars import fetch
 
-    Reads the saved choice only; it never starts or asks an agent.
-    """
-    return {"agent": _memory_agent(), "supports": {"goals": True}}
+    return {"agent": fetch.saved_flagship(), "supports": {"goals": True}}
 
 
 # ---------------------------------------------------------------------------

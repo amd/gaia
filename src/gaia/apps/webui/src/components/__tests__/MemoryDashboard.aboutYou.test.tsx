@@ -729,16 +729,21 @@ describe('Goals report failures (#4815)', () => {
         expect(await screen.findByText(/Couldn't cancel the goal: goal is already running/)).toBeInTheDocument();
     });
 
-    it('deletes with an inline second click, never the browser confirm', async () => {
+    it('deletes at once with an Undo, never the browser confirm', async () => {
         const confirmSpy = vi.spyOn(window, 'confirm');
-        mockedApi.deleteGoal.mockResolvedValue(undefined);
+        mockedApi.deleteGoal.mockResolvedValue({} as never);
         await openGoals();
+        const remove = () => fireEvent.click(screen.getByRole('button', { name: 'Delete goal Ship the report' }));
 
-        fireEvent.click(screen.getByRole('button', { name: 'Delete goal Ship the report' }));
+        remove();
+        expect(screen.queryByRole('button', { name: 'Delete goal Ship the report' })).toBeNull();
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        expect(screen.getByText('Ship the report')).toBeInTheDocument();
         expect(mockedApi.deleteGoal).not.toHaveBeenCalled();
-        fireEvent.click(screen.getByRole('button', { name: 'Delete?' }));
 
-        await waitFor(() => expect(mockedApi.deleteGoal).toHaveBeenCalledWith('g1'));
+        remove();
+        fireEvent.click(screen.getByRole('tab', { name: /Advanced/ }));
+        await waitFor(() => expect(mockedApi.deleteGoal).toHaveBeenCalledWith('g1', { keepalive: false }));
         expect(confirmSpy).not.toHaveBeenCalled();
     });
 

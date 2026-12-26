@@ -770,6 +770,10 @@ export function DocumentLibrary() {
         if (reindexingIds.has(id)) return; // guard against double-click
         const doc = documents.find((d) => d.id === id);
         log.doc.info(`Reindexing document: ${doc?.filename || id}`);
+        if (doc?.error_kind === 'embedder_missing') {
+            setUploadError(null);
+            setActionError(null);
+        }
         setReindexingIds((s) => new Set(s).add(id));
         try {
             await api.reindexDocument(id);
@@ -777,7 +781,8 @@ export function DocumentLibrary() {
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             log.doc.error(`Reindex failed for: ${doc?.filename || id}`, err);
-            setUploadError({ filename: doc?.filename || id, error: msg });
+            const kind = (err as { reason?: string } | null)?.reason;
+            setUploadError({ filename: doc?.filename || id, error: msg, kind });
         } finally {
             // Refresh regardless of outcome so the updated status / last_error
             // shows even when the retry failed again.
