@@ -8,7 +8,7 @@
 
 .quiet-note-chip {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 4px;
     max-inline-size: 100%;
     text-align: start;
@@ -23,6 +23,7 @@
 
 .quiet-note-chip svg {
     flex-shrink: 0;
+    margin-block-start: calc((1lh - 12px) / 2);
 }
 
 .quiet-note-chip:hover,

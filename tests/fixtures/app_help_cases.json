@@ -25,9 +25,12 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Models, control and privacy › Permissions › Auto mode",
-            "where": [],
-            "text_bytes": 262
+            "title": "Chatting with GAIA › Dictation and voice mode",
+            "where": [
+              "Settings › Models › Agent",
+              "Settings › Models › Voice"
+            ],
+            "text_bytes": 1014
           }
         ],
         "app_card": {
@@ -55,15 +58,15 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › When the agent asks first › Workspace mode",
-            "where": [],
-            "text_bytes": 1425
-          },
-          {
-            "app": "GAIA terminal app",
             "title": "Terminal UI › Colours (light vs dark terminals) › Motion",
             "where": [],
             "text_bytes": 438
+          },
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › When the agent asks first › Workspace mode",
+            "where": [],
+            "text_bytes": 1425
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -90,10 +93,12 @@
             "text_bytes": 752
           },
           {
-            "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › When the agent asks first › Workspace mode",
-            "where": [],
-            "text_bytes": 1425
+            "app": "GAIA desktop app",
+            "title": "Settings and troubleshooting › Settings › General",
+            "where": [
+              "Settings › General"
+            ],
+            "text_bytes": 1465
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -362,9 +367,11 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Keys",
-            "where": [],
-            "text_bytes": 807
+            "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
+            "where": [
+              "Settings › Abilities › Skills"
+            ],
+            "text_bytes": 1576
           },
           {
             "app": "GAIA terminal app",
@@ -563,7 +570,7 @@
             "where": [
               "Settings › Safety and privacy › Privacy"
             ],
-            "text_bytes": 1447
+            "text_bytes": 1602
           },
           {
             "app": "GAIA terminal app",
@@ -761,7 +768,7 @@
             "where": [
               "Settings › Safety and privacy › Privacy"
             ],
-            "text_bytes": 1447
+            "text_bytes": 1602
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -911,7 +918,7 @@
             "app": "GAIA desktop app",
             "title": "Settings and troubleshooting › Settings",
             "where": [],
-            "text_bytes": 1558
+            "text_bytes": 1487
           },
           {
             "app": "GAIA desktop app",
@@ -939,6 +946,12 @@
         "sections": [
           {
             "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › Talking to GAIA",
+            "where": [],
+            "text_bytes": 668
+          },
+          {
+            "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › 2. The readiness gate › When something is actually broken",
             "where": [],
             "text_bytes": 928
@@ -948,12 +961,6 @@
             "title": "Terminal UI › The boot sequence › 2. The readiness gate › First run",
             "where": [],
             "text_bytes": 1522
-          },
-          {
-            "app": "GAIA terminal app",
-            "title": "Terminal UI › Troubleshooting",
-            "where": [],
-            "text_bytes": 1221
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

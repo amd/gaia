@@ -62,7 +62,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "privacy": "Privacy",
     "browser": "Browser",
     "notifications": "Notifications",
-    "voice": "Read aloud",
+    "voice": "Voice",
     "advanced": "Advanced",
     "developer": "Developer",
     "about": "About",
@@ -224,7 +224,9 @@ PLACES: Dict[str, Place] = {
     "settings.notifications": _tab(
         "notifications", "notification", "banner", "badge", "keep awake"
     ),
-    "settings.voice": _tab("voice", "read aloud", "voice", "speak"),
+    "settings.voice": _tab(
+        "voice", "read aloud", "voice", "speak", "microphone", "dictation"
+    ),
     "settings.advanced": _tab("advanced", "mcp", "log", "beta", "roll back"),
     "settings.developer": _tab("developer", "developer mode", "developer screen"),
     "settings.about": _tab("about", "version", "what's new"),

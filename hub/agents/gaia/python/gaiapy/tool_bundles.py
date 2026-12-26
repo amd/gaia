@@ -164,10 +164,11 @@ DOC_BUNDLES = [
     ),
     ToolBundle(
         name="speech",
-        members=frozenset({"text_to_speech", "dictate_document"}),
+        members=frozenset({"text_to_speech", "dictate_document", "set_voice_setting"}),
         description=(
             "Speak text or read a whole document aloud into an audio file "
-            "(text-to-speech, dictation, narration)."
+            "(text-to-speech, dictation, narration), and change GAIA's own "
+            "voice, speed and volume."
         ),
     ),
     ToolBundle(
@@ -493,10 +494,11 @@ FULL_BUNDLES = [
     ),
     ToolBundle(
         name="speech",
-        members=frozenset({"text_to_speech", "dictate_document"}),
+        members=frozenset({"text_to_speech", "dictate_document", "set_voice_setting"}),
         description=(
             "Speak text or read a whole document aloud into an audio file "
-            "(text-to-speech, dictation, narration)."
+            "(text-to-speech, dictation, narration), and change GAIA's own "
+            "voice, speed and volume."
         ),
     ),
     ToolBundle(

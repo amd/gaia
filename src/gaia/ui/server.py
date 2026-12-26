@@ -113,6 +113,7 @@ from .routers import spending as spending_router_mod
 from .routers import system as system_router_mod
 from .routers import tunnel as tunnel_router_mod
 from .routers import usage as usage_router_mod
+from .routers import voice as voice_router_mod
 from .routers import whats_new as whats_new_router_mod
 from .security import (
     TUNNEL_COOKIE_NAME,
@@ -891,6 +892,7 @@ def create_app(
     app.include_router(providers_router_mod.router)
     app.include_router(run_modes_router_mod.router)
     app.include_router(speech_router_mod.router)
+    app.include_router(voice_router_mod.router)
     app.include_router(spending_router_mod.router)
     app.include_router(usage_router_mod.router)
     app.include_router(skills_router_mod.router)

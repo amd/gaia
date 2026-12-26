@@ -496,11 +496,20 @@ class ApiTokenMiddleware:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        kind = scope["type"]
+        if kind not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
-        method = scope.get("method", "")
+        method = scope.get("method", "WEBSOCKET")
+
+        async def reject(status: int, detail: str) -> None:
+            # A websocket is refused before accept, so the client sees a 403.
+            if kind == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                await _send_rejection(send, status, detail)
+
         # The device listener answers with its own device auth, whatever the path.
         if scope.get(LISTENER_SCOPE_KEY) is not None:
             if scope.get(DEVICE_AUTH_SCOPE_KEY) is not True:
@@ -509,7 +518,7 @@ class ApiTokenMiddleware:
                     method,
                     path,
                 )
-                await _send_rejection(send, 401, "This request skipped device auth.")
+                await reject(401, "This request skipped device auth.")
                 return
             await self.app(scope, receive, send)
             return
@@ -524,8 +533,7 @@ class ApiTokenMiddleware:
                 method,
                 path,
             )
-            await _send_rejection(
-                send,
+            await reject(
                 401,
                 "A paired device's token works only on GAIA's TLS listener for "
                 "devices, never over plain http.",
@@ -565,6 +573,9 @@ class ApiTokenMiddleware:
             path,
             client[0] if client else "unknown",
         )
+        if kind == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
         body = json.dumps(
             {
                 "detail": (

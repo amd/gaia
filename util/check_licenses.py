@@ -82,6 +82,7 @@ REVIEWED: dict[tuple[str, str], tuple[tuple[str, str], str, str]] = {
         "Apache-2.0",
         "metadata says 'Apache licensed, as found in the LICENSE file'",
     ),
+    ("go", "github.com/coder/websocket"): (("1.8", "2.0"), "ISC", "LICENSE.txt is the ISC license text"),
     ("python", "pypdfium2"): (
         ("5.0", "6.0"),
         "Apache-2.0 AND BSD-3-Clause",

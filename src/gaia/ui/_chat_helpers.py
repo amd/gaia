@@ -47,6 +47,7 @@ from gaia.disk_full import (
     says_disk_full,
     unsaved_answer_message,
 )
+from gaia.harnesses import harness
 from gaia.llm import lemonade_client as _lemonade_client_mod
 from gaia.llm.hybrid import HybridConfigError, candidate_models, is_hybrid_model
 from gaia.llm.inference_location import InferenceLocation, resolve_inference_location
@@ -81,6 +82,9 @@ from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
     _NO_PROFILE,
     SIDECAR_AGENT_IDS,
+    VOICE_NEEDS_FULL_FEATURED_MESSAGE,
+    VOICE_NEEDS_NEWER_AGENT_MESSAGE,
+    VOICE_UNAVAILABLE,
     api_version_supported,
     changes_supported,
     complete_turns_supported,
@@ -93,6 +97,7 @@ from gaia.ui.sidecar.profiles import (
     memory_supported,
     profile_for,
     reasoning_supported,
+    reply_style_supported,
     scope_supported,
     session_id_supported,
     surface_supported,
@@ -2737,6 +2742,12 @@ def _memory_mode(session: dict, db) -> str:
     return "on" if memory_enabled(db) else "off"
 
 
+def _apply_reply_style(agent, request) -> None:
+    """Set the in-process agent's reply style for this turn; a cached agent
+    must not carry a voice turn's note into a typed one."""
+    agent.reply_style = getattr(request, "reply_style", "text")
+
+
 def _apply_memory_state(agent, session: dict, db) -> None:
     """Set *agent*'s memory-off state for this turn from *session* and Settings.
 
@@ -3481,7 +3492,7 @@ REPLY_CUT = "reply_cut"
 
 #: Causes that switching to the other agent would not fix.
 _NOT_THE_AGENTS_FAULT = frozenset(
-    {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL}
+    {MODEL_SERVER_DOWN, MODEL_UNAVAILABLE, REPLY_CUT, DISK_FULL, VOICE_UNAVAILABLE}
 )
 
 
@@ -3813,6 +3824,31 @@ def _dispatch_sidecar_query(
         )
         return
 
+    relayed_reply_style = None
+    if getattr(request, "reply_style", "text") == "voice":
+        if not reply_style_supported(profile, handle.api_version):
+            logger.warning(
+                "%s agent (%s) at contract %s can't take reply_style (needs %s)",
+                agent_type,
+                handle.program,
+                handle.api_version,
+                profile.min_reply_style_api_version,
+            )
+            program = harness(handle.program) if handle.program else None
+            sse_handler._emit(
+                {
+                    "type": "agent_error",
+                    "content": (
+                        VOICE_NEEDS_FULL_FEATURED_MESSAGE
+                        if program is not None and program.native
+                        else VOICE_NEEDS_NEWER_AGENT_MESSAGE
+                    ),
+                    "failure": VOICE_UNAVAILABLE,
+                }
+            )
+            return
+        relayed_reply_style = "voice"
+
     relayed_internet_off = None
     if profile.min_internet_api_version is not None:
         if internet_supported(profile, handle.api_version):
@@ -4138,6 +4174,7 @@ def _dispatch_sidecar_query(
                 "agent_ui" if surface_supported(profile, handle.api_version) else None
             ),
             reasoning=reasoning_supported(profile, handle.api_version),
+            reply_style=relayed_reply_style,
             vision_model=vision_model,
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
@@ -5721,6 +5758,7 @@ async def _get_chat_response(
                 _register_agent_memory_ops(agent)
 
         _apply_memory_state(agent, session, db)
+        _apply_reply_style(agent, request)
         apply_environment(agent, session_id, db)
         message = request.message
         if index_failures:
@@ -6338,6 +6376,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         sse_handler._emit({"type": "mcp_status", "servers": mcp_report})
 
                 _apply_memory_state(agent, session, db)
+                _apply_reply_style(agent, request)
                 apply_environment(agent, request.session_id, db)
                 query = with_folder_note(
                     request.message, load_environment(db, session_id)["folders"]
@@ -7609,7 +7648,10 @@ class _RunOutcome:
         elif kind == "done":
             self._done = True
             self._cancelled = bool(event.get("cancelled"))
-            self._failed = bool(event.get("failed"))
+            # A declined voice turn is a refusal; nothing broke.
+            self._failed = (
+                bool(event.get("failed")) and event.get("failure") != VOICE_UNAVAILABLE
+            )
 
     def status(self) -> str:
         if self._error or self._failed or not self._done:

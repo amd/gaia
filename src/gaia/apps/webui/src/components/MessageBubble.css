@@ -315,7 +315,7 @@
 
 .error-banner {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
     padding: 6px 12px;
     margin-bottom: 8px;
@@ -993,4 +993,13 @@
     content: '';
     flex: 1;
     border-block-start: 1px solid var(--border);
+}
+
+/* A voice turn's spoken summary: what GAIA said, above the detail. */
+.msg-spoken-lead {
+    margin: 0 0 6px;
+    color: var(--text-primary);
+    font-size: var(--fs-prose);
+    font-weight: var(--fw-strong);
+    line-height: 1.5;
 }

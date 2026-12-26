@@ -12,17 +12,19 @@
     background: color-mix(in srgb, var(--accent-green) 8%, transparent);
     border: 1px solid color-mix(in srgb, var(--accent-green) 30%, transparent);
     font-size: 12px;
+    line-height: 1.4;
     color: var(--text-primary);
 }
 
 .connector-retry-banner__icon {
     flex-shrink: 0;
+    align-self: flex-start;
+    margin-block-start: calc((1lh - 14px) / 2);
     color: var(--accent-green);
 }
 
 .connector-retry-banner__text {
     flex: 1;
-    line-height: 1.4;
 }
 
 .connector-retry-banner__btn {

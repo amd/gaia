@@ -52,6 +52,7 @@ func isQuitCommand(query string) bool {
 var nativeLacks = map[string]string{
 	"/sessions":         "keep sessions",
 	skillsCommandPrefix: "list or add skills on command",
+	"/talk":             "give the short spoken replies voice mode needs",
 	"/workspace":        "run commands in the workspace sandbox",
 }
 

@@ -56,6 +56,8 @@ PC_ONLY = {
     "GET /api/devices",
     "GET /api/devices/status",
     "GET /api/messaging/discord",
+    "GET /api/voice/settings",
+    "GET /api/voice/status",
     "PATCH /api/schedules/{name:path}",
     "POST /api/agent-programs/{program_id}/download",
     "POST /api/agents/install",
@@ -81,9 +83,11 @@ PC_ONLY = {
     "POST /api/setup/npu/memlock-fix",
     "POST /api/spending/allow-month",
     "POST /api/system/window-visibility",
+    "POST /api/voice/models/download",
     "PUT /api/chat/permissions",
     "PUT /api/harness",
     "PUT /api/sessions/{session_id}/artifacts/content",
+    "PUT /api/voice/settings",
 }
 
 NOT_ON_LISTENER = {

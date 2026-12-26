@@ -1,9 +1,10 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, BookOpen, FileAudio, FileText, FileVideo, Loader2, Paperclip, Square, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowUp, AudioLines, BookOpen, FileAudio, FileText, FileVideo, Loader2, Paperclip, Square, X } from 'lucide-react';
 import type { UseAttachments } from '../hooks/useAttachments';
+import { useDictation } from '../hooks/useDictation';
 import { ElementChips, useElementChipsBlock } from './browser-pane/ElementChip';
 import { useT } from '../i18n/useT';
 import { middleTruncate } from '../utils/format';
@@ -20,6 +21,9 @@ import { findSkillCommand, namesASkill } from '../utils/skillCommand';
 import { mergeWithBuiltinCommands } from '../utils/builtinCommands';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import type { Attachment } from '../types';
+import { DictationNotice, MicButton } from './voice/MicButton';
+import { LevelMeter } from './voice/LevelMeter';
+import { Presence, Swap } from './motion';
 import './Composer.css';
 
 function attachmentIcon(attachment: Attachment) {
@@ -41,7 +45,7 @@ interface ComposerProps {
     answering?: boolean;
     /** Blocks typing and sending, with the reason shown as the placeholder. */
     disabledReason?: string | null;
-    /** GAIA is starting: typing and sending work (the message waits), and only the plus menu is off. */
+    /** GAIA is starting: typing and sending work (the message waits), and only the plus menu and voice mode are off. */
     starting?: boolean;
     attachments: UseAttachments;
     placeholder?: string;
@@ -60,6 +64,8 @@ interface ComposerProps {
     centredIn?: RefObject<HTMLElement | null>;
     /** Up-arrow in an empty box: open the last sent message for editing. */
     onEditLast?: () => void;
+    /** Opens voice mode; the send button becomes the voice button while the box is empty. */
+    onVoice?: () => void;
 }
 
 const MAX_INPUT_HEIGHT = 240;
@@ -77,7 +83,7 @@ export { MAX_MESSAGE_CHARS };
 
 export function Composer({
     value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, starting = false, attachments,
-    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
+    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast, onVoice,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -171,6 +177,55 @@ export function Composer({
             return was && was.left === hit.left && was.top === hit.top ? was : { left: hit.left, right: hit.right, top: hit.top, bottom: hit.bottom };
         });
     }, []);
+
+    // Dictation: the words go in where the cursor was when it started.
+    const cursorRef = useRef<[number, number] | null>(null);
+    const valueRef = useRef(value);
+    valueRef.current = value;
+    const dictation = useDictation((heard) => {
+        const current = valueRef.current;
+        const [from, to] = cursorRef.current ?? [current.length, current.length];
+        const before = current.slice(0, from);
+        const after = current.slice(to);
+        const lead = before && !/\s$/.test(before) ? ' ' : '';
+        const trail = after && !/^\s/.test(after) ? ' ' : '';
+        const caret = before.length + lead.length + heard.length;
+        onChange(`${before}${lead}${heard}${trail}${after}`);
+        requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.focus();
+            el.setSelectionRange(caret, caret);
+        });
+    });
+    const recording = dictation.state !== 'idle';
+    // Where the cursor last was in the box; clicking the mic moves focus off it.
+    const caretRef = useRef<[number, number] | null>(null);
+    const rememberCaret = (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+        caretRef.current = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd];
+    };
+    const startDictation = useCallback(() => {
+        const end = value.length;
+        const [from, to] = caretRef.current ?? [end, end];
+        cursorRef.current = [Math.min(from, end), Math.min(to, end)];
+        dictation.start();
+    }, [dictation, value.length]);
+
+    // Enter or Esc stops dictation; Enter does not send.
+    const stopDictation = dictation.stop;
+    useEffect(() => {
+        if (!recording) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Enter' && e.key !== 'Escape') return;
+            e.preventDefault();
+            e.stopPropagation();
+            stopDictation();
+        };
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+    }, [recording, stopDictation]);
+    const showVoice = !!onVoice && !streaming && !hasContent && !recording;
+    const elapsed = `${Math.floor(dictation.elapsed / 60)}:${String(dictation.elapsed % 60).padStart(2, '0')}`;
 
     // Grow with the text, up to a cap; shrink back when it is cleared.
     // Chrome counts the placeholder in scrollHeight, and a narrow first layout
@@ -270,7 +325,7 @@ export function Composer({
         <div className="composer-stack">
         <div
             ref={boxRef}
-            className={`composer${disabled ? ' composer-disabled' : ''}`}
+            className={`composer${disabled ? ' composer-disabled' : ''}${recording ? ' is-recording' : ''}`}
             onDrop={handleDrop}
             onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
         >
@@ -315,8 +370,16 @@ export function Composer({
                 </div>
             )}
             <SkillCommandMenu menu={skillMenu} onPick={pickSkill} />
+            {recording && (
+                <div className="composer-livebox" dir="auto" aria-live="polite" aria-label={t('dictation.live')}>
+                    {value && <span>{value} </span>}
+                    {dictation.committed && <span>{dictation.committed} </span>}
+                    <span className="composer-livebox-partial">{dictation.partial}</span>
+                    <span className="composer-livebox-cursor" aria-hidden="true" />
+                </div>
+            )}
             <div className="composer-field">
-                {command && (
+                {command && !recording && (
                     <div ref={mirrorRef} className="composer-mirror" aria-hidden="true" dir="auto">
                         {value.slice(0, command.start)}
                         <span className="skill-word">{value.slice(command.start, command.end)}</span>
@@ -327,10 +390,11 @@ export function Composer({
                 )}
                 <textarea
                     ref={textareaRef}
+                    hidden={recording}
                     className={`composer-input${command ? ' has-skill-word' : ''}`}
                     value={value}
                     onChange={(e) => onChange(e.target.value)}
-                    onSelect={(e) => readCaret(e.currentTarget)}
+                    onSelect={(e) => { readCaret(e.currentTarget); rememberCaret(e); }}
                     onScroll={(e) => { if (mirrorRef.current) mirrorRef.current.scrollTop = e.currentTarget.scrollTop; }}
                     onMouseMove={command ? hoverWord : undefined}
                     onMouseLeave={hideTip}
@@ -351,15 +415,16 @@ export function Composer({
             {tipAt && commandSkill && command && (
                 <SkillTip anchor={tipAt} name={commandSkill.name} description={commandSkill.description} />
             )}
-            {tooLong && (
+            <DictationNotice dictation={dictation} />
+            <Presence show={tooLong} kind="height">
                 <p className="composer-limit-error" role="alert">
                     {t('composer.tooLong', { sent: sentLength.toLocaleString(), max: MAX_MESSAGE_CHARS.toLocaleString() })}
                     {' '}{t('composer.tooLongHint')}
                 </p>
-            )}
-            {refusedNames && hasContent && (
+            </Presence>
+            <Presence show={!!refusedNames && hasContent} kind="height">
                 <p className="composer-limit-error" role="alert">{t.plural('composer.removeRefused', refused.length, { names: refusedNames })}</p>
-            )}
+            </Presence>
             <div className="composer-row">
                 <div className="composer-row-left">
                     <AddMenu groups={[[attach, ...(addItems ?? []), useSkill], addSwitches ?? []]} disabled={disabled || starting} disabledReason={disabledReason ?? t('composer.starting')} onPicked={focusBox} />
@@ -375,9 +440,17 @@ export function Composer({
                             focusBox();
                         }}
                     />
-                    {chips}
+                    {!recording && chips}
                 </div>
                 <div className="composer-row-right">
+                    {/* The mic is its own button, beside the action word, never folded into it. */}
+                    {recording && (
+                        <span className="composer-rec">
+                            <LevelMeter level={dictation.level} className="composer-rec-wave" />
+                            <bdi dir="ltr" className="composer-rec-time">{elapsed}</bdi>
+                        </span>
+                    )}
+                    <MicButton dictation={dictation} onStart={startDictation} disabled={disabled} />
                     {queues && (
                         <button
                             type="button"
@@ -391,7 +464,8 @@ export function Composer({
                             <span>{stopWord}</span>
                         </button>
                     )}
-                    {/* Same key in every state: the button stays put, and keeps its focus. */}
+                    {/* Same key in every state: the button stays put, and keeps its focus. Voice and the action word cross-fade as the box fills or empties. */}
+                    <Swap keyed={showVoice ? 'voice' : 'action'}>
                     {queues ? (
                         <button
                             key="main"
@@ -418,13 +492,24 @@ export function Composer({
                             <Square size={11} fill="currentColor" aria-hidden="true" />
                             <span className="composer-send-word">{stopWord}</span>
                         </button>
+                    ) : showVoice ? (
+                        <button
+                            type="button"
+                            className="composer-send is-voice"
+                            onClick={onVoice}
+                            disabled={disabled || starting}
+                            aria-label={t('voice.open')}
+                            title={starting ? t('composer.starting') : t('voice.open')}
+                        >
+                            <AudioLines size={16} />
+                        </button>
                     ) : (
                         <button
                             key="main"
                             type="button"
                             className="composer-send"
                             onClick={onSubmit}
-                            disabled={!canSend}
+                            disabled={!canSend || recording}
                             aria-busy={preparing || undefined}
                             aria-label={t('composer.send')}
                             title={chipsBlock ?? t.hint(t('composer.send'), 'Enter')}
@@ -433,6 +518,7 @@ export function Composer({
                             <span className="composer-send-word">{preparing ? t('composer.sending') : t('composer.send')}</span>
                         </button>
                     )}
+                    </Swap>
                 </div>
             </div>
         </div>

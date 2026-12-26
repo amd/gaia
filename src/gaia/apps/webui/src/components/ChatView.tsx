@@ -22,7 +22,7 @@ import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
 import { ensureSearchModel } from '../utils/ensureSearchModel';
 import { useNotificationStore, selectSessionPermissionPrompt } from '../stores/notificationStore';
-import { policyAlertNotification, showPermissionRequest, toolResultUpdates } from '../utils/toolEvents';
+import { policyAlertNotification, showPermissionRequest, toolArgsUpdates, toolResultUpdates } from '../utils/toolEvents';
 import * as api from '../services/api';
 import { isStarting, mayBeStarting } from '../services/statusPoll';
 import { refreshActiveRuns } from '../services/activeRuns';
@@ -85,6 +85,7 @@ import { addDroppedFiles, showAddedDocuments } from '../utils/chatDocuments';
 import { requestErrorParam } from '../utils/requestErrors';
 import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants';
 import { scrollBehavior } from '../utils/motion';
+import { Presence } from './motion';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { useChatDraft } from '../hooks/useSavedDraft';
 import { followSlideEvent, settleSlideDraft, SLIDE_PREVIEW_ENABLED } from '../stores/slideDraftStore';
@@ -95,6 +96,10 @@ import { stripToolCallJson } from '../utils/toolCallJson';
 import { useOpeningMessage } from '../hooks/useOpeningMessage';
 import { getT, useT } from '../i18n/useT';
 import { STOP_GRACE_MS } from '../utils/turnEnding.core';
+import { withVoiceTap, type VoiceTurnTap } from '../voice/turnTap';
+import { useVoiceMode } from '../hooks/useVoiceMode';
+import { useTurnTiming } from '../hooks/useTurnTiming';
+import { VoiceScreen } from './voice/VoiceScreen';
 import { TerminalToggle, useTerminalShortcut } from './terminal/TerminalToggle';
 import { useTerminalStore } from '../stores/terminalStore';
 import { TerminalPanelPage } from './terminal/terminalPanelPage';
@@ -135,6 +140,8 @@ interface SendOptions {
     reconnect?: number;
     /** Opens the chat, so it goes ahead of anything queued. */
     opening?: boolean;
+    /** A voice turn: sent with `reply_style: "voice"`, and its stream is read aloud. The composer is left alone. */
+    voice?: VoiceTurnTap;
 }
 
 /** Rows a long chat draws in its first frame; the older ones follow in the next task. */
@@ -170,29 +177,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const pendingPrompt = useChatStore((s) => (s.pendingPrompt?.sessionId === sessionId ? s.pendingPrompt : null));
     const liveStatus = useChatStore((s) => s.liveStatus);
     const toolStatus = useChatStore(selectToolStatus);
-    const awaitingUser = useChatStore((s) => s.awaitingUser);
-    const sentAt = useChatStore((s) => s.turnStarts[sessionId]);
-    // The running turn's start: when it was sent from this window, else (after a reload) when its message was saved.
-    const turnStartedAt = useMemo(() => {
-        const asked = [...messages].reverse().find((m) => m.role === 'user');
-        const askedAt = asked ? Date.parse(asked.created_at) : NaN;
-        const known = [sentAt, Number.isFinite(askedAt) ? askedAt : undefined].filter((at): at is number => at != null);
-        return known.length ? Math.max(...known) : undefined;
-    }, [messages, sentAt]);
-    // Other events can arrive while a question waits; it still waits on the user.
-    const hasLiveQuestion = useChatStore((s) => Object.values(s.liveQuestions).some((q) => q.sessionId === sessionId));
     // While GAIA waits on a question, the message box answers it instead of queueing a new message.
     const answeringId = useChatStore((s) => waitingQuestionId(s.liveQuestions, sessionId));
-    // An unanswered prompt means GAIA is waiting on the user, whatever event arrived last.
-    const hasOpenPrompt = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
-    const waitingOnUser = isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt);
-    /** How long this turn has waited for the user, which is no part of how long the job took. */
-    const waitedMsRef = useRef(0);
-    useEffect(() => {
-        if (!waitingOnUser) return;
-        const from = Date.now();
-        return () => { waitedMsRef.current += Date.now() - from; };
-    }, [waitingOnUser]);
+    const { turnStartedAt, waitingOnUser, waitedMsRef } = useTurnTiming(sessionId, messages, isStreaming);
 
     const session = sessions.find((s) => s.id === sessionId);
     const sessionKnown = session !== undefined;
@@ -655,7 +642,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
         const fromQueue = options?.queued === true;
         // reconnect=N re-attaches a stream that went silent, replacing the dead one still marked live.
         const reconnect = reattach ? options?.reconnect ?? 0 : 0;
-        const fromComposer = !reattach && givenText === undefined;
+        const voiceTap = reattach ? undefined : options?.voice;
+        // A voice turn carries only what was said, never the composer's draft.
+        const fromComposer = !reattach && givenText === undefined && !voiceTap;
         const text = (fromComposer ? input : givenText ?? '').trim();
         const hasAttachments = fromComposer && attach.hasUploaded;
         const hasImage = fromComposer && attach.hasImage;
@@ -702,7 +691,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
         // The store, not this render's copy: a resend re-reads the status just before it calls.
         const isInitializing = mayBeStarting(useChatStore.getState());
-        const notTaken = (outcome: SendOutcome) => { if (fromQueue) options?.onQueuedOutcome?.(outcome); };
+        const notTaken = (outcome: SendOutcome) => {
+            if (fromQueue) options?.onQueuedOutcome?.(outcome);
+            voiceTap?.error();
+        };
         if (!reattach && retiredAgent) {
             log.chat.warn(`Send blocked: chat ${sessionId} belongs to the retired "${retiredAgent}" agent`);
             notTaken({ kind: 'failed', error: messageQueue.retiredAgentError(retiredAgent) });
@@ -717,7 +709,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         if (reattach) {
             // Don't double-attach if a stream is already live in this view.
             if (isStreaming && !reconnect) return false;
-        } else if (!fromQueue && (text || hasAttachments) && (isInitializing || isStreaming || comparingRef.current || waiting)) {
+        } else if (!fromQueue && !voiceTap && (text || hasAttachments) && (isInitializing || isStreaming || comparingRef.current || waiting)) {
             // Asked now: a queued send skips the check below, and the image would reach a turn that can't see it.
             if (hasImage && !modelKnownReady('vision') && !(await ensureModel('vision'))) return false;
             // Its own turn by default: a model handed a message mid-turn may finish without answering it.
@@ -734,11 +726,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
         // Asked here so a send that was going to be queued or refused asks nothing.
         if (!reattach && !fromQueue && !(modelKnownReady('chat') && (!hasImage || modelKnownReady('vision')))) {
-            if (checkingModelRef.current) return false;
+            if (checkingModelRef.current) { voiceTap?.error(); return false; }
             checkingModelRef.current = true;
             setPreparing(fromComposer);
             try {
-                if (!(await ensureModel('chat')) || (hasImage && !(await ensureModel('vision')))) return false;
+                if (!(await ensureModel('chat')) || (hasImage && !(await ensureModel('vision')))) {
+                    voiceTap?.error();
+                    return false;
+                }
             } finally {
                 checkingModelRef.current = false;
                 setPreparing(false);
@@ -1092,14 +1087,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 }
                 // Tool args update the last TOOL step with detail
                 if (event.type === 'tool_args') {
-                    // A call with no arguments keeps its tool_start label, not "{}".
-                    const hasArgs = !!event.args && Object.keys(event.args).length > 0;
-                    const detail = event.detail || (hasArgs ? JSON.stringify(event.args) : '');
-                    updateLastToolStep({
-                        ...(detail ? { detail } : {}),
-                        ...(event.narration ? { narration: event.narration } : {}),
-                        ...(event.model_title ? { modelTitle: true } : {}),
-                    });
+                    updateLastToolStep(toolArgsUpdates(event));
                     const store = useChatStore.getState();
                     const tool = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
                     if (event.narration && tool?.active && store.livePhase === 'tool') {
@@ -1477,7 +1465,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
         const controller = reattach
             ? api.attachToRun(sessionId, streamCallbacks)
-            : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements, replaceFrom: replace?.serverId ?? undefined });
+            : voiceTap
+                ? api.sendMessageStream(sessionId, messageText, { ...withVoiceTap(streamCallbacks, voiceTap), pageElements: page_elements, replaceFrom: replace?.serverId ?? undefined }, undefined, undefined, undefined, undefined, 'voice')
+                : api.sendMessageStream(sessionId, messageText, { ...streamCallbacks, pageElements: page_elements, replaceFrom: replace?.serverId ?? undefined });
 
         streamController = controller;
         abortRef.current = controller;
@@ -1486,6 +1476,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
 
     // Keep ref in sync so event listeners always call the latest sendMessage
     sendMessageRef.current = sendMessage;
+
+    const { phone, voiceOpen, openVoiceMode } = useVoiceMode(sessionId, isStreaming, sendMessageRef, handleStop);
 
     // Re-attach to a turn still running server-side (#1580), whenever this view
     // isn't streaming it: on open, on reload, and after leaving a chat that was
@@ -2116,7 +2108,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     })}
 
                     {isStreaming && liveHistoryNotice && <HistoryNotice text={liveHistoryNotice} />}
-                    {isStreaming && <RecordingProgress />}
+                    <Presence show={isStreaming} kind="height">
+                        <RecordingProgress />
+                    </Presence>
                     {/* Gone the moment the finished answer is in the list, which takes its place as it stands. */}
                     {(isStreaming || !!openingShown) && (
                         <div className="streaming-bubble stream-active">
@@ -2189,6 +2183,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 </div>
             )}
 
+            {voiceOpen && <VoiceScreen phone={phone} prompt={<PermissionPrompt sessionId={sessionId} />} />}
+
             <div className="input-area">
                 {showScrollBtn && (
                     <button className="scroll-bottom-btn" onClick={scrollToBottom} title={t('chat.scrollBottom')} aria-label={t('chat.scrollBottom')}>
@@ -2198,10 +2194,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 <div className="input-column">
                     <ExportErrorBar message={exportError} onDismiss={clearExportError} dismissLabel={t('chat.dismissExportError')} />
                     <ExportErrorBar message={actionError} onDismiss={() => setActionError(null)} dismissLabel={t('chat.dismissError')} />
-                    {lastIsConnectorError && lastMessage && (
-                        <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
-                    )}
-                    <PermissionPrompt sessionId={sessionId} />
+                    <Presence show={!!(lastIsConnectorError && lastMessage)} kind="height">
+                        {lastMessage ? (
+                            <ConnectorRetryBanner key={lastMessage.id} content={lastMessage.content} providers={lastConnectProviders} accounts={lastConnectAccounts} onRetry={handleRetryLast} />
+                        ) : null}
+                    </Presence>
+                    {!voiceOpen && <PermissionPrompt sessionId={sessionId} />}
                     <ContextWarning usage={contextUsage} sessionId={sessionId} />
                     <OfflineNotice sessionId={sessionId} />
                     <QueuedMessages
@@ -2219,6 +2217,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         onChange={setInput}
                         onSubmit={answeringId ? answerFromComposer : () => sendMessage()}
                         answering={!!answeringId}
+                        onVoice={retiredAgent ? undefined : openVoiceMode}
                         onStop={handleStop}
                         streaming={isStreaming}
                         stopping={stopping}

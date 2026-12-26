@@ -6272,6 +6272,27 @@ for (const locale of ['ar', 'en']) {
     }
 }
 
+test('Revoke all offers Undo above the Settings dialog (en, dark)', async ({ page }) => {
+    await open(page, '', 'en', async (p) => {
+        await withSettingsPanes(p);
+        await p.route(`**/api/chat/permissions/${ANSWER_SESSION}/grants`, (route) =>
+            route.fulfill({ json: { session_id: ANSWER_SESSION, mode: 'full_access', grants: [] } }));
+    }, 'dark');
+    await page.getByRole('button', { name: /Settings/ }).first().click();
+    await openSection(page.getByRole('dialog'), 'permissions');
+    await page.locator('.permission-chat').first().getByRole('button', { name: 'Revoke all in this chat' }).click();
+    const bar = page.locator('.undo-bar');
+    await expect(bar).toContainText('Removed all of them');
+    const box = await bar.boundingBox();
+    expect(box && box.y >= 0 && box.y + box.height <= page.viewportSize()!.height).toBe(true);
+    const onTop = await page.locator('.undo-bar-action').evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+    });
+    expect(onTop).toBe(true);
+    await shot(page, 'revoke-all-undo-en-dark');
+});
+
 // Settings › Advanced: one GPU row per card, memory only beside the one it was read for.
 for (const locale of ['ar', 'en']) {
     test(`settings advanced lists every GPU (${locale})`, async ({ page }) => {
@@ -9319,7 +9340,7 @@ for (const locale of ['ar', 'en']) {
         // Every notice the overlay margin covers, not only the first: a
         // setup-error notice can precede the flagship one in the DOM, and
         // each of them must keep its action clear.
-        const notice = page.locator('.main-content > .app-notice');
+        const notice = page.locator('.main-content > .app-notice, .main-content > .presence .app-notice');
         await expect(notice.first().getByRole('button')).toBeVisible();
         // The marker lands with the app's first module; measure only once it
         // is on the root, so the overlay margin above is in effect.
@@ -9877,6 +9898,89 @@ const PYTHON_PROMPT = [{
     type: 'permission_request', tool: 'run_python', tool_label: 'running python', confirm_id: 'c-rtl',
     args: { code: 'p = r"C:\\Users\\you\\notes.txt"\nt = open(p, encoding="utf-8").read()\nprint(len(t))' },
 }];
+
+for (const locale of ['en', 'ar']) {
+    test(`voice mode keeps its state word 12px clear of the permission card at 1280x800 (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.addInitScript(streamThenWait, PYTHON_PROMPT);
+        await page.addInitScript(() => {
+            // A silent microphone: the test never needs a real device.
+            navigator.mediaDevices.getUserMedia = async () => {
+                const ctx = new AudioContext();
+                return ctx.createMediaStreamDestination().stream;
+            };
+        });
+        await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+            ws.onMessage((raw) => {
+                if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+                ws.send(JSON.stringify({ type: 'ready', speech: true }));
+                ws.send(JSON.stringify({ type: 'final', text: 'count the characters in my notes' }));
+            });
+        });
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, 'dark');
+        await page.getByRole('button', { name: locale === 'ar' ? 'وضع الصوت' : 'Voice mode' }).click();
+        const card = page.locator('.voice-screen .perm-card');
+        await expect(card).toBeVisible();
+        const state = page.locator('.voice-screen .vs-state');
+        await expect(state).toHaveText(locale === 'ar' ? 'بانتظارك' : 'Waiting for you');
+        const [a, b] = await Promise.all([state.boundingBox(), card.boundingBox()]);
+        const gap = b!.y - (a!.y + a!.height);
+        expect(gap, `state ${JSON.stringify(a)} is ${gap}px above card ${JSON.stringify(b)}`).toBeGreaterThanOrEqual(12);
+        await shot(page, `voice-permission-${locale}`);
+    });
+}
+
+test('voice mode sends what was said during a turn once that turn ends (en)', async ({ page }) => {
+    const FIRST = 'Please read the garden list file in my documents folder.';
+    const HELD = 'What should I do first?';
+    const sent: string[] = [];
+    await page.exposeFunction('recordVoiceSend', (message: string) => { sent.push(message); });
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.addInitScript(() => {
+        navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream;
+        const w = window as unknown as { recordVoiceSend: (m: string) => Promise<void>; endVoiceTurn?: () => void };
+        const fetchApi = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            if (!url.includes('/api/chat/send')) return fetchApi(input, init);
+            await w.recordVoiceSend(JSON.parse(String(init?.body)).message);
+            const enc = new TextEncoder();
+            const line = (event: object) => enc.encode(`data: ${JSON.stringify(event)}\n\n`);
+            return new Response(new ReadableStream({
+                start(controller) {
+                    controller.enqueue(line({ type: 'status', phase: 'working' }));
+                    w.endVoiceTurn = () => {
+                        const content = '<spoken>Here it is.</spoken> The garden list.';
+                        controller.enqueue(line({ type: 'answer', content }));
+                        controller.enqueue(line({ type: 'done', message_id: 901, content }));
+                        controller.close();
+                    };
+                },
+            }), { headers: { 'Content-Type': 'text/event-stream' } });
+        };
+    });
+    const voice: { ws?: { send: (m: string) => void } } = {};
+    await page.routeWebSocket(/\/api\/voice\/session/, (ws) => {
+        voice.ws = ws;
+        ws.onMessage((raw) => {
+            if (typeof raw !== 'string' || JSON.parse(raw).type !== 'start') return;
+            ws.send(JSON.stringify({ type: 'ready', speech: true }));
+            ws.send(JSON.stringify({ type: 'final', text: FIRST }));
+        });
+    });
+    await open(page, `#${ANSWER_SESSION}`, 'en', undefined, 'dark');
+    await page.getByRole('button', { name: 'Voice mode' }).click();
+    await expect.poll(() => sent).toEqual([FIRST]);
+    voice.ws!.send(JSON.stringify({ type: 'final', text: HELD }));
+    await expect(page.locator('.voice-screen')).toContainText(HELD);
+    await page.waitForTimeout(300);
+    expect(sent, 'nothing goes while GAIA is still working').toEqual([FIRST]);
+    await page.evaluate(() => (window as unknown as { endVoiceTurn: () => void }).endVoiceTurn());
+    await expect.poll(() => sent).toEqual([FIRST, HELD]);
+    await page.waitForTimeout(300);
+    expect(sent, 'sent once').toEqual([FIRST, HELD]);
+    await shot(page, 'voice-held-sent-en');
+});
 
 for (const locale of ['ar', 'en']) {
     test(`a permission prompt's code reads left to right (${locale})`, async ({ page }) => {

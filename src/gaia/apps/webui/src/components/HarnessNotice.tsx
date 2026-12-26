@@ -12,6 +12,7 @@ import { harnessSaveErrorText } from '../utils/harnessErrors';
 import { isNetworkError, requestErrorText } from '../utils/requestErrors';
 import { log } from '../utils/logger';
 import type { HarnessView } from '../types';
+import { Presence } from './motion';
 import './HarnessNotice.css';
 
 /** The parts the agent in use would run under Full but doesn't now. */
@@ -110,8 +111,8 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
 
     if (!view) {
         // The read failed: say so, with the way to Features. Nothing to say about a mode.
-        if (!error) return null;
         return (
+            <Presence show={!!error} kind="height">
             <div className="app-notice harness-notice" role="status">
                 <span className="harness-notice-text">
                     <span className="harness-notice-error" role="alert">{error}</span>
@@ -120,13 +121,14 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
                     {t('settings.title')}
                 </button>
             </div>
+            </Presence>
         );
     }
-    if (!shown) return null;
 
     const mode = ref(`features.mode.${view.mode}.name`);
     const off = offText(view, t);
     return (
+        <Presence show={shown} kind="height">
         <div className="app-notice harness-notice" role="status" data-mode={view.mode}>
             <span className="harness-notice-text">
                 <span className="harness-notice-title">{t('harnessNotice.title', { mode })}</span>
@@ -143,5 +145,6 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
                 {t('settings.title')}
             </button>
         </div>
+        </Presence>
     );
 }

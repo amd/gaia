@@ -69,7 +69,8 @@ _spec.loader.exec_module(capability_matrix)
 # 102 with `forget_everything`, 103 once search_tools became a default tool.
 # 105 with analyze_transcript and export_transcript; 106 with dictate_document;
 # 107 with app_help; 108 with update_plan, 109 with browser_upload.
-_EXPECTED_TOOLS_TOTAL = 109
+# 110 with set_voice_setting.
+_EXPECTED_TOOLS_TOTAL = 110
 # 11 since #3235 put `load_skill` in the core set: the shortlist prompt tells
 # the model to call it even when the skills bundle was not selected.
 # 16 with `sleep`, which joins the core set rather than a bundle: waiting out a
@@ -296,6 +297,7 @@ def test_eval_surface_state_is_derived_not_asserted(matrix):
         "gaia_skills_tasks",
         "gaia_tool_selection",
         "gaia_voice",
+        "gaia_voice_mode",
         "gaia_web",
     ]
     assert capability_matrix.EVAL_FOLLOWUP_PLAN.strip()

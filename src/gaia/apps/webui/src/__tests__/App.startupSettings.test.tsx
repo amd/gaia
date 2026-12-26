@@ -18,6 +18,7 @@ vi.mock('../components/SetupScreen', () => ({
     ),
 }));
 
+import { DURATION, EXIT_MARGIN } from '../components/motion/spec';
 import App from '../App';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
@@ -192,6 +193,8 @@ describe('the GAIA agent is not installed', () => {
 
         await advance(2_000);
         expect(mocked.listAgents).toHaveBeenCalledTimes(2);
+        await advance(0);
+        await advance(DURATION.fast + EXIT_MARGIN);
         expect(screen.queryByText(/GAIA agent isn't installed/)).not.toBeInTheDocument();
         expect(screen.queryByText(/Installing the GAIA agent/)).not.toBeInTheDocument();
     });
@@ -272,6 +275,7 @@ describe('the GAIA agent is not installed', () => {
         await act(async () => { window.dispatchEvent(new Event('focus')); });
         await advance(0);
         expect(mocked.listAgents).toHaveBeenCalledTimes(2);
+        await advance(DURATION.fast + EXIT_MARGIN);
         expect(screen.queryByText(/GAIA agent isn't installed/)).not.toBeInTheDocument();
     });
 

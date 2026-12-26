@@ -1,0 +1,44 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.undo-region {
+    position: fixed;
+    inset-inline: 0;
+    bottom: 20px;
+    z-index: 300;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.undo-bar {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    max-width: min(480px, calc(100vw - 32px));
+    padding: 8px 8px 8px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+    color: var(--text-primary);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+    font-size: 13px;
+}
+
+.undo-bar-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.undo-bar-action {
+    flex-shrink: 0;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    color: var(--accent);
+    font-weight: var(--fw-title);
+}
+
+.undo-bar-action:hover {
+    background: var(--bg-hover);
+}

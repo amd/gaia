@@ -1,9 +1,11 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PermissionsSettings } from '../PermissionsSettings';
+import { UndoBar } from '../../UndoBar';
+import { flushUndo, resetUndo } from '../../../stores/undoStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
 import { usePermissionModeEvents } from '../../../utils/permissionModeEvents';
@@ -30,7 +32,10 @@ const ROWS: SessionPermissions[] = [
     { session_id: 'chat-2', mode: 'full_access', grants: [] },
 ];
 
+afterEach(() => { resetUndo(); vi.useRealTimers(); });
+
 beforeEach(() => {
+    resetUndo();
     vi.clearAllMocks();
     useChatStore.setState({ sessions: [CHAT] });
     mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: ROWS });
@@ -51,6 +56,7 @@ describe('PermissionsSettings', () => {
     it('revokes one grant by its key, then reloads', async () => {
         render(<PermissionsSettings />);
         fireEvent.click(await screen.findByRole('button', { name: 'Revoke git status' }));
+        act(() => flushUndo());
         await waitFor(() => expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status'));
         await waitFor(() => expect(mockedApi.listAllPermissions).toHaveBeenCalledTimes(2));
     });
@@ -58,7 +64,136 @@ describe('PermissionsSettings', () => {
     it('revokes every grant in a chat', async () => {
         render(<PermissionsSettings />);
         fireEvent.click(await screen.findByRole('button', { name: 'Revoke all in this chat' }));
+        act(() => flushUndo());
         await waitFor(() => expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1'));
+    });
+
+    it('puts the grants back when revoke-all fails', async () => {
+        mockedApi.revokeGrants.mockRejectedValue(new Error('Chat is gone'));
+        render(<PermissionsSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Revoke all in this chat' }));
+        act(() => flushUndo());
+        expect(await screen.findByRole('alert')).toHaveTextContent('Chat is gone');
+        expect(screen.getByText('git status')).toBeInTheDocument();
+    });
+
+    describe('removing a grant is held for Undo', () => {
+        const SAVED = [
+            { key: 'run_shell_command:gh issue list', label: 'gh issue list', at: 1 },
+            { key: 'write_file:notes.md', label: 'editing notes.md', at: 2 },
+        ];
+        const show = () => render(<><PermissionsSettings /><UndoBar /></>);
+        const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+        const ready = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(0); }); };
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+            mockedApi.listAllPermissions.mockResolvedValue({ default_mode: 'ask', sessions: ROWS, saved: SAVED });
+            mockedApi.removeSavedGrants.mockResolvedValue({ saved: [] });
+        });
+
+        it('hides the row and revokes only after 5 s', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            expect(screen.getByText('Removed git status')).toBeInTheDocument();
+            expect(screen.queryByText('git status', { selector: 'code' })).not.toBeInTheDocument();
+            await advance(4900);
+            expect(mockedApi.revokeGrants).not.toHaveBeenCalled();
+            await advance(200);
+            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status');
+        });
+
+        it('revokes at 5 s even when the bar has keyboard focus', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            const bar = screen.getByRole('button', { name: 'Undo' });
+            act(() => bar.focus());
+            fireEvent.focus(bar);
+            await advance(5100);
+            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status');
+        });
+
+        it('revokes at 5 s even while the pointer is over the bar', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            fireEvent.mouseEnter(screen.getByRole('button', { name: 'Undo' }).parentElement!);
+            await advance(5100);
+            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status');
+        });
+
+        it('Undo puts the row back and makes no call', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+            await advance(10_000);
+            expect(mockedApi.revokeGrants).not.toHaveBeenCalled();
+            expect(screen.getByText('git status', { selector: 'code' })).toBeInTheDocument();
+        });
+
+        it('Undo of Revoke all brings every row back', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke all in this chat' }));
+            expect(screen.getByText('Removed all of them')).toBeInTheDocument();
+            const chat = screen.getByRole('region', { name: 'Release prep' });
+            expect(within(chat).queryByText('gh issue list')).not.toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+            await advance(10_000);
+            expect(mockedApi.revokeGrants).not.toHaveBeenCalled();
+            expect(within(screen.getByRole('region', { name: 'Release prep' })).getByText('gh issue list')).toBeInTheDocument();
+            expect(screen.getByText('git status', { selector: 'code' })).toBeInTheDocument();
+        });
+
+        it('holds a saved grant too, and Remove all revokes them in one call', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Remove all' }));
+            expect(mockedApi.removeSavedGrants).not.toHaveBeenCalled();
+            await advance(5100);
+            expect(mockedApi.removeSavedGrants).toHaveBeenCalledExactlyOnceWith();
+        });
+
+        it('Undo of a saved grant keeps it', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Remove editing notes.md' }));
+            fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+            await advance(10_000);
+            expect(mockedApi.removeSavedGrants).not.toHaveBeenCalled();
+            expect(screen.getByText('editing notes.md')).toBeInTheDocument();
+        });
+
+        it('revokes at once when the page is hidden', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+            act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+            Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status', { keepalive: true });
+        });
+
+        it('sends a held saved-grant removal with keepalive when the page is hidden', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Remove all' }));
+            act(() => { window.dispatchEvent(new Event('pagehide')); });
+            expect(mockedApi.removeSavedGrants).toHaveBeenCalledExactlyOnceWith(undefined, { keepalive: true });
+        });
+
+        it('puts the row back and says why when the revoke fails', async () => {
+            mockedApi.revokeGrants.mockRejectedValue(new Error('Chat is gone'));
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            await advance(5100);
+            expect(screen.getByRole('alert')).toHaveTextContent('Chat is gone');
+            expect(screen.getByText('git status', { selector: 'code' })).toBeInTheDocument();
+        });
     });
 
     it('turns off full access for a chat', async () => {
@@ -261,6 +396,7 @@ describe('PermissionsSettings', () => {
             expect(within(card).getByText('gh issue list')).toBeInTheDocument();
             expect(within(card).getByText('editing notes.md')).toBeInTheDocument();
             fireEvent.click(within(card).getByRole('button', { name: 'Remove gh issue list' }));
+            act(() => flushUndo());
             await waitFor(() => expect(mockedApi.removeSavedGrants).toHaveBeenCalledExactlyOnceWith('run_shell_command:gh issue list'));
             await waitFor(() => expect(mockedApi.listAllPermissions).toHaveBeenCalledTimes(2));
         });
@@ -270,6 +406,7 @@ describe('PermissionsSettings', () => {
             mockedApi.removeSavedGrants.mockResolvedValue({ saved: [] });
             render(<PermissionsSettings />);
             fireEvent.click(await screen.findByRole('button', { name: 'Remove all' }));
+            act(() => flushUndo());
             await waitFor(() => expect(mockedApi.removeSavedGrants).toHaveBeenCalledExactlyOnceWith());
         });
 
@@ -278,6 +415,7 @@ describe('PermissionsSettings', () => {
             mockedApi.removeSavedGrants.mockRejectedValue(new Error("Couldn't remove it (disk full), so it is still allowed."));
             render(<PermissionsSettings />);
             fireEvent.click(await screen.findByRole('button', { name: 'Remove gh issue list' }));
+            act(() => flushUndo());
             expect(await screen.findByRole('alert')).toHaveTextContent('still allowed');
             expect(screen.getByText('gh issue list')).toBeInTheDocument();
         });

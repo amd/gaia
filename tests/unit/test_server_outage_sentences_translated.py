@@ -23,6 +23,7 @@ from gaia.llm.surface_hints import (
     APP_OTHER_SERVER_DOWN_HINT,
     APP_SERVER_DOWN_HINT,
 )
+from gaia.ui.sidecar.profiles import VOICE_NEEDS_FULL_FEATURED_MESSAGE
 from gaia.ui.sidecar.relay import ENGINE_START_FAILED_MESSAGE, SERVER_DOWN_MESSAGE
 
 WEBUI = Path(__file__).resolve().parents[2] / "src/gaia/apps/webui/src"
@@ -33,6 +34,7 @@ SENTENCES = {
     "server.serverDown": SERVER_DOWN_MESSAGE,
     "server.serverDownHint": APP_SERVER_DOWN_HINT,
     "server.otherServerDownHint": APP_OTHER_SERVER_DOWN_HINT,
+    "server.voiceNeedsFullFeatured": VOICE_NEEDS_FULL_FEATURED_MESSAGE,
 }
 
 REPLY_KEYS = [

@@ -45,6 +45,7 @@ import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
 import { prefetchOnPointer } from '../services/messagePrefetch';
 import './Sidebar.css';
 import { markStrayDirection } from './CalendarApproval';
+import { Presence } from './motion';
 
 interface SidebarProps {
     onNewChat: () => void;
@@ -896,9 +897,15 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     {q && hits?.query === q && hits.truncated && (
                         <p className="sb-empty">{t('sidebar.searchCapped', { n: hits.results.length })}</p>
                     )}
-                    {searchError && <p className="sb-error" role="alert">{searchError}</p>}
-                    {deleteError && <p className="sb-error" role="alert">{deleteError}</p>}
-                    {rowError && <p className="sb-error" role="alert">{rowError}</p>}
+                    <Presence show={!!searchError} kind="height">
+                        {searchError ? <p className="sb-error" role="alert">{searchError}</p> : null}
+                    </Presence>
+                    <Presence show={!!deleteError} kind="height">
+                        {deleteError ? <p className="sb-error" role="alert">{deleteError}</p> : null}
+                    </Presence>
+                    <Presence show={!!rowError} kind="height">
+                        {rowError ? <p className="sb-error" role="alert">{rowError}</p> : null}
+                    </Presence>
                 </nav>
             )}
 

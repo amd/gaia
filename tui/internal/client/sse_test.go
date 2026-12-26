@@ -467,7 +467,23 @@ func (f *fakeRelay) handle(w http.ResponseWriter, r *http.Request) {
 					Surface            string    `json:"surface"`
 					WorkingDirectory   string    `json:"working_directory"`
 					AllowedPaths       []string  `json:"allowed_paths"`
+					ReplyStyle         string    `json:"reply_style"`
 					WorkspaceFolders   *[]string `json:"workspace_folders"`
+				}
+				derr = dec.Decode(&strict)
+			case contractAtLeast(f.contractVersion, 2, 34):
+				var strict struct {
+					Query              string   `json:"query"`
+					RunID              string   `json:"run_id"`
+					Context            []Turn   `json:"context"`
+					Model              string   `json:"model"`
+					MaxSteps           int      `json:"max_steps"`
+					CanAnswerQuestions *bool    `json:"can_answer_questions"`
+					SessionID          string   `json:"session_id"`
+					Surface            string   `json:"surface"`
+					WorkingDirectory   string   `json:"working_directory"`
+					AllowedPaths       []string `json:"allowed_paths"`
+					ReplyStyle         string   `json:"reply_style"`
 				}
 				derr = dec.Decode(&strict)
 			case contractAtLeast(f.contractVersion, 2, 24):

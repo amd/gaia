@@ -12,7 +12,7 @@ import { NativeAgentFailedNotice } from './NativeAgentFailedNotice';
 import type { Comparison } from '../hooks/useAnswerComparison';
 import type { Message } from '../types';
 import { DISK_FULL } from '../utils/diskFull.core';
-import { retryWontHelp } from '../utils/failedTurn';
+import { retryWontHelp, VOICE_UNAVAILABLE } from '../utils/failedTurn';
 
 export interface TranscriptRowProps {
     message: Message;
@@ -51,7 +51,7 @@ export interface TranscriptRowProps {
 }
 
 /** Failure causes (`done.failure`) that are not the agent's doing. */
-const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL]);
+const NOT_THE_AGENTS_FAULT = new Set(['model_server_down', 'model_unavailable', 'reply_cut', DISK_FULL, VOICE_UNAVAILABLE]);
 /** The agent couldn't start, crashed or its stream ended (`done.failure`). */
 const AGENT_FAILED = 'agent_failed';
 
@@ -66,7 +66,8 @@ export const TranscriptRow = memo(function TranscriptRow({
     const stopped = msg.role === 'assistant' && msg.stopState === 'stopped' && !msg.stopError;
     // A failed turn that cannot succeed on asking again offers no Try again (#7981):
     // the server's classification when it saved one, else what its text says.
-    const failedRetryable = msg.failed === true
+    // A declined voice turn is refused again until the setup changes.
+    const failedRetryable = msg.failed === true && msg.failure !== VOICE_UNAVAILABLE
         && (msg.retryable ?? !retryWontHelp(msg.content));
     const canTryAgain = (failedRetryable || cutOff || stopped) && !busy && !readOnly && isLast;
     const canRetry = !canTryAgain && !busy && !comparing && !readOnly

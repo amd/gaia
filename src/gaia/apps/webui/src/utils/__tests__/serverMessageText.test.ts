@@ -28,6 +28,10 @@ describe("the backend's model-server outage sentences in chat", () => {
             .toBe(`${ar('server.serverDown')} ${ar('server.otherServerDownHint')}`);
     });
 
+    it("translate voice mode's refusal on Fast and light", () => {
+        expect(serverMessageText(ar, en('server.voiceNeedsFullFeatured'))).toBe(ar('server.voiceNeedsFullFeatured'));
+    });
+
     it('stay as written when any part is not one of them', () => {
         const raw = `HTTPConnectionPool(host='localhost'): Connection refused. ${HINT}`;
         expect(serverMessageText(ar, raw)).toBe(raw);

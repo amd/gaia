@@ -25,6 +25,7 @@ from gaia.config import GaiaConfigError, gaia_agents_dir
 from gaia.llm.hybrid import is_hybrid_model
 from gaia.llm.lemonade_client import cloud_model_provider
 from gaia.llm.surface_hints import AGENT_UI_SETUP_HINT
+from gaia.voice.spoken import without_tags
 
 from .. import answer_retry, chat_icons, followups
 from .. import permissions as session_permissions
@@ -939,9 +940,8 @@ async def export_session(
             answer_model = _answer_model(msg)
             if answer_model:
                 role_label = f"{role_label} ({_model_label(answer_model)})"
-            lines.append(
-                f"**{role_label}:**\n\n{_plain_attachments(msg['content'])}\n\n---\n"
-            )
+            text = _plain_attachments(without_tags(msg["content"] or ""))
+            lines.append(f"**{role_label}:**\n\n{text}\n\n---\n")
 
         content = "\n".join(lines)
         return {"content": content, "format": "markdown"}

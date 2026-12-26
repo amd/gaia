@@ -1104,6 +1104,7 @@ def relay_query(
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
+    reply_style: Optional[str] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -1250,6 +1251,8 @@ def relay_query(
         body["changes_turn_id"] = changes_turn_id
     if surface is not None:
         body["surface"] = surface
+    if reply_style is not None:
+        body["reply_style"] = reply_style
     if turns is not None:
         body["turns"] = turns
         body["context"] = []

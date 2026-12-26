@@ -293,6 +293,14 @@ still reached an answer lists the denied tools in `final.skipped_tools`. The nat
 older contract: it lists them on `/version` as
 `capabilities.one_shot_fields`. See [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
 
+**Speaking the reply? Send `reply_style: "voice"`** (contract ≥ 2.36) on that
+turn. The agent then writes a short status line before each tool call and opens
+its answer with a `<spoken>…</spoken>` summary of at most 40 words, then the
+usual detail. Speak the summary, strip the tags before showing the answer, and
+treat a missing block as "nothing to say aloud". Send it every turn: a retained
+session goes back to `"text"` when the field is omitted. Binaries older than
+2.36 reject it with `422`. See [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
+
 **Showing what a turn changed, with undo? Send `changes_turn_id`** (contract ≥
 2.19) along with `session_id`: the agent copies each file before it writes it,
 into the snapshot store under its GAIA home, keyed by the session and that turn

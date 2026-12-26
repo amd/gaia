@@ -736,6 +736,8 @@ class ChatRequest(BaseModel):
     page_elements: Optional[List[PageElement]] = Field(
         None, max_length=_MAX_PAGE_ELEMENTS
     )
+    #: "voice" asks for a spoken summary first; see docs/plans/voice.mdx.
+    reply_style: Literal["text", "voice"] = "text"
     #: Id of the earlier question this message asks again. It and everything after
     #: it are replaced once this one is answered, and kept if it never is.
     replace_from: Optional[int] = None

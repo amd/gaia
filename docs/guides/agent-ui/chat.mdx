@@ -175,7 +175,8 @@ Press Enter while GAIA is still starting and the message waits above the box,
 marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes
 it back into the box and **Remove** drops it. It is still there if the window
 reloads or GAIA restarts while it waits. If GAIA can't start, the message stays
-and the bar at the top says why. The **+** menu turns on once GAIA is ready.
+and the bar at the top says why. The **+** menu and the voice mode button turn
+on once GAIA is ready.
 
 </Accordion>
 
@@ -357,9 +358,8 @@ listening, **Script saved to**. All of these still show when you reopen the chat
 generation folders are shown this way. While a track is made, the step reads "Composing 30 s of
 music" or "Generating a 3 s sound effect". Ask GAIA to save it into a folder of
 yours and it puts a copy there too, never replacing a file that already exists;
-each track is listed under **Outputs** in the session panel. Speaking to GAIA through a microphone
-is not part of this; voice input is tracked in
-[#702](https://github.com/amd/gaia/issues/702).
+each track is listed under **Outputs** in the session panel. To talk to GAIA instead of typing, see
+[Dictation and voice mode](#dictation-and-voice-mode).
 
 Recordings and video links can be transcribed in a chat too; see [Transcription & Recording Analysis](/guides/transcription#in-the-agent-ui).
 
@@ -367,7 +367,7 @@ Recordings and video links can be transcribed in a chat too; see [Transcription 
 
 ## Read aloud
 
-Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings → Models → Read aloud**. The speaker button isn't shown on macOS.
+Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings → Models → Voice**. The speaker button isn't shown on macOS.
 
 <AccordionGroup>
 
@@ -375,13 +375,13 @@ Press the speaker button on a reply to hear it in a voice that runs on this PC; 
 
 <Note>
   Read aloud works on Windows and Linux. On macOS the speaker button isn't shown
-  and Settings → Models → Read aloud says why: GAIA hasn't verified the voice there yet
+  and Settings → Models → Voice says why: GAIA hasn't verified the voice there yet
   ([#8831](https://github.com/amd/gaia/issues/8831)).
 </Note>
 
 The speaker button on a reply reads it in a voice that runs on
 this PC through Lemonade; press it again to stop. Code blocks and links are
-skipped, so you hear the words. **Settings → Models → Read aloud** picks the voice
+skipped, so you hear the words. **Settings → Models → Voice → Speaking** picks the voice
 (American or British English, female or male, with **Preview**), the speed
 (0.5× to 2×), and whether every reply is read when it finishes. The voices
 speak English, so a reply in another language is read with an English accent.
@@ -397,6 +397,74 @@ when you ask it to save speech to a file or to
 </Accordion>
 
 </AccordionGroup>
+
+## Dictation and voice mode
+
+Both run on this PC: Lemonade hears you (Moonshine for English, Whisper for other
+languages) and Kokoro speaks. Nothing goes to a cloud speech service.
+
+- **Dictate.** The microphone button beside the send button starts
+  dictation. Your words appear as you speak, with a level meter and a timer;
+  pauses don't stop it. Click the button again, or press Enter or Esc, to stop.
+  The text goes in where your cursor was, and nothing is sent until you send it.
+  Dictation stops itself after 5 minutes.
+- **Voice mode.** While the message box is empty, the send button is a voice
+  button. It opens voice mode on the current chat: talk, and GAIA answers out loud
+  in a sentence or two, then shows the detail. Each thing you say is an ordinary
+  message in the chat, so the same tools, permissions and memory apply, and the
+  turns stay in the chat when you close voice mode (Esc or ✕). In the history,
+  what GAIA said is the bold first line of its reply.
+- **What you see.** One shape and one word say who has the floor: blue bars while
+  GAIA listens, a gold core while it thinks, a gold shape while it speaks.
+  Captions show your words and GAIA's as they are heard. **What GAIA did** lists
+  what you said, what GAIA said it was doing, each tool it ran and the full
+  answer. In a narrow window it opens from a bar above the big button.
+- **"Hey GAIA."** In hands-free mode GAIA answers when you say her name, and
+  for a minute after she last spoke, so a conversation needs no
+  name once it is going. After that the screen reads *Say "Hey GAIA"* and nothing you
+  say is sent, so a conversation in the room stays yours. Say "we're not
+  talking to you", "be quiet" or "GAIA, go to sleep" to send her back to waiting
+  at once. Turn the wake
+  word off in the voice screen's settings menu or in **Settings → Models → Voice**.
+- **Talking over GAIA.** A sound only lowers her voice; about a third of a
+  second of real speech stops it and she listens. Typing, a cough or a door
+  never becomes a turn. While she is working, "stop", "wait" or "actually…"
+  cancels the work; anything else you say waits until she is done.
+- **Yes or no.** When GAIA needs your OK for a tool she asks out loud, and
+  "yes" or "no" answers the prompt. A "yes" counts once she has finished asking;
+  if you answered early, say it again. "No", "stop" and "cancel" count at any
+  moment. The card is on screen too. Until you answer, the screen reads
+  **Waiting for you**.
+- **Mute and settings.** The microphone button at the top of the voice screen
+  mutes you; GAIA keeps talking and working. The button beside it opens
+  volume, voice, speed and the wake word; a new voice or speed is used from
+  her next reply.
+- **Ask her to change it.** "Use a different voice", "speak slower", "be
+  quieter", "turn off captions": GAIA changes her voice, speed, volume,
+  captions, the "heard you" tone and the wake word herself. For any other
+  setting she tells you
+  where it is.
+- **Pictures** a tool makes appear under that step in **What GAIA did**.
+- **The first time**, voice mode offers to download the speech models it needs,
+  with their size. Nothing downloads until you click **Download**.
+- **Spoken replies are English-only for now.** In another language, dictation
+  works and voice mode shows GAIA's short answer as a caption instead.
+- **Voice mode needs the Full-featured agent.** Fast and light doesn't give
+  spoken replies yet: on it, voice mode says so instead of answering. Switch in
+  **Settings › Models › Agent**. Dictation works on both.
+
+**Settings → Models → Voice** holds read-aloud's voice and speed (**Speaking**), the
+microphone, the language you speak and the speech recognizer (**Listening**), and
+for voice mode: **Hands-free** or **Push to talk** (hold the button or Space), how
+long a pause ends your turn (300–1200 ms), whether GAIA says what it is doing
+while it works, captions, the tone that says she heard you, and whether she
+waits for "Hey GAIA". The microphone is remembered on each device; the
+rest is shared with the [terminal app](/guides/tui).
+
+In the desktop app, GAIA asks for the microphone once. If you turned it down, the
+voice screen says where to allow it, and on Windows and macOS opens the system's
+microphone settings for you.
+Voice works on the PC running GAIA, not over mobile access or from a paired device.
 
 ## Private chat
 

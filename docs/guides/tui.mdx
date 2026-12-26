@@ -656,6 +656,7 @@ log.
 | `Ctrl+Y` | Copy the whole answer |
 | `Ctrl+B` | Copy the last code block in the answer |
 | `Ctrl+O` | Show every step in full — each call's command or code, its timing, its full outcome, the turn's metrics — or fold it back to one bullet per step |
+| `Ctrl+R` | Dictate: speak, and what you said lands in the composer at the cursor. `Ctrl+R`, `Esc` or `Enter` stops — see [Talking to GAIA](#talking-to-gaia) |
 | `Ctrl+F` | Open the newest file a turn created: a document (spreadsheets, documents, decks, PDFs, text, images) or a generated image or audio file. Unavailable over SSH; use the displayed path on the remote machine instead |
 | `Ctrl+G` | Reveal the newest generated image or audio file in its folder. Like `Ctrl+F`, this is unavailable over SSH |
 
@@ -846,6 +847,8 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings › Abilities › Features — see [Features](/guides/features) |
 | `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings › Safety and privacy › Privacy and `gaia config set chat_retention_days` |
 | `/agents` | List agents installed on this machine and switch to one, without quitting |
+| `/dictate` | Same as `Ctrl+R`: speak into the composer |
+| `/talk` | Voice mode: talk with GAIA and hear a short spoken answer — see [Talking to GAIA](#talking-to-gaia) |
 | `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (↑↓ to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted — see [Improve GAIA while using it](/guides/harness-engineering) |
 | `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.28.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See [Updating GAIA](/guides/install#updating-gaia) |
 | `/sessions` | Reopen a past session — see [Reopening a session](#reopening-a-session) |
@@ -942,6 +945,44 @@ options are the same: `↑`/`↓` (or `Tab`) to move between them, a number key 
 one directly, `Enter` to answer, and the mouse works identically to the palette above.
 `Esc` cancels the turn rather than the question, since abandoning it is the only way
 out once it is up.
+
+### Talking to GAIA
+
+GAIA can listen and speak. The GAIA background service records this PC's
+microphone and plays speech through its speakers, and speech recognition and
+the voice run on your local Lemonade Server, so audio never leaves the machine.
+Over SSH the microphone is the remote machine's, not yours.
+
+**Dictation** (`Ctrl+R` or `/dictate`) types for you. While it records, the line
+above the composer reads `● Listening — Ctrl+R or Esc to stop`, with the words
+it has heard so far. Pauses don't end it. Stopping puts the text at the cursor;
+nothing is sent until you press `Enter`.
+
+**Voice mode** (`/talk`) is a full screen on the same conversation. Say
+something, pause, and GAIA answers: it says one or two sentences out loud while
+the full answer, and every step it took, is on screen. Before each step it
+says what it is about to do. Each spoken turn is an ordinary turn in the chat,
+so `Esc` returns to the conversation with your voice turns in it, the spoken
+summary shown in bold above each answer.
+
+| Key, in voice mode | What it does |
+|---|---|
+| Any key while GAIA speaks | Stops it, and it listens again |
+| `p` | Pause listening, and `p` again to resume |
+| `c` | Show or hide captions: what you said and what GAIA said |
+| `Space` | Talk, then `Space` again to send, when the Agent UI's Settings › Models › Voice sets voice mode to **Push to talk** |
+| `Esc` | Back to the chat. A turn still running carries on there |
+
+The microphone pauses while GAIA speaks, since the service has no echo
+cancellation; that is why a key, not your voice, interrupts it. Spoken replies
+are English-only for now: with another voice language GAIA answers on screen.
+The first time, voice mode asks to download the speech models it needs
+(`d` downloads them). Voice mode needs Full-featured, the Python agent: Fast
+and light doesn't give spoken replies yet, so on it `/talk` says so and
+`/agent gaiapy` switches. An older Full-featured agent is told to update.
+Dictation works on both. The voice and speed are `/voice`'s;
+the other settings are the `voice_*` keys in [Configuration](/reference/cli#configuration),
+shared with the Agent UI.
 
 ### When the agent asks first
 

@@ -16,6 +16,7 @@ vi.mock('../components/SetupScreen', () => ({
 }));
 
 import App from '../App';
+import { DURATION, EXIT_MARGIN } from '../components/motion/spec';
 import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { useModelStore } from '../stores/modelStore';
@@ -72,6 +73,9 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
+// The notice fades out before it leaves the page.
+const EXIT_MS = DURATION.fast + EXIT_MARGIN;
+
 async function advance(ms: number) {
     await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 }
@@ -97,6 +101,7 @@ describe('a set-up install whose model server is down at launch', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
         await advance(0);
+        await advance(EXIT_MS);
 
         expect(text()).not.toContain(NOTICE);
         expect(text()).not.toContain('First-run setup');
@@ -115,6 +120,7 @@ describe('a set-up install whose model server is down at launch', () => {
         await advance(0);
 
         expect(mocked.checkSetup.mock.calls.length).toBe(asked + 1);
+        await advance(EXIT_MS);
         expect(text()).not.toContain(NOTICE);
     });
 

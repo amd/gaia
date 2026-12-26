@@ -869,6 +869,7 @@ class TestKokoroPlayer:
         # An editable checkout is told `-e <checkout>[talk]`; pin the wheel wording.
         with (
             patch("gaia.audio.kokoro_tts.sd", None),
+            patch("gaia.audio.kokoro_tts._SD_IMPORT_ERROR", None),
             patch("gaia.agents.install_hints.editable_gaia_root", return_value=None),
         ):
             tts = KokoroTTS(client=MagicMock())  # file output needs no device

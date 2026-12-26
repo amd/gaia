@@ -376,6 +376,10 @@ button.setup-rail-step:hover,
     font-size: 13.5px;
 }
 
+.setup-result > svg {
+    margin-block-start: calc((1lh - 13px) / 2);
+}
+
 .setup-result:not(:has(> svg, > .status-ring)) {
     grid-template-columns: minmax(0, 1fr) auto;
 }

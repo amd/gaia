@@ -132,7 +132,8 @@ AGENT_ID = "gaia"
 #: 2.35 added ``/sessions/{id}/workspace`` and ``/query``'s
 #: ``workspace_folders``: a chat's folders without asking, shell commands in
 #: the OS sandbox.
-API_VERSION = "2.35"
+#: 2.36 added ``/query``'s ``reply_style`` field for spoken voice turns.
+API_VERSION = "2.36"
 
 #: ``/query`` fields that apply to one run only, so a request with a
 #: ``session_id`` may not carry them: they must never outlive that run.
@@ -370,6 +371,17 @@ class QueryRequest(_Strict):
             "agent's GAIA home, keyed by session_id and this id, and the "
             "recording is complete before the terminal event is sent. Use "
             "file_snapshots.new_turn_id() to make one. Omit it to record nothing."
+        ),
+    )
+
+    reply_style: Optional[Literal["text", "voice"]] = Field(
+        default=None,
+        description=(
+            "'voice' asks for a reply that can be spoken (contract >= 2.36): a "
+            "short status line before each tool call, and an answer that opens "
+            "with a <spoken>...</spoken> summary of at most 40 words, then the "
+            "detail. The caller strips the tags. Send it every turn: a retained "
+            "session keeps the last value. Omit it for 'text'."
         ),
     )
 
@@ -2393,6 +2405,8 @@ async def query(request: QueryRequest):
         _apply_run_permissions(handler, request)
         _apply_memory_mode(agent, request.memory)
         _apply_internet_switch(agent, request.internet_off)
+        # Per turn, so a voice turn's note never carries into a typed one.
+        agent.reply_style = request.reply_style or "text"
         if request.can_answer_questions is False:
             # Nobody is there to answer. Let the loop know so it resolves
             # ambiguity itself instead of parking on a question forever.

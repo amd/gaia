@@ -39,14 +39,14 @@ const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available c
 const SECTION_LABELS: Record<string, SettingsSection> = {
     general: 'general', models: 'agent', abilities: 'features', connectors: 'connectors', memory: 'memory',
     notifications: 'notifications', 'safety and privacy': 'permissions', advanced: 'advanced',
-    'model provider': 'model', 'image creation': 'images', 'read aloud': 'voice', setup: 'setup',
+    'model provider': 'model', 'image creation': 'images', 'read aloud': 'voice', voice: 'voice', setup: 'setup',
     skills: 'skills', automations: 'automations', browser: 'browser', messaging: 'messaging', 'phones and tablets': 'devices',
     // Replies saved before these became parts of a page, or were renamed.
     agent: 'agent', 'agent & model': 'model', 'run mode': 'model', model: 'model', features: 'features',
     permissions: 'permissions', privacy: 'privacy', developer: 'developer', about: 'about',
 };
 // The menu's group may stand before the page, as in "Settings › Models › Model provider".
-const SECTION_RE = /Settings\s*(?:>|›|→)\s*(?:(?:General|Models|Abilities|Connectors|Safety and privacy|Advanced)\s*(?:>|›|→)\s*)?(General|Models|Abilities|Safety and privacy|Setup|Agent & model|Agent|Model provider|Run mode|Model(?! server)|Image creation|Features|Permissions|Skills|Browser|Connectors|Messaging|Phones and tablets|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+const SECTION_RE = /Settings\s*(?:>|›|→)\s*(?:(?:General|Models|Abilities|Connectors|Safety and privacy|Advanced)\s*(?:>|›|→)\s*)?(General|Models|Abilities|Safety and privacy|Setup|Agent & model|Agent|Model provider|Run mode|Model(?! server)|Image creation|Features|Permissions|Skills|Browser|Connectors|Messaging|Phones and tablets|Automations|Memory|Privacy|Notifications|Read aloud|Voice|Advanced|Developer|About)\b/g;
 
 /** Both agents open with this (`DamagedMemoryError`, `gaia_agent.cpp`). */
 const MEMORY_DAMAGED_RE = /GAIA's memory file is damaged: /;
@@ -58,6 +58,9 @@ function kindOf(text: string): FailedTurnKind {
     if (CONTEXT_RE.test(text)) return 'context';
     return 'unknown';
 }
+
+/** `done.failure` when the agent declines a voice turn (`VOICE_UNAVAILABLE` in `profiles.py`). */
+export const VOICE_UNAVAILABLE = 'voice_unavailable';
 
 /** How a failed turn's saved text is shown: its heading, whether it is raw, and where its fix is. */
 export function describeFailedTurn(content: string): FailedTurn {
@@ -80,12 +83,13 @@ export function describeFailedTurn(content: string): FailedTurn {
     return { kind, raw, sections, targets };
 }
 
-/** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
+/** The backend's outage and refusal sentences (`relay.py`, `surface_hints.py`, `profiles.py`), each with its key; a test pins the English. */
 export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
     ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Models > Setup and press Run setup again.", 'server.engineStartFailed'],
     ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
     ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
     ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
+    ["Voice mode needs the Full-featured agent: Fast and light doesn't give spoken replies yet. Switch to Full-featured in Settings › Models › Agent, then try again.", 'server.voiceNeedsFullFeatured'], // english: matched against the backend's text
 ];
 
 /** *text* in the app's language when it is only the backend's outage sentences or names a full disk, else as written. */

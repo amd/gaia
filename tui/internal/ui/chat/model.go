@@ -30,6 +30,7 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 	"github.com/amd/gaia/tui/internal/ui/theme"
+	"github.com/amd/gaia/tui/internal/voice"
 	"github.com/amd/gaia/tui/third_party/textarea"
 )
 
@@ -136,6 +137,12 @@ var (
 	answerPanelStyle = lipgloss.NewStyle().
 				Foreground(theme.Text).
 				PaddingLeft(answerGutter)
+
+	// What GAIA said aloud, above the detail it put on screen.
+	spokenLeadStyle = lipgloss.NewStyle().
+			Foreground(theme.Text).
+			Bold(true).
+			PaddingLeft(answerGutter)
 )
 
 // answerGutter is the answer's left padding; userPrefix labels a question.
@@ -176,8 +183,15 @@ type ChatModel struct {
 	// the /agents case below refuses with an actionable message instead of
 	// silently doing nothing.
 	hubClient agents.HubAgentLister
-	messages  []Message
-	activity  []ActivityItem
+	// dictation is Ctrl+R / /dictate recording into the composer; voice is
+	// the /talk screen. Each owns one daemon voice session, told apart by id.
+	dictation *dictationState
+	voice     *voiceMode
+	voiceSeq  int
+	// nextReplyStyle is the reply style the next startTurn asks for, once.
+	nextReplyStyle string
+	messages       []Message
+	activity       []ActivityItem
 	// expandWork shows every work log in full — narration, stage lines and
 	// multi-row outcomes — instead of one row per step. Ctrl+O toggles it.
 	expandWork bool
@@ -792,6 +806,8 @@ func (m ChatModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Once per Update, so every path that opens or closes a prompt is timed.
 	next.trackUserWait(next.now())
+	// Here, like the queue drain below: a voice turn can end down any path.
+	next.settleVoiceTurn()
 
 	// Reconciled once per Update, here rather than at every call site that
 	// can open or close an overlay (a keystroke, a canonical needs_input
@@ -862,6 +878,9 @@ func queuedSendWatchdogAfter(turnSeq int, d time.Duration) tea.Cmd {
 }
 
 func (m ChatModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if next, cmd, handled := m.routeVoiceMsg(msg); handled {
+		return next, cmd
+	}
 	if next, cmd, handled := m.handleReadAloudMsg(msg); handled {
 		return next, cmd
 	}
@@ -1094,6 +1113,7 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.lastEventAt = time.Now()
+		m.observeVoiceTurn(msg.event)
 		return m.handleEvent(msg.event)
 
 	case doneMsg:
@@ -1469,6 +1489,19 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	// The /talk screen owns the keyboard, but Ctrl+C keeps its meaning.
+	if m.voice != nil && msg.Type != tea.KeyCtrlC {
+		return m.handleVoiceKey(msg)
+	}
+	// Dictation stops on Esc and Enter (Enter never sends what is still
+	// being transcribed); every other key edits the composer as usual.
+	if m.dictation != nil && (msg.Type == tea.KeyEsc || msg.Type == tea.KeyEnter) {
+		if m.dictation.missing != "" && !m.dictation.downloading {
+			return m.endDictation(""), nil
+		}
+		return m.stopDictation()
+	}
+
 	// /copy's picker owns the arrows, Enter and Esc while it is open; any
 	// other key closes it and then does what it always does.
 	if m.pick.open {
@@ -1636,6 +1669,9 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyCtrlT:
 		return m.toggleAppMouse()
+
+	case tea.KeyCtrlR:
+		return m.toggleDictation()
 
 	case tea.KeyCtrlO:
 		return m.toggleWorkDetail()
@@ -2033,6 +2069,12 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	case "/sessions all":
 		return m, func() tea.Msg { return OpenSessionsMsg{AllKinds: true} }
 
+	case "/dictate":
+		return m.toggleDictation()
+
+	case "/talk":
+		return m.openVoiceMode()
+
 	case "/clear":
 		return m.clearConversation()
 
@@ -2213,6 +2255,10 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancelFn = cancel
+	if m.nextReplyStyle != "" {
+		ctx = client.WithReplyStyle(ctx, m.nextReplyStyle)
+		m.nextReplyStyle = ""
+	}
 
 	m.turnSeq++
 	seq := m.turnSeq
@@ -2884,8 +2930,17 @@ func (m *ChatModel) updateViewport() {
 	// — same indent, same wrap — so the text does not jump when `final` replaces
 	// the streamed tokens with the authoritative copy.
 	if buf := withoutThinking(m.buffer); m.streaming && buf != "" {
-		sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(textutil.SanitizeTerminal(buf)))
-		sb.WriteString("\n")
+		if lead, detail := voice.DisplayParts(buf); lead != "" || detail != buf {
+			if lead != "" {
+				sb.WriteString(spokenLeadStyle.Width(m.answerWidth()).Render(textutil.SanitizeTerminal(lead)))
+				sb.WriteString("\n\n")
+			}
+			buf = detail
+		}
+		if buf != "" {
+			sb.WriteString(answerPanelStyle.Width(m.answerWidth()).Render(textutil.SanitizeTerminal(buf)))
+			sb.WriteString("\n")
+		}
 	}
 
 	m.vpContent = linkify(sb.String(), m.viewport.Width)
@@ -3106,15 +3161,22 @@ func (m ChatModel) renderMessage(msg *Message) string {
 		return userStyle.Render(prefix + strings.ReplaceAll(body, "\n", "\n"+indent))
 
 	case RoleAssistant:
-		content := textutil.SanitizeTerminal(msg.Content)
-		if msg.Rendered != "" {
-			if wrap := m.answerWidth() - 2; msg.renderedWrap != wrap {
-				msg.Rendered = components.RenderMarkdown(msg.Content)
+		// A voice turn's answer opens with the <spoken> summary GAIA said;
+		// it reads as a bold lead line above the detail, tags removed.
+		lead, detail := voice.DisplayParts(msg.Content)
+		content := textutil.SanitizeTerminal(detail)
+		if msg.Rendered != "" || lead != "" {
+			if wrap := m.answerWidth() - 2; msg.renderedWrap != wrap || msg.leadSplit != (lead != "") {
+				msg.Rendered = components.RenderMarkdown(detail)
 				msg.renderedWrap = wrap
+				msg.leadSplit = lead != ""
 			}
 			content = trimBlankLines(msg.Rendered)
 		}
 		panel := answerPanelStyle.Width(m.answerWidth()).Render(content)
+		if lead != "" {
+			panel = spokenLeadStyle.Width(m.answerWidth()).Render(textutil.SanitizeTerminal(lead)) + "\n\n" + panel
+		}
 		if trailer := m.answerTrailer(msg); trailer != "" {
 			panel += "\n" + trailer
 		}
@@ -3619,6 +3681,9 @@ func (m ChatModel) View() string {
 	if m.width == 0 {
 		return m.renderWelcome()
 	}
+	if m.voice != nil {
+		return m.help.Render(m.voiceView(), m.width, m.height)
+	}
 
 	header := m.renderHeader()
 	divider := dividerStyle.Render(strings.Repeat("─", m.width))
@@ -3689,7 +3754,11 @@ func (m ChatModel) View() string {
 		}
 		rows = append(rows, clipConfirmation(cm.View(), m.confirmRows))
 	}
-	rows = append(rows, divider, inputView, statusBar)
+	composerTop := divider
+	if m.dictation != nil {
+		composerTop = m.renderDictationBorder()
+	}
+	rows = append(rows, composerTop, inputView, statusBar)
 	base := lipgloss.JoinVertical(lipgloss.Left, rows...)
 
 	// The "/" palette draws over everything the same way the help panel does

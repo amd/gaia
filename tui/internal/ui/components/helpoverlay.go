@@ -294,13 +294,13 @@ const chatHelpText = `  GAIA Chat
   Esc         Cancel the turn (clears the composer
               when there is nothing running)
   Esc twice   Give up waiting on the cancel
-  Ctrl+C      Quit (/quit and /exit too)
+  Ctrl+C      Quit (/quit, /exit) · Ctrl+R dictate
 
   Commands    /help /clear /full-access /slack /discord
               /setup /memory /models /provider /gateway
               /agents /model /gpu /image /read-aloud
               /voice /connectors /sessions /agent /mode
-              /developer /workspace
+              /developer /dictate /talk /workspace
   /cost       Spend · /cost help rates · /context fill
   /update     New GAIA release? · /update now
   /           Browse commands on an empty line: ↑/↓ or

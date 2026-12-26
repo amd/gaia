@@ -6,6 +6,7 @@ import { WifiOff } from 'lucide-react';
 import * as api from '../../services/api';
 import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useT } from '../../i18n/useT';
+import { Presence } from '../motion';
 import './SessionPanel.css';
 
 /** Above the composer while the chat's internet is off (#4608), with a way back on. */
@@ -13,7 +14,7 @@ export function OfflineNotice({ sessionId }: { sessionId: string }) {
     const t = useT();
     const { env, change } = useSessionEnvironment(sessionId);
     const [error, setError] = useState<string | null>(null);
-    if (!env || env.internet) return null;
+    const shown = !!env && !env.internet;
     const turnOn = () => {
         setError(null);
         change(() => api.setInternet(sessionId, true)).catch((err: unknown) => {
@@ -21,6 +22,7 @@ export function OfflineNotice({ sessionId }: { sessionId: string }) {
         });
     };
     return (
+        <Presence show={shown} kind="height">
         <div className="offline-notice" role="status">
             <WifiOff size={13} aria-hidden="true" />
             <span>
@@ -29,5 +31,6 @@ export function OfflineNotice({ sessionId }: { sessionId: string }) {
             </span>
             <button type="button" className="link-btn" onClick={turnOn}>{t('offline.turnOn')}</button>
         </div>
+        </Presence>
     );
 }
