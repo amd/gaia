@@ -7866,8 +7866,8 @@ TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
     FakePane pane(root_ / "home", {json::array()});
     const json with = messages("chat-pane");
     EXPECT_NE(with[0].dump().find("## GAIA Browser"), std::string::npos);
-    EXPECT_EQ(with[0].dump().find("the browser pane:"), std::string::npos) << "it can: the same prompt offers browser_open";
-    EXPECT_NE(with[0].dump().find("or make music or sound effects: only"), std::string::npos);
+    EXPECT_EQ(with[0].dump().find("open pages in the browser pane"), std::string::npos) << "it can: the same prompt offers browser_open";
+    EXPECT_NE(with[0].dump().find("or make music or sound effects. The user can by picking"), std::string::npos);
     EXPECT_EQ(with.back().dump().find(onlyFull), std::string::npos) << with.back().dump();
     EXPECT_NE(with.back().dump().find("Open the page and sum it up"), std::string::npos) << with.back().dump();
 }
