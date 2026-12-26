@@ -426,6 +426,13 @@ A turn without a session, or with `can_answer_questions: false`, runs
 unattended. It ends at a gated call with a failed `final` instead of
 waiting for a decision that cannot arrive.
 
+#### Provider refusals
+
+On `gaiacpp`, a provider refusal inside a stream can include
+`final.provider_error` with `model` (the full provider-qualified ID) and
+`status_code` (404 for a missing model, 403 for a refused request or 429
+for a rate limit). Only a 404 warrants marking that model unavailable.
+
 ### 5.2 `session_id` and agent retention
 
 Reuse one session ID for a chat. POST the transcript each turn even when

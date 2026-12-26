@@ -23,7 +23,6 @@ from datetime import datetime, timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional
 
-from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.agents.install_hints import missing_package_hint
 from gaia.agents.tools import search_scope
@@ -35,14 +34,11 @@ from gaia.agents.tools.document_text import (
     with_small_limit_warning,
 )
 from gaia.agents.tools.file_edit import (
-    after_excerpt,
-    apply_unique_replacement,
     file_read_record,
-    masked_secret_refusal,
-    read_first_preflight,
     stamp_of,
-    turn_of,
 )
+from gaia.agents.tools.file_io_tools import FileIOToolsMixin
+from gaia.agents.tools.file_registration import file_tool
 from gaia.agents.tools.path_access import (
     missing_file_error,
     read_access_error,
@@ -64,15 +60,12 @@ from gaia.agents.tools.search_scope import (
 )
 from gaia.agents.tools.text_files import (
     match_excerpt,
-    read_exact,
     read_text,
     text_encoding,
-    write_exact,
 )
 from gaia.agents.tools.workspace_paths import _resolve_target, _workspace_default
 from gaia.filesystem.name_match import fold_name, strip_accents
 from gaia.logger import get_logger
-from gaia.security import BackupError
 from gaia.utils.image_formats import IMAGE_EXTENSIONS
 from gaia.utils.sizes import format_size
 from gaia.utils.text_decoding import TRIED_ENCODINGS, decode_text
@@ -151,37 +144,6 @@ def _read_delimited_rows(
     reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
     rows = list(_bounded_rows(reader) if bounded else reader)
     return rows, reader.fieldnames or [], header_note
-
-
-def _canonical_tool_already_registered(tool_name: str, module_name: str) -> bool:
-    """Return whether a canonical implementation already owns *tool_name*.
-
-    File-search is composed with the file-I/O and filesystem mixins in several
-    profiles. Those mixins provide the authoritative implementations for the
-    overlapping generic tools; checking the registry before defining another
-    closure makes the result independent of registrar order.
-    """
-    from gaia.agents.base.tools import _BUILD_NAMES, _TOOL_REGISTRY
-
-    # The process-wide registry outlives an Agent.  Only reuse a canonical
-    # implementation that was registered earlier in this same build; an entry
-    # left by a different Agent belongs to that Agent's workspace and policy.
-    build = _BUILD_NAMES.get()
-    if build is None or tool_name not in build:
-        return False
-
-    entry = _TOOL_REGISTRY.get(tool_name)
-    function = entry.get("function") if entry else None
-    return getattr(function, "__module__", None) == module_name
-
-
-def _tool_or_reuse(tool_name: str, canonical_module: str, **kwargs):
-    """Register a tool unless its canonical sibling is already registered."""
-    from gaia.agents.base.tools import tool
-
-    if _canonical_tool_already_registered(tool_name, canonical_module):
-        return lambda function: function
-    return tool(**kwargs)
 
 
 #: Root-level operating-system trees a deep search walks last, so they cannot
@@ -367,23 +329,6 @@ def _match_column(name: str, columns: List[str]) -> str | None:
         return name
     folded = [c for c in columns if c.strip().casefold() == name.casefold()]
     return folded[0] if len(folded) == 1 else None
-
-
-def _python_syntax_error(source: str, filename: str) -> str | None:
-    """The SyntaxError *source* would raise on import, or None if it is valid.
-
-    Uses ``compile`` rather than ``ast.parse``: the parser accepts a dedented
-    ``return``, a stray ``yield``/``await``, ``break`` outside a loop and
-    duplicate argument names — all of which fail at import. #3733's own
-    corruption (``return 0`` dedented out of ``main()``) is one of them.
-    Grammar is the running interpreter's, so syntax newer than the host
-    Python reads as invalid.
-    """
-    try:
-        compile(source, filename, "exec")
-    except (SyntaxError, ValueError) as e:  # ValueError: source has null bytes
-        return str(e)
-    return None
 
 
 DATE_RANGE_FORMATS = (
@@ -1326,9 +1271,7 @@ class FileSearchToolsMixin:
         # Keep FileSearchToolsMixin's version for doc-only profiles, but reuse
         # the already-registered implementation when composition order puts the
         # canonical mixin first.
-        @_tool_or_reuse(
-            "read_file", "gaia.agents.tools.file_io_tools", atomic=True, override=True
-        )
+        @file_tool(self, atomic=True)
         def read_file(
             file_path: str, offset: int = 0, limit: Optional[int] = None
         ) -> Dict[str, Any]:
@@ -1757,388 +1700,9 @@ class FileSearchToolsMixin:
                     "operation": "search_file_content",
                 }
 
-        def _workspace_target(args: Dict[str, Any]) -> Path:
-            return _resolve_target(args["file_path"], None, _workspace_default(self))
+        FileIOToolsMixin.register_file_changes(self, search_only=True)
 
-        @_tool_or_reuse(
-            "write_file",
-            "gaia.agents.tools.file_io_tools",
-            atomic=True,
-            preflight=read_first_preflight(self, _workspace_target, "overwriting"),
-        )
-        def write_file(
-            file_path: str, content: str, create_dirs: bool = True
-        ) -> Dict[str, Any]:
-            """
-            Write content to a file with full security guardrails.
-
-            Overwriting an existing file requires reading it with read_file first.
-
-            Security checks performed:
-            1. Path allowlist validation (PathValidator)
-            2. Blocked directory enforcement (system dirs, .ssh, etc.)
-            3. Sensitive file protection (.env, credentials, keys)
-            4. Content size limit (10 MB max)
-            5. Overwrite confirmation for existing files
-            6. Backup creation before overwrite
-            7. Audit logging of all write operations
-            """
-            file_path = str(_resolve_target(file_path, None, _workspace_default(self)))
-            try:
-                resolved_path = Path(file_path).resolve()
-                content_size = len(content.encode("utf-8"))
-
-                # Get the PathValidator from the agent (if available)
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-
-                backup_path = None
-
-                if path_validator is not None:
-                    # Full write validation: allowlist + blocklist + size + overwrite
-                    is_allowed, reason = path_validator.validate_write(
-                        str(resolved_path), content_size=content_size
-                    )
-                    if not is_allowed:
-                        path_validator.audit_write(
-                            "write", str(resolved_path), content_size, "denied", reason
-                        )
-                        logger.warning(f"Write denied: {reason}")
-                        return {
-                            **NOT_EXECUTED,
-                            "status": "error",
-                            "error": reason,
-                            "operation": "write_file",
-                        }
-                else:
-                    logger.warning(
-                        "No PathValidator available — write_file proceeding without "
-                        "security checks for: %s",
-                        resolved_path,
-                    )
-
-                reads = file_read_record(self)
-                refusal = reads.refusal(
-                    resolved_path, "overwriting"
-                ) or masked_secret_refusal(resolved_path, {"content": content})
-                if refusal is not None:
-                    if path_validator is not None:
-                        path_validator.audit_write(
-                            "write",
-                            str(resolved_path),
-                            content_size,
-                            "denied",
-                            refusal.get("error_type", "read_required"),
-                        )
-                    return {**refusal, "operation": "write_file"}
-
-                before_change(resolved_path, "write_file")
-                # Create backup of existing file before overwriting
-                if path_validator is not None and resolved_path.exists():
-                    backup_path = path_validator.create_backup(str(resolved_path))
-
-                # Create parent directories if needed
-                if create_dirs and resolved_path.parent:
-                    resolved_path.parent.mkdir(parents=True, exist_ok=True)
-
-                # Write the file
-                with open(resolved_path, "w", encoding="utf-8", newline="") as f:
-                    f.write(content)
-                reads.note(resolved_path)
-
-                # Audit the successful write
-                if path_validator is not None:
-                    detail = ""
-                    if backup_path:
-                        detail = f"backup={backup_path}"
-                    path_validator.audit_write(
-                        "write", str(resolved_path), content_size, "success", detail
-                    )
-
-                logger.info(f"File written: {resolved_path} ({content_size} bytes)")
-
-                result = {
-                    "status": "success",
-                    "file_path": str(resolved_path),
-                    "bytes_written": content_size,
-                    "line_count": len(content.splitlines()),
-                }
-                if backup_path:
-                    result["backup_path"] = backup_path
-                return result
-
-            except BackupError as e:
-                # Nothing was written, so this must not enter the agent's
-                # memory as a durable 'writing here fails' lesson.
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("write", file_path, 0, "denied", str(e))
-                return {
-                    **NOT_EXECUTED,
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "write_file",
-                }
-            except PermissionError:
-                logger.error(f"Permission denied writing to: {file_path}")
-                return {
-                    "status": "error",
-                    "error": f"Permission denied: cannot write to '{file_path}'. "
-                    "This folder may be protected by the operating system. "
-                    "Try writing to a different location such as the Downloads folder.",
-                    "operation": "write_file",
-                }
-            except FileNotFoundError:
-                logger.error(f"Path not found for writing: {file_path}")
-                return {
-                    "status": "error",
-                    "error": f"Path not found: '{file_path}'. "
-                    "The parent directory does not exist and could not be created.",
-                    "operation": "write_file",
-                }
-            except OSError as e:
-                logger.error(f"OS error writing file: {e}")
-                hint = ""
-                if "read-only" in str(e).lower():
-                    hint = " The file or folder may be read-only."
-                elif "No space" in str(e) or "ENOSPC" in str(e):
-                    hint = " The disk may be full."
-                return {
-                    "status": "error",
-                    "error": f"Cannot write to '{file_path}': {e}.{hint}",
-                    "operation": "write_file",
-                }
-            except Exception as e:
-                logger.error(f"Error writing file: {e}")
-                # Audit the failed write
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("write", file_path, 0, "error", str(e))
-                return {
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "write_file",
-                }
-
-        @_tool_or_reuse(
-            "edit_file",
-            "gaia.agents.tools.file_io_tools",
-            atomic=True,
-            preflight=read_first_preflight(self, _workspace_target),
-        )
-        def edit_file(
-            file_path: str, old_content: str, new_content: str
-        ) -> Dict[str, Any]:
-            """
-            Edit a file by replacing old content with new content.
-
-            Similar to Claude Code's Edit tool — performs a partial string replacement
-            rather than overwriting the entire file. Includes all security guardrails.
-            The file must have been read with read_file first.
-
-            old_content must match exactly one location. Zero or several matches
-            are errors that carry the file's current content, so a retry does not
-            need a separate read. new_content replaces old_content only; to
-            rewrite the whole file, use write_file. Repeating an edit already
-            applied this turn is refused.
-
-            Security checks performed:
-            1. Path allowlist validation (PathValidator)
-            2. Blocked directory enforcement
-            3. Sensitive file protection
-            4. Backup creation before edit
-            5. Audit logging
-            """
-            file_path = str(_resolve_target(file_path, None, _workspace_default(self)))
-            try:
-                import difflib
-
-                resolved_path = Path(file_path).resolve()
-
-                # Get the PathValidator
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-
-                if path_validator is not None:
-                    # Validate write access (skip overwrite prompt since we're editing).
-                    # Pass the *actual* size of the replacement string so
-                    # MAX_WRITE_SIZE_BYTES is enforced — passing 0 here would
-                    # silently bypass the size guardrail.
-                    is_allowed, reason = path_validator.validate_write(
-                        str(resolved_path),
-                        content_size=len(new_content.encode("utf-8")),
-                        prompt_user=False,
-                    )
-                    if (
-                        not is_allowed
-                        and "not in allowed paths" in reason
-                        and path_validator.is_path_allowed(
-                            str(resolved_path), prompt_user=True
-                        )
-                    ):
-                        # Approval grants scope only; blocklist and size still apply.
-                        is_allowed, reason = path_validator.validate_write(
-                            str(resolved_path),
-                            content_size=len(new_content.encode("utf-8")),
-                            prompt_user=False,
-                        )
-                    if not is_allowed:
-                        path_validator.audit_write(
-                            "edit", str(resolved_path), 0, "denied", reason
-                        )
-                        return {
-                            **NOT_EXECUTED,
-                            "status": "error",
-                            "error": reason,
-                            "operation": "edit_file",
-                        }
-
-                # File must exist for editing
-                if not resolved_path.exists():
-                    return {
-                        **missing_file_error(resolved_path),
-                        "operation": "edit_file",
-                    }
-
-                reads = file_read_record(self)
-                refusal = (
-                    reads.refusal(resolved_path)
-                    or reads.repeat_refusal(
-                        resolved_path, old_content, new_content, turn_of(self)
-                    )
-                    or masked_secret_refusal(
-                        resolved_path,
-                        {"old_content": old_content, "new_content": new_content},
-                    )
-                )
-                if refusal is not None:
-                    return {**refusal, "operation": "edit_file"}
-
-                # Read current content
-                current_content = read_exact(resolved_path)
-
-                updated_content, edit_error = apply_unique_replacement(
-                    str(resolved_path), current_content, old_content, new_content
-                )
-                if edit_error is not None:
-                    if path_validator is not None:
-                        path_validator.audit_write(
-                            "edit", str(resolved_path), 0, "denied", edit_error["error"]
-                        )
-                    return {**edit_error, "operation": "edit_file"}
-
-                # Validate Python syntax before editing. Existing syntax errors
-                # are allowed so an edit can repair a broken file incrementally.
-                if resolved_path.suffix.lower() == ".py":
-                    was_broken = _python_syntax_error(
-                        current_content, str(resolved_path)
-                    )
-                    if was_broken is not None:
-                        logger.debug(
-                            "Allowing edit to already-invalid Python file %s: %s",
-                            resolved_path,
-                            was_broken,
-                        )
-                    else:
-                        would_break = _python_syntax_error(
-                            updated_content, str(resolved_path)
-                        )
-                        if would_break is not None:
-                            return {
-                                "status": "error",
-                                "error": (
-                                    f"Edit refused: it would leave {resolved_path} "
-                                    f"with invalid Python syntax ({would_break}). "
-                                    f"The file is unchanged — fix the replacement "
-                                    f"text and retry."
-                                ),
-                                "syntax_errors": [would_break],
-                                "file_path": str(resolved_path),
-                                "operation": "edit_file",
-                            }
-
-                # Create backup before editing
-                backup_path = None
-                if path_validator is not None:
-                    backup_path = path_validator.create_backup(str(resolved_path))
-
-                # Generate diff for logging/display
-                diff = "\n".join(
-                    difflib.unified_diff(
-                        current_content.splitlines(keepends=True),
-                        updated_content.splitlines(keepends=True),
-                        fromfile=str(resolved_path),
-                        tofile=str(resolved_path),
-                    )
-                )
-
-                before_change(resolved_path, "edit_file")
-                # Write updated content
-                write_exact(resolved_path, updated_content)
-                reads.note(resolved_path)
-                reads.note_edit(resolved_path, old_content, new_content, turn_of(self))
-
-                # Audit the edit
-                edit_size = len(updated_content.encode("utf-8"))
-                if path_validator is not None:
-                    detail = f"replaced {len(old_content)} chars with {len(new_content)} chars"
-                    if backup_path:
-                        detail += f", backup={backup_path}"
-                    path_validator.audit_write(
-                        "edit", str(resolved_path), edit_size, "success", detail
-                    )
-
-                logger.info(
-                    f"File edited: {resolved_path} "
-                    f"(replaced {len(old_content)} -> {len(new_content)} chars)"
-                )
-
-                result = {
-                    "status": "success",
-                    "operation": "edit_file",
-                    "file_path": str(resolved_path),
-                    "old_size": len(current_content),
-                    "new_size": len(updated_content),
-                    **after_excerpt(current_content, updated_content),
-                    "diff": diff,
-                }
-                if backup_path:
-                    result["backup_path"] = backup_path
-                return result
-
-            except BackupError as e:
-                # Nothing was written, so this must not enter the agent's
-                # memory as a durable 'writing here fails' lesson.
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("edit", file_path, 0, "denied", str(e))
-                return {
-                    **NOT_EXECUTED,
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "edit_file",
-                }
-            except Exception as e:
-                logger.error(f"Error editing file: {e}")
-                path_validator = getattr(self, "path_validator", None)
-                if path_validator is None:
-                    path_validator = getattr(self, "_path_validator", None)
-                if path_validator is not None:
-                    path_validator.audit_write("edit", file_path, 0, "error", str(e))
-                return {
-                    "status": "error",
-                    "error": str(e),
-                    "operation": "edit_file",
-                }
-
-        # Shares its name with FileSystemToolsMixin.browse_directory. Keep the
-        # historical FileSearch schema here; changing the owner changes the
-        # model-facing arguments and needs a separate eval-backed change.
-        @tool(atomic=True, override=True)
+        @file_tool(self, atomic=True)
         def browse_directory(
             directory_path: str = None, show_hidden: bool = False, sort_by: str = "name"
         ) -> Dict[str, Any]:

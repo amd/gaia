@@ -199,10 +199,13 @@ TEST(ShellCommandScopeTest, ProgramOrSubcommandOrExact) {
     EXPECT_EQ(shellCommandScope("pytest && rm -rf ~"), "exact:pytest && rm -rf ~");
     EXPECT_EQ(shellCommandScope("cat a | sh"), "exact:cat a | sh");
     EXPECT_EQ(shellCommandScope("echo $(whoami)"), "exact:echo $(whoami)");
-    EXPECT_EQ(shellCommandScope("python3 -c 'import os'"), "exact:python3 -c 'import os'");
+    // An interpreter's code is granted as code in that language, in this chat only.
+    EXPECT_EQ(shellCommandScope("python3 -c 'import os'"), "chat:python");
+    EXPECT_EQ(shellCommandScope("perl script.pl"), "chat:perl");
+    EXPECT_EQ(shellCommandScope("node build.js"), "chat:node");
     EXPECT_EQ(shellCommandScope("FOO=1 make"), "exact:FOO=1 make");
-    // A wrapper or interpreter runs whatever it is handed, so the grant is for that line only.
-    for (const char* line : {"perl script.pl", "env rm x", "xargs rm", "sudo ls", "node build.js",
+    // A wrapper runs whatever it is handed, so the grant is for that line only.
+    for (const char* line : {"env rm x", "xargs rm", "sudo ls",
                              "/usr/bin/ls", "./run.sh", "git -C elsewhere status", "git", "unknown-tool x"}) {
         EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
     }
@@ -227,22 +230,23 @@ TEST(ShellCommandScopeTest, ACdIntoAFolderAndMergedOutputKeepTheCommandsOwnGrant
     EXPECT_EQ(shellCommandScope("gcc -c a.c"), "cmd:gcc");
     EXPECT_EQ(shellCommandScope("clang++ -std=c++17 -O2 main.cpp -o app 2>&1"), "cmd:clang++");
 
+    EXPECT_EQ(shellCommandScope("cd /work/repo && python3 -m pytest tests"), "chat:python -m pytest");
+    EXPECT_EQ(shellCommandScope("cd \"/work/my repo\" && make test"), "cmd:make test");
+    EXPECT_EQ(shellCommandScope("pytest 2>&1 &"), "cmd:pytest");
+
     // A part that can't be granted on its own makes the whole line exact.
     for (const char* line : {
              "cd /work/repo && gcc -c a.c && ./a.out",
              "cd /work/repo; rm -rf build",
              "cd /work/repo && ./cJSON_test 2>&1",
-             "cd /work/repo && python3 -m pytest tests",
              "cd .. && rm -rf build",
              "cd ~/elsewhere && rm notes.txt",
              "cd /work/* && rm notes.txt",
-             "cd \"/work/my repo\" && make test",
              "cd /work/repo && cd .. && rm x",
              "cd /work/repo || rm x",
              "go test ./... > out.txt 2>&1",
              "go test ./... 2>&1 | tee log",
              "make test 2>&1; rm -rf build",
-             "pytest 2>&1 &",
              "gcc -c a.c -o ../../outside.o",
              "gcc -c a.c -o../outside.o",
              "gcc @flags.rsp",
@@ -273,19 +277,27 @@ TEST(ShellCommandScopeTest, AChainIsGrantedAsEveryProgramInIt) {
     EXPECT_NE(shellCommandScope("mkdir a && cp x a"), shellCommandScope("mkdir a")) << "one program's grant is not the pair's";
 
     for (const char* line : {"mkdir a && rm -rf b", "mkdir a; rmdir a", "cd /work/repo && rm x", "touch x && git clean -fd",
-                             "git add . && git push --force", "mkdir a && ./run.sh", "mkdir a & cp x a", "mkdir a |& cat",
-                             "mkdir a ;; cp x a", "mkdir a &&", "|| mkdir a", "echo 'a && b' | cp x y",
-                             "mkdir a && cp x ../out", "mkdir a && cp x a > log", "mkdir a\ncp x a", "cat a | sh"}) {
+                             "git add . && git push --force", "mkdir a && ./run.sh",
+                             "mkdir a && cp x ../out", "mkdir a && cp x a > log", "cat a | sh"}) {
         EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
     }
 }
 
-// A second line is a second command, whatever else the line holds; Full-featured offers no "always".
-TEST(ShellCommandScopeTest, ALineBreakIsApprovedOnlyAsWritten) {
-    for (const char* line : {"ls 2>&1\nrm -rf x", "ls 2>&1\r\nmkdir y", "ls 2>&1\rmkdir y", "mkdir a 2>&1\ncp x a",
-                             "ls\nmkdir y", "ls\rmkdir y"}) {
+// A second line is a second command, and so is one after `&` or in a subshell.
+TEST(ShellCommandScopeTest, EveryCommandIsNamedHoweverTheyAreJoined) {
+    for (const char* line : {"mkdir a\ncp x a", "mkdir a 2>&1\ncp x a", "mkdir a & cp x a", "(mkdir a; cp x a)",
+                             "mkdir 'a && b' && cp x \"c;d\""}) {
+        EXPECT_EQ(shellCommandScope(line), "cmd:mkdir, cp") << line;
+    }
+    for (const char* line : {"ls 2>&1\nrm -rf x", "ls 2>&1\r\nrm x", "(mkdir a; rm x)", "ls & rm x", "ls\n./run.sh",
+                             "mkdir a # note\nrm x"}) {
         EXPECT_EQ(shellCommandScope(line), std::string("exact:") + line) << line;
     }
+    // cmd.exe's own reading has no proof for quotes round a program, %NAME%, ^ or a second line.
+    for (const char* line : {"\"python\" x.py", "python %X%", "python x.py ^& del y", "python x.py\ndel y", "python x.py & del y"}) {
+        EXPECT_EQ(shellCommandScope(line, false), std::string("exact:") + line) << line;
+    }
+    EXPECT_EQ(shellCommandScope("python x.py", false), "chat:python");
 }
 
 // cd and a read filter leave the label only where that part would run without a card on its own.

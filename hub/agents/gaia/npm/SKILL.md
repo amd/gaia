@@ -302,6 +302,11 @@ Every failure throws a typed error extending `GaiaError`, so
 `ConfigError` (GAIA's `config.json` can't be read).
 There is no silent null.
 
+A provider refusal arrives in the stream itself. When a failed `gaiacpp`
+turn includes `final.provider_error`, mark its `model`
+unavailable only for `status_code` 404. A 403 may be a content filter. A 429
+means wait before retrying. Keep the text in `answer`.
+
 ## Gotchas — read before debugging
 
 - **Liveness and readiness differ.** Probe the authenticated `/v1/gaia/init`

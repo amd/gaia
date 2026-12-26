@@ -18,9 +18,16 @@ _DENIED_BY_USER_RE = re.compile(r"^Tool '[^']+' execution denied by user$")
 #: gaiacpp's one card for several new files in one folder: ``{folder, files: [{path, content}]}``.
 WRITE_FILES_PROMPT = "write_files"
 
-#: "Always" answers that end with the chat: one that also opens a place outside
-#: its folders, and one for a skill's tool (new email drafts).
-_CHAT_ONLY_SCOPES = ("new files in ", "reading files in ", "run_skill_tool:")
+#: What an "always" answer covers when it also opens a place outside the chat's
+#: folders, runs any code of a language or uses a skill's tool. It ends with the
+#: chat, so it is never kept for every chat.
+_CHAT_ONLY_SCOPES = (
+    "new files in ",
+    "reading files in ",
+    "bash_execute:chat:",
+    "wait_for_condition:chat:",
+    "run_skill_tool:",
+)
 
 
 _CHANGES_SCOPE = "changes to files in "
