@@ -128,7 +128,7 @@ if ($vswhere) {
 if (-not $hasCompiler) {
     $gxx = Get-Command g++ -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($gxx -and $UseNinja -and !(Test-W64DevkitInstallation -BinDir (Split-Path -Parent $gxx.Source) -UseNinja)) {
-        throw "The C and C++ compilers on PATH must both run before configuring Ninja."
+        throw "The C, C++ and resource compilers on PATH must run before configuring Ninja."
     }
     if ($gxx) {
         Write-Host "[OK] g++ found on PATH at $($gxx.Source)"

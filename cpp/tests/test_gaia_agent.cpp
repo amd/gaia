@@ -3480,6 +3480,53 @@ TEST(GaiaAgentTest, AFolderWithNothingToListTakesBackTheListingTheChatLastStated
     EXPECT_EQ(lastAsked(2).find(holds), std::string::npos) << lastAsked(2);
 }
 
+TEST(GaiaAgentTest, OnlyGaiasOwnFolderIsListedAsLeftoversOfOtherChats) {
+    Workdir w;
+    Workdir home;
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        ~RestoreEnv() {
+            if (prev.empty()) testsupport::unsetEnv("GAIA_HOME");
+            else testsupport::setEnv("GAIA_HOME", prev);
+        }
+    } restore{prevHome};
+    const fs::path own = home.path / "documents";
+    fs::create_directories(own / "harbor-coffee-site");
+    std::ofstream(w.path / "plan.txt") << "x";
+
+    const auto listingsFor = [&](const fs::path& folder, const std::string& surface) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("one"));
+        mock.pushResponse(answer("two"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.setAppSurface(surface);
+        agent.setWorkingFolder(folder.u8string());
+        agent.processQuery("hi");
+        agent.processQuery("thanks");
+        std::vector<std::string> lines;
+        for (const auto& body : mock.receivedBodies()) {
+            const std::string asked = json::parse(body)["messages"].back()["content"];
+            const size_t at = asked.find("In the working directory as this turn began: ");
+            lines.push_back(at == std::string::npos ? "" : asked.substr(at, asked.find('\n', at) - at));
+        }
+        return lines;
+    };
+    const std::string leftover = "files this and earlier chats saved";
+    const auto mine = listingsFor(own, "agent_ui");
+    ASSERT_EQ(mine.size(), 2u);
+    // Still named, so "add a row to my budget" finds the file an earlier chat made.
+    EXPECT_NE(mine[0].find("harbor-coffee-site/ ("), std::string::npos) << mine[0];
+    EXPECT_NE(mine[0].find(leftover), std::string::npos) << mine[0];
+    EXPECT_EQ(mine[1], "") << "an unchanged folder is not listed again";
+    // A folder the user chose is what the chat is about.
+    const auto chosen = listingsFor(w.path, "agent_ui");
+    EXPECT_NE(chosen.at(0).find("plan.txt"), std::string::npos) << chosen.at(0);
+    EXPECT_EQ(chosen.at(0).find(leftover), std::string::npos) << chosen.at(0);
+    EXPECT_EQ(listingsFor(own, "").at(0).find(leftover), std::string::npos);
+}
+
 TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
     Workdir w;
     // Smallest valid PNG: 1x1 transparent pixel.

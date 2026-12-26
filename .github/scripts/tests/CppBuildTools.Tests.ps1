@@ -151,7 +151,7 @@ try {
 
 Write-Host "`nTest-W64DevkitInstallation"
 # Builds a w64devkit bin/ holding the binaries CMake drives:
-#   <root>/bin/{g++,mingw32-make}[.exe]
+#   <root>/bin/{g++,mingw32-make,cc,windres}[.exe]
 function New-FakeW64Devkit {
     param(
         [Parameter(Mandatory)][string]$Root,
@@ -193,6 +193,15 @@ try {
     # Negative control: the check this replaced accepted that same install.
     Assert-Equal $true (Test-ToolInstallation -BinDir $bin -ExecutableName $gxx) `
         'negative control: the old g++-only check would have accepted it'
+
+    foreach ($name in $names) {
+        $bin = New-FakeW64Devkit -Root (Join-Path $root "blocked-$name") -Break @($name)
+        Assert-Equal $false (Test-W64DevkitInstallation -BinDir $bin) "$name blocked is INVALID"
+        if ($name -ne $make) {
+            Assert-Equal $false (Test-W64DevkitInstallation -BinDir $bin -UseNinja) "Ninja also needs $name"
+        }
+    }
+    Assert-Equal 4 $names.Count 'every program the build starts is probed'
 
     $bin = New-FakeW64Devkit -Root (Join-Path $root 'no-make') -Omit @($make)
     Assert-Equal $false (Test-W64DevkitInstallation -BinDir $bin) 'missing make is invalid'

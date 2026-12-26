@@ -354,6 +354,11 @@ def test_hosted_windows_build_proves_the_integration_suite_is_standalone():
 def test_stx_builds_the_live_tests_from_this_checkout_before_running_them():
     stx = _job("build_cpp.yml", "integration-test")
     assert stx["needs"] == "integration-build"
+    assert "needs.integration-build.result == 'success'" in stx["if"]
+    assert (
+        "github.event.pull_request.head.repo.full_name == github.repository"
+        in stx["if"]
+    )
     assert "strix-point" in stx["runs-on"]
     setup = _running(stx, "Ensure-CppBuildTools.ps1")
     compile_it = _running(stx, "--target tests_integration")
@@ -363,6 +368,9 @@ def test_stx_builds_the_live_tests_from_this_checkout_before_running_them():
     for step in (prepare, build):
         _loud(stx, step)
     assert "ninja==" in prepare["run"] and "-UseNinja" in prepare["run"]
+    assert build["id"] == "cpp_configure_build"
+    assert "cpp-integration-build.log" in build["run"]
+    assert "--gtest_list_tests" in build["run"]
     assert '"Ninja"' in build["run"] and "MinGW Makefiles" not in build["run"]
     assert "-DGAIA_BUILD_INTEGRATION_TESTS=ON" in build["run"]
     assert (
@@ -883,6 +891,13 @@ def test_npm_launchers_exercise_the_matching_engine():
     assert "freeze" in frozen["needs"]
     artifact = "wrapper-test-engine-linux-x64"
     freeze = _workflow("build_gaiapy.yml")["jobs"]
+    sidecar = freeze["freeze"]
+    build_engine = _running(sidecar, "cmake --build cpp/build")
+    assert build_engine < _running(sidecar, "smoke_test.py")
+    engine_run = sidecar["steps"][build_engine]["run"]
+    assert '"$RUNNER_OS" = "macOS"' in engine_run
+    assert "-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG" in engine_run
+    assert 'cmake -S cpp -B cpp/build "${flags[@]}"' in engine_run
     assert any(
         step.get("with", {}).get("name") == artifact
         and step["with"]["path"] == "cpp/build/gaiacpp"

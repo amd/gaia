@@ -266,7 +266,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release \
+          # Intel Macs can time out optimizing a throwaway smoke-test engine.
+          # Keep release semantics without spending the test budget on -O3.
+          flags=(-DCMAKE_BUILD_TYPE=Release)
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            flags+=("-DCMAKE_CXX_FLAGS_RELEASE=-O0 -DNDEBUG")
+          fi
+          cmake -S cpp -B cpp/build "${flags[@]}" \
             -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_TESTING_LIB=OFF \
             -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
             -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
