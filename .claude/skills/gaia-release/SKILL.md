@@ -58,8 +58,8 @@ at the phase the table gives.
 
 These map to [CLAUDE.md](../../../CLAUDE.md). Re-read them whenever this skill runs.
 
-- **Plain language first, in every artifact** — the release notes, PR body, Discord post, and your own between-phase status updates all follow [CLAUDE.md → How You Communicate](../../../CLAUDE.md#how-you-communicate): lead with what a user can now do, layer version numbers, SHAs, and pipeline mechanics underneath. Say each point once — don't restate a highlight in the changelog and again in the announcement.
-- **No Claude attribution anywhere** — not in PR titles, PR bodies, commit messages (no `Co-Authored-By: Claude ...` trailer), release notes, code comments, or the Discord announcement.
+- **Plain language first, in every artifact** — the release notes, PR body, Discord and Teams posts, and your own between-phase status updates all follow [CLAUDE.md → How You Communicate](../../../CLAUDE.md#how-you-communicate): lead with what a user can now do, layer version numbers, SHAs, and pipeline mechanics underneath. Say each point once — don't restate a highlight in the changelog and again in the announcement.
+- **No Claude attribution anywhere** — not in PR titles, PR bodies, commit messages (no `Co-Authored-By: Claude ...` trailer), release notes, code comments, or the Discord and Teams posts.
 - **No silent fallbacks** — if a validator fails, a step times out, or a workflow run isn't found, stop with an actionable error. Do not retry blindly. Do not "proceed anyway."
 - **Release notes are bulleted, plain, and short** — see *Notes format* in Phase 1. Every entry is one bullet, never a prose block; no narrative overview paragraph; no emoji; a hard word budget that is checked, not eyeballed. Sections in order: `## Summary`, `## Breaking Changes` (only if any), `## What's New`, `## Bug Fixes`, `## Known Issues` (only if any), `## Contributors`, `## Full Changelog`. Patch releases do **not** include a `pip install` block.
 - **Match the previous release PR body shape exactly** — read the most recent merged `Release vX.Y.Z` PR (e.g. `gh pr list --repo amd/gaia --state merged --search "Release v in:title" --limit 3`). Open with `# GAIA vX.Y.Z Release Notes` (no MDX frontmatter in the PR body), end with a `Release checklist` section. Style drift here costs review cycles.
@@ -558,7 +558,7 @@ Ask: **"`v<version>-rcN` passed testing on `<sha>`. Tag the final `v<version>` o
 
 ## Phase 6 — Post-release verification + announcement
 
-**Goal:** confirm artifacts are live, draft the Discord announcement.
+**Goal:** confirm artifacts are live, draft the Discord and Teams announcements.
 
 ### Steps
 
@@ -577,17 +577,16 @@ Ask: **"`v<version>-rcN` passed testing on `<sha>`. Tag the final `v<version>` o
 
    **Then bring the Full Changelog up to the tag.** The notes are written before the tag, so they cannot list the notes commit itself or anything merged after it. `claude.yml`'s `release-notes` job runs once the final publishes and only reads: it fails, and files one issue keyed `release-notes/v<version>`, when `docs/releases/v<version>.mdx` is missing at the tag or the published body's `**N commits**` (or its listed lines) disagrees with `git log <previous-final>..v<version>`. It never writes notes, bumps `version.py`, pushes, or edits the release. To clear it: regenerate the list against the tag with the Phase 1 recipe, merge that in a PR, run `gh release edit v<version> --repo amd/gaia --notes-file <body>` with the corrected body, and re-run the job; a green run closes the issue.
 
-3. **Draft the Discord announcement.** Read the just-shipped release notes (`docs/releases/v<version>.mdx`) to populate the highlight list — reuse the `What's New` bullets near-verbatim plus any Bug Fix worth surfacing. Same *Notes format* rules apply: bullets, plain, factual, no emoji.
+3. **Draft the Discord and Teams announcements.** Pick the highlights from the full commit history (`git log v<previous>..v<version>`) as well as the release notes (`docs/releases/v<version>.mdx`), ranked by what a user will notice.
 
-   **The template and format rules live in**
-   [`reference/discord-announcement.md`](reference/discord-announcement.md) — read it and
-   copy the template verbatim. Every element in it is load-bearing (the `@gaia` role
-   mention, the backticked version, the fenced install block, the fixed boilerplate
-   sentences); do not improvise the shape.
+   **Both templates and the rules live in**
+   [`reference/discord-announcement.md`](reference/discord-announcement.md): no
+   introductions, specific changes only, every community contributor named, one velocity
+   bullet. Read it and follow the templates; do not improvise the shape.
 
 ### Gate 6 — present, do not auto-post
 
-Show the user the smoke-test output, the artifact list, and the drafted Discord announcement in a fenced markdown block. Ask: **"Post the announcement to Discord?"** Wait for explicit yes — Discord posting is human-only (Claude does not have Discord access here, and announcements are visible to all users).
+Show the user the smoke-test output, the artifact list, and both drafts, each in its own fenced block ready to copy. Posting is human-only: the maintainer posts them, since Claude has no Discord access here and announcements are visible to all users.
 
 ---
 
