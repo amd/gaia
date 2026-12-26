@@ -15,12 +15,14 @@ export interface Comparison {
 }
 
 /** "Retry with…": one answer compared against another model's, and the user's pick. */
-export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext }: {
+export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessages, refreshContext, settleDeletes }: {
     sessionId: string;
     isStreaming: boolean;
     isStale: () => boolean;
     setMessages: (messages: Message[]) => void;
     refreshContext: () => void;
+    /** Sends a delete still waiting on its Undo, so the other model reads the chat without it. */
+    settleDeletes: () => Promise<void>;
 }) {
     const [comparison, setComparison] = useState<Comparison | null>(null);
     const comparing = comparison?.state.status === 'running';
@@ -35,7 +37,8 @@ export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessag
         if (isStreaming || comparingRef.current) return;
         log.chat.info(`Retrying message ${message.id} with ${model}`);
         setComparison({ messageId: message.id, state: { status: 'running', model }, keeping: null });
-        api.retryWith(sessionId, message.id, model)
+        settleDeletes()
+            .then(() => api.retryWith(sessionId, message.id, model))
             .then((result) => {
                 if (isStale()) return;
                 setComparison((c) => (c && c.messageId === message.id
@@ -49,7 +52,7 @@ export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessag
                     ? { ...c, state: { status: 'failed', model, error: err instanceof Error ? err.message : String(err) } }
                     : c));
             });
-    }, [sessionId, isStreaming, isStale]);
+    }, [sessionId, isStreaming, isStale, settleDeletes]);
 
     const handleKeepAnswer = useCallback(async (which: 'original' | 'retry') => {
         if (!comparison) return;

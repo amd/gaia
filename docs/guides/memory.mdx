@@ -459,6 +459,7 @@ The page opens on **What GAIA knows about you**: the facts, preferences, reminde
 - **Edit** an item in place when it's wrong.
 - **Forget** an item in one click. Every copy of that fact goes with it, the page says how many entries went, and GAIA won't learn it again from old chats. A memory that only mentions the fact alongside something else stays. **Undo** restores all of them, except for a sensitive memory, which is gone for good.
 - **Add** something GAIA should know, like "I prefer short answers".
+- Items are newest change first. One added or changed today shows its time.
 - The page lists the 200 newest items first. With more, it says how many there are, and **Show more** lists the next 200.
 
 ### Advanced
@@ -473,7 +474,7 @@ The **Advanced** tab keeps the full view for troubleshooting:
 - **Superseded items** -- toggle to see fact history and how knowledge evolved over time
 - **Settings** -- turn memory on or off, and clear or re-initialize it
 
-From the knowledge browser you can **create** entries (stored with high confidence and embedded right away, so recall by meaning finds them at once), **edit** any field, **delete** entries, **toggle sensitive** to hide or show private data, **search** with hybrid semantic+keyword search, and **filter** by category, context, or entity.
+From the knowledge browser you can **create** entries (stored with high confidence and embedded right away, so recall by meaning finds them at once), **edit** any field, **delete** entries (**Undo** puts one back for a few seconds), **toggle sensitive** to hide or show private data, **search** with hybrid semantic+keyword search, and **filter** by category, context, or entity.
 
 ### Maintenance actions
 
@@ -566,7 +567,7 @@ Run `gaia memory status` to see how many procedures have been synthesized.
   </Card>
 
   <Card title="Bootstrap Consent" icon="check-circle">
-    System discovery scans are opt-in. The agent shows you what it found and asks for approval before storing anything.
+    System discovery scans are opt-in. The agent shows you what it found and asks for approval before storing anything. In the app's **Profile Setup** tab, findings marked sensitive start unticked.
   </Card>
 
   <Card title="Sensitive Flagging" icon="eye-slash">
