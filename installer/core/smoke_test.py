@@ -548,6 +548,7 @@ def sample_value():
                         "status": "success",
                         "result": 42,
                         "uncertain": [],
+                        "made": {},
                     }
                     ok = (
                         replies[0]["result"] == {"asks": False, "shown": {}}
