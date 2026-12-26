@@ -362,7 +362,7 @@ TEST(WorkspaceTest, APathWithSpacesIsReadToItsEnd) {
     const std::string work = d.cafe.string(), at = d.at;
     const std::string escaped = d.stub + "\\ Coffee";
     for (const std::string& command : {
-             "cd \"" + at + "/site\" && (python -m http.server 8123 >/dev/null 2>&1 &) && sleep 2",
+             "cd \"" + at + "/site\" && (python -m http.server 8123 >/dev/null 2>&1 &) && sleep 2 && curl -s http://localhost:8123/ | head -5",
              "(cd \"" + at + "/site\" && (mkdir \"" + at + "/site/img\"))",
              "mkdir -p '" + at + "/site/img'",
              "mkdir -p " + escaped + "/site/img",
@@ -438,11 +438,19 @@ TEST(WorkspaceTest, AQuotedPathIsReadBackWhateverItsNameAndPlace) {
         }
         return e;
     };
+    const auto backslashed = [](std::string s) {
+        std::replace(s.begin(), s.end(), '/', '\\');
+        return s;
+    };
     const std::vector<std::function<std::string(const std::string&)>> quotings = {
         [](const std::string& s) { return "\"" + s + "\""; },
         [](const std::string& s) { return s.find('\'') == std::string::npos ? "'" + s + "'" : "\"" + s + "\""; },
         escaped,
         [&](const std::string& s) { const size_t cut = s.size() / 2; return escaped(s.substr(0, cut)) + "\"" + s.substr(cut) + "\""; },
+#ifdef _WIN32
+        [&](const std::string& s) { return "\"" + backslashed(s) + "\""; },
+        [&](const std::string& s) { return s.find('\'') == std::string::npos ? "'" + backslashed(s) + "'" : "\"" + s + "\""; },
+#endif
     };
     const std::vector<std::pair<std::string, std::string>> places = {
         {"mkdir -p ", ""}, {"cd ", " && make"}, {"(cd . && (touch ", ") &) && sleep 1"}, {"make > ", " 2>&1"},
