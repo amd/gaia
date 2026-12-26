@@ -1923,8 +1923,13 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']]
     });
 }
 
-/** A turn that ran two winget commands Undo cannot reverse. */
-async function withUntrackedCommands(page: Page): Promise<void> {
+const WINGET_RUNS = [
+    { kind: 'shell', detail: 'winget install --id Git.Git --exact', paths: [] },
+    { kind: 'shell', detail: 'winget install --id Git.Git --exact --source winget', paths: [] },
+];
+
+/** A turn that ran two winget commands Undo cannot reverse, or the given work. */
+async function withUntrackedCommands(page: Page, untracked: { kind: string; detail: string; paths: string[] }[] = WINGET_RUNS): Promise<void> {
     await withFailedAnswer(page);
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes`, (route) =>
         route.fulfill({
@@ -1932,10 +1937,7 @@ async function withUntrackedCommands(page: Page): Promise<void> {
                 turns: [{
                     turn_id: 't1', session_id: ANSWER_SESSION, message_id: 2, started_at: NOW.toISOString(),
                     finished_at: NOW.toISOString(), restored_at: null, files: [], incomplete: true,
-                    untracked: [
-                        { kind: 'shell', detail: 'winget install --id Git.Git --exact', paths: [] },
-                        { kind: 'shell', detail: 'winget install --id Git.Git --exact --source winget', paths: [] },
-                    ],
+                    untracked,
                 }],
             },
         }),
@@ -1947,12 +1949,12 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
         // A quiet chip by default; the full sentence opens on click.
         const chip = page.locator('.turn-changes-warning .quiet-note-chip');
-        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover 2 commands" : 'التراجع لا يشمل');
+        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover this: Ran 2 commands" : 'التراجع لا يشمل');
         await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCount(0);
         await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
         await chip.click();
         const warning = page.locator('.turn-changes');
-        await expect(warning).toContainText(locale === 'en' ? 'GAIA ran 2 commands. Undo only restores' : 'التراجع يعيد فقط');
+        await expect(warning).toContainText(locale === 'en' ? 'Undo only restores files GAIA edited itself, so this stays: Ran 2 commands' : 'التراجع يعيد فقط');
         await expect(warning).not.toContainText("can't track");
         expect(await audit(page)).toEqual([]);
         await warning.screenshot({ path: info.outputPath(`undo-footer-${locale}.png`) });
@@ -1960,6 +1962,29 @@ for (const locale of ['ar', 'en']) {
         if (dir) await page.locator('.msg-assistant').screenshot({ path: `${dir}/undo-footer-answer-${locale}.png` });
         if (dir) await warning.screenshot({ path: `${dir}/undo-footer-${locale}.png` });
     });
+}
+
+const DRAFT_SAVED = { kind: 'send-email/create_draft', detail: '', paths: [] };
+const UNDO_MISSES = {
+    draft: { untracked: [DRAFT_SAVED], said: 'Saved a draft in your mailbox' },
+    command: { untracked: [WINGET_RUNS[0]], said: 'Ran 1 command' },
+    connector: { untracked: [{ kind: 'mcp', detail: 'Slack: send_message', paths: [] }], said: 'Used Slack' },
+    both: { untracked: [DRAFT_SAVED, WINGET_RUNS[0]], said: 'Saved a draft in your mailbox, ran 1 command' },
+};
+
+for (const [name, { untracked, said }] of Object.entries(UNDO_MISSES)) {
+    for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['de', 'light'], ['es-419', 'light'], ['pt-BR', 'light'], ['ar', 'light']] as const) {
+        test(`the undo line names what the person knows (${name}, ${locale}, ${theme})`, async ({ page }, info) => {
+            await open(page, `#${ANSWER_SESSION}`, locale, (p) => withUntrackedCommands(p, untracked), theme);
+            const chip = page.locator('.turn-changes-warning .quiet-note-chip');
+            if (locale === 'en') await expect(chip).toHaveText(`Undo doesn't cover this: ${said}`);
+            await expect(chip).not.toContainText(/_|python|run skill/);
+            await chip.click();
+            await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCSS('opacity', '1');
+            expect(await audit(page)).toEqual([]);
+            await page.locator('.turn-changes').screenshot({ path: info.outputPath(`undo-line-${name}-${locale}-${theme}.png`) });
+        });
+    }
 }
 
 /** A turn that wrote a file in Full access: the call's unasked mark, the changed-files row under the answer. */

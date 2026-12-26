@@ -1,5 +1,5 @@
 {
-  "_comment": "Every tool gaiacpp can run, and those it asks approval for. cpp/tests checks its registry against this list; the Agent UI and TUI tests check each name has plain wording.",
+  "_comment": "Every tool gaiacpp can run, and those it asks approval for. cpp/tests checks its registry against this list; the Agent UI and TUI tests check each name has plain wording. \"outside_undo\" and \"skill_outside_undo\" are the tools the line \"Undo doesn't cover this\" can name.",
   "tools": [
     "add_watch_directory",
     "analyze_data_file",
@@ -272,5 +272,49 @@
     "notify_desktop": "desktop notifications",
     "read_clipboard": "reading your clipboard",
     "write_clipboard": "replacing your clipboard"
-  }
+  },
+  "outside_undo": [
+    "browser_batch",
+    "browser_browse",
+    "browser_click",
+    "browser_login",
+    "browser_type",
+    "browser_upload",
+    "dictate_document",
+    "edit_image",
+    "export_transcript",
+    "generate_3d_model",
+    "generate_music",
+    "generate_sound_effect",
+    "sign_in_cli",
+    "start_gaia_fix",
+    "upscale_image",
+    "write_clipboard"
+  ],
+  "skill_outside_undo": [
+    "browser-pane/browser_batch",
+    "browser-pane/browser_dialog",
+    "browser-pane/browser_eval",
+    "browser-pane/browser_press",
+    "browser-pane/dev_server",
+    "calendar/cancel_calendar_event",
+    "calendar/create_calendar_event",
+    "calendar/update_calendar_event",
+    "log-triage/triage_logs",
+    "report-from-sources/chart_into_workbook",
+    "send-email/create_draft",
+    "send-email/discard_draft",
+    "send-email/forward_message",
+    "send-email/reply_to_message",
+    "send-email/send_draft",
+    "send-email/send_now",
+    "send-email/update_draft",
+    "slide-decks/add_slide",
+    "slide-decks/build_deck",
+    "slide-decks/build_deck_from_markdown",
+    "slide-decks/export_slide_image",
+    "slide-decks/update_deck_prefs",
+    "slide-decks/update_slide",
+    "slide-decks/verify_deck"
+  ]
 }

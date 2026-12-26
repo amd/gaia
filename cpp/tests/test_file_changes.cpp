@@ -908,6 +908,12 @@ TEST_F(FileChangesTest, ReadsAreNotNoted) {
     EXPECT_FALSE(fs::exists(record()));
 }
 
+TEST_F(FileChangesTest, TwoSkillCallsAreTwoEntriesButAPolledCommandIsOne) {
+    for (int i = 0; i < 2; ++i) turn_->noteUntracked("send-email/create_draft", "");
+    for (int i = 0; i < 2; ++i) turn_->noteUntracked("shell", "make all");
+    EXPECT_EQ(finished()["untracked"].size(), 3u);
+}
+
 TEST_F(FileChangesTest, WhatACommandHidesIsNotedAndTheFilesItNamesAreStillCopied) {
     NEEDS_SHELL();
     put(work_ / "data" / "in.txt", "in");

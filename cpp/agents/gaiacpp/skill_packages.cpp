@@ -105,7 +105,8 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
             return preview;
         }
         preview.asks = checked.value("asks", true);
-        if (preview.asks) call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
+        if (checked.value("changes", preview.asks))
+            call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
         if (checked.contains("shown")) {
             json shown = checked["shown"];
             if (shown.contains("_risk_note")) {
@@ -121,10 +122,17 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
     tool.callback = [state](const json&) -> json {
         const auto call = state->checked.lock();
         if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
-        // The Python worker cannot record file snapshots in the desktop turn.
-        // Only mark calls that passed the gate and are about to run.
-        if (!call->untracked.empty()) noteUntrackedWork("python", call->untracked);
-        json result = call->request("run_skill_tool", json::object());
+        // The Python worker cannot record file snapshots in the desktop turn. A call
+        // that broke off may have changed something, so only a clean failure goes unnoted.
+        json result;
+        try {
+            result = call->request("run_skill_tool", json::object());
+        } catch (...) {
+            if (!call->untracked.empty()) noteUntrackedWork(call->untracked, "");
+            throw;
+        }
+        const bool failed = result.value("status", "") == "error" && result.value("uncertain", json::array()).empty();
+        if (!call->untracked.empty() && !failed) noteUntrackedWork(call->untracked, "");
         if (result.contains("uncertain")) {
             state->uncertain = result["uncertain"];
             result.erase("uncertain");

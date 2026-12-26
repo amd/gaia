@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from gaia.agents.base import file_snapshots
 from gaia.agents.tools.protected_folders import (
@@ -31,6 +31,7 @@ from .. import artifacts, session_git
 from ..database import ChatDatabase
 from ..dependencies import get_db, get_document_locks, require_session
 from ..models import WireModel
+from ..sse_handler import mcp_server_label
 
 logger = get_logger(__name__)
 
@@ -74,6 +75,14 @@ class UntrackedWork(WireModel):
     paths: List[str]
     #: Absent from turns recorded before it was kept.
     may_write: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _name_the_connector(self):
+        """``mcp-slack: tool`` is recorded; the step list says Slack."""
+        server, sep, tool = self.detail.partition(": ")
+        if self.kind == "mcp" and sep:
+            self.detail = f"{mcp_server_label(server)}: {tool}"
+        return self
 
 
 class TurnFileChange(WireModel):

@@ -9437,6 +9437,12 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
         }
     }
     for (const auto& name : gated) EXPECT_TRUE(tools.count(name)) << name;
+    const auto outsideUndo = listed["outside_undo"].get<std::set<std::string>>();
+    for (const auto& name : tools) {
+        EXPECT_EQ(GaiaAgent::changesOutsideUndo(name), outsideUndo.count(name) == 1)
+            << name << ": if undo can't put back what it changes, list it under \"outside_undo\" in "
+            << "tests/fixtures/gaiacpp_tools.json; if it leaves nothing to undo, say so in changesOutsideUndo";
+    }
     for (const auto& name : tools) {
         ASSERT_TRUE(toolAccess(name)) << name << " is neither a read nor a change: say which in cpp/src/tool_access.cpp";
         EXPECT_EQ(readsOnly(name), reads.count(name) == 1)

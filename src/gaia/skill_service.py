@@ -185,6 +185,10 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
         ) or self.browser_call_needs_confirmation(name, args)
 
 
+#: Changes something outside this PC without needing a yes: it sends nothing.
+_CHANGES_WITHOUT_ASKING = {"send-email/create_draft"}
+
+
 class _SkillImports:
     """Gives one call its own helper modules and forgets them when it ends."""
 
@@ -310,7 +314,7 @@ class _SkillCall:
         refused, shown, asks = self._check()
         if refused is not None:
             return {"refused": refused}
-        return {"asks": asks, "shown": shown}
+        return {"asks": asks, "changes": self._changes, "shown": shown}
 
     def _check(self):
         """The skill's own check: ``(refusal, what the card shows, whether to ask)``."""
@@ -343,6 +347,7 @@ class _SkillCall:
         one_time = any(
             shown.get(key) for key in (RISK_NOTE_ARG, NEEDS_PERSON_ARG, EXACT_TEXT_ARG)
         )
+        self._changes = asks or qualified in _CHANGES_WITHOUT_ASKING
         asks = asks and not host.console.call_is_granted(qualified, shown)
         return None, shown, asks or one_time
 

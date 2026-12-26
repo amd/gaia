@@ -140,6 +140,11 @@ ASKS = {
     "send-email/reply_to_message",
     "send-email/forward_message",
 }
+OUTSIDE_UNDO = set(
+    json.loads((REPO / "tests/fixtures/gaiacpp_tools.json").read_text("utf-8"))[
+        "skill_outside_undo"
+    ]
+)
 NEEDS_PERSON = ASKS - {"send-email/update_draft", "send-email/discard_draft"}
 NO_HOST = (
     "no mailbox connection",
@@ -302,6 +307,15 @@ def test_the_tool_reaches_its_host(service, monkeypatch, request, qualified):
         "report-from-sources/chart_into_workbook",
     }:
         assert checked["asks"] is True, checked
+    if "refused" not in checked:
+        # The undo line names this call when it can change something.
+        assert not checked["changes"] or qualified in OUTSIDE_UNDO, (
+            f"{qualified} changes something undo can't put back: list it under "
+            '"skill_outside_undo" in tests/fixtures/gaiacpp_tools.json'
+        )
+        assert checked["changes"] is (
+            checked["asks"] or qualified == "send-email/create_draft"
+        )
     if qualified in MUST_SUCCEED:
         assert reply["status"] == "success", said
         assert checked["asks"] is (qualified in ASKS), checked
@@ -325,6 +339,7 @@ def test_optional_skill_outputs_ask_only_when_requested(service, tool, option, v
     assert service.dispatch(prepare, _params(service, tool, args))["asks"] is False
     output = {**args, option: str(service.work / value)}
     assert service.dispatch(prepare, _params(service, tool, output))["asks"] is True
+    assert tool in OUTSIDE_UNDO
     assert not (service.work / value).exists()
 
 
@@ -455,3 +470,15 @@ def test_a_no_forgets_what_was_prepared(service, mailbox):
     service.dispatch("cancel_skill_tool", {})
     with pytest.raises(PermissionError, match="not checked"):
         service.dispatch("run_skill_tool", {})
+
+
+def test_a_call_allowed_for_the_chat_still_counts_as_a_change(service, monkeypatch):
+    monkeypatch.setattr(
+        "gaia.skill_service._NativeConsole.call_is_granted", lambda *_: True
+    )
+    tool = "slide-decks/build_deck_from_markdown"
+    checked = service.dispatch(
+        "prepare_skill_tool", _params(service, tool, CALLS[tool])
+    )
+    assert checked["asks"] is False
+    assert checked["changes"] is True
