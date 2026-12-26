@@ -130,6 +130,13 @@ CASES = [
         CACHE_PATH,
     ),
     (
+        ".github/workflows/test_pane_agent.yml",
+        "pane-agent",
+        ">=26.15.1 <27",
+        "npx -y npm@11 ci",
+        CACHE_PATH,
+    ),
+    (
         ".github/workflows/test_agent_ui_setup_hw.yml",
         "setup",
         ">=26.15.1 <27",
