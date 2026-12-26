@@ -177,6 +177,9 @@ func (l localRunner) walk(ctx context.Context, cfg Config, models *[]gaiainit.Mo
 		if st.AgentOnly() {
 			l.markUntrustedPathAgent(&rep, cfg, &row)
 		}
+		if gpu, ok := gpuDriverRow(st.GPUDriver); ok {
+			setRow(&rep, gpu)
+		}
 		return row
 	})
 	for _, step := range steps {
@@ -1336,6 +1339,8 @@ func (l localRunner) Fix(ctx context.Context, _ Config, kind FixKind, onProgress
 		return l.useRunningLemonade(ctx)
 	case FixUseGAIALemonade:
 		return l.useGAIALemonade()
+	case FixSafeGPUMode:
+		return useSafeGPUMode(ctx)
 	}
 	if !runsSetup(kind) {
 		return FixResult{Err: errNoFix}

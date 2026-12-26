@@ -55,7 +55,6 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from gaia import home as home_mod
 from gaia.env import child_env
-from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
 from gaia.utils.archive import ArchiveError, safe_extract
 from gaia.utils.file_lock import replace_retrying
@@ -242,6 +241,8 @@ class EmbeddedStatus:
             started that no daemon has taken over yet.
         owner_started: That daemon's process start time, so a recycled pid is
             not mistaken for it.
+        coopmat_disabled: The running instance was started with Vulkan
+            cooperative matrix off; None when not running or not recorded.
         busy: The instance is running and answers liveness, but its health
             endpoint is slow -- a model load or eviction holds the lock that
             endpoint needs. Requests sent now wait their turn, so callers reuse
@@ -260,6 +261,7 @@ class EmbeddedStatus:
     owner_pid: Optional[int] = None
     owner_started: Optional[float] = None
     busy: bool = False
+    coopmat_disabled: Optional[bool] = None
 
 
 def answers_liveness(host: str, port: int, timeout: float = 1.0) -> bool:
@@ -494,63 +496,27 @@ def _describe_exit_code(code: Optional[int]) -> str:
     return f"exit code {code}"
 
 
-#: Display adapters whose Vulkan cooperative-matrix path fails under the
-#: llama.cpp Lemonade bundles (b10825) on an old driver: Qwen3.6 crashed on its
-#: first token and Gemma 4 generated at 14 tok/s, not 34. Strix Halo only — the
-#: one GPU this was measured on.
-_COOPMAT_OFF_ADAPTERS = re.compile(r"Radeon\(TM\) 80[4-6]0S", re.IGNORECASE)
-
-#: The newest driver (registry ``DriverVersion``) measured crashing. Newer ones
-#: run Qwen3.6 with coopmat on, and turning it off there halves prompt speed.
-_COOPMAT_BROKEN_THROUGH = (32, 0, 12078, 30)
-
-
-def _windows_display_adapters() -> List[Tuple[str, str]]:
-    """``(DriverDesc, DriverVersion)`` of every display adapter Windows records."""
-    return [
-        (
-            str(values["DriverDesc"]),
-            str(values["DriverVersion"]) if "DriverVersion" in values else "",
-        )
-        for values in iter_display_adapters("DriverVersion")
-    ]
-
-
-def _driver_version(text: str) -> Optional[Tuple[int, ...]]:
-    try:
-        return tuple(int(part) for part in text.strip().split("."))
-    except ValueError:
-        return None
-
-
 def vulkan_workarounds() -> Dict[str, str]:
-    """Environment the embedded Lemonade needs for this machine's GPU.
+    """Environment the embedded Lemonade needs for this PC's GPU and the
+    ``vulkan_coopmat`` setting (:func:`gaia.llm.gpu_drivers.coopmat_env`)."""
+    from gaia.config import GaiaConfigError
+    from gaia.llm.gpu_drivers import coopmat_env, load_vulkan_coopmat
 
-    A value the user already set is left alone.
-    """
-    if sys.platform != "win32" or "GGML_VK_DISABLE_COOPMAT" in os.environ:
-        return {}
-    for name, version_text in _windows_display_adapters():
-        if not _COOPMAT_OFF_ADAPTERS.search(name):
-            continue
-        version = _driver_version(version_text)
-        if version is None:
-            log.info(
-                "%s reports no readable driver version (%r); leaving Vulkan coopmat "
-                "on. If the chat model crashes on its first token, update the AMD driver "
-                "or set GGML_VK_DISABLE_COOPMAT=1.",
-                name,
-                version_text,
-            )
-        elif version <= _COOPMAT_BROKEN_THROUGH:
-            log.info(
-                "%s driver %s is old enough to crash a Qwen model under Vulkan coopmat; "
-                "turning coopmat off. Updating the AMD driver keeps it on and faster.",
-                name,
-                version_text,
-            )
-            return {"GGML_VK_DISABLE_COOPMAT": "1"}
-    return {}
+    try:
+        setting = load_vulkan_coopmat()
+    except GaiaConfigError as e:
+        raise EmbeddedLemonadeError(
+            f"Cannot start GAIA's Lemonade Server: {e} Its vulkan_coopmat "
+            "setting decides how the GPU backend runs."
+        ) from e
+    env = coopmat_env(setting, os.environ)
+    if env:
+        log.info(
+            "Starting Lemonade with Vulkan cooperative matrix off (vulkan_coopmat "
+            "is %s); updating a known-bad AMD driver lets it run faster with it on.",
+            setting or "auto",
+        )
+    return env
 
 
 def gaia_home() -> Path:
@@ -858,6 +824,8 @@ class EmbeddedLemonade:
         self._spawn_log_offset = 0
         # Whether the last spawn showed lemond a CA file the host lacks (#7226).
         self._ca_supplied = False
+        # Whether the last spawn turned Vulkan cooperative matrix off.
+        self._coopmat_disabled = False
 
     # -- paths ------------------------------------------------------------
 
@@ -1531,6 +1499,7 @@ class EmbeddedLemonade:
                 dist_dir=self.dist_dir if installed else None,
                 owner_pid=owner_pid,
                 owner_started=owner_started,
+                coopmat_disabled=state.get("coopmat_disabled"),
             )
 
         spawned = _SPAWNED.get(int(pid))
@@ -1569,6 +1538,7 @@ class EmbeddedLemonade:
                 owner_pid=owner_pid,
                 owner_started=owner_started,
                 busy=True,
+                coopmat_disabled=state.get("coopmat_disabled"),
             )
         if identity != OTHER:
             log.warning(
@@ -2170,6 +2140,7 @@ class EmbeddedLemonade:
                 "owner_started": owner_started,
                 "started_at": started_at,
                 "ca_supplied": self._ca_supplied,
+                "coopmat_disabled": self._coopmat_disabled,
             }
         )
         self._write_env_file(port, api_key)
@@ -2186,6 +2157,7 @@ class EmbeddedLemonade:
             dist_dir=self.dist_dir,
             owner_pid=owner_pid,
             owner_started=owner_started,
+            coopmat_disabled=self._coopmat_disabled,
         )
 
     def _spawn(
@@ -2209,6 +2181,9 @@ class EmbeddedLemonade:
             }
         )
 
+        from gaia.llm.gpu_drivers import COOPMAT_ENV
+
+        self._coopmat_disabled = COOPMAT_ENV in env
         argv = [
             str(self.daemon_path),
             str(self.cache_dir),
@@ -2286,6 +2261,7 @@ class EmbeddedLemonade:
                 "owner_started": owner_started,
                 "started_at": started_at,
                 "ca_supplied": self._ca_supplied,
+                "coopmat_disabled": self._coopmat_disabled,
             }
         )
         return process, api_key, started_at

@@ -1,0 +1,147 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.gpu-driver {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.gpu-driver--warning {
+    padding: 10px 24px;
+    background: color-mix(in srgb, var(--accent-yellow) 8%, var(--bg-primary));
+    color: var(--accent-yellow);
+    border-bottom: 1px solid color-mix(in srgb, var(--accent-yellow) 28%, var(--bg-primary));
+    flex-shrink: 0;
+}
+
+.gpu-driver--setup {
+    margin-top: 16px;
+    border: 1px solid color-mix(in srgb, var(--accent-yellow) 28%, var(--bg-primary));
+    border-radius: var(--radius-md);
+    padding: 10px 14px;
+}
+
+.gpu-driver--note {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-top: 12px;
+    color: var(--text-secondary);
+}
+
+.gpu-driver__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.gpu-driver__icon {
+    flex-shrink: 0;
+}
+
+.gpu-driver__headline {
+    flex: 1;
+    min-width: 0;
+    font-weight: var(--fw-title);
+}
+
+.gpu-driver--note .gpu-driver__headline {
+    flex: initial;
+    font-weight: var(--fw-text);
+}
+
+.gpu-driver__line,
+.gpu-driver__error,
+.gpu-driver__body p {
+    margin: 0;
+}
+
+.gpu-driver__line {
+    color: var(--text-primary);
+}
+
+.gpu-driver__error {
+    color: var(--danger);
+}
+
+.gpu-driver__action {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 5px 14px;
+    border-radius: var(--radius-md);
+    font-size: var(--fs-label);
+    font-weight: var(--fw-text);
+    font-family: var(--font-sans);
+    background: var(--accent-yellow);
+    color: var(--text-inverse);
+    transition: all var(--duration) var(--ease);
+}
+
+.gpu-driver__action:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent-yellow) 82%, var(--text-primary));
+}
+
+.gpu-driver__action:disabled {
+    cursor: progress;
+    opacity: 0.85;
+}
+
+.gpu-driver__spinner {
+    animation: spin var(--duration-spin) var(--ease-linear) infinite;
+}
+
+.gpu-driver__details summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+    list-style: none;
+    color: var(--text-secondary);
+}
+
+.gpu-driver__details summary::-webkit-details-marker {
+    display: none;
+}
+
+.gpu-driver__chevron {
+    transform: rotate(-90deg);
+    transition: transform var(--duration) var(--ease);
+}
+
+:root[dir="rtl"] .gpu-driver__chevron {
+    transform: rotate(90deg);
+}
+
+.gpu-driver__details[open] .gpu-driver__chevron {
+    transform: none;
+}
+
+.gpu-driver__body {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 4px;
+    padding-inline-start: 18px;
+    color: var(--text-secondary);
+}
+
+.gpu-driver__link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    color: inherit;
+    text-decoration: underline;
+}
+
+@media (max-width: 768px) {
+    .gpu-driver--chat {
+        padding-inline-start: var(--sidebar-toggle-clearance);
+    }
+}

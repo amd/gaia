@@ -155,6 +155,9 @@ export interface ApiSchemas {
   GoalStatusUpdate: GoalStatusUpdate;
   GoalStoreHealthResponse: GoalStoreHealthResponse;
   GoalTaskResponse: GoalTaskResponse;
+  GpuDriverInfo: GpuDriverInfo;
+  GpuDriverProblem: GpuDriverProblem;
+  GpuDriverStatus: GpuDriverStatus;
   GpuMemoryApplyRequest: GpuMemoryApplyRequest;
   GpuMemoryModel: GpuMemoryModel;
   GpuMemoryPending: GpuMemoryPending;
@@ -2115,6 +2118,38 @@ export interface GoalStoreHealthResponse {
   error: string | null;
   [k: string]: unknown | undefined;
 }
+/**
+ * A GPU and its driver, as far as known.
+ */
+export interface GpuDriverInfo {
+  driver_readable?: boolean;
+  driver_source?: string | null;
+  driver_version?: string | null;
+  name: string;
+  os?: string | null;
+}
+/**
+ * A known problem this GPU's driver has (``gaia.llm.gpu_drivers``).
+ */
+export interface GpuDriverProblem {
+  coopmat_workaround: boolean;
+  download_url: string;
+  id: string;
+  known_good_driver: string;
+  symptom: string;
+}
+/**
+ * The GPU, its driver, any known problem, and GAIA's workaround for it.
+ */
+export interface GpuDriverStatus {
+  coopmat_off: boolean;
+  gaia_server: boolean;
+  gpu?: GpuDriverInfo | null;
+  problem?: GpuDriverProblem | null;
+  summary: string;
+  vulkan_coopmat?: ("on" | "off") | null;
+  workaround_in_effect: boolean;
+}
 export interface GpuMemoryApplyRequest {
   confirm?: boolean;
   /**
@@ -4016,6 +4051,10 @@ export interface SettingsUpdateRequest {
    * Whether GAIA may use cloud AI models. Setting local_ai_only blocks cloud models, clears saved cloud model choices, and removes cloud keys from GAIA's running Lemonade server. Omit to leave the policy unchanged.
    */
   network_policy?: ("cloud_allowed" | "local_ai_only") | null;
+  /**
+   * How GAIA's own model server runs llama.cpp's Vulkan cooperative-matrix kernels: off is the slower, safe setting for a GPU driver known to crash with them, auto turns them off only on such a driver. Restarts the server when that changes its setting. Omit the field to leave it unchanged.
+   */
+  vulkan_coopmat?: ("on" | "off" | "auto") | null;
 }
 /**
  * A backend Lemonade reports for this PC.
@@ -4693,6 +4732,7 @@ export interface SystemStatus {
   download_progress?: DownloadProgress | null;
   embedding_model_loaded?: boolean;
   expected_model_loaded?: boolean;
+  gpu_driver?: GpuDriverStatus | null;
   gpu_name?: string | null;
   gpu_names?: string[];
   gpu_vram_gb?: number | null;

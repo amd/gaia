@@ -462,6 +462,18 @@ Open the [logs](#logs): press **Model server log** under the failed reply, or in
 
 </Accordion>
 
+<Accordion title="GAIA says my AMD graphics driver is known to crash local models">
+
+On Windows, some older AMD drivers for Radeon 8060S, 8050S and 8040S graphics crash local models on their first reply, or make them slow. When your PC has one, a yellow warning names the driver in setup and above the chat.
+
+- **Get the latest AMD driver** opens AMD's download page. Updating is the lasting fix; restart GAIA afterwards. **Details** names the version that works.
+- **Use safe GPU mode** restarts GAIA's model server with a faster GPU path turned off. Replies may be slower, but models stop crashing, and the warning above the chat goes away. GAIA normally does this by itself on these drivers, so you see the button only if that path was turned back on.
+- If GAIA uses a model server you run yourself, it can't change it, so the warning asks you to update the driver.
+
+[Local models crash or run slowly on a Radeon 8060S](/reference/troubleshooting#local-models-crash-or-run-slowly-on-a-radeon-8060s-with-an-old-driver) has the driver versions and the commands.
+
+</Accordion>
+
 <Accordion title="Mobile access says ngrok is required">
 
 Mobile access reaches this PC from your phone through [ngrok](https://ngrok.com/download), a free helper app you install once. The dialog says "Needs ngrok" and links to ngrok's download page with **Get ngrok**; install it, then press **Retry**. ngrok also needs a free account's authtoken. If it is missing, the dialog shows ngrok's own steps for adding it, which are this command:

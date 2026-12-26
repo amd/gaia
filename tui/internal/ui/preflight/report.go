@@ -136,6 +136,9 @@ const (
 	FixUseRunningLemonade
 	// FixUseGAIALemonade — save that GAIA uses its own Lemonade.
 	FixUseGAIALemonade
+	// FixSafeGPUMode — restart GAIA's model server with the GPU path a
+	// known-bad graphics driver crashes on turned off.
+	FixSafeGPUMode
 )
 
 // Label is the key hint shown next to `f`.
@@ -159,6 +162,8 @@ func (k FixKind) Label() string {
 		return "use this Lemonade"
 	case FixUseGAIALemonade:
 		return "use GAIA's own"
+	case FixSafeGPUMode:
+		return "use safe GPU mode"
 	default:
 		return ""
 	}
@@ -302,6 +307,7 @@ const (
 	KeyLemonade         = "lemonade"
 	KeyModel            = "model"
 	KeyChat             = "chat"
+	KeyGPUDriver        = "gpu-driver"
 )
 
 // Report is the whole readiness answer: one row per precondition, in dependency

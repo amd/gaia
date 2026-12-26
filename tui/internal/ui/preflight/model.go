@@ -896,6 +896,10 @@ func (m Model) applyFix() (tea.Model, tea.Cmd) {
 		m.phase = phaseFixing
 		m.note = "Switching GAIA to your Lemonade…"
 		return m, tea.Batch(m.quickFixCmd(KeyLemonade, FixUseRunningLemonade, startTimeout), m.spin.Tick)
+	case FixSafeGPUMode:
+		m.phase = phaseFixing
+		m.note = "Restarting GAIA's model server in safe GPU mode…"
+		return m, tea.Batch(m.quickFixCmd(KeyGPUDriver, FixSafeGPUMode, ensureTimeout), m.spin.Tick)
 	case FixChooseChat:
 		return m.openChooser(), nil
 	case FixConnectProvider:

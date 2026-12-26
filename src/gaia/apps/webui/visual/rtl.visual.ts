@@ -4689,6 +4689,29 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a graphics driver known to crash models says so above the chat (${locale}, ${theme})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route('**/api/system/status', (route) => route.fulfill({ json: {
+            ...SYSTEM_STATUS,
+            gpu_driver: {
+                gpu: { name: 'AMD Radeon(TM) 8060S Graphics', driver_version: '32.0.12078.30', driver_source: 'windows-registry', driver_readable: true, os: 'windows' },
+                summary: '', vulkan_coopmat: 'on', gaia_server: true, coopmat_off: false, workaround_in_effect: false,
+                problem: { id: 'strix-halo-vulkan-coopmat', symptom: '', known_good_driver: '32.0.31041.1004', coopmat_workaround: true, download_url: 'https://www.amd.com/en/support/download/drivers.html' },
+            },
+        } })), theme);
+        const banner = page.locator('.gpu-driver');
+        await expect(banner).toBeVisible();
+        await banner.locator('summary').click();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `gpu-driver-${locale}-${theme}`);
+        await page.route('**/api/settings', (route) => route.fulfill({ status: 500, json: { detail: 'The GPU setting was not applied: port 13306 is in use' } }));
+        await banner.locator('.gpu-driver__action').click();
+        await expect(banner.locator('.gpu-driver__error')).toContainText('port 13306');
+        await expect(banner.locator('.gpu-driver__action')).toBeEnabled();
+        await shot(page, `gpu-driver-failed-${locale}-${theme}`);
+    });
+}
+
 test('settings', async ({ page }) => {
     await open(page);
     await page.getByRole('button', { name: /Settings/ }).first().click();

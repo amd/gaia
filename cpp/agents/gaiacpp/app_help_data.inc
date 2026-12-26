@@ -870,7 +870,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 Guided setup",
-     "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works.\n"
+     "The first launch checks your PC, recommends a model that fits, shows the download size before any model downloads, and tests that it all works. If your graphics driver is one known to crash local models, it says so and how to fix it.\n"
          "\n"
          "First-time setup",
      "",
@@ -4183,6 +4183,17 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 GAIA says my AMD graphics driver is known to crash local models",
+     "On Windows, some older AMD drivers for Radeon 8060S, 8050S and 8040S graphics crash local models on their first reply, or make them slow. When your PC has one, a yellow warning names the driver in setup and above the chat.\n"
+         "\n"
+         "- **Get the latest AMD driver** opens AMD's download page. Updating is the lasting fix; restart GAIA afterwards. **Details** names the version that works.\n"
+         "- **Use safe GPU mode** restarts GAIA's model server with a faster GPU path turned off. Replies may be slower, but models stop crashing, and the warning above the chat goes away. GAIA normally does this by itself on these drivers, so you see the button only if that path was turned back on.\n"
+         "- If GAIA uses a model server you run yourself, it can't change it, so the warning asks you to update the driver.\n"
+         "\n"
+         "Local models crash or run slowly on a Radeon 8060S has the driver versions and the commands.",
+     "",
+     ""},
+    {"agent_ui",
      "Settings and troubleshooting \342\200\272 Troubleshooting \342\200\272 Mobile access says ngrok is required",
      "Mobile access reaches this PC from your phone through ngrok, a free helper app you install once. The dialog says \"Needs ngrok\" and links to ngrok's download page with **Get ngrok**; install it, then press **Retry**. ngrok also needs a free account's authtoken. If it is missing, the dialog shows ngrok's own steps for adding it, which are this command:\n"
          "\n"
@@ -4543,6 +4554,12 @@ constexpr SectionEntry kSections[] = {
          "before it: is `gaiacpp` on this machine, is the local model server (Lemonade)\n"
          "reachable, and do the models **load**. The gate stops at the first failure \342\200\224 a\n"
          "missing model server makes \"do the models load\" meaningless.\n"
+         "\n"
+         "If the graphics driver is one GAIA knows crashes local models, the gate adds a\n"
+         "**GPU driver** row naming the GPU and driver and the version to update to. It\n"
+         "doesn't block chat. While GAIA's own model server still uses the fast GPU path\n"
+         "that crashes, `f` switches it to a slower, safe GPU mode and checks again (see\n"
+         "Local models crash or run slowly on a Radeon 8060S).\n"
          "\n"
          "An all-green machine lands in chat without a keypress, naming the chat model on\n"
          "its way out. Because the last check loads the models, that takes a few seconds\n"

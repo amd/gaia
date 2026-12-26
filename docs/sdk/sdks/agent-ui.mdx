@@ -363,6 +363,9 @@ class SystemStatus(BaseModel):
     memory_available_gb: float = 0.0
     initialized: bool = False
     version: str = "0.1.0"
+    # The GPU, its driver, any known problem with that driver, and whether
+    # GAIA's slower, safe GPU setting is in effect; None when not checked.
+    gpu_driver: Optional[GpuDriverStatus] = None
 ```
 
 ### Sessions
@@ -889,6 +892,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     | Field | Type | Required | Description |
     |-------|------|----------|-------------|
     | `custom_model` | string or null | No | Model ID to use instead of the default. An empty string clears the override; `null` leaves it unchanged. |
+    | `vulkan_coopmat` | string or null | No | `on`, `off` or `auto`: how GAIA's own model server runs llama.cpp's Vulkan cooperative-matrix kernels. Saved as `vulkan_coopmat` in `~/.gaia/config.json`; GAIA's running server restarts when that changes how it runs. `403` unless the request comes from the PC running GAIA; `500` with the reason when the setting can't be saved or the server won't restart. `GET /api/system/status` reports the result in `gpu_driver`. |
     | `flagship_agent` | string or null | No | The flagship is `gaiacpp`. A legacy `gaiapy` value resolves to `gaiacpp`. The setting in `~/.gaia/config.json` also applies to the terminal UI. A change can return `422` if the native agent is missing, `409` while setup or a chat is busy, or `403` for a remote caller. `GET /api/settings` includes `flagship_agent` and `gaiacpp_available`. |
 
     **Response:** Same shape as `GET /api/settings`.

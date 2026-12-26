@@ -464,6 +464,12 @@ class GaiaConfig:
             ``full``. ``None`` is automatic: chosen from this PC's RAM and chat
             model. See :mod:`gaia.harness_modes`. The
             Agent UI and the TUI share it.
+        vulkan_coopmat: ``"off"`` starts GAIA's own Lemonade Server with
+            llama.cpp's Vulkan cooperative-matrix kernels off
+            (``GGML_VK_DISABLE_COOPMAT=1``); ``"on"`` keeps them on. ``None``
+            (``auto``) turns them off only on a GPU driver
+            :mod:`gaia.llm.gpu_drivers` knows fails with them. A server GAIA
+            does not run ignores it, and an exported variable always wins.
         harness_parts: Parts switched away from that mode's value (part ->
             on/off). Empty runs the mode as shipped.
     """
@@ -485,6 +491,7 @@ class GaiaConfig:
     lemonade_idle_timeout_minutes: int = 15
     hidden_idle_unload_minutes: int = 15
     llamacpp_backend: Optional[str] = None
+    vulkan_coopmat: Optional[str] = None
     experimental_backends: bool = False
     cloud_reasoning_effort: str = "off"
     context_sizes: Dict[str, int] = field(default_factory=dict)
@@ -592,6 +599,8 @@ class GaiaConfig:
             return cls._check_hybrid_policy(value, "gaia config")
         if key == "embedding_device":
             return cls._check_embedding_device(value, "gaia config", offering=True)
+        if key == "vulkan_coopmat":
+            return cls._check_vulkan_coopmat(value, "gaia config")
         if cls._is_int_field(key):
             return cls._whole_number(key, value)
         if not cls._is_bool_field(key) or isinstance(value, bool):
@@ -722,6 +731,22 @@ class GaiaConfig:
                 f"{', '.join((*cls.TESTED_LLAMACPP_BACKENDS, 'auto'))}, "
                 f"but it is {value!r}. "
                 "Run `gaia config set llamacpp_backend auto` to let Lemonade choose."
+            )
+        return word
+
+    @staticmethod
+    def _check_vulkan_coopmat(value: Any, where: str) -> Optional[str]:
+        """``on``/``off``, or None for ``auto``/empty; raises on anything else."""
+        if value is None:
+            return None
+        word = str(value).strip().lower()
+        if word in ("", "auto", "default"):
+            return None
+        if word not in ("on", "off"):
+            raise GaiaConfigError(
+                f"{where}: 'vulkan_coopmat' must be on, off or auto, but it is "
+                f"{value!r}. Run `gaia config set vulkan_coopmat auto` to let "
+                "GAIA decide from the GPU driver."
             )
         return word
 
@@ -1083,6 +1108,10 @@ class GaiaConfig:
         if "embedding_device" in kwargs:
             kwargs["embedding_device"] = cls._check_embedding_device(
                 kwargs["embedding_device"], f"GAIA config at {config_file}"
+            )
+        if "vulkan_coopmat" in kwargs:
+            kwargs["vulkan_coopmat"] = cls._check_vulkan_coopmat(
+                kwargs["vulkan_coopmat"], f"GAIA config at {config_file}"
             )
         where = f"GAIA config at {config_file}"
         for key in HYBRID_MODEL_KEYS:

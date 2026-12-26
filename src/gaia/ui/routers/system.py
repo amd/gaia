@@ -43,6 +43,7 @@ from ..dependencies import get_db
 from ..models import (
     DownloadProgress,
     ExperimentalBackendsRequest,
+    GpuDriverStatus,
     InitTaskInfo,
     ModelServerBackendRequest,
     ModelServerInfo,
@@ -685,6 +686,36 @@ def _restart_gaia_lemonade() -> None:
     _own_server_restart.start()
 
 
+def _gpu_driver_status(system_info) -> Optional[GpuDriverStatus]:
+    """The GPU-driver report; None when the config or the test override is
+    unreadable (``config_error`` and the log say which)."""
+    from gaia.config import GaiaConfigError
+    from gaia.llm.gpu_drivers import DriverVersionError, current_driver_report
+
+    try:
+        return GpuDriverStatus(**current_driver_report(system_info).to_json())
+    except (GaiaConfigError, DriverVersionError) as exc:
+        logger.warning("system status: GPU driver check skipped: %s", exc)
+        return None
+
+
+def _set_vulkan_coopmat(value: str) -> None:
+    """Save ``vulkan_coopmat`` and restart GAIA's server if that changes it."""
+    from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.llm.gpu_drivers import apply_vulkan_coopmat
+    from gaia.llm.lemonade_embedded import EmbeddedLemonadeError
+
+    try:
+        GaiaConfig.save_key("vulkan_coopmat", value)
+        restarted = apply_vulkan_coopmat()
+    except (GaiaConfigError, EmbeddedLemonadeError) as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"The GPU setting was not applied: {e}",
+        ) from e
+    logger.info("vulkan_coopmat set to %s (server restarted: %s)", value, restarted)
+
+
 @router.get("/api/system/status", response_model=SystemStatus)
 async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     """Check system readiness (Lemonade, models, disk space)."""
@@ -761,6 +792,9 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
     import httpx
 
     from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+    # The /system-info body, when the probe read one; the driver check reuses it.
+    system_info: list = []
 
     async def _probe_lemonade() -> None:
         # Failures of the supplementary probes below: transport, bad JSON, or
@@ -974,6 +1008,7 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
                     hardware = await asyncio.to_thread(
                         LemonadeClient(verbose=False).get_hardware_info, first_wait=3.0
                     )
+                    system_info.append(hardware)
                     devices = hardware.get("devices", {})
                     # Build detected_devices list for multi-device support
                     # (#1220). CPU and GPU are always available — llamacpp
@@ -1066,6 +1101,10 @@ async def system_status(request: Request, db: ChatDatabase = Depends(get_db)):
         status.lemonade_running = False
         status.lemonade_probe = "error"
         status.lemonade_error = "Lemonade health query failed"
+
+    status.gpu_driver = await asyncio.to_thread(
+        _gpu_driver_status, system_info[-1] if system_info else None
+    )
 
     # Active profile from persistent config (#1220)
     # GaiaConfigError already imported above, in this same function.
@@ -1818,6 +1857,14 @@ async def update_settings(
         await run_in_threadpool(
             _set_developer_coder_model, request.developer_coder_model
         )
+
+    if (
+        "vulkan_coopmat" in request.model_fields_set
+        and request.vulkan_coopmat is not None
+    ):
+        # Restarts this PC's model server, so only someone at it may ask.
+        security.require_local_pc(http_request)
+        await run_in_threadpool(_set_vulkan_coopmat, request.vulkan_coopmat)
 
     if (
         "flagship_agent" in request.model_fields_set

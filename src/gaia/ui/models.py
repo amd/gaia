@@ -77,6 +77,41 @@ class DownloadProgress(BaseModel):
     message: Optional[str] = None  # populated only for state=error
 
 
+class GpuDriverInfo(BaseModel):
+    """A GPU and its driver, as far as known."""
+
+    name: str
+    driver_version: Optional[str] = None
+    # "lemonade", "windows-registry", "GAIA_GPU_DRIVER_VERSION", or None.
+    driver_source: Optional[str] = None
+    driver_readable: bool = False
+    os: Optional[str] = None
+
+
+class GpuDriverProblem(BaseModel):
+    """A known problem this GPU's driver has (``gaia.llm.gpu_drivers``)."""
+
+    id: str
+    symptom: str
+    known_good_driver: str
+    coopmat_workaround: bool
+    download_url: str
+
+
+class GpuDriverStatus(BaseModel):
+    """The GPU, its driver, any known problem, and GAIA's workaround for it."""
+
+    gpu: Optional[GpuDriverInfo] = None
+    summary: str
+    problem: Optional[GpuDriverProblem] = None
+    # The vulkan_coopmat setting: "on", "off", or None (automatic).
+    vulkan_coopmat: Optional[Literal["on", "off"]] = None
+    # GAIA runs the model server, so vulkan_coopmat reaches it.
+    gaia_server: bool
+    coopmat_off: bool
+    workaround_in_effect: bool
+
+
 class SystemStatus(BaseModel):
     """System readiness status."""
 
@@ -127,6 +162,8 @@ class SystemStatus(BaseModel):
     gpu_vram_gb: Optional[float] = None
     #: Every available GPU, the one ``gpu_name`` names first.
     gpu_names: List[str] = Field(default_factory=list)
+    #: The GPU's driver and any known problem with it; None when not checked.
+    gpu_driver: Optional[GpuDriverStatus] = None
     # Last inference stats
     tokens_per_second: Optional[float] = None
     time_to_first_token: Optional[float] = None
@@ -463,6 +500,16 @@ class SettingsUpdateRequest(BaseModel):
             "'goal_driven' (execute approved goals). Default: 'goal_driven'. "
             "'autonomous' (observe, infer, and execute own goals) is not "
             "implemented yet and is rejected (#2005)."
+        ),
+    )
+    vulkan_coopmat: Optional[Literal["on", "off", "auto"]] = Field(
+        None,
+        description=(
+            "How GAIA's own model server runs llama.cpp's Vulkan "
+            "cooperative-matrix kernels: off is the slower, safe setting for a "
+            "GPU driver known to crash with them, auto turns them off only on "
+            "such a driver. Restarts the server when that changes its setting. "
+            "Omit the field to leave it unchanged."
         ),
     )
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(

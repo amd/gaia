@@ -6615,6 +6615,156 @@
     "title": "GoalTaskResponse",
     "type": "object"
   },
+  "GpuDriverInfo": {
+    "description": "A GPU and its driver, as far as known.",
+    "properties": {
+      "driver_readable": {
+        "default": false,
+        "title": "Driver Readable",
+        "type": "boolean"
+      },
+      "driver_source": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Driver Source"
+      },
+      "driver_version": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Driver Version"
+      },
+      "name": {
+        "title": "Name",
+        "type": "string"
+      },
+      "os": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Os"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "title": "GpuDriverInfo",
+    "type": "object"
+  },
+  "GpuDriverProblem": {
+    "description": "A known problem this GPU's driver has (``gaia.llm.gpu_drivers``).",
+    "properties": {
+      "coopmat_workaround": {
+        "title": "Coopmat Workaround",
+        "type": "boolean"
+      },
+      "download_url": {
+        "title": "Download Url",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "known_good_driver": {
+        "title": "Known Good Driver",
+        "type": "string"
+      },
+      "symptom": {
+        "title": "Symptom",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "symptom",
+      "known_good_driver",
+      "coopmat_workaround",
+      "download_url"
+    ],
+    "title": "GpuDriverProblem",
+    "type": "object"
+  },
+  "GpuDriverStatus": {
+    "description": "The GPU, its driver, any known problem, and GAIA's workaround for it.",
+    "properties": {
+      "coopmat_off": {
+        "title": "Coopmat Off",
+        "type": "boolean"
+      },
+      "gaia_server": {
+        "title": "Gaia Server",
+        "type": "boolean"
+      },
+      "gpu": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GpuDriverInfo"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "problem": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GpuDriverProblem"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "summary": {
+        "title": "Summary",
+        "type": "string"
+      },
+      "vulkan_coopmat": {
+        "anyOf": [
+          {
+            "enum": [
+              "on",
+              "off"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Vulkan Coopmat"
+      },
+      "workaround_in_effect": {
+        "title": "Workaround In Effect",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "summary",
+      "gaia_server",
+      "coopmat_off",
+      "workaround_in_effect"
+    ],
+    "title": "GpuDriverStatus",
+    "type": "object"
+  },
   "GpuMemoryApplyRequest": {
     "properties": {
       "confirm": {
@@ -15123,6 +15273,23 @@
         ],
         "description": "Whether GAIA may use cloud AI models. Setting local_ai_only blocks cloud models, clears saved cloud model choices, and removes cloud keys from GAIA's running Lemonade server. Omit to leave the policy unchanged.",
         "title": "Network Policy"
+      },
+      "vulkan_coopmat": {
+        "anyOf": [
+          {
+            "enum": [
+              "on",
+              "off",
+              "auto"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "How GAIA's own model server runs llama.cpp's Vulkan cooperative-matrix kernels: off is the slower, safe setting for a GPU driver known to crash with them, auto turns them off only on such a driver. Restarts the server when that changes its setting. Omit the field to leave it unchanged.",
+        "title": "Vulkan Coopmat"
       }
     },
     "title": "SettingsUpdateRequest",
@@ -18811,6 +18978,16 @@
         "default": true,
         "title": "Expected Model Loaded",
         "type": "boolean"
+      },
+      "gpu_driver": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/GpuDriverStatus"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "gpu_name": {
         "anyOf": [

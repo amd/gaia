@@ -17,6 +17,7 @@ import { SettingsDialog } from './components/settings/SettingsDialog';
 import { buildPersonalizePrompt, PERSONALIZE_EVENT, type PersonalizeRequest } from './utils/connectorPersonalize';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConnectionBanner } from './components/ConnectionBanner';
+import { GpuDriverWarning } from './components/GpuDriverWarning';
 import { UpdateIndicator } from './components/UpdateIndicator';
 import { DownloadChip } from './components/setup/DownloadChip';
 import { NotificationCenter } from './components/NotificationCenter';
@@ -1072,6 +1073,7 @@ function App() {
             <div className="main-content">
                 {/* The setup check can wait a minute on a hung model server; the chat shows meanwhile, so the warning must too. */}
                 {(setup.state === 'ready' || setup.state === 'checking' || (setup.state === 'serverDown' && serverHung)) && <ConnectionBanner onRetry={checkSystemStatus} backendSlow={backendSlow} backendError={backendError} />}
+                {setup.state === 'ready' && <GpuDriverWarning variant="chat" onChanged={checkSystemStatus} />}
                 {setup.state === 'serverDown' && !serverHung && (
                     <div className="app-notice is-warning" role="status">
                         <span>{t(setup.modelListUnread ? 'setup.modelListUnread.notice' : 'setup.serverDown.notice')}</span>

@@ -66,6 +66,11 @@ export async function updateSettings(data: Partial<Settings>): Promise<Settings>
     return apiFetch<Settings>('PUT', '/settings', data);
 }
 
+/** Turn llama.cpp's Vulkan coopmat path on, off, or back to automatic; restarts GAIA's model server if that changes it. */
+export async function setVulkanCoopmat(mode: 'on' | 'off' | 'auto'): Promise<Settings> {
+    return apiFetch<Settings>('PUT', '/settings', { vulkan_coopmat: mode });
+}
+
 /** Native agent installation, size and any running download. */
 export async function getAgentPrograms(): Promise<AgentPrograms> {
     return apiFetch<AgentPrograms>('GET', '/agent-programs');

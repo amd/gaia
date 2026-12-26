@@ -626,7 +626,7 @@ class TestStatus:
         monkeypatch.delenv("GGML_VK_DISABLE_COOPMAT", raising=False)
         # Any GPU but the Strix Halo iGPU (see TestVulkanWorkarounds).
         monkeypatch.setattr(
-            "gaia.llm.lemonade_embedded._windows_display_adapters",
+            "gaia.llm.gpu_drivers.windows_display_adapters",
             lambda: [("NVIDIA GeForce RTX 4090", "32.0.15.6094")],
         )
         monkeypatch.setattr(manager, "is_installed", lambda: True)
@@ -1193,7 +1193,7 @@ class TestVulkanWorkarounds:
 
     def _adapters(self, monkeypatch, *adapters):
         monkeypatch.setattr(
-            "gaia.llm.lemonade_embedded._windows_display_adapters",
+            "gaia.llm.gpu_drivers.windows_display_adapters",
             lambda: list(adapters),
         )
 
@@ -1250,9 +1250,9 @@ class TestVulkanWorkarounds:
 
     @pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows registry")
     def test_the_real_registry_reads_without_raising(self, monkeypatch):
-        from gaia.llm.lemonade_embedded import _windows_display_adapters
+        from gaia.llm.gpu_drivers import windows_display_adapters
 
-        for name, version in _windows_display_adapters():
+        for name, version in windows_display_adapters():
             assert isinstance(name, str) and isinstance(version, str)
 
     def test_not_windows_reads_nothing(self, monkeypatch):
@@ -1260,7 +1260,7 @@ class TestVulkanWorkarounds:
 
         monkeypatch.setattr("gaia.llm.lemonade_embedded.sys.platform", "linux")
         monkeypatch.setattr(
-            "gaia.llm.lemonade_embedded._windows_display_adapters",
+            "gaia.llm.gpu_drivers.windows_display_adapters",
             lambda: pytest.fail("read the registry off Windows"),
         )
         assert vulkan_workarounds() == {}
