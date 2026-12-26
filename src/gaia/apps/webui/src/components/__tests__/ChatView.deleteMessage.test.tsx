@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
+import { useNotificationStore } from '../../stores/notificationStore';
 import type { Message, Session, SystemStatus } from '../../types';
 import * as api from '../../services/api';
 import { REMOVE_UNDO_MS } from '../../utils/undo';
@@ -102,6 +103,39 @@ describe('deleting a message', () => {
         await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
         await waitFor(() => expect(mockedApi.sendMessageStream).toHaveBeenCalled());
         expect(order).toEqual(['deleted 2', 'sent And how wide?']);
+    });
+
+    it('keeps a second deleted message off the screen while the chat refreshes', async () => {
+        await deleteFirstAnswer();
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[2]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+        expect(mockedApi.deleteMessage).toHaveBeenCalledTimes(1);
+        expect(mockedApi.getMessages.mock.calls.length).toBeGreaterThan(1);
+        expect(shownIds()).toEqual([1, 3]);
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        expect(shownIds()).toEqual([1, 3, 4]);
+    });
+
+    it('sends nothing when the delete fails: the message is back, and the text stays in the box', async () => {
+        mockedApi.deleteMessage.mockRejectedValue(new Error('disk full'));
+        await deleteFirstAnswer();
+        const box = screen.getByRole('textbox', { name: /message/i });
+        fireEvent.change(box, { target: { value: 'And how wide?' } });
+        await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+        await waitFor(() => expect(screen.getByText(/Couldn't delete the message/)).toBeTruthy());
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
+        expect(shownIds()).toEqual([1, 2, 3, 4]);
+        expect(box).toHaveValue('And how wide?');
+    });
+
+    it('says a delete failed after the chat was left', async () => {
+        useNotificationStore.setState({ notifications: [] });
+        mockedApi.deleteMessage.mockRejectedValue(new Error('disk full'));
+        await deleteFirstAnswer();
+        cleanup();
+        await waitFor(() => expect(useNotificationStore.getState().notifications.map((n) => n.title))
+            .toEqual([expect.stringContaining("Couldn't delete the message")]));
     });
 
     it('sends the delete when the chat is left', async () => {

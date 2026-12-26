@@ -21,8 +21,8 @@ export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessag
     isStale: () => boolean;
     setMessages: (messages: Message[]) => void;
     refreshContext: () => void;
-    /** Sends a delete still waiting on its Undo, so the other model reads the chat without it. */
-    settleDeletes: () => Promise<void>;
+    /** Sends a delete still waiting on its Undo, so the other model reads the chat without it; says what went wrong. */
+    settleDeletes: () => Promise<string | null>;
 }) {
     const [comparison, setComparison] = useState<Comparison | null>(null);
     const comparing = comparison?.state.status === 'running';
@@ -38,7 +38,10 @@ export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessag
         log.chat.info(`Retrying message ${message.id} with ${model}`);
         setComparison({ messageId: message.id, state: { status: 'running', model }, keeping: null });
         settleDeletes()
-            .then(() => api.retryWith(sessionId, message.id, model))
+            .then((notDeleted) => {
+                if (notDeleted !== null) throw new Error(notDeleted);
+                return api.retryWith(sessionId, message.id, model);
+            })
             .then((result) => {
                 if (isStale()) return;
                 setComparison((c) => (c && c.messageId === message.id
