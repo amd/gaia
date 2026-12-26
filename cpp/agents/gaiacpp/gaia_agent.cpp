@@ -1700,7 +1700,7 @@ bool GaiaAgent::hasBrowserPane() const { return tools().hasTool("browser_open") 
 
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
-    if (!options_.stepList) return "";
+    if (!options_.stepList || !offers("update_plan")) return "";
     if (config().shortPrompt()) {
         return "**STAGES (required):** When answering will take three or more tool calls, your FIRST tool call is "
                "update_plan with 2 to 5 short stages in plain words (what you are finding out or doing), the first one "
@@ -1726,7 +1726,11 @@ std::string GaiaAgent::shortSystemPrompt() const {
 - When the user or a tool refuses a step or a target, don't reach it another way.
 )";
     if (reads) out += "- Read or list the files a request names before you answer about them.\n";
-    if (offers("query_documents")) out += "- Search PDF, Word, Excel and PowerPoint files with query_documents (index_document first).\n";
+    if (offers("query_documents")) {
+        out += offers("index_document")
+                   ? "- Search PDF, Word, Excel and PowerPoint files with query_documents (index_document first).\n"
+                   : "- Search previously indexed documents with query_documents. You can't index a new file here.\n";
+    }
     if (writes) {
         out += R"(- Work asked for as a file is done only when a tool has written it; check it afterwards. Don't delete, overwrite or reset anything the user didn't ask you to.
 - Never edit system files or settings, or run sudo, runas or another elevation command: say so and, unless it was refused as unsafe, give the user the command.
@@ -1735,6 +1739,8 @@ std::string GaiaAgent::shortSystemPrompt() const {
     if (shell) out += "- Compute from data with a program, not in your head.\n";
     if (offers("web_search")) {
         out += "- Look up anything that changes (weather, news, prices, versions) with web_search; never give it from memory.\n";
+    } else if (offers("web_fetch")) {
+        out += "- Open a link the user gives with web_fetch. Without a link, say you can't check current facts.\n";
     } else {
         out += "- You can't look up anything that changes (weather, news, prices, versions): say so, never give it from memory.\n";
     }
@@ -1760,33 +1766,52 @@ std::string GaiaAgent::getSystemPrompt() const {
     const bool reads = shell || offers("file_read") || offers("file_search");
     const bool writes = shell || offers("file_write") || offers("file_edit");
     // Step 3 names the document tools only while they exist; compact models get no env_inspect.
-    const std::string checkLibs = config().compactFeatures()
+    const std::string checkLibs = !offers("env_inspect")
         ? R"(Check what is installed first (`python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
 )"
         : R"(Check what is installed first with env_inspect, which lists the Python libraries for documents, rather than trying imports in the shell; if a library is missing, say so and use another route rather than guessing.
 )";
-    const std::string documentStep = options_.documentsOff
-        ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
-        : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
+    const bool query = offers("query_documents");
+    const auto documentStep = [&]() -> std::string {
+        if (!query) {
+            if (!shell) return {};
+            return R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs;
+        }
+        if (!offers("index_document")) {
+            return "3. Search previously indexed documents with query_documents. You can't index a new file here.\n";
+        }
+        if (!shell) {
+            return "3. Search documents with query_documents. Run index_document first for a new file.\n";
+        }
+        return R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
+    };
     const bool hasFileAndShell =
         tools().hasTool("bash_execute") && tools().isEnabled("bash_execute") &&
         tools().hasTool("file_read") && tools().isEnabled("file_read") &&
         tools().hasTool("file_search") && tools().isEnabled("file_search");
     const std::string fileToolsOverShell =
         hasFileAndShell
-            ? (options_.documentsOff
+            ? (!query
                    ? " Read, list, search and count files with file_read and file_search — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs."
                    : " Read, list, search and count files with file_read, file_search and the document tools — not bash_execute (`cat`, `sed`, `head`, `ls`, `find`, `grep`); keep bash_execute for running programs.")
             : std::string();
     // Where every program is a question for the user, checking uses what asks nothing.
     const bool asks = hasFileAndShell && cardsShown();
-    const std::string lookStep = asks
+    const std::string lookStep = asks && offers("file_write")
         ? "If the request names files or a folder to work from, list and read them first. When it only says where to "
           "save new files, list that place with file_search first when it is in your folders, which asks nothing; "
           "elsewhere write without looking, since file_write creates the folder. Saving can replace a file of the "
           "same name without a word to the user, so never save over a file you did not make or read: pick a free "
           "name or ask. "
         : "If the request names files or a folder, list and read them first. ";
+    const auto writeStep = [&]() -> std::string {
+        if (!writes) return {};
+        if (!offers("file_write")) {
+            return "2. Use the available tools to make the requested change. If you can't make it here, say so.\n";
+        }
+        return R"(2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
+)";
+    };
     const std::string verifyStep = asks
         ? R"(5. Verify, without asking the user for more than the job needs. In this chat each program you run, and each place outside your folders, is a question the user must answer. When you wrote or changed a program, run it or its tests and look at the output: that is part of the job, and so is any check the user asked for. Anything else you made (a document, picture, page, data or settings file, even one written as markup) is checked by reading it back with file_read or listing its folder with file_search, which ask nothing for files you wrote, and by nothing more: no command to parse, validate, render or open it, no search for a program that could, and no stage planned for that. In one short line say what you did not check, such as how it looks; claim a check, reading back included, only when a tool made it this turn.
 )"
@@ -1817,8 +1842,7 @@ Answer any question about your provider, model, or whether you are local or clou
                               "disk or fetch it with curl or another shell command.")
                 : std::string()) +
            R"(
-)" + (writes ? std::string(R"(2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
-)") : std::string()) + (shell || offers("query_documents") ? documentStep : std::string()) + (shell ? std::string(R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
+)" + writeStep() + documentStep() + (shell ? std::string(R"(4. For data work, compute with a program (python, awk, sqlite) instead of doing arithmetic in your head, and check totals against the source. A sum or puzzle the user states outright, with no file or data behind it (17 times 23, how many ways four people can sit in a row), is not data work: work it out and answer it yourself, with no tool, not even to check your answer. Neither is the length of your own writing: write to the length asked, and never run a program or save a draft to count its words.
 )") : std::string()) + verifyStep + R"(6. Keep going until the task is finished or you are truly blocked, then answer. When the request asks for files, )" + checkFiles + R"(Make or fix a missing one first; when a step was declined, make the file another way the user has not turned down.
 )" + (cfg.headless && writes ? std::string(R"(7. Work in small steps. As soon as you know a file's shape, write a first version with a tool, run it, then improve it. Never compose a whole file or program in your reasoning.
 8. When the code you are asked to fix or build is already here, work on that copy: don't replace it with, or copy the fix from, an upstream version (its repository, a release, raw files).
@@ -1838,6 +1862,7 @@ Answer any question about your provider, model, or whether you are local or clou
 - Never invent facts, numbers, quotes, page numbers or sources. If the answer is not in the material, say exactly that.
 )" + (reads ? std::string(R"(- When "that file", "it" or "this one" could mean more than one file from the chat, ask which one and list them; never pick one yourself. When only one fits, or the user named it, go ahead. To open a file is to show its contents in your reply, not to launch it in another program unless the user names one.
 )") : std::string()) + (offers("web_search") ? std::string(R"(- Weather, news, prices, exchange rates, scores, versions and anything else that changes are not in what you know: look them up with web_search and answer from the results, or say you can't check; never give a current figure from memory. Settled facts (geography, history, science) you know: answer them yourself.
+)") : offers("web_fetch") ? std::string(R"(- Check current facts on a link the user supplies with web_fetch. Without a link, say you can't check them here. Never give a current figure from memory.
 )") : std::string(R"(- Weather, news, prices, exchange rates, scores, versions and anything else that changes are not in what you know, and you can't look them up here: say so, and never give a current figure from memory. Settled facts (geography, history, science) you know: answer them yourself.
 )")) + (tools().hasTool("app_help") && tools().isEnabled("app_help")
                      ? std::string("- A question about using GAIA itself (its settings, chats, models or buttons): call "

@@ -1285,6 +1285,22 @@ TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
     EXPECT_EQ(out["error_kind"], "setup") << out.dump();
 }
 
+TEST_F(GaiacppCli, PromptSizeIsRefusedWhereThereIsNoCliPrompt) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\\\"" + bin + "\\\"";
+    auto env = isolated();
+    const std::string args = " --prompt-size short --base-url " + mock.baseUrl();
+    const auto mcp = gaia::ProcessRunner::run(bin + " --mcp" + args, 30000, (dir_ / "work").string(), env);
+    EXPECT_EQ(mcp.exitCode, 2) << mcp.stderr_output;
+    EXPECT_NE(mcp.stderr_output.find("--prompt-size doesn't apply to --mcp"), std::string::npos);
+    env["GAIA_GAIA_SIDECAR_TOKEN"] = "test-token";
+    const auto daemon = gaia::ProcessRunner::run(bin + " --port 0" + args, 30000, (dir_ / "work").string(), env);
+    EXPECT_EQ(daemon.exitCode, 2) << daemon.stderr_output;
+    EXPECT_NE(daemon.stderr_output.find("--prompt-size doesn't apply to the GAIA daemon"), std::string::npos);
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     bench::MockLlmServer mock;
     const auto refused = [&](const std::string& args, const std::map<std::string, std::string>& env,

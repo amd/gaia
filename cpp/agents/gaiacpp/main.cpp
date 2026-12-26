@@ -682,6 +682,9 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--debug") cli.debug = true;
         else usageError("unknown argument '" + a + "'");
     }
+    if (!cli.promptSize.empty() && cli.mode == Cli::Mode::Mcp) {
+        usageError("--prompt-size doesn't apply to --mcp, which offers tools without a model prompt");
+    }
     if (cli.prompt && !cli.promptFile.empty()) {
         usageError("pass a prompt argument or --prompt-file, not both");
     }
@@ -2578,6 +2581,9 @@ int main(int argc, char** argv) {
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!startupEnv()[gaia::Setting::SidecarTokenFile].empty() || !gaia::setting(gaia::Setting::SidecarToken).empty())) {
+            if (!cli.promptSize.empty()) {
+                usageError("--prompt-size doesn't apply to the GAIA daemon's agent, which selects its own prompt");
+            }
             if (!cli.disallowedTools.empty()) {
                 usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
                            "in its settings file, or send disallowed_tools with each /query instead");

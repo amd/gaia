@@ -838,7 +838,8 @@ struct SentPrompt {
     std::string system;
     size_t chars = 0;  // up to the environment block, which names this test's folders, plus the tools
 };
-SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& size, int loadedWindow = 0) {
+SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& size, int loadedWindow = 0,
+                     bool stepList = false) {
     Workdir w;
     Workdir home;
     testsupport::EnvGuard gaiaHome("GAIA_HOME");
@@ -852,6 +853,7 @@ SentPrompt promptFor(const std::vector<std::string>& tools, const std::string& s
     GaiaAgent::Options o = optionsFor(w);
     o.skills = true;
     o.webTools = true;
+    o.stepList = stepList;
     {
         CwdGuard cwd(w.path);
         GaiaAgent agent(cfg, o);
@@ -887,6 +889,33 @@ TEST(GaiaAgentTest, ThePromptLeavesOutRulesForToolsThatAreOff) {
                              "set_loop_state creates nothing", "look them up with web_search"}) {
         EXPECT_NE(all.find(rule), std::string::npos) << rule;
     }
+}
+
+TEST(GaiaAgentTest, ThePromptRespectsIndividualDocumentWebAndPlanSwitches) {
+    for (const char* size : {"short", "full"}) {
+        SCOPED_TRACE(size);
+        const std::string query = promptFor({"query_documents"}, size, 0, true).system;
+        EXPECT_NE(query.find("previously indexed documents"), std::string::npos);
+        for (const char* absent : {"index_document", "env_inspect", "bash_execute", "update_plan"}) {
+            EXPECT_EQ(query.find(absent), std::string::npos) << absent;
+        }
+        const std::string index = promptFor({"query_documents", "index_document"}, size).system;
+        EXPECT_NE(index.find("index_document"), std::string::npos);
+        EXPECT_EQ(index.find("bash_execute"), std::string::npos);
+        EXPECT_EQ(index.find("env_inspect"), std::string::npos);
+
+        const std::string fetch = promptFor({"web_fetch"}, size).system;
+        EXPECT_NE(fetch.find("web_fetch"), std::string::npos);
+        EXPECT_NE(fetch.find("Without a link"), std::string::npos);
+        EXPECT_EQ(fetch.find("web_search"), std::string::npos);
+        EXPECT_EQ(fetch.find("you can't look them up here"), std::string::npos);
+    }
+    const std::string shell = promptFor({"bash_execute"}, "full").system;
+    for (const char* absent : {"query_documents", "index_document", "env_inspect", "file_write"}) {
+        EXPECT_EQ(shell.find(absent), std::string::npos) << absent;
+    }
+    const std::string plan = promptFor({"update_plan"}, "short", 0, true).system;
+    EXPECT_NE(plan.find("STAGES (required)"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, TheShortPromptIsSmallKeepsTheSafetyRulesAndIsAutomaticInASmallWindow) {
