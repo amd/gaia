@@ -915,6 +915,11 @@ ipcMain.handle("window:set-titlebar-colors", (_event, colors) => {
   return true;
 });
 
+// Settings › Quit GAIA. The quit guard still asks when work would be lost.
+ipcMain.handle("app:quit", () => {
+  app.quit();
+});
+
 // Registered once: createWindow runs again on every macOS reopen, and the session is shared.
 function titleDownloadSaveDialogs() {
   // An export is a blob: download, and Chromium titles its Save dialog with the blob URL.
@@ -961,7 +966,11 @@ function createWindow() {
   // macOS keeps its menu, which carries copy, paste and quit.
   if (process.platform !== "darwin") {
     Menu.setApplicationMenu(null);
-    installWindowKeys(mainWindow.webContents, { devTools: !app.isPackaged, onZoom: zoom.remember });
+    installWindowKeys(mainWindow.webContents, {
+      devTools: !app.isPackaged,
+      onZoom: zoom.remember,
+      onQuit: () => app.quit(),
+    });
   }
   mainWindow.setMenuBarVisibility(false);
   installContextMenu(mainWindow, { Menu, clipboard, locale: app.getLocale() });

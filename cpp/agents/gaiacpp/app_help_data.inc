@@ -2175,6 +2175,7 @@ constexpr SectionEntry kSections[] = {
          "| `Ctrl+Shift+S` | Select an element in the browser pane |\n"
          "| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n"
          "| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n"
+         "| `Ctrl+Q` | Quit GAIA (desktop app) |\n"
          "\n"
          "On macOS, press `\342\214\230` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
      "",
@@ -3181,7 +3182,9 @@ constexpr SectionEntry kSections[] = {
      "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\n"
          "window minimizes GAIA instead. Click GAIA in the\n"
          "dock to bring it back, or in the Activities overview where no dock is on screen\n"
-         "(Fedora). To quit, right-click it there and choose Quit. **Start in\n"
+         "(Fedora). To quit, press `Ctrl+Q` or choose **Quit GAIA** in Settings. The\n"
+         "dock's own Quit works once GAIA is minimized; while its window is showing, it\n"
+         "only minimizes it. **Start in\n"
          "the tray** stays off there, because there's no tray to open the window from.\n"
          "No extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:\n"
          "that list shows Flatpak apps only.",
@@ -3189,7 +3192,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Close, quit and restart",
-     "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry.",
+     "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `\342\214\230Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.",
      "",
      ""},
     {"agent_ui",
