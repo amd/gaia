@@ -16,6 +16,7 @@ from gaia.agents.base.call_risk import (
     NEEDS_PERSON_ARG,
     RISK_NOTE_ARG,
 )
+from gaia.agents.base.surfaces import in_app
 from gaia.agents.base.tool_grants import SITE_ARG, grant_scope
 from gaia.agents.base.tool_outcome import (
     FAILED_STATUSES,
@@ -384,6 +385,7 @@ class _SkillCall:
 
 class SkillService(SkillLibraryToolsMixin):
     def __init__(self):
+        self.config = SimpleNamespace(surface="cli")
         self.skill_manager = SkillManager(include_claude_roots=False)
         self.path_validator = PathValidator(allowed_paths=[])
         self._tools = {}
@@ -439,10 +441,25 @@ class SkillService(SkillLibraryToolsMixin):
             or args.get("source", "").strip().startswith(("http://", "https://"))
         ):
             raise PermissionError("Internet access is off")
+        # The native client supplies the surface per request. An older caller
+        # that omits it must not inherit the previous chat's app wording.
+        self.config.surface = params.get("surface", "cli")
         if method == "remove_skill":
+            from gaia.skills.errors import SkillError
             from gaia.skills.install import remove_skill
 
-            removed = remove_skill(args["name"], manager=self.skill_manager)
+            # The native engine owns the loaded set and the tools it exposes.
+            # This worker only removes the files and cannot offer list_skills.
+            try:
+                removed = remove_skill(args["name"], manager=self.skill_manager)
+            except SkillError as exc:
+                app_message = exc.app_message if in_app(self) else None
+                return {
+                    "status": "error",
+                    "action": method,
+                    "error_type": type(exc).__name__,
+                    "error": app_message or str(exc),
+                }
             return {
                 "status": "success",
                 "name": removed.name,

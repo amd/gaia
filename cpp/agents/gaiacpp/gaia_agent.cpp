@@ -227,6 +227,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
             skills_ = std::make_unique<SkillLibrary>(sessionSkillRoots());
+            skills_->setAppGuidance(useAppGuidance());
             setSkillLoader(skills_.get());
         }
         loadSkillSet();

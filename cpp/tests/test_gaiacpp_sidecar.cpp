@@ -5281,7 +5281,7 @@ TEST_F(GaiacppSidecar, ADaemonThatCantStartTheServerLetsTheAppOfferItsStart) {
     EXPECT_EQ(last.value("failed", false), true) << last.dump();
     EXPECT_EQ(last.value("failure", ""), "model_server_down") << last.dump();
     const std::string answer = last.value("answer", "");
-    EXPECT_NE(answer.find("HTTP 503"), std::string::npos) << answer;
+    EXPECT_NE(answer.find("exited during startup"), std::string::npos) << answer;
     EXPECT_NE(answer.find("Press Start the model server below"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("gaia daemon"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("daemon.log"), std::string::npos) << answer;
@@ -9176,6 +9176,38 @@ TEST_F(GaiacppSidecarRole, ASettingsFileThatCannotBeAppliedStopsTheLaunch) {
     EXPECT_NE(unknown.find("personal, work"), std::string::npos) << unknown;
     EXPECT_NE(startupFailure(settings({{"skillManifest", "role/missing.yaml"}})).find("missing.yaml"),
               std::string::npos);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecarRole, FirstTurnSkillSetFailureUsesTheRequestSurface) {
+    installRole();
+    const auto lock = root_ / "home" / "skills" / "skill-lock.json";
+    std::ofstream(lock) << "{ invalid";
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar(settings({{"skillManifest", "role/gaia-agent.yaml"}, {"skillSet", "work"}})));
+
+    for (const std::string surface : {"agent_ui", "cli"}) {
+        // Light mode creates the library only when the configured set is loaded.
+        for (const bool light : {false, true}) {
+            const std::string id = surface + (light ? "-light" : "-full");
+            json options = {{"surface", surface}};
+            if (light) options["no_skills"] = true;  // a one-shot flag
+            else options["session_id"] = "chat-" + id;
+            Turn t(port_, queryBody("run-" + id, "hello", options));
+            ASSERT_TRUE(t.waitDone()) << t.describe();
+            const auto events = t.events();
+            ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "error")) << t.describe();
+            const auto detail = events.back().value("detail", "");
+            if (surface == "agent_ui") {
+                EXPECT_NE(detail.find("installation record"), std::string::npos) << detail;
+                EXPECT_EQ(detail.find("gaia skill"), std::string::npos) << detail;
+                EXPECT_EQ(detail.find("delete"), std::string::npos) << detail;
+            } else {
+                EXPECT_NE(detail.find("gaia skill install"), std::string::npos) << detail;
+            }
+        }
+    }
+    EXPECT_EQ(readFile(lock), "{ invalid");
     EXPECT_EQ(mock().requestCount(), 0);
 }
 

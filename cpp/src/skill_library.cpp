@@ -1117,7 +1117,7 @@ SkillLock parseSkillLock(const fs::path& root) {
     return lock;
 }
 
-SkillLock readSkillLock(const fs::path& root) {
+SkillLock readSkillLock(const fs::path& root, bool app = false) {
     std::error_code ec;
     if (!fs::is_regular_file(root / kLockFilename, ec)) {
         SkillLock lock;
@@ -1125,7 +1125,14 @@ SkillLock readSkillLock(const fs::path& root) {
         return lock;
     }
     const LockFileGuard guard(root / kLockFilename, /*reading=*/true);
-    return parseSkillLock(root);
+    try {
+        return parseSkillLock(root);
+    } catch (const SkillValidationError& e) {
+        if (!app) throw;
+        warnOnce("Cannot verify installed skills", e.what());
+        throw SkillValidationError("GAIA couldn't read the installation record for these skills. "
+                                   "Keep the files intact and report the problem before using them.");
+    }
 }
 
 /// Now in UTC, as Python's datetime.isoformat(timespec="seconds") writes it.
@@ -1305,7 +1312,7 @@ std::vector<Drift> lockDrifts(const LockEntry& entry, const Skill& skill, const 
 }
 
 /// Python's assert_no_fatal_drift: refuse a signature-backed skill that changed after install.
-void refuseFatalDrift(const SkillLock& lock, const Skill& skill, const fs::path& directory) {
+void refuseFatalDrift(const SkillLock& lock, const Skill& skill, const fs::path& directory, bool app) {
     const auto entry = lock.entries.find(skill.name);
     if (entry == lock.entries.end()) return;
     std::string detail;
@@ -1319,6 +1326,11 @@ void refuseFatalDrift(const SkillLock& lock, const Skill& skill, const fs::path&
         detail += (detail.empty() ? "" : " ") + drift.summary;
     }
     if (detail.empty()) return;
+    if (app) {
+        warnOnce("Refusing to load skill '" + skill.name + "'", detail + " " + remediation);
+        throw SkillError("GAIA blocked '" + skill.name + "' because it changed after installation. "
+                         "Reinstall it from a trusted source before using it again.");
+    }
     throw SkillError("Refusing to load skill '" + skill.name + "': it no longer matches " + kLockFilename + ". " +
                      detail +
                      " It was installed at a signature-backed tier, so these are not the bytes that were "
@@ -1335,11 +1347,11 @@ std::optional<std::string> heldTierIn(const SkillLock& lock, const Skill& skill)
 }
 
 /// Drift for an installed skill, then the ceiling of the tier it was installed at.
-void checkAgainstLock(const Skill& skill) {
+void checkAgainstLock(const Skill& skill, bool app) {
     if (skill.directory().empty()) return;
     const fs::path directory = fs::u8path(skill.directory());
-    const SkillLock lock = readSkillLock(directory.parent_path());
-    if (skill.root == kUserRoot) refuseFatalDrift(lock, skill, directory);
+    const SkillLock lock = readSkillLock(directory.parent_path(), app);
+    if (skill.root == kUserRoot) refuseFatalDrift(lock, skill, directory, app);
     const std::optional<std::string> tier = heldTierIn(lock, skill);
     if (tier) enforceTierCeiling(skill.gaia.permissions, *tier, skill.name);
 }
@@ -1377,7 +1389,7 @@ Skill SkillLibrary::loadFull(const std::string& name) const {
                           : (isClaudeRoot(s.root) ? parseProjectSkillFile(s.directory(), s.root, s.readOnly)
                                                   : parseSkillFile(s.directory(), s.root, s.readOnly));
     if (isPlugin) full.name = s.name;
-    checkAgainstLock(full);
+    checkAgainstLock(full, appGuidance_);
     return full;
 }
 

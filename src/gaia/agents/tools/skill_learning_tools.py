@@ -120,7 +120,7 @@ class SkillLearningToolsMixin:
                 reason: One sentence on what was wrong, shown to the user.
 
             Returns:
-                What changed and, on the command line, how to undo it.
+                What changed and, in the CLI, how to undo it.
             """
             from dataclasses import replace as _replace
 

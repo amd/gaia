@@ -240,7 +240,10 @@ public:
 
     /// The app this agent answers in, set between turns: "agent_ui", "tui", or "" for neither.
     /// app_help searches that app's guide, and only the Agent UI gets controls in the chat.
-    void setAppSurface(std::string surface) { appSurface_ = std::move(surface); }
+    void setAppSurface(std::string surface) {
+        appSurface_ = std::move(surface);
+        if (skills_) skills_->setAppGuidance(useAppGuidance());
+    }
     const std::string& appSurface() const { return appSurface_; }
 
     /// What the approval card for a shell command must say besides the command: that GAIA can't
@@ -856,6 +859,7 @@ private:
     mutable std::mutex workingFolderMu_;
     std::string workingFolder_;          // see setWorkingFolder
     std::string appSurface_;             // see setAppSurface
+    bool useAppGuidance() const { return appSurface_ == "agent_ui" || appSurface_ == "tui"; }
     std::string turnVisionModel_;        // see setVisionReader
     std::string turnVisionUnavailable_;
     // Why MCP servers the user set up have no tools, and the copy the user was last shown.

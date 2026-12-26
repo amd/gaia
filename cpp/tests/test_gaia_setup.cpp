@@ -227,6 +227,7 @@ TEST_F(DaemonStart, AServerThatFailsToStartSaysWhyAndWhereToLook) {
     const std::string e = failure();
     EXPECT_NE(e.find("the GAIA daemon couldn't start it: lemond exited with code 3."), std::string::npos) << e;
     EXPECT_NE(e.find("Try again in a moment"), std::string::npos) << e;
+    EXPECT_NE(appMessage.find("exited during startup"), std::string::npos) << appMessage;
     EXPECT_NE(appMessage.find("Press Start the model server below"), std::string::npos) << appMessage;
     EXPECT_NE(e.find((home_ / "host" / "daemon.log").u8string()), std::string::npos) << e;
     EXPECT_EQ(e.find("gaia daemon start"), std::string::npos) << "the daemon is already running: " << e;
@@ -237,15 +238,28 @@ TEST_F(DaemonStart, ARefusalThatWontPassIsNotToldToRetry) {
     runDaemon(409, R"({"detail": "GAIA does not run its own Lemonade Server"})", ownPid());
     const std::string e = failure();
     EXPECT_NE(e.find("GAIA does not run its own Lemonade Server."), std::string::npos) << e;
-    EXPECT_NE(appMessage.find("HTTP 409"), std::string::npos) << appMessage;
+    EXPECT_NE(appMessage.find("separate model server"), std::string::npos) << appMessage;
+    EXPECT_EQ(appMessage.find("Press Start"), std::string::npos) << appMessage;
     EXPECT_EQ(e.find("Try again"), std::string::npos) << e;
     EXPECT_NE(e.find("gaia daemon status"), std::string::npos) << e;
+}
+
+TEST_F(DaemonStart, StartupLogAndTerminalAdviceStayOutOfTheApp) {
+    installStopped(41999);
+    const std::string detail = "Embedded Lemonade exited immediately (exit code 3) on port 41999. "
+                               "Lemonade said:\nprivate-log-line\nRun gaia init.";
+    runDaemon(503, json{{"detail", detail}}.dump(), ownPid());
+    EXPECT_NE(failure().find("private-log-line"), std::string::npos);
+    EXPECT_NE(appMessage.find("exited during startup"), std::string::npos) << appMessage;
+    EXPECT_EQ(appMessage.find("private-log-line"), std::string::npos) << appMessage;
+    EXPECT_EQ(appMessage.find("gaia init"), std::string::npos) << appMessage;
 }
 
 TEST_F(DaemonStart, AnUnreadableReplyStillNamesTheStatus) {
     installStopped(41999);
     runDaemon(500, "<html>oops</html>", ownPid());
     EXPECT_NE(failure().find("couldn't start it: HTTP 500."), std::string::npos);
+    EXPECT_NE(appMessage.find("HTTP 500"), std::string::npos) << appMessage;
     EXPECT_NE(appMessage.find("Settings > Models > Setup"), std::string::npos) << appMessage;
 }
 
