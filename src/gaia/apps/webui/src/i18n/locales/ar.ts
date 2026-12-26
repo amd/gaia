@@ -679,6 +679,8 @@ const messages: Messages = {
     'untracked.chip': 'التراجع لا يشمل ما يلي: {work}',
     'untracked.warning': 'التراجع يعيد فقط الملفات التي عدّلها GAIA بنفسه، ويبقى ما يلي: {work}.',
     'untracked.warningChat': '«التراجع عن الكل» يعيد فقط الملفات التي عدّلها GAIA بنفسه، ويبقى ما يلي: {work}.',
+    'untracked.back.memory': 'لتعديل ما حفظه GAIA أو نسيانه، افتح {memory}.',
+    'untracked.back.automations': 'لإيقاف مهمة تلقائية مؤقتًا أو استئنافها أو إزالتها، افتح {settings} › {abilities} › {automations}.',
     'untracked.sep': '، ',
     'untracked.noDescription': 'بلا وصف',
     'msg.showAll': 'عرض الكل',

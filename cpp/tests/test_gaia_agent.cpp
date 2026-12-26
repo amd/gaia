@@ -9454,6 +9454,38 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
 }
 
+TEST(GaiaAgentTest, UndoSaysWhatChangedInMemoryAndReminders) {
+    using Call = GaiaAgent::CallSeen;
+    const std::string ok = R"({"status":"success"})", wiped = R"({"status":"cleared"})",
+                      skipped = R"({"status":"skipped","stored":0})";
+    const auto told = [](const std::string& request, const char* tool, const std::string& output) {
+        return GaiaAgent::toldOfOwnChange(request, Call{tool, json::object(), output, true});
+    };
+    EXPECT_TRUE(told("Forget everything about me.", "forget_everything", wiped));
+    EXPECT_FALSE(told("Forget everything about me.", "forget_everything", skipped));
+    for (const char* tool : {"forget", "update_memory", "create_automation", "edit_automation", "pause_automation",
+                             "resume_automation", "remove_automation"}) {
+        EXPECT_TRUE(told("Please sort that out.", tool, ok)) << tool;
+        EXPECT_FALSE(told("Please sort that out.", tool, R"({"status":"error","error":"no such id"})")) << tool;
+    }
+    EXPECT_TRUE(told("Remember that my dog is called Pixel.", "remember", ok));
+    EXPECT_FALSE(told("Remember that my dog is called Pixel.", "remember", skipped));
+    EXPECT_FALSE(told("My dog Pixel needs a name tag, any ideas?", "remember", ok)) << "GAIA saved this on its own";
+
+    // Through a real turn, the wipe is on the record the apps read.
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("remember", {{"fact", "I live in Oslo"}}));
+    mock.pushResponse(answer("Noted: you live in Oslo."));
+    mock.pushResponse(toolCallResponse("forget_everything", json::object()));
+    mock.pushResponse(answer("I have erased everything I remember about you."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.processQuery("Remember that I live in Oslo.");
+    EXPECT_EQ(agent.untrackedFileTools(), (std::set<std::string>{"remember"}));
+    agent.processQuery("Forget everything you remember about me.");
+    EXPECT_EQ(agent.untrackedFileTools(), (std::set<std::string>{"forget_everything"}));
+}
+
 TEST(ToolAccess, ABookmarkCallIsAReadOnlyWhenItLists) {
     EXPECT_TRUE(readsOnly("bookmark", json::object()));
     EXPECT_TRUE(readsOnly("bookmark", {{"action", "list"}}));

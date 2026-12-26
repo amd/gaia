@@ -649,6 +649,8 @@ const messages: Messages = {
     'untracked.chip': '„Rückgängig“ gilt nicht für: {work}',
     'untracked.warning': '„Rückgängig“ stellt nur Dateien wieder her, die GAIA selbst bearbeitet hat. Das bleibt: {work}.',
     'untracked.warningChat': '„Alles rückgängig“ stellt nur Dateien wieder her, die GAIA selbst bearbeitet hat. Das bleibt: {work}.',
+    'untracked.back.memory': 'Unter „{memory}“ kannst du Gespeichertes bearbeiten oder vergessen lassen.',
+    'untracked.back.automations': 'Unter {settings} › {abilities} › {automations} kannst du Automatisierungen pausieren, fortsetzen oder entfernen.',
     'untracked.sep': ', ',
     'untracked.noDescription': 'Keine Beschreibung',
     'msg.showAll': 'Alles anzeigen',

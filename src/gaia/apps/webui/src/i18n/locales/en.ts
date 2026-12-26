@@ -680,6 +680,8 @@ export const enMessages = {
     'untracked.chip': 'Undo doesn\'t cover this: {work}',
     'untracked.warning': 'Undo only restores files GAIA edited itself, so this stays: {work}.',
     'untracked.warningChat': 'Undo all only restores files GAIA edited itself, so this stays: {work}.',
+    'untracked.back.memory': 'To edit or forget what GAIA saved, open {memory}.',
+    'untracked.back.automations': 'To pause, resume or remove an automation, open {settings} › {abilities} › {automations}.',
     'untracked.sep': ', ',
     'untracked.noDescription': 'No description',
     'msg.showAll': 'Show all',

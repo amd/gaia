@@ -680,10 +680,10 @@ const SUMMARY_KINDS = 3;
  * On a turn that went on and `answered`, a call that failed is said calmly ("1 didn't work",
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
-export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false): string {
+export function stepsSummary(all: ActivityRow[], t: Translate = tEn, answered = false, maxKinds = SUMMARY_KINDS): string {
     const rows = worthSaying(all, answered);
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
-    return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
+    return t.compose((sayIn) => summaryIn(rows, sayIn, answered, maxKinds));
 }
 
 /** Tools whose count names things ("Read 3 web pages"), so calls on the same thing count once. */
@@ -732,7 +732,7 @@ function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
     return sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n });
 }
 
-function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
+function summaryIn(rows: ActivityRow[], sayIn: Say, answered: boolean, maxKinds: number): string {
     const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; made?: Set<string>; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
@@ -803,7 +803,7 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
         const refused = k.tool ? notSaved.get(k.tool) : undefined;
         return refused ? sayIn('activity.someNotSaved', { text, n: refused }) : text;
     };
-    const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
+    const parts = kinds.slice(0, maxKinds).map((k, i) => {
         const text = phrase(k);
         return i === 0 ? text : lower(text);
     });

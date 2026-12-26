@@ -72,6 +72,22 @@ describe('what the undo line says', () => {
             .toBe('Deleted table, removed a bookmark, removed skill');
     });
 
+    it('names an erased memory first, and never folds it away', () => {
+        const busy = ['browser_click', 'create_automation', 'drop_table', 'forget_everything'].map((kind) => work(kind));
+        expect(describeUntracked(busy)).toMatch(/^Erased all memory, .* and 1 more$/);
+        expect(untrackedWarning(busy)).toContain('deleted table');
+        expect(untrackedWarning(busy)).not.toContain('more');
+    });
+
+    it('says where to change what can still be changed, and promises nothing for what is gone', () => {
+        expect(untrackedWarning([work('remember')])).toMatch(/Saved 1 thing to memory\. To edit or forget what GAIA saved, open Memory\.$/);
+        expect(untrackedWarning([work('pause_automation')]))
+            .toMatch(/Paused automation\. To pause, resume or remove an automation, open Settings › Abilities › Automations\.$/);
+        for (const kind of ['forget', 'forget_everything', 'remove_automation']) {
+            expect(untrackedWarning([work(kind)]), kind).not.toMatch(/open /);
+        }
+    });
+
     it("names an installed skill's own tool in words", () => {
         expect(describeUntracked([work('acme/push_widget')])).toBe('Used push widget');
     });

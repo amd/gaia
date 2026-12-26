@@ -55,9 +55,22 @@ function rowOf(u: UntrackedWork, id: number): ActivityRow {
     return { ...row, tool: 'mcp_call', mcpServerLabel: server || undefined };
 }
 
-function summary(list: UntrackedWork[], t: Translate): string {
-    return stepsSummary(list.map(rowOf), t);
+function summary(list: UntrackedWork[], t: Translate, maxKinds?: number): string {
+    return stepsSummary(list.map(rowOf), t, false, maxKinds);
 }
+
+/** What nothing can bring back is named first, so a long list never folds it into "and 2 more". */
+const GONE_FOR_GOOD = ['forget_everything', 'forget'];
+const goneFirst = (list: UntrackedWork[]) => [
+    ...GONE_FOR_GOOD.flatMap((kind) => list.filter((u) => u.kind === kind)),
+    ...list.filter((u) => !GONE_FOR_GOOD.includes(u.kind)),
+];
+
+/** Where the person can still change it: only for work that has such a place. */
+const WAYS_BACK = [
+    { say: 'untracked.back.memory', kinds: ['remember', 'update_memory'] },
+    { say: 'untracked.back.automations', kinds: ['create_automation', 'edit_automation', 'pause_automation', 'resume_automation'] },
+] as const;
 
 /** Untracked work by what it did, in the order it ran, identical entries merged. */
 export function groupUntracked(list: UntrackedWork[], t: Translate = tEn): UntrackedGroup[] {
@@ -87,8 +100,8 @@ export function groupUntracked(list: UntrackedWork[], t: Translate = tEn): Untra
 }
 
 /** "Saved a draft in your mailbox", "Ran 2 commands, clicked on page". */
-export function describeUntracked(list: UntrackedWork[], t: Translate = tEn): string {
-    return summary(oneEntryPerCall(list), t);
+export function describeUntracked(list: UntrackedWork[], t: Translate = tEn, maxKinds?: number): string {
+    return summary(goneFirst(oneEntryPerCall(list)), t, maxKinds);
 }
 
 /** "Undo doesn't cover this: …", the whole line written once per language. */
@@ -96,13 +109,17 @@ export function untrackedChip(list: UntrackedWork[], t: Translate = tEn): string
     return t.compose((say, code) => say('untracked.chip', { work: describeUntracked(list, plainTranslator(code)) }));
 }
 
-/** The warning under a turn, or (`inChat`) under a whole chat, that ran work GAIA could not copy. */
+/** The warning under a turn, or (`inChat`) under a whole chat: all the work GAIA could not copy, and what can still be changed. */
 export function untrackedWarning(
     list: UntrackedWork[],
     { inChat = false }: { inChat?: boolean } = {},
     t: Translate = tEn,
 ): string {
-    return t.compose((say, code) => say(inChat ? 'untracked.warningChat' : 'untracked.warning', {
-        work: describeUntracked(list, plainTranslator(code)),
-    }));
+    return t.compose((say, code) => [
+        say(inChat ? 'untracked.warningChat' : 'untracked.warning', { work: describeUntracked(list, plainTranslator(code), Infinity) }),
+        ...WAYS_BACK.filter(({ kinds }) => list.some((u) => (kinds as readonly string[]).includes(u.kind))).map((way) => say(way.say, {
+            memory: say('mem.title'), settings: say('settings.title'), abilities: say('settings.group.abilities'),
+            automations: say('settings.section.automations'),
+        })),
+    ].join(' '));
 }

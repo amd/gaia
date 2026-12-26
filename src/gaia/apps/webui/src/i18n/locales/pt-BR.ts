@@ -652,6 +652,8 @@ const messages: Messages = {
     'untracked.chip': 'Desfazer não inclui isto: {work}',
     'untracked.warning': 'Desfazer só restaura arquivos que o próprio GAIA editou, então isto permanece: {work}.',
     'untracked.warningChat': 'Desfazer tudo só restaura arquivos que o próprio GAIA editou, então isto permanece: {work}.',
+    'untracked.back.memory': 'Para editar ou esquecer o que o GAIA salvou, abra {memory}.',
+    'untracked.back.automations': 'Para pausar, retomar ou remover uma automação, abra {settings} › {abilities} › {automations}.',
     'untracked.sep': ', ',
     'untracked.noDescription': 'Sem descrição',
     'msg.showAll': 'Mostrar tudo',

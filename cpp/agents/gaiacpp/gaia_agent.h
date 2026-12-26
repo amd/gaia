@@ -525,6 +525,9 @@ public:
     std::set<std::string> untrackedFileTools() const;
     /// Whether what a native tool changed stays after an undo, with nothing else noting it.
     static bool changesOutsideUndo(const std::string& tool, const json& args);
+    /// Whether to say a memory or automation call changed something: it did its work, and a save was asked for
+    /// (one GAIA made on its own would put a note under most answers).
+    static bool toldOfOwnChange(const std::string& request, const CallSeen& call);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,
