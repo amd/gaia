@@ -501,6 +501,21 @@ def test_the_windows_fixture_launcher_triggers_both_contract_workflows():
         assert "src/gaia/eval/bench/**" in _triggers("build_agents.yml")[event]["paths"]
 
 
+@pytest.mark.parametrize("workflow", ["build_agents.yml", "test_distributed_seams.yml"])
+def test_the_contract_suite_runs_with_the_gaiapy_package_installed(workflow):
+    suite = "tests/integration/test_gaiacpp_memory_contract.py"
+    steps = [
+        step
+        for job in _workflow(workflow)["jobs"].values()
+        for step in job.get("steps", [])
+        if suite in step.get("run", "")
+    ]
+    assert steps
+    for step in steps:
+        before_pytest = step["run"].partition("-m pytest")[0]
+        assert "-e hub/agents/gaia/python" in before_pytest
+
+
 def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():
     job = _job("test_distributed_seams.yml", "distributed-seams")
     index = _running(job, CONTRACT_SUITE)
