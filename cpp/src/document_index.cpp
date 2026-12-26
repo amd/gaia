@@ -1322,13 +1322,6 @@ std::vector<std::pair<int, std::string>> extractPptxPages(const std::string& pat
     return pages;
 }
 
-// A reader's error text for a locked PDF: pdftotext says "Incorrect password",
-// PDFKit "password-protected", others "Encrypted". All mean the same thing.
-bool looksPasswordProtected(const std::string& readerError) {
-    const std::string text = detail::lowerAscii(readerError);
-    return text.find("password") != std::string::npos || text.find("encrypted") != std::string::npos;
-}
-
 // A PDF's pages, read by GAIA itself, in pdftotext's form: a form feed after each page.
 std::string builtinPdfText(const std::string& path) {
     std::ifstream in(fs::u8path(path), std::ios::binary);
@@ -1978,6 +1971,9 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
     std::vector<std::pair<int, std::string>> pages;
     if (ext == ".pdf") {
         const ShellSafePath safe(path);
+        constexpr int timeoutMs = detail::kPdfReaderTimeoutMinutes * 60000;
+        // Git for Windows ships Xpdf, which defaults to Latin-1.
+        const std::string args = " -layout -enc UTF-8 " + detail::shellQuote(safe.str()) + " -";
 #ifdef _WIN32
         // By full path: cmd.exe would run a pdftotext.bat in the working folder first.
         const std::string pdftotext = findProgramOnPath("pdftotext");
@@ -1985,13 +1981,11 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         bool noPdftotext = pdftotext.empty();
         if (!noPdftotext) {
             // cmd /c drops the first and last quote of a line that starts with one, so the line gets an extra pair.
-            const std::string extract =
-                "\"\"" + pdftotext + "\" -layout " + detail::shellQuote(safe.str()) + " -\"";
-            r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
+            const std::string extract = "\"\"" + pdftotext + "\"" + args + "\"";
+            r = ProcessRunner::run(extract, timeoutMs, "", {}, kMaxExtractBytes);
         }
 #else
-        const std::string extract = "pdftotext -layout " + detail::shellQuote(safe.str()) + " -";
-        ProcessResult r = ProcessRunner::run(extract, 120000, "", {}, kMaxExtractBytes);
+        ProcessResult r = ProcessRunner::run("pdftotext" + args, timeoutMs, "", {}, kMaxExtractBytes);
         bool noPdftotext = r.exitCode == 127;
 #endif
         const char* reader = "pdftotext";
@@ -2000,8 +1994,8 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
         if (noPdftotext) {
             r = ProcessRunner::run("/usr/bin/osascript -l JavaScript -e " + detail::shellQuote(kPdfKitScript) + " " +
                                        detail::shellQuote(path),
-                                   120000, "", {}, kMaxExtractBytes);
-            reader = "macOS";
+                                   timeoutMs, "", {}, kMaxExtractBytes);
+            reader = "the macOS PDF reader";
             noPdftotext = false;
         }
 #endif
@@ -2011,19 +2005,14 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
             r.stdout_output = builtinPdfText(path);
             r.exitCode = 0;
         }
+        if (r.cancelled || r.timedOut || r.exitCode != 0) {
+            throw std::runtime_error("Can't read PDF " + fs::u8path(path).filename().u8string() + ": " +
+                                     detail::pdfReaderError(reader, r));
+        }
         if (r.stdout_output.size() >= kMaxExtractBytes) {
             throw std::runtime_error("PDF " + path + " has more than " +
                                      std::to_string(kMaxExtractBytes >> 20) +
                                      " MB of text; split it before indexing.");
-        }
-        if (r.exitCode != 0) {
-            const std::string readerError = r.stderr_output.substr(0, 300);
-            if (looksPasswordProtected(readerError)) {
-                throw std::runtime_error("Can't read PDF " + path + ": " +
-                                         detail::pdfPasswordProtectedMessage());
-            }
-            throw std::runtime_error("Can't read PDF " + path + ": " + reader +
-                                     " failed: " + readerError);
         }
         size_t start = 0;
         int page = 1;
@@ -2490,12 +2479,19 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     const std::string file = fs::absolute(fs::u8path(path)).lexically_normal().u8string();
     if (isUndoStore(file)) throw std::runtime_error("GAIA's undo copies are never indexed.");
     std::vector<DocumentChunk> fresh;
-    std::string extracted;
+    Extract extracted{};
+    // Other readers number chapters or slides, which are not PDF page numbers.
+    const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
     std::vector<int> withoutText;
     for (const auto& [page, text] : extractPages(file, &withoutText)) {
         if (retainText_) {
-            if (!extracted.empty()) extracted += "\n\n";
-            extracted += text;
+            if (!extracted.text.empty()) extracted.text += "\n\n";
+            extracted.text += text;
+            if (trackPages && page > 0) {
+                const auto last = text.find_last_not_of(" \t\r\n\f\v");
+                if (last != std::string::npos)
+                    extracted.pageEnds.emplace_back(page, extracted.text.size() - text.size() + last + 1);
+            }
         }
         auto pieces = splitTextIntoChunks(text, chunking_);
         // A row cut off from its column names can't be found by them.
@@ -2561,7 +2557,10 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     if (!fresh.empty()) {
         lastUsed_[file] = ++accessOrder_;
         if (!withoutText.empty()) pagesWithoutText_[file] = std::move(withoutText);
-        if (retainText_) extracts_[file] = {++nextRevision_, std::move(extracted)};
+        if (retainText_) {
+            extracted.revision = ++nextRevision_;
+            extracts_[file] = std::move(extracted);
+        }
     }
     return fresh.size();
 }
@@ -2570,7 +2569,7 @@ uint64_t DocumentIndex::exportRevision(const std::string& file) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = extracts_.find(file);
     if (it == extracts_.end()) throw std::invalid_argument("Use an exact path from list_indexed_documents");
-    return it->second.first;
+    return it->second.revision;
 }
 
 std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const {
@@ -2583,11 +2582,31 @@ std::vector<int> DocumentIndex::pagesWithoutText(const std::string& path) const 
 std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = extracts_.find(file);
-    if (it == extracts_.end() || it->second.first != revision) {
+    if (it == extracts_.end() || it->second.revision != revision) {
         throw std::invalid_argument("The indexed document changed or was detached. Request a new export.");
     }
     lastUsed_.at(file) = ++accessOrder_;
-    return it->second.second;
+    return it->second.text;
+}
+
+DocumentIndex::PageCoverage DocumentIndex::pageCoverage(const std::string& file, uint64_t revision,
+                                                         size_t bytes) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = extracts_.find(file);
+    if (it == extracts_.end() || it->second.revision != revision) {
+        throw std::invalid_argument("The indexed document changed or was detached. Request a new summary.");
+    }
+    std::vector<int> covered, partial, missing;
+    size_t previous = 0;
+    for (const auto& [page, end] : it->second.pageEnds) {
+        if (end <= bytes) covered.push_back(page);
+        else if (previous < bytes) partial.push_back(page);
+        else missing.push_back(page);
+        previous = end;
+    }
+    const auto blank = pagesWithoutText_.find(file);
+    return {pageRanges(covered), pageRanges(partial), pageRanges(missing),
+            blank == pagesWithoutText_.end() ? "" : pageRanges(blank->second)};
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,
@@ -2989,9 +3008,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 continue;
             }
             try {
+                // Use the same absolute path as the index. The UI server can
+                // have a different working directory from this agent.
+                const auto file = fs::absolute(fs::u8path(t)).lexically_normal().u8string();
                 const size_t n = indexFile(t, evicted);
                 total += n;
-                json entry = {{"file", t}, {"chunks", n}};
+                json entry = {{"file", file}, {"chunks", n}};
                 if (const auto blank = pagesWithoutText(t); !blank.empty()) {
                     entry["pages_without_text"] = pageRanges(blank);
                     pagesMissed = true;

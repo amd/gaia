@@ -268,6 +268,19 @@ def test_settings_marks_models_that_leave_other_apps_little_memory():
     assert not any(m["tight"] for m in out)
 
 
+@pytest.mark.parametrize("ram", [8, 12])
+def test_settings_warns_even_for_the_smallest_model(ram):
+    rows = annotate_local_models(
+        [{"id": "Qwen3.5-2B-GGUF", "recipe": "llamacpp", "downloaded": True}],
+        health={},
+        system_info=system_info(npu=False),
+        capacity=MachineCapacity(ram, "System RAM", 500, installed_ram_gb=ram),
+        preferred_backend=None,
+        speeds={},
+    )
+    assert rows[0]["fits"] and rows[0]["available"] and rows[0]["tight"]
+
+
 def test_settings_charges_a_loom_model_what_it_holds():
     """45 GB holds Qwen4's 38.2 GB Loom download, not the ~49 GB it runs in."""
     pool = MachineCapacity(memory_gb=45.0, memory_source="AMD iGPU", disk_free_gb=500.0)

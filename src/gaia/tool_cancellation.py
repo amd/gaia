@@ -75,14 +75,18 @@ def run_cancellable(work: Callable[[], Any], poll_seconds: float = 0.25) -> Any:
     event = current_cancel_event()
     if event is None:
         return work()
+    raise_if_cancelled()
 
     outcome: dict = {}
 
     def run() -> None:
+        set_tool_cancel_event(event)
         try:
             outcome["value"] = work()
         except BaseException as e:  # pylint: disable=broad-except
             outcome["error"] = e
+        finally:
+            set_tool_cancel_event(None)
 
     worker = threading.Thread(target=run, name="cancellable-call", daemon=True)
     worker.start()
