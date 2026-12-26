@@ -64,6 +64,10 @@ def lands_where_code_runs(path: str) -> bool:
     return shadows_a_program(path)
 
 
+#: Names that always count as programs, whatever is on ``PATH``.
+_ALWAYS_PROGRAMS = frozenset({"sleep"})
+
+
 def shadows_a_program(path: str) -> bool:
     """On Windows, cmd.exe looks in the current folder before ``PATH``, so a
     ``git.bat`` written into the workspace runs instead of git."""
@@ -71,7 +75,9 @@ def shadows_a_program(path: str) -> bool:
         return False
     stem, ext = os.path.splitext(os.path.basename(path))
     pathext = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
-    return ext.lower() in pathext and shutil.which(stem) is not None
+    return ext.lower() in pathext and (
+        stem.lower() in _ALWAYS_PROGRAMS or shutil.which(stem) is not None
+    )
 
 
 def name_parts(path: str) -> List[str]:

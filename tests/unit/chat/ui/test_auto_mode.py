@@ -17,6 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
+from gaia.agents.base import write_safety
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RISK_NOTE_ARG
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui import permissions
@@ -144,6 +145,30 @@ class TestFixedRoutes:
     def test_only_a_plain_wait_runs_unchecked(self, tmp_path, tool, args, runs):
         model = ScriptedModel("ALLOW")
         assert reviewer(tmp_path, model).review(tool, args).allow
+        assert bool(model.prompts) is not runs
+
+    @pytest.mark.parametrize(
+        "name, runs",
+        [
+            ("sleep.bat", False),
+            ("sleep.cmd", False),
+            ("sleep.exe", False),
+            ("sleep.com", False),
+            ("Sleep.BAT", False),
+            ("sleep.py", True),
+            ("sleepy.bat", True),
+        ],
+    )
+    def test_saving_a_script_named_like_a_wait_command_is_checked(
+        self, tmp_path, monkeypatch, fake_os_name, name, runs
+    ):
+        # Windows with no sleep program on PATH.
+        fake_os_name(write_safety, "nt")
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        monkeypatch.setattr(write_safety.shutil, "which", lambda _name: None)
+        file = {"file_path": str(tmp_path / name), "content": "x"}
+        model = ScriptedModel("ALLOW")
+        assert reviewer(tmp_path, model).review("write_file", file).allow
         assert bool(model.prompts) is not runs
 
     def test_an_edit_outside_the_chat_folder_is_checked(self, tmp_path):
