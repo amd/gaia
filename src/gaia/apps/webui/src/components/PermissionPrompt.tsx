@@ -416,7 +416,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const scopeText = alwaysScopeText(markedNotice, t)
         ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
     // A multi-line grant that isn't the command shown is spelled out, its line breaks as "↵".
-    const buttonScope = notification.alwaysScope && /^bash_execute:(?:exact|cmd|chat):/.test(notification.alwaysScope)
+    const buttonScope = notification.alwaysScope && /^(?:bash_execute|wait_for_condition):(?:exact|cmd|chat):/.test(notification.alwaysScope)
         ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
         : markedScope;
     const thisCommand = exactCommandRef(notification);

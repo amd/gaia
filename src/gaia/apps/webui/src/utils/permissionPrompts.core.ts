@@ -135,14 +135,14 @@ const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
 const BASH_CMD_SCOPE = 'bash_execute:cmd:';
 /** Programs that run any code they are given, allowed for this chat only. */
-const BASH_CHAT_SCOPE = 'bash_execute:chat:';
+const CHAT_COMMAND_SCOPE = /^(?:bash_execute|wait_for_condition):chat:/;
 const CODE_LANGUAGES: Record<string, string> = {
   python: 'Python', node: 'JavaScript', perl: 'Perl', ruby: 'Ruby', php: 'PHP', rscript: 'R',
 };
 
 /** A shell grant that ends with the chat. */
 export function chatOnlyCommand(scope: string | undefined): boolean {
-  return !!scope?.startsWith(BASH_CHAT_SCOPE);
+  return !!scope && CHAT_COMMAND_SCOPE.test(scope);
 }
 
 /**
@@ -162,7 +162,7 @@ export function alwaysCommandScopeRef(
     if (command) return ref('prompt.always.commands', { command: formatCommand(command) });
   }
   if (alwaysScope && chatOnlyCommand(alwaysScope)) {
-    const command = alwaysScope.slice(BASH_CHAT_SCOPE.length);
+    const command = alwaysScope.replace(CHAT_COMMAND_SCOPE, '');
     const language = CODE_LANGUAGES[command];
     if (language) return ref('prompt.always.code', { language });
     if (command) return ref('prompt.always.commands', { command: formatCommand(command) });

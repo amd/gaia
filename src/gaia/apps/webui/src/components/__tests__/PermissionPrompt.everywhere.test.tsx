@@ -114,7 +114,7 @@ describe('PermissionPrompt: always allow in every chat', () => {
 describe('PermissionPrompt: always allow code', () => {
     const code = (scope: string) => request({ toolArgs: { command: 'python x.py' }, alwaysScope: scope });
 
-    it('names the language, says how far it reaches, and is never kept for every chat', async () => {
+    it.each(['bash_execute', 'wait_for_condition'])('names the language, says how far it reaches, and is never kept for every chat (%s)', async (tool) => {
         localStorage.setItem('gaia_always_everywhere', '1');
         useNotificationStore.getState().addNotification(request());
         const first = render(<PermissionPrompt sessionId="chat-1" />);
@@ -122,7 +122,7 @@ describe('PermissionPrompt: always allow code', () => {
         first.unmount();
         useNotificationStore.setState({ notifications: [] });
 
-        useNotificationStore.getState().addNotification(code('bash_execute:chat:python'));
+        useNotificationStore.getState().addNotification({ ...code(`${tool}:chat:python`), tool });
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(screen.getByTestId('perm-code-reach')).toHaveTextContent("read and change any file you can");
         expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
