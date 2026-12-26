@@ -4028,8 +4028,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "*llama.cpp backend for chat models* offers only the backends GAIA has tested:\n"
          "**Vulkan** for the GPU. A chat model on a Ryzen AI NPU runs on FastFlowLM\n"
-         "instead; choose one with **Change model**, or under **Backend** when you\n"
-         "Customize setup. A different backend saved earlier still loads and shows here,\n"
+         "instead. Choose one with **Change model**, or select **Ryzen AI NPU** under\n"
+         "**Run on** in **Customize**. A different backend saved earlier still loads and shows here,\n"
          "so you can switch it to Vulkan. The choice applies the next time the chat model\n"
          "loads; **Reload chat model now** applies it at once. The embedding model keeps\n"
          "its own backend.",
