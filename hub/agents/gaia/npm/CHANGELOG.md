@@ -35,6 +35,12 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.
 
+### Fixed
+
+- **`gaiacpp` remembers the text of a reply that was cut off.** When the model server
+  stopped mid-reply, the text stayed on screen but the next turn was told only that the
+  reply failed, so the model said it had never written it.
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
