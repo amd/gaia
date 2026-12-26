@@ -819,7 +819,7 @@ the clipboard directly.
 | `/full-access off` | Turn full access off for this session |
 | `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |
 | `/full-access never` | Stop it coming back on future launches |
-| `/trust` | Trust the current project and allow ordinary file edits here. Your model and `project_context` setting determine which instructions load. See [Permission modes](#permission-modes) |
+| `/trust` | Trust the current project for skills and ordinary file edits here. Your model and `project_context` setting determine which instructions load. See [Permission modes](#permission-modes) |
 | `/workspace` | Turn [workspace mode](#workspace-mode) on for this session: allow eligible edits in the folder you started GAIA in |
 | `/workspace off` | Turn it off for this session |
 | `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
@@ -1035,6 +1035,9 @@ without a question and still asks before commands and anything risky. It starts 
 
 - the `ask_mode` setting is on (`gaia config set ask_mode true`)
 - you started it in your home folder or a drive root
+- `GAIA_PROJECT_ROOT` is missing on disk or selects a different project from
+  the one you started in. GAIA saves no answer in this case. Restart in the
+  intended project or unset `GAIA_PROJECT_ROOT` and restart here
 - the project has its own instructions for agents (`CLAUDE.md`, `AGENTS.md` or a
   `.claude` folder) or its own tool servers (`mcp_servers.json`), and you haven't
   trusted it. Press `y` to trust the project and use `accept edits`, `n` to keep
@@ -1043,6 +1046,13 @@ without a question and still asks before commands and anything risky. It starts 
 - GAIA can't read `project_trust.json`, where your answers about folders are saved. A
   note names the file: fix it, or delete it to forget every answer
 - GAIA runs through the background service, which has no `accept edits`
+
+Before saving your answer, GAIA checks that the launch folder and project are
+still the same. It also checks the presence, size and modification time of the
+top-level guidance and tool server entries listed above. It checks the
+`.claude` folder itself without scanning files inside `.claude/skills`, so
+edits to individual skills can go unnoticed. If GAIA detects a change, it
+discards the answer and asks again if the current project needs a decision.
 
 A trusted project can supply skills. GAIA clients that read the project's
 `mcp_servers.json` can also start its tool servers. The terminal still asks before

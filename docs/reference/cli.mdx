@@ -2297,8 +2297,9 @@ _Alias:_ `gaia trust <subcommand> [OPTIONS]` — `gaia trust list`, `gaia trust 
 In the terminal app, `/trust` saves your choice for the current project. When a project
 has its own instructions or tool servers, or you previously declined it, trusting
 it also allows ordinary file edits without a prompt in new terminal sessions.
-An explicit permission mode such as `ask_mode` still takes precedence. See
-[terminal permission modes](/guides/tui#permission-modes).
+An explicit permission mode such as `ask_mode` still takes precedence.
+If `GAIA_PROJECT_ROOT` points to a different project, the terminal stays in
+`ask` and `/trust` saves nothing. See [terminal permission modes](/guides/tui#permission-modes).
 
 Only you can trust a folder. The agent cannot run `gaia trust` or `gaia project trust` from its tools, with or without your approval, and a `trusted` answer saved by an agent, or by a process it started, is refused.
 

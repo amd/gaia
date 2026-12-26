@@ -4,6 +4,7 @@ package root
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/ui/chat"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
 const (
@@ -30,6 +32,7 @@ func startHome(t *testing.T, config string) (home, folder string) {
 	home = t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("GAIA_PROJECT_ROOT", "")
 	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(home, "config.json"))
 	if config != "" {
 		writeFile(t, filepath.Join(home, "config.json"), config)
@@ -311,6 +314,198 @@ func TestTheTrustQuestionTakesOneKey(t *testing.T) {
 	}
 }
 
+func TestTrustAnswersOnlyApplyToTheProjectThatWasShown(t *testing.T) {
+	for _, tc := range []struct {
+		change, key, decision, mode string
+	}{
+		{"nearer repository", "n", "declined", onAsk},
+		{"tool servers", "y", "trusted", onAcceptEdits},
+		{"added server", "n", "declined", onAsk},
+		{"skills", "y", "trusted", onAcceptEdits},
+		{"guidance", "n", "declined", onAsk},
+	} {
+		t.Run(tc.change, func(t *testing.T) {
+			home, project := startHome(t, "")
+			writeFile(t, filepath.Join(project, "go.mod"), "")
+			start := filepath.Join(project, "src")
+			if err := os.Mkdir(start, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(start)
+			if tc.change == "guidance" || tc.change == "added server" {
+				writeFile(t, filepath.Join(project, "mcp_servers.json"), "{}")
+			} else {
+				writeFile(t, filepath.Join(project, "AGENTS.md"), "x")
+			}
+			m := launched(t, fresh(false), catalog.FlagshipID)
+			if !asksTrust(m) {
+				t.Fatal("no initial question")
+			}
+			switch tc.change {
+			case "nearer repository":
+				project = start
+				writeFile(t, filepath.Join(project, "go.mod"), "")
+				writeFile(t, filepath.Join(project, "AGENTS.md"), "x")
+			case "tool servers":
+				writeFile(t, filepath.Join(start, "mcp_servers.json"), "{}")
+			case "added server":
+				writeFile(t, filepath.Join(project, "mcp_servers.json"), `{"mcpServers":{"added":{}}}`)
+			case "skills":
+				if err := os.Mkdir(filepath.Join(project, ".claude"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "guidance":
+				writeFile(t, filepath.Join(project, "CLAUDE.md"), "x")
+			}
+
+			m = tapKey(m, tc.key)
+			wantMode(t, m, onAsk)
+			if !asksTrust(m) || len(savedTrust(t, home)) != 0 {
+				t.Fatal("the stale answer must be discarded and the new project shown")
+			}
+			if tc.change == "tool servers" && !strings.Contains(screenAt(m, 110), "tool servers") {
+				t.Fatal("the new question omits the tool servers")
+			}
+			m = tapKey(m, tc.key)
+			wantMode(t, m, tc.mode)
+			saved := savedTrust(t, home)
+			if len(saved) != 1 || asksTrust(m) {
+				t.Fatalf("expected one saved answer, got %v", saved)
+			}
+			for key, answer := range saved {
+				real, err := filepath.EvalSymlinks(project)
+				if err != nil || !strings.EqualFold(key, real) || answer["decision"] != tc.decision {
+					t.Fatalf("wrong answer for %s: %v", project, saved)
+				}
+			}
+		})
+	}
+}
+
+func TestReplacingTheLaunchFolderInvalidatesTheTrustQuestion(t *testing.T) {
+	// Windows keeps the working directory open. Inspect the launch folder
+	// without changing into it so it can be renamed on every platform.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(home, "config.json"))
+	t.Setenv("GAIA_PROJECT_ROOT", "")
+	t.Setenv("GAIA_AGENT_CHILD", "")
+	project := filepath.Join(home, "project")
+	start := filepath.Join(project, "src")
+	if err := os.MkdirAll(start, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(project, "go.mod"), "")
+	writeFile(t, filepath.Join(project, "AGENTS.md"), "x")
+	shown := preflight.ReadStartMode(start).AskTrust
+	if shown == nil {
+		t.Fatal("expected a trust question for the parent project")
+	}
+	if err := os.Rename(start, filepath.Join(project, "old-src")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(start, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, answer := range []bool{true, false} {
+		_, err := preflight.SaveProjectTrust(start, answer, shown)
+		if !errors.Is(err, preflight.ErrProjectChanged) || len(savedTrust(t, home)) != 0 {
+			t.Fatalf("answer %t must be discarded after replacement, got %v", answer, err)
+		}
+	}
+}
+
+func TestTrustKeepsAskWhenTheQuestionNoLongerApplies(t *testing.T) {
+	home, project := guided(t, "")
+	m := launched(t, fresh(false), catalog.FlagshipID)
+	if err := os.Remove(filepath.Join(project, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	m = tapKey(m, "y")
+	wantMode(t, m, onAsk)
+	if asksTrust(m) || len(savedTrust(t, home)) != 0 || !says(m, "did not save") {
+		t.Fatal("a vanished source should leave no pending or saved answer")
+	}
+}
+
+func TestAnExplicitRootMustAgreeWithTheLaunchProject(t *testing.T) {
+	for _, selected := range []string{"other", "missing", "not a folder"} {
+		t.Run(selected, func(t *testing.T) {
+			home, start := startHome(t, "")
+			other := filepath.Join(home, "other")
+			if err := os.Mkdir(other, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			trustAnswer(t, home, other, "trusted")
+			writeFile(t, filepath.Join(home, "not a folder"), "x")
+			t.Setenv("GAIA_PROJECT_ROOT", filepath.Join("..", selected))
+
+			m := launched(t, fresh(false), catalog.FlagshipID)
+			wantMode(t, m, onAsk)
+			if asksTrust(m) || !says(m, "GAIA_PROJECT_ROOT") {
+				t.Fatal("explain why project trust cannot cover this launch")
+			}
+			m = typeTrust(t, m)
+			wantMode(t, m, onAsk)
+			if saved := savedTrust(t, home); len(saved) != 1 || says(m, "[✓] Trusted") {
+				t.Fatalf("/trust must not save an answer for %s: %v", start, saved)
+			}
+		})
+	}
+}
+
+func TestTrustAcceptsEquivalentExplicitRoots(t *testing.T) {
+	home, project := guided(t, "")
+	writeFile(t, filepath.Join(project, "go.mod"), "")
+	start := filepath.Join(project, "src")
+	if err := os.Mkdir(start, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(start)
+	t.Setenv("GAIA_PROJECT_ROOT", "..")
+	m := launched(t, fresh(false), catalog.FlagshipID)
+	if !asksTrust(m) {
+		t.Fatal("no question for the enclosing project")
+	}
+	t.Setenv("GAIA_PROJECT_ROOT", "~/notes")
+	writeFile(t, filepath.Join(start, "notes.txt"), "unrelated")
+	m = tapKey(m, "y")
+	wantMode(t, m, onAcceptEdits)
+	if len(savedTrust(t, home)) != 1 {
+		t.Fatal("an equivalent path must keep the original answer")
+	}
+	t.Setenv("GAIA_PROJECT_ROOT", project)
+	wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAcceptEdits)
+}
+
+func TestAnInvalidRootWhileAnsweringCannotSaveTrust(t *testing.T) {
+	for _, key := range []string{"y", "n"} {
+		t.Run(key, func(t *testing.T) {
+			home, _ := guided(t, "")
+			m := launched(t, fresh(false), catalog.FlagshipID)
+			t.Setenv("GAIA_PROJECT_ROOT", filepath.Join(home, "gone"))
+			m = tapKey(m, key)
+			wantMode(t, m, onAsk)
+			if asksTrust(m) || len(savedTrust(t, home)) != 0 || !says(m, "GAIA_PROJECT_ROOT") {
+				t.Fatal("a missing project must not receive an answer")
+			}
+		})
+	}
+}
+
+func TestAPendingQuestionCannotOverwriteAnotherSessionsAnswer(t *testing.T) {
+	home, project := guided(t, "")
+	m := launched(t, fresh(false), catalog.FlagshipID)
+	trustAnswer(t, home, project, "declined")
+	m = tapKey(m, "y")
+	wantMode(t, m, onAsk)
+	if asksTrust(m) || !says(m, "did not save") {
+		t.Fatal("another session already answered")
+	}
+	wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAsk)
+}
+
 // A message typed before the question was read must not answer it.
 func TestOtherKeysDoNotAnswerTheTrustQuestion(t *testing.T) {
 	home, _ := guided(t, "")
@@ -360,7 +555,7 @@ func TestTheTrustQuestionNamesTheProjectsToolServers(t *testing.T) {
 			if !strings.Contains(asked, "Trust this project? It has its own "+tc.title+".") {
 				t.Errorf("wrong question:\n%s", asked)
 			}
-			const guidance = "GAIA can load project instructions when your model and settings allow it. Local models skip them by default."
+			const guidance = "GAIA can use project skills. Your model and settings determine which instructions load. Local models skip instructions by default."
 			if strings.Contains(asked, guidance) != (tc.title == "instructions for agents") {
 				t.Errorf("the question misstates when project instructions load:\n%s", asked)
 			}
