@@ -232,8 +232,11 @@ public:
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
-    /// A server can accept its default window but refuse every explicit size.
-    void setSizedLoadStatus(int status) { sizedLoadStatus_ = status; }
+    /// Choose a status from the /load payload, for example to simulate a server's window limit.
+    void setLoadResponder(std::function<int(const std::string&)> fn) {
+        std::lock_guard<std::mutex> lk(mu_);
+        loadResponder_ = std::move(fn);
+    }
 
     /// Body a refused POST /api/v1/load answers with.
     void setLoadError(const std::string& body) {
@@ -318,10 +321,14 @@ private:
 
         server_->Post("/api/v1/load", [this](const httplib::Request& req, httplib::Response& res) {
             ++loadCount_;
-            const int sized = sizedLoadStatus_.load();
-            res.status = sized && req.body.find("\"ctx_size\"") != std::string::npos ? sized : loadStatus_.load();
+            std::function<int(const std::string&)> responder;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                receivedLoadBodies_.push_back(req.body);
+                responder = loadResponder_;
+            }
+            res.status = responder ? responder(req.body) : loadStatus_.load();
             std::lock_guard<std::mutex> lk(mu_);
-            receivedLoadBodies_.push_back(req.body);
             if (res.status == 200) reportModelLoaded_ = true;
             res.set_content(res.status == 200 ? kLoadOk : loadError_, "application/json");
         });
@@ -584,7 +591,7 @@ private:
     int port_ = 0;
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
-    std::atomic<int> sizedLoadStatus_{0};
+    std::function<int(const std::string&)> loadResponder_;
     std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;

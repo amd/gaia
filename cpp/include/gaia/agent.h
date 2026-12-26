@@ -537,6 +537,9 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// Chat and tools that call the same model share a temporary window through the end of the turn.
+    void ensureTurnModelLoaded(const AgentConfig& cfg);
+
     /// The time left before this turn's time limit, if it has one.
     std::optional<std::chrono::steady_clock::duration> turnTimeLeft() const {
         if (!turnDeadline_) return std::nullopt;
@@ -1028,8 +1031,15 @@ private:
     // of them followed an HTTP 429. Reset at the start of each turn.
     int turnLlmRetries_ = 0;
     int turnRateLimited_ = 0;
-    enum class WindowRetry { None, Restore, UseServerWindow };
-    WindowRetry turnWindowRetry_ = WindowRetry::None;
+    struct WindowRetry {
+        enum Phase { None, Restore, UseServerWindow } phase = None;
+        std::string modelId;
+        int size = 0;
+
+        bool usingServerWindow(const std::string& model) const {
+            return phase == UseServerWindow && modelId == model;
+        }
+    } turnWindowRetry_;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

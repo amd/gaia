@@ -1278,6 +1278,18 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
                                           cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
 }
 
+void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
+    if (cancelRequested()) throw std::runtime_error("Cancelled before loading the model");
+    // A refused resize can leave the model unloaded and clear the client's model name.
+    if (turnWindowRetry_.usingServerWindow(cfg.modelId)) {
+        // An unsized load can reuse the saved size that just failed. Ask for the last working size
+        // only if the model is missing, without changing the server's saved options.
+        lemonade_.keepModelWindow(cfg.modelId, turnWindowRetry_.size);
+    } else {
+        lemonade_.ensureModelLoaded(cfg.modelId);
+    }
+}
+
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
                                 std::optional<bool> thinkingOverride) {
@@ -1315,15 +1327,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Re-check before every request: another client can reload the model at a smaller ctx mid-turn.
     if (!cfg.modelId.empty()) {
         try {
-            // A refused resize can leave the model unloaded and clear the client's model name.
-            if (turnWindowRetry_ == WindowRetry::UseServerWindow) {
-                lemonade_.ensureModelLoaded(cfg.modelId, 0);
-            } else {
-                lemonade_.ensureModelLoaded(cfg.modelId);
-            }
+            ensureTurnModelLoaded(cfg);
         } catch (const HttpError& e) {
-            if (turnWindowRetry_ != WindowRetry::None &&
+            if (cancelRequested()) throw;
+            if (turnWindowRetry_.phase == WindowRetry::Restore &&
                 (e.status() == 400 || e.status() == 413 || e.status() == 422 || e.status() >= 500)) {
+                if (cfg.debug) std::cerr << "[LLM] Window load failed: " << e.what() << std::endl;
                 throw WindowLoadFailed();
             }
             if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
@@ -1350,8 +1359,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body(),
                             e.certificateRejected(), e.retryAfter());
-        } catch (const std::runtime_error&) {
-            if (turnWindowRetry_ == WindowRetry::None || cancelRequested()) throw;
+        } catch (const std::runtime_error& e) {
+            if (turnWindowRetry_.phase != WindowRetry::Restore || cancelRequested()) throw;
+            if (cfg.debug) std::cerr << "[LLM] Window load failed: " << e.what() << std::endl;
             throw WindowLoadFailed();
         }
     }
@@ -1365,9 +1375,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     json requestBody;
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
-    if (turnWindowRetry_ == WindowRetry::UseServerWindow) {
+    if (turnWindowRetry_.usingServerWindow(cfg.modelId)) {
         const int size = lemonade_.modelCapacity(cfg.modelId).contextSize;
-        if (size > 0) requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, size / 2));
+        if (cancelRequested()) throw std::runtime_error("Cancelled while checking the model window");
+        const int window = size > 0 ? size : turnWindowRetry_.size;
+        requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, window / 2));
     }
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
@@ -2181,7 +2193,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         ~ChatCall() {
             agent.chatCall_ = was;
             // A resize belongs to this step. A server window accepted after a refusal lasts the turn.
-            if (agent.turnWindowRetry_ == WindowRetry::Restore) agent.turnWindowRetry_ = WindowRetry::None;
+            if (agent.turnWindowRetry_.phase == WindowRetry::Restore) agent.turnWindowRetry_ = {};
         }
     } chatCall{*this};
     int shrinkStage = 0;
@@ -2354,25 +2366,25 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             }
             withheld.clear();
             if (dynamic_cast<const WindowLoadFailed*>(&e)) {
-                if (turnWindowRetry_ != WindowRetry::Restore || !freeRoom()) throw;
+                if (turnWindowRetry_.phase != WindowRetry::Restore || !freeRoom()) throw;
                 console_->printWarning("The larger window could not be loaded. Using the model server's window.");
-                turnWindowRetry_ = WindowRetry::UseServerWindow;
+                turnWindowRetry_.phase = WindowRetry::UseServerWindow;
                 continue;
             }
             if (isContextOverflow(e)) {
                 // Skip the probe on servers where even the smallest positive window would be left alone.
-                if (turnWindowRetry_ == WindowRetry::None && !cfg.modelId.empty() && !runsOnHostedProvider(cfg) &&
+                if (turnWindowRetry_.phase == WindowRetry::None && !cfg.modelId.empty() && !runsOnHostedProvider(cfg) &&
                     lemonade_.wouldReload(1, cfg.contextSize)) {
                     const auto loaded = lemonade_.modelCapacity(cfg.modelId);
                     if (cancelRequested()) throw;
                     if (loaded.contextSize > 0 && loaded.recipe != "cloud" && loaded.recipe != "loom" &&
                         lemonade_.wouldReload(loaded.contextSize, cfg.contextSize)) {
-                        turnWindowRetry_ = WindowRetry::Restore;
+                        turnWindowRetry_ = {WindowRetry::Restore, cfg.modelId, loaded.contextSize};
                         console_->printWarning("The model's context window shrank. Retrying this step at the requested size.");
                         continue;
                     }
                 }
-                if (turnWindowRetry_ == WindowRetry::Restore) turnWindowRetry_ = WindowRetry::UseServerWindow;
+                if (turnWindowRetry_.phase == WindowRetry::Restore) turnWindowRetry_.phase = WindowRetry::UseServerWindow;
                 if (freeRoom()) continue;
                 throw std::runtime_error(
                     "The conversation no longer fits the model's context window. Start a new chat, "
@@ -4589,7 +4601,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         Agent& agent;
         ~TurnRelease() {
             agent.npuTurnLock_.reset();
-            agent.turnWindowRetry_ = WindowRetry::None;
+            agent.turnWindowRetry_ = {};
         }
     } turnRelease{*this};
     // A cancel ends a shell command a tool is running, not only the next step.
@@ -5108,7 +5120,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
         countWords(userInput) >= 4 && stageCheckFits()) {
         try {
-            if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded(cfg.modelId);
+            if (!cfg.modelId.empty()) ensureTurnModelLoaded(cfg);
             json gateReq = {
                 {"model", cfg.modelId},
                 {"stream", false},
