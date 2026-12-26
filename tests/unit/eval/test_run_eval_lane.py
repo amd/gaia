@@ -43,6 +43,17 @@ def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
     assert p["env"]["GAIA_MEMORY_DISABLED"] == "0"
 
 
+def test_only_capture_backend_enables_learning_and_requires_explicit_approvals():
+    lane = {"GAIA_AUTO_APPROVE_TOOLS": "1"}
+    capture = run_eval_lane.backend_env("gaia_skills_capture", lane)
+    assert capture["GAIA_LEARNING"] == "1"
+    assert capture["GAIA_AUTO_APPROVE_TOOLS"] == "0"
+    assert run_eval_lane.backend_env("gaia_skills_lifecycle", lane) == {
+        "GAIA_AUTO_APPROVE_TOOLS": "1"
+    }
+    assert run_eval_lane.backend_env("memory", {}) == {}
+
+
 def test_a_plain_lane_gets_no_auto_approval_and_no_memory(tmp_path):
     p = run_eval_lane.plan(["tool_selection"], tmp_path, 4200, tmp_path / "agent")
 
