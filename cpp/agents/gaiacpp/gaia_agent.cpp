@@ -1170,7 +1170,7 @@ void GaiaAgent::registerTools() {
                               "often all the request needs. Run a script after that only for what it doesn't give.";
                     }
                 }
-                if (why.empty() && docs_) {
+                if (why.empty() && docs_ && offers("query_documents")) {
                     auto mentionsFilename = [](const std::string& cmd, const std::string& name) {
                         auto isNameChar = [](unsigned char c) {
                             return std::isalnum(c) || c == '_' || c == '-' || c == '.';
@@ -1696,7 +1696,19 @@ bool GaiaAgent::hasMailTool() const {
     return false;
 }
 
-bool GaiaAgent::hasBrowserPane() const { return tools().hasTool("browser_open") && tools().isEnabled("browser_open"); }
+bool GaiaAgent::hasBrowserPane() const { return offers("browser_open"); }
+
+bool GaiaAgent::hasFullBrowserPane() const {
+    return hasBrowserPane() && offers("browser_snapshot") && offers("browser_click") && offers("browser_type") &&
+           offers("browser_scroll") && offers("browser_batch") && offers("browser_find") && offers("browser_back") &&
+           offers("browser_tabs") && offers("browser_browse") && offers("browser_wait_for_login");
+}
+
+namespace {
+constexpr const char* kRestrictedBrowserRule =
+    "Use only the available GAIA Browser tools. If the task needs an unavailable action, tell the user. "
+    "Never invent credentials, ask for passwords in chat, or use the shell or external tools to open a browser.";
+}  // namespace
 
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
@@ -1749,7 +1761,8 @@ std::string GaiaAgent::shortSystemPrompt() const {
     }
     if (offers("remember") && !tools().isListed("remember")) {
         out += "- Asked to remember something for later chats, run remember through call_tool, with arguments {\"fact\": "
-               "\"...\"}; recall, with {\"query\": \"...\"}, looks up what was remembered.\n";
+               "\"...\"}";
+        out += offers("recall") ? "; recall, with {\"query\": \"...\"}, looks up what was remembered.\n" : ".\n";
     }
     if (cfg.timeLimitSec > 0) {
         out += "- This task must be finished within " + std::to_string(cfg.timeLimitSec) + " seconds.\n";
@@ -1765,6 +1778,13 @@ std::string GaiaAgent::getSystemPrompt() const {
     const bool shell = offers("bash_execute");
     const bool reads = shell || offers("file_read") || offers("file_search");
     const bool writes = shell || offers("file_write") || offers("file_edit");
+    std::vector<std::string> automationTools;
+    if (offers("create_automation")) {
+        for (const char* name : {"create_automation", "list_automations", "edit_automation", "pause_automation",
+                                 "resume_automation", "remove_automation"}) {
+            if (offers(name)) automationTools.emplace_back(name);
+        }
+    }
     // Step 3 names the document tools only while they exist; compact models get no env_inspect.
     const std::string checkLibs = !offers("env_inspect")
         ? R"(Check what is installed first (`python -c "import pandas"` with the Python command named under Environment); if a library is missing, say so and use another route rather than guessing.
@@ -1920,15 +1940,15 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                                 : unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
                                      tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
                                      hasMailTool(), hasBrowserPane())) +
-           (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
+           (!automationTools.empty()
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
                       "\"remind me at 5pm to call Sam\") or to schedule recurring summaries, alerts, or triggers, "
-                      "use create_automation, list_automations, edit_automation, pause_automation, resume_automation, "
-                      "and remove_automation rather than memory. For one-time reminders with fixed text, pass name, "
+                      "use " + listed(automationTools) +
+                      " rather than memory. For one-time reminders with fixed text, pass name, "
                       "at, and say. They arrive in the GAIA desktop app; say so in the words create_automation returns.")
                 : std::string()) +
-           (tools().hasTool("browser_open") && tools().isEnabled("browser_open")
+           (hasFullBrowserPane()
                 ? std::string(
                       "\n\n## GAIA Browser\nYou have a built-in side browser pane in GAIA desktop ("
                       "browser_open, browser_snapshot, browser_click, browser_type, browser_scroll, "
@@ -1957,8 +1977,8 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "updates, or apologies into chat. Never mention internal tool names, element "
                       "refs, or snapshots to the user; reply only once the task is complete or you "
                       "need their input. For GAIA Browser tasks, use these built-in browser_* tools — never "
-                      "run bash_execute to open a browser or use external MCP browser or GUI-control tools.")
-                : std::string()) +
+                      "run the shell to open a browser or use external MCP browser or GUI-control tools.")
+                : hasBrowserPane() ? std::string("\n\n## GAIA Browser\n") + kRestrictedBrowserRule : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt(offers("load_skill")) : std::string()) +
@@ -2378,13 +2398,13 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 turnBrowserBrief_ =
                     "GAIA Browser command: The user invoked /gaia-browser, but this chat has no GAIA Browser pane "
                     "(it runs only in a chat in the GAIA desktop app). Tell the user that, and that they can open "
-                    "this chat in the GAIA desktop app to use it. Never use bash_execute to launch an external browser.";
+                    "this chat in the GAIA desktop app to use it. Never use the shell to launch an external browser.";
                 const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
                 *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
                 return;
             }
-            turnBrowserBrief_ =
-                "GAIA Browser command: The user explicitly invoked /gaia-browser to use GAIA's built-in side browser pane. "
+            turnBrowserBrief_ = hasFullBrowserPane()
+                ? "GAIA Browser command: The user explicitly invoked /gaia-browser to use GAIA's built-in side browser pane. "
                 "When the user asks to research, investigate, check sentiment, search, compare, or read multiple "
                 "posts/threads/pages on a website, call browser_browse (with start_url and a clear goal) so GAIA "
                 "actively drives the browser (clicks into pages, scrolls, navigates back, and collects verified links). "
@@ -2397,8 +2417,9 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 "browser_back, and browser_tabs. When taking multiple browser steps or adapting after a page "
                 "update, call the next browser tool directly without mid-task narration or apologies, and "
                 "never mention internal tool names, element refs, or snapshots to the user. For GAIA Browser "
-                "tasks, use these built-in browser_* tools — never use bash_execute to launch an external browser "
-                "or call external MCP browser or GUI-control tools.";
+                "tasks, use these built-in browser_* tools — never use the shell to launch an external browser "
+                "or call external MCP browser or GUI-control tools."
+                : kRestrictedBrowserRule;
             const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
             *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
             return;
@@ -2894,11 +2915,13 @@ std::string GaiaAgent::systemContext() const {
                 << " (put temporary files here; the shared system temp folder stays closed to file tools).\n";
         }
     }
-    if (docs_) {
+    if (docs_ && offers("query_documents")) {
         const auto indexed = docs_->files();
         if (!indexed.empty()) {
             constexpr size_t kMaxListedDocs = 20;
-            out << "- Indexed documents (already indexed; use query_documents to answer questions about them, not bash_execute):";
+            out << "- Indexed documents (already indexed; use query_documents to answer questions about them";
+            if (offers("bash_execute")) out << ", not bash_execute";
+            out << "):";
             size_t shown = 0;
             for (const auto& [path, chunks] : indexed) {
                 if (shown >= kMaxListedDocs) break;
@@ -2911,16 +2934,16 @@ std::string GaiaAgent::systemContext() const {
             }
             out << ".\n";
         }
-        // The Agent UI never sends the library's names here: a chat must not see another chat's files.
-        if (appSurface_ == "agent_ui") {
-            out << "- The user's Document library is a list in the app, not a folder: no file or shell tool can "
-                   "list or search it, and an empty folder says nothing about it. This chat reads only the "
-                   "documents attached to it; the library may hold others that you can't see. If the user asks "
-                   "about a document in their library or one that isn't attached, tell them it isn't attached to "
-                   "this chat and that they can attach it from Documents in the sidebar, or with Ask about your "
-                   "documents in a new chat. Don't search the disk or ask for another folder to find it, unless "
-                   "they give its path.\n";
-        }
+    }
+    // The Agent UI never sends the library's names here: a chat must not see another chat's files.
+    if (docs_ && appSurface_ == "agent_ui") {
+        out << "- The user's Document library is a list in the app, not a folder: no file or shell tool can "
+               "list or search it, and an empty folder says nothing about it. This chat reads only the "
+               "documents attached to it; the library may hold others that you can't see. If the user asks "
+               "about a document in their library or one that isn't attached, tell them it isn't attached to "
+               "this chat and that they can attach it from Documents in the sidebar, or with Ask about your "
+               "documents in a new chat. Don't search the disk or ask for another folder to find it, unless "
+               "they give its path.\n";
     }
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);

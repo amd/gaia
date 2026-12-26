@@ -891,6 +891,38 @@ TEST(GaiaAgentTest, ThePromptLeavesOutRulesForToolsThatAreOff) {
     }
 }
 
+TEST(GaiaAgentTest, RestrictedToolGroupsDoNotAdvertiseDisabledActions) {
+    const std::string reminder = promptFor({"create_automation", "pause_automation"}, "full").system;
+    EXPECT_NE(reminder.find("create_automation"), std::string::npos);
+    EXPECT_NE(reminder.find("pause_automation"), std::string::npos);
+    for (const char* absent : {"list_automations", "edit_automation", "resume_automation", "remove_automation"}) {
+        EXPECT_EQ(reminder.find(absent), std::string::npos) << absent;
+    }
+
+    Workdir w;
+    testsupport::EnvGuard discovery("GAIA_BROWSER_PANE_DISCOVERY");
+    const fs::path file = w.path / "pane.json";
+    std::ofstream(file) << "{}";
+    testsupport::setEnv("GAIA_BROWSER_PANE_DISCOVERY", file.u8string());
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.allowedTools = {"browser_open"};
+    cfg.promptSize = "full";
+    auto options = optionsFor(w);
+    options.sessionId = "restricted-pane";
+    GaiaAgent agent(cfg, options);
+    agent.applyLaunchConfig();
+    agent.processQuery("/gaia-browser open the pane");
+    const json body = json::parse(mock.receivedBodies().at(0));
+    const std::string messages = body["messages"].dump();
+    EXPECT_NE(messages.find("GAIA Browser tools"), std::string::npos);
+    EXPECT_NE(messages.find("passwords in chat"), std::string::npos);
+    for (const char* absent : {"browser_browse", "browser_wait_for_login", "browser_click", "bash_execute"}) {
+        EXPECT_EQ(messages.find(absent), std::string::npos) << absent;
+    }
+}
+
 TEST(GaiaAgentTest, ThePromptRespectsIndividualDocumentWebAndPlanSwitches) {
     for (const char* size : {"short", "full"}) {
         SCOPED_TRACE(size);
@@ -6052,6 +6084,64 @@ TEST(GaiaAgentTest, PromptListsIndexedDocumentsAndPrefersQueryDocuments) {
     const std::string after = json::parse(mock.receivedBodies()[1])["messages"][0]["content"];
     EXPECT_NE(after.find("Indexed documents"), std::string::npos) << after;
     EXPECT_NE(after.find("quarterly_report.txt"), std::string::npos) << after;
+}
+
+TEST(GaiaAgentTest, ThePromptNamesOnlyEnabledToolsAfterIndexing) {
+    Workdir w;
+    const fs::path doc = fs::path(GAIA_REPO_FIXTURES_DIR) / "gaia" / "tiers_documents" / "orion_onboarding.docx";
+    const fs::path copy = w.path / "report.docx";
+    fs::copy_file(doc, copy);
+    for (const char* size : {"short", "full"}) {
+        SCOPED_TRACE(size);
+        for (bool canQuery : {false, true}) {
+            bench::MockLlmServer mock;
+            mock.pushResponse(answer("Hi."));
+            AgentConfig cfg = cfgFor(mock);
+            cfg.promptSize = size;
+            cfg.allowedTools = canQuery ? std::vector<std::string>{"query_documents"}
+                                        : std::vector<std::string>{"index_document", "bash_execute"};
+            GaiaAgent agent(cfg, optionsFor(w));
+            agent.applyLaunchConfig();
+            ASSERT_NE(agent.documents(), nullptr);
+            ASSERT_GT(agent.documents()->indexFile(copy.string()), 0u);
+            agent.rebuildSystemPrompt();
+            agent.processQuery("Hello");
+            const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+            EXPECT_EQ(prompt.find("report.docx") != std::string::npos, canQuery);
+            EXPECT_EQ(prompt.find("query_documents") != std::string::npos, canQuery);
+            if (canQuery) {
+                EXPECT_EQ(prompt.find("bash_execute"), std::string::npos);
+                continue;
+            }
+
+            // Without a query tool, the first request goes to the user for approval.
+            int asked = 0;
+            agent.toolRegistry().setConfirmCallback([&asked](const std::string&, const json&) {
+                ++asked;
+                return ToolConfirmResult::DENY;
+            });
+            const json cmd = {{"command", "python3 -c \"print('report.docx')\""}};
+            const json denied = agent.toolRegistry().executeTool("bash_execute", cmd);
+            EXPECT_EQ(asked, 1) << denied.dump();
+            EXPECT_EQ(denied.dump().find("query_documents"), std::string::npos);
+        }
+    }
+}
+
+TEST(GaiaAgentTest, TheShortPromptDoesNotSuggestAWithheldRecallTool) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hi."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.promptSize = "short";
+    cfg.featureTier = "full";
+    cfg.disallowedTools = {"recall"};
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.applyLaunchConfig();
+    agent.processQuery("Hello");
+    const std::string prompt = json::parse(mock.receivedBodies().at(0))["messages"][0]["content"];
+    EXPECT_NE(prompt.find("run remember through call_tool"), std::string::npos);
+    EXPECT_EQ(prompt.find("recall, with"), std::string::npos);
 }
 
 TEST(GaiaAgentTest, ShellAttemptOnIndexedPdfRedirectsToQueryDocumentsBeforeAsking) {

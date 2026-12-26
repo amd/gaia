@@ -677,6 +677,7 @@ private:
     bool hasMailTool() const;
     /// Whether the browser pane's tools are on, as in a desktop chat.
     bool hasBrowserPane() const;
+    bool hasFullBrowserPane() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
