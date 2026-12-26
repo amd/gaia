@@ -216,7 +216,10 @@ apply by searching and opening the code. "Probably fine" is not an answer.
 1. **Where else does this rule live?** gaiacpp (`cpp/`), gaiapy (`src/gaia/`, `hub/agents/gaia/`),
    the Agent UI, the TUI and the command line often each have their own copy. Look too for other
    callers, hard-coded lists that must gain or lose an entry, and the streaming, background and
-   relayed versions of the same flow.
+   relayed versions of the same flow. For a shared format, use the same small fixture
+   through each supported reader. Compare the actual values and their order. A successful
+   import can still drop a field, a formula or a whole paragraph. Check that the result
+   reaches the consumer, for example by searching for a value unique to the fixture.
 2. **What else does the new condition catch?** A fix is often wider than its bug. Take each new
    threshold, timeout, flag, switch or early return, and name a normal case it now also hits.
 3. **Does it hold in every state?** A cloud model and a local one, a model already loaded, the

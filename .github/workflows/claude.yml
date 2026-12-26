@@ -204,7 +204,7 @@ jobs:
       # See file header for the security trade-off.
       allowed_non_write_users: "*"
       # Safe only because this job is contents: read.
-      allow_fork_prs: "true"
+      allow_fork_prs: true
       # Run the gaia-testing skill to produce real-world evidence before the review.
       # Gated inside claude-run.yml to same-repo PRs touching a testable surface — never fork code.
       generate_evidence: true
@@ -722,7 +722,7 @@ jobs:
       # Re-review fork-PR pushes too; same trade-off as pr-review (see file header).
       allowed_non_write_users: "*"
       # Safe only because this job is contents: read.
-      allow_fork_prs: "true"
+      allow_fork_prs: true
       # Claude writes the re-review here; claude-run.yml posts it. require_comment stays false —
       # REVIEW.md makes silence right when nothing new is wrong, so no file means no comment.
       # Silence after a Request changes keeps the block (util/check_review_verdict.py).
@@ -1108,7 +1108,7 @@ jobs:
       # @claude. See file header for the security trade-off.
       allowed_non_write_users: "*"
       # @claude on a fork PR's conversation; safe only because this job is contents: read.
-      allow_fork_prs: "true"
+      allow_fork_prs: true
       comment_file: /tmp/reply.md
       # conversation-gate reads this marker to tell Claude's replies from other bot comments.
       comment_marker: "<!-- gaia-claude-reply -->"
@@ -1226,11 +1226,12 @@ jobs:
             ### For Bugs
             - If the issue cites CI runs or logs, read them before naming a cause, per the
               skill's "Before you reply". A cause read only from code is "unconfirmed".
-            - Search src/gaia/ for related code
-            - Check tests/ for related test cases
+            - Trace the reported client to its implementation. Check cpp/ and cpp/tests/
+              for gaiacpp and src/gaia/, hub/agents/ and tests/ for Python as applicable.
             - Check open and merged PRs for the same defect with gh pr list --state all.
-              Verify the change against the report. Lead with the PR link and whether the
-              fix is proposed or merged. Name a released version only if verified.
+              Verify that the PR covers the reported client. Lead with its link and
+              distinguish proposed, merged and released. If another client still fails,
+              say which one. Name a released version only if verified.
               If a duplicate has the answer, link it. Never ask for known details.
             - If you cannot identify the defect, ask only for the missing information
               needed to reproduce it. Do not speculate or request a checklist.
@@ -1692,7 +1693,14 @@ jobs:
                hypothesis. An earlier comment's cause is a guess until the logs show it; when
                they disagree, follow the logs (#6579: the reply blamed the install path, and the
                cited run's log showed the quit question holding SIGTERM).
-            4. Search the codebase for the relevant code (Grep, Glob, Read).
+            4. Trace the report from its entry point to the code that runs (Grep, Glob, Read).
+               Check for parallel implementations in cpp/, src/gaia/ and hub/agents/.
+               Compare the same input wherever the reported feature is supported. A test
+               for one reader cannot establish that another reader recovers the same data.
+               Check an ordinary input alongside the failure. Include the affected clients
+               in the regression tests or name the checks still needed in the test plan.
+               Since a merged fix closes the issue, do not publish a known partial fix as
+               a complete one. State any remaining gap in the outcome.
             5. Decide: is this a good candidate for an auto-fix PR (locatable root cause,
                targeted low-risk change)?
 

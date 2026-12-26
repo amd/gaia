@@ -488,6 +488,22 @@ def test_bug_classes_reach_the_reviewer_from_the_base_branch():
     assert "Known bug classes" in (ROOT / "REVIEW.md").read_text("utf-8")
 
 
+def test_issue_and_fix_prompts_check_the_client_that_actually_runs():
+    jobs = yaml.safe_load((WORKFLOWS / "claude.yml").read_text("utf-8"))["jobs"]
+    reply = jobs["issue-handler"]["with"]["prompt"]
+    assert "PR covers the reported client" in reply
+    assert "proposed, merged and released" in reply
+    fix = next(
+        step["with"]["prompt"]
+        for step in jobs["auto-fix"]["steps"]
+        if "prompt" in step.get("with", {})
+    )
+    for prompt in (reply, fix):
+        assert "cpp/" in prompt and "src/gaia/" in prompt
+    assert "Compare the same input" in fix
+    assert "ordinary input alongside the failure" in fix
+
+
 def test_added_lines_reads_a_zero_context_diff(lines):
     diff = (
         "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"

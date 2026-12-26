@@ -85,8 +85,8 @@ on:
       allow_fork_prs:
         description: "'true' to run on pull requests from forks. The action skips them by default since v1.0.290. Pass it only from jobs whose permissions are contents: read, so Claude can't push a branch built from fork commits."
         required: false
-        type: string
-        default: "false"
+        type: boolean
+        default: false
       generate_evidence:
         description: "true to run the gaia-testing skill and write evidence-bundle.md before the Claude call, for the reviewer to fold in. Gated in-step to SAME-REPO PRs touching a testable surface — it never runs on fork code (fork execution with secrets is the boundary this repo forbids)."
         required: false
