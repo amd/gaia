@@ -5397,8 +5397,12 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
-     "Before the agent runs a shell command or Python, or writes a file, it asks. The\n"
-         "prompt shows the command once, labelled by what it does:\n"
+     "In `accept edits`, GAIA can save ordinary files in your starting folder without\n"
+         "asking. It still asks about shell commands, Python and protected files. Switch to\n"
+         "`ask` with `Shift+Tab` to review each write. See Permission modes\n"
+         "for when a session starts in `ask`.\n"
+         "\n"
+         "The prompt shows the command once, labelled by what it does:\n"
          "\n"
          "```\n"
          " RUNS CODE  Run this command\?\n"

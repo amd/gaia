@@ -11,6 +11,7 @@
     {"id": "guidance_without_a_repository", "tree": ["plain/CLAUDE.md"], "start": "plain", "saved": "plain", "asks": true},
     {"id": "below_guidance_without_a_repository", "tree": ["plain/CLAUDE.md", "plain/sub/"], "start": "plain/sub", "saved": "plain/sub", "asks": false},
     {"id": "worktree", "tree": ["tree/.git"], "start": "tree", "saved": "tree", "asks": true},
+    {"id": "below_a_worktree_without_a_manifest", "tree": ["tree/.git", "tree/src/lib/"], "start": "tree/src/lib", "saved": "tree/src/lib", "asks": true},
     {"id": "worktree_with_a_manifest", "tree": ["tree/.git", "tree/go.mod", "tree/cmd/"], "start": "tree/cmd", "saved": "tree", "asks": true},
     {"id": "manifest_that_is_a_folder", "tree": ["odd/Makefile/"], "start": "odd", "saved": "odd", "asks": false}
   ]

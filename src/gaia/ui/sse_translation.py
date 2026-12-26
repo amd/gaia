@@ -896,7 +896,9 @@ def _project_trust_question(args: Dict[str, Any]) -> str:
     return (
         f"Trust {visible_strict(args['folder'])}? GAIA would put {shown} in the model's prompt "
         "as that project's instructions, now and every time you work in this "
-        "folder. They come from the folder, not from you."
+        "folder. The project provides these instructions. Trusting it also lets "
+        "new terminal sessions save ordinary files here without asking unless "
+        "you turn on Ask mode."
     )
 
 

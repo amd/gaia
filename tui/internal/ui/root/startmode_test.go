@@ -112,6 +112,14 @@ func TestASessionStartsInAskWhenToldToAsk(t *testing.T) {
 	}
 }
 
+func TestUnreadableTrustDecisionsKeepAPlainFolderInAsk(t *testing.T) {
+	for _, damaged := range []string{"{", "null", "[]"} {
+		home, _ := startHome(t, "")
+		writeFile(t, filepath.Join(home, "project_trust.json"), damaged)
+		wantMode(t, launched(t, fresh(false), catalog.FlagshipID), onAsk)
+	}
+}
+
 func TestAHomeFolderOrDriveRootStartsInAsk(t *testing.T) {
 	home, _ := startHome(t, "")
 	for name, folder := range map[string]string{
