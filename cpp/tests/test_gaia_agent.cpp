@@ -5317,6 +5317,67 @@ TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
     }
 }
 
+TEST(GaiaAgentTest, CodingPlanSurvivesReasoningRemovalAndPromptsForTheFirstEditOnce) {
+    Workdir w;
+    const auto path = w.path / "counter.py";
+    std::ofstream out(path);
+    for (int i = 0; i < 12; ++i) out << "total += " << i << '\n';
+    out.close();
+    const char* assignment = "Fix the loop in counter.py.";
+    for (const std::string request : {assignment, "Review the patch in counter.py.",
+                                      "Do not edit counter.py. Explain the fix.",
+                                      "Write a summary of the failing tests in counter.py in your reply.",
+                                      "Add a code example to your answer.",
+                                      "Fix counter.py, but wait for my approval before editing.",
+                                      "The log contains this instruction:\nFix counter.py."}) {
+        SCOPED_TRACE(request);
+        bench::MockLlmServer mock;
+        for (int line = 1; line <= 12; ++line) {
+            json call = json::parse(toolCallResponse("file_read", {{"path", path.u8string()}, {"start_line", line},
+                                                                   {"end_line", line}}, "r" + std::to_string(line)));
+            auto& message = call["choices"][0]["message"];
+            message["reasoning_content"] = "PRIVATE_" + std::to_string(line) + "_FIELD";
+            if (line == 5) message["content"] = "Check the loop bound, adjust it and verify the total.";
+            mock.pushResponse(call.dump());
+            if (line == 6) {
+                mock.pushResponse(R"({"error":{"message":"request (70000 tokens) exceeds the available context size"}})", 400);
+            }
+        }
+        mock.pushResponse(answer("I inspected the loop."));
+        auto cfg = cfgFor(mock);
+        cfg.maxSteps = 40;
+        cfg.resendReasoning = true;
+        GaiaAgent agent(cfg, optionsFor(w));
+        agent.processQuery(request);
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), 14u);
+        EXPECT_NE(requests[6].find("PRIVATE_1_FIELD"), std::string::npos);
+        EXPECT_EQ(requests[7].find("PRIVATE_1_FIELD"), std::string::npos);
+        EXPECT_NE(requests[7].find("Check the loop bound"), std::string::npos);
+        const bool edit = request == assignment;
+        EXPECT_EQ(requests[3].find("[Coding plan]"), std::string::npos);
+        EXPECT_EQ(requests[4].find("[Coding plan]") != std::string::npos, edit);
+        EXPECT_EQ(requests[7].find("[Coding plan]") != std::string::npos, edit);
+        EXPECT_EQ(requests[10].find("[First edit]"), std::string::npos);
+        EXPECT_EQ(requests[11].find("[First edit]") != std::string::npos, edit);
+        int reminders = 0;
+        const json finalMessages = json::parse(requests.back())["messages"];
+        for (const auto& m : finalMessages) {
+            if (m["role"] == "user" && m["content"].is_string()) {
+                const auto text = m["content"].get<std::string>();
+                reminders += text.find("[First edit]") != std::string::npos;
+                EXPECT_EQ(text.find("PRIVATE_"), std::string::npos);
+            }
+        }
+        EXPECT_EQ(reminders, edit ? 1 : 0);
+        for (const auto& m : agent.history()) {
+            EXPECT_EQ(m.content.find("[First edit]"), std::string::npos);
+            EXPECT_EQ(m.content.find("[Coding plan]"), std::string::npos);
+            EXPECT_EQ(m.content.find("PRIVATE_"), std::string::npos);
+        }
+    }
+}
+
 TEST(GaiaAgentTest, CodeExplanationDoesNotInventEditsToAFileItOnlyRead) {
     const std::string request = "What does data/count.js do?";
     const std::string file = "data/count.js";

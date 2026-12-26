@@ -49,9 +49,13 @@ A **turn** is one request and everything done to answer it; a **step** is one mo
 1. **Start.** `processQuery()` refuses empty input and a second turn on the same agent, clears the last Stop, takes a snapshot of the settings, resets the run budget, and decides once whether tools go to the model natively or as text.
 2. **Each step.** Check whether to stop. Add any follow-up the user typed and any event a host posted. Rebuild the system prompt. Add a notice when steps run low. Call the model, retrying a failure that may pass.
 3. **The reply** is tool calls or text. All of a reply's tool calls (at most 24) are decoded before any runs.
-4. **Loop guard.** The agent refuses the fourth identical call in a row or the fourth repetition of a cycle of two or three calls (or a whole batch of up to 16). A second trip ends the turn with `stop_reason: "loop"`. For reads such as `file_read`, a search or a read-only shell command, the agent refuses the second identical call and stops on the third if no intervening call could have changed the result. A `file_read` or `read_tool_output` result cleared from context can be read once more. Another attempt after a second eviction ends the turn.
+4. **Loop guard.** The agent refuses the fourth identical call in a row or the fourth repetition of a cycle of two or three calls (or a whole batch of up to 16). A second trip ends the turn with `stop_reason: "loop"`. For an unchanged read such as `file_read`, a search or a read-only shell command, the agent refuses the second identical call and stops on the third. A cleared file, output page or repeatable shell read can be retrieved once more. Another attempt after a second eviction ends the turn.
 5. **Each tool call** goes through the [registry's checks](#tools-and-approvals), runs, and has secrets masked from its result before the model, the console or a log sees it.
 6. **The end.** Plain text is the answer. At the step limit, one call with tools switched off asks the model to sum up. The conversation is fitted to the window and the result returned with its [status and `stop_reason`](/spec/gaiacpp-wire-protocol#how-a-turn-ends).
+
+Within a turn, `VisibleFileReads` compares complete results by resolved file, modification time, size, line number and text. Only unchanged lines still in the prompt are omitted. If eviction clears the first copy, the earliest remaining result shows those lines in the next request, including an overflow retry. The check covers `file_read`, `cat`, `head -n`, `tail -n +N`, `sed -n A,Bp`, bounded `awk` reads and `grep -n "" FILE | sed -n A,Bp`. It runs after approval and execution. Paging and saved history retain the original result.
+
+On long code changes, a short plan stays in ordinary message text when old reasoning is dropped. A single reminder after ten read-only steps prompts the model to start editing within the user's instructions. Neither note is saved for the next turn.
 
 **What can go wrong, and what happens:**
 

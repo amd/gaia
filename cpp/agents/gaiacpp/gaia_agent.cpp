@@ -7568,6 +7568,16 @@ bool onlyShowsText(const std::string& command) {
 }
 
 #define GAIA_SOURCE_EXT R"(\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift))"
+
+// An edit prompt needs a target in the assignment itself. A file the model
+// decided to inspect is not permission to change it.
+bool namesCodeTarget(const std::string& text) {
+    static const std::regex target(
+        R"([\w-])" GAIA_SOURCE_EXT R"(\b(?!\.\w)|\b(?:(?:source|code|test) files?|source code|codebase|repo(?:sitory)?)\b)",
+        std::regex::icase);
+    return std::regex_search(text, target);
+}
+
 // A copy or move onto a source file, or a recursive copy into a folder. A backup (`*.bak`,
 // `x_backup.py`, a `backup/` folder) or a copy into a temp folder leaves the code as it was.
 bool copiesOverCode(const std::string& segment) {
@@ -10186,6 +10196,28 @@ bool GaiaAgent::turnMayHaveChangedFiles() const {
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
     return mayChangeFiles(seen);
+}
+
+bool GaiaAgent::wantsCodeEdit() const {
+    const auto& request = turnRequest();
+    if (request.empty() || !featureAvailable("file_edit") ||
+        asksForNoAction(request) || task_checks::reviewOnly(request) || task_checks::explanationOnly(request)) {
+        return false;
+    }
+    // Require a direct opening instruction. Later lines may be quoted code, logs or
+    // examples, and a change suggested for a reply or awaiting consent must wait.
+    static const std::regex assignment(
+        R"(^[ \t]{0,16}(?:(?:can|could|would) you )?(?:please )?)"
+        R"((?:fix|correct|repair|patch|change|update|modify|edit|rewrite|rename|refactor|resolve|implement|add|write)\s)",
+        std::regex::icase);
+    static const std::regex limited(
+        R"(\b(?:read[ -]only|no (?:edits?|changes?|writes?)|plan|review|summary|example|snippet|pseudocode|)"
+        R"(explanation|suggestion|proposal|reply|answer|response|chat|wait|until|unless|approval|approve\w*|)"
+        R"(permission|confirm\w*|ask (?:me|first)|before (?:edit|chang|modif|writ)\w*|)"
+        R"((?:do not|don(?:'|\xE2\x80\x99)?t|never|without|avoid)\s+(?:making\s+)?(?:edit|chang|modif|patch|writ|touch|fix)\w*)\b)",
+        std::regex::icase);
+    return std::regex_search(request, assignment) && !std::regex_search(request, limited) &&
+           (namesCodeTarget(request) || task_checks::asksForTestRepair(request));
 }
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {

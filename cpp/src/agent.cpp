@@ -19,6 +19,7 @@
 #include "gaia/security.h"
 #include "gaia/tool_draft.h"
 #include "gaia/tool_result_summary.h"
+#include "coding_progress.h"
 #include "document_sources.h"
 #include "gaia/utf8.h"
 #include "path_utils.h"
@@ -27,6 +28,7 @@
 #include "sha256.h"
 #include "text_util.h"
 #include "think_tags.h"
+#include "visible_file_reads.h"
 
 #include <algorithm>
 #include <cctype>
@@ -2243,7 +2245,8 @@ std::string stripToolCallMarkup(const std::string& text) {
 
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          std::map<std::string, std::string>& originals,
-                                         const std::string& sysPrompt, const AgentConfig& cfg,
+                                         detail::VisibleFileReads& fileReads, const std::string& sysPrompt,
+                                         const AgentConfig& cfg,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     struct ChatCall {
@@ -2270,7 +2273,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         while (shrinkStage < (trimReplies ? 6 : 5)) {
             const int stage = shrinkStage++;
             const size_t freed = stage < 2   ? dropOldReasoning(messages, stage == 0 ? 1 : 0)
-                                 : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage), originals)
+                                 : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage),
+                                                                   originals, fileReads)
                                              : trimLongReplies(messages);
             if (freed == 0) continue;
             console_->printWarning(stage < 2 ? "Context window full; dropped the reasoning sent back with "
@@ -3104,19 +3108,20 @@ std::string pathArgument(const json& args) {
 }
 }  // namespace
 
-void Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
-    if (callId.empty()) return;
+std::filesystem::path Agent::stampFileSource(const json& toolArgs, const std::string& callId) {
     const std::string path = paths::expandUser(pathArgument(toolArgs));
-    if (path.empty()) return;
+    if (path.empty()) return {};
     std::error_code ec;
-    const auto p = std::filesystem::u8path(path);
-    if (!std::filesystem::is_regular_file(p, ec) || ec) return;
-    FileStamp stamp{path, std::filesystem::last_write_time(p, ec), 0};
-    if (ec) return;
+    const auto p = std::filesystem::absolute(std::filesystem::u8path(path), ec);
+    if (ec || !std::filesystem::is_regular_file(p, ec)) return {};
+    if (callId.empty()) return p;
+    FileStamp stamp{p.u8string(), std::filesystem::last_write_time(p, ec), 0};
+    if (ec) return {};
     stamp.size = std::filesystem::file_size(p, ec);
-    if (ec) return;
+    if (ec) return {};
     std::lock_guard<std::mutex> lock(toolOutputsMutex_);
     callStamps_[callId] = stamp;
+    return p;
 }
 
 void Agent::rememberOutputSource(int id, const std::string& callId) {
@@ -3140,7 +3145,7 @@ std::string Agent::staleOutputReason(int id) const {
 }
 
 size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRecent,
-                                  std::map<std::string, std::string>& originals) {
+                                  std::map<std::string, std::string>& originals, detail::VisibleFileReads& fileReads) {
     std::vector<size_t> toolIdx;
     for (size_t i = 0; i < messages.size(); ++i) {
         if (messages[i].role == MessageRole::TOOL && messages[i].content.size() > 400 &&
@@ -3149,20 +3154,21 @@ size_t Agent::elideOldToolOutputs(std::vector<Message>& messages, size_t keepRec
         }
     }
     if (toolIdx.size() <= keepRecent) return 0;
-    size_t freed = 0;
-    for (size_t k = 0; k + keepRecent < toolIdx.size(); ++k) {
-        Message& m = messages[toolIdx[k]];
+    toolIdx.resize(toolIdx.size() - keepRecent);
+    long long freed = -fileReads.beforeEviction(messages, toolIdx).bytes;
+    for (const auto index : toolIdx) {
+        Message& m = messages[index];
         const auto files = document_sources::fromText(m.name.value_or(""), m.content);
         const int id = storeToolOutput(m.content, files);
         const std::string stub = "[earlier output of " + m.name.value_or("tool") + " (" +
                                  std::to_string(m.content.size()) +
                                  " chars) removed to fit the context window; read_tool_output "
                                  "output_id=" + std::to_string(id) + " returns it]" + document_sources::trailer(files);
-        freed += m.content.size() - std::min(m.content.size(), stub.size());
+        freed += static_cast<long long>(m.content.size()) - static_cast<long long>(stub.size());
         originals[stub] = std::move(m.content);
         m.content = stub;
     }
-    return freed;
+    return freed > 0 ? static_cast<size_t>(freed) : 0;
 }
 
 long Agent::evictToolOutputs(std::vector<Message>& messages, const std::vector<size_t>& indices,
@@ -3533,6 +3539,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     }
     const json& toolArgs = deepArgs ? rawToolArgs : limited;
     const json& recordedArgs = unwrapped ? limited["arguments"] : toolArgs;
+    std::filesystem::path readPath;
 
     auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     double wall = 0.0;
@@ -3555,7 +3562,13 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             const std::string shownAs = tools_.resolveName(toolName);
             LiveCommandOutput live(console(), shownAs.empty() ? toolName : shownAs);
             CommandOutputScope showOutput([&live](const std::string& piece) { live.take(piece); });
-            return tools_.executeTool(toolName, toolArgs);
+            auto output = tools_.executeTool(toolName, toolArgs);
+            // The host can switch to another chat's folder as soon as run() returns.
+            if (recordedName == "file_read" || !callId.empty()) {
+                auto path = stampFileSource(recordedArgs, callId);
+                if (recordedName == "file_read") readPath = std::move(path);
+            }
+            return output;
         };
         result = toolRunner_ ? toolRunner_(tool, run) : run();
     } catch (const std::exception& e) {
@@ -3570,7 +3583,6 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(recordedName, std::move(result));
     onToolResult(recordedName, recordedArgs, result);
-    stampFileSource(recordedArgs, callId);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     // A long result keeps its head and its tail: a test runner's summary is at the end.
@@ -3598,7 +3610,8 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                               !failure.has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall),
                               executed, failure.value_or(""),
-                              failure ? "" : shellCommandFailure(recordedName, result).value_or("")});
+                              failure ? "" : shellCommandFailure(recordedName, result).value_or(""),
+                              std::move(readPath)});
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
@@ -4809,10 +4822,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Build conversation
     std::vector<Message> messages;
+    detail::VisibleFileReads fileReads;
+    detail::CodingProgress coding;
+    if (!cfg.stepBudgetNotices || stepsLimit < 16) coding.stop();
     // Both tool protocols use the identity recorded by executeTool for document
     // results. A later detach must find the source even through call_tool.
     auto appendToolResult = [&](const std::string& name, const json& args, const json& result,
-                                std::optional<std::string> id = std::nullopt) {
+                                std::optional<std::string> id = std::nullopt, bool repeatable = false) {
         const auto& call = turnToolCalls_.back();
         const bool document = document_sources::tracks(call.name);
         Message msg;
@@ -4820,6 +4836,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         msg.name = document ? call.name : name;
         msg.toolCallId = std::move(id);
         msg.content = toolResultForModel(*msg.name, document ? call.args : args, result, cfg);
+        const bool readLines = call.executed && call.ok() && (call.name == "file_read" || call.name == "bash_execute") &&
+                               fileReads.record(call.name, call.args, result, call.readPath, messages.size(), msg,
+                                                resultCharLimit(*msg.name, cfg));
+        if (!call.executed) coding.stop();
+        if (coding.active() && call.name != "update_plan") {
+            if (!readLines && !repeatable && !readsOnly(call.name, call.args)) coding.stop();
+            else if (call.executed && call.ok()) coding.read(call.step);
+        }
         messages.push_back(std::move(msg));
     };
 
@@ -5004,8 +5028,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
     };
     const auto clearResults = [&](const std::vector<size_t>& stale) {
-        if (stale.empty()) return;
-        const long freed = evictToolOutputs(messages, stale, evictedOriginals);
+        if (stale.empty()) return false;
+        const auto growth = fileReads.beforeEviction(messages, stale);
+        const long freed = evictToolOutputs(messages, stale, evictedOriginals) - growth.tokens;
         clearedResults += stale.size();
         clearedTokens += freed;
         if (stepLogger_) {
@@ -5015,6 +5040,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                          {"evicted_tokens_est", freed},
                          {"window", evictWindow}});
         }
+        return growth.bytes > 0;
     };
     // The last request as counted plus what was added since, so new results count before they are sent.
     const auto requestEstimate = [&](size_t prompt) {
@@ -5069,7 +5095,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 estimate = requestEstimate(prompt);
             }
         }
-        clearResults(evictor->selectToFit(messages, step, estimate, room));
+        // Restoring lines to a surviving read may use some of the expected savings.
+        // Every pass clears at least one more result, and stubs are never selected.
+        while (clearResults(evictor->selectToFit(messages, step, estimate, room))) {
+            estimate = requestEstimate(prompt);
+            if (estimate <= room) break;
+        }
         warnIfOverCap(step, prompt);
     };
     std::string lastError;
@@ -5138,6 +5169,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         bool warned = false;
     };
     std::map<std::string, SeenRead> readsSeen;
+    auto clearReads = [&] {
+        readsSeen.clear();
+        fileReads.newRequest();
+        coding.stop();  // A follow-up can change the original assignment.
+    };
     std::string lastCwd;  // a read-only `cd` changes what the next read sees
     enum class ReadAction { Run, Reuse, Stop };
     auto checkRead = [&](const std::string& name, const json& args) -> std::pair<std::string, ReadAction> {
@@ -5152,9 +5188,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (!repeatableRead(tool, named, args)) return {"", ReadAction::Run};
         std::string key = named + '\n' + args.dump(-1, ' ', false, json::error_handler_t::replace);
         if (auto seen = readsSeen.find(key); seen != readsSeen.end()) {
+            const size_t index = seen->second.resultIndex;
+            if (fileReads.changed(index)) {
+                readsSeen.erase(seen);
+                return {std::move(key), ReadAction::Run};
+            }
             // A retrieval stub no longer gives the model the file or page it needs.
-            if ((named == "file_read" || named == "read_tool_output") &&
-                evictedOriginals.count(messages.at(seen->second.resultIndex).content)) {
+            if ((named == "file_read" || named == "read_tool_output" || named == "bash_execute") &&
+                evictedOriginals.count(messages.at(index).content)) {
                 // One restoration per key. A longer cycle can keep evicting its own results.
                 if (seen->second.restored) return {"", ReadAction::Stop};
             } else {
@@ -5691,7 +5732,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     const auto askStep = [&](const std::string& prompt, const AgentConfig& stepCfg, std::optional<bool> thinking) {
         const auto ask = [&](std::vector<Message>& view) {
-            return callLlmResilient(view, evictedOriginals, prompt, stepCfg, true, thinking);
+            return callLlmResilient(view, evictedOriginals, fileReads, prompt, stepCfg, true, thinking);
         };
         try {
             return ask(messages);
@@ -5766,7 +5807,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const size_t beforeDrain = messages.size();
         if (drainFollowups(messages) > 0) firstReplyDone = false;
         drainEvents(messages, eventTurn.taken);
-        if (messages.size() != beforeDrain) readsSeen.clear();  // a new message may report a change
+        if (messages.size() != beforeDrain) clearReads();
         if (stepsTaken + 1 >= stepsLimit) {
             std::lock_guard<std::mutex> lock(followupMutex_);
             acceptingFollowups_ = false;
@@ -5825,6 +5866,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
 
         const int stepsLeft = stepsLimit - stepsTaken + 1;
+        auto progress = coding.notice(!autoStages.empty() || modelUpdatedPlan || planIterations_ > 0,
+                                      cfg.useNativeToolCalls());
+        if (!progress.empty()) {
+            if (wantsCodeEdit()) {
+                budgetNotices.push_back(progress);
+                messages.push_back(Message::fromUser(progress));
+            } else {
+                coding.stop();
+            }
+        }
         if (cfg.stepBudgetNotices && stepsTaken > 1 && stepsLimit >= kMinStepsForBudgetNotices) {
             // Most urgent level first, so crossing two at once sends the one true now.
             for (auto level = std::rbegin(kBudgetLevels); level != std::rend(kBudgetLevels); ++level) {
@@ -6234,7 +6285,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
-                appendToolResult(tc.name, toolArgs, toolResult, tc.id);
+                appendToolResult(tc.name, toolArgs, toolResult, tc.id, !key.empty());
 
                 lastToolFailed = false;
                 if (auto err = toolFailure(toolResult)) {
@@ -6473,7 +6524,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                 firstReplyDone = false;
-                readsSeen.clear();
+                clearReads();
                 continue;
             }
             if (!autoStages.empty() && !modelUpdatedPlan && !(errorCount > 0 && lastToolFailed)) {
@@ -6565,7 +6616,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
-            appendToolResult(toolName, toolArgs, toolResult);
+            appendToolResult(toolName, toolArgs, toolResult, std::nullopt, !key.empty());
 
             lastToolFailed = false;
             if (auto err = toolFailure(toolResult)) {
@@ -6598,7 +6649,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
             if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                 firstReplyDone = false;
-                readsSeen.clear();
+                clearReads();
                 continue;
             }
             finalAnswer = withUnresolved(response);
@@ -6652,7 +6703,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 if (evictsToFit) clearToFit(closingPrompt, stepsTaken + 1);
                 if (evictsEarly) warnIfOverCap(stepsTaken + 1, promptBytes(closingPrompt));
                 LlmResult closingResult =
-                    callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
+                    callLlmResilient(messages, evictedOriginals, fileReads, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;
                 totalUsage += std::exchange(discardedUsage_, {});
                 reportContext(closingResult.usage, messages, closingPrompt, cfg);
@@ -6764,6 +6815,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     }
 
     console_->printCompletion(stepsTaken, stepsLimit);
+    // Page indices are stable until the turn's transient messages are removed below.
+    long restoredTokens = fileReads.restore(messages);
 
     // Saved, a turn too large for the window would fail every later turn of the chat the same way.
     if (failed && llmError.find("no longer fits the model's context window") != std::string::npos &&
@@ -6794,7 +6847,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                   }),
                    messages.end());
 
-    long restoredTokens = 0;
     if (!evictedOriginals.empty()) {
         for (auto& m : messages) {
             const auto it = evictedOriginals.find(m.content);
