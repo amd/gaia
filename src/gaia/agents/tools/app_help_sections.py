@@ -458,7 +458,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › The app itself › A browser beside the chat",
-        "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there.\n\n**Good for:** asking about the page you're looking at. · Browser pane",
+        "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there. A page GAIA builds opens straight from its file.\n\n**Good for:** asking about the page you're looking at. · Browser pane",
     ),
     (
         "agent_ui",

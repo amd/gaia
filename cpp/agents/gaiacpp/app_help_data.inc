@@ -879,7 +879,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 The app itself \342\200\272 A browser beside the chat",
-     "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there.\n"
+     "Browse in a pane next to the chat, send part of a page to GAIA, and watch GAIA read and act on pages there. A page GAIA builds opens straight from its file.\n"
          "\n"
          "**Good for:** asking about the page you're looking at. \302\267 Browser pane",
      "",
