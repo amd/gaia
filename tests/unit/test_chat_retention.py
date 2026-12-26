@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import time
@@ -134,6 +135,185 @@ def test_a_transcript_that_cannot_be_removed_is_reported(tmp_path, monkeypatch):
     assert not (tmp_path / ("0" * 32 + ".sqlite3")).exists()
 
 
+# ── Where the transcripts are ───────────────────────────────────────────
+
+
+def test_transcripts_are_looked_for_where_the_tui_writes_them(tmp_path, monkeypatch):
+    """The TUI (tui/internal/control/paths.go) does not read GAIA_HOME."""
+    monkeypatch.delenv("GAIA_TUI_HOME")
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "elsewhere"))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    assert chat_retention.history_dir() == tmp_path / ".gaia" / "tui" / "history"
+
+    from gaia.mcp.servers.tui_mcp import control_path
+
+    assert control_path() == tmp_path / ".gaia" / "tui" / "control.json"
+
+
+# ── Sessions gaiacpp saves ──────────────────────────────────────────────
+
+SAVED = "session-20260102-030405"
+
+
+def _saved(folder, name=SAVED, age_days=40, **changed):
+    """A session file as SessionStore::save (cpp/src/session.cpp) writes it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    data = {
+        "id": name,
+        "messages": [{"content": "private words", "role": "user"}],
+        "timestamp": "2026-01-02T03:04:05Z",
+        "version": 1,
+        **changed,
+    }
+    data = {k: v for k, v in data.items() if v is not None}
+    path = folder / f"{name}.json"
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    return _aged(path, age_days)
+
+
+def _aged(path, days):
+    when = time.time() - days * DAY
+    os.utime(path, (when, when))
+    return path
+
+
+def test_old_gaiacpp_sessions_go_and_new_ones_stay(home):
+    folder = home / "sessions"
+    old = [
+        _saved(folder),
+        _saved(folder, f"{SAVED}-1"),
+        _saved(folder, f"{SAVED}-0a1b2c3d", working_directory="/work"),
+    ]
+    new = _saved(folder, "session-20260203-040506", 2)
+    assert chat_retention.prune_history(30) == 3
+    assert not any(p.exists() for p in old)
+    assert new.exists()
+
+
+def test_gaiacpp_sessions_are_kept_with_no_limit(home):
+    path = _saved(home / "sessions", age_days=4000)
+    assert chat_retention.prune_history(0) == 0
+    assert path.exists()
+
+
+def test_a_half_saved_gaiacpp_session_goes_too(tmp_path):
+    text = '{\n  "id": "%s",\n  "messages": [\n    {\n      "content": "priv'
+    left = tmp_path / f"{SAVED}.json.tmp-123-0"
+    left.write_text(text % SAVED)
+    other = tmp_path / f"{SAVED}.json.tmp-124-0"
+    other.write_text("my own notes")
+    _aged(left, 40), _aged(other, 40)
+    assert chat_retention.prune_saved_sessions(30, tmp_path) == 1
+    assert not left.exists() and other.exists()
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"id": "session-20200101-000000"},
+        {"messages": None},
+        {"messages": "text"},
+        {"version": 2},
+        {"timestamp": None},
+        {"chat_history": []},
+    ],
+)
+def test_a_file_gaiacpp_did_not_write_is_kept(tmp_path, changed):
+    path = _saved(tmp_path)
+    data = {**json.loads(path.read_text()), **changed}
+    path.write_text(json.dumps({k: v for k, v in data.items() if v is not None}))
+    _aged(path, 400)
+    assert chat_retention.prune_saved_sessions(1, tmp_path) == 0
+    assert path.exists()
+
+
+@pytest.mark.parametrize(
+    "name", ["session_20260102_030405", "my-session", "session-2026", f"{SAVED}-notes"]
+)
+def test_a_name_gaiacpp_does_not_give_is_kept(tmp_path, name):
+    path = _saved(tmp_path, name, 400)
+    assert chat_retention.prune_saved_sessions(1, tmp_path) == 0
+    assert path.exists()
+
+
+def test_a_damaged_session_and_a_folder_with_its_name_are_kept(tmp_path):
+    broken = tmp_path / f"{SAVED}.json"
+    broken.write_text("{ not json")
+    folder = tmp_path / f"{SAVED}-1.json"
+    folder.mkdir()
+    _aged(broken, 400), _aged(folder, 400)
+    assert chat_retention.prune_saved_sessions(1, tmp_path) == 0
+    assert broken.exists() and folder.is_dir()
+
+
+def test_a_session_saved_again_during_the_sweep_is_kept(tmp_path, monkeypatch):
+    path = _saved(tmp_path)
+    check = chat_retention._is_saved_session
+
+    def saved_meanwhile(*args):
+        os.utime(path, None)
+        return check(*args)
+
+    monkeypatch.setattr(chat_retention, "_is_saved_session", saved_meanwhile)
+    assert chat_retention.prune_saved_sessions(30, tmp_path) == 0
+    assert path.exists()
+
+
+def test_links_are_never_followed(tmp_path):
+    outside = _saved(tmp_path / "outside")
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    link = sessions / outside.name
+    try:
+        link.symlink_to(outside)
+        (tmp_path / "linked").symlink_to(outside.parent, target_is_directory=True)
+    except OSError as e:
+        pytest.skip(f"this account cannot create symlinks: {e}")
+    os.utime(link, (0, 0), follow_symlinks=os.utime not in os.supports_follow_symlinks)
+    _aged(outside, 40)
+    assert chat_retention.prune_saved_sessions(30, sessions) == 0
+    assert chat_retention.prune_saved_sessions(30, tmp_path / "linked") == 0
+    assert "private words" in outside.read_text()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junctions are a Windows feature")
+def test_a_junctioned_sessions_folder_is_not_followed(tmp_path):
+    import subprocess
+
+    outside = _saved(tmp_path / "outside")
+    link = tmp_path / "sessions"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside.parent)],
+        check=True,
+        capture_output=True,
+    )
+    assert chat_retention.prune_saved_sessions(30, link) == 0
+    assert outside.exists()
+
+
+def test_a_hard_linked_copy_keeps_its_words(tmp_path):
+    path = _saved(tmp_path / "sessions")
+    backup = tmp_path / "backup.json"
+    os.link(path, backup)
+    assert chat_retention.prune_saved_sessions(30, path.parent) == 1
+    assert not path.exists() and "private words" in backup.read_text()
+
+
+def test_a_transcript_failure_does_not_keep_old_sessions(home, tmp_path, monkeypatch):
+    _transcript(tmp_path / "tui" / "history", "f" * 32, 40)
+    session = _saved(home / "sessions")
+
+    def refuse(path):
+        if path.suffix == ".sqlite3":
+            raise PermissionError("in use")
+        path.unlink()
+
+    monkeypatch.setattr(chat_retention, "shred", refuse)
+    with pytest.raises(chat_retention.RetentionError, match="f" * 32):
+        chat_retention.prune_history(30)
+    assert not session.exists()
+
+
 # ── Agent UI chats ──────────────────────────────────────────────────────
 
 
@@ -180,6 +360,7 @@ def test_settings_round_trip_deletes_old_chats_and_transcripts(client, home, tmp
     kept = client.post("/api/sessions", json={}).json()["id"]
     _age(db, old, 60)
     transcript = _transcript(tmp_path / "tui" / "history", "9" * 32, 60)
+    session = _saved(home / "sessions", age_days=60)
 
     assert client.get("/api/settings/chat-retention").json() == {"days": 0}
     resp = client.put("/api/settings/chat-retention", json={"days": 30})
@@ -188,6 +369,7 @@ def test_settings_round_trip_deletes_old_chats_and_transcripts(client, home, tmp
     assert resp.json() == {"days": 30, "deleted": 1}
     assert db.get_session(old) is None and db.get_session(kept) is not None
     assert not any(p.exists() for p in transcript)
+    assert not session.exists()
     assert '"chat_retention_days": 30' in (home / "config.json").read_text()
     assert client.get("/api/settings/chat-retention").json() == {"days": 30}
 

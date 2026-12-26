@@ -95,7 +95,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "GAIA desktop app \342\200\272 Why people use it \342\200\272 It does the work",
-     "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before it changes anything.",
+     "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before anything risky.",
      "",
      ""},
     {"agent_ui",
@@ -125,7 +125,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "GAIA desktop app \342\200\272 What it's good for \342\200\272 Get work done in your folders",
-     "GAIA asks first, shows what it changed, and **Undo** puts the files it edited back.",
+     "GAIA asks before anything risky, shows what it changed, and **Undo** puts the files it edited back.",
      "",
      ""},
     {"agent_ui",
@@ -384,11 +384,10 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
-     "**Compare the two** under the choice lists what changes on Fast and light: its\n"
-         "file changes can't be undone from the\n"
-         "chat, document search matches words and not meaning, it can't\n"
-         "transcribe audio, turn a document into speech, make music, read your mail or\n"
-         "use pages in the browser pane, and with a local model the context meter shows\n"
+     "**Compare the two** under the choice lists what changes on Fast and light:\n"
+         "document search matches words and not meaning, it can't\n"
+         "transcribe audio, turn a document into speech, make music or read your mail,\n"
+         "and with a local model the context meter shows\n"
          "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
          "setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't\n"
          "on the PC, the **Download** step gets it first, with its own progress bar,\n"
@@ -591,7 +590,7 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 Other ways to install \342\200\272 npm",
      "The npm package handles everything \342\200\224 on first run it auto-installs Python, the GAIA backend, Lemonade Server, and a minimal model.\n"
          "\n"
-         "**Requires:** Node.js 20+ (`winget install OpenJS.NodeJS.LTS` on Windows, `brew install node@22` on macOS)\n"
+         "**Requires:** Node.js 26+ (`winget install OpenJS.NodeJS.LTS` on Windows, `brew install node` on macOS)\n"
          "\n"
          "```bash\n"
          "npm install -g @amd-gaia/agent-ui\n"
@@ -796,7 +795,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 It asks first",
-     "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions\? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n"
+     "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change\? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n"
          "\n"
          "**Good for:** letting GAIA work in your folders while you keep the final say. \302\267 Permissions",
      "",
@@ -934,8 +933,9 @@ constexpr SectionEntry kSections[] = {
          "  new chat or **This chat's folders** in an open one, **Use a skill**,\n"
          "  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n"
          "  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n"
-         "  as a chip beside **+**; click the chip to turn it off. The folder GAIA works in\n"
-         "  shows there too, and opens the chat's folders in the session panel. With the\n"
+         "  as a chip beside **+**; click the chip to turn it off. The folder you gave the\n"
+         "  chat shows there too (**+1** means there is one more), and opens the chat's\n"
+         "  folders in the session panel. With the\n"
          "  internet off, an open chat says so in a line above the box, with **Turn on**.\n"
          "- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n"
          "  answering, **Answer** when it asked you something, or **Stop** when the box is\n"
@@ -1527,8 +1527,8 @@ constexpr SectionEntry kSections[] = {
          "|----------|---------|\n"
          "| **Documents** | PDF, Word, PowerPoint, Excel, TXT, Markdown |\n"
          "| **Data** | CSV, JSON, XML, YAML, HTML |\n"
-         "| **Code** | Python, JavaScript, TypeScript, Java, C/C++, Go, Rust, Ruby, Shell |\n"
-         "| **Config** | INI, CFG, TOML |",
+         "| **Code** | Python, JavaScript, TypeScript (with JSX/TSX), Java, Kotlin, Scala, C/C++, C#, Go, Rust, Ruby, PHP, Swift, R, SQL, CSS, Vue, Svelte, Shell, PowerShell, Batch |\n"
+         "| **Config** | INI, CFG, CONF, TOML, `.properties`, Gradle, CMake, Make. Not `.env` files, which hold secrets |",
      "",
      ""},
     {"agent_ui",
@@ -1573,6 +1573,20 @@ constexpr SectionEntry kSections[] = {
          "rest under **Other documents**. Each row has the name, then its size, when it\n"
          "was added and which other chats use it. The buttons at the row's end open its\n"
          "folder, add it to the chat, or remove it. A long name keeps its end, so the file type stays readable.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Editing a document after you attach it",
+     "A document you added by its path or from the file browser is read from where it\n"
+         "is on your PC. Edit and save it, and GAIA reads it again before it answers your\n"
+         "next message, so you don't have to add it again.\n"
+         "\n"
+         "A file you dropped, attached in the message box, or picked with your PC's own\n"
+         "file window is a copy that GAIA keeps. Changes to your original don't reach the\n"
+         "copy: add the file again and remove the old one.\n"
+         "\n"
+         "If a document was moved, renamed or deleted, or another program has it locked,\n"
+         "GAIA says it can't read it instead of answering from its old text.",
      "",
      ""},
     {"agent_ui",
@@ -1961,12 +1975,11 @@ constexpr SectionEntry kSections[] = {
          "that later change. Undo the later turn first to keep it. To undo every turn at once, use\n"
          "**Undo all** in the session panel's Changes section.\n"
          "\n"
-         "Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\n"
-         "changes yet, so its answers show no Undo or Review changes buttons. For the\n"
-         "same kind of reason, **Context & performance** says that Fast\n"
-         "and light doesn't report what fills its context, unless its requests were\n"
-         "counted, by Lemonade for a local model or by the provider for an online one:\n"
-         "then it shows that count.\n"
+         "Undo works with both agents, Fast and light and Full-featured.\n"
+         "\n"
+         "On Fast and light, **Context & performance** says that the agent doesn't report\n"
+         "what fills its context, unless its requests were counted, by Lemonade for a\n"
+         "local model or by the provider for an online one: then it shows that count.\n"
          "\n"
          "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
          "permission, separate from the one the agent got for making the change. If macOS\n"
@@ -1989,10 +2002,19 @@ constexpr SectionEntry kSections[] = {
          "A plain shell delete of named files in your workspace, such as `del notes.txt`,\n"
          "`rm notes.txt` or `powershell Remove-Item notes.txt`, is the exception: GAIA copies those\n"
          "files first, so they show as deleted files with a diff and Undo puts them back.\n"
-         "A delete with a wildcard, a variable, a folder or a file outside the workspace\n"
-         "is still listed as a command Undo can't reverse.\n"
+         "On Full-featured, a delete with a wildcard, a variable, a folder or a file\n"
+         "outside the workspace is still listed as a command Undo can't reverse.\n"
          "\n"
-         "A Python snippet or script that may change files gets the same care for the\n"
+         "Fast and light copies more: files a plain command deletes, moves, renames,\n"
+         "copies over or writes with `>` can be undone too, wildcards and folders\n"
+         "included, up to 64 MB a file and 1,000 files or 128 MB of folders for one\n"
+         "command. That needs Git Bash on Windows; without it, every command that may\n"
+         "write is listed.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Undo a turn \342\200\272 Commands and code Undo can't reverse",
+     "A Python snippet or script that may change files gets the same care for the\n"
          "folders its code names by full path, such as a \"tidy my inbox folder\" snippet\n"
          "that moves and renames files into subfolders: GAIA copies the files in those\n"
          "folders before it runs, so Undo puts each file back under its old name and\n"
@@ -2145,7 +2167,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy",
-     "You choose which model answers, the app tells you where each chat goes, and GAIA asks before it changes anything.",
+     "You choose which model answers, the app tells you where each chat goes, and you decide how much GAIA asks before it acts.",
      "",
      ""},
     {"agent_ui",
@@ -2216,7 +2238,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.\n"
          "\n"
-         "Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings \342\206\222 Abilities \342\206\222 Skills**); see Agent.",
+         "Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music or read your mail on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings \342\206\222 Abilities \342\206\222 Skills**); see Agent.",
      "",
      "settings.skills"},
     {"agent_ui",
@@ -2253,7 +2275,10 @@ constexpr SectionEntry kSections[] = {
          "off by default, so each model gets its full window where memory allows. A cap lowers\n"
          "a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,\n"
          "so it uses less memory and resends less with each message. A model that is already loaded with a larger\n"
-         "window isn't reloaded, but chats on it keep to the cap from the next message. It never takes a local\n"
+         "window isn't reloaded, but chats on it keep to the cap from the next message. The cap holds between messages\n"
+         "and during a long task on both agent programs: older file contents and tool results are cleared to stay under\n"
+         "it, and GAIA can read them again. When clearing isn't enough the request is still sent; on gaiacpp, the default,\n"
+         "the chat also shows a warning with its size. It never takes a local\n"
          "model below its smallest window: the card says so when your cap is below it, and the\n"
          "model keeps that smallest window. A **Context size** you pick for one model wins over\n"
          "the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.\n"
@@ -2356,6 +2381,9 @@ constexpr SectionEntry kSections[] = {
          "  Each recommendation includes the benchmark result behind the pick.\n"
          "- The model you choose is remembered across restarts (shared with the TUI). If\n"
          "  it can't be restored, a one-line notice says why and asks you to pick one.\n"
+         "- When a provider is about to remove the model you saved, GAIA moves you and your\n"
+         "  chats to its replacement. A one-line notice names both models and stays until you\n"
+         "  close it; **Pick a model** there opens the model settings if you'd rather use another.\n"
          "- Switching from a local model to a cloud one shows the privacy note first.",
      "",
      "settings.model"},
@@ -2578,7 +2606,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions",
-     "GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield under the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
+     "New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield under the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
      "",
      ""},
     {"agent_ui",
@@ -2682,7 +2710,7 @@ constexpr SectionEntry kSections[] = {
      "Pick **Full access** from the shield to stop these questions in a chat\n"
          "(you confirm once). It opens the shell too: `run_shell_command` runs any\n"
          "command, a delete or `git add` included, without asking, and Python code runs\n"
-         "as written. With **Ask before acting**, the default, a delete is not asked about but refused (the\n"
+         "as written. With **Ask before acting**, a delete is not asked about but refused (the\n"
          "agent tells you the command to run yourself), so to have GAIA delete something,\n"
          "switch the chat to Full access first. A calendar change and an outgoing email\n"
          "still ask. Opening a step that ran without asking shows a small shield note\n"
@@ -2693,7 +2721,7 @@ constexpr SectionEntry kSections[] = {
      "settings.permissions"},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode",
-     "Pick **Auto** from the shield and GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
+     "In **Auto**, the mode new chats start in, GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
      "",
      ""},
     {"agent_ui",
@@ -2819,11 +2847,11 @@ constexpr SectionEntry kSections[] = {
          "next question, in a reply already running too. They are saved in\n"
          "`~/.gaia/always_allow.json`.\n"
          "\n"
-         "The same pane has **New chats start in**: Ask (the default), Auto or Full\n"
+         "The same pane has **New chats start in**: Ask, Auto (the default) or Full\n"
          "access. Workspace isn't offered there, since it covers one chat's folders.\n"
          "Full access asks you to confirm a plain warning first; the others take\n"
          "one click. Full access sets the same `full_access` option as the TUI's\n"
-         "`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto\n"
+         "`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\n"
          "yet and starts in Ask. The next new chat follows the choice right away, unless\n"
          "you already picked a mode on the message box's shield for that chat. Chats\n"
          "already open keep their mode. It can only be changed on the PC running GAIA,\n"
@@ -2903,7 +2931,7 @@ constexpr SectionEntry kSections[] = {
          "- **Where your data is kept.** **Settings \342\206\222 Safety and privacy \342\206\222 Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n"
          "- **Private chats** aren't saved to memory; see Private chat.\n"
          "- **Deleting chats.** **Settings \342\206\222 Safety and privacy \342\206\222 Privacy \342\206\222 Delete all chats** removes every chat; see Delete a chat for what goes with them.\n"
-         "- **Deleting old chats.** **Settings \342\206\222 Safety and privacy \342\206\222 Privacy \342\206\222 Delete chats older than** deletes chats with no activity in that many days (1\342\200\2233650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).\n"
+         "- **Deleting old chats.** **Settings \342\206\222 Safety and privacy \342\206\222 Privacy \342\206\222 Delete chats older than** deletes chats with no activity in that many days (1\342\200\2233650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions, the messaging adapters' transcripts and the sessions `gaiacpp` saves follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).\n"
          "- **Undo history.** **Settings \342\206\222 Safety and privacy \342\206\222 Privacy \342\206\222 Undo history** sets how long the copies behind Undo are kept.\n"
          "- **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see Logs.",
      "",
@@ -3758,7 +3786,7 @@ constexpr SectionEntry kSections[] = {
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Agent",
      "The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.\n"
          "\n"
-         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
+         "**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music or read your mail, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.",
      "settings.agent",
      "settings.agent"},
     {"agent_ui",
@@ -3783,7 +3811,7 @@ constexpr SectionEntry kSections[] = {
          "says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,\n"
          "document search and skills) or **Full**. Each card says about how much memory it\n"
          "saves. **Customize** switches single parts on or off, each with a line on what\n"
-         "it does; a part that does nothing for the agent in use says so. A changed setup\n"
+         "it does; a part that does nothing for the agent in use says so, and so does a part the chat model never gets (\"Not offered on Qwen3.5 2B\"), whatever the mode. A changed setup\n"
          "shows **Customized from** its mode and a **Reset** button. Changes apply from\n"
          "your next message in any chat, and GAIA restarts the agent for them; while a\n"
          "chat is answering, they are refused until it finishes. Turning image reading\n"
@@ -5381,14 +5409,27 @@ constexpr SectionEntry kSections[] = {
          "it must not run it through another tool or script, and it carries on with the\n"
          "rest of the task by other means and says what it could not do.\n"
          "\n"
-         "A command GAIA's own checks don't cover \342\200\224 `git push`, `git fetch`, Python passed\n"
-         "with `-c`, a PowerShell command it can't read, a line with `$(\342\200\246)`, a path outside\n"
-         "the project \342\200\224 is asked about too, with three differences. The prompt shows the\n"
-         "exact line the shell will run, unshortened, and the full folder it runs in. A\n"
-         "risk line says what it can do: \"Sends your commits to the remote repository.\",\n"
-         "\"Reads or changes files outside this project: \342\200\246\", or \"Can run any code with your\n"
-         "permissions \342\200\224 GAIA can't inspect this command.\" And only `y` and `n` are offered:\n"
-         "approving runs that exact line once, and the next one asks again.\n"
+         "Some commands are asked about every time: only `y` and `n` are offered, and\n"
+         "approving runs that exact line once. Which ones depends on the\n"
+         "agent program:\n"
+         "\n"
+         "- **Fast and light (`gaiacpp`):** one that prints or changes a sign-in\n"
+         "  (`gh auth token`, `git credential`), hides a script (Python passed with `-c`,\n"
+         "  PowerShell passed as text, `$(\342\200\246)`, `gh alias`, `git -c`, or a `git config`\n"
+         "  setting that runs a program), writes with `gh api`, runs `git push`, or ends\n"
+         "  something on GitHub (`gh pr merge`, `gh issue close`; refused while the\n"
+         "  `github-triage` skill is loaded). Routine commands such as\n"
+         "  `git fetch`, `git pull` and `gh pr checkout` keep `a`.\n"
+         "- **Full-featured (`gaiapy`):** all of those, except that it refuses the ones that\n"
+         "  end something on GitHub, and any other command its checks don't cover: `git fetch`,\n"
+         "  a line with `>`, a path outside the project.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
+     "The prompt shows the exact line. When GAIA can't check what the command does, a\n"
+         "line under it says so. The agent also can't wait on a command that is asked about\n"
+         "every time, since a wait runs it over and over.\n"
          "\n"
          "```\n"
          " WRITE  Run this command\?\n"
@@ -5396,12 +5437,9 @@ constexpr SectionEntry kSections[] = {
          " in ~/work/proj\n"
          " Sends your commits to the remote repository.\n"
          " y once \302\267 n/esc deny\n"
-         "```",
-     "",
-     ""},
-    {"tui",
-     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first",
-     "A few stay refused with no prompt: a PowerShell `-EncodedCommand` or a line\n"
+         "```\n"
+         "\n"
+         "A few stay refused with no prompt: a PowerShell `-EncodedCommand` or a line\n"
          "with invisible characters or a carriage return (the prompt couldn't show what runs),\n"
          "a command of several lines on Windows (the command prompt runs only the first), a\n"
          "line whose quoting GAIA can't split the way the shell would, a line its checks\n"
@@ -5465,9 +5503,10 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "Commands GAIA's checks don't cover \342\200\224 printing a credential (`gh auth token`), a\n"
-         "`git` option that hides a script \342\200\224 ask once in `ask`, `accept edits` and\n"
-         "`workspace`, showing the exact line, and no `a` answer covers them. An encoded PowerShell command, or\n"
+     "Commands that are asked about every time, such as\n"
+         "`gh auth token`, `git push` or a `git` option that hides a script, still ask in\n"
+         "`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer\n"
+         "covers them. An encoded PowerShell command, or\n"
          "one that deletes or discards work on such a line, stays refused. Full access\n"
          "lifts all of this: the shell runs any command, asks nothing and refuses\n"
          "nothing. See Full access.",
@@ -5650,8 +5689,8 @@ constexpr SectionEntry kSections[] = {
          "even one that changes nothing such as `echo`, until you ask for it again or\n"
          "`/clear` the conversation. When nobody can answer \342\200\224 a\n"
          "scheduled or background run, or a prompt that expires \342\200\224 the command doesn't run.\n"
-         "A command GAIA's own checks don't cover offers no `a`: it shows the exact line\n"
-         "and a risk line, and runs once if you say yes (see\n"
+         "Some commands, such as `gh auth token` and `git push`, offer no `a`: the prompt\n"
+         "shows the exact line, which runs once if you say yes (see\n"
          "When the agent asks first).\n"
          "\n"
          "The prompt names the tool *and its arguments*, because the argument is usually\n"

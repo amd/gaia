@@ -81,7 +81,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: tests/electron/package.json
 
@@ -165,14 +165,13 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
       - name: Install dependencies
         working-directory: src/gaia/apps/webui
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
           npx -y npm@11 ci
 
       # Also runs src/types/apiContract.ts, the hand-written vs generated API type drift guard.
@@ -252,7 +251,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: tests/electron/package.json
 
@@ -293,13 +292,12 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
       - name: Install the Agent UI's Electron
         working-directory: src/gaia/apps/webui
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
         run: npx -y npm@11 ci
 
       - name: Install xvfb
@@ -340,6 +338,14 @@ jobs:
             node --test tests/electron/pane-asleep-electron.test.mjs
           fi
 
+      - name: A picture of the browser pane shows the page or says why not
+        run: |
+          if [ "${RUNNER_OS}" = Linux ]; then
+            xvfb-run -a node --test tests/electron/pane-screenshot-electron.test.mjs
+          else
+            node --test tests/electron/pane-screenshot-electron.test.mjs
+          fi
+
   # Only Windows stops drawing a window that another window covers.
   test-covered-window:
     name: Clicks land behind another window (windows)
@@ -362,6 +368,9 @@ jobs:
 
       - name: GAIA's clicks reach a page nobody can see
         run: node --test tests/electron/pane-asleep-electron.test.mjs
+
+      - name: A picture of the browser pane shows the page or says why not
+        run: node --test tests/electron/pane-screenshot-electron.test.mjs
 
   # Open or update a bot PR when an area rose past the baseline.
   coverage-raise-jest:

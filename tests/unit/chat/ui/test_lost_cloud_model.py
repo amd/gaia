@@ -290,3 +290,140 @@ def test_a_model_server_that_cannot_answer_refuses_nothing(client, db, lemonade)
     lemonade.down = True
 
     assert _chat_helpers._refuse_lost_model(_Handler(), LOST) is False
+
+
+OTHER_CLOUD = "venice.some-other-model"
+
+
+def _picked_elsewhere(db, model, provider, *, app=OTHER_CLOUD):
+    """*model* is the newest pick; the Agent UI's own copy still names *app*."""
+    _saved(db, model, provider)
+    db.set_setting("custom_model", app)
+    db.set_setting(PICKED_MODEL_SETTING, app)
+
+
+@pytest.mark.parametrize(
+    "app, listed, code",
+    [
+        (OTHER_CLOUD, [_cloud(OTHER_CLOUD)], "provider_gone"),
+        (QWEN, [], "provider_gone"),
+        (None, [], "provider_gone"),
+        (QWEN, [_cloud("nimbus.other-model")], "not_offered"),
+    ],
+)
+def test_a_lost_newest_pick_is_not_replaced_by_the_apps_older_one(
+    client, db, lemonade, app, listed, code
+):
+    _picked_elsewhere(db, LOST, "nimbus", app=app)
+    lemonade.models += listed
+
+    body = _active(client)
+
+    assert body["model"] == LOST == db.get_setting("custom_model")
+    assert body["lost"]["reason_code"] == code
+    assert body["lost"]["message"] == body["restore"]["message"]
+    assert providers.custom_model_override(db) is None
+    handler = _Handler()
+    assert _chat_helpers._refuse_lost_model(handler, body["model"]) is True
+
+
+@pytest.mark.parametrize("downloaded", [None, False])
+def test_a_removed_local_newest_pick_never_falls_back_to_a_cloud_model(
+    client, db, lemonade, downloaded
+):
+    gone = "Llama-3-8B-GGUF"
+    _picked_elsewhere(db, gone, "local")
+    lemonade.models.append(_cloud(OTHER_CLOUD))
+    if downloaded is not None:
+        lemonade.models.append(
+            {"id": gone, "recipe": "llamacpp", "downloaded": downloaded, "labels": []}
+        )
+
+    body = _active(client)
+
+    assert body["model"] == gone
+    assert body["place"] == "local"
+    assert body["downloaded"] is False
+    assert body["restore"]["status"] == "failed"
+
+
+def test_a_server_that_is_not_ready_leaves_the_apps_model_alone(client, db, lemonade):
+    _picked_elsewhere(db, LOST, "nimbus")
+    lemonade.down = True
+
+    assert _active(client)["restore"]["status"] == "pending"
+
+    assert db.get_setting("custom_model") == OTHER_CLOUD
+    assert db.get_setting(PICKED_MODEL_SETTING) == OTHER_CLOUD
+
+
+def test_an_unanswered_key_store_leaves_the_apps_model_alone(client, db, monkeypatch):
+    from gaia.connectors.credential_wait import CredentialStoreWaiting
+
+    _picked_elsewhere(db, LOST, "nimbus")
+
+    def waiting(_model):
+        raise CredentialStoreWaiting("the OS has not answered")
+
+    monkeypatch.setattr(providers, "_check_model_available", waiting)
+
+    assert _active(client)["restore"]["status"] == "pending"
+    assert db.get_setting("custom_model") == OTHER_CLOUD
+
+
+def test_local_only_leaves_the_apps_model_alone(client, db, tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_POLICY_FILE", str(tmp_path / "policy.json"))
+    _picked_elsewhere(db, LOST, "nimbus", app=QWEN)
+    local_only.set_policy("local_ai_only")
+
+    body = _active(client)
+
+    assert body["restore"]["reason_code"] == "local_only"
+    assert body["model"] == QWEN == db.get_setting("custom_model")
+
+
+def test_a_custom_model_id_keeps_the_pick_it_goes_back_to(client, db):
+    _picked_elsewhere(db, LOST, "nimbus", app=DEFAULT_MODEL_NAME)
+    db.set_setting(PICKED_MODEL_SETTING, QWEN)
+
+    assert _active(client)["model"] == LOST
+
+    assert db.get_setting(PICKED_MODEL_SETTING) == QWEN
+
+
+def test_picking_a_model_clears_a_lost_newest_pick(client, db):
+    _picked_elsewhere(db, LOST, "nimbus")
+    assert _active(client)["lost"] is not None
+
+    assert client.post("/api/providers/select", json={"model": QWEN}).status_code == 200
+
+    body = _active(client)
+    assert (body["model"], body["lost"]) == (QWEN, None)
+    assert body["restore"]["status"] == "none"
+
+
+def test_a_lost_newest_pick_runs_again_once_its_provider_is_back(client, db, lemonade):
+    _picked_elsewhere(db, LOST, "nimbus")
+    assert _active(client)["model"] == LOST
+    lemonade.models.append(_cloud(LOST))
+
+    body = _active(client)
+
+    assert (body["model"], body["lost"]) == (LOST, None)
+    assert body["restore"] == {"status": "restored", "message": None}
+
+
+def test_a_model_picked_during_the_check_is_not_overwritten(client, db, monkeypatch):
+    _picked_elsewhere(db, LOST, "nimbus")
+
+    def picked_meanwhile(_model):
+        _saved(db, QWEN, "local")
+        return providers._PROVIDER_GONE
+
+    monkeypatch.setattr(providers, "_check_model_available", picked_meanwhile)
+
+    body = _active(client)
+
+    assert body["model"] == QWEN
+    assert body["restore"] == {"status": "pending", "message": None}
+    assert db.get_setting(PICKED_MODEL_SETTING) == QWEN

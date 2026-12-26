@@ -9,6 +9,7 @@ LemonadeManager, the CLI model resolver, and the Agent UI.
 Stored at ``~/.gaia/config.json``.
 """
 
+import copy
 import json
 import logging
 import os
@@ -293,10 +294,11 @@ class GaiaConfig:
             project-local ``.env`` or a checked-in config must never be able to
             switch off another person's confirmation prompts. The TUI still
             shows its banner on every frame while it is on.
-        auto_mode: Start every new Agent UI chat in Auto, where GAIA decides
-            which gated calls need asking (``gaia.ui.auto_mode``). Off by
-            default; ``full_access`` wins when both are set. The terminal UI
-            has no Auto yet and starts in ask.
+        ask_mode: Start every new Agent UI chat in Ask, where every gated call
+            asks. Off by default, so new chats start in Auto, where GAIA
+            decides which gated calls need asking (``gaia.ui.auto_mode``);
+            ``full_access`` wins when both are set. The terminal UI has no
+            Auto yet and starts in ask either way.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.
@@ -368,9 +370,9 @@ class GaiaConfig:
             undone for this many days.
         undo_max_mb: Keep at most this many megabytes of those copies; the
             oldest turns go first. The size limit never removes the newest turn.
-        chat_retention_days: Delete chats, TUI sessions and messaging
-            transcripts once they are older than this many days. 0, the
-            default, keeps everything.
+        chat_retention_days: Delete chats, TUI sessions, messaging
+            transcripts and saved gaiacpp sessions once they are older than
+            this many days. 0, the default, keeps everything.
         skipped_models: Models the user chose not to download. ``gaia init``
             and first-run setup leave them out until the user asks for one.
         users_server_providers: Cloud providers the user let GAIA register,
@@ -463,7 +465,7 @@ class GaiaConfig:
     default_model: Optional[str] = None
     vision_model: Optional[str] = None
     full_access: bool = False
-    auto_mode: bool = False
+    ask_mode: bool = False
     last_provider: Optional[str] = None
     last_model: Optional[str] = None
     lemonade_mode: Optional[str] = None
@@ -978,6 +980,10 @@ class GaiaConfig:
 
     @classmethod
     def _from_doc(cls, data: dict, config_file: Path) -> "GaiaConfig":
+        from gaia.llm import retired_models
+
+        data = copy.deepcopy(data)
+        retired_models.move_saved(data)
         known = set(cls.field_names())
         for key, value in data.items():
             # Strict, as the TUI's reader is: a string is never a true/false
@@ -1182,6 +1188,23 @@ class GaiaConfig:
             cls._write_doc(config_file, doc)
         log.info(f"Saved GAIA config to {config_file}")
         return config
+
+    @classmethod
+    def move_retired_models(cls) -> List[Tuple[str, str]]:
+        """Save each retired model choice as its replacement; returns what moved."""
+        from gaia.llm import retired_models
+
+        config_file = cls.config_path()
+        if not config_file.is_file():
+            return []
+        with cls._locked(config_file):
+            text = cls._read_text(config_file)
+        doc = {} if text is None else cls._parse_doc(text, config_file)
+        if not retired_models.move_saved(doc):
+            return []
+        moved: List[Tuple[str, str]] = []
+        cls.edit_doc(lambda fresh: moved.extend(retired_models.move_saved(fresh)))
+        return moved
 
     def save(self, path: Optional[Path] = None) -> None:
         """Write the fields changed since this config was loaded.

@@ -18,7 +18,7 @@ from gaia.config import GaiaConfig
 from gaia.ui.routers import providers
 from gaia.ui.server import create_app
 
-_PICKED = "fireworks.deepseek-v4p1-flash"
+_PICKED = "fireworks.deepseek-v4p1-flash-1214"
 _CUSTOM = "fireworks.glm-5p3-flash"
 _LOCAL = "Gemma-4-E4B-it-GGUF"
 

@@ -326,6 +326,7 @@ protected:
                 {"GAIA_MODEL_ID", std::string("mock-model")},
                 {"GAIA_CONFIRM_TIMEOUT_MS", std::nullopt},
                 {"GAIA_AUTO_APPROVE_TOOLS", std::nullopt},
+                {"GAIA_RESEND_REASONING", std::nullopt},
                 // Memory, skills and the default folder all live under a throwaway home.
                 {"GAIA_HOME", home},
                 {"GAIA_DAEMON_HOME", std::nullopt},
@@ -1716,6 +1717,198 @@ TEST_F(GaiacppSidecar, GaiaMaxTokensStillSetsTheReplyLimit) {
     EXPECT_EQ(sent[0].value("max_tokens", 0), 5000);
 }
 
+// ---- native tool calls: --native-tools for the daemon's agent ----
+
+// A model request that declares the OpenAI tools (with a tool that takes the call) for the model to choose from.
+bool offersNativeTools(const json& request) {
+    if (!request.contains("tools") || !request["tools"].is_array() || request["tools"].empty()) return false;
+    if (request.value("tool_choice", "") != "auto") return false;
+    for (const auto& tool : request["tools"]) {
+        if (tool.is_object() && tool.value("type", "") == "function" && tool.contains("function") &&
+            tool["function"].is_object() && tool["function"].value("name", "") == "file_read") {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string sseDelta(const json& delta, const json& finish = nullptr) {
+    return "data: " + json{{"choices", json::array({{{"index", 0}, {"delta", delta}, {"finish_reason", finish}}})}}.dump() +
+           "\n\n";
+}
+
+// --native-tools always: tools go to the model even though mock-model isn't a known native caller,
+// the streamed native tool call runs for real, and the next step carries the call, its result and reasoning.
+TEST_F(GaiacppSidecar, NativeToolsAlwaysSendsToolsAndRunsStreamedNativeCalls) {
+    const fs::path note = work_ / "note.txt";
+    const std::string args = json{{"path", note.string()}}.dump();
+    const size_t half = args.size() / 2;
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(sseDelta({{"reasoning_content", "I should read the note first."}}) +
+                         sseDelta({{"tool_calls", json::array({{{"index", 0}, {"id", "call_native_1"}, {"type", "function"},
+                                                               {"function", {{"name", "file_read"},
+                                                                             {"arguments", args.substr(0, half)}}}}})}}) +
+                         sseDelta({{"tool_calls", json::array({{{"index", 0},
+                                                               {"function", {{"arguments", args.substr(half)}}}}})}}) +
+                         sseDelta(json::object(), "tool_calls") + "data: [DONE]\n\n");
+    mock().pushSseStream(sseDelta({{"content", "The note says hello."}}, "stop") + "data: [DONE]\n\n");
+    ASSERT_NO_FATAL_FAILURE(
+        startSidecar({{"GAIA_RESEND_REASONING", std::string("1")}}, "", {"--native-tools", "always"}));
+
+    const std::string chat = "chat-native-always";
+    Turn t(port_, queryBody("run-native-always", "What does note.txt say?",
+                            {{"session_id", chat}, {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_EQ(events[call]["tool"], "file_read");
+    EXPECT_EQ(events[call]["args"]["path"], note.string());
+    const int result = indexOf(events, "tool_result", call);
+    ASSERT_GT(result, call) << t.describe();
+    EXPECT_EQ(events[result]["tool"], "file_read");
+    EXPECT_NE(events[result]["data"].dump().find("hello from the work folder"), std::string::npos)
+        << events[result].dump();
+    EXPECT_EQ(indexOf(events, "needs_confirmation"), -1) << "a read inside the chat's folder needs no approval";
+    EXPECT_EQ(events.back()["answer"], "The note says hello.") << t.describe();
+    EXPECT_EQ(events.back()["usage"]["tools_used"], 1) << t.describe();
+    EXPECT_EQ(events.back()["usage"]["steps"], 2) << t.describe();
+
+    auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    for (const auto& req : sent) {
+        EXPECT_TRUE(offersNativeTools(req)) << req.dump().substr(0, 800);
+        EXPECT_EQ(req.value("stream", false), true) << req.dump().substr(0, 400);
+    }
+    const json* assistant = nullptr;
+    const json* toolMsg = nullptr;
+    for (const auto& m : sent[1]["messages"]) {
+        if (m.value("role", "") == "assistant" && m.contains("tool_calls")) assistant = &m;
+        if (m.value("role", "") == "tool" && m.value("tool_call_id", "") == "call_native_1") toolMsg = &m;
+    }
+    ASSERT_NE(assistant, nullptr) << sent[1]["messages"].dump();
+    ASSERT_NE(toolMsg, nullptr) << sent[1]["messages"].dump();
+    ASSERT_EQ((*assistant)["tool_calls"].size(), 1u) << assistant->dump();
+    EXPECT_EQ((*assistant)["tool_calls"][0]["id"], "call_native_1");
+    EXPECT_EQ((*assistant)["tool_calls"][0]["type"], "function");
+    EXPECT_EQ((*assistant)["tool_calls"][0]["function"]["name"], "file_read");
+    EXPECT_EQ((*assistant).value("reasoning_content", ""), "I should read the note first.") << assistant->dump();
+    EXPECT_NE(toolMsg->dump().find("hello from the work folder"), std::string::npos) << toolMsg->dump();
+
+    // A second chat of the same process gets the same policy.
+    mock().pushSseStream(sseDelta({{"content", "Another chat."}}, "stop") + "data: [DONE]\n\n");
+    Turn other(port_, queryBody("run-native-always-other", "hello", {{"session_id", "chat-native-other"}}));
+    ASSERT_TRUE(other.waitDone()) << other.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(other.events(), "final")) << other.describe();
+    EXPECT_EQ(other.events().back()["answer"], "Another chat.") << other.describe();
+    sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_TRUE(offersNativeTools(sent[2])) << sent[2].dump().substr(0, 800);
+}
+
+// --native-tools never: fireworks.* would normally get native tools; this forces the text JSON protocol.
+TEST_F(GaiacppSidecar, NativeToolsNeverOverridesFireworksAndUsesTheTextProtocol) {
+    const fs::path note = work_ / "note.txt";
+    mock().pushResponse(toolReply("file_read", {{"path", note.string()}}));
+    mock().pushResponse(answerReply("The note says hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "never"}));
+
+    Turn t(port_, queryBody("run-never", "What does note.txt say?",
+                            {{"session_id", "chat-never"},
+                             {"model", "fireworks.some-model"},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_EQ(events[call]["tool"], "file_read");
+    const int result = indexOf(events, "tool_result", call);
+    ASSERT_GT(result, call) << t.describe();
+    EXPECT_NE(events[result]["data"].dump().find("hello from the work folder"), std::string::npos)
+        << events[result].dump();
+    EXPECT_EQ(events.back()["answer"], "The note says hello.") << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    for (const auto& req : sent) {
+        EXPECT_FALSE(req.contains("tools")) << req.dump().substr(0, 600);
+        EXPECT_FALSE(req.contains("tool_choice")) << req.dump().substr(0, 600);
+    }
+}
+
+// --native-tools auto: explicitly back to probing, even for fireworks.* which otherwise defaults to always.
+TEST_F(GaiacppSidecar, NativeToolsAutoOverridesFireworksDefault) {
+    mock().pushResponse(answerReply("No tools needed."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--native-tools", "auto"}));
+
+    Turn t(port_, queryBody("run-auto", "hello", {{"session_id", "chat-auto"}, {"model", "fireworks.some-model"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "No tools needed.") << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 1u);
+    EXPECT_FALSE(sent[0].contains("tools")) << sent[0].dump().substr(0, 600);
+    EXPECT_FALSE(sent[0].contains("tool_choice")) << sent[0].dump().substr(0, 600);
+}
+
+// Without the flag, a fireworks.* model still gets native tool calls as before.
+TEST_F(GaiacppSidecar, OmittedNativeToolsFlagKeepsFireworksOnNativeToolCalls) {
+    const fs::path note = work_ / "note.txt";
+    mock().pushResponse(nativeToolReply("file_read", {{"path", note.string()}}));
+    mock().pushResponse(reply("The note says hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-default-fireworks", "What does note.txt say?",
+                            {{"session_id", "chat-default-fireworks"},
+                             {"model", "fireworks.some-model"},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_EQ(events[call]["tool"], "file_read");
+    EXPECT_GT(indexOf(events, "tool_result", call), call) << t.describe();
+    EXPECT_EQ(events.back()["answer"], "The note says hello.") << t.describe();
+
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 2u);
+    for (const auto& req : sent) EXPECT_TRUE(offersNativeTools(req)) << req.dump().substr(0, 800);
+    EXPECT_NE(sent[1]["messages"].dump().find("\"tool_calls\""), std::string::npos)
+        << sent[1]["messages"].dump();
+}
+
+// An unrecognized --native-tools value stops the daemon sidecar before it listens, naming the choices.
+TEST_F(GaiacppSidecar, ANonNativeToolsModeStopsTheSidecarWithTheChoices) {
+    ASSERT_NO_THROW(spawn(baseEnv(mock().baseUrl()), {"--native-tools", "sometimes"}));
+    ASSERT_TRUE(child_->waitExit(30000)) << "the sidecar served anyway";
+    EXPECT_NE(child_->exitCode(), 0);
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_NE(log.find("--native-tools"), std::string::npos) << log;
+    EXPECT_NE(log.find("sometimes"), std::string::npos) << log;
+    for (const char* choice : {"auto", "always", "never"}) {
+        EXPECT_NE(log.find(choice), std::string::npos) << log;
+    }
+    EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+}
+
+// The daemon reads GAIA_RESEND_REASONING as strictly as -p does.
+TEST_F(GaiacppSidecar, ABadResendReasoningValueStopsTheSidecar) {
+    auto env = baseEnv(mock().baseUrl());
+    env["GAIA_RESEND_REASONING"] = std::string("maybe");
+    ASSERT_NO_THROW(spawn(env));
+    ASSERT_TRUE(child_->waitExit(30000)) << "the sidecar served anyway";
+    EXPECT_NE(child_->exitCode(), 0);
+    const std::string log = readFile(root_ / "sidecar.stderr");
+    EXPECT_NE(log.find("GAIA_RESEND_REASONING needs 0 or 1"), std::string::npos) << log;
+    EXPECT_NE(log.find("maybe"), std::string::npos) << log;
+    EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+}
+
 // ---- 4. a tool turn ----
 
 TEST_F(GaiacppSidecar, EachCallLemonadeCountedMovesTheContextMeter) {
@@ -1831,6 +2024,11 @@ TEST_F(GaiacppSidecar, ReadOnlyToolStreamsToolCallThenResultThenFinal) {
     ASSERT_EQ(sent.size(), 2u);
     EXPECT_NE(sent[1]["messages"].dump().find("hello from the work folder"), std::string::npos)
         << "the tool's result goes back to the model";
+    for (const auto& req : sent) {
+        EXPECT_FALSE(req.contains("tools")) << "Auto kept the text protocol for an unknown model: "
+                                            << req.dump().substr(0, 600);
+        EXPECT_FALSE(req.contains("tool_choice")) << req.dump().substr(0, 600);
+    }
 }
 
 // ---- 5. approvals ----
@@ -2062,6 +2260,22 @@ TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     EXPECT_EQ((*again)["args"]["path"], hook.string());
     EXPECT_FALSE(again->contains("always_scope")) << again->dump();
     EXPECT_FALSE(fs::exists(hook));
+}
+
+// Denied, so no gh runs here.
+TEST_F(GaiacppSidecar, ACredentialCommandsCardOffersNoAlways) {
+    for (const char* command : {"gh auth token", "env X=1 gh auth token", "git push origin main"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("Not run."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const char* run : {"run-once1", "run-once2", "run-once3"}) {
+        auto card = runTurn(*this, port_, run, "chat-once", json::array({work_.string()}), "deny");
+        ASSERT_TRUE(card) << run;
+        EXPECT_NE((*card)["prompt_context"].value("risk_note", ""), "") << card->dump();
+        EXPECT_FALSE(card->contains("always_scope")) << card->dump();
+        EXPECT_FALSE(card->contains("always_label")) << card->dump();
+    }
 }
 
 #ifndef _WIN32
@@ -4925,6 +5139,9 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
         {R"({"query":"hi","run_id":"r1","context":[],"ctx_size":65536.5})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"reasoning_effort":"very high"})", 422},
         {R"({"query":"hi","run_id":"r1","context":[],"session_id":"bad id!"})", 400},
+        {R"({"query":"hi","run_id":"r1","context":[],"changes_turn_id":"20260102030405-0123abcd"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"session_id":"s","changes_turn_id":"../../elsewhere"})", 422},
+        {R"({"query":"hi","run_id":"r1","context":[],"session_id":"a:b","changes_turn_id":"20260102030405-0123abcd"})", 422},
     };
     for (const auto& [body, want] : queries) {
         auto r = send("POST", "/v1/gaia/query", bearer(), body);
@@ -6556,6 +6773,175 @@ TEST_F(GaiacppSidecar, DetachingADocumentDropsItsDirectReadsFromEarlierTurns) {
     EXPECT_NE(request.find("No longer attached to this chat: plan.txt"), std::string::npos) << request;
 }
 
+// The turn's document index step, or null when it showed none.
+json indexStep(const std::vector<json>& events) {
+    for (const auto& e : events) {
+        if (e.value("type", "") == "tool_result" && e.value("tool", "") == "index_documents") return e["data"];
+    }
+    return json();
+}
+
+// Writes `text` with a modified time no earlier write in the same test can share.
+void rewrite(const fs::path& file, const std::string& text) {
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+    static int step = 0;
+    fs::last_write_time(file, fs::file_time_type::clock::now() + std::chrono::seconds(++step));
+}
+
+class GaiacppEditedAttachment : public GaiacppSidecar {
+protected:
+    // One finished turn of `chat` with plan.txt attached; keeps what the app would send back next time.
+    std::vector<json> ask(const std::string& run, const std::string& text, const std::string& chat = "chat-edited") {
+        firstRequest_ = mock().receivedBodies().size();
+        Turn t(port_, queryBody(run, text,
+                                {{"session_id", chat},
+                                 {"turns", turns_},
+                                 {"allowed_paths", json::array({work_.string(), plan().string()})},
+                                 {"documents", json::array({plan().string()})}}));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        EXPECT_EQ(events.back().value("type", ""), "final") << t.describe();
+        EXPECT_FALSE(events.back().value("failed", false)) << t.describe();
+        if (events.back().contains("model_messages")) turns_.push_back(events.back()["model_messages"]);
+        return events;
+    }
+    fs::path plan() const { return root_ / "outside" / "plan.txt"; }
+    json request(size_t n = 0) { return json::parse(mock().receivedBodies().at(firstRequest_ + n)); }
+    static std::string system(const json& request) { return request["messages"][0]["content"].get<std::string>(); }
+    static std::string lastMessage(const json& request) { return request["messages"].back()["content"].get<std::string>(); }
+
+    json turns_ = json::array();
+    size_t firstRequest_ = 0;
+};
+
+const char* const kChangedNote = "Attached documents that changed on disk since you last read them: plan.txt";
+
+TEST_F(GaiacppEditedAttachment, IsReadAgainAndTheModelIsTold) {
+    rewrite(plan(), "Launch code HP-2291. Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "launch code"}}));
+    mock().pushResponse(answerReply("HP-2291."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("Marcus."));
+    mock().pushResponse(answerReply("Hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    ask("run-edit-1", "what is the launch code?");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << "nothing changed yet";
+
+    rewrite(plan(), "Launch code HP-2291. Budget owner: Marcus.\n");
+    const auto second = ask("run-edit-2", "who owns the budget?");
+    EXPECT_EQ(indexStep(second).value("status", ""), "ok") << "the chat shows the file being read again";
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+    EXPECT_NE(lastMessage(request(1)).find("Marcus"), std::string::npos) << lastMessage(request(1));
+    EXPECT_EQ(lastMessage(request(1)).find("Priya"), std::string::npos) << lastMessage(request(1));
+
+    // Said once: the third turn is as cheap as any, and the chat still holds the note.
+    const std::string systemBefore = system(request());
+    EXPECT_TRUE(indexStep(ask("run-edit-3", "hi")).is_null()) << "unchanged since the last turn";
+    EXPECT_EQ(system(request()), systemBefore) << "a changed prompt makes the model read the chat again";
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+    EXPECT_NE(request()["messages"].dump().find(kChangedNote), std::string::npos);
+}
+
+TEST_F(GaiacppEditedAttachment, SavedAgainWithTheSameTextIsNotCalledChanged) {
+    rewrite(plan(), "Launch code HP-2291.\n");
+    for (int i = 0; i < 2; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-same-1", "hi");
+    const std::string systemBefore = system(request());
+    rewrite(plan(), "Launch code HP-2291.\n");
+    ask("run-same-2", "hi again");
+    EXPECT_EQ(system(request()), systemBefore);
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+}
+
+// Nothing remembers when the file was read once GAIA restarts, but the chat holds what it said then.
+TEST_F(GaiacppEditedAttachment, BeforeAReopenedChatContinuesIsNoticed) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("Priya."));
+    for (int i = 0; i < 2; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-reopen-1", "who owns the budget?");
+    const json before = turns_;
+
+    ask("run-reopen-2", "and the date?", "chat-reopened-unchanged");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+
+    turns_ = before;
+    rewrite(plan(), "Budget owner: Marcus.\n");
+    ask("run-reopen-3", "and the date?", "chat-reopened-edited");
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+}
+
+TEST_F(GaiacppEditedAttachment, DeletedIsSaidPlainlyAndItsOldTextIsGone) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("It's in the plan."));
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-gone-1", "who owns the budget?");
+
+    fs::remove(plan());
+    for (const char* run : {"run-gone-2", "run-gone-3"}) {
+        const json step = indexStep(ask(run, "who owns the budget?"));
+        ASSERT_TRUE(step.is_object()) << run;
+        EXPECT_EQ(step.value("summary", ""), "Can't index plan.txt: the file isn't there anymore; it may have been "
+                                             "moved, renamed or deleted");
+        EXPECT_NE(lastMessage(request()).find("GAIA can't read anymore: plan.txt: the file isn't there anymore"),
+                  std::string::npos) << lastMessage(request());
+        const std::string sent = request()["messages"].dump();
+        EXPECT_EQ(sent.find("Priya"), std::string::npos) << sent;
+        EXPECT_EQ(sent.find("No longer attached"), std::string::npos) << "it is attached, only missing: " << sent;
+    }
+
+    rewrite(plan(), "Budget owner: Marcus.\n");
+    ask("run-gone-4", "who owns the budget?");
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+}
+
+TEST_F(GaiacppEditedAttachment, LockedByAnotherProgramIsSaidPlainlyNotAnsweredFromOldText) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    mock().pushResponse(toolReply("query_documents", {{"query", "budget owner"}}));
+    mock().pushResponse(answerReply("It's in the plan."));
+    mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-lock-1", "who owns the budget?");
+
+    rewrite(plan(), "Budget owner: Marcus.\n");
+#ifdef _WIN32
+    const HANDLE held = CreateFileW(plan().wstring().c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    ASSERT_NE(held, INVALID_HANDLE_VALUE);
+#else
+    if (geteuid() == 0) GTEST_SKIP() << "root reads any file";
+    fs::permissions(plan(), fs::perms::none);
+#endif
+    const json step = indexStep(ask("run-lock-2", "who owns the budget?"));
+#ifdef _WIN32
+    CloseHandle(held);
+#else
+    fs::permissions(plan(), fs::perms::owner_all);
+#endif
+    ASSERT_TRUE(step.is_object());
+    EXPECT_EQ(step.value("summary", ""), "Can't index plan.txt: it can't be opened; another program may be using it");
+    EXPECT_NE(lastMessage(request()).find("GAIA can't read anymore: plan.txt: it can't be opened"), std::string::npos)
+        << lastMessage(request());
+    EXPECT_EQ(request()["messages"].dump().find("Priya"), std::string::npos);
+}
+
+TEST_F(GaiacppEditedAttachment, IsAlsoSaidWithDocumentSearchOff) {
+    rewrite(plan(), "Budget owner: Priya.\n");
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--no-documents"}));
+    ask("run-off-1", "hi");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos);
+    ask("run-off-2", "hi");
+    EXPECT_EQ(lastMessage(request()).find(kChangedNote), std::string::npos);
+    rewrite(plan(), "Budget owner: Marcus.\n");
+    ask("run-off-3", "hi");
+    EXPECT_NE(lastMessage(request()).find(kChangedNote), std::string::npos) << lastMessage(request());
+}
+
 // One file named another way: from the home folder, or through a link or other letter case.
 TEST_F(GaiacppSidecar, DetachingADocumentDropsItHoweverEarlierTurnsNamedIt) {
     const fs::path folder = root_ / "home" / "documents";
@@ -7449,6 +7835,42 @@ json pageElement(const std::string& ref, const std::string& role, const std::str
 }
 
 } // namespace
+
+TEST_F(GaiacppSidecar, ThePromptDeniesTheBrowserPaneOnlyWhereThereIsNone) {
+    const std::string denied = "or open pages in the browser pane";
+    const fs::path skill = root_ / "home" / "skills" / "read-the-page";
+    fs::create_directories(skill);
+    std::ofstream(skill / "SKILL.md")
+        << "---\nname: read-the-page\ndescription: Read the open page.\nmetadata:\n  gaia:\n    tools_required:\n"
+           "      - browser_open\n---\n\nOpen the page and sum it up.\n";
+    for (int i = 0; i < 2; ++i) {
+        mock().pushResponse(toolReply("load_skill", {{"name", "read-the-page"}}));
+        mock().pushResponse(answerReply("Hello."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto messages = [&](const std::string& chat) {
+        const size_t sent = mock().receivedBodies().size();
+        Turn t(port_, queryBody("run-" + chat, "hi", {{"session_id", chat}}));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        const auto bodies = mock().receivedBodies();
+        return bodies.size() > sent + 1 ? json::parse(bodies[sent + 1])["messages"] : json::array({json::object()});
+    };
+    const std::string onlyFull = "browser_open, which only GAIA's Full-featured agent";
+
+    const json without = messages("chat-no-pane");
+    EXPECT_NE(without[0].dump().find(denied), std::string::npos);
+    EXPECT_EQ(without[0].dump().find("## GAIA Browser"), std::string::npos);
+    EXPECT_NE(without.back().dump().find(onlyFull), std::string::npos) << without.back().dump();
+
+    // A chat in the desktop app, where the pane answers.
+    FakePane pane(root_ / "home", {json::array()});
+    const json with = messages("chat-pane");
+    EXPECT_NE(with[0].dump().find("## GAIA Browser"), std::string::npos);
+    EXPECT_EQ(with[0].dump().find("the browser pane:"), std::string::npos) << "it can: the same prompt offers browser_open";
+    EXPECT_NE(with[0].dump().find("or make music or sound effects: only"), std::string::npos);
+    EXPECT_EQ(with.back().dump().find(onlyFull), std::string::npos) << with.back().dump();
+    EXPECT_NE(with.back().dump().find("Open the page and sum it up"), std::string::npos) << with.back().dump();
+}
 
 class GaiacppBrowserCards : public GaiacppSidecar {
 protected:
@@ -8910,8 +9332,8 @@ TEST_F(GaiacppSidecar, InitReturns503WhenLemonadeVersionIsBelowMinimum) {
 TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     mock().setHealth(R"({"status":"ok","version":"2026.50.3","all_models_loaded":[]})");
     mock().setModelsList(
-        R"({"data":[{"id":"fireworks.deepseek-v4p1-flash","recipe":"cloud"},{"id":"Gemma-4-E4B-it-GGUF","context_length":65536}]})");
-    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash"}}.dump();
+        R"({"data":[{"id":"fireworks.deepseek-v4p1-flash-1214","recipe":"cloud"},{"id":"Gemma-4-E4B-it-GGUF","context_length":65536}]})");
+    std::ofstream(root_ / "home" / "config.json") << json{{"default_model", "fireworks.deepseek-v4p1-flash-1214"}}.dump();
     writeGaiaServer(mock().port(), "gaia-own-key");
     ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
 
@@ -8922,7 +9344,7 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["ready"], true) << ij.dump();
     EXPECT_EQ(ij["lemonade"]["version"], "2026.50.3") << ij.dump();
     EXPECT_EQ(ij["lemonade"]["compatible"], true) << ij.dump();
-    EXPECT_EQ(ij["model"]["id"], "fireworks.deepseek-v4p1-flash") << ij.dump();
+    EXPECT_EQ(ij["model"]["id"], "fireworks.deepseek-v4p1-flash-1214") << ij.dump();
     EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
     EXPECT_EQ(ij["model"]["loadable"], true) << ij.dump();
     EXPECT_TRUE(ij["hint"].is_null()) << ij.dump();

@@ -45,6 +45,7 @@
 #include <gaia/security.h>
 #include <gaia/session.h>
 #include <gaia/utf8.h>
+#include <gaia/web_tools.h>
 
 #include "acp_server.h"
 #include "auto_approve.h"
@@ -1265,6 +1266,15 @@ Settings buildSettings(const Cli& cli) {
                       << " is your own Lemonade Server, so a model loaded there too small may be reloaded: "
                       << e.what() << '\n';
         }
+        // GAIA's own apps never name a server for their child, so a named one means another app hosts it.
+        const bool named = server.source == gaia::ServerSource::Flag || server.source == gaia::ServerSource::GaiaBaseUrlEnv ||
+                           server.source == gaia::ServerSource::SettingsFile ||
+                           (!appChild && server.source == gaia::ServerSource::LemonadeEnv && !gaiaServer.envKeyForeign);
+        // A guest on a server GAIA doesn't run reloads a model only for a window it can't work in or was asked for.
+        if (!s.cfg.usersServer && named && gaia::isSharedLemonade(s.cfg.baseUrl, gaiaServer)) {
+            s.cfg.usersServer = true;
+            s.cfg.reloadBelowWindow = windowGiven ? s.cfg.contextSize : gaia::kSmallestSharedWindow;
+        }
     }
     s.mcpConfig = mcpConfig;
     s.file = settingsFile;
@@ -1542,6 +1552,9 @@ int runMcp(const Cli& cli) {
     cfg.silentMode = true;
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.uncheckedNeedsFullAccess = true;
+    // Many MCP clients give up on a call after 60 seconds.
+    options.searchPatience = std::chrono::seconds(45);
+    options.searchPatiencePerCall = true;
     std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
@@ -1974,6 +1987,9 @@ std::string headlessWording(std::string text) {
         {"Pick another model with /model in the TUI.",
          "Pick another model with --model, or change the default with "
          "`gaia config set default_model <model-id>`."},
+        {"Run /provider in the TUI to reconnect the provider, and check your account's model access.",
+         "Reconnect the provider with /provider in the TUI or under Settings > Models > Model provider in the "
+         "Agent UI, then run the command again, and check your account's model access."},
         {"in the TUI provider settings",
          "with /provider in the TUI or under Settings > Models > Model provider in the Agent UI"},
     };
@@ -2542,6 +2558,7 @@ int main(int argc, char** argv) {
         } catch (const std::exception& e) {
             std::cerr << "[gaia] warning: " << e.what() << "\n";
         }
+        if (const std::string home = gaia::gaiaHome(); !home.empty()) gaia::WebTools::setSearchStateFile(home + "/search_wait.json");
         // Before any tool runs: a command's environment must not be able to turn it on.
         cli.preApproveTools = gaia::autoApproveToolsFromEnvironment();
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
@@ -2574,6 +2591,17 @@ int main(int argc, char** argv) {
                            "server --base-url names, which is sent as 'Authorization: Bearer <key>'");
             }
             gaia::SidecarOptions so;
+            if (!cli.nativeTools.empty()) {
+                try {
+                    so.nativeToolCalls = gaia::nativeToolCallsFromString(cli.nativeTools);
+                } catch (const std::exception& e) {
+                    usageError(std::string("--native-tools: ") + e.what());
+                }
+            }
+            if (const std::string v = gaia::getEnvVar("GAIA_RESEND_REASONING"); !v.empty()) {
+                if (v != "0" && v != "1") usageError("GAIA_RESEND_REASONING needs 0 or 1, got '" + v + "'");
+                so.resendReasoning = v == "1";
+            }
             so.host = cli.host;
             so.port = cli.port;
             so.baseUrl = cli.baseUrl;

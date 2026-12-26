@@ -47,12 +47,15 @@ def offered_models() -> List[str]:
     """Bare Fireworks names GAIA prices and still offers."""
     from gaia.eval.bench.metering import RATES
     from gaia.llm.recommended_models import rank
+    from gaia.llm.retired_models import RETIRED_MODELS, WITHDRAWN_FIREWORKS_MODELS
 
     # A dated snapshot priced only for old comparisons is no longer offered.
     return [
         name
         for name in RATES
-        if rank(f"{LEMONADE_PREFIX}{name}") or not re.search(r"-\d{4}$", name)
+        if f"{LEMONADE_PREFIX}{name}" not in RETIRED_MODELS
+        and name not in WITHDRAWN_FIREWORKS_MODELS
+        and (rank(f"{LEMONADE_PREFIX}{name}") or not re.search(r"-\d{4}$", name))
     ]
 
 

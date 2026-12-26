@@ -74,7 +74,8 @@ to install without asking. The `website-router` Worker serves the Markdown copy 
 `/` and `/hub` to a client that asks for `text/markdown`.
 
 The landing page's "Or ask your own AI agent" block (`AgentPrompt.astro`) is the
-one-line prompt a visitor pastes into their agent; it points at `/llms.txt`.
+one-line prompt a visitor pastes into their agent; it points at `/llms.txt` and the
+custom-agent guide, and asks before running commands.
 
 ## Project Structure
 

@@ -1945,7 +1945,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-/** A gaiacpp turn that wrote a file: no record to undo from, and no context measurement. */
+/** A turn that wrote a file but left no undo record, and no context measurement. */
 async function withNativeWrite(page: Page): Promise<void> {
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
         route.fulfill({
@@ -1971,7 +1971,7 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a gaiacpp turn that wrote a file shows no undo area at all (${locale})`, async ({ page }) => {
+    test(`a turn with no undo record shows no undo area at all (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withNativeWrite);
         await expect(page.locator('.msg-assistant')).toBeVisible();
         await nextFrames(page);
@@ -5801,7 +5801,7 @@ for (const locale of ['ar', 'en']) {
                     if (expanded) {
                         // What changes on gaiacpp is a list of its own, each line inside the card.
                         const diffs = agent.locator('.agent-choice-diffs li');
-                        await expect(diffs).toHaveCount(4);
+                        await expect(diffs).toHaveCount(3);
                         const card = (await agent.boundingBox())!;
                         for (const line of await diffs.all()) {
                             const box = (await line.boundingBox())!;
@@ -7569,7 +7569,7 @@ const LOCAL_STATUS = {
 
 const POPOVER_STATES: Array<[string, Record<string, unknown>]> = [
     ['local', LOCAL_STATUS],
-    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
+    ['cloud', { ...LOCAL_STATUS, active_model: 'deepseek-v4p1-flash-1214', active_display_name: 'DeepSeek V4.1 Flash', active_remote: true }],
 ];
 
 for (const locale of ['ar', 'en']) {
@@ -7657,7 +7657,7 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
-const FLASH = 'fireworks.deepseek-v4p1-flash';
+const FLASH = 'fireworks.deepseek-v4p1-flash-1214';
 
 /** The answer chat on DeepSeek on Fireworks, with three priced answers and a stopped one. */
 async function withCloudSpending(page: Page): Promise<void> {
@@ -11102,7 +11102,7 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']]
         const counted = {
             ...MEASURED_CONTEXT, window: 200000, history: 98000, other: 9000, used: 142000, estimated_used: 133000,
             at_risk: [], at_risk_tokens: 0, history_budget: 0, history_used: 0,
-            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash', prompt_tokens: 141000, completion_tokens: 1000 },
+            measured: { source: 'provider', model: 'fireworks.deepseek-v4p1-flash-1214', prompt_tokens: 141000, completion_tokens: 1000 },
         };
         await open(page, `#${ANSWER_SESSION}`, locale, (p) =>
             p.route(`**/api/chat/context/${ANSWER_SESSION}`, (route) => route.fulfill({ json: counted })), theme);
@@ -12045,6 +12045,22 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+for (const locale of ['ar', 'en']) {
+    test(`the folders a chat was given stay in its message box (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route(`**/api/sessions/${ANSWER_SESSION}/environment`, json({
+            session_id: ANSWER_SESSION,
+            folders: [
+                { path: 'C:\\Users\\you\\Documents\\Harbor Coffee', kind: 'folder', source: 'added', removable: true },
+                { path: '/home/you/projects/gaia', kind: 'folder', source: 'working_folder', removable: false },
+            ],
+            removed: [], internet: true, enforced: true, internet_enforced: true,
+        })));
+        await expect(page.locator('.folder-chip')).toHaveText('Harbor Coffee+1');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `composer-folder-chip-${locale}`);
+    });
+}
+
 const PICKED = 'Qwen3.6-35B-A3B-GGUF';
 
 /** The model list offers a downloaded Qwen; picking it starts its load, shown by *warmUp*. */
@@ -12966,6 +12982,20 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `restore-warning-dismissed-${locale}`);
     });
 
+    test(`a model moved off one its provider is retiring says so (${locale})`, async ({ page }) => {
+        await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/providers/active', (route) =>
+            route.fulfill({ json: {
+                provider: 'fireworks', model: 'fireworks.deepseek-v4p1-flash-1214', label: 'deepseek-v4p1-flash-1214 · Fireworks AI', remote: true, is_default: false,
+                restore: { status: 'restored', message: null, moved_from: 'deepseek-v4p1-flash', moved_to: 'deepseek-v4p1-flash-1214' },
+            } })));
+        const notice = page.locator('.app-notice').filter({ hasText: 'deepseek-v4p1-flash-1214' });
+        await expect(notice).toBeVisible();
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `retired-model-${locale}`);
+        await notice.locator('.app-notice-close').click();
+        await expect(notice).toHaveCount(0);
+    });
+
     // A cloud model whose provider was removed once read "Local" everywhere, and "Not downloaded" in Settings.
     for (const known of [true, false]) test(`a cloud model that is gone is never called local (${known ? 'provider known' : 'not found'}, ${locale})`, async ({ page }) => {
         const id = 'venice.deepseek-v4-1-flash';
@@ -13005,6 +13035,45 @@ for (const locale of ['en', 'ar']) {
         await shot(page, `lost-model-settings-${known ? 'known' : 'unknown'}-${locale}`);
         expect(await audit(page)).toEqual([]);
         if (locale === 'ar') expect(await untranslated(page, '.model-in-use', 'bdi')).toEqual([]);
+    });
+
+    // Beside a side panel, "Pick a model" and the X once dropped to a second row, away from "Reconnect".
+    for (const theme of ['light', 'dark'] as const) test(`the lost-model notice keeps its actions together and its X in the corner (${locale}, ${theme})`, async ({ page }) => {
+        const provider_name = 'Openrouter';
+        const name = 'qwen-test-model';
+        await page.setViewportSize({ width: 1400, height: 900 });
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withPanelOpen(p);
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: `openrouter.${name}`, display_name: name, label: name, remote: true, is_default: false, downloaded: null,
+                provider_name, place: 'cloud', inference_remote: true,
+                lost: { reason_code: 'provider_gone', message: 'Openrouter is gone.', name, provider_name },
+                restore: { status: 'none', message: null },
+            } }));
+        }, theme);
+        const notice = page.locator('.app-notice.is-warning');
+        await expect(notice.getByRole('button')).toHaveCount(3);
+        for (const width of [1400, 1200, 1000, 900, 800, 390]) {
+            await page.setViewportSize({ width, height: 900 });
+            await nextFrames(page);
+            await shot(page, `lost-model-notice-${width}-${locale}-${theme}`);
+            const m = await notice.evaluate((el) => {
+                const rtl = getComputedStyle(el).direction === 'rtl';
+                const box = el.getBoundingClientRect();
+                const [first, second, close] = [...el.querySelectorAll('button')].map((b) => b.getBoundingClientRect());
+                return {
+                    together: Math.abs(first.top - second.top) < 2
+                        || Math.abs(rtl ? first.right - second.right : first.left - second.left) < 2,
+                    closeFromTop: close.top - box.top,
+                    closeFromEnd: rtl ? close.left - box.left : box.right - close.right,
+                    clear: [first, second].every((b) => (rtl ? b.left >= close.right : b.right <= close.left)),
+                };
+            });
+            expect.soft(m.together, `the two actions share a row, or a column when too wide, at ${width}px`).toBe(true);
+            expect.soft(m.closeFromTop, `the X is at the top at ${width}px`).toBeLessThan(14);
+            expect.soft(m.closeFromEnd, `the X is at the end at ${width}px`).toBeLessThan(16);
+            expect.soft(m.clear, `the X is clear of the actions at ${width}px`).toBe(true);
+        }
     });
 
     // A config error has no model to blame; the framing translates, the detail stays (#9189).
