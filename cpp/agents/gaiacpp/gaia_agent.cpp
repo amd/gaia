@@ -1892,8 +1892,7 @@ constexpr const char* kFolderHolds = "In the working directory as this turn bega
 constexpr const char* kNothingListed = "nothing to list";
 // An Agent UI chat with no folder of its own works where every such chat saves, so a greeting met their leftovers.
 constexpr const char* kLeftByChats =
-    " (files this and earlier chats saved; the user did not ask about them, so mention them only when their request "
-    "needs one)";
+    " (files this and earlier chats saved; mention one only when the user's request needs it)";
 constexpr const char* kToRead = "How much there is to read: ";
 constexpr const char* kAllowed = "The user allowed these in this chat: ";
 

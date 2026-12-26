@@ -1133,7 +1133,7 @@ TEST(GaiaAgentTest, OnlyGaiasOwnFolderIsListedAsLeftoversOfOtherChats) {
         }
         return lines;
     };
-    const std::string leftover = "the user did not ask about them";
+    const std::string leftover = "files this and earlier chats saved";
     const auto mine = listingsFor(own, "agent_ui");
     ASSERT_EQ(mine.size(), 2u);
     // Still named, so "add a row to my budget" finds the file an earlier chat made.
