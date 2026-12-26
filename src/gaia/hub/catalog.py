@@ -489,7 +489,7 @@ def load_index(
     except CatalogError:
         raise
     except Exception as exc:  # noqa: BLE001 - any transport/parse error → fallback
-        logger.warning("catalog: live fetch failed (%s); trying offline cache", exc)
+        logger.warning("Download failed (%s). Trying the offline copy.", exc)
         cached = _read_disk_cache(cache_path)
         if cached is None:
             raise CatalogError(
@@ -508,7 +508,7 @@ def load_index(
         stale = age is not None and age >= CACHE_STALE_AFTER_SECONDS
         if stale:
             logger.warning(
-                "catalog: serving the offline cache %s, last refreshed %s (%s). "
+                "Using the offline copy at %s, last refreshed %s (%s). "
                 "Newly published packages are missing and unpublished ones are "
                 "still listed. Reconnect and re-run to refresh, or check "
                 "GAIA_HUB_URL (currently %s).",

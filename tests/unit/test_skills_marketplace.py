@@ -1116,7 +1116,7 @@ def test_search_survives_a_very_long_query(tmp_path):
     assert search(noise + " meeting") == ["summarize", "transcribe-meeting"]
 
 
-def test_search_flags_a_result_served_from_the_offline_cache(tmp_path):
+def test_search_flags_a_result_served_from_the_offline_cache(tmp_path, caplog):
     """A stale catalog read as current is how a user installs something gone.
 
     ``load_index`` degrades to its on-disk cache when the hub is unreachable. That
@@ -1139,13 +1139,20 @@ def test_search_flags_a_result_served_from_the_offline_cache(tmp_path):
     assert json_mod.loads(cache.read_text("utf-8"))["agents"]
 
     def unreachable(_url):
-        raise ConnectionError("hub is down")
+        raise ConnectionError("connection refused")
 
     found = search_skills(
         "", base_url=hub.BASE_URL, fetcher=unreachable, cache_path=cache, force=True
     )
     assert found.offline is True
     assert [e["id"] for e in found.entries] == ["web-research"]
+    # The CLI also prints warning messages on stderr.
+    assert any(
+        "offline copy" in message and "stale" in message for message in caplog.messages
+    )
+    assert not any(
+        "the hub" in message or "catalog:" in message for message in caplog.messages
+    )
 
 
 def test_search_fails_loudly_with_no_hub_and_no_cache(tmp_path):

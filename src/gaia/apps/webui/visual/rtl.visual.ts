@@ -12327,7 +12327,7 @@ const SKILL_LINK_PREVIEW = {
         linkSkill('release-notes', 'Draft release notes from merged pull requests.', { installed: true }),
         linkSkill('gh-triage', 'Label and triage GitHub issues.', {
             permissions: [{ grant: 'shell:execute:gh', text: 'Run the \'gh\' command: GitHub CLI — reads issues, pull requests, releases, and runs; comments, pull requests, and labels only with your per-command approval.' }],
-            error: 'Skill \'gh-triage\' declares permission(s) above the \'experimental\' ceiling: shell:execute. Install a copy signed at \'community\' or higher from the hub instead.',
+            error: 'Skill \'gh-triage\' declares permission(s) above the \'experimental\' ceiling: shell:execute:gh. This tier allows only network:read, scratch:write. Install a published copy signed at \'community\' or higher instead. See https://amd-gaia.ai/docs/plans/skill-format#security-tiers',
         }),
     ],
 };

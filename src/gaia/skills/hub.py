@@ -242,9 +242,9 @@ def search_skills(
         matched = entries
     if index.offline:
         log.warning(
-            "Serving %d skill(s) from the offline catalog cache, last refreshed %s "
-            "(hub generated it %s) — the hub was unreachable, so this list may be "
-            "stale",
+            "Showing %d skill(s) from an offline copy, last refreshed %s "
+            "(generated %s). The download server was unreachable, so this list "
+            "may be stale.",
             len(matched),
             index.age_text,
             index.generated_at or "unknown",

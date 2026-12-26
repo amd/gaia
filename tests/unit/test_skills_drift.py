@@ -705,7 +705,9 @@ def test_relock_refuses_to_stamp_a_digest_onto_a_pre_digest_attested_entry(
     assert (
         SkillLock.load(marketplace.skills_root).get("web-research").content_digest == ""
     )
-    assert "gaia skill install web-research --force" in result.refused[0].remediation
+    remedy = result.refused[0].remediation
+    assert "gaia skill install web-research --force" in remedy
+    assert "verified" in remedy and "hub" not in remedy.lower()
 
 
 def test_relock_still_records_a_pre_digest_entry_that_nothing_attested(
