@@ -89,9 +89,8 @@ describe("trusted input", () => {
     });
     const event = { url: "file:///C:/notes.html", preventDefault: jest.fn() };
     onPress(() => wc.emit("will-navigate", event));
-    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
-      code: "blocked_url",
-      message: expect.stringMatching(/only http and https pages/),
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toMatchObject({
+      after: [expect.stringMatching(/stayed where it was.*only http and https pages/)],
     });
     expect(event.preventDefault).toHaveBeenCalled();
     onPress(() => {
@@ -317,6 +316,145 @@ describe("trusted input", () => {
       deltaX: 0,
       deltaY: -300,
     });
+  });
+});
+
+describe("a step the page already got never comes back as a failure", () => {
+  const STRANGER = "https://shop.example";
+  const CLICK = { kind: "click" };
+  const TEXT = { kind: "fill", text: "Ada", pressEnter: true };
+  const presses = (cdp) => cdp.send.mock.calls.filter(([, p]) => p && (p.type === "mousePressed" || p.type === "keyDown")).length;
+
+  /** Runs `then` once the page has been sent `type`. */
+  const onInput = (cdp, type, then) =>
+    cdp.send.mockImplementation((_method, p) => (p && p.type === type ? Promise.resolve(then()).then(() => ({})) : Promise.resolve({})));
+  const hang = () => new Promise(() => {});
+
+  test.each([
+    ["opens a tab on another site", ({ wc }) => wc.windowOpenHandler({ url: `${STRANGER}/secret?x=1` }), /opened a new tab \(tab-2\) on https:\/\/shop\.example, which the user hasn't approved/],
+    ["opens a tab on its own site", ({ wc }) => wc.windowOpenHandler({ url: "http://127.0.0.1:5000/two" }), /opened a new tab \(tab-2\) on http:\/\/127\.0\.0\.1:5000\. GAIA is still on the tab/],
+    ["tries to leave for another site", ({ wc }) => wc.emit("will-navigate", { url: `${STRANGER}/pay?id=7`, preventDefault() {} }), /tried to go to https:\/\/shop\.example, which the user hasn't approved/],
+    ["lands on another site", ({ wc }) => { wc.getURL = () => `${STRANGER}/secret`; wc.getTitle = () => "secret"; }, /page is now on https:\/\/shop\.example, which the user hasn't approved/],
+    ["closes its tab", ({ wc }) => { wc.isDestroyed = () => true; wc.getURL = wc.getTitle = () => { throw new Error("Object has been destroyed"); }; }, /tab closed/],
+    ["crashes", ({ wc }) => { wc.isCrashed = () => true; throw new Error("Target crashed"); }, /page stopped working/],
+    ["breaks the check afterwards", ({ host }) => { host.settle = () => Promise.reject(new Error("secret internals")); }, /could not check the page afterwards/],
+  ])("the click ran, then the page %s", async (_name, then, says) => {
+    const made = makeHost();
+    const { host, tab, wc, cdp } = made;
+    pageSays(wc, POINT);
+    onInput(cdp, "mouseReleased", () => then(made));
+    const reply = await host.agentAct("chat-1", null, CLICK, TARGET, APP);
+    expect(presses(cdp)).toBe(1);
+    expect(reply.after).toEqual([expect.stringMatching(says)]);
+    expect(JSON.stringify(reply)).not.toContain("secret");
+    expect(reply).not.toHaveProperty("did");
+    expect(host.listTabs("chat-1").activeTabId).toBe(tab.state.id);
+  });
+
+  test("the reply has the shape the clients read", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    onInput(cdp, "mouseReleased", () => wc.emit("will-navigate", { url: `${STRANGER}/pay?id=7`, preventDefault() {} }));
+    const { title: _title, ...reply } = await host.agentAct("chat-1", null, CLICK, TARGET, APP);
+    const { title: _shown, ...wire } = fixture("act_after.json");
+    expect(reply).toEqual(wire);
+  });
+
+  test("the tab was approved but went on to another site", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    onInput(cdp, "mouseReleased", () => {
+      wc.windowOpenHandler({ url: "http://127.0.0.1:5000/out" });
+      const popup = [...host.tabs.values()].at(-1).view.webContents;
+      popup.getURL = () => `${STRANGER}/secret`;
+    });
+    const reply = await host.agentAct("chat-1", null, CLICK, TARGET, APP);
+    expect(reply.after).toEqual([expect.stringMatching(/on https:\/\/shop\.example, which the user hasn't approved/)]);
+  });
+
+  test("a tab the person opens with their own click still comes forward", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    await host.agentAct("chat-1", null, CLICK, TARGET, APP);
+    expect(presses(cdp)).toBe(1);
+    tab.agentEchoUntil = 0;
+    tab.pendingAgentEchoes = [];
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    wc.emit("input-event", {}, { type: "mouseDown", x: 1, y: 1 });
+    wc.windowOpenHandler({ url: `${STRANGER}/mine` });
+    expect(host.activeTabId).not.toBe(tab.state.id);
+  });
+
+  test("a page that never answers: the rest of the step is not sent later", async () => {
+    jest.useFakeTimers();
+    try {
+      const { host, wc, cdp } = makeHost();
+      pageSays(wc, { ...POINT, tag: "input", type: "text" });
+      let answer;
+      cdp.send.mockImplementation((method) => (method === "Input.insertText" ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({})));
+      const acting = host.agentAct("chat-1", null, TEXT, TARGET, APP);
+      await jest.advanceTimersByTimeAsync(20000);
+      const reply = await acting;
+      expect(reply.after).toEqual(["The page was still busy when GAIA stopped waiting for it."]);
+      answer({});
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(cdp.send.mock.calls.filter(([, p]) => p && p.key === "Enter")).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test.each([
+    ["Input.insertText", undefined, undefined],
+    ["Input.dispatchKeyEvent", "keyDown", undefined],
+  ])("typing that breaks at %s says what the page got", async (method, type, did) => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, { ...POINT, tag: "input", type: "text" });
+    cdp.send.mockImplementation((m, p) => (m === method && (!type || p.type === type) ? Promise.reject(new Error("detached")) : Promise.resolve({})));
+    const reply = await host.agentAct("chat-1", null, TEXT, TARGET, APP);
+    expect(reply.after).toEqual(["GAIA could not check the page afterwards."]);
+    expect(reply.did).toBe(did);
+  });
+
+  test("typing that breaks after the field was clicked says nothing was typed", async () => {
+    const { host, wc, cdp } = makeHost();
+    wc.mainFrame.executeJavaScript.mockImplementation((code) => {
+      if (code.includes("scrollIntoView")) return Promise.resolve({ ...POINT, tag: "input", type: "text" });
+      return presses(cdp) && !code.includes("typeof window[key]") ? Promise.reject(new Error("frame gone")) : Promise.resolve(true);
+    });
+    await expect(host.agentAct("chat-1", null, TEXT, TARGET, APP)).resolves.toMatchObject({
+      did: "The field was clicked, but nothing was typed into it.",
+    });
+  });
+
+  test("a box from another site is named without its words", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    onInput(cdp, "mouseReleased", () => {
+      host.openDialog(tab, { type: "confirm", message: "secret", defaultText: "", url: `${STRANGER}/secret` }, () => {});
+      return hang();
+    });
+    const reply = await host.agentAct("chat-1", null, CLICK, TARGET, APP);
+    expect(reply.dialog).toMatchObject({ type: "confirm", message: "", url: STRANGER });
+    expect(presses(cdp)).toBe(1);
+  });
+
+  test("answering a box counts as done even if the page breaks afterwards", async () => {
+    const { host, tab } = makeHost();
+    const answered = jest.fn();
+    host.openDialog(tab, { type: "confirm", message: "Buy?", defaultText: "", url: "http://127.0.0.1:5000/form.html" }, answered);
+    host.settle = () => Promise.reject(new Error("gone"));
+    const reply = await host.agentAnswerDialog("chat-1", null, true, null, APP);
+    expect(answered).toHaveBeenCalledTimes(1);
+    expect(reply).toMatchObject({ answered: { message: "Buy?" }, dialog: null, after: ["GAIA could not check the page afterwards."] });
+  });
+
+  test("a step that never reached the page is still a failure", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    cdp.send.mockImplementation((_method, p) => (p.type === "mouseMoved" ? Promise.reject(new Error("detached")) : Promise.resolve({})));
+    await expect(host.agentAct("chat-1", null, CLICK, TARGET, APP)).rejects.toMatchObject({ code: "internal" });
+    expect(presses(cdp)).toBe(0);
   });
 });
 

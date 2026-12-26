@@ -35,6 +35,8 @@ from gaia.browser.errors import (
     NavigationBlocked,
     NavigationFailed,
     NavigationGuardFailed,
+    StepDone,
+    StepUnanswered,
 )
 from gaia.browser.snapshot import (
     _FIND_JS,
@@ -92,6 +94,9 @@ NO_SPECULATIVE_LOADS = {
     "--disable-features": "Prerender2FallbackPrefetchSpecRules",
 }
 
+#: In Playwright's error for a click once the mouse press was on its way to the page.
+CLICK_SENT = "performing click action"
+
 _SHUTDOWN = object()
 
 # Playwright's own launch switches: they only change with its version, so read them once.
@@ -109,6 +114,38 @@ def _headless_default() -> bool:
     if raw is None:
         return True
     return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _first_line(e: BaseException) -> str:
+    return str(e).split("\n", maxsplit=1)[0]
+
+
+class _Step:
+    """What one step has sent to the page so far."""
+
+    def __init__(self) -> None:
+        #: What was done, "" while the page got nothing.
+        self.did = ""
+        #: False while part of the step is still missing.
+        self.whole = False
+        self._abandoned = False
+        self._lock = threading.Lock()
+
+    def sending(self, did: str, *, whole: bool = True) -> None:
+        """Call right before input that changes the page."""
+        with self._lock:
+            if self._abandoned:
+                raise InteractionFailed("page", "act on", "GAIA stopped waiting")
+            self.did, self.whole = did, whole
+
+    def not_sent(self) -> None:
+        self.did, self.whole = "", False
+
+    def abandon(self) -> bool:
+        """Send nothing more; True when the page already got something."""
+        with self._lock:
+            self._abandoned = True
+            return bool(self.did)
 
 
 class PlaywrightDriver:
@@ -344,8 +381,17 @@ class PlaywrightDriver:
             except BaseException as e:  # noqa: BLE001 — re-raised in the caller
                 result_q.put(("err", e))
 
-    def _submit(self, fn: Callable[[], Any], *, timeout: Optional[float] = None) -> Any:
-        """Run ``fn`` on the worker thread and return its value."""
+    def _submit(
+        self,
+        fn: Callable[[], Any],
+        *,
+        timeout: Optional[float] = None,
+        waiting: Optional["_Step"] = None,
+    ) -> Any:
+        """Run ``fn`` on the worker thread and return its value.
+
+        When the wait runs out, ``waiting`` sends nothing more to the page.
+        """
         if not self._running:
             raise BrowserNotStarted()
         result_q: "queue.Queue[Any]" = queue.Queue(maxsize=1)
@@ -353,14 +399,31 @@ class PlaywrightDriver:
         try:
             kind, payload = result_q.get(timeout=timeout or self._op_timeout_s)
         except queue.Empty:
-            raise InteractionFailed(
-                "page",
-                "complete the operation",
-                f"the browser did not respond within {timeout or self._op_timeout_s:g}s",
-            ) from None
+            late = (
+                f"the browser did not respond within {timeout or self._op_timeout_s:g}s"
+            )
+            if waiting is not None and waiting.abandon():
+                raise StepUnanswered(f"In detail: {late}.") from None
+            raise InteractionFailed("page", "complete the operation", late) from None
         if kind == "err":
             raise payload
         return payload
+
+    def _submit_step(self, fn: Callable[["_Step"], Dict[str, Any]]) -> Dict[str, Any]:
+        """Run one step that changes the page: once the page got it, no failure is a plain one."""
+        step = _Step()
+        try:
+            return self._submit(lambda: fn(step), waiting=step)
+        except StepDone:
+            raise
+        except Exception as e:  # noqa: BLE001 — re-raised, or named in the result
+            if not step.did:
+                raise
+            raise StepDone(
+                f"Then something went wrong: {_first_line(e)}",
+                did=step.did,
+                missing=not step.whole,
+            ) from e
 
     # ------------------------------------------------------------------- actions
 
@@ -397,7 +460,7 @@ class PlaywrightDriver:
     def click(self, ref: str) -> Dict[str, Any]:
         ref_selector(ref)  # validate before touching the page
 
-        def _click() -> Dict[str, Any]:
+        def _click(step: _Step) -> Dict[str, Any]:
             loc = self._locator_for(ref)
             if loc.count() == 0:
                 raise ElementNotFound(ref)
@@ -412,11 +475,15 @@ class PlaywrightDriver:
                     raise InteractionFailed(ref, "click", "the element is disabled")
                 # Playwright auto-waits for actionability and scrolls into view,
                 # which is most of what makes a hand-rolled driver flaky.
+                step.sending(f"Clicked {ref}.")
                 loc.first.click(timeout=self._nav_timeout_ms)
             except InteractionFailed:
                 raise
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
-                detail = str(e).split("\n")[0]
+                if CLICK_SENT in str(e):
+                    raise
+                step.not_sent()
+                detail = _first_line(e)
                 blocker = self._covering_element(ref)
                 if blocker:
                     detail = (
@@ -428,7 +495,7 @@ class PlaywrightDriver:
             self._assert_landed_somewhere_allowed(self._page.url)
             return self._snapshot()
 
-        return self._submit(_click)
+        return self._submit_step(_click)
 
     def type_text(
         self, ref: str, text: str, *, press_enter: bool = False
@@ -436,7 +503,7 @@ class PlaywrightDriver:
         """Fill a text field, or pick an option when the target is a ``<select>``."""
         ref_selector(ref)  # validate before touching the page
 
-        def _type() -> Dict[str, Any]:
+        def _type(step: _Step) -> Dict[str, Any]:
             loc = self._locator_for(ref)
             if loc.count() == 0:
                 raise ElementNotFound(ref)
@@ -453,12 +520,19 @@ class PlaywrightDriver:
                 raise InteractionFailed(
                     ref, "type into", "Use browser_login to sign in by hand."
                 )
+            typed = False
             try:
                 if tag == "select":
+                    step.sending(f"Chose the option in {ref}.")
                     target.select_option(label=text)
                 else:
+                    step.sending(f"Typed into {ref}.")
                     target.fill(text, timeout=self._nav_timeout_ms)
+                    typed = True
                     if press_enter:
+                        step.sending(
+                            f"Typed into {ref}, but Enter was not pressed.", whole=False
+                        )
                         # focus() + keyboard, rather than locator.press():
                         # press re-runs the full actionability check, which a
                         # live TUI run stalled on for its whole 30s budget on a
@@ -472,15 +546,19 @@ class PlaywrightDriver:
                         # nothing on Wikipedia, because the autocomplete
                         # re-renders the widget between the two calls.
                         target.focus(timeout=self._nav_timeout_ms)
+                        step.sending(f"Typed into {ref} and pressed Enter.")
                         self._page.keyboard.press("Enter")
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
+                if typed or self._page.is_closed():
+                    raise
+                step.not_sent()
                 action = "select an option in" if tag == "select" else "type into"
                 raise InteractionFailed(ref, action, str(e).split("\n")[0]) from e
             self._settle_after_action(prev_url, pages_before)
             self._assert_landed_somewhere_allowed(self._page.url)
             return self._snapshot()
 
-        return self._submit(_type)
+        return self._submit_step(_type)
 
     def back(self) -> Dict[str, Any]:
         """Go back: history for a normal page, close-and-return for a popup.
@@ -491,7 +569,7 @@ class PlaywrightDriver:
         it came from.
         """
 
-        def _back() -> Dict[str, Any]:
+        def _back(step: _Step) -> Dict[str, Any]:
             pages = self._open_pages()
             if len(pages) > 1 and self._page is pages[-1]:
                 closing = self._page
@@ -502,10 +580,11 @@ class PlaywrightDriver:
                     logger.debug("Closing popup: %s", e)
             else:
                 self._page.go_back(wait_until="domcontentloaded")
+            step.sending("Went back.")
             self._settle()
             return self._snapshot()
 
-        return self._submit(_back)
+        return self._submit_step(_back)
 
     def find(self, query: str, context: int = 160) -> Dict[str, Any]:
         """Locate ``query`` in the page and return its surroundings.

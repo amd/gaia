@@ -60,6 +60,24 @@ app.whenReady().then(async () => {
       `<title>Site</title><p>hello</p><a href="http://127.0.0.1:${gaiaPort}/">Admin</a>`
     )
   );
+  const strangerPort = await listen((_req, res) => res.setHeader("Content-Type", "text/html").end("<title>secret</title>secret words"));
+  // Each button orders once, then the page does something GAIA wasn't approved for or can't read.
+  const stranger = `http://127.0.0.1:${strangerPort}/`;
+  const then = {
+    Popup: `window.open('${stranger}')`,
+    Leave: `location.href = '${stranger}'`,
+    Late: `setTimeout(() => { location.href = '${stranger}'; }, 450)`,
+    Close: "window.close()",
+    Ask: "confirm('Really?')",
+  };
+  let orders = 0;
+  const shopPort = await listen((req, res) => {
+    if (req.url === "/order") orders += 1;
+    const buttons = Object.entries(then).map(([name, js]) => `<button onclick="order(); ${js}">${name}</button>`);
+    res.setHeader("Content-Type", "text/html").end(
+      `<title>Shop</title><script>const order = () => navigator.sendBeacon("/order");</script>${buttons.join("")}`
+    );
+  });
   const modelPort = await listen(model);
 
   // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
@@ -142,7 +160,17 @@ app.whenReady().then(async () => {
   const opened = await turn(["browser_open", { url: `http://127.0.0.1:${sitePort}/` }]);
   const ref = (opened.said.join().match(/g\d+e\d+/) || [])[0];
   refused.click = await turn(["browser_click", { ref }]);
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, refused, opened })}`);
+  const acted = {};
+  for (const name of Object.keys(then)) {
+    orders = 0;
+    const shop = await turn(["browser_open", { url: `http://127.0.0.1:${shopPort}/?${name}` }]);
+    const [, button] = new RegExp(`(g\\d+e\\d+)\\W+button\\W+${name}`).exec(shop.said.join()) || [];
+    const { said } = await turn(["browser_click", { ref: button }]);
+    await new Promise((done) => setTimeout(done, 300));
+    const { url, active } = pane.getHost().listTabs(SESSION).tabs.map((t) => ({ url: t.url, active: t.active })).find((t) => t.active) || {};
+    acted[name] = { orders, said: said.join(), url, active };
+  }
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, strangerPort, shopPort, refused, opened, acted })}`);
   app.quit();
 }).catch((err) => {
   console.error(err);

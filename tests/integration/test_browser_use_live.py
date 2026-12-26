@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
@@ -26,6 +27,8 @@ from gaia.browser.errors import (
     LoginTimedOut,
     NavigationBlocked,
     NavigationFailed,
+    StepDone,
+    StepUnanswered,
 )
 from gaia.browser.snapshot import render
 
@@ -1273,3 +1276,119 @@ def test_a_native_dialog_is_reported_not_silently_declined(driver, hard_url):
     assert after.get("dialog"), "the dialog was dismissed with no trace"
     assert "Archive?" in after["dialog"]
     assert "declined" in render(after)
+
+
+# --------------------------------------- a step is never reported undone
+
+
+class _Shop:
+    """A page whose controls each do one harmful-to-repeat thing; the server counts them."""
+
+    def __init__(self):
+        self.orders = 0
+        shop = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802 — http.server's name
+                if self.path.startswith("/order"):
+                    shop.orders += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(SHOP.encode() if self.path == "/" else b"ok")
+
+            def log_message(self, *_args):
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+
+SHOP = """<!doctype html><title>Shop</title><body><script>
+const order = () => { const x = new XMLHttpRequest(); x.open("GET", "/order", false); x.send(); };
+const stall = (ms) => { const end = Date.now() + ms; while (Date.now() < end); };
+</script>
+<button onclick="order()">Order</button>
+<button onclick="order(); location.href = 'http://10.0.0.1/secret'">Leave</button>
+<button onclick="order(); stall(6000)">Stall</button>
+<input aria-label="Name" onkeydown="if (event.key === 'Enter') order()">
+</body>"""
+
+
+@pytest.fixture
+def shop():
+    s = _Shop()
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def shopper(shop):
+    d = browser_driver.PlaywrightDriver(
+        headless=True, allow_navigation=lambda url: url.startswith(shop.url)
+    )
+    d.start()
+    yield d
+    d.close()
+
+
+def _ref(snap, name):
+    return next(e["ref"] for e in snap["elements"] if e["name"] == name)
+
+
+def _closes_next(shopper):
+    shopper._settle_after_action = lambda *_: shopper._page.close()
+
+
+def test_a_page_that_closed_after_the_click_was_still_clicked(shop, shopper):
+    ref = _ref(shopper.goto(shop.url), "Order")
+    _closes_next(shopper)
+    with pytest.raises(StepDone, match="don't do it again"):
+        shopper.click(ref)
+    assert shop.orders == 1
+
+
+def test_a_page_that_closed_after_enter_was_still_submitted(shop, shopper):
+    ref = _ref(shopper.goto(shop.url), "Name")
+    _closes_next(shopper)
+    with pytest.raises(StepDone, match="pressed Enter"):
+        shopper.type_text(ref, "Ada", press_enter=True)
+    assert shop.orders == 1
+
+
+def test_a_page_that_breaks_after_the_click_was_still_clicked(shop, shopper):
+    ref = _ref(shopper.goto(shop.url), "Leave")
+    shopper._snapshot = lambda: (_ for _ in ()).throw(RuntimeError("Target crashed"))
+    with pytest.raises(StepDone, match="Target crashed"):
+        shopper.click(ref)
+    assert shop.orders == 1
+
+
+def test_a_page_too_busy_to_answer_may_have_been_clicked(shop, shopper):
+    ref = _ref(shopper.goto(shop.url), "Stall")
+    shopper._op_timeout_s = 2.0
+    with pytest.raises(StepUnanswered, match="may have been done"):
+        shopper.click(ref)
+    shopper._op_timeout_s = 45.0
+    time.sleep(6)
+    assert shop.orders == 1
+
+
+def test_a_covered_button_was_not_clicked(shop, shopper):
+    ref = _ref(shopper.goto(shop.url), "Stall")
+    shopper._nav_timeout_ms = 1000
+    shopper._submit(
+        lambda: shopper._page.evaluate(
+            """() => { const d = document.createElement('div');
+            d.style = 'position:fixed;inset:0;z-index:9'; document.body.append(d); }"""
+        )
+    )
+    with pytest.raises(BrowserError, match="covered") as failed:
+        shopper.click(ref)
+    assert not isinstance(failed.value, StepDone)
+    assert shop.orders == 0

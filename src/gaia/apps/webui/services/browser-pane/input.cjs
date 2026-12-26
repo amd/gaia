@@ -321,7 +321,11 @@ function withTimeout(promise, what) {
 
 /**
  * What one action sends to the page. Once `stop.reason` is set (a box opened
- * on the page mid-action) every later step throws instead of reaching the page.
+ * on the page mid-action, or GAIA gave up waiting) every later step throws
+ * instead of reaching the page.
+ *
+ * `sent.did` says what the page was already sent, "" while it was sent nothing;
+ * `sent.whole` is false while part of the action is still missing.
  *
  * @param {{ send: (method: string, params?: object) => Promise<any> }} cdp
  * @param {{ reason: string | null }} [stop]
@@ -331,6 +335,7 @@ function context(cdp, stop = { reason: null }) {
     if (stop.reason) throw new BridgeError("dialog_open", stop.reason);
   };
   return {
+    sent: { did: "", whole: false },
     send: (method, params, sessionId) => {
       guard();
       return cdp.send(method, params, sessionId);
@@ -417,20 +422,27 @@ async function elementBox(ctx, frame, selector) {
   return { x: centre.x - box.width / 2, y: centre.y - box.height / 2, width: box.width, height: box.height };
 }
 
+/** Call right before input that changes the page: from here on, a failure can't mean "not done". */
+function markSent(ctx, did, whole = true) {
+  if (ctx.sent) Object.assign(ctx.sent, { did, whole });
+}
+
 const windowHiddenError = () =>
   new BridgeError(
     "window_hidden",
     "Nothing was clicked or typed: the GAIA window is hidden or still in the tray, so the page never gets the input. Stop here, tell the user this step is not done, and ask them to open the GAIA window. Don't try again until they say it is open. The page and its buttons are not broken."
   );
 
-async function clickAt(ctx, { x, y }) {
+async function clickAt(ctx, { x, y }, did, whole) {
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+  markSent(ctx, did, whole);
   await ctx.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
 }
 
-async function pressKey(ctx, name) {
+async function pressKey(ctx, name, did = `${name} was pressed.`) {
   const def = keyFor(name);
+  markSent(ctx, did);
   const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode };
   await ctx.send("Input.dispatchKeyEvent", def.text ? { type: "keyDown", ...base, text: def.text, unmodifiedText: def.text } : { type: "rawKeyDown", ...base });
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
@@ -442,7 +454,9 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
     if (ctx.cursor) {
       await ctx.cursor.moveTo(at.x, at.y, { label });
     }
+    markSent(ctx, "The option was chosen.");
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
+    if (!res || res.fail) markSent(ctx, "", false);
     if (res && res.fail === "option") {
       throw new BridgeError("not_actionable", `That dropdown has no option "${text}". Its options: ${res.options.join(", ")}.`);
     }
@@ -459,11 +473,17 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
   if (!typeable) {
     throw new BridgeError("not_actionable", "That element doesn't take typing (it is a button, link, checkbox or similar). Use browser_click on it instead.");
   }
-  await clickIn(ctx, frame, at, label);
+  await clickIn(ctx, frame, at, label, "The field was clicked, but nothing was typed into it.", false);
   await ctx.exec(frame, call(SELECT_TEXT_JS, selector));
-  if (text) await ctx.send("Input.insertText", { text });
-  else await pressKey(ctx, "Backspace");
-  if (pressEnter) await pressKey(ctx, "Enter");
+  const typed = text ? "The text was typed" : "The field was emptied";
+  if (text) {
+    markSent(ctx, `${typed}.`);
+    await ctx.send("Input.insertText", { text });
+  } else await pressKey(ctx, "Backspace", `${typed}.`);
+  if (pressEnter) {
+    markSent(ctx, `${typed}, but Enter was not pressed.`, false);
+    await pressKey(ctx, "Enter", `${typed} and Enter was pressed.`);
+  }
 }
 
 /**
@@ -471,7 +491,7 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
  * `frame`'s site. The point comes from scripts the page can tamper with, so
  * it is checked where the page can't reach before any input is sent.
  */
-async function clickIn(ctx, frame, at, label = "Clicking") {
+async function clickIn(ctx, frame, at, label = "Clicking", did = "The click was sent.", whole = true) {
   if (typeof ctx.landing !== "function" || typeof ctx.frameSite !== "function") {
     throw new BridgeError("internal", "GAIA can't check where a click lands in this tab, so it sends none.");
   }
@@ -489,7 +509,7 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
   }
   const key = `__gaiaPress${Math.random().toString(36).slice(2)}`;
   await ctx.exec(frame, call(ARM_PRESS_JS, key));
-  await clickAt(ctx, at);
+  await clickAt(ctx, at, did, whole);
   let seen;
   try {
     seen = await ctx.exec(frame, call(PRESS_SEEN_JS, key));
@@ -498,6 +518,7 @@ async function clickIn(ctx, frame, at, label = "Clicking") {
     seen = null;
   }
   if (seen === false) {
+    markSent(ctx, "", false);
     if (ctx.windowHidden && ctx.windowHidden()) throw windowHiddenError();
     throw new BridgeError(
       "not_actionable",
@@ -598,6 +619,7 @@ async function upload(ctx, frame, selector, files, label = "Uploading") {
       throw new BridgeError("element_not_found", "That file input is not on the page any more. Call browser_snapshot() to get current refs, then retry.");
     }
     try {
+      markSent(ctx, "The files were attached.");
       await ctx.send("DOM.setFileInputFiles", { objectId, files: realFiles });
     } finally {
       await cleanupCdp(ctx, "Runtime.releaseObject", { objectId });
@@ -629,7 +651,7 @@ async function upload(ctx, frame, selector, files, label = "Uploading") {
 
   try {
     const at = await locate(ctx, frame, selector);
-    await clickIn(ctx, frame, at, label);
+    await clickIn(ctx, frame, at, label, "The upload button was clicked, but no file was attached.", false);
     const chooser = earlyChooser || (await new Promise((resolve, reject) => {
       resolveChooser = resolve;
       timer = setTimeout(() => {
@@ -650,6 +672,7 @@ async function upload(ctx, frame, selector, files, label = "Uploading") {
         throw new BridgeError("off_scope", "The file picker opened from an unapproved site; upload cancelled.");
       }
     }
+    markSent(ctx, "The files were attached.");
     await ctx.send(
       "DOM.setFileInputFiles",
       { backendNodeId: chooser.backendNodeId, files: realFiles },
@@ -695,6 +718,7 @@ async function perform({ ctx, action, frame, selector }) {
       }
       await ctx.cursor.moveTo(center.x, center.y, { label: action.label || "Scrolling", showRing: false, eyes: "tool", mode: "scroll" });
     }
+    markSent(ctx, "The page was scrolled.");
     if (targetFrame) {
       await ctx.exec(targetFrame, call(SCROLL_JS, action.deltaY), "Scrolling the page");
     } else {

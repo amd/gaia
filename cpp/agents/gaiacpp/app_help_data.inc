@@ -3222,7 +3222,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
      "- **Tabs.** **+** opens a new tab, which lists the pages this chat opened recently.\n"
-         "  Links that open a new window open as a new tab in the pane instead.\n"
+         "  Links that open a new window open as a new tab in the pane instead. When GAIA's\n"
+         "  own click opens one, it waits behind the page GAIA is using.\n"
          "- **Each chat has its own tabs.** Tabs you or GAIA open belong to the chat on\n"
          "  screen, and a link that opens a new window stays in its page's chat.\n"
          "  Switching chats shows that chat's tabs, where you left them; a new chat\n"
@@ -3242,14 +3243,14 @@ constexpr SectionEntry kSections[] = {
          "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
          "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
          "  open over http, so local dev servers work as typed.\n"
-         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.\n"
-         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
-         "  page, inspecting that page rather than GAIA.",
+         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
+     "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
+         "  page, inspecting that page rather than GAIA.\n"
+         "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
          "  and height you type, turned sideways with **Rotate**, and in light or dark\n"
          "  mode. **Fill pane** and **System** put it back.\n"
          "- **Dev servers** lists the dev servers GAIA started, with\n"

@@ -46,7 +46,12 @@ from gaia.agents.base.tool_grants import (
     SITE_ARG,
     pane_tool_name,
 )
-from gaia.browser.errors import BrowserError, PageDialogOpen, PaneSignInByHand
+from gaia.browser.errors import (
+    BrowserError,
+    PageDialogOpen,
+    PaneSignInByHand,
+    StepOutcome,
+)
 from gaia.browser.snapshot import as_ref, is_pick_ref
 from gaia.browser.untrusted import fence, page_words, site_words
 from gaia.logger import get_logger
@@ -1395,10 +1400,8 @@ class BrowserUseToolsMixin:
             with mixin._reading("browser_click") as driver:
                 try:
                     snap = driver.click(ref)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nClicked {ref}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(f"Clicked {ref}.", e)
             _seen(snap)
             return f"{driver.where}\nClicked {ref}.\n\n" + render(snap)
 
@@ -1417,10 +1420,8 @@ class BrowserUseToolsMixin:
             with mixin._reading("browser_type") as driver:
                 try:
                     snap = driver.type_text(ref, text, press_enter=press_enter)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nTyped into {ref}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(f"Typed into {ref}.", e)
             _seen(snap)
             suffix = " and pressed Enter" if press_enter else ""
             return f"{driver.where}\nTyped into {ref}{suffix}.\n\n" + render(snap)
@@ -1477,10 +1478,10 @@ class BrowserUseToolsMixin:
                     )
                 try:
                     snap = driver.upload(ref, resolved)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nUploaded {len(resolved)} file(s) via {ref}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(
+                        f"Uploaded {len(resolved)} file(s) via {ref}.", e
+                    )
             _seen(snap)
             names = ", ".join(Path(p).name for p in resolved)
             return f"{driver.where}\nUploaded {names} via {ref}.\n\n" + render(snap)
@@ -1539,7 +1540,10 @@ class BrowserUseToolsMixin:
 
         def _back() -> str:
             with mixin._reading("browser_back") as driver:
-                snap = driver.back()
+                try:
+                    snap = driver.back()
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line("Went back.", e)
             _seen(snap)
             return f"{driver.where}\nWent back.\n\n" + render(snap)
 
@@ -1728,10 +1732,8 @@ class BrowserUseToolsMixin:
             with mixin._reading("browser_press") as driver:
                 try:
                     snap = driver.press(key, ref or None)
-                except PageDialogOpen as e:
-                    if not e.done:
-                        raise
-                    return f"{driver.where}\nPressed {key}{on}. {e}"
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line(f"Pressed {key}{on}.", e)
             seen(snap)
             return f"{driver.where}\nPressed {key}{on}.\n\n" + render(snap)
 
@@ -1775,15 +1777,25 @@ class BrowserUseToolsMixin:
 
         def _dialog(accept: bool, text: str) -> str:
             with mixin._reading("browser_dialog") as driver:
-                res = driver.answer_dialog(accept, text or None)
+                from gaia.browser.pane_driver import after_step
+
+                try:
+                    res = driver.answer_dialog(accept, text or None)
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line("The box was answered.", e)
                 box = res["answered"]
                 lines = [driver.where, _answered_line(box, accept)]
+                note = after_step(res)
                 if res.get("dialog"):
                     from gaia.browser.errors import describe_dialog
 
+                    lines += [str(note)] if note else []
                     lines.append(describe_dialog(res["dialog"]))
                     return "\n".join(lines)
-                snap = driver.snapshot()
+                try:
+                    snap = driver.read_after(note)
+                except StepOutcome as e:
+                    return "\n".join([*lines, str(e)])
             seen(snap)
             return "\n".join(lines) + "\n\n" + render(snap)
 
@@ -1792,17 +1804,27 @@ class BrowserUseToolsMixin:
 
         def _eval(expression: str) -> str:
             with mixin._reading("browser_eval") as driver:
-                res = driver.run_script(expression)
+                try:
+                    res = driver.run_script(expression)
+                except StepOutcome as e:
+                    return f"{driver.where}\n" + _step_line("The script started.", e)
             text = str(res.text)
+            after = f"\n{res.note}" if res.note else ""
             truncated = res.truncated or len(text) > MAX_SCRIPT_RESULT_CHARS
             text = text[:MAX_SCRIPT_RESULT_CHARS]
             if not res.ok:
-                return f"{driver.where}\nThe script failed: " + fence(
-                    "web page", "The error the page's script raised.", text
+                return (
+                    f"{driver.where}\nThe script failed: "
+                    + fence("web page", "The error the page's script raised.", text)
+                    + after
                 )
             cut = " (cut short)" if truncated else ""
-            return f"{driver.where}\nValue on {site_words(res.url)}{cut}:\n" + fence(
-                "web page", "The value the script returned from the page.", text
+            return (
+                f"{driver.where}\nValue on {site_words(res.url)}{cut}:\n"
+                + fence(
+                    "web page", "The value the script returned from the page.", text
+                )
+                + after
             )
 
         def browser_eval(expression: str) -> str:
@@ -1897,14 +1919,18 @@ class BrowserUseToolsMixin:
                             unread = True
                             continue
                         line, read = _read_step(driver, name, args)
-                except PageDialogOpen as e:
-                    # The page waits on the box, so nothing after it can run or be read.
+                except StepOutcome as e:
+                    # The page waits on a box, or isn't what the next step was planned for.
+                    box = isinstance(e, PageDialogOpen)
+                    acted = name in _BATCH_ACTS
                     if e.done:
-                        done.append(f"{n}. {_act_line(name, args)}")
-                        stop = f"Step {n} ({name}) opened a box on the page, so the batch stopped. {e}"
+                        line = _act_line(name, args) if acted else "Went back."
+                        done.append(f"{n}. {getattr(e, 'did', '') or line}")
+                        why = "opened a box on the page" if box else "changed the plan"
+                        stop = f"Step {n} ({name}) {why}, so the batch stopped. {e}"
                     else:
                         stop = f"Stopped at step {n} ({name}). {e}"
-                    unread = False
+                    unread = e.done and not box and acted
                     break
                 except Exception as e:  # noqa: BLE001 — reported in the result
                     logger.error("browser_batch step %d (%s) failed: %s", n, name, e)
@@ -2051,6 +2077,13 @@ class BrowserUseToolsMixin:
                 return fail(e)
 
         return {DEV_SERVER_TOOL: dev_server}
+
+
+def _step_line(line: str, e: StepOutcome) -> str:
+    """A step that has no page to show: what was done, then what happened. Raises ``e`` if nothing was."""
+    if not e.done:
+        raise e
+    return str(e) if getattr(e, "did", "") else f"{line} {e}"
 
 
 def _answered_line(box: Dict[str, Any], accept: bool) -> str:

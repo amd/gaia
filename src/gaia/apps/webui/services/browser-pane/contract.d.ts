@@ -485,10 +485,17 @@ export interface BridgeOps {
     };
     res: { entries: (LogEntry | NetworkEntry)[]; lastSeq: number; dropped: number; url: string };
   };
-  /** Refused with user_active in a tab the user holds or touched in the last 4 s. press and scroll may have no target. */
+  /**
+   * Refused with user_active in a tab the user holds or touched in the last 4 s. press and scroll may have no target.
+   * An error means the page was sent nothing, or the page never got the click: the step may be tried again.
+   * Any reply means the page got the step: never send it again. `after` says what happened next, and
+   * `did` what was done when only part of the step was. Both are GAIA's own sentences; a site the
+   * user hasn't approved is named there and nothing on it is quoted, and `url` is then its origin.
+   * `blockedUrl` is the address the page was stopped from going to, for asking the user about it.
+   */
   act: {
     req: { sessionId: string; tabId: TabRef; action: ActAction; target: ActTarget | null; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; title: string; adoptedTabId?: TabId; dialog?: PageDialog };
+    res: { tabId: TabId; url: string; title: string; did?: string; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
   };
   /**
    * The page's box. get reads it for the site gate; answer is refused with
@@ -502,15 +509,15 @@ export interface BridgeOps {
       | { sessionId: string; op: "release" };
     res:
       | { tabId: TabId; dialog: PageDialog | null }
-      | { tabId: TabId; answered: PageDialog; url: string; title: string; dialog: PageDialog | null }
+      | { tabId: TabId; answered: PageDialog; url: string; title: string; after?: string[]; blockedUrl?: string; dialog: PageDialog | null }
       | { dismissed: number };
   };
   /** The model's expression in the page's main world (browser_eval). Refused with unsupported off loopback; page errors come back as ok false. */
   script: {
     req: { sessionId: string; tabId: TabRef; expression: string };
     res:
-      | { tabId: TabId; url: string; ok: true; json: string; truncated: boolean }
-      | { tabId: TabId; url: string; ok: false; error: string; dialog?: PageDialog };
+      | { tabId: TabId; url: string; ok: true; json: string; truncated: boolean; after?: string[]; blockedUrl?: string }
+      | { tabId: TabId; url: string; ok: false; error: string; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
   };
   /** applied is false when the user picked the viewport; theirs stays. */
   viewport: {
