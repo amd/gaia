@@ -34,13 +34,13 @@ function Get-W64DevkitToolNames {
         Every binary CMake invokes when it builds through w64devkit.
 
     .DESCRIPTION
-        g++ is the compiler driver; mingw32-make is the build program a
-        "MinGW Makefiles" generator shells out to. Probing the compiler alone
-        lets a toolchain whose make cannot launch pass setup and then die inside
-        try_compile as a bare "unknown error" (issue #4113).
+        g++ and cc are the compiler drivers, windres compiles gaiacpp's resource
+        file, and mingw32-make is the build program a "MinGW Makefiles" generator
+        shells out to. A runner can block any one of them, so probing fewer lets a
+        toolchain pass setup and then die inside try_compile (issue #4113).
     #>
-    if (Test-IsWindowsHost) { return @('g++.exe', 'mingw32-make.exe') }
-    return @('g++', 'mingw32-make')
+    if (Test-IsWindowsHost) { return @('g++.exe', 'mingw32-make.exe', 'cc.exe', 'windres.exe') }
+    return @('g++', 'mingw32-make', 'cc', 'windres')
 }
 
 function Get-CppToolsRoot {

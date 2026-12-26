@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
+
 ### Changed
 
 - **One question for a command that reaches outside the chat's folders.** `gaiacpp`

@@ -247,6 +247,7 @@ function terminalSpec(value) {
 const PARSERS = {
   hello: () => ({}),
   attach: (b) => ({ sessionId: str(b, "sessionId", { max: 200 }) }),
+  checkUrl: (b) => ({ url: str(b, "url") }),
   tabs: (b) => {
     const sessionId = session(b);
     const op = oneOf(b, "op", ["list", "open", "select", "show", "pause_for_login"]);
@@ -400,6 +401,11 @@ function createHandlers({ getHost, devServers, appVersion, getTerminals = () => 
     attach: async ({ sessionId }) => {
       const h = getHost();
       return h ? h.attachSession(sessionId) : { status: "not_in_desktop" };
+    },
+    // Asked before the user is, so an approval card never leads to a refusal.
+    checkUrl: async ({ url }) => {
+      const h = getHost();
+      return { refusal: h ? h.urlRefusal(url) : "" };
     },
     tabs: async (req) => {
       const h = host(req.sessionId);

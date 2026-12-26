@@ -1,8 +1,11 @@
 {
-  "_doc": "One valid body per op, exactly as PaneDriver sends it. bridge-server.cjs must parse each; the Python tests assert PaneDriver's bodies have these keys. Every op but hello and attach carries sessionId.",
+  "_doc": "One valid body per op, exactly as PaneDriver sends it. bridge-server.cjs must parse each; the Python tests assert PaneDriver's bodies have these keys. Every op but hello, attach and checkUrl carries sessionId. Only gaiacpp sends checkUrl.",
   "hello": {},
   "attach": {
     "sessionId": "chat-1"
+  },
+  "checkUrl": {
+    "url": "http://127.0.0.1:8765/"
   },
   "tabs_list": {
     "sessionId": "chat-1",

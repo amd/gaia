@@ -3,6 +3,7 @@
 
 import { createHash } from 'crypto';
 import type { Plugin } from 'vite';
+import directives from '../../../../ui/csp.json' with { type: 'json' };
 
 /**
  * The desktop app loads the built page from `file://`, where no server sets a
@@ -34,22 +35,17 @@ function scriptHashes(html: string): string[] {
 
 /** The policy for *html*, allowing only the inline scripts it contains. */
 export function desktopContentSecurityPolicy(html: string): string {
-    const backend = LOOPBACK_BACKEND.join(' ');
-    return [
-        "default-src 'self'",
-        `script-src ${["'self'", ...scriptHashes(html)].join(' ')}`,
-        // React sets inline style attributes, so styles cannot be hashed.
-        "style-src 'self' 'unsafe-inline'",
-        `img-src 'self' data: blob: ${backend}`,
-        "font-src 'self' data:",
-        `connect-src 'self' ${backend}`,
-        `media-src 'self' data: blob: ${backend}`,
-        "worker-src 'self'",
-        "manifest-src 'self'",
-        "object-src 'none'",
-        "base-uri 'self'",
-        "form-action 'self'",
-    ].join('; ');
+    return Object.entries(directives)
+        // Chromium ignores frame-ancestors in a meta tag.
+        .filter(([name]) => name !== 'frame-ancestors')
+        .map(([name, sources]) => {
+            if (name === 'script-src') return [name, ...sources, ...scriptHashes(html)].join(' ');
+            if (['img-src', 'connect-src', 'media-src'].includes(name)) {
+                return [name, ...sources, ...LOOPBACK_BACKEND].join(' ');
+            }
+            return [name, ...sources].join(' ');
+        })
+        .join('; ');
 }
 
 /** *html* with the policy as the first tag after its charset, ahead of any script. */

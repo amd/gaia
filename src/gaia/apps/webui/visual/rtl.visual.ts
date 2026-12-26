@@ -10,6 +10,8 @@
  *   npm run test:rtl
  */
 
+import { readFileSync } from 'node:fs';
+
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { ANSWER_SESSION, AUTOMATIONS, CHAT_CONTEXT_FIT, CHAT_PERFORMANCE, DEVICE_STATES, DISCORD_STATES, MESSAGES, MODEL_LIST, NOW, RESOURCES, SESSIONS, SETTINGS, SYSTEM_STATUS, TOOL_STATUS, USAGE_REPORT, holdOnToolStatus, mockApi, shownText, useLocale, useTheme, withAutomations, withConnectors, withCrashedBackend, withDesktopBridges, withDevices, withDiscord, withMemory, withModelPage, runModes, withSettingsPanes, withoutFlagship, answersLike, withAgentPrograms, withResourceStrip, harness, withHarness, AUTO_LIGHT_16GB, AGENT_DOWNLOADING, AGENT_DOWNLOAD_FAILED, type AgentProgramsAnswers, type MemoryState } from './fixtures';
@@ -824,6 +826,24 @@ for (const locale of ['en', 'ar']) {
         });
     }
 }
+
+test('with reduced motion, a box that asks for no transition changes size at once', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await open(page, '', 'en', withSkillList);
+    await page.locator('.new-chat textarea').first().fill('/');
+    const menu = page.locator('.skill-menu');
+    await expect(menu.getByRole('option')).toHaveCount(3);
+    await nextFrames(page);
+    const height = await menu.evaluate((el: HTMLElement) => {
+        const before = el.offsetHeight;
+        el.style.maxHeight = '40px';
+        return { before, after: el.offsetHeight };
+    });
+    expect(height.before).toBeGreaterThan(40);
+    expect(height.after, 'the list is drawn at its old height for a frame, past the edge of a short window').toBe(40);
+    // A control that does ask for one keeps it, so whatever waits for its end still hears it.
+    expect(await page.locator('.composer').first().evaluate((el) => getComputedStyle(el, '::before').transitionProperty)).toBe('box-shadow');
+});
 
 async function withSkillList(p: Page): Promise<void> {
     await p.route((url) => url.pathname === '/api/skills', (route) => route.fulfill({ json: { skills: SKILL_LIST, invalid: {} } }));
@@ -1855,6 +1875,41 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+/** Finished turns as gaiacpp sends them: a reminder, a weather look-up, and a page that opened on the second try. */
+const EVERYDAY_TURNS = [
+    { ask: 'Remind me to call the dentist tomorrow at 9', answer: "Done. I'll remind you tomorrow at 9:00 AM.", line: 'Created automation', steps: [
+        ['load_skill', 'Loading skill: automations'], ['search_tools', 'Looking up tools: create reminder'], ['create_automation', 'Creating automation: Call dentist'],
+    ] },
+    { ask: "What's the weather in Seattle this weekend?", answer: 'Rain on Saturday, drier on Sunday.', line: 'Searched the web 2 times, read 1 web page', steps: [
+        ['search_web', 'Searching web: Seattle weekend weather'], ['fetch_page', 'Reading web page: api.weather.gov'], ['fetch_page', 'Reading web page: api.weather.gov/forecast', false],
+        ['search_web', 'Searching web: Seattle forecast'], ['fetch_page', 'Reading web page: world-weather.info', false],
+    ] },
+    { ask: 'Make a to-do list web page and open it', answer: 'The page is open beside this chat.', line: 'Wrote 1 file, opened 1 page', steps: [
+        ['write_file', 'Writing file: a-very-long-name-for-a-to-do-list-page-with-no-short-form-at-all.html'], ['browser_open', 'Opening page: file:///todo-list.html', false], ['browser_open', 'Opening page: http://localhost:8931/todo-list.html'],
+    ] },
+] as const;
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a finished answer says what was done, not how GAIA got there (${locale}, ${theme})`, async ({ page }, info) => {
+        const messages = EVERYDAY_TURNS.flatMap(({ ask, answer, steps }, turn) => [
+            { ...MESSAGES.messages[0], id: turn * 2 + 1, content: ask },
+            { ...MESSAGES.messages[1], id: turn * 2 + 2, content: answer, library_notices: [], agent_steps: steps.map(([tool, narration, success = true], i) => ({
+                id: i + 1, type: 'tool', label: 'Using tool', tool, narration, result: 'ok', active: false, success, latencyMs: 900,
+            })) },
+        ]);
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) => route.fulfill({ json: { messages, total: messages.length } })), theme);
+        const lines = page.locator('.flow-steps-text');
+        await expect(lines).toHaveCount(EVERYDAY_TURNS.length);
+        if (locale === 'en') await expect(lines).toHaveText(EVERYDAY_TURNS.map((t) => t.line));
+        expect(await audit(page)).toEqual([]);
+        // Every step, the failed ones too, is one click away.
+        await lines.nth(1).click();
+        await expect(page.locator('.flow-tool-failure')).toHaveCount(2);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.messages-column').screenshot({ path: info.outputPath(`everyday-turns-${locale}-${theme}.png`) });
+    });
+}
+
 /** A turn that ran two winget commands Undo cannot reverse. */
 async function withUntrackedCommands(page: Page): Promise<void> {
     await withFailedAnswer(page);
@@ -1879,7 +1934,7 @@ for (const locale of ['ar', 'en']) {
         await open(page, `#${ANSWER_SESSION}`, locale, withUntrackedCommands);
         // A quiet chip by default; the full sentence opens on click.
         const chip = page.locator('.turn-changes-warning .quiet-note-chip');
-        await expect(chip).toContainText(locale === 'en' ? '2 commands outside Undo' : 'خارج التراجع');
+        await expect(chip).toContainText(locale === 'en' ? "Undo doesn't cover 2 commands" : 'التراجع لا يشمل');
         await expect(page.locator('.turn-changes-warning .quiet-note-detail')).toHaveCount(0);
         await page.locator('.msg-assistant .turn-changes').screenshot({ path: info.outputPath(`undo-footer-chip-${locale}.png`) });
         await chip.click();
@@ -12897,14 +12952,14 @@ test('a document that is gone says so and offers the folder', async ({ page }) =
 });
 
 /** The desktop app's browser pane, open beside ANSWER_SESSION on *tabs* example tabs, at *width* when given. */
-async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<void> {
-    await page.addInitScript(([chat, count, wide]) => {
+async function withBrowserPane(page: Page, tabs = 1, width?: number, acting = false): Promise<void> {
+    await page.addInitScript(([chat, count, wide, agentActing]) => {
         localStorage.setItem('gaia.browserPane.openChats', JSON.stringify([chat]));
         if (wide) localStorage.setItem('gaia.browserPane.width', String(wide));
         const list = Array.from({ length: count as number }, (_, i) => ({
             id: `tab-${i + 1}`, url: 'https://example.com/', title: `Example Domain ${i + 1}`, loading: false,
             canGoBack: true, canGoForward: false, devToolsOpen: false, notice: null, openedBy: null,
-            agentBusy: false, agentActing: false, control: 'shared', pauseReason: null, viewport: null, dialog: null,
+            agentBusy: false, agentActing, control: 'shared', pauseReason: null, viewport: null, dialog: null,
         }));
         const state = { chat, visible: true, occluded: false, tabs: list, activeTabId: 'tab-1', recent: [], picking: false, devServers: [] };
         const done = () => Promise.resolve();
@@ -12919,7 +12974,7 @@ async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<vo
                 togglePicking: done, stopDevServer: done,
             },
         });
-    }, [ANSWER_SESSION, tabs, width ?? 0] as const);
+    }, [ANSWER_SESSION, tabs, width ?? 0, acting] as const);
 }
 
 for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the browser pane keeps its address field wide and its buttons clear of the window controls (${tabs} tab${tabs > 1 ? 's' : ''})`, async ({ page }) => {
@@ -12947,6 +13002,31 @@ for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the brows
     expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 50 : 200);
     await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath(`browser-pane-toolbar-${tabs}-tabs-en.png`) });
 });
+
+// The desktop shell keeps `agentActing` up for ten seconds, to cover the model's thinking between two steps.
+for (const theme of ['light', 'dark']) {
+    test(`the browser pane stops saying GAIA is using it when the answer is done (${theme})`, async ({ page }, info) => {
+        let running = true;
+        let finish = () => {};
+        const over = new Promise<void>((done) => { finish = done; });
+        await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+            await p.route('**/api/chat/active', (route) => route.fulfill({ json: { session_ids: running ? [ANSWER_SESSION] : [], queued: [], awaiting_user: {} } }));
+            // The answer's stream stays open for as long as GAIA works.
+            await p.route('**/api/chat/attach**', async (route) => {
+                await over;
+                await route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
+            });
+            await withBrowserPane(p, 1, undefined, true);
+        }, theme);
+        const strip = page.locator('.bp-agent-strip');
+        await expect(strip).toContainText('GAIA is using this tab');
+        await page.locator('.browser-pane').screenshot({ path: info.outputPath(`browser-pane-working-${theme}.png`) });
+        running = false;
+        finish();
+        await expect(strip).toHaveCount(0, { timeout: 15_000 });
+        await page.locator('.browser-pane').screenshot({ path: info.outputPath(`browser-pane-finished-${theme}.png`) });
+    });
+}
 
 const SHELL_ANSWER = {
     messages: [MESSAGES.messages[0], {
@@ -14348,6 +14428,36 @@ test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) =
     await shot(page, 'eyes-waiting');
 });
 
+// "Local / Qwen4 35B / A3B" once took three lines, beside a chip that read "Fast and light Full".
+for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440], ['en', 'light', 390], ['de', 'light', 1440], ['ar', 'light', 1440]] as const) {
+    test(`the default model's name takes one line and the agent chip says what Full means (${locale}, ${theme}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        // At 260px the name wrapped only at a fractional display scale; 240px wraps it at any.
+        await page.addInitScript(() => localStorage.setItem('gaia-chat-sidebar-width', '240'));
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: 'Qwen4-35B-A3B-GGUF', display_name: 'Qwen4 35B A3B', label: 'Qwen4 35B A3B · local', remote: false, is_default: true, restore: { status: 'none', message: null },
+            } }));
+            await withAgentPrograms(p, { current: 'gaiacpp' });
+        }, theme);
+        const detail = page.locator('main .composer-chip-agent .composer-chip-detail');
+        await expect(detail).toContainText({ en: 'Features: Full', de: 'Funktionen: ', ar: 'الميزات: ' }[locale]);
+        expect(await detail.evaluate(uncut), 'how much runs is cut').toBe(true);
+        expect(await composerOverlaps(page)).toEqual([]);
+        await shot(page, `agent-chip-features-${locale}-${theme}-${width}`);
+        if (width < 500) await page.getByRole('button', { name: 'Open sidebar' }).click();
+        const name = page.locator('.sb-location-name');
+        await expect(name).toHaveText('Qwen4 35B A3B');
+        expect(await name.evaluate((el) => {
+            const text = document.createRange();
+            text.selectNodeContents(el);
+            return new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size;
+        }), 'lines the model name takes').toBe(1);
+        await page.locator('.sb-bottom').screenshot({ path: test.info().outputPath(`footer-${locale}-${theme}-${width}.png`) });
+        expect((await audit(page)).filter((p) => width > 500 || /sb-/.test(p))).toEqual([]);
+    });
+}
+
 // The footer once cut a gateway model to "DeepSeek-V4.1-Fla…" (#10188).
 for (const locale of ['en', 'ar']) {
     test(`the sidebar footer shows a long model name whole (${locale})`, async ({ page }) => {
@@ -14375,5 +14485,62 @@ for (const locale of ['en', 'ar']) {
         expect(box.y + box.height, 'the panel covers the model name').toBeLessThanOrEqual(label.y);
         expect(box.y, 'the panel runs off the top').toBeGreaterThanOrEqual(0);
         await shot(page, `footer-long-model-panel-${locale}`);
+    });
+}
+
+for (const dir of ['ltr', 'rtl'] as const) {
+    test(`the browser pane cursor's label stays whole at every edge (${dir} page)`, async ({ page }) => {
+        const world = readFileSync(new URL('../services/browser-pane/cursor-world.js', import.meta.url), 'utf8');
+        await page.setViewportSize({ width: 485, height: 500 });
+        await page.setContent(`<!doctype html><html dir="${dir}"><body style="height:3000px"><h1>Page</h1></body></html>`);
+        await page.evaluate((source) => {
+            const attach = Element.prototype.attachShadow;
+            Element.prototype.attachShadow = function () { return attach.call(this, { mode: 'open' }); };
+            (0, eval)(`(${source})({})`);
+        }, world);
+        const look = () => page.evaluate(() => {
+            const host = document.querySelector('gaia-agent-cursor')!;
+            const box = (sel: string) => host.shadowRoot!.querySelector(sel)!.getBoundingClientRect();
+            const [pill, tip, arrow, view] = [box('.pill'), box('.cursor'), box('.pointer'), host.getBoundingClientRect()];
+            return {
+                cut: pill.left < view.left || pill.top < view.top || pill.right > view.right || pill.bottom > view.bottom,
+                tip: [tip.left, tip.top],
+                // The arrow floats a few pixels around the spot it points at.
+                onSpot: Math.hypot(arrow.left - tip.left, arrow.top - tip.top) < 8,
+                side: [pill.left > tip.left ? 'right' : 'left', pill.top > tip.top ? 'below' : 'above'].join(' '),
+            };
+        });
+        const call = (method: 'move' | 'setStatus', arg: object) => page.evaluate(([m, a]) => {
+            (globalThis as unknown as { __gaiaAgentCursor: Record<string, (x: unknown) => void> }).__gaiaAgentCursor[m as string](a);
+        }, [method, arg] as const);
+        const labels = ['Thinking...', 'Liest die Seite...', 'جارٍ قراءة الصفحة...', 'Clicking the Documentation link in the page header', 'النقر على رابط الوثائق في أعلى الصفحة الرئيسية للموقع'];
+
+        for (const width of [485, 160]) {
+            await page.setViewportSize({ width, height: 500 });
+            for (const label of labels) {
+                for (const x of [0, Math.round(width / 2), width - 1]) {
+                    for (const y of [0, 250, 499]) {
+                        await call('move', { x, y, label });
+                        const seen = await look();
+                        expect(seen, `${label} at ${x},${y} in ${width}px`).toMatchObject({ cut: false, tip: [x, y], onSpot: true });
+                    }
+                }
+            }
+        }
+
+        await page.setViewportSize({ width: 485, height: 500 });
+        const at = async (x: number, y: number) => { await call('move', { x, y, label: 'Thinking...' }); return (await look()).side; };
+        expect(await at(120, 100)).toBe('right below');
+        expect(await at(120, 490)).toBe('right above');
+        expect(await at(430, 60)).toBe('left below');
+        await shot(page, `pane-cursor-right-edge-${dir}`);
+
+        await call('move', { x: 330, y: 200, label: 'GAIA' });
+        expect((await look()).side).toBe('right below');
+        await call('setStatus', { label: labels[3] });
+        expect(await look(), 'a longer label is placed again').toMatchObject({ cut: false, tip: [330, 200], side: 'left below' });
+        await call('move', { x: 150, y: 200, label: labels[3] });
+        await page.setViewportSize({ width: 300, height: 215 });
+        await expect.poll(async () => (await look()).cut, 'a pane made smaller places it again').toBe(false);
     });
 }
