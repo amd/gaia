@@ -319,6 +319,7 @@ Use the bearer token for all other requests, including readiness checks.
 | `POST /v1/gaia/query/{run_id}/followup` | Send `text` to a running turn. |
 | `POST /v1/gaia/sessions/{id}/workspace` | Set `enabled` and `folders`. Check `commands_ask` in the response. |
 | `POST /v1/gaia/sessions/{id}/internet` | Change `internet_off` during the turn. |
+| `POST /v1/gaia/sessions/{id}/auto` | Set `enabled` for Auto in this chat when `capabilities.auto_mode` is true. |
 | `POST /v1/gaia/sessions/{id}/bypass` | Set `enabled` for full access in this chat. |
 | `GET /v1/gaia/sessions/{id}/tools` | Tools in the chat. |
 | `GET` or `DELETE /v1/gaia/sessions/{id}/grants` | Read the session's saved decisions or revoke a grant by `?key=`. |
@@ -361,6 +362,7 @@ use 1–128 characters from `A–Z a–z 0–9 _ . : -`. A UUID works for either
 | `memory` | Use `on`, `off` or `private`. Apply the chat's preference each turn. |
 | `internet_off` | Use `true` for a chat with internet access disabled. Use the session route for a change during the turn. |
 | `workspace_folders` | Requires a session and `capabilities.workspace_folders`. Existing absolute project folders enable scoped changes. Send `[]` to revoke or omit to preserve the current grant. |
+| `auto` | Requires a session and `capabilities.auto_mode`. `{"enabled", "user_messages", "folders"}`: the agent checks each gated call with the chat's model and sends `needs_confirmation` only when the check doesn't clear it, with the reason in `auto_reason`. Put only text the person typed in `user_messages`. Omit to turn Auto off. |
 | `changes_turn_id` | Request undo snapshots for tracked edits in a session. Use a fresh ID of 14 digits, a hyphen and eight lowercase hex digits. |
 
 Workspace access permits eligible edits. Commands still require confirmation

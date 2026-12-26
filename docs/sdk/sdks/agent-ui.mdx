@@ -2400,8 +2400,8 @@ one else's:
   <Accordion title="PUT /api/chat/permissions">
     Set the mode new chats start in. Writes `full_access` and `ask_mode` (true
     or false) to `~/.gaia/config.json` and keeps every other key. `full_access`
-    is the key the TUI's `/full-access always` writes; the TUI has no Auto and
-    starts in `accept edits`, or in `ask` when `ask_mode` is true. Chats already open keep their mode.
+    is the key the TUI's `/full-access always` writes; the TUI starts in the
+    same mode. Chats already open keep their mode.
 
     **Request:** `{"mode": "ask"}`, `{"mode": "auto"}` or `{"mode": "full_access"}` — any other
     value is a **422**, `workspace` included: it covers one chat's folders, so

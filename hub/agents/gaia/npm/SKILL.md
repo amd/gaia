@@ -248,6 +248,12 @@ Send `[]` to revoke. Read `workspace_commands_ask` to explain why commands
 still require confirmation on a host without sandbox support. Full access
 is a separate permission.
 
+When `capabilities.auto_mode` is true, send `auto` with a session to let the
+agent decide which gated calls need the person:
+`{"enabled": true, "user_messages": [...], "folders": [...]}`. Send it on every
+query, and put only what the person typed in `user_messages`. Show
+`auto_reason` on the prompts that still arrive.
+
 ## 10. Skills
 
 Discover installed skills with authenticated `GET /v1/gaia/skills`.

@@ -914,8 +914,7 @@ async def set_default_permission_mode(body: PermissionModeRequest):
     ``~/.gaia/config.json``.
 
     ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
-    has no Auto and starts in accept edits, or in ask with ``ask_mode``. Chats
-    already open keep the mode they have.
+    starts in the same mode. Chats already open keep the mode they have.
     A paired phone can't change it: it would apply to every future chat on the
     PC, the TUI's included.
     """

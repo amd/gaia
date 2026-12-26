@@ -1,10 +1,11 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""Auto permission mode for gaiapy chats: GAIA decides which gated calls need the person.
+"""Auto permission mode for agents that can't decide for themselves.
 
-gaiacpp decides for itself (``cpp/src/auto_review.cpp``); this copy goes when
-gaiapy does. ``tests/fixtures/auto_mode_cases.json`` holds the prompt and the
+gaiacpp decides its own calls (``cpp/src/auto_review.cpp``). This copy serves
+agents running inside the app and an installed gaiacpp without the
+``auto_mode`` capability. ``tests/fixtures/auto_mode_cases.json`` holds the prompt and the
 decisions both are tested against, so change the two together.
 
 A gated call in Auto takes one of three routes, after Claude Code's auto mode:

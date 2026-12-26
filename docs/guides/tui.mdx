@@ -1025,16 +1025,17 @@ giving up on something you never saw.
 
 #### Permission modes
 
-A new session starts in `accept edits`, so GAIA saves the files you ask for
-without a question and still asks before commands and anything risky. It starts in
+A new session starts in `auto`: GAIA does routine work without a question and asks
+before anything that could do lasting harm. An agent too old for `auto` starts in
+`accept edits`, which saves files unasked and asks before commands. It starts in
 `ask` instead when:
 
 - the `ask_mode` setting is on (`gaia config set ask_mode true`)
 - you started it in your home folder or a drive root
 - the folder is a code project you haven't trusted. Type `/trust` to trust it: the
-  session switches to `accept edits` right away, later ones start in it, and GAIA
+  session switches to `auto` right away, later ones start in it, and GAIA
   can use the project's own instructions and skills. `gaia trust forget` undoes it
-- GAIA runs through the background service, which has no `accept edits`
+- GAIA runs through the background service, which has neither mode
 
 `Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you
 pick stays for the session, also when the agent restarts:
@@ -1042,7 +1043,8 @@ pick stays for the session, also when the agent restarts:
 | Mode | What asks first |
 |---|---|
 | `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` (default) | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
+| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
+| `auto` (default) | GAIA checks each action with the chat's own model, which reads your messages and the action, never files, web pages or tool output. Routine work toward what you asked runs; anything that could do lasting harm, reaches outside the folder or goes beyond what you asked still asks, and the question says why. When the check fails or the model doesn't answer, it asks. See [Auto mode](/guides/agent-ui/control#auto-mode) |
 | `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See [Workspace mode](#workspace-mode) |
 | `full access` | Nothing — see below. Deletes run only here: in the other modes they are refused, not asked |
 
@@ -1055,7 +1057,7 @@ on every frame.
 
 Commands that are [asked about every time](#when-the-agent-asks-first), such as
 `gh auth token`, `git push` or a `git` option that hides a script, still ask in
-`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer
+`ask`, `accept edits`, `auto` and `workspace`, showing the exact line, and no `a` answer
 covers them. An encoded PowerShell command, or
 one that deletes or discards work on such a line, stays refused. Full access
 lifts all of this: the shell runs any command, asks nothing and refuses

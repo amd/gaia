@@ -36,6 +36,15 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   prompt lists them all in `prompt_context.places`. `allow` opens them for that run
   only; `always` opens them for the chat.
 
+### Added
+
+- **`gaiacpp` decides Auto's calls itself.** When `capabilities.auto_mode` is true, send
+  `auto` (`enabled`, `user_messages`, `folders`) on a session's query, or switch it with
+  `POST /v1/gaia/sessions/{id}/auto`. The chat's model checks each gated call; a call it
+  clears runs, and any other asks with `auto_reason`. A failed check always asks. Over
+  stdio it is the `auto` control and the `--auto` flag, and the terminal UI's
+  `Shift+Tab` offers it.
+
 ### Fixed
 
 - **`gaiacpp` says where a file it writes lands.** When the model gives a relative

@@ -2877,9 +2877,8 @@ constexpr SectionEntry kSections[] = {
          "access. Workspace isn't offered there, since it covers one chat's folders.\n"
          "Full access asks you to confirm a plain warning first; the others take\n"
          "one click. Full access sets the same `full_access` option as the TUI's\n"
-         "`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\n"
-         "yet: it starts in accept edits, or in Ask when\n"
-         "`ask_mode` is set. The next new chat follows the choice right away, unless\n"
+         "`/full-access always`, and Ask sets `ask_mode`. The\n"
+         "terminal UI follows the same choice. The next new chat follows the choice right away, unless\n"
          "you already picked a mode on the message box's shield for that chat. Chats\n"
          "already open keep their mode. It can only be changed on the PC running GAIA,\n"
          "not from a phone over mobile access.",
@@ -5501,16 +5500,17 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "A new session starts in `accept edits`, so GAIA saves the files you ask for\n"
-         "without a question and still asks before commands and anything risky. It starts in\n"
+     "A new session starts in `auto`: GAIA does routine work without a question and asks\n"
+         "before anything that could do lasting harm. An agent too old for `auto` starts in\n"
+         "`accept edits`, which saves files unasked and asks before commands. It starts in\n"
          "`ask` instead when:\n"
          "\n"
          "- the `ask_mode` setting is on (`gaia config set ask_mode true`)\n"
          "- you started it in your home folder or a drive root\n"
          "- the folder is a code project you haven't trusted. Type `/trust` to trust it: the\n"
-         "  session switches to `accept edits` right away, later ones start in it, and GAIA\n"
+         "  session switches to `auto` right away, later ones start in it, and GAIA\n"
          "  can use the project's own instructions and skills. `gaia trust forget` undoes it\n"
-         "- GAIA runs through the background service, which has no `accept edits`\n"
+         "- GAIA runs through the background service, which has neither mode\n"
          "\n"
          "`Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you\n"
          "pick stays for the session, also when the agent restarts:",
@@ -5521,23 +5521,24 @@ constexpr SectionEntry kSections[] = {
      "| Mode | What asks first |\n"
          "|---|---|\n"
          "| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
-         "| `accept edits` (default) | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
+         "| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
+         "| `auto` (default) | GAIA checks each action with the chat's own model, which reads your messages and the action, never files, web pages or tool output. Routine work toward what you asked runs; anything that could do lasting harm, reaches outside the folder or goes beyond what you asked still asks, and the question says why. When the check fails or the model doesn't answer, it asks. See Auto mode |\n"
          "| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See Workspace mode |\n"
-         "| `full access` | Nothing \342\200\224 see below. Deletes run only here: in the other modes they are refused, not asked |\n"
-         "\n"
-         "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
-         "reaches it in a session, GAIA explains what it does and stays in `ask`; type\n"
-         "`/full-access confirm` to turn it on. After that, or in a session launched with\n"
-         "`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches\n"
-         "straight to it. Turning it off is never gated. While it is on, a banner says so\n"
-         "on every frame.",
+         "| `full access` | Nothing \342\200\224 see below. Deletes run only here: in the other modes they are refused, not asked |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "Commands that are asked about every time, such as\n"
+     "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
+         "reaches it in a session, GAIA explains what it does and stays in `ask`; type\n"
+         "`/full-access confirm` to turn it on. After that, or in a session launched with\n"
+         "`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches\n"
+         "straight to it. Turning it off is never gated. While it is on, a banner says so\n"
+         "on every frame.\n"
+         "\n"
+         "Commands that are asked about every time, such as\n"
          "`gh auth token`, `git push` or a `git` option that hides a script, still ask in\n"
-         "`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer\n"
+         "`ask`, `accept edits`, `auto` and `workspace`, showing the exact line, and no `a` answer\n"
          "covers them. An encoded PowerShell command, or\n"
          "one that deletes or discards work on such a line, stays refused. Full access\n"
          "lifts all of this: the shell runs any command, asks nothing and refuses\n"

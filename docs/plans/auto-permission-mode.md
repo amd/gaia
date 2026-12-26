@@ -1,7 +1,8 @@
 # Auto permission mode
 
 > **Status:** in progress. The first change adds Auto to the Agent UI for in-process and
-> relayed agents (gaiapy and gaiacpp). The terminal UI is a follow-up.
+> relayed agents. gaiacpp now decides for itself (`cpp/src/auto_review.cpp`), which brings
+> Auto to the terminal UI; `src/gaia/ui/auto_mode.py` serves agents that can't.
 
 ## Why
 
@@ -74,16 +75,14 @@ check couldn't run and why. Auto never turns a failed check into a yes.
 - **Permission menu** (composer chip): Ask, Auto, Full access. Auto needs no
   confirmation step; Full access keeps its own.
 - **Settings › Permissions**: the mode new chats start in can be Auto. It is saved as
-  `auto_mode` in `~/.gaia/config.json`; `full_access` still wins, and the TUI, which
-  has no Auto yet, starts in accept edits, or in Ask with `ask_mode`.
+  `auto_mode` in `~/.gaia/config.json`; `full_access` still wins. The TUI starts in Auto too, or
+  in Ask with `ask_mode`, a broad folder or an untrusted project.
 - **Activity**: a call Auto ran says "Auto mode is on, so GAIA didn't ask first", like
   the Full access and Accept edits lines.
 - **Prompt card**: a call Auto flagged says why, above the usual buttons.
 
 ## Not in this change
 
-- **Terminal UI.** The TUI's permission state lives in gaiacpp and the gaiapy stdio host.
-  Auto there is the same tiers and check, ported to those hosts.
 - **Per-user rules** like Claude Code's `autoMode.environment` / `allow` / `soft_deny`
   prose lists. Worth adding once people say which calls Auto gets wrong for them.
 - **A recently-checked list** in Settings with "approve and retry", as in Claude Code's
