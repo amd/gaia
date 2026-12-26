@@ -178,6 +178,51 @@ TEST(AgentResilience, TransientFailureIsRetried) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+TEST(AgentResilience, ARequestThatTookTheModelServerDownIsResentAtAnotherLength) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"the model server stopped"})", 500);
+    mock.pushResponse(answer("Hello!"));
+    mock.pushResponse(answer("Again."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
+    EXPECT_EQ(agent.processQuery("and now?")["result"], "Again.");
+    const auto sent = [&](size_t request, size_t message) {
+        return json::parse(mock.receivedBodies()[request])["messages"][message]["content"].get<std::string>();
+    };
+    EXPECT_EQ(sent(1, 1), sent(0, 1) + "\xE2\x80\x8B") << "the same request would crash the server again";
+    EXPECT_EQ(sent(2, 1), sent(0, 1)) << "the chat keeps what the user typed";
+    for (const auto& m : agent.history()) EXPECT_EQ(m.content.find("\xE2\x80\x8B"), std::string::npos) << m.content;
+}
+
+TEST(AgentResilience, OnlyOneResendIsMadeLonger) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 3; ++i) mock.pushResponse(R"({"error":"the model server stopped"})", 500);
+    mock.pushResponse(answer("Hello!"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 3;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "Hello!");
+    std::vector<bool> longer;
+    for (const auto& body : mock.receivedBodies()) longer.push_back(body.find("\xE2\x80\x8B") != std::string::npos);
+    EXPECT_EQ(longer, (std::vector<bool>{false, true, false, false}));
+}
+
+TEST(AgentResilience, ABusyServerIsSentTheSameRequestAgain) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"error":"overloaded"})", 503);
+    mock.pushResponse(answer("recovered"));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.llmRetries = 1;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("hi")["result"], "recovered");
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["messages"], json::parse(mock.receivedBodies()[0])["messages"]);
+}
+
 TEST(AgentResilience, A429RetryAfterIsHonouredAndCounted) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":"slow down"})", 429, "0");

@@ -35,6 +35,13 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.
 
+### Fixed
+
+- **A message of one exact length no longer stops the model server on AMD GPUs
+  under Windows.** The graphics driver could crash on it, so the crash looked
+  random. `gaiacpp` now keeps the few matrices involved on the CPU. If a local model server still stops on a request, that request is sent
+  once more at another length.
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.

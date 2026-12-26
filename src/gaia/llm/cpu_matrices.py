@@ -1,0 +1,174 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Which of a model's matrices to keep off an AMD GPU under Vulkan on Windows.
+
+llama.cpp multiplies a prompt piece of a few tokens by a 16-bit matrix (``f16``
+or ``bf16``) with a shader built for that exact number of tokens. AMD's Windows
+driver can crash compiling one of them, taking the model server with it. Kept on
+the CPU, the shader is never asked for; bigger pieces are still multiplied on
+the GPU. The names come from the model file's own tensor list, so a model GAIA
+has never heard of is covered too. gaiacpp's copy is ``cpp/src/cpu_matrices.cpp``.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import struct
+from pathlib import Path
+from typing import BinaryIO, Dict, Iterable, List
+
+from gaia.logger import get_logger
+
+log = get_logger(__name__)
+
+#: Above this the matrices are the model, not a few helpers, and stay on the GPU.
+MAX_CPU_MATRIX_BYTES = 256 * 1024 * 1024
+
+_F16, _BF16 = 1, 30
+_STRING, _ARRAY = 8, 9
+_VALUE_BYTES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
+#: Counts and lengths past these mean the file isn't what it says.
+_MAX_ITEMS, _MAX_TEXT = 1 << 20, 1 << 26
+
+_GAIA_CPU_PLACEMENT = r"[A-Za-z0-9_.]+\.weight=CPU"
+_PLACEMENT = re.compile(
+    rf"(--override-tensor (?:token_embd=Vulkan0,)?){_GAIA_CPU_PLACEMENT}"
+    rf"(?:,{_GAIA_CPU_PLACEMENT})*(?=\s|$)"
+)
+
+
+def _read(f: BinaryIO, kind: str) -> int:
+    size = struct.calcsize("<" + kind)
+    data = f.read(size)
+    if len(data) != size:
+        raise ValueError("the file ends inside its header")
+    return struct.unpack("<" + kind, data)[0]
+
+
+def _count(f: BinaryIO, limit: int) -> int:
+    n = _read(f, "Q")
+    if n > limit:
+        raise ValueError(f"a count of {n} in its header")
+    return n
+
+
+def _text(f: BinaryIO) -> str:
+    return f.read(_count(f, _MAX_TEXT)).decode("utf-8", "replace")
+
+
+def _skip_value(f: BinaryIO, kind: int) -> None:
+    if kind == _STRING:
+        f.seek(_count(f, _MAX_TEXT), os.SEEK_CUR)
+    elif kind == _ARRAY:
+        item, n = _read(f, "I"), _count(f, _MAX_TEXT)
+        if item in _VALUE_BYTES:
+            f.seek(_VALUE_BYTES[item] * n, os.SEEK_CUR)
+        elif item == _STRING:
+            for _ in range(n):
+                _skip_value(f, item)
+        else:
+            raise ValueError(f"an array of type {item} in its header")
+    elif kind in _VALUE_BYTES:
+        f.seek(_VALUE_BYTES[kind], os.SEEK_CUR)
+    else:
+        raise ValueError(f"a value of type {kind} in its header")
+
+
+def tensor_sizes(path: Path) -> Dict[str, int]:
+    """Every tensor in the GGUF file at *path*: bytes for a 16-bit matrix, else 0.
+
+    Raises:
+        OSError, ValueError: The file can't be read, or isn't a GGUF file.
+    """
+    with open(path, "rb") as f:
+        if f.read(4) != b"GGUF":
+            raise ValueError("not a GGUF file")
+        _read(f, "I")
+        tensors, values = _count(f, _MAX_ITEMS), _count(f, _MAX_ITEMS)
+        for _ in range(values):
+            _text(f)
+            _skip_value(f, _read(f, "I"))
+        found = {}
+        for _ in range(tensors):
+            name = _text(f)
+            shape = [_read(f, "Q") for _ in range(min(_read(f, "I"), 8))]
+            kind = _read(f, "I")
+            _read(f, "Q")
+            half = kind in (_F16, _BF16) and len([n for n in shape if n > 1]) > 1
+            found[name] = 2 * math.prod(shape) if half else 0
+        return found
+
+
+def _hub_folder(models_dir: str) -> Path:
+    """Where Lemonade keeps downloads: *models_dir*, or its Hugging Face default."""
+    if models_dir and models_dir != "auto":
+        return Path(models_dir)
+    if os.environ.get("HF_HUB_CACHE"):
+        return Path(os.environ["HF_HUB_CACHE"])
+    if os.environ.get("HF_HOME"):
+        return Path(os.environ["HF_HOME"]) / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def model_files(checkpoint: str, models_dir: str) -> List[Path]:
+    """The weight files *checkpoint* names: ``org/repo:variant``, or a file's own path."""
+    if checkpoint.lower().endswith(".gguf") and Path(checkpoint).is_file():
+        return [Path(checkpoint)]
+    repo, _, variant = checkpoint.partition(":")
+    snapshots = (
+        _hub_folder(models_dir) / f"models--{repo.replace('/', '--')}" / "snapshots"
+    )
+    wanted = variant.lower()
+    return [
+        p
+        for p in sorted(snapshots.glob("*/**/*.gguf"))
+        if not p.name.lower().startswith("mmproj")
+        and wanted in p.relative_to(snapshots).as_posix().lower()
+    ]
+
+
+def cpu_placements(files: Iterable[Path]) -> List[str]:
+    """``--override-tensor`` entries that keep the files' 16-bit matrices on the CPU."""
+    sizes: Dict[str, int] = {}
+    for path in files:
+        sizes.update(tensor_sizes(path))
+    total = sum(sizes.values())
+    if total > MAX_CPU_MATRIX_BYTES:
+        log.info(
+            "The model's 16-bit matrices take %d MB, so they stay on the GPU.",
+            total >> 20,
+        )
+        return []
+    names = set()
+    for name, size in sizes.items():
+        if size and name.endswith(".weight"):
+            # Every layer has its own copy; llama.cpp matches any part of a name.
+            kind = re.sub(r"^blk\.\d+\.", "", name)
+            alike = all(size for other, size in sizes.items() if kind in other)
+            names.add(kind if alike else name)
+    return sorted(f"{name}=CPU" for name in names)
+
+
+def with_cpu_matrices(args: str, placements: List[str]) -> str:
+    """*args* with *placements* added to its tensor override, or as a new one."""
+    if not placements:
+        return args
+    extra = ",".join(placements)
+    flags = args.split()
+    if "--override-tensor" in flags:
+        at = flags.index("--override-tensor") + 1
+        flags[at] = f"{flags[at]},{extra}"
+        return " ".join(flags)
+    return f"{args} --override-tensor {extra}".strip()
+
+
+def without_cpu_matrices(args: str) -> str:
+    """*args* without what :func:`with_cpu_matrices` added."""
+
+    def kept(match: re.Match) -> str:
+        placed = match[1].rstrip(",")
+        return "" if placed.strip() == "--override-tensor" else placed
+
+    return " ".join(_PLACEMENT.sub(kept, args).split())

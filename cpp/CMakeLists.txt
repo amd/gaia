@@ -299,6 +299,7 @@ add_library(gaia_core
     src/json_utils.cpp
     src/http_client.cpp
     src/hardware_facts.cpp
+    src/cpu_matrices.cpp
     src/lemonade_client.cpp
     src/local_only.cpp
     src/planted_instructions.cpp
@@ -806,6 +807,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_console_and_card_text.cpp
         tests/test_http_client.cpp
         tests/test_hardware_facts.cpp
+        tests/test_cpu_matrices.cpp
         tests/test_lemonade_client.cpp
         tests/test_clean_console.cpp
         tests/test_tool_integration.cpp

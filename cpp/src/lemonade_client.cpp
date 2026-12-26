@@ -21,6 +21,7 @@
 #include "gaia/claude_compat.h"
 #include "gaia/sse_parser.h"
 #include "gaia/types.h" // getEnvVar
+#include "cpu_matrices.h"
 #include "hardware_facts.h"
 #include "path_utils.h"
 #include "server_url.h"
@@ -205,7 +206,7 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
     };
-    if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};
+    if (kGaiaSavedChatArgs.count(withoutCpuMatrices(cleaned)) > 0) return {};
     return detail::trim(raw->get<std::string>());
 }
 
@@ -262,8 +263,11 @@ bool isUsersServerUrl(const std::string& baseUrl, const json& cfg) {
            (mine.path.empty() ? true : theirs.path.rfind(mine.path + "/", 0) == 0);
 }
 
+constexpr std::initializer_list<const char*> kAmdGpuKeys = {"amd_gpu", "amd_igpu", "amd_dgpu"};
+constexpr std::initializer_list<const char*> kGpuKeys = {"amd_gpu", "amd_igpu", "amd_dgpu", "nvidia_gpu", "metal"};
+
 // Mirrors model_fit.gpu_count(): available GPU entries; one with no "available" flag counts.
-int gpuCountInDevices(const json& devices) {
+int gpuCountInDevices(const json& devices, std::initializer_list<const char*> keys = kGpuKeys) {
     if (!devices.is_object()) return 0;
     auto availableEntry = [](const json& entry) {
         if (!entry.is_object()) return false;
@@ -271,7 +275,7 @@ int gpuCountInDevices(const json& devices) {
         return av == entry.end() || (av->is_boolean() && av->get<bool>());
     };
     int count = 0;
-    for (const char* key : {"amd_gpu", "amd_igpu", "amd_dgpu", "nvidia_gpu", "metal"}) {
+    for (const char* key : keys) {
         const auto it = devices.find(key);
         if (it == devices.end() || it->is_null()) continue;
         if (it->is_array()) {
@@ -294,6 +298,29 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
     }
     return nullptr;
 }
+
+#ifdef _WIN32
+// Overrides that keep AMD's Windows Vulkan driver off shaders it crashes on. Mirrors _matrices_kept_on_cpu().
+std::vector<std::string> matricesKeptOnCpu(const std::string& modelName, const std::string& checkpoint,
+                                           const json& cfg) {
+    try {
+        std::string modelsDir;
+        if (const auto it = cfg.find("lemonade_models_dir"); it != cfg.end() && it->is_string()) {
+            modelsDir = it->get<std::string>();
+        }
+        const auto files = modelFiles(checkpoint, modelsDir);
+        if (files.empty()) throw std::runtime_error("its file was not found");
+        return cpuPlacements(files);
+    } catch (const std::exception& e) {
+        std::cerr << "[Lemonade] Could not check " << modelName
+                  << " for matrices this PC's graphics driver can crash on (" << e.what()
+                  << "); loading it as usual. If the model server stops on a message, see "
+                     "https://amd-gaia.ai/docs/reference/troubleshooting"
+                  << std::endl;
+        return {};
+    }
+}
+#endif
 
 } // namespace
 
@@ -968,6 +995,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     std::string savedUserArgs;
     std::string savedBackend;
     std::string llamacppArgs;
+    std::string checkpoint;
     bool gaiaChatArgs = false;
 
     // Inspect the model catalog when chat flags or a user-chosen backend may apply.
@@ -1010,6 +1038,9 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
                 if (recipe == "llamacpp") {
                     savedUserArgs = usersLlamacppArgs(entry);
                     savedBackend = savedLlamacppBackend(entry);
+                    if (const auto it = entry->find("checkpoint"); it != entry->end() && it->is_string()) {
+                        checkpoint = it->get<std::string>();
+                    }
                     if (savedUserArgs.empty() && ctxSize > 0) {
                         llamacppArgs = fullModelServerOn(gaiaCfg)
                                            ? LEMONADE_CHAT_LLAMACPP_ARGS
@@ -1029,8 +1060,9 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
     const std::string configuredBackend = !chosenBackend.empty() ? chosenBackend : savedBackend;
     if (gaiaChatArgs && savedUserArgs.empty() &&
-        (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
-        !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
+        (configuredBackend.empty() || configuredBackend == "vulkan") && isLocalServerUrl(baseUrl_)) {
+        const bool placeTables =
+            !isCpuTokenEmbdModel(modelName) && !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg);
         try {
             // Offline, Lemonade takes a minute to answer; the model loads fine without the facts.
             const json info = getHardwareInfo(kLoadHardwareWaitSec);
@@ -1047,16 +1079,21 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
             }
             if (effectiveBackend == "vulkan") {
                 const json* devices = findObject(info, "devices");
-                if (devices && gpuCountInDevices(*devices) == 1) {
+                if (devices && placeTables && gpuCountInDevices(*devices) == 1) {
                     llamacppArgs = withGpuTokenEmbd(llamacppArgs);
                 }
+#ifdef _WIN32
+                if (devices && gpuCountInDevices(*devices, kAmdGpuKeys) > 0) {
+                    llamacppArgs = withCpuMatrices(llamacppArgs, matricesKeptOnCpu(modelName, checkpoint, gaiaCfg));
+                }
+#endif
             }
         } catch (const HttpError& e) {
             if (e.status() == 401 || e.status() == 403) throw;
-            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+            std::cerr << "[Lemonade] Loading with llama.cpp's own placement of the model: could not read /system-info: "
                       << e.what() << std::endl;
         } catch (const std::exception& e) {
-            std::cerr << "[Lemonade] Loading without the token tables on the GPU: could not read /system-info: "
+            std::cerr << "[Lemonade] Loading with llama.cpp's own placement of the model: could not read /system-info: "
                       << e.what() << std::endl;
         }
     }

@@ -55,6 +55,12 @@ from gaia.harness_modes import (
 )
 from gaia.home import default_gaia_home
 from gaia.llm import call_ledger, stream_watchdog
+from gaia.llm.cpu_matrices import (
+    cpu_placements,
+    model_files,
+    with_cpu_matrices,
+    without_cpu_matrices,
+)
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
 from gaia.llm.lazy_openai import OpenAI, loaded_openai_errors, openai
@@ -1200,7 +1206,8 @@ def with_gpu_token_embd(args: str) -> str:
 
 
 def without_gpu_token_embd(args: str) -> str:
-    """*args* without GAIA's Vulkan placement, for a load on another backend."""
+    """*args* without GAIA's Vulkan placements, for a load on another backend."""
+    args = without_cpu_matrices(args)
     return " ".join(args.replace(GPU_TOKEN_EMBD_ARGS, " ").split())
 
 
@@ -1255,7 +1262,7 @@ def users_llamacpp_args(catalog_entry: Optional[Dict[str, Any]]) -> Optional[str
     args = options.get("llamacpp_args")
     if not isinstance(args, str) or not args.strip():
         return None
-    if " ".join(args.split()) in _GAIA_SAVED_CHAT_ARGS:
+    if without_cpu_matrices(args) in _GAIA_SAVED_CHAT_ARGS:
         return None
     return args.strip()
 
@@ -8100,6 +8107,46 @@ class LemonadeClient:
             backend = llamacpp.get("default_backend")
         return backend == "vulkan" and gpu_count(info.get("devices") or {}) == 1
 
+    def _matrices_kept_on_cpu(
+        self, model_name: str, backend: Optional[str]
+    ) -> List[str]:
+        """Overrides that keep AMD's Windows Vulkan driver off shaders it crashes on."""
+        from gaia.llm.lemonade_embedded import _models_dir
+        from gaia.llm.model_fit import ModelFitError, reported_gpus
+
+        if sys.platform != "win32" or not _is_local_url(self.base_url):
+            return []
+        try:
+            info = self.get_hardware_info()
+            if backend is None:
+                llamacpp = (info.get("recipes") or {}).get("llamacpp") or {}
+                backend = llamacpp.get("default_backend")
+            if backend != "vulkan" or not any(
+                gpu.vendor == "AMD" for gpu in reported_gpus(info)
+            ):
+                return []
+            entry = next(
+                (
+                    m
+                    for m in self.list_models(show_all=True).get("data", [])
+                    if _model_ids_match(m.get("id"), model_name)
+                ),
+                {},
+            )
+            files = model_files(entry.get("checkpoint") or "", _models_dir())
+            if not files:
+                raise ValueError("its file was not found")
+            return cpu_placements(files)
+        except LemonadeAuthError:
+            raise
+        except (LemonadeClientError, ModelFitError, OSError, ValueError) as e:
+            self.log.warning(
+                f"Could not check {model_name} for matrices this PC's graphics driver "
+                f"can crash on ({e}); loading it as usual. If the model server stops "
+                f"on a message, see {LOAD_CRASH_HELP_URL}"
+            )
+            return []
+
     def _post_embedder_load(
         self,
         url: str,
@@ -12111,6 +12158,10 @@ class LemonadeClient:
                 and self._token_tables_go_on_gpu(backend)
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
+            if backend is None or backend == "vulkan":
+                llamacpp_args = with_cpu_matrices(
+                    llamacpp_args, self._matrices_kept_on_cpu(model_name, backend)
+                )
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args
         if ctx_size is not None:

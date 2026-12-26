@@ -1519,6 +1519,56 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     EXPECT_EQ(srv.loadBodies[3].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
 
+// AMD's Windows Vulkan driver can crash on a model's 16-bit matrices; every other load keeps its command.
+TEST(LemonadeClientLoadParity, KeepsHalfPrecisionMatricesOffAnAmdGpuUnderWindowsVulkanOnly) {
+    TempGaiaConfig cfg;
+    const auto u64 = [](std::uint64_t n) { return std::string(reinterpret_cast<const char*>(&n), 8); };
+    const auto u32 = [](std::uint32_t n) { return std::string(reinterpret_cast<const char*>(&n), 4); };
+    const auto model = [&](const std::string& name, std::uint32_t kind) {
+        const auto path = std::filesystem::temp_directory_path() / testsupport::perProcess(name);
+        const auto file = std::filesystem::path(path.string() + ".gguf");
+        std::ofstream(file, std::ios::binary) << "GGUF" << u32(3) << u64(1) << u64(0) << u64(13) << "helper.weight"
+                                              << u32(2) << u64(2048) << u64(128) << u32(kind) << u64(0);
+        return file;
+    };
+    const auto half = model("gaia_half", 30), plain = model("gaia_plain", 12);
+    LoadParityMockServer srv;
+    srv.models = {{"data", json::array({
+                               {{"id", "user.Half"}, {"recipe", "llamacpp"}, {"checkpoint", half.u8string()}},
+                               {{"id", "user.Plain"}, {"recipe", "llamacpp"}, {"checkpoint", plain.u8string()}},
+                           })}};
+    const auto sent = [&](const std::string& id, const std::string& backend, const std::string& gpu) {
+        {
+            std::lock_guard<std::mutex> lk(srv.mu);
+            srv.systemInfo = {{"recipes", {{"llamacpp", {{"default_backend", backend}}}}},
+                              {"devices", {{gpu, {{"available", true}}}}}};
+        }
+        LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+        c.loadModel(id, 65536);
+        return srv.loadBodies.back().value("llamacpp_args", "");
+    };
+    const auto asGuest = [&] {
+        LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+        c.setUsersServer(true);
+        c.loadModel("user.Half", 65536);
+        return srv.loadBodies.back().value("llamacpp_args", "");
+    };
+    const std::string flags = LEMONADE_CHAT_LLAMACPP_ARGS;
+    const std::string tables = flags + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS;
+#ifdef _WIN32
+    EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",helper.weight=CPU");
+    EXPECT_EQ(asGuest(), flags + " --override-tensor helper.weight=CPU") << "on a server someone else runs";
+#else
+    EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables);
+#endif
+    EXPECT_EQ(sent("user.Plain", "vulkan", "amd_igpu"), tables);
+    EXPECT_EQ(sent("user.Half", "vulkan", "nvidia_gpu"), tables);
+    EXPECT_EQ(sent("user.Half", "rocm", "amd_igpu"), flags);
+    EXPECT_EQ(sent("user.Half", "cpu", "amd_igpu"), flags);
+    std::filesystem::remove(half);
+    std::filesystem::remove(plain);
+}
+
 // With no internet Lemonade takes a minute to answer /system-info; the load must not wait for it.
 TEST(LemonadeClientLoadParity, LoadGoesAheadWhileSystemInfoHangs) {
     TempFactsFile facts;
