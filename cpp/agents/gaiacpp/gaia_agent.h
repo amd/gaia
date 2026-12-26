@@ -150,6 +150,8 @@ public:
         std::function<bool(const std::string& path)> covers;
         /// Asks to read `files`; ALWAYS_ALLOW covers `grant` ("" when no folder is offered).
         std::function<ToolConfirmResult(const std::vector<std::string>& files, const std::string& grant)> askReads;
+        /// Told the places a command's card opened for the chat, once its answer is final.
+        std::function<void(const std::vector<std::string>& places)> opened;
     };
     /// Never set, each file outside the folders is asked about on its own, place first.
     void setFileCards(FileCards cards);
@@ -159,6 +161,8 @@ public:
         bool outside = false;  // the card also opens a place outside the folders, so a person must answer it
         std::string grant;     // what "always" covers; "" when it isn't offered
         std::string changes;   // the wider "always", changes to files in the folder, when `grant` is new files only
+        std::string landsAt;   // where a file_write or file_edit really lands, links followed; "" when that can't be told
+        std::vector<std::string> places;  // what a command reaches outside the folders
     };
     const FileCard& fileCard() const { return fileCard_; }
     /// The user chose the card's wider "always"; call it on the turn's thread before returning ALWAYS_ALLOW.
@@ -893,11 +897,36 @@ private:
         bool reads = false;
     };
     std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
+    std::string approvedTarget_;                     // where the write the user just allowed was going to land
     std::set<std::string> changeable_;               // files "changes to files in" was answered on
     std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them
     unsigned long long cardStep_ = 0;                // the step the two lists below belong to
     std::vector<json> listedYes_;                    // on a card the user allowed, not written yet
     std::vector<json> listedUnanswered_;             // on a card nobody answered
+    /// What a command reaches outside the folders, by both shell checks.
+    struct Reach {
+        std::vector<std::string> places;  // resolved; the user can open them
+        std::string refusal;              // why no answer can let it run, or ""
+        ShellJudgement judged;            // with `places` open
+        /// Whether a yes to this covers `now`: nothing new, neither a place nor a part GAIA can't follow.
+        bool covers(const Reach& now) const;
+    };
+    Reach reachOf(const std::string& command);
+    /// The command about to run and what the user was, or will be, asked about. Its places open only
+    /// while it runs, and only once they are allowed.
+    struct OutsideCommand {
+        std::string command;
+        Reach reach;
+        bool allowed = false;
+    } outsideCommand_;
+    using Places = std::vector<std::string>;
+    std::function<std::shared_ptr<const Workspace>(const std::string& command, bool strict, const Places& open)> shellScope_;
+    /// The first place `command` reaches outside the folders and `open`, by both shell checks.
+    Workspace::Outside judgeOutside(const std::string& command, const Places& open, ShellJudgement& judged);
+    std::string outsidePlacesNote(const std::string& tool) const;
+    ToolConfirmResult putCommandCard(const json& args, const ToolConfirmCallback& ask);
+    /// Judges `command` again right before it runs: "", or why what was allowed no longer covers it.
+    std::string movedSinceAllowed(const std::string& command);
     bool cardsShown() const;
     bool refusedThisTurn(const std::string& path) const;
     bool madeHere(const std::string& target) const;

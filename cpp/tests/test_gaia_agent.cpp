@@ -9517,6 +9517,36 @@ TEST(GaiaAgentTest, AStandaloneBrowserAsksOnlyToSignInOrAct) {
     EXPECT_EQ(asked, (std::vector<std::string>{"browser_open", "browser_open", "browser_login", "browser_click"}));
 }
 
+// The Agent UI judges a write by the place it lands, so a new tool that writes where it is told must say that place
+// on its card (putFileCard, FileCard::landsAt) and join this list.
+TEST(GaiaAgentTest, EveryGatedToolThatTakesAPathIsKnownToSayWhereItLands) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    o.screenshots = true;
+    o.transcribeModel = "whisper";
+    o.imageModel = "sd";
+    GaiaAgent agent(cfgFor(mock), o);
+    std::set<std::string> named;
+    for (const auto& [name, info] : agent.tools().allTools()) {
+        if (info.policy != ToolPolicy::CONFIRM) continue;
+        for (const auto& parameter : info.parameters) {
+            for (const char* word : {"path", "file", "folder", "dir", "output", "dest", "save"}) {
+                if (parameter.name.find(word) != std::string::npos) named.insert(name + "." + parameter.name);
+            }
+        }
+    }
+    // The app decides only file_write and file_edit by their path; the others go to Auto's own check or the person.
+    EXPECT_EQ(named, (std::set<std::string>{
+        "analyze_transcript.output_path", "analyze_transcript.transcript_path", "dictate_document.file_path",
+        "dictate_document.output_path", "export_transcript.output_path", "export_transcript.transcript_path",
+        "file_edit.path", "file_write.path", "generate_image.output_path", "generate_music.save_to",
+        "generate_sound_effect.save_to", "git_diff.path", "git_log.path", "refine_transcript.output_path",
+        "refine_transcript.transcript_path", "take_screenshot.output_path", "text_to_speech.output_path",
+        "transcribe_media.file_path", "transcribe_media.output_path", "wait_for_condition.working_directory"}));
+}
+
 TEST(GaiaAgentTest, AnAlwaysGrantMadeOnlineDoesNotRunAnOnlineCommandOnceTheInternetIsOff) {
     Workdir w;
     bench::MockLlmServer mock;

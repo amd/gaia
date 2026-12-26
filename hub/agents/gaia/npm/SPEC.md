@@ -415,6 +415,11 @@ Display `action`, `summary`, `args`, `risk` and any `prompt_context`.
 A batch of writes can use `action: "write_files"` with `args.folder` and
 `args.files`. For reads, `allow_path_access` can describe several paths.
 Show the complete scope before asking for a choice.
+For a shell command, `gaiacpp` lists every place it reaches outside the
+chat's folders in `prompt_context.places`. `allow` opens them for that run
+only. `always`, offered as `these places`, opens them for the chat. For a
+write, `prompt_context.file_path` is the absolute path it lands at when the
+path in `args` is relative or goes through a link.
 
 Send the event's `confirm_id` with `decision` to `/tool_decision` on the
 matching run. Choices include `allow`, `deny`, `always`, `always_changes`

@@ -821,7 +821,8 @@ def _is_missing_program(name: str, cwd: str) -> bool:
 
     Only a bare program name the lookup cannot find. Anything a shell might
     still run (a built-in, a cmdlet, a script in the folder the command runs
-    in) answers False, so the command is handled as it was before.
+    in) answers False, so the command is handled as it was before. A program
+    run by PATH alone counts as missing however its folder is stocked.
     """
     lowered = name.lower()
     if (
@@ -833,7 +834,13 @@ def _is_missing_program(name: str, cwd: str) -> bool:
         or lowered in _UNIX_TO_WIN
     ):
         return False
-    if program_lookup.resolve(name) is not None:
+    found = program_lookup.resolve(name)
+    if os.name == "nt" and lowered.removesuffix(".exe") in _PATH_ONLY_COMMANDS:
+        # The lookup tries GAIA's own current folder first, as cmd.exe does.
+        if found is not None and os.path.dirname(found) == os.curdir:
+            found = _program_on_path(name, cwd)
+        return found is None
+    if found is not None:
         return False
     if os.name == "nt":
         # cmd.exe looks in the folder a command runs in before PATH.
@@ -5959,6 +5966,10 @@ _UNASKED_COMMANDS = frozenset(
     }
 )
 
+#: Run from where PATH finds them, never from the folder the command runs in:
+#: the reads above, ``where``, and the ``sleep`` Auto mode runs unasked.
+_PATH_ONLY_COMMANDS = _UNASKED_COMMANDS | {"where", "sleep"}
+
 #: An option with nothing attached; a value in its own word gets the path check.
 _UNASKED_FLAG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9-]*")
 #: A Windows switch carrying a value (``findstr /d:C:\Windows``) hides a path.
@@ -6100,7 +6111,7 @@ def _listed_reads_only(segments: list) -> bool:
             # Only git's own reads; an approved commit or push keeps PATH as is.
             argv, _ = _git_policy_argv(segment)
             return bool(argv) and len(argv) > 1 and argv[1] in _GIT_UNASKED_SUBCOMMANDS
-        return name in _UNASKED_COMMANDS | {"where"}
+        return name in _PATH_ONLY_COMMANDS
 
     return bool(segments) and all(listed(segment) for segment in segments)
 
@@ -6176,7 +6187,7 @@ def _pin_listed_programs(shell_text: str, cwd: str) -> Tuple[str, bool]:
     for piece in _split_cmd_pipes(shell_text):
         match = _PIECE_PROGRAM.match(piece)
         name = match.group(2).lower().removesuffix(".exe") if match else ""
-        listed = name in _UNASKED_COMMANDS or name == "where"
+        listed = name in _PATH_ONLY_COMMANDS
         all_listed = all_listed and listed
         if listed and name not in _CMD_BUILTINS:
             found = _program_on_path(name, cwd)

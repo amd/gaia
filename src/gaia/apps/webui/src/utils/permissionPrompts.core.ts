@@ -130,6 +130,8 @@ const FILE_CHANGE_SCOPE = 'changes to files in ';
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
 const NEW_FILES_SCOPE = 'new files in ';
 const READING_SCOPE = 'reading files in ';
+/** The places outside the chat's folders that a command's card lists. */
+const PLACES_SCOPE = 'these places';
 /** A site grant in GAIA Browser: gaiacpp's key for it, or its words in `grantLabel` (cpp/src/approval_text.cpp). */
 const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
@@ -265,7 +267,8 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
 }
 
 /** The folder a chat-only grant covers, and whether it is for new files or for reading; null for any other scope. */
-export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'reading'; folder: string } | null {
+export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'reading' | 'places'; folder: string } | null {
+  if (scope === PLACES_SCOPE) return { kind: 'places', folder: '' };
   if (scope?.startsWith(NEW_FILES_SCOPE)) return { kind: 'new', folder: scope.slice(NEW_FILES_SCOPE.length) };
   if (scope?.startsWith(READING_SCOPE)) return { kind: 'reading', folder: scope.slice(READING_SCOPE.length) };
   return null;

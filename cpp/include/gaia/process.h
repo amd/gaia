@@ -304,7 +304,8 @@ private:
 
 /// `command` with each unquoted redirection to cmd.exe's null device (`2>nul`, `>NUL:`, `<\\.\NUL`)
 /// pointed at /dev/null instead. A ShellSession on Windows applies it before a POSIX shell runs a
-/// command, since to bash `nul` is a file name. Quoted text and heredoc bodies are left alone.
+/// command, since to bash `nul` is a file name. Quoted text and heredoc bodies are left alone, except
+/// that on Windows every carriage return goes, as Git Bash reads a line.
 GAIA_API std::string rewriteCmdNullRedirects(const std::string& command);
 
 /// Windows: the home folder a ShellSession gives a POSIX shell when HOME is not set, chosen as

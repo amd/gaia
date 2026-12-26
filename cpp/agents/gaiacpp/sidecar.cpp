@@ -1041,7 +1041,8 @@ private:
         } else {
             o.workspaceRoots.assign(roots.begin(), roots.end());
         }
-        o.workspaceRoots.insert(o.workspaceRoots.end(), s.approved.begin(), s.approved.end());
+        // A place stays open only while it leads where it did when the user said yes.
+        std::copy_if(s.approved.begin(), s.approved.end(), std::back_inserter(o.workspaceRoots), Workspace::leadsToItself);
         // As gaiacpp -p applies the same flags.
         o.webLimits = opts_.webLimits;
         o.webSchedule = s.webSchedule;
@@ -1116,6 +1117,7 @@ private:
         cards.askReads = [this, raw](const std::vector<std::string>& files, const std::string& grant) {
             return askToRead(*raw, files, grant);
         };
+        cards.opened = [this, raw](const std::vector<std::string>& places) { notePlacesOpened(*raw, places); };
         agent->setFileCards(std::move(cards));
         agent->setFullAccessCheck([raw] {
             std::lock_guard<std::mutex> lock(raw->currentMu);
@@ -1265,6 +1267,14 @@ private:
         }
     }
 
+    // A chat with no folder of its own works in the folder the user just allowed, as on the Python agent.
+    // Only one the user was asked about: full access opens places nobody chose to work in.
+    // Not when the model already moved the shell: it stays where it went.
+    static bool mayAdopt(const Session& s, const std::string& path) {
+        return !s.bypass.load() && s.adoptedFolder.empty() && isDefaultChatFolder(s.shellDir) && s.shell &&
+               samePlace(s.shell->cwd(), s.shellDir) && adoptableFolder(path);
+    }
+
     // The folder card: true when this chat may now use `path`. Runs on the turn's thread.
     bool askForPath(Session& s, const std::string& path) {
         // Full access opens outside paths without asking, as it does on the Python agent.
@@ -1281,12 +1291,9 @@ private:
             granted = confirm(s, kPathAccessPrompt, args) == ToolConfirmResult::ALLOW_ONCE;
             if (!granted) s.declined.insert(path);
         }
-        if (granted) s.approved.insert(path);
-        // A chat with no folder of its own works in the folder the user just allowed, as on the Python agent.
-        // Only one the user was asked about: full access opens places nobody chose to work in.
-        // Not when the model already moved the shell: it stays where it went.
-        if (granted && !s.bypass.load() && s.adoptedFolder.empty() && isDefaultChatFolder(s.shellDir) &&
-            s.shell && samePlace(s.shell->cwd(), s.shellDir) && adoptableFolder(path)) {
+        const bool kept = granted && Workspace::leadsToItself(path);  // else the agent asks about where it leads now
+        if (kept) s.approved.insert(path);
+        if (kept && mayAdopt(s, path)) {
             std::error_code ec;
             fs::current_path(fs::u8path(path), ec);
             if (ec) {
@@ -1297,6 +1304,17 @@ private:
             }
         }
         return granted;
+    }
+
+    // A command's card opened these for the chat. The app hears it here, not at the click: the answer is final now.
+    void notePlacesOpened(Session& s, const std::vector<std::string>& places) {
+        for (const auto& place : places) {
+            s.approved.insert(place);
+            // From the next turn: the command the card shows still runs where it says.
+            if (mayAdopt(s, place)) s.adoptedFolder = place;
+        }
+        std::lock_guard<std::mutex> lock(s.currentMu);
+        if (s.current && !places.empty()) s.current->push({{"type", "status"}, {"message", ""}, {"opened_places", places}});
     }
 
     // The folder card for named files: one question for all of them, or for the folder's files from now on.
@@ -1354,6 +1372,8 @@ private:
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
+        // One card covers the command and its places, so it gives both reasons.
+        if (!card.places.empty() && !unchecked.empty()) riskNote += " " + unchecked;
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
         if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal) {
             return ToolConfirmResult::ALLOW_ONCE;
@@ -1478,6 +1498,11 @@ private:
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
         if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
+        // A relative path is read against this process's folder, which no front-end can know.
+        if (!card.landsAt.empty() && tool != kWriteFilesPrompt && card.landsAt != args.value("path", "")) {
+            ev["prompt_context"]["file_path"] = card.landsAt;
+        }
+        if (!card.places.empty()) ev["prompt_context"]["places"] = card.places;
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
         if (tool == "web_fetch" || tool == "download_file") {
             const std::string note = forwardingNote(args.value("url", ""));
@@ -1520,7 +1545,8 @@ private:
             --approvalsReturning_;
             // Another chat may have moved the process; the shell keeps its own folder.
             std::error_code ec;
-            if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+            if (!s.shellDir.empty()) fs::current_path(fs::u8path(s.shellDir), ec);
+            if (ec) throw std::runtime_error("Can't use " + s.shellDir + " as the working folder: " + ec.message());
         }
         if (d == "allow") return ToolConfirmResult::ALLOW_ONCE;
         if (d == "always_changes" && !card.changes.empty()) {
@@ -3003,7 +3029,7 @@ private:
         }) : !isDefaultChatFolder(dir);
         if (!s.adoptedFolder.empty() && !ownFolder) {
             std::error_code ec;
-            if (fs::is_directory(fs::u8path(s.adoptedFolder), ec)) return s.adoptedFolder;
+            if (fs::is_directory(fs::u8path(s.adoptedFolder), ec) && Workspace::leadsToItself(s.adoptedFolder)) return s.adoptedFolder;
         }
         if (dir.empty()) {
             for (const auto& r : s.folderRoots) {

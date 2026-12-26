@@ -331,7 +331,7 @@ indistinguishable from a dead one.
       "properties": {
         "working_directory": { "type": "string" },
         "risk_note":         { "type": "string" },
-        "file_path":         { "type": "string" },  // where a relative write lands
+        "file_path":         { "type": "string" },  // where a write lands, when not the path in args
         "script":            { "type": "object" }   // execute_python_file: {text, hidden_lines} or {unreadable}
       } },
     "confirm_url": { "type": "string" }    // resume-model only (§0.4); omitted under stateless

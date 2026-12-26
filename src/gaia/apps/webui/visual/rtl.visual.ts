@@ -9978,6 +9978,57 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+const CHECK_FAILED_PROMPT = [{
+    type: 'permission_request', tool: 'run_shell_command', tool_label: 'running a shell command', confirm_id: 'c-check',
+    args: { command: 'npm run build' }, auto_reason: "Auto mode couldn't check this action, so it's asking you.", auto_reason_code: 'check_failed',
+    auto_reason_detail: 'Error in chat completions (status 500) from the model server at localhost:59331: {"error":{"code":500,"message":"slot unavailable","type":"server_error"}}',
+}];
+
+for (const locale of ['en', 'ar']) {
+    test(`a check that failed says so plainly, the server's text under Details (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, CHECK_FAILED_PROMPT);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('build it');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(page.getByTestId('perm-auto-reason')).toBeVisible();
+        await expect(card).not.toContainText('status 500');
+        await expect(card).not.toContainText('[U+');  // the app's own direction marks, printed
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'pre, code')).toEqual([]);
+        await shot(page, `permission-check-failed-${locale}`);
+        await page.locator('.perm-card-args-toggle').click();
+        await expect(page.getByTestId('perm-auto-detail')).toContainText('status 500');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-check-failed-details-${locale}`);
+    });
+}
+
+// One card for a command and every place it reaches outside the chat's folders.
+const PLACES = ['C:\\Users\\me\\Documents\\Old Stuff\\a.txt', 'D:\\Harbor Coffee\\Third Place'];
+const PLACES_PROMPT = [{
+    type: 'permission_request', tool: 'run_shell_command', tool_label: 'running a shell command', confirm_id: 'c-places',
+    always_scope: 'these places', auto_reason: 'Auto mode always asks before this.', auto_reason_code: 'always_asked',
+    args: {
+        command: 'cp "C:/Users/me/Documents/Old Stuff/a.txt" "D:/Harbor Coffee/Third Place/" && python tidy.py', _places: PLACES,
+        _risk_note: `This command reaches outside this chat's folders: ${PLACES.map((p) => `\`${p}\``).join(', ')}. GAIA can't check where this command reads or writes: python runs a script file, which GAIA does not read. It can reach files outside the folders this chat may use.`,
+    },
+}];
+
+for (const locale of ['en', 'de', 'ar']) {
+    test(`a command's card lists the places it reaches and offers them for the chat (${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, PLACES_PROMPT);
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        await page.locator('textarea').first().fill('tidy my files');
+        await page.keyboard.press('Enter');
+        await expect(page.getByTestId('perm-paths')).toContainText('Third Place');
+        await expect(page.locator('.perm-card')).not.toContainText('This command reaches outside');
+        await expect(page.locator('.perm-card-actions .perm-btn').first()).toHaveClass(/is-primary/);
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'pre, code')).toEqual([]);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-places-${locale}`);
+    });
+}
+
 for (const [locale, left] of [['en', /^10:00 left$|^9:5\d left$/], ['de', /^noch (10:00|9:5\d)$/], ['ar', /^يتبقى (10:00|9:5\d)( \(.*\))?$/]] as const) {
     test(`a permission prompt's countdown says it is time left, not a clock time (${locale})`, async ({ page }) => {
         await page.addInitScript(streamThenWait, [{ ...PYTHON_PROMPT[0], timeout_seconds: 600 }]);

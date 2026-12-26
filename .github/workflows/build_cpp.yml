@@ -213,6 +213,16 @@ jobs:
             --gtest_output=json:chat-eviction.json
           jq -e '.tests == 1 and .failures == 0 and .testsuites[0].testsuite[0].result == "COMPLETED"' chat-eviction.json
 
+      # Commands are read character by character before they are judged, so a wrong index
+      # there may pass the plain build unseen.
+      - name: Test how commands are read, with memory checks
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cmake -B cpp/build-checked -S cpp -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGAIA_SANITIZE=ON \
+            -DGAIA_BUILD_GAIA_AGENT=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build cpp/build-checked --target tests_shell --parallel 4
+          cpp/build-checked/tests_shell
+
       # The real binary against a model server that misbehaves on purpose
       # (errors, dropped connections, garbage bodies, malformed tool calls): it
       # must never hang, crash, or report success without an answer.

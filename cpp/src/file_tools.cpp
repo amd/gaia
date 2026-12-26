@@ -1585,10 +1585,17 @@ std::vector<std::string> searchPathFolders(const std::string& pathList) {
 std::string programExtensions() { return getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"); }
 
 bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
-    const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
+    // Windows saves "sleep.bat." and "sleep.bat::$DATA" as sleep.bat.
+    std::string name = target.filename().u8string();
+    name.erase((std::min)(name.find(':'), name.size()));
+    name.erase(name.find_last_not_of(" .") + 1);
+    const fs::path saved = fs::u8path(name);
+    const std::string ext = gaia::detail::lowerAscii(saved.extension().u8string());
     const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
-    const std::string stem = target.stem().u8string();
+    const std::string stem = saved.stem().u8string();
+    // Always counts as a program, whatever is on PATH.
+    if (gaia::detail::lowerAscii(stem) == "sleep") return true;
     for (const auto& dir : searchPathFolders(pathList)) {
         for (const auto& e : exts) {
             std::error_code ec;

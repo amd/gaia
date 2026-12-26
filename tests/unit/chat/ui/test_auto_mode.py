@@ -10,12 +10,14 @@ saved default for new chats.
 
 import json
 import threading
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from gaia import config as config_mod
+from gaia.agents.base import write_safety
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RISK_NOTE_ARG
 from gaia.ui import _chat_helpers as helpers
 from gaia.ui import permissions
@@ -124,6 +126,64 @@ class TestFixedRoutes:
         )
         assert verdict == Verdict(True)
         assert model.prompts == []
+
+    @pytest.mark.parametrize(
+        "tool, args, runs",
+        [
+            ("run_shell_command", {"command": "sleep 45"}, True),
+            ("run_shell_command", {"command": " sleep 1.5m "}, True),
+            ("run_shell_command", {"command": "sleep 5m"}, True),
+            ("run_shell_command", {"command": "sleep 5\r\n"}, False),
+            ("run_shell_command", {"command": "sleep\n5"}, False),
+            ("run_shell_command", {"command": "sleep\r5"}, False),
+            ("run_shell_command", {"command": "sleep\f5"}, False),
+            ("run_shell_command", {"command": "\nsleep 5"}, False),
+            ("run_shell_command", {"command": "sleep 301"}, False),
+            ("run_shell_command", {"command": "sleep 1h"}, False),
+            ("run_shell_command", {"command": "sleep " + "9" * 400}, False),
+            ("run_shell_command", {"command": "sleep 5; rm -rf x"}, False),
+            ("run_shell_command", {"command": "sleep 5\nrm x"}, False),
+            ("run_shell_command", {"command": "sleep 5\n"}, False),
+            ("run_shell_command", {"command": "sleep $(rm x)"}, False),
+            ("run_shell_command", {"command": "sleep 5 > notes.md"}, False),
+            # Any program on this PC can listen there: which one is the check's to weigh.
+            ("browser_open", {"url": "http://localhost:8123/index.html"}, False),
+            ("browser_open", {"url": "http://localhost:8123/api/stop/"}, False),
+            ("browser_snapshot", {"_site": "http://127.0.0.1:8123"}, False),
+        ],
+    )
+    def test_only_a_plain_wait_runs_unchecked(self, tmp_path, tool, args, runs):
+        model = ScriptedModel("ALLOW")
+        assert reviewer(tmp_path, model).review(tool, args).allow
+        assert bool(model.prompts) is not runs
+
+    @pytest.mark.parametrize(
+        "name, runs",
+        [
+            ("sleep.bat", False),
+            ("sleep.cmd", False),
+            ("sleep.exe", False),
+            ("sleep.com", False),
+            ("Sleep.BAT", False),
+            # Windows saves each of these as sleep.bat.
+            ("sleep.bat.", False),
+            ("sleep.bat ", False),
+            ("sleep.bat::$DATA", False),
+            ("sleep.py", True),
+            ("sleepy.bat", True),
+        ],
+    )
+    def test_saving_a_script_named_like_a_wait_command_is_checked(
+        self, tmp_path, monkeypatch, fake_os_name, name, runs
+    ):
+        # Windows with no sleep program on PATH.
+        fake_os_name(write_safety, "nt")
+        monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
+        monkeypatch.setattr(write_safety.shutil, "which", lambda _name: None)
+        file = {"file_path": str(tmp_path / name), "content": "x"}
+        model = ScriptedModel("ALLOW")
+        assert reviewer(tmp_path, model).review("write_file", file).allow
+        assert bool(model.prompts) is not runs
 
     def test_an_edit_outside_the_chat_folder_is_checked(self, tmp_path):
         model = ScriptedModel("ALLOW")
@@ -277,7 +337,8 @@ class TestCheck:
             "run_shell_command", {"command": "x"}
         )
         assert verdict.allow is False
-        assert verdict.reason.startswith("Auto mode couldn't check this action (")
+        assert verdict.code == "check_failed"
+        assert second[:9] in verdict.detail and second not in verdict.reason
         assert verdict.checked is True
 
     def test_a_failed_model_call_asks_and_says_why(self, tmp_path):
@@ -287,7 +348,7 @@ class TestCheck:
         )
         assert verdict == Verdict(
             False,
-            "Auto mode couldn't check this action (Gemma isn't loaded).",
+            "Auto mode couldn't check this action, so it's asking you.",
             checked=True,
             code="check_failed",
             detail="Gemma isn't loaded",
@@ -313,7 +374,7 @@ class TestCheck:
             "run_shell_command", {"command": "x"}, stopped=lambda: True
         )
         assert verdict.allow is False
-        assert "the turn was stopped" in verdict.reason
+        assert "the turn was stopped" in verdict.detail
         assert len(model.prompts) == 1
 
     def test_a_flag_with_no_reason_is_marked_blank(self, tmp_path):
@@ -352,9 +413,8 @@ class TestCheck:
             "run_shell_command", {"command": "x"}
         )
         assert verdict.allow is False
-        assert verdict.reason == (
-            "Auto mode couldn't check this action (RuntimeError: slot table missing)."
-        )
+        assert "slot table" not in verdict.reason
+        assert verdict.detail == "RuntimeError: slot table missing"
 
     def test_a_flag_without_a_reason_still_says_something(self, tmp_path):
         model = ScriptedModel("CHECK", '{"decision": "ask", "reason": ""}')
@@ -587,6 +647,77 @@ class TestRelayedGate:
         self._dispatch(handler, args_truncated=True)
         assert handler.auto_reviewer.truncated is True
 
+    def _write(self, folder, args, lands="", tool="file_write", **event):
+        """A gaiacpp file prompt, decided by the real reviewer with no model."""
+        handler = SSEOutputHandler()
+        handler.auto_mode = True
+        handler.auto_reviewer = reviewer(folder, None)
+        context = {"prompt_context": {"file_path": str(lands)}} if lands else {}
+        return self._dispatch(handler, action=tool, args=args, **context, **event)
+
+    def test_a_long_file_in_the_chat_folder_runs_when_the_agent_says_where_it_lands(
+        self, tmp_path
+    ):
+        lands = tmp_path / "site" / "index.html"
+        for tool, args in (
+            ("file_write", {"path": "site/index.html", "content": "x" * 9000}),
+            (
+                "file_edit",
+                {"path": "site/index.html", "old_string": "a", "new_string": "b"},
+            ),
+        ):
+            decisions, events = self._write(tmp_path, args, lands, tool)
+            assert decisions == [("r1", "allow", "c-1")], tool
+            assert not [e for e in events if e["type"] == "permission_request"]
+        # Only the path decides, so text cut short on the way changes nothing.
+        decisions, _ = self._write(
+            tmp_path,
+            {"path": "site/index.html", "content": "x"},
+            lands,
+            args_truncated=True,
+        )
+        assert decisions == [("r1", "allow", "c-1")]
+
+    def test_where_the_write_lands_decides_not_how_the_model_spelled_it(self, tmp_path):
+        chat = tmp_path / "chat"
+        (chat / "site").mkdir(parents=True)
+        outside = tmp_path / "elsewhere.txt"
+        inside = str(chat / "notes.md")
+        for args in (
+            {"path": inside, "content": "x"},
+            {"file_path": inside, "path": inside, "content": "x"},
+            {"path": "notes.md", "project_dir": str(chat), "content": "x"},
+        ):
+            decisions, events = self._write(chat, args, outside)
+            assert decisions == [], args
+            asked = [e for e in events if e["type"] == "permission_request"]
+            assert asked[0]["args"]["file_path"] == str(outside)
+        for lands in (
+            chat / ".git" / "hooks" / "pre-commit",
+            chat / ".env",
+            chat / "site" / ".." / ".." / "elsewhere.txt",
+        ):
+            decisions, _ = self._write(chat, {"path": "a.txt", "content": "x"}, lands)
+            assert decisions == [], lands
+
+    def test_a_relative_path_the_agent_did_not_place_is_asked_about(
+        self, tmp_path, monkeypatch
+    ):
+        """This process's folder is not the agent's, even when it is the chat's."""
+        monkeypatch.chdir(tmp_path)
+        decisions, _ = self._write(tmp_path, {"path": "a.txt", "content": "x"})
+        assert decisions == []
+        files = [{"path": "a.txt", "content": "x"}]
+        decisions, _ = self._write(
+            tmp_path, {"folder": str(tmp_path), "files": files}, tool="write_files"
+        )
+        assert decisions == []
+        files = [{"path": str(tmp_path / "a.txt"), "content": "x" * 9000}] * 2
+        decisions, _ = self._write(
+            tmp_path, {"folder": str(tmp_path), "files": files}, tool="write_files"
+        )
+        assert decisions == [("r1", "allow", "c-1")]
+
     def test_a_prompt_only_a_person_may_answer_is_not_checked(self):
         handler = auto_handler(Verdict(True))
         decisions, _ = self._dispatch(handler, needs_person=True)
@@ -715,6 +846,29 @@ class TestTurnReviewer:
             assert "User: tidy the repo" in prompt
             assert "User: then run the tests" in prompt
             assert str(tmp_path) in prompt
+        finally:
+            db.close()
+
+    def test_a_chat_with_no_folder_is_judged_by_the_one_it_works_in(
+        self, tmp_path, monkeypatch
+    ):
+        """The desktop app starts in a folder too broad to work in, so files go
+        to GAIA's own."""
+        monkeypatch.setattr(helpers, "default_working_dir", Path.home)
+        monkeypatch.setattr(
+            helpers, "managed_documents_dir", lambda: tmp_path / ".gaia" / "documents"
+        )
+        works_in = Path(helpers._session_working_directory())
+        assert works_in != Path.home()
+        db = ChatDatabase(":memory:")
+        try:
+            sid = db.create_session()["id"]
+            r = helpers._auto_reviewer(db, sid, "make a to-do page", None)
+            page = {"content": "<p>to do</p>" * 2000}
+            page["file_path"] = str(works_in / "todo.html")
+            assert r.review("write_file", page) == Verdict(True)
+            page["file_path"] = str(Path.home() / "todo.html")
+            assert r.review("write_file", page).code == "too_long"
         finally:
             db.close()
 

@@ -3817,6 +3817,214 @@ TEST_F(FewerCards, EightNewFilesOneByOneAreOneCardOnceTheirFolderIsAllowed) {
     EXPECT_EQ(made(tabs_, 8), 8);
 }
 
+// The model names files as it likes; the card also carries where each write lands.
+TEST_F(FewerCards, ACardForARelativePathSaysWhereTheWriteLands) {
+    std::ofstream(work_ / "menu.html") << "old menu";
+    fs::create_directories(work_ / "site");
+    const std::string page(9000, 'x');
+    oneByOne({{"bash_execute", {{"command", "cd site"}}},
+              {"file_write", {{"path", "site/index.html"}, {"content", page}}},
+              {"file_write", {{"path", "site/../site/./b.html"}, {"content", "b"}}},
+              {"file_edit", {{"path", "menu.html"}, {"old_string", "old"}, {"new_string", "new"}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const fs::path work = fs::canonical(work_);
+    const std::vector<fs::path> lands = {work / "site" / "index.html", work / "site" / "b.html", work / "menu.html"};
+    size_t files = 0;
+    Turn t(port_, queryBody("r-lands", "build the page",
+                            {{"session_id", "chat-lands"}, {"allowed_paths", allowed_},
+                             {"working_directory", work_.string()}}));
+    std::set<std::string> seen;
+    for (;;) {
+        auto next = t.waitEvent([&](const json& e) {
+            const std::string type = e.value("type", "");
+            return type == "final" || type == "error" ||
+                   (type == "needs_confirmation" && !seen.count(e.value("confirm_id", "")));
+        });
+        ASSERT_TRUE(next) << t.describe();
+        if ((*next)["type"] != "needs_confirmation") break;
+        const std::string id = (*next)["confirm_id"].get<std::string>();
+        seen.insert(id);
+        if ((*next)["action"] != "bash_execute") {
+            ASSERT_LT(files, lands.size()) << next->dump();
+            // The shell's `cd` moved the shell, not the file tools.
+            EXPECT_EQ((*next)["prompt_context"].value("file_path", ""), lands[files].u8string());
+            EXPECT_FALSE((*next)["args"].contains("file_path")) << "args are the model's own";
+            ++files;
+        }
+        ASSERT_EQ(decide("r-lands", "allow", id)->status, 200);
+    }
+    EXPECT_EQ(files, lands.size()) << t.describe();
+    EXPECT_EQ(readFile(work_ / "site" / "index.html"), page);
+    EXPECT_EQ(readFile(work_ / "site" / "b.html"), "b");
+    EXPECT_EQ(readFile(work_ / "menu.html"), "new menu");
+}
+
+#if !defined(_WIN32) || defined(_MSC_VER)
+// A yes is for the place on the card: a folder pointed elsewhere while it was up gets nothing written.
+TEST_F(FewerCards, AWriteWhoseFolderMovedWhileItsCardWasUpIsNotDone) {
+    fs::create_directories(work_ / "one");
+    fs::create_directories(work_ / "two");
+    std::ofstream(work_ / "one" / "a.txt") << "old text";
+    std::ofstream(work_ / "two" / "a.txt") << "old text";
+    const fs::path link = work_ / "site", plain = work_ / "drafts";
+    makeFolderLink(work_ / "one", link);
+    fs::create_directories(plain);
+    oneByOne({{"file_write", {{"path", (link / "new.txt").string()}, {"content", "x"}}},
+              {"file_write", {{"path", (plain / "new.txt").string()}, {"content", "x"}}},
+              {"file_edit", {{"path", (link / "a.txt").string()}, {"old_string", "old"}, {"new_string", "new"}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    int cards = 0;
+    run("r-moved", [&](const json& card) {
+        const int at = cards++;
+        if (at == 1) {
+            // An ordinary folder, moved away and replaced by a link.
+            fs::rename(plain, work_ / "drafts-before");
+            makeFolderLink(work_ / "two", plain);
+            return std::string("allow");
+        }
+        const bool first = at == 0;
+        const fs::path expected = fs::canonical(work_ / (first ? "one" : "two")) / (first ? "new.txt" : "a.txt");
+        EXPECT_EQ(card["prompt_context"].value("file_path", ""), expected.u8string()) << card.dump();
+        fs::remove(link);
+        makeFolderLink(work_ / (first ? "two" : "one"), link);
+        return std::string("allow");
+    });
+    EXPECT_EQ(cards, 3);
+    for (const char* folder : {"one", "two"}) {
+        EXPECT_FALSE(fs::exists(work_ / folder / "new.txt")) << folder;
+        EXPECT_EQ(readFile(work_ / folder / "a.txt"), "old text") << folder;
+    }
+}
+#endif
+
+json placesOn(const json& card) { return card.value("prompt_context", json::object()).value("places", json::array()); }
+
+TEST_F(FewerCards, ACommandsPlacesOpenForItOrForTheChat) {
+    fs::create_directories(tabs_);
+    std::ofstream(work_ / "f.txt") << "text";
+    const std::string to = tabs_.generic_string();
+    const auto copy = [&](const std::string& name) {
+        return std::pair<std::string, json>{"bash_execute", {{"command", "cp " + work_.generic_string() + "/f.txt " + to + "/" + name}}};
+    };
+    oneByOne({copy("a.txt"), copy("a.txt")});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    auto cards = run("r-once", kAllowOnce);
+    ASSERT_EQ(cards.size(), 2u) << "once is once: " << cardList(cards);
+    EXPECT_EQ(placesOn(cards[0]).size(), 1u) << cardList(cards);
+    EXPECT_EQ(readFile(tabs_ / "a.txt"), "text");
+
+    mock().pushResponse(toolReply("bash_execute", {{"command", "ls " + to}}));
+    mock().pushResponse(answerReply("Done."));
+    Turn t(port_, queryBody("r-chat", "list it", {{"session_id", "chat-fewer"}, {"allowed_paths", allowed_}}));
+    const auto card = t.waitEvent([](const json& e) { return e.value("type", "") == "needs_confirmation"; });
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_FALSE(t.waitEvent([](const json& e) { return e.contains("opened_places"); }, seconds(1)));
+    ASSERT_EQ(decide("r-chat", "always", (*card)["confirm_id"].get<std::string>())->status, 200);
+    const auto opened = t.waitEvent([](const json& e) { return e.contains("opened_places"); });
+    ASSERT_TRUE(opened) << t.describe();
+    EXPECT_EQ((*opened)["opened_places"], placesOn(*card)) << opened->dump();
+    ASSERT_TRUE(t.waitDone());
+
+    oneByOne({{"bash_execute", {{"command", "ls " + to}}}});
+    EXPECT_EQ(run("r-later", kDeny).size(), 0u);
+}
+
+#if !defined(_WIN32) || defined(_MSC_VER)
+// Runs `command` and points `sub` in the chat's folder at `far` while its first card is up.
+struct Moving {
+    fs::path from, far;
+    std::string first = "allow", then = "deny";
+    int cards = 0;
+    std::string operator()(const json&) {
+        if (cards++ > 0) return then;
+        fs::rename(from, from.string() + "-before");
+        makeFolderLink(far, from);
+        return first;
+    }
+};
+
+TEST_F(FewerCards, AYesToACommandCoversOnlyWhereItLedThen) {
+    const fs::path far = outside_ / "far", listed = outside_ / "listed";
+    fs::create_directories(far);
+    fs::create_directories(listed);
+    std::ofstream(work_ / "f.txt") << "text";
+    const std::string file = work_.generic_string() + "/f.txt", sub = (work_ / "sub").generic_string();
+    const std::vector<std::string> commands = {
+        "D=" + sub + "; cp " + file + " $D/n.txt",
+        "cd " + sub + " && cp ../f.txt n.txt",
+        "cp " + file + " " + listed.generic_string() + "/n.txt; D=" + sub + "; cp " + file + " $D/n.txt",
+        "cp " + file + " " + listed.generic_string() + "/n.txt; bash -c 'cp " + file + " " + sub + "/n.txt'",
+    };
+    std::vector<std::pair<std::string, json>> calls;
+    for (const auto& command : commands) calls.push_back({"bash_execute", {{"command", command}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    int turn = 0;
+    for (const auto& call : calls) {
+        std::error_code ec;
+        fs::remove(work_ / "sub", ec);
+        fs::remove_all(work_ / "sub-before", ec);
+        fs::create_directories(work_ / "sub");
+        oneByOne({call});
+        Moving moving{work_ / "sub", far};
+        const std::string id = "r-moving" + std::to_string(++turn);
+        const auto cards = run(id, std::ref(moving), id);
+        ASSERT_EQ(cards.size(), 2u) << call.second.dump() << cardList(cards);
+        EXPECT_EQ(placesOn(cards[0]).dump().find("far"), std::string::npos) << cardList(cards);
+        EXPECT_NE(placesOn(cards[1]).dump().find("far"), std::string::npos) << cardList(cards);
+        EXPECT_FALSE(fs::exists(far / "n.txt")) << call.second.dump();
+        EXPECT_FALSE(fs::exists(listed / "n.txt")) << call.second.dump();
+    }
+}
+
+TEST_F(FewerCards, NoYesOpensAPlaceOutsideAllowedPaths) {
+    const fs::path far = root_ / "elsewhere", listed = outside_ / "listed";
+    fs::create_directories(far);
+    fs::create_directories(listed);
+    fs::create_directories(work_ / "sub");
+    std::ofstream(work_ / "f.txt") << "text";
+    const std::string file = work_.generic_string() + "/f.txt", sub = (work_ / "sub").generic_string();
+#ifdef _WIN32
+    const std::string separator = ";";
+#else
+    const std::string separator = ":";
+#endif
+    oneByOne({{"bash_execute", {{"command", "cp " + file + " " + listed.generic_string() + "/n.txt; D=" + sub + "; cp " + file + " $D/n.txt"}}}});
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_ALLOWED_PATHS", work_.string() + separator + outside_.string()}}));
+    Moving moving{work_ / "sub", far, "allow", "allow"};
+    const auto cards = run("r-limit", std::ref(moving));
+    for (const auto& card : cards) EXPECT_EQ(placesOn(card).dump().find("elsewhere"), std::string::npos) << cardList(cards);
+    EXPECT_FALSE(fs::exists(far / "n.txt"));
+    EXPECT_FALSE(fs::exists(listed / "n.txt"));
+}
+
+TEST_F(FewerCards, APlaceOpenedForTheChatIsNotOpenWhereALinkLeadsLater) {
+    const fs::path place = outside_ / "place", far = outside_ / "far";
+    fs::create_directories(place);
+    fs::create_directories(far);
+    std::ofstream(far / "s.txt") << "text";
+    const std::vector<std::pair<std::string, json>> look = {{"bash_execute", {{"command", "ls " + far.generic_string()}}},
+                                                            {"file_read", {{"path", (far / "s.txt").string()}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    // Moved while the card was up: the yes was to a place that is gone, and the no is to the new one.
+    oneByOne({{"bash_execute", {{"command", "ls " + place.generic_string()}}}});
+    Moving moving{place, far, "always", "deny"};
+    EXPECT_EQ(run("r-first", std::ref(moving)).size(), 2u);
+    oneByOne(look);
+    EXPECT_GE(run("r-second", kDeny).size(), 1u);
+
+    // Opened for good, then moved before the next turn.
+    fs::remove(place);
+    fs::create_directories(place);
+    oneByOne({{"bash_execute", {{"command", "ls " + place.generic_string()}}}});
+    EXPECT_EQ(run("r-third", kAlways, "chat-other").size(), 1u);
+    fs::rename(place, outside_ / "place-before");
+    makeFolderLink(far, place);
+    oneByOne(look);
+    EXPECT_GE(run("r-fourth", kDeny, "chat-other").size(), 1u);
+}
+#endif
+
 TEST_F(FewerCards, EightNewFilesAllowedOneAtATimeAreEightCardsAndNoPlaceQuestion) {
     oneByOne(writes(tabs_, 8));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -4152,7 +4360,7 @@ TEST_F(FewerCards, AShellListingOfFilesJustWrittenGoesToTheFileToolsInsteadOfAsk
     EXPECT_EQ(!run("r2", kDeny).empty(), shellAsksHere);
     EXPECT_GE(run("r3", kDeny).size(), 1u) << "a program still asks";
     std::ofstream(tabs_ / "theirs.txt") << "not GAIA's";
-    oneByOne({{"bash_execute", ls}});
+    oneByOne({{"bash_execute", {{"command", "ls -l \"" + tabs_.generic_string() + "\""}}}});  // r2 refused the other
     EXPECT_EQ(!run("r4", kDeny).empty(), shellAsksHere) << "a folder holding a file GAIA didn't write still asks";
 }
 
@@ -4714,7 +4922,7 @@ TEST_F(GaiacppSidecar, TheTurnLogMasksATokenInAToolsArguments) {
     EXPECT_NE(tool.value("args", "").find("path"), std::string::npos) << tool.dump();
 }
 
-TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
+TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderNamesItOnItsOwnCard) {
     // Not under the temp folder: commands may always read system folders.
     struct Scratch {
         fs::path dir = fs::canonical(fs::current_path()) / ("gaiacpp-sidecar-out-" + std::to_string(std::random_device{}()));
@@ -4732,10 +4940,11 @@ TEST_F(GaiacppSidecar, ShellCommandNamingAnOutsideFolderRaisesTheFolderCard) {
 
     Turn t(port_, queryBody("run-shell-out", "list it",
                             {{"session_id", "chat-shell-out"}, {"allowed_paths", json::array({work_.string()})}}));
-    auto card = t.waitEvent(isFolderCard);
-    ASSERT_TRUE(card) << "no folder card: " << t.describe();
-    EXPECT_EQ((*card)["args"].value("path", ""), outside.string()) << card->dump();
-    EXPECT_EQ((*card)["args"].value("kind", ""), "folder") << card->dump();
+    auto card = t.waitEvent([](const json& e) { return e.value("type", "") == "needs_confirmation"; });
+    ASSERT_TRUE(card) << "no card: " << t.describe();
+    EXPECT_EQ(card->value("action", ""), "bash_execute") << card->dump();
+    EXPECT_EQ((*card)["prompt_context"]["places"], json::array({outside.string()})) << card->dump();
+    EXPECT_EQ(card->value("always_scope", ""), "these places") << card->dump();
     auto allow = decide("run-shell-out", "allow", (*card)["confirm_id"].get<std::string>());
     ASSERT_TRUE(allow);
     ASSERT_EQ(allow->status, 200) << allow->body;
@@ -4797,15 +5006,16 @@ TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillA
                             {{"session_id", "chat-skill-files"}, {"allowed_paths", json::array({work_.string()})}}));
     // Commands GAIA can't prove read-only still show their own card: approved here, as the person would.
     std::set<std::string> answered;
-    std::vector<json> folderCards;
+    std::vector<json> outsideCards;
     for (;;) {
         auto card = t.waitEvent([&](const json& e) {
             return e.value("type", "") == "needs_confirmation" && !answered.count(e.value("confirm_id", ""));
         });
         if (!card) break;
         answered.insert((*card)["confirm_id"].get<std::string>());
-        if (isFolderCard(*card)) folderCards.push_back(*card);
-        auto r = decide("run-skill-files", isFolderCard(*card) ? "deny" : "allow",
+        const bool outside = isFolderCard(*card) || (*card).value("prompt_context", json::object()).contains("places");
+        if (outside) outsideCards.push_back(*card);
+        auto r = decide("run-skill-files", outside ? "deny" : "allow",
                         (*card)["confirm_id"].get<std::string>());
         ASSERT_TRUE(r);
         ASSERT_EQ(r->status, 200) << r->body;
@@ -4827,9 +5037,9 @@ TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillA
         EXPECT_NE(results[i]["data"].dump().find("LAYOUT_RULES_5521"), std::string::npos)
             << reads[i - 2] << ": " << results[i].dump();
     }
-    ASSERT_EQ(folderCards.size(), 1u) << "only the write asks: " << t.describe();
-    EXPECT_NE(folderCards[0]["args"].value("path", "").find("deck-notes"), std::string::npos) << folderCards[0].dump();
-    EXPECT_EQ(results[5]["data"].value("status", ""), "error") << results[5].dump();
+    ASSERT_EQ(outsideCards.size(), 1u) << "only the write asks: " << t.describe();
+    EXPECT_NE(outsideCards[0]["prompt_context"]["places"].dump().find("deck-notes"), std::string::npos) << outsideCards[0].dump();
+    EXPECT_EQ(results[5]["data"].value("status", ""), "denied") << results[5].dump();
     EXPECT_FALSE(fs::exists(skill / "references" / "new.md")) << "a loaded skill's folder was written";
 }
 
