@@ -53,6 +53,7 @@ from gaia.llm.lemonade_client import (
 )
 from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
+from gaia.rag import cache_json
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
 from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
@@ -770,7 +771,7 @@ def forget_cached_document(
         for entry in entries:
             if entry.suffix != ".json" or entry.is_symlink():
                 continue
-            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            chunks = cache_json.load(entry.read_bytes()).get("chunks", [])
             for model in embedding_models:
                 vectors.add(folder / _vectors_file_name(model, chunks))
         for path in [*entries, *sorted(vectors)]:
@@ -1351,7 +1352,7 @@ class RAGSDK:
             cache_path: Path to the cache file (should end in .json)
             cache_data: Dictionary with 'chunks', 'full_text', and 'metadata' keys
         """
-        json_bytes = json.dumps(cache_data, ensure_ascii=False).encode("utf-8")
+        json_bytes = b"".join(cache_json.dump_pieces(cache_data))
         key = self._get_hmac_key()
         signature = hmac.new(key, json_bytes, hashlib.sha256).hexdigest()
 
@@ -1401,7 +1402,7 @@ class RAGSDK:
                 "Cache integrity check failed — file may have been tampered with"
             )
 
-        return json.loads(json_bytes)
+        return cache_json.load(json_bytes)
 
     def _chunking_fingerprint(self) -> str:
         """Short hash of the settings that shape the chunks a cache entry holds.
