@@ -20,7 +20,7 @@ from gaia.eval.code_retrieval import (
     report,
     robustness,
 )
-from gaia.eval.code_retrieval.runner import suite_parts
+from gaia.eval.code_retrieval.runner import load_result, run, suite_parts
 from gaia.eval.code_retrieval.suites import SUITES, Suite
 
 BASE = """import os
@@ -588,3 +588,30 @@ def test_a_verified_row_without_the_patch_is_named():
     del row["patch"]
     with pytest.raises(swebench.SweBenchError, match=r"lacks \['patch'\]"):
         swebench.gold_patches([row["instance_id"]], _verified_fetch(row))
+
+
+@pytest.mark.parametrize("name", ["pr", "nightly"])
+def test_ci_baseline_covers_the_suite(name):
+    root = Path(__file__).resolve().parents[2]
+    result = load_result(
+        root / "fixtures/eval_baselines/code-retrieval" / f"{name}.json"
+    )
+    suite = SUITES[name]
+    assert result["component"] == "code" and result["suite"] == name
+    assert result["parts"] == suite_parts(suite)
+    assert all(result[part] for part in result["parts"])
+    expected = len(suite.verified_ids) + suite.verified_sample + suite.rebench_sample
+    assert len(result["quality"]["queries"]) == expected
+    comparison = report.compare(result, result, 0.05)
+    assert comparison["quality"]
+    assert not comparison["regressions"]
+    if name == "nightly":
+        # An older capture silently returned wrong results on re-index
+        # after one row went missing. Preserve coverage for the recovery.
+        checks = {s["name"]: s for s in result["robustness"]["scenarios"]}
+        assert checks["metadata-chunk-dropped"]["recovers"]
+
+
+def test_missing_gate_stops_before_embedding(tmp_path):
+    with pytest.raises(FileNotFoundError, match="nightly.json"):
+        run("nightly", tmp_path, tmp_path, baseline=tmp_path / "nightly.json")

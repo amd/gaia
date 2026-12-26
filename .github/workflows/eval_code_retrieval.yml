@@ -8,7 +8,8 @@
 #   pr      - Real embeddings, no LLM, ~40 min. Dispatch default.
 #             Gated against tests/fixtures/eval_baselines/code-retrieval/pr.json.
 #   nightly - sampled SWE-bench Verified + SWE-rebench 2026. Release and RC
-#             tags run this one. Gated against nightly.json.
+#             tags select this suite. The nightly.json baseline is the unedited
+#             results.json from https://github.com/amd/gaia/actions/runs/51944313438.
 #   scale   - five repos from 1.7K to ~97K chunks; most of a day. Dispatch
 #             only, reported, not gated.
 #
@@ -26,12 +27,17 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: 'Suite (pr | nightly | scale)'
+        description: 'Suite'
+        type: choice
+        options: [pr, nightly, scale]
         required: false
         default: 'pr'
 
 permissions:
   contents: read
+
+env:
+  SUITE: ${{ github.event_name == 'push' && 'nightly' || (github.event.inputs.suite || 'pr') }}
 
 jobs:
   # An RC tag annotated with `[skip eval]` skips the benchmark; a final release,
@@ -47,6 +53,31 @@ jobs:
       - name: Read the tag annotation
         id: gate
         run: python util/eval_tag_gate.py
+      - name: Check the baseline before reserving the benchmark machine
+        id: baseline
+        if: steps.gate.outputs.run == 'true' && env.SUITE != 'scale'
+        shell: python
+        run: |
+          import json
+          import os
+          from pathlib import Path
+
+          suite = os.environ["SUITE"]
+          if suite not in ("pr", "nightly"):
+              raise SystemExit("Choose pr, nightly or scale")
+          path = Path(f"tests/fixtures/eval_baselines/code-retrieval/{suite}.json")
+          if not path.is_file():
+              raise SystemExit(f"Missing code retrieval baseline at {path}")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          quality = data.get("quality") or {}
+          robustness = data.get("robustness") or {}
+          if not (
+              data.get("component") == "code" and data.get("suite") == suite
+              and quality.get("queries") and quality.get("summary")
+              and data.get("incremental")
+              and robustness.get("scenarios") and robustness.get("tree")
+          ):
+              raise SystemExit(f"Expected a complete {suite} code retrieval baseline at {path}")
 
   retrieval:
     name: Code retrieval (${{ github.event_name == 'push' && 'nightly' || (github.event.inputs.suite || 'pr') }})
@@ -65,7 +96,6 @@ jobs:
         shell: powershell
     timeout-minutes: ${{ github.event.inputs.suite == 'scale' && 720 || 300 }}
     env:
-      SUITE: ${{ github.event_name == 'push' && 'nightly' || (github.event.inputs.suite || 'pr') }}
       OUT: eval-out/code-retrieval
     steps:
       - name: Checkout
@@ -100,7 +130,7 @@ jobs:
         run: |
           $baseline = "tests/fixtures/eval_baselines/code-retrieval/$env:SUITE.json"
           $gate = @()
-          if (($env:SUITE -ne 'scale') -and (Test-Path $baseline)) { $gate = @('--gate', $baseline) }
+          if ($env:SUITE -ne 'scale') { $gate = @('--gate', $baseline) }
           gaia eval retrieval --component code --suite $env:SUITE --out $env:OUT @gate
           if ($LASTEXITCODE -ne 0) { throw "code retrieval benchmark failed (exit $LASTEXITCODE); see report.md in the artifact" }
 
