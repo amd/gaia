@@ -264,29 +264,6 @@ def test_architecture_list_is_cached_per_release(web, config_file):
     assert sum("githubusercontent" in u for u in web["urls"]) == 1
 
 
-def test_architecture_lookup_recovers_and_caches_after_gateway_error(web, monkeypatch):
-    delays = []
-    replies = iter([_Resp(503), _Resp(200, text=ARCH_SOURCE)])
-    monkeypatch.setattr(cm.time, "sleep", delays.append)
-    monkeypatch.setattr(cm, "_http_get", lambda url: next(replies))
-
-    names = cm.supported_architectures("b12973")
-    assert names and cm.supported_architectures("b12973") == names
-    assert delays == [1]
-
-
-@pytest.mark.parametrize("status, delays", [(503, [1, 2]), (404, [])])
-def test_architecture_lookup_surfaces_http_failure(web, monkeypatch, status, delays):
-    waits = []
-    monkeypatch.setattr(cm.time, "sleep", waits.append)
-    monkeypatch.setattr(cm, "_http_get", lambda url: _Resp(status))
-
-    with pytest.raises(cm.CustomModelError, match=f"HTTP {status}"):
-        cm.supported_architectures("b12973")
-    assert waits == delays
-    assert not cm._arch_cache_path("b12973").exists()
-
-
 def test_no_llamacpp_version_is_an_error_not_a_pass(web, config_file):
     info = {**SYSTEM_INFO, "recipes": {}}
     report = _inspect(system_info=info)

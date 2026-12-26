@@ -751,7 +751,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Undo",
-     "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original.\n"
+     "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original. **Undo all** does the same for the whole chat, and a copy of the other version is saved.\n"
          "\n"
          "**Good for:** letting GAIA try things without worrying. \302\267 Undo a turn",
      "",
@@ -1125,7 +1125,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Edit a message or try again",
-     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
+     "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished. **Delete message** takes one message out of the chat, with **Undo** for a few seconds.",
      "",
      ""},
     {"agent_ui",
@@ -1142,6 +1142,14 @@ constexpr SectionEntry kSections[] = {
          "changes still undoable, and the failed try is shown under them with the reason\n"
          "and \"Your earlier answer is still above.\" Press **Try again** there to ask once\n"
          "more. An answer you stop partway is kept too, below the earlier one.",
+     "",
+     ""},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Edit a message or try again \342\200\272 Deleting one message",
+     "**Delete message**, the bin under a message, takes it away at once and shows\n"
+         "**Undo** above the message box for 6 seconds. Undo puts it back where it was.\n"
+         "Sending a new message or leaving the chat finishes the delete straight away, so\n"
+         "GAIA never reads a message you removed.",
      "",
      ""},
     {"agent_ui",
@@ -1853,11 +1861,15 @@ constexpr SectionEntry kSections[] = {
          "it.\n"
          "\n"
          "- **Review changes** shows each file as one diff, from before the chat's\n"
-         "  first turn to after its last.\n"
+         "  first turn to after its last. For a file that also changed while GAIA was\n"
+         "  working, it starts from the version GAIA read again.\n"
          "- **Undo all** puts back the files GAIA edited, as they were before the\n"
-         "  chat, after you confirm. Like undoing one turn, it is all or nothing: if a\n"
-         "  file changed outside GAIA since, it names the file and changes nothing\n"
-         "  until you choose to undo anyway. Changes made by shell commands, Python\n"
+         "  chat, after you confirm. If a file also changed while GAIA was working, it\n"
+         "  names the file and keeps the version GAIA read again, unless you check\n"
+         "  **Restore the original file**. Like undoing one turn, it is all or nothing:\n"
+         "  if a file changed outside GAIA since, it names the file and changes nothing\n"
+         "  until you choose to undo anyway. It saves a copy of any version you or a\n"
+         "  script left that it doesn't put back, and names the folder. Changes made by shell commands, Python\n"
          "  snippets or connected tools may not be tracked; see\n"
          "  Undo a turn.\n"
          "- When the files are in a git repository, **Commit** and **Create PR** open\n"
@@ -1965,13 +1977,16 @@ constexpr SectionEntry kSections[] = {
          "By default, Undo keeps the version GAIA read again, including a deletion.\n"
          "To go back further, check **Restore the original file** next to its path.\n"
          "If the file did not exist at the start, the choice is **Remove this new file**.\n"
-         "These choices can discard your own changes from that turn. Leave a box\n"
-         "unchecked to keep the later version.\n"
+         "Leave a box unchecked to keep the later version. **Undo all** in the session\n"
+         "panel offers the same boxes; there, the original is the file from before the chat.\n"
          "\n"
          "Undo is all or nothing. If a file changed after the turn, GAIA names it and\n"
-         "changes nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to\n"
-         "discard the later change. **Undo all** in the session panel uses the default\n"
-         "versions. Use **Undo this turn** to choose individual originals.\n"
+         "changes nothing. Undo the later turn first or choose **Undo anyway and save a\n"
+         "copy**.\n"
+         "\n"
+         "Undo saves a copy of any version you or a script left that it doesn't put back,\n"
+         "and names the folder. GAIA's own drafts are not saved unless you undo anyway. The\n"
+         "copies stay for as long as the undo history is kept.\n"
          "\n"
          "GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\n"
          "the current file with the bytes the agent wrote. Even an edit you made before\n"
@@ -2148,6 +2163,7 @@ constexpr SectionEntry kSections[] = {
          "| `Ctrl+Shift+S` | Select an element in the browser pane |\n"
          "| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n"
          "| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n"
+         "| `Ctrl+Q` | Quit GAIA (desktop app) |\n"
          "\n"
          "On macOS, press `\342\214\230` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
      "",
@@ -2952,9 +2968,11 @@ constexpr SectionEntry kSections[] = {
      "Connect and extend \342\200\272 Connectors",
      "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
          "\n"
+         "What you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **\342\213\257** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n"
+         "\n"
          "Mail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n"
          "\n"
-         "See Connectors for each one's setup.",
+         "For Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
      "",
      "settings.connectors"},
     {"agent_ui",
@@ -2984,7 +3002,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Memory",
-     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
+     "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings \342\206\222 Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
      "",
      "settings.memory"},
     {"agent_ui",
@@ -3158,7 +3176,9 @@ constexpr SectionEntry kSections[] = {
      "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\n"
          "window minimizes GAIA instead. Click GAIA in the\n"
          "dock to bring it back, or in the Activities overview where no dock is on screen\n"
-         "(Fedora). To quit, right-click it there and choose Quit. **Start in\n"
+         "(Fedora). To quit, press `Ctrl+Q` or choose **Quit GAIA** in Settings. The\n"
+         "dock's own Quit works once GAIA is minimized; while its window is showing, it\n"
+         "only minimizes it. **Start in\n"
          "the tray** stays off there, because there's no tray to open the window from.\n"
          "No extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:\n"
          "that list shows Flatpak apps only.",
@@ -3166,7 +3186,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Close, quit and restart",
-     "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry.",
+     "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `\342\214\230Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.",
      "",
      ""},
     {"agent_ui",

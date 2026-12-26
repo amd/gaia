@@ -378,7 +378,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Work with your files › Undo",
-        "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
+        "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original. **Undo all** does the same for the whole chat, and a copy of the other version is saved.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
     ),
     (
         "agent_ui",
@@ -573,12 +573,17 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again",
-        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.",
+        "Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished. **Delete message** takes one message out of the chat, with **Undo** for a few seconds.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › Edit a message or try again › Edit shortcuts and what gets replaced",
         'To fix a sent message, hover it and choose **Edit message**, or press the up\narrow in an empty message box to open your last one. Change the text and press\nEnter: once GAIA has answered the edited message, that answer replaces the old\none and the turns after it. Escape leaves the message as it was. **Try again** on\nthe latest answer asks the same question again with the same model.\n\nIf the new answer never finishes, nothing is lost: your spending limit was\nreached, the provider or your connection failed, you pressed Stop, or GAIA\nclosed. The earlier answer and the turns after it come back, with their file\nchanges still undoable, and the failed try is shown under them with the reason\nand "Your earlier answer is still above." Press **Try again** there to ask once\nmore. An answer you stop partway is kept too, below the earlier one.',
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › Edit a message or try again › Deleting one message",
+        "**Delete message**, the bin under a message, takes it away at once and shows\n**Undo** above the message box for 6 seconds. Undo puts it back where it was.\nSending a new message or leaving the chat finishes the delete straight away, so\nGAIA never reads a message you removed.",
     ),
     (
         "agent_ui",
@@ -843,7 +848,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › The session panel › Changes: review, undo all, commit and create PR",
-        "**Changes** appears once the chat has changed files. It totals them, such as\n\"4 files changed, +120 −8\", and lists each file with the turns that touched\nit.\n\n- **Review changes** shows each file as one diff, from before the chat's\n  first turn to after its last.\n- **Undo all** puts back the files GAIA edited, as they were before the\n  chat, after you confirm. Like undoing one turn, it is all or nothing: if a\n  file changed outside GAIA since, it names the file and changes nothing\n  until you choose to undo anyway. Changes made by shell commands, Python\n  snippets or connected tools may not be tracked; see\n  Undo a turn.\n- When the files are in a git repository, **Commit** and **Create PR** open\n  a message drafted from your requests in this chat, which you can edit.\n  Nothing runs until you press the button in that dialog, whatever the\n  permission mode. Commit includes only the files this chat changed, and\n  leaves out any that git ignores (the dialog names them) or that sit in a\n  folder you removed.\n  Create PR pushes the current branch (never forced) and opens the pull\n  request with GitHub's `gh` tool; it isn't offered from the default branch\n  or while the chat's internet is off.",
+        "**Changes** appears once the chat has changed files. It totals them, such as\n\"4 files changed, +120 −8\", and lists each file with the turns that touched\nit.\n\n- **Review changes** shows each file as one diff, from before the chat's\n  first turn to after its last. For a file that also changed while GAIA was\n  working, it starts from the version GAIA read again.\n- **Undo all** puts back the files GAIA edited, as they were before the\n  chat, after you confirm. If a file also changed while GAIA was working, it\n  names the file and keeps the version GAIA read again, unless you check\n  **Restore the original file**. Like undoing one turn, it is all or nothing:\n  if a file changed outside GAIA since, it names the file and changes nothing\n  until you choose to undo anyway. It saves a copy of any version you or a\n  script left that it doesn't put back, and names the folder. Changes made by shell commands, Python\n  snippets or connected tools may not be tracked; see\n  Undo a turn.\n- When the files are in a git repository, **Commit** and **Create PR** open\n  a message drafted from your requests in this chat, which you can edit.\n  Nothing runs until you press the button in that dialog, whatever the\n  permission mode. Commit includes only the files this chat changed, and\n  leaves out any that git ignores (the dialog names them) or that sit in a\n  folder you removed.\n  Create PR pushes the current branch (never forced) and opens the pull\n  request with GitHub's `gh` tool; it isn't offered from the default branch\n  or while the chat's internet is off.",
     ),
     (
         "agent_ui",
@@ -878,7 +883,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › What Undo does, and when it refuses",
-        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** asks you to confirm. It restores edited or deleted files\n  and removes new files, even after you restart GAIA.\n\nIf a file changed while GAIA was working, GAIA may have read it again before\nthe next edit. A script could have changed it, or you could have saved it yourself.\nBy default, Undo keeps the version GAIA read again, including a deletion.\nTo go back further, check **Restore the original file** next to its path.\nIf the file did not exist at the start, the choice is **Remove this new file**.\nThese choices can discard your own changes from that turn. Leave a box\nunchecked to keep the later version.\n\nUndo is all or nothing. If a file changed after the turn, GAIA names it and\nchanges nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to\ndiscard the later change. **Undo all** in the session panel uses the default\nversions. Use **Undo this turn** to choose individual originals.\n\nGAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\nthe current file with the bytes the agent wrote. Even an edit you made before\nthe answer appeared can trigger a conflict. For shell commands, GAIA checks\nthe state of the recorded files at the end of the turn.",
+        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** asks you to confirm. It restores edited or deleted files\n  and removes new files, even after you restart GAIA.\n\nIf a file changed while GAIA was working, GAIA may have read it again before\nthe next edit. A script could have changed it, or you could have saved it yourself.\nBy default, Undo keeps the version GAIA read again, including a deletion.\nTo go back further, check **Restore the original file** next to its path.\nIf the file did not exist at the start, the choice is **Remove this new file**.\nLeave a box unchecked to keep the later version. **Undo all** in the session\npanel offers the same boxes; there, the original is the file from before the chat.\n\nUndo is all or nothing. If a file changed after the turn, GAIA names it and\nchanges nothing. Undo the later turn first or choose **Undo anyway and save a\ncopy**.\n\nUndo saves a copy of any version you or a script left that it doesn't put back,\nand names the folder. GAIA's own drafts are not saved unless you undo anyway. The\ncopies stay for as long as the undo history is kept.\n\nGAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\nthe current file with the bytes the agent wrote. Even an edit you made before\nthe answer appeared can trigger a conflict. For shell commands, GAIA checks\nthe state of the recorded files at the end of the turn.",
     ),
     (
         "agent_ui",
@@ -958,7 +963,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Shortcuts",
-        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
+        "| Shortcut | Action |\n|----------|--------|\n| `Enter` | Send message |\n| `Shift+Enter` | New line |\n| `Escape` | Stop agent response |\n| `↑` (empty message box) | Edit your last message, or the last one queued |\n| `Escape` (editing a message) | Put the message back as it was |\n| `Ctrl+K` | Search chats |\n| `Ctrl+N` (desktop app) or `Ctrl+Shift+O` | New chat |\n| `Ctrl+B` | Show or hide the sidebar |\n| `Ctrl+,` | Settings |\n| `Ctrl+/` | List these shortcuts |\n| `Ctrl+Shift+B` | Show or hide the browser pane (desktop app) |\n| `Ctrl+Shift+S` | Select an element in the browser pane |\n| `` Ctrl+` `` | Show or hide the terminal (desktop app) |\n| `Ctrl` and `+`, `-` or `0` | Zoom in, out or back to normal size (desktop app) |\n| `Ctrl+Q` | Quit GAIA (desktop app) |\n\nOn macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.",
     ),
     (
         "agent_ui",
@@ -1273,7 +1278,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Connectors",
-        "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nSee Connectors for each one's setup.",
+        "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings → Connectors**) to set one up. GAIA still asks before it acts for you.\n\nWhat you've connected is under **Connected**. Other accounts are under **Accounts**; GitHub, Slack, Notion and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because any saved sign-in or key is deleted and can't be brought back. To pause a tool or service and keep its key, choose **Disable** in the **⋯** menu on its closed card. To pause an account, open its card and switch GAIA off there.\n\nMail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n\nFor Google, the sign-in guide covers both personal Gmail (**External**, with a test user) and Google Workspace accounts in your organization only (**Internal**). See Connectors for each service's setup.",
     ),
     (
         "agent_ui",
@@ -1303,7 +1308,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Connect and extend › Memory",
-        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
+        "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. A memory deleted under **Advanced** can be put back with **Undo** for a few seconds. See the Agent Memory guide.",
     ),
     (
         "agent_ui",
@@ -1388,12 +1393,12 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › The tray icon › Linux desktops with no tray icons (stock GNOME)",
-        "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\nwindow minimizes GAIA instead. Click GAIA in the\ndock to bring it back, or in the Activities overview where no dock is on screen\n(Fedora). To quit, right-click it there and choose Quit. **Start in\nthe tray** stays off there, because there's no tray to open the window from.\nNo extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:\nthat list shows Flatpak apps only.",
+        "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\nwindow minimizes GAIA instead. Click GAIA in the\ndock to bring it back, or in the Activities overview where no dock is on screen\n(Fedora). To quit, press `Ctrl+Q` or choose **Quit GAIA** in Settings. The\ndock's own Quit works once GAIA is minimized; while its window is showing, it\nonly minimizes it. **Start in\nthe tray** stays off there, because there's no tray to open the window from.\nNo extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:\nthat list shows Flatpak apps only.",
     ),
     (
         "agent_ui",
         "The desktop app › Close, quit and restart",
-        "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry.",
+        "Chats, documents and schedules are saved on disk as you go. Closing the window only hides it, so replies and indexing keep going; quitting GAIA or shutting down the PC stops them, and you send the message again to retry. To quit, press `Ctrl+Q` or choose **Quit GAIA** at the foot of Settings (on macOS, `⌘Q` or the GAIA menu); GAIA asks first if a reply would be lost. In the terminal, `Ctrl+Q` goes to the program you are running; in a browser pane page it does nothing, so click the GAIA window first.",
     ),
     (
         "agent_ui",

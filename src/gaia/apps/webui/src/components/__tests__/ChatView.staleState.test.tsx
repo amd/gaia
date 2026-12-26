@@ -94,9 +94,10 @@ describe('a message delete the server rejects', () => {
         await waitFor(() => expect(useChatStore.getState().messages).toHaveLength(2));
 
         fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[1]);
-        fireEvent.click(screen.getByRole('button', { name: 'Confirm delete message' }));
+        act(() => { window.dispatchEvent(new Event('pagehide')); });
 
-        await waitFor(() => expect(mockedApi.deleteMessage).toHaveBeenCalledWith(SESSION.id, 2));
+        await waitFor(() => expect(mockedApi.deleteMessage).toHaveBeenCalledWith(SESSION.id, 2, { keepalive: true }));
+        expect(await screen.findByText(/Couldn't delete the message/)).toBeInTheDocument();
         await waitFor(() => {
             const restored = useChatStore.getState().messages.find((m) => m.id === 2) as Message | undefined;
             expect(restored?.agentSteps).toHaveLength(1);

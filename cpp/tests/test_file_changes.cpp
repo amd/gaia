@@ -319,6 +319,25 @@ TEST_F(FileChangesTest, RereadingAnExternalEditPreservesItAsTheNewUndoBase) {
     EXPECT_TRUE(e["created_dirs"].empty());
 }
 
+TEST_F(FileChangesTest, EveryVersionReadAgainIsKeptForUndo) {
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    for (const char* mine : {"mine 1", "mine 2", "mine 3"}) {
+        put(file, mine);
+        ASSERT_TRUE(read(file).contains("content"));
+        ASSERT_TRUE(write(file, std::string(mine) + " and GAIA").value("success", false));
+    }
+    // Read before the turn ends, as after a crash.
+    const auto e = entry(json::parse(bytesOf(record() / "manifest.json")), file);
+    EXPECT_EQ(before(e["turn_start"]), "original");
+    EXPECT_EQ(before(e), "mine 3");
+    ASSERT_EQ(e["earlier_blobs"].size(), 2u);
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["earlier_blobs"][0].get<std::string>()), "mine 1");
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["earlier_blobs"][1].get<std::string>()), "mine 2");
+    finished();
+}
+
 TEST_F(FileChangesTest, RereadDoesNotAuthorizeLaterEditsOrReplaceUndoOnItsOwn) {
     const auto file = work_ / "notes.txt";
     put(file, "original");

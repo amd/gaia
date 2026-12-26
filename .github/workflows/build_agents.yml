@@ -371,6 +371,25 @@ jobs:
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
           python cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 100 --jobs 4
 
+      # gaiacpp under Rosetta starts Python in Intel mode, where arm64 packages don't load.
+      # An Intel-only Python keeps the interpreter and its packages on one architecture.
+      - name: Use an Intel Python with the Intel build
+        if: ${{ !inputs.version && matrix.platform == 'darwin-x64' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet uv
+          uv python install cpython-3.12-macos-x86_64-none
+          py="$(uv python find --managed-python cpython-3.12-macos-x86_64-none)"
+          file -L "$py"
+          rm -f "$("$py" -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')/EXTERNALLY-MANAGED"
+          # `uv pip install --system` passes over a Python that uv installed, unless it is named.
+          export UV_PYTHON="$py"
+          uv pip install --system --quiet pillow pyyaml
+          "$py" -c 'import platform; m = platform.machine(); print(m); assert m == "x86_64", m; import PIL._imaging'
+          echo "UV_PYTHON=$py" >> "$GITHUB_ENV"
+          dirname "$py" >> "$GITHUB_PATH"
+
       # Both entry points must drive this build before packaging. Release
       # calls from publish.yml keep their existing smoke and chaos tests.
       - &harness-contract

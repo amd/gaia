@@ -364,11 +364,15 @@ Items an undo removed show as **Undone**.
 it.
 
 - **Review changes** shows each file as one diff, from before the chat's
-  first turn to after its last.
+  first turn to after its last. For a file that also changed while GAIA was
+  working, it starts from the version GAIA read again.
 - **Undo all** puts back the files GAIA edited, as they were before the
-  chat, after you confirm. Like undoing one turn, it is all or nothing: if a
-  file changed outside GAIA since, it names the file and changes nothing
-  until you choose to undo anyway. Changes made by shell commands, Python
+  chat, after you confirm. If a file also changed while GAIA was working, it
+  names the file and keeps the version GAIA read again, unless you check
+  **Restore the original file**. Like undoing one turn, it is all or nothing:
+  if a file changed outside GAIA since, it names the file and changes nothing
+  until you choose to undo anyway. It saves a copy of any version you or a
+  script left that it doesn't put back, and names the folder. Changes made by shell commands, Python
   snippets or connected tools may not be tracked; see
   [Undo a turn](#undo-a-turn).
 - When the files are in a git repository, **Commit** and **Create PR** open
@@ -487,13 +491,16 @@ the next edit. A script could have changed it, or you could have saved it yourse
 By default, Undo keeps the version GAIA read again, including a deletion.
 To go back further, check **Restore the original file** next to its path.
 If the file did not exist at the start, the choice is **Remove this new file**.
-These choices can discard your own changes from that turn. Leave a box
-unchecked to keep the later version.
+Leave a box unchecked to keep the later version. **Undo all** in the session
+panel offers the same boxes; there, the original is the file from before the chat.
 
 Undo is all or nothing. If a file changed after the turn, GAIA names it and
-changes nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to
-discard the later change. **Undo all** in the session panel uses the default
-versions. Use **Undo this turn** to choose individual originals.
+changes nothing. Undo the later turn first or choose **Undo anyway and save a
+copy**.
+
+Undo saves a copy of any version you or a script left that it doesn't put back,
+and names the folder. GAIA's own drafts are not saved unless you undo anyway. The
+copies stay for as long as the undo history is kept.
 
 GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares
 the current file with the bytes the agent wrote. Even an edit you made before
@@ -674,5 +681,6 @@ you from it stays under **About you** in Memory. The chat menus and the
 | `Ctrl+Shift+S` | [Select an element](/guides/agent-ui/desktop#send-page-elements-to-the-chat) in the browser pane |
 | `` Ctrl+` `` | Show or hide the [terminal](/guides/agent-ui/desktop#terminal) (desktop app) |
 | `Ctrl` and `+`, `-` or `0` | [Zoom](/guides/agent-ui/desktop#text-size-and-zoom) in, out or back to normal size (desktop app) |
+| `Ctrl+Q` | Quit GAIA (desktop app) |
 
 On macOS, press `⌘` where this table says `Ctrl`; the app labels its shortcuts that way there. `Ctrl+/` lists every shortcut.

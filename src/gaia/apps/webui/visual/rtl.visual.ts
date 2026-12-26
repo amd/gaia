@@ -1612,6 +1612,26 @@ async function withSentLongAttachment(page: Page): Promise<void> {
     );
 }
 
+for (const locale of ['ar', 'en']) for (const width of [390, 1200]) {
+    test(`a deleted message offers Undo above the message box (${locale}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        await open(page, `#${ANSWER_SESSION}`, locale);
+        const answer = page.locator('.msg-assistant').last();
+        await answer.locator('.msg-delete').click();
+        const bar = page.locator('.input-column .undo-bar');
+        await expect(bar.locator('.undo-bar-btn')).toBeFocused();
+        await expect(answer).toHaveCount(0);
+        await shot(page, `message-deleted-${locale}-${width}`);
+        // The closed sidebar drawer waits off screen on a phone; judge the bar there.
+        const problems = (await audit(page)).filter((p) => width > 480 || /undo|scrolls sideways/.test(p));
+        expect(problems).toEqual([]);
+        const box = (await bar.boundingBox())!;
+        expect(box.x >= 0 && box.x + box.width <= width, 'the Undo bar runs off screen').toBe(true);
+        await bar.locator('.undo-bar-btn').click();
+        await expect(answer).toBeVisible();
+    });
+}
+
 for (const locale of ['ar', 'en']) {
     test(`a sent message shows a long attachment name shortened, on one line (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withSentLongAttachment);
@@ -1983,6 +2003,7 @@ async function withRecordedWrite(page: Page, reread = false): Promise<void> {
         restored = true;
         await route.fulfill({ json: {
             restored: [], removed: ['C:\\Users\\me\\notes.txt'], kept_folders: [],
+            kept_copies: reread ? ['C:\\Users\\me\\.gaia\\snapshots\\chat\\20260102030405-0123abcd\\kept\\notes.txt'] : [],
         } });
     });
 }
@@ -2045,10 +2066,14 @@ for (const locale of ['ar', 'en']) {
         await expect(choice).not.toBeChecked();
         await expect(confirm).toContainText(translateBare(locale, 'turnChanges.removeNew'));
         await choice.check();
+        await shot(page, `undo-versions-${locale}`);
         expect(await audit(page)).toEqual([]);
         const undo = page.waitForRequest(`**/api/sessions/${ANSWER_SESSION}/changes/t1/undo`);
         await confirm.locator('.is-primary').click();
         expect((await undo).postDataJSON()).toEqual({ force: false, original_paths: ['C:\\Users\\me\\notes.txt'] });
+        await expect(answer.locator('.turn-changes-message')).toContainText('0123abcd');
+        await shot(page, `undo-saved-copy-${locale}`);
+        expect(await audit(page)).toEqual([]);
     });
 
     test(`a gaiacpp write with a snapshot can be undone after confirmation (${locale})`, async ({ page }) => {
@@ -5092,6 +5117,42 @@ async function withCodingPanel(page: Page): Promise<void> {
     await page.route(`**/api/chat/context/${ANSWER_SESSION}`, json({ ...CONTEXT_USED, used: 54300 }));
 }
 
+for (const locale of ['ar', 'en']) {
+    test(`Undo all offers the originals and names the saved copies (${locale})`, async ({ page }) => {
+        await withPanelOpen(page);
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withCodingPanel(p);
+            const file = {
+                unified: '', binary: false, too_large: false, truncated: false, additions: 14, deletions: 6,
+                before_size: 900, after_size: 1100, message_ids: [2], changed_since: null,
+            };
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/changes/total`, json({
+                files: [
+                    { ...file, path: '/home/you/projects/kestrel/src/upload.ts', change: 'edited', turn_start: 'restore' },
+                    { ...file, path: '/home/you/projects/kestrel/tests/upload.test.ts', change: 'created', turn_start: 'remove' },
+                ],
+                totals: { files: 2, additions: 28, deletions: 12, uncounted: 0 }, turns: 1, pending: false, untracked: [], incomplete: false,
+            }));
+            await p.route(`**/api/sessions/${ANSWER_SESSION}/changes/undo`, json({
+                turn_ids: ['t1'], restored: ['/home/you/projects/kestrel/src/upload.ts'], removed: [], kept_folders: [],
+                kept_copies: ['/home/you/.gaia/snapshots/chat/20260102030405-0123abcd/kept/upload.ts'], untracked: [], incomplete: false,
+            }));
+        });
+        const changes = page.locator('.sp-changes');
+        await changes.locator('.sp-action', { hasText: translateBare(locale, 'chg.undoAll') }).click();
+        await expect(changes.getByRole('checkbox')).toHaveCount(2);
+        await changes.getByRole('checkbox').first().check();
+        await changes.scrollIntoViewIfNeeded();
+        await shot(page, `undo-all-versions-${locale}`);
+        expect(await audit(page)).toEqual([]);
+        expect(await forcedLeftToRight(page)).toEqual([]);
+        await changes.locator('.sp-confirm .is-danger').click();
+        await expect(changes.locator('.sp-ok')).toContainText('0123abcd');
+        await shot(page, `undo-all-saved-copy-${locale}`);
+        expect(await audit(page)).toEqual([]);
+    });
+}
+
 async function withDocumentsPanel(page: Page): Promise<void> {
     await page.route(`**/api/sessions/${ANSWER_SESSION}/environment`, json({
         session_id: ANSWER_SESSION,
@@ -7278,6 +7339,11 @@ for (const locale of ['ar', 'en']) {
             await tile.locator('.connector-tile-header').click();
             await tile.locator('.configure-actions .btn-secondary').click();
             const ask = page.getByRole('alertdialog');
+            await expect(ask).toContainText('Google');
+            await shot(page, `connectors-${locale}-disconnect-ask`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await ask.locator('.btn-danger').click();
             await expect(ask.locator('.confirm-accounts li')).toHaveCount(2);
             await shot(page, `connectors-${locale}-disconnect-all`);
             expect(await audit(page)).toEqual([]);
@@ -11710,6 +11776,20 @@ for (const locale of ['ar', 'en']) {
             });
             expect(undoColor).toBe(accent);
             await checkMemory(page, locale, 'about-forgotten');
+        });
+
+        test('advanced, a deleted memory offers Undo', async ({ page }) => {
+            await openMemory(page, locale);
+            await memoryTab(page, /Advanced/);
+            const row = page.locator('.mem-knowledge-table tbody tr').first();
+            await row.hover();
+            await row.locator('.mem-row-action-btn.delete').click();
+            const bar = page.locator('.undo-bar');
+            await expect(bar.locator('.undo-bar-btn')).toBeFocused();
+            await bar.scrollIntoViewIfNeeded();
+            await checkMemory(page, locale, 'advanced-deleted');
+            await bar.locator('.undo-bar-btn').click();
+            await expect(bar).toHaveCount(0);
         });
 
         test('about you, editing a memory', async ({ page }) => {

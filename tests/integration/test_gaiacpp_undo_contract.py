@@ -262,6 +262,126 @@ def test_undo_after_rereading_a_script_rewrite(world, chat, original):
             assert path.read_bytes() == b"original"
 
 
+REWRITE = b"import sys\nopen(sys.argv[1], 'wb').write(b'formatted')\n"
+
+
+def _rewritten(folder: Path, name: str, reread: bool = True) -> List[Dict[str, Any]]:
+    """GAIA writes *name*, a script it can't follow rewrites it, GAIA edits it."""
+    path = folder / name
+    (folder / "fix.py").write_bytes(REWRITE)
+    python = Path(sys.executable).as_posix()
+    return [
+        _call("file_write", path=str(path), content="draft"),
+        _call("bash_execute", command=f'"{python}" fix.py {name}'),
+        *([_call("file_read", path=str(path))] if reread else []),
+        _call("file_edit", path=str(path), old_string="formatted", new_string="done"),
+    ]
+
+
+def _undo_all(world: World, session: str, **options):
+    return world.api("POST", f"/api/sessions/{session}/changes/undo", json=options)
+
+
+def _copies(result) -> List[bytes]:
+    return sorted(Path(p).read_bytes() for p in result.json()["kept_copies"])
+
+
+@needs_posix_shell
+@pytest.mark.parametrize("whole_chat", [False, True])
+def test_undo_offers_each_original_and_saves_the_other_versions(
+    world, chat, whole_chat
+):
+    session, folder = chat
+    (folder / "a.txt").write_bytes(b"original")
+    (folder / "b.txt").write_bytes(b"original b")
+    calls = [c for n in ("a.txt", "b.txt", "new.txt") for c in _rewritten(folder, n)]
+    turn = _turn(world, session, calls)
+    changes = world.api("GET", f"/api/sessions/{session}/changes/total").json()
+    offered = {Path(f["path"]).name: f for f in changes["files"]}
+    assert {n: f["turn_start"] for n, f in offered.items()} == {
+        "a.txt": "restore",
+        "b.txt": "restore",
+        "new.txt": "remove",
+    }
+    picked = [offered["a.txt"]["path"], offered["new.txt"]["path"]]
+    if whole_chat:
+        result = _undo_all(world, session, original_paths=picked)
+        again = _undo_all(world, session)
+    else:
+        result = _undo(world, session, turn, original_paths=picked)
+        again = _undo(world, session, turn)
+    assert result.status_code == 200, result.text
+    assert (folder / "a.txt").read_bytes() == b"original"
+    assert (folder / "b.txt").read_bytes() == b"formatted"
+    assert not (folder / "new.txt").exists()
+    assert _copies(result) == [b"formatted", b"formatted", b"original b"]
+    assert again.status_code == 409, again.text
+    assert (folder / "b.txt").read_bytes() == b"formatted"
+
+
+@needs_posix_shell
+def test_undoing_over_a_rewrite_saves_it(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    turn = _turn(world, session, _rewritten(folder, path.name, reread=False))
+    assert _undo(world, session, turn).json()["detail"]["status"] == "conflict"
+    done = _undo(world, session, turn, force=True)
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"formatted"]
+
+
+@needs_posix_shell
+def test_undo_all_goes_back_past_a_formatter_in_a_later_turn(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    _turn(
+        world,
+        session,
+        [
+            _call("file_read", path=str(path)),
+            _call("file_edit", path=str(path), old_string="original", new_string="one"),
+        ],
+    )
+    _turn(world, session, _rewritten(folder, path.name))
+    changes = world.api("GET", f"/api/sessions/{session}/changes/total").json()
+    (listed,) = changes["files"]
+    assert listed["turn_start"] == "restore"
+    done = _undo_all(world, session, original_paths=[listed["path"]])
+    assert done.status_code == 200, done.text
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"formatted"]
+
+
+@needs_posix_shell
+def test_three_turns_undo_all_restores_the_original(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    write, script, *edit = _rewritten(folder, path.name)
+    for calls in ([write], [script], edit):
+        _turn(world, session, calls)
+    done = _undo_all(world, session)
+    assert done.status_code == 200, done.text
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"formatted"]
+
+
+def test_undo_all_saves_a_persons_edit_between_two_turns(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    _turn(world, session, [_call("file_write", path=str(path), content="one")])
+    path.write_bytes(b"theirs")
+    read = _call("file_read", path=str(path))
+    _turn(world, session, [read, _call("file_write", path=str(path), content="two")])
+    done = _undo_all(world, session)
+    assert done.status_code == 200, done.text
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"theirs"]
+
+
 @needs_posix_shell
 def test_a_command_gaia_cannot_follow_says_undo_may_be_incomplete(world, chat):
     session, folder = chat

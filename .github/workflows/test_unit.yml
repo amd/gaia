@@ -42,6 +42,7 @@ on:
       - '.github/actions/**'
       # test_check_dependabot.py checks the real config against the tracked lockfiles and Dockerfiles.
       - '.github/dependabot.yml'
+      - '.github/labeler.yml'
       - 'docs/Dockerfile'
       - 'workers/agent-hub/Dockerfile'
       - '.devcontainer/Dockerfile'
@@ -157,6 +158,7 @@ on:
       - '.github/actions/**'
       # test_check_dependabot.py checks the real config against the tracked lockfiles and Dockerfiles.
       - '.github/dependabot.yml'
+      - '.github/labeler.yml'
       - 'docs/Dockerfile'
       - 'workers/agent-hub/Dockerfile'
       - '.devcontainer/Dockerfile'

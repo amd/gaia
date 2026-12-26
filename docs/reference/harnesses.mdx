@@ -629,7 +629,8 @@ The standalone terminal and print commands do not create these UI snapshots.
 
 When you edit a file during a turn, have GAIA read it again with `file_read`
 before continuing. A subsequent native edit uses the version you supplied
-as its Undo baseline. Another intervening change requires another read.
+as its Undo baseline. Undo still offers the original, and saves a copy of the
+version it doesn't put back. Another intervening change requires another read.
 For shell scripts, GAIA tracks recognized write targets. Check the diff
 yourself when GAIA says it could not track every change.
 
