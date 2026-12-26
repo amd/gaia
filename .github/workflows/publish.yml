@@ -419,9 +419,11 @@ jobs:
         # extras declare, so `pip install -e ".[dev]"` cannot even collect these
         # tests. That is what the old `|| pip install -e .` fallback was papering
         # over -- it dropped pytest itself, and the pytest failure was swallowed
-        # in turn. [rag]: indexing a folder needs its document readers.
+        # in turn. [rag] and the flagship package: folder indexing and whole-turn
+        # tests need them, and test_unit.yml installs both.
         run: |
           pip install -e ".[dev,api,rag]"
+          pip install -e hub/agents/gaia/python
           python -m pytest tests/unit/chat/ui/ -x --tb=short
 
       - name: Upload built frontend
