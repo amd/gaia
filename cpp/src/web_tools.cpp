@@ -742,6 +742,19 @@ constexpr long long kSearchRetryMaxSeconds = 5 * 60;
 constexpr long long kSearchCooldownMaxSeconds = 15 * 60;
 std::atomic<long long> searchRetryOverrideMs{-1};
 
+// The clocks a search waits by. Tests can jump them forward instead of waiting.
+std::atomic<bool> searchWaitsSkipped{false};
+std::atomic<long long> searchSkippedMs{0};
+
+std::chrono::steady_clock::time_point searchNow() {
+    return std::chrono::steady_clock::now() + std::chrono::milliseconds(searchSkippedMs.load());
+}
+
+void searchSleep(std::chrono::milliseconds time) {
+    if (searchWaitsSkipped) searchSkippedMs += time.count();
+    else std::this_thread::sleep_for(time);
+}
+
 struct SearchCooldown {
     std::chrono::steady_clock::time_point until{};
     int blockedInARow = 0;
@@ -769,7 +782,8 @@ std::map<std::string, long long>& searchPaces() {
 }
 
 long long unixMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() +
+           searchSkippedMs.load();
 }
 
 // Take up what another process learned. The caller holds searchCooldownMutex().
@@ -779,14 +793,14 @@ void readSharedCooldowns() {
     if (!in) return;  // no search was turned away yet
     const json state = parseBoundedJsonOrDiscarded(in);
     if (!state.is_object()) return;  // cut off or damaged: the next refusal writes it whole
-    const auto now = static_cast<long long>(std::time(nullptr));
+    const auto now = unixMs() / 1000;
     for (const auto& [provider, entry] : state.items()) {
         if (!entry.is_object() || !entry.contains("until") || !entry["until"].is_number_integer()) continue;
         const long long left = entry["until"].get<long long>() - now;
         // A clock set back must not block search for hours, nor an old refusal count for ever.
         if (left <= -kSearchCooldownMaxSeconds || left > kSearchCooldownMaxSeconds) continue;
         SearchCooldown& c = searchCooldowns()[provider];
-        c.until = (std::max)(c.until, std::chrono::steady_clock::now() + std::chrono::seconds(left));
+        c.until = (std::max)(c.until, searchNow() + std::chrono::seconds(left));
         const auto blocked = entry.find("blocked");
         if (blocked != entry.end() && blocked->is_number_integer()) {
             c.blockedInARow = (std::max)(c.blockedInARow, static_cast<int>(std::clamp<long long>(*blocked, 0, 100)));
@@ -805,10 +819,10 @@ void readSharedCooldowns() {
 // The caller holds searchCooldownMutex().
 void writeSharedCooldowns() {
     if (searchStateFile().empty()) return;
-    const auto now = static_cast<long long>(std::time(nullptr));
+    const auto now = unixMs() / 1000;
     json state = json::object();
     for (const auto& [provider, c] : searchCooldowns()) {
-        const auto left = std::chrono::ceil<std::chrono::seconds>(c.until - std::chrono::steady_clock::now()).count();
+        const auto left = std::chrono::ceil<std::chrono::seconds>(c.until - searchNow()).count();
         if (left > -kSearchCooldownMaxSeconds) state[provider] = {{"until", now + left}, {"blocked", c.blockedInARow}};
     }
     for (const auto& [site, nextAt] : searchPaces()) {
@@ -840,7 +854,7 @@ std::chrono::milliseconds searchCooldownLeft(const std::string& provider) {
     readSharedCooldowns();
     const auto it = searchCooldowns().find(provider);
     if (it == searchCooldowns().end()) return std::chrono::milliseconds::zero();
-    const auto left = std::chrono::ceil<std::chrono::milliseconds>(it->second.until - std::chrono::steady_clock::now());
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(it->second.until - searchNow());
     return (std::max)(left, std::chrono::milliseconds::zero());
 }
 
@@ -875,7 +889,7 @@ void searchTurnedAway(const std::string& provider, long long retryAfter) {
     if (const long long ms = searchRetryOverrideMs.load(); ms >= 0) gap = std::chrono::milliseconds(ms);
     ++c.blockedInARow;
     const std::chrono::milliseconds asked = std::chrono::seconds((std::clamp)(retryAfter, 0LL, kSearchCooldownMaxSeconds));
-    c.until = std::chrono::steady_clock::now() + (std::max)(gap, asked);
+    c.until = searchNow() + (std::max)(gap, asked);
     writeSharedCooldowns();
 }
 
@@ -935,21 +949,21 @@ std::vector<std::string> endpointsForRound(const std::vector<std::string>& endpo
 // Wait before a search, saying `why`. False when Stop ended the wait.
 bool waitToSearch(std::chrono::milliseconds wait, const SearchPatience& patience, const std::string& why) {
     constexpr std::chrono::seconds kSayEvery{15};
-    const auto started = std::chrono::steady_clock::now();
+    const auto started = searchNow();
     auto said = started - kSayEvery;
     bool stopped = false;
-    while (std::chrono::steady_clock::now() - started < wait) {
+    while (searchNow() - started < wait) {
         if (CallClock::stopped()) {
             stopped = true;
             break;
         }
-        const auto now = std::chrono::steady_clock::now();
+        const auto now = searchNow();
         if (patience.progress && now - said >= kSayEvery) {
             said = now;
             const auto left = std::chrono::ceil<std::chrono::seconds>(wait - (now - started)).count();
             patience.progress(why + " in " + std::to_string(left) + " s.");
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        searchSleep(std::chrono::milliseconds(50));
     }
     return !stopped;
 }
@@ -1765,6 +1779,15 @@ void WebTools::resetSearchCooldownsForTests() {
 
 void WebTools::setSearchRetryForTests(std::chrono::milliseconds gap) { searchRetryOverrideMs = gap.count(); }
 
+void WebTools::skipSearchWaitsForTests(bool skip) {
+    searchWaitsSkipped = skip;
+    searchSkippedMs = 0;
+}
+
+std::chrono::milliseconds WebTools::searchWaitSkippedForTests() {
+    return std::chrono::milliseconds(searchSkippedMs.load());
+}
+
 void WebTools::setSearchIntervalForTests(std::chrono::milliseconds interval) { searchIntervalOverrideMs = interval.count(); }
 
 void WebTools::clearSearchCacheForTests() { forgetSearchCache(); }
@@ -1962,10 +1985,10 @@ json WebTools::doWebSearch(const json& args, SearchPatience& patience) {
         const std::chrono::milliseconds wait =
             (std::max)(searchCooldownLeft(provider), std::chrono::milliseconds(asked ? 0 : 1000));
         if (wait > patience.left) break;
-        const auto started = std::chrono::steady_clock::now();
+        const auto started = searchNow();
         const bool finished =
             waitToSearch(wait, patience, "DuckDuckGo is limiting searches. Trying again");
-        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+        const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(searchNow() - started);
         waited += took;
         patience.left -= took;
         if (!finished) return stopped;
