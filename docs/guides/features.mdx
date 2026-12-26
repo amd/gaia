@@ -66,7 +66,16 @@ in Settings, with the reason, and `/features` in the terminal app names it.
     ```bash
     gaia config set harness_mode light
     gaia config set harness_mode auto       # also: default, or empty
-    gaia config set harness_parts '{"memory": true}'
+    gaia config set harness_parts '{"memory":true}'
+    ```
+    On Windows, the last command depends on the shell. PowerShell 7.3 or later and
+    Git Bash take it as shown; the other two need the inner quotes escaped:
+
+    ```powershell Windows PowerShell 5.1
+    gaia config set harness_parts '{\"memory\":true}'
+    ```
+    ```bat Command Prompt
+    gaia config set harness_parts "{\"memory\":true}"
     ```
     `harness_parts` holds the parts you switched, relative to the mode in use.
   </Tab>
