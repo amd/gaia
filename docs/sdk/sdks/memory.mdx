@@ -646,6 +646,8 @@ def store(
 
 **Deduplication:** Only a restatement or a refinement of an existing entry in the same `category` + `context` + `entity` scope merges into it: one fact's words, in order and ignoring filler like "the", "is" and "my", must start the other's ("... is Elena" -> "... is Elena Petrova"). The merged entry keeps the fuller wording and the higher confidence. A fact that swaps, inserts or reorders a word ("mother" -> "mother-in-law", "React 18" -> "React 19", "is" -> "is not") is stored as a new entry, never written over the old one; extraction's UPDATE and consolidation retire the old entry through `superseded_by`. The extractor files one statement as a `fact` or a `preference` interchangeably, so the same words (ignoring case and punctuation) in either of those two are one memory too: the existing row keeps its category (`INTERCHANGEABLE_CATEGORIES`).
 
+The comparison keeps words in every script and the AM or PM in a clock time. Saving “Take my pill at 8:00 pm” leaves an existing 8:00 am entry intact. Forgetting one of those entries also leaves the other in place.
+
 **Validation:** `content` must be non-empty (raises `ValueError` otherwise). Content longer than 2000 characters is silently truncated. `due_at`, if provided, is normalized to timezone-aware ISO 8601.
 
 **Embedding:** After storage, `MemoryMixin` immediately embeds the new item via `_embed_text()` and writes the embedding BLOB back via `store_embedding()`. The vector index is incrementally updated.

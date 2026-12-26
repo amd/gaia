@@ -787,13 +787,29 @@ std::vector<std::string> plainFactWords(const std::string& text) {
             size_t j = i + 1;
             while (j < low.size() && wordChar(static_cast<unsigned char>(low[j]))) ++j;
             const std::string word = low.substr(i, j - i);
-            if (!filler.count(word)) out.push_back(word);
+            const bool morning = word == "am" && !out.empty() && digit(out.back().back());
+            if (morning || !filler.count(word)) out.push_back(word);
             i = j;
         } else {
             ++i;
         }
     }
     return out;
+}
+
+// The ASCII stems used to group sensitive copies miss time markers and non-Latin names.
+std::string copyQualifiers(const std::string& text, const std::vector<std::string>& words) {
+    static const std::regex period(R"(\d\s*([ap])\.?\s*m\b)", std::regex::icase);
+    std::string qualifiers;
+    for (std::sregex_iterator it(text.begin(), text.end(), period), end; it != end; ++it) {
+        qualifiers += (*it)[1].str();
+    }
+    for (const auto& word : words) {
+        if (std::any_of(word.begin(), word.end(), [](unsigned char c) { return c >= 0x80; })) {
+            qualifiers += " " + word;
+        }
+    }
+    return gaia::detail::lowerAscii(std::move(qualifiers));
 }
 
 // Python's _same_memory over two content_stems sets.
@@ -1067,11 +1083,14 @@ std::optional<MemoryEntry> MemoryStore::forget(const std::string& id) {
         const std::vector<std::string> words = plainFactWords(target->content);
         const std::set<std::string> stems = contentStems(target->content);
         const bool targetNegated = negatedText(target->content);
+        const std::string qualifiers = copyQualifiers(target->content, words);
         for (const auto& c : candidates) {
             if (!sameSubjectEntity(target->entity, c.entity)) continue;
-            const bool plainCopy = !words.empty() && plainFactWords(c.content) == words;
+            const auto otherWords = plainFactWords(c.content);
+            const bool plainCopy = !words.empty() && otherWords == words;
             const bool sensitiveCopy = (target->sensitive || c.sensitive) && targetNegated == negatedText(c.content) &&
-                                       sameMemoryStems(stems, contentStems(c.content));
+                                       sameMemoryStems(stems, contentStems(c.content)) &&
+                                       qualifiers == copyQualifiers(c.content, otherWords);
             if (plainCopy || sensitiveCopy) copyIds.push_back(c.id);
         }
     }

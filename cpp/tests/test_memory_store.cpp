@@ -1487,6 +1487,35 @@ TEST(MemoryStoreTest, ForgettingAPlainHeadErasesItsSensitiveOlderVersions) {
     fs::remove_all(dir, ec);
 }
 
+TEST(MemoryStoreTest, ForgettingAMorningTimeKeepsTheEveningTime) {
+    for (bool sensitive : {false, true}) {
+        MemoryStore m(":memory:");
+        const auto am = m.remember("Take my pill at 8:00 AM", "fact", "", "", sensitive);
+        const auto pm = m.remember("Take my pill at 8:00 PM", "fact", "", "", sensitive);
+        ASSERT_NE(am, pm);
+        ASSERT_TRUE(m.forget(am));
+        const auto left = m.recall("pill", "", 10, true);
+        ASSERT_EQ(left.size(), 1u);
+        EXPECT_EQ(left[0].id, pm);
+    }
+}
+
+TEST(MemoryStoreTest, AMAfterATimeIsNotAFillerWord) {
+    MemoryStore m(":memory:");
+    const auto morning = m.remember("Team call at 8:00 am");
+    const auto unspecified = m.remember("Team call at 8:00");
+    ASSERT_TRUE(m.forget(morning));
+    EXPECT_TRUE(m.forget(unspecified));
+}
+
+TEST(MemoryStoreTest, ForgettingAPrivateFactKeepsADifferentUnicodeSubject) {
+    MemoryStore m(":memory:");
+    const auto first = m.remember("Анна likes coffee", "fact", "", "", true);
+    const auto other = m.remember("Иван likes coffee", "fact", "", "", true);
+    ASSERT_TRUE(m.forget(first));
+    EXPECT_TRUE(m.forget(other));
+}
+
 // An unflagged copy of a sensitive memory is forgotten as sensitive; a negation is its own fact.
 TEST(MemoryStoreTest, ForgettingASensitiveMemoryErasesItsUnflaggedCopy) {
     const fs::path dir = freshDir();
