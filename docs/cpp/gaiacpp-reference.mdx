@@ -98,6 +98,8 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 
 ### Turning features off and on
 
+If a script still passes `--feature-tier`, remove it. The model now determines the defaults. Use `--all-features` to keep every feature available, or turn individual features off with the flags below.
+
 | Flag | Modes | What it does |
 |---|---|---|
 | `--no-web` | All, daemon | Leaves out `web_search`, `web_fetch` and `open_url`, and refuses shell commands that go online |
