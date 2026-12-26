@@ -1176,6 +1176,26 @@ TEST(MCPToolResultTest, StructuredContentIsKept) {
     EXPECT_EQ(r["structuredContent"]["celsius"], 22);
 }
 
+TEST(MCPToolResultTest, StructuredContentRepeatedAsTextIsReadOnce) {
+    const json value = {{"results", json::array({{{"address", "setting:volume"}, {"value", 70}}})}, {"total", 1}};
+    const json block = json::array({{{"type", "text"}, {"text", value.dump(2)}}});
+    for (const json& structured : {value, json{{"result", value}}}) {
+        const json r = mcpToolResultForModel({{"content", block}, {"structuredContent", structured}});
+        EXPECT_FALSE(r.contains("structuredContent")) << r.dump();
+        EXPECT_EQ(r.value("content", ""), value.dump()) << "once, and without the indentation";
+    }
+    const json failed = mcpToolResultForModel({{"content", block}, {"structuredContent", value}, {"isError", true}});
+    EXPECT_EQ(failed.value("error", ""), value.dump());
+    EXPECT_FALSE(failed.contains("structuredContent"));
+    // Text that says something else, or a bare number, is not a repeat.
+    const json other = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "{\"total\": 2}"}}})}, {"structuredContent", value}});
+    EXPECT_EQ(other["structuredContent"], value);
+    const json number = mcpToolResultForModel(
+        {{"content", json::array({{{"type", "text"}, {"text", "22"}}})}, {"structuredContent", {{"result", 22}}}});
+    EXPECT_EQ(number["structuredContent"], (json{{"result", 22}}));
+}
+
 // ---- parameter schemas ----
 
 namespace {

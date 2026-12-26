@@ -390,7 +390,7 @@ cmake -B build -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON
 ## API Quick Reference
 
 <Note>
-New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `allowOnlyTools` / `preApprove`, `AgentConfig::disallowedTools` / `allowedTools`, the MCP progress, cancel and `alwaysAllow` hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
+New in this release and **Experimental** for it, whichever header they are in: events, the run budget, `withholdTools` / `allowOnlyTools` / `preApprove`, `AgentConfig::disallowedTools` / `allowedTools`, the MCP progress, cancel, `alwaysAllow` and elicitation hooks, `JsonEventOutputHandler`'s `Stdio` schema, and `gaia_testing`. Their names may still change; see [which headers are stable](/cpp/integration).
 </Note>
 
 ### Agent
@@ -744,7 +744,9 @@ public:
 `content` string, so the model reads the tool's answer rather than protocol JSON: text as
 written, a text resource's text, and a short line in place of an image, audio, binary resource
 or link (their data is not passed on). A block of a type the client doesn't know is kept as
-JSON. `structuredContent` is kept as sent. A result with `isError: true` comes back as
+JSON. `structuredContent` is kept as sent, unless the text is that same content as JSON
+(whole, or the value under its only key `result`): then the model gets it once, without
+indentation. A result with `isError: true` comes back as
 `{"isError": true, "error": "<the text>"}`, and one with no `content` array is returned as the
 server sent it. `mcpToolResultForModel()` does the same to a result you got another way.
 
@@ -775,6 +777,20 @@ written as `[U+XXXX]`, as on an approval card. A progress callback makes `tools/
 | The error | Names the method and the JSON-RPC request id. | Names the request id and says the call may still have run, so the model can check before repeating it. |
 
 A cancel throws `MCPCancelledError`; the agent returns it to the model without reconnecting.
+
+**When the server asks the user a question** (`elicitation/create`, form mode). The client
+offers the `elicitation` capability only when `setElicitationHost()` was given an `ask`
+function before `connect()`, and only on stdio. During a `tools/call` a question whose form
+is empty or all booleans goes to `ask`, on the calling thread; its answer is written back
+under the server's request id as `accept` (each required boolean `true`), `decline` or
+`cancel`. Any other form is declined unasked, a malformed or oversized request (a message
+over `kMaxMcpElicitationMessageBytes`, a schema over `kMaxMcpElicitationSchemaBytes`) gets
+error `-32602`, and a call's questions past `kMaxMcpElicitationsPerCall` are declined;
+`refused` is told each time, and `callTool()` adds a `client_note` to the result so the model
+knows. The time `ask` takes is not counted against the timeout. Over HTTP the capability is
+not offered, and a server that asks anyway fails the call with an error naming
+`elicitation/create`. `Agent::setMcpQuestionPrompt()` wires this to a confirm-style
+callback; see [When an MCP server asks you to confirm](/cpp/security#when-an-mcp-server-asks-you-to-confirm).
 
 ### McpStdioServer
 

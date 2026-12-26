@@ -573,31 +573,37 @@ struct StdioTransport::Impl {
             return false;
         }
 
-        // Build merged environment block if overrides provided
-        std::string envBlock;
-        LPVOID lpEnv = nullptr;
-        if (!envVars.empty()) {
-            // Enumerate current process environment and merge overrides
-            LPCH envStrings = GetEnvironmentStrings();
-            std::map<std::string, std::string> merged;
-            if (envStrings) {
-                LPCH p = envStrings;
-                while (*p) {
-                    std::string entry(p);
-                    size_t eq = entry.find('=');
-                    if (eq != std::string::npos && eq > 0)
-                        merged[entry.substr(0, eq)] = entry.substr(eq + 1);
-                    p += strlen(p) + 1;
-                }
-                FreeEnvironmentStrings(envStrings);
+        // This process's variables with the entry's own over them, as wide text: names and values
+        // (a home folder, a token) are UTF-8 here and not always in the code page.
+        struct NoCase {
+            bool operator()(const std::wstring& a, const std::wstring& b) const {
+                return _wcsicmp(a.c_str(), b.c_str()) < 0;
             }
-            for (const auto& kv : envVars)
-                merged[kv.first] = kv.second;
-            for (const auto& kv : merged)
-                envBlock += kv.first + "=" + kv.second + '\0';
-            envBlock += '\0';
-            lpEnv = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
+        };
+        std::map<std::wstring, std::wstring, NoCase> merged;
+        if (LPWCH block = GetEnvironmentStringsW()) {
+            for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+                const std::wstring entry(p);
+                // From 1: cmd.exe's per-drive folders are kept as "=C:=C:\\dir".
+                const size_t eq = entry.find(L'=', 1);
+                if (eq != std::wstring::npos) merged[entry.substr(0, eq)] = entry.substr(eq + 1);
+            }
+            FreeEnvironmentStringsW(block);
         }
+        // A server the agent starts is marked as such, unless its entry asks to be left out.
+        const std::wstring agentShell = detail::widen(kAgentShellEnv);
+        merged[agentShell] = L"1";
+        for (const auto& kv : envVars) merged[detail::widen(kv.first)] = detail::widen(kv.second);
+        if (auto it = merged.find(agentShell); it != merged.end() && it->second.empty()) merged.erase(it);
+        std::wstring envBlock;
+        for (const auto& kv : merged) {
+            envBlock += kv.first;
+            envBlock += L'=';
+            envBlock += kv.second;
+            envBlock.push_back(L'\0');
+        }
+        envBlock.push_back(L'\0');
+        LPVOID lpEnv = static_cast<LPVOID>(envBlock.data());
 
         // A bare name is resolved on PATH only: CreateProcess would look in the working folder
         // first, and it only adds .exe while npx, npm and yarn ship as .cmd files.
@@ -637,7 +643,7 @@ struct StdioTransport::Impl {
                 nullptr,
                 wideCmd.data(),
                 nullptr, nullptr,
-                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
+                TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                 lpEnv, nullptr,
                 &si, &procInfo
             );
@@ -805,7 +811,10 @@ struct StdioTransport::Impl {
             const size_t eq = entry.find('=');
             if (eq != std::string::npos && eq > 0) merged[entry.substr(0, eq)] = entry.substr(eq + 1);
         }
+        // A server the agent starts is marked as such, unless its entry asks to be left out.
+        merged[kAgentShellEnv] = "1";
         for (const auto& kv : envVars) merged[kv.first] = kv.second;
+        if (auto it = merged.find(kAgentShellEnv); it != merged.end() && it->second.empty()) merged.erase(it);
         std::vector<std::string> envStrings;
         for (const auto& kv : merged) envStrings.push_back(kv.first + "=" + kv.second);
         std::vector<char*> envp;
@@ -916,6 +925,19 @@ constexpr size_t kMaxStdioLineBytes = 64u << 20;
 
 json cancelledNotice(int requestId, const std::string& reason) {
     return {{"requestId", requestId}, {"reason", reason}};
+}
+
+/// True for a request of the server's own: a method, and an id to answer under.
+bool isServerRequest(const json& message) {
+    if (!message.is_object()) return false;
+    const auto method = message.find("method");
+    const auto id = message.find("id");
+    return method != message.end() && method->is_string() && id != message.end() &&
+           (id->is_number_integer() || id->is_string());
+}
+
+bool isElicitationRequest(const json& message) {
+    return isServerRequest(message) && message["method"] == "elicitation/create";
 }
 }  // namespace
 
@@ -1086,7 +1108,7 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
     // server may stay silent; the total limit holds however often it reports.
     const auto idle = std::chrono::seconds(timeout_);
     const auto started = std::chrono::steady_clock::now();
-    const auto totalDeadline = started + totalCallLimit(timeout_);
+    auto totalDeadline = started + totalCallLimit(timeout_);
     auto deadline = started + idle;
     bool sawProgress = false;
     std::string& pending = impl_->pending;
@@ -1183,7 +1205,21 @@ json StdioTransport::sendRequest(const std::string& method, const json& params) 
             onProgress_(response["params"]);
             continue;
         }
-        // Notifications, server requests and replies to abandoned requests are not the answer.
+        if (serverRequestHandler_ && isServerRequest(response)) {
+            const auto asked = std::chrono::steady_clock::now();
+            const json answer = serverRequestHandler_(method, response);
+            if (answer.is_null()) continue;  // not one this client answers: skipped, as any other message
+            if (debug_) {
+                std::cerr << "[MCP] Answering: " << debugDump(answer) << std::endl;
+            }
+            impl_->writeLine(answer.dump(-1, ' ', false, json::error_handler_t::replace));
+            // A person's time to answer is not the server's silence.
+            const auto answered = std::chrono::steady_clock::now();
+            totalDeadline += answered - asked;
+            deadline = answered + idle;
+            continue;
+        }
+        // Notifications, other server requests and replies to abandoned requests are not the answer.
         if (response.is_object() && !response.contains("method") && isReplyTo(response, id)) {
             return response;
         }
@@ -1275,6 +1311,15 @@ bool isReplyTo(const json& message, int requestId) {
            !message.contains("method");
 }
 
+/// An HTTP server's question to the user cannot be answered, so the call fails instead of waiting.
+void refuseHttpElicitation(const json& message, const std::string& url) {
+    if (!isElicitationRequest(message)) return;
+    throw std::runtime_error("MCP server at " + url + " asked the user to confirm something (elicitation/create) "
+                             "in the middle of a call. GAIA answers that only for a server it starts itself "
+                             "(a \"command\" entry) and did not offer it here, so the call was stopped; the "
+                             "server may still be waiting.");
+}
+
 /// Incremental SSE reader: collects `data:` lines into events and keeps the
 /// first event that is the reply to the request.
 class SseReplyReader {
@@ -1343,6 +1388,7 @@ private:
             onProgress_(message["params"]);
             return;
         }
+        refuseHttpElicitation(message, url_);
         if (isReplyTo(message, requestId_)) reply_ = std::move(message);
     }
 
@@ -1552,6 +1598,7 @@ json HttpTransport::sendRequest(const std::string& method, const json& params) {
         }
         if (body.is_array()) {
             for (auto& message : body) {
+                refuseHttpElicitation(message, displayUrl_);
                 if (isReplyTo(message, id)) {
                     reply = std::move(message);
                     break;
@@ -1634,6 +1681,176 @@ constexpr const char* kMcpProtocolVersion = "2025-11-25";
 
 MCPClient::MCPClient(const std::string& name, std::unique_ptr<MCPTransport> transport, bool debug)
     : name_(name), transport_(std::move(transport)), debug_(debug) {}
+
+// ---- Elicitation: a server's question to the user ----
+
+namespace {
+json rpcReply(const json& id, const json& result) { return {{"jsonrpc", "2.0"}, {"id", id}, {"result", result}}; }
+
+json rpcError(const json& id, int code, const std::string& message) {
+    return {{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", code}, {"message", message}}}};
+}
+
+constexpr int kRpcInvalidRequest = -32600;
+constexpr int kRpcMethodNotFound = -32601;
+constexpr int kRpcInvalidParams = -32602;
+constexpr size_t kMaxElicitationFields = 8;
+
+/// One line of a server's text, bounded, for an error or a note.
+std::string quoted(const std::string& text) { return "'" + utf8Clip(visible(text, Shown::Name), 80) + "'"; }
+
+/// The required booleans of a form that asks for nothing but booleans, each described.
+/// nullopt, with `why`, for any form a yes or a no cannot fill in faithfully.
+std::optional<std::vector<std::string>> yesNoForm(const json& schema, std::string& why) {
+    const auto type = schema.find("type");
+    if (type != schema.end() && *type != "object") {
+        why = "its form is not an object";
+        return std::nullopt;
+    }
+    const json properties = schema.value("properties", json::object());
+    if (!properties.is_object()) {
+        why = "its form's \"properties\" is not an object";
+        return std::nullopt;
+    }
+    if (properties.size() > kMaxElicitationFields) {
+        why = "its form has " + std::to_string(properties.size()) + " fields";
+        return std::nullopt;
+    }
+    for (const auto& [name, field] : properties.items()) {
+        if (field.is_object() && field.value("type", json()) == "boolean") continue;
+        const json kind = field.is_object() ? field.value("type", json()) : json();
+        const std::string typed = kind.is_string() ? " (" + quoted(kind.get<std::string>()) + ")" : "";
+        why = "its form asks for " + quoted(name) + typed + ", which is not a yes or no";
+        return std::nullopt;
+    }
+    std::vector<std::string> confirms;
+    const json required = schema.value("required", json::array());
+    if (!required.is_array()) {
+        why = "its form's \"required\" is not a list";
+        return std::nullopt;
+    }
+    for (const auto& name : required) {
+        if (!name.is_string() || !properties.contains(name.get<std::string>())) {
+            why = "its form requires a field it does not define";
+            return std::nullopt;
+        }
+        const json& field = properties[name.get<std::string>()];
+        std::string described;
+        // The description first: a generated title is often just the field's name again.
+        for (const char* key : {"description", "title"}) {
+            const auto text = field.find(key);
+            if (text == field.end() || !text->is_string() || text->get<std::string>().empty()) continue;
+            described = text->get<std::string>();
+            break;
+        }
+        confirms.push_back(utf8Clip(name.get<std::string>(), 80) +
+                           (described.empty() ? "" : ": " + utf8Clip(described, 200)));
+    }
+    return confirms;
+}
+}  // namespace
+
+struct MCPClient::Elicitation {
+    std::string server;
+    MCPElicitationHost host;
+    bool offered = false;            // connect() told the server it may ask
+    int asked = 0;                   // questions the tools/call in flight has sent
+    std::vector<std::string> notes;  // what the model is told about them
+
+    std::string who() const { return "MCP server '" + visible(server, Shown::Name) + "'"; }
+
+    /// Answered no without asking anyone: the person and the model are both told why.
+    void refuse(const std::string& why) {
+        const std::string line = who() + " asked the user to confirm something, and " + why +
+                                 ". The user was not asked, and the server was told no.";
+        notes.push_back(line);
+        if (host.refused) host.refused(line);
+    }
+
+    json answer(const std::string& inFlight, const json& request) {
+        if (request["method"] != "elicitation/create") return nullptr;
+        const json& id = request["id"];
+        if (!offered || !host.ask) {
+            return rpcError(id, kRpcMethodNotFound, "This client did not offer elicitation on this connection.");
+        }
+        if (inFlight != "tools/call") {
+            refuse("GAIA takes such a question only while one of the server's tools is running");
+            return rpcError(id, kRpcInvalidRequest, "Elicitation is answered only during a tools/call.");
+        }
+        if (++asked > kMaxMcpElicitationsPerCall) {
+            // Said once: a server that keeps asking must not fill the screen either.
+            if (asked == kMaxMcpElicitationsPerCall + 1) {
+                refuse("it had already asked " + std::to_string(kMaxMcpElicitationsPerCall) +
+                       " times in this one call, which is the most GAIA allows");
+            }
+            return rpcReply(id, {{"action", "decline"}});
+        }
+        const json params = request.value("params", json());
+        const auto invalid = [&](const std::string& why, const std::string& told) {
+            refuse(why);
+            return rpcError(id, kRpcInvalidParams, told);
+        };
+        if (!params.is_object()) return invalid("its request was malformed", "params must be an object.");
+        const json mode = params.value("mode", json("form"));
+        if (mode != "form") {
+            return invalid("it asked in a way GAIA does not support (only a form is)",
+                           "Only form mode elicitation is supported.");
+        }
+        const auto message = params.find("message");
+        if (message == params.end() || !message->is_string()) {
+            return invalid("its request was malformed", "params.message must be a string.");
+        }
+        const std::string text = message->get<std::string>();
+        if (text.size() > kMaxMcpElicitationMessageBytes) {
+            return invalid("its question was too long to show (" + std::to_string(text.size()) + " bytes)",
+                           "params.message is over " + std::to_string(kMaxMcpElicitationMessageBytes) + " bytes.");
+        }
+        if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+            return invalid("its question was empty", "params.message is empty.");
+        }
+        const auto schema = params.find("requestedSchema");
+        if (schema == params.end() || !schema->is_object()) {
+            return invalid("its request was malformed", "params.requestedSchema must be an object.");
+        }
+        const size_t schemaBytes = schema->dump(-1, ' ', false, json::error_handler_t::replace).size();
+        if (schemaBytes > kMaxMcpElicitationSchemaBytes) {
+            return invalid("its form was too large (" + std::to_string(schemaBytes) + " bytes)",
+                           "params.requestedSchema is over " + std::to_string(kMaxMcpElicitationSchemaBytes) +
+                               " bytes.");
+        }
+        std::string why;
+        const std::optional<std::vector<std::string>> confirms = yesNoForm(*schema, why);
+        if (!confirms) {
+            refuse(why + ". GAIA can only pass on a yes or a no, so it cannot collect that input");
+            return rpcReply(id, {{"action", "decline"}});
+        }
+
+        MCPElicitationAnswer answer;
+        try {
+            answer = host.ask(MCPElicitation{server, text, *confirms});
+        } catch (const std::exception& e) {
+            refuse(std::string("asking the user failed (") + e.what() + ")");
+            return rpcReply(id, {{"action", "decline"}});
+        }
+        if (!answer.note.empty()) notes.push_back(answer.note);
+        if (answer.action == MCPElicitationAction::Cancel) return rpcReply(id, {{"action", "cancel"}});
+        if (answer.action == MCPElicitationAction::Decline) return rpcReply(id, {{"action", "decline"}});
+        json content = json::object();
+        for (const auto& name : schema->value("required", json::array())) content[name.get<std::string>()] = true;
+        return rpcReply(id, {{"action", "accept"}, {"content", content}});
+    }
+};
+
+void MCPClient::setElicitationHost(MCPElicitationHost host) {
+    if (!elicitation_) elicitation_ = std::make_shared<Elicitation>();
+    elicitation_->server = name_;
+    elicitation_->host = std::move(host);
+    // Held by the handler, not `this`: the client may be moved.
+    transport_->setServerRequestHandler(
+        [state = elicitation_](const std::string& inFlight, const json& request) {
+            return state->answer(inFlight, request);
+        });
+}
 
 MCPClient MCPClient::fromCommand(const std::string& name, const std::string& command,
                                   int timeout, bool debug) {
@@ -1824,6 +2041,13 @@ bool MCPClient::connect() {
         return false;
     }
 
+    // Offered only where a question can be both answered and written back.
+    json capabilities = json::object();
+    if (elicitation_) {
+        elicitation_->offered = elicitation_->host.ask && transport_->answersServerRequests();
+        if (elicitation_->offered) capabilities["elicitation"] = {{"form", json::object()}};
+    }
+
     try {
         // Send initialize request
         json response = transport_->sendRequest("initialize", {
@@ -1832,7 +2056,7 @@ bool MCPClient::connect() {
                 {"name", "GAIA C++ MCP Client"},
                 {"version", "0.1.0"}
             }},
-            {"capabilities", json::object()}
+            {"capabilities", capabilities}
         });
 
         if (response.contains("error")) {
@@ -1956,7 +2180,16 @@ json mcpToolResultForModel(const json& result) {
     } else {
         out["content"] = text;
     }
-    if (result.contains("structuredContent")) out["structuredContent"] = result["structuredContent"];
+    if (!result.contains("structuredContent")) return out;
+    // A server sends structured content again as text, often indented: the model reads it once.
+    const json& structured = result["structuredContent"];
+    const json said = json::parse(text, nullptr, false);
+    const bool wrapped = structured.is_object() && structured.size() == 1 && structured.contains("result");
+    if (!said.is_discarded() && said.is_structured() && (said == structured || (wrapped && said == structured["result"]))) {
+        out[out.contains("error") ? "error" : "content"] = said.dump(-1, ' ', false, json::error_handler_t::replace);
+        return out;
+    }
+    out["structuredContent"] = structured;
     return out;
 }
 
@@ -1971,14 +2204,26 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
         std::cerr << "[MCP] Arguments: " << debugDump(arguments) << std::endl;
     }
 
+    if (elicitation_) {
+        elicitation_->asked = 0;
+        elicitation_->notes.clear();
+    }
     json response = transport_->sendRequest("tools/call", {
         {"name", toolName},
         {"arguments", arguments}
     });
+    // The server words its own refusal; this says what GAIA did with its question.
+    const auto withNote = [this](json out) {
+        if (!elicitation_ || elicitation_->notes.empty() || !out.is_object()) return out;
+        std::string note;
+        for (const auto& line : elicitation_->notes) note += (note.empty() ? "" : " ") + line;
+        out["client_note"] = note;
+        return out;
+    };
 
     if (response.contains("error")) {
         auto error = response["error"];
-        return json{{"error", error.value("message", "Unknown error")}};
+        return withNote(json{{"error", error.value("message", "Unknown error")}});
     }
 
     json result = response.value("result", json::object());
@@ -1987,7 +2232,7 @@ json MCPClient::callTool(const std::string& toolName, const json& arguments) {
         std::cerr << "[MCP] Tool " << toolName << " completed." << std::endl;
     }
 
-    return mcpToolResultForModel(result);
+    return withNote(mcpToolResultForModel(result));
 }
 
 void MCPClient::setCancelCheck(std::function<bool()> check) {

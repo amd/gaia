@@ -120,6 +120,13 @@ GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::str
 /// are not destinations.
 GAIA_API std::string shellPrivateFetchNote(const std::string& command);
 
+/// Why `command` (or text typed into a program) may not run because it reaches the user's saved
+/// computer-use level: the credential it is kept in, `gaia computer-use enable` however it is
+/// quoted or split, its module and inline-code forms, the terminal app's `/computer-use`, or the
+/// GAIA_AGENT_SHELL marker. "" for any other line. No approval lifts it. A tripwire against the
+/// model's direct attempts, not a sandbox. Behaves as gaia.computer.store.touches_saved_level.
+GAIA_API std::string shellComputerUseLevelRefusal(const std::string& command);
+
 struct ToolInfo;
 
 /// Why `tool` must not run while the internet is off for a chat, or "" when

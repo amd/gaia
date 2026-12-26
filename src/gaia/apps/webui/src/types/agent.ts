@@ -4,6 +4,7 @@
 /** Notification types, and the slice of the Electron preload API the UI uses. */
 
 import type { GaiaBrowserPaneAPI } from '../../services/browser-pane/contract';
+import type { ComputerUseRaiseResult } from './computerUse';
 
 import type { AutomationDelivery } from '../services/automationsApi';
 
@@ -184,6 +185,11 @@ export interface GaiaElectronAPI {
   dialog: {
     /** The OS folder picker. Resolves the chosen absolute path, or null when cancelled. */
     pickFolder: (defaultPath?: string) => Promise<string | null>;
+  };
+  /** Turning computer use on (services/computer-use.cjs). Lowering it goes through the backend. */
+  computerUse?: {
+    /** Asks in a native dialog, then saves the level. Rejects when the app could not ask. */
+    raise: (level: 'system' | 'apps') => Promise<ComputerUseRaiseResult>;
   };
   /** GAIA's backend process, as services/backend-supervisor.cjs sees it. */
   backend: {

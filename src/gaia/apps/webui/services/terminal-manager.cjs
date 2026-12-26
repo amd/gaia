@@ -300,6 +300,25 @@ class TerminalError extends Error {
 const SECRET_PROMPT =
   /pass(word|phrase|code)|secret|\btoken\b|\botp\b|\bpin\b|verification code|one[- ]time|2fa|two[- ]factor|api[ _-]?key/i;
 
+/** Set on every command GAIA runs here, so a program can tell GAIA started it (gaia.computer.origin). */
+const AGENT_SHELL_ENV = "GAIA_AGENT_SHELL";
+
+/** How much of what GAIA typed into a command is kept, to read a word it typed in pieces. */
+const TYPED_TAIL_CHARS = 400;
+
+/** Text with only its letters and digits, lower case: quotes, spaces and hyphens can't hide a word. */
+const lettersOf = (text) => String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+
+/** Whether text is about turning computer use on, which only a person does. */
+function aboutComputerUse(text) {
+  const letters = lettersOf(text);
+  return letters.includes("computeruse") || letters.includes("keepiton");
+}
+
+const PERSON_ONLY =
+  "Only the user turns computer use on, so GAIA does not type into a command that is about it. " +
+  "The user does it in Settings > Permissions > Computer use, or from their own terminal outside GAIA.";
+
 /** The first row of the line that row `y` belongs to: a long line wraps onto rows below it. */
 function lineStart(buffer, y) {
   let row = y;
@@ -677,6 +696,9 @@ function createTerminalManager({
       for (const name of Object.keys(base)) if (added.has(name.toUpperCase())) delete base[name];
     }
     const commandEnv = { ...base, ...spec.env };
+    // Whatever the command asked for, what it starts can tell GAIA started it.
+    for (const name of Object.keys(commandEnv)) if (name.toUpperCase() === AGENT_SHELL_ENV) delete commandEnv[name];
+    commandEnv[AGENT_SHELL_ENV] = "1";
     const pathName = Object.keys(commandEnv).find((key) => key.toUpperCase() === "PATH") || "PATH";
     let entries = [...spec.pathPrepend, ...String(commandEnv[pathName] || "").split(hostPath.delimiter)].filter(Boolean);
     // As the agent does for a read it runs unasked: nothing on PATH may mean the command's own folder.
@@ -701,6 +723,9 @@ function createTerminalManager({
       display: spec.display,
       startedAt: now(),
       screen,
+      // Fixed at the start: the command line never changes under a running command.
+      personOnly: aboutComputerUse([spec.display, ...[].concat(spec.args || []), spec.env?.GAIA_SHELL_COMMAND].join(" ")),
+      typed: "",
       from: screen.registerMarker(0) ?? null,
       ended: false,
       exitCode: null,
@@ -765,6 +790,12 @@ function createTerminalManager({
         "The command is asking for a secret. GAIA does not type passwords, codes or keys; the user types it in the terminal."
       );
     }
+    // Not the gate (the command itself refuses under GAIA_AGENT_SHELL), a second lock on the same door.
+    const typed = (run.typed + data).slice(-TYPED_TAIL_CHARS);
+    if (run.personOnly || aboutComputerUse(typed) || aboutComputerUse(lastLine(run))) {
+      throw new TerminalError("person_only", PERSON_ONLY);
+    }
+    run.typed = typed;
     terminals.get(run.id)?.proc.write(data);
     return { typed: true };
   }

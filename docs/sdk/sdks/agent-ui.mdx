@@ -4137,6 +4137,39 @@ Which parts of the agent run: Automatic (GAIA picks for the PC), `light`,
 While document search is off, the document upload, reindex and index-folder
 routes answer **409** `features_documents_off`.
 
+### Computer use
+
+What Settings › Safety and privacy shows for [computer use](/guides/computer-use), and
+the changes that need no person. No route turns computer use on or raises its
+level: the agent's own shell can call this API, so the desktop app's main
+process asks in a native dialog and saves the level itself.
+
+<AccordionGroup>
+  <Accordion title="GET /api/computer-use">
+    Returns `level` (`off`, `system` or `apps`, as saved on this PC), `in_chat`
+    (chat asks for the tools; the level still decides what they may do),
+    `unavailable` (`null`, or why it cannot be turned on: `unsupported` off
+    Windows, `locked` by `GAIA_COMPUTER_USE`, `agent` when the chosen agent has
+    no computer use, `compact_model` when the chat model is too small),
+    `chat_model`, `busy` (a chat is answering) and `restart_pending` (a change
+    is saved and the agent restarts once that answer ends).
+  </Accordion>
+  <Accordion title="POST /api/computer-use/lower">
+    Body `{"level": "off"}` or `{"level": "system"}`. Saves a level at or below
+    the current one; `off` also takes the tools out of chat. The level is saved
+    at once, even while a chat is answering. **403** `computer_use_person_only`
+    for a higher level; **422** `computer_use_invalid` for an unknown one;
+    **403** unless the request comes from the PC running GAIA.
+  </Accordion>
+  <Accordion title="POST /api/computer-use/sync">
+    Makes chat follow the saved level: its tools are asked for while the level
+    is `system` or `apps`, and not while it is `off`. The desktop app calls it
+    after a person changed the level there. **409** `computer_use_chat_busy`
+    when that would restart the agent mid-answer; **403** unless the request
+    comes from the PC running GAIA.
+  </Accordion>
+</AccordionGroup>
+
 ### What's new
 
 The highlights the app shows once after an update to a final release, one list per

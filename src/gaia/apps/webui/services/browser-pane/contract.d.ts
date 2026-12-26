@@ -604,6 +604,7 @@ export type BridgeErrorCode =
   | "no_such_server"
   // GAIA's own commands in the terminal (terminal-manager.cjs).
   | "no_such_run"
+  | "person_only"
   | "secret_prompt"
   | "terminal_busy"
   | "terminal_off";
