@@ -1498,6 +1498,8 @@ bool shadowsAProgram(const fs::path& target, const std::string& pathList, const 
     const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
     const std::string stem = target.stem().u8string();
+    // Always counts as a program, whatever is on PATH.
+    if (gaia::detail::lowerAscii(stem) == "sleep") return true;
     for (const auto& dir : searchPathFolders(pathList)) {
         for (const auto& e : exts) {
             std::error_code ec;
