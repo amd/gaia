@@ -2320,7 +2320,7 @@ one else's:
   <Accordion title="POST /api/devices/routes/{kind}">
     Turn an away route on (`tailnet`), and keep it on after a restart. Returns
     the status. **409** with `code` `listener_off` while the listener is off,
-    or `no_tailscale_address` when Tailscale isn't up on the PC; **404** for a
+    or `no_tailscale_address` when Tailscale isn't up on the PC; **422** for a
     kind GAIA doesn't have. PC-only.
   </Accordion>
 
