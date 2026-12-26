@@ -4186,6 +4186,7 @@ const messages: Messages = {
     'settings.connectors.checkOk': '{name} iniciou sem erros.',
     'settings.connectors.checkFailed': '{name} não iniciou.',
     'settings.connectors.checkFailedKey': '{name} não iniciou. Verifique o token e salve-o de novo.',
+    'settings.connectors.checkSettingsChanged': 'O GAIA pulou a verificação de {name}. As configurações salvas são diferentes das do catálogo. Confira os detalhes antes de se reconectar.',
     'settings.connectors.checkSlow': '{name} demorou demais para iniciar. A primeira inicialização pode ser lenta enquanto ele é baixado, então tente Verificar de novo em um minuto.',
     'settings.connectors.checkDetails': 'Detalhes',
     'settings.connectors.docs': 'Documentação',

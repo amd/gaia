@@ -229,9 +229,9 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "What you can do › Connect and extend › Connectors",
+            "title": "Connect and extend › Connectors › MCP servers",
             "where": [],
-            "text_bytes": 233
+            "text_bytes": 440
           }
         ],
         "app_card": {
@@ -296,10 +296,10 @@
             "text_bytes": 1158
           },
           {
-            "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
+            "app": "GAIA desktop app",
+            "title": "Connect and extend › Connectors › MCP servers",
             "where": [],
-            "text_bytes": 1434
+            "text_bytes": 440
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

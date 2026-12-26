@@ -1295,7 +1295,7 @@ export interface ConnectorUnavailable {
 export interface ConnectorTestResponse {
   detail: string;
   ok: boolean;
-  reason?: ("timeout" | "disabled") | null;
+  reason?: ("timeout" | "disabled" | "settings_changed") | null;
   [k: string]: unknown | undefined;
 }
 /**

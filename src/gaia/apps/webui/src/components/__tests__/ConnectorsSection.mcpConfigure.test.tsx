@@ -347,6 +347,24 @@ describe('MCP connector configure panel', () => {
         await waitFor(() => expect(status()).toBe('Connected'));
     });
 
+    it('reports changed launch settings without claiming the token or the server failed', async () => {
+        mocked.testConnector.mockResolvedValue({
+            ok: false,
+            reason: 'settings_changed',
+            detail: 'The saved command differs from the catalog.',
+        });
+        await openTile(
+            mcpRow({ id: 'mcp-slack', display_name: 'Slack', configured: true, mcp_env_keys: ['SLACK_MCP_XOXB_TOKEN'] }),
+        );
+
+        fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+
+        expect(await screen.findByText(/GAIA skipped the check for Slack/)).toBeInTheDocument();
+        expect(screen.getByText('The saved command differs from the catalog.')).toBeInTheDocument();
+        expect(screen.queryByText(/Check the token/)).not.toBeInTheDocument();
+        expect(screen.queryByText('Not working')).not.toBeInTheDocument();
+    });
+
     it('does not blame the token when the server was only slow to start', async () => {
         mocked.testConnector.mockResolvedValue({
             ok: false,

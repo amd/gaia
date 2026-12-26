@@ -3880,6 +3880,7 @@ const messages: Messages = {
     'settings.connectors.checkOk': '{name} ist ohne Fehler gestartet.',
     'settings.connectors.checkFailed': '{name} ist nicht gestartet.',
     'settings.connectors.checkFailedKey': '{name} ist nicht gestartet. Prüfe den Token und speichere ihn dann erneut.',
+    'settings.connectors.checkSettingsChanged': 'GAIA hat die Prüfung für {name} übersprungen. Die gespeicherten Einstellungen weichen vom Katalog ab. Lies die Details, bevor du die Verbindung erneut herstellst.',
     'settings.connectors.checkSlow': '{name} hat zu lange zum Starten gebraucht. Der erste Start kann wegen des Downloads langsam sein, versuch „Prüfen“ also in einer Minute erneut.',
     'settings.connectors.checkDetails': 'Details',
     'settings.connectors.docs': 'Doku',

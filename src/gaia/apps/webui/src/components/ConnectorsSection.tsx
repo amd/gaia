@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 
 import * as api from '../services/api';
+import type { ConnectorTestResponse } from '../types/api.gen';
 import { SAFE_DISALLOWED_ELEMENTS, safeUrlTransform } from '../utils/markdown';
 import { useChatStore } from '../stores/chatStore';
 import { useConnectorsSSE } from '../hooks/useConnectorsSSE';
@@ -204,7 +205,7 @@ export function ConnectorsSection() {
             const result = await api.testConnector(id);
             next = result.ok
                 ? { state: 'ok' }
-                : { state: 'failed', detail: result.detail, slow: result.reason === 'timeout' };
+                : { state: 'failed', detail: result.detail, reason: result.reason };
         } catch (e) {
             next = { state: 'failed', detail: e instanceof Error ? e.message : String(e) };
         }
@@ -432,7 +433,7 @@ function UnavailableTile({ connector }: { connector: UnavailableConnectorRow }) 
 type McpCheck =
     | { state: 'checking' }
     | { state: 'ok' }
-    | { state: 'failed'; detail: string; slow?: boolean };
+    | { state: 'failed'; detail: string; reason?: ConnectorTestResponse['reason'] };
 
 function ConnectorTile({
     connector,
@@ -503,7 +504,7 @@ function ConnectorTile({
             return <span className="connector-status disabled">{t('settings.connectors.paused')}</span>;
         }
         // A server that won't start is not working, whatever was saved for it.
-        if (check?.state === 'failed' && !check.slow) {
+        if (check?.state === 'failed' && !check.reason) {
             return <span className="connector-status failed" role="status">{t('settings.connectors.notWorking')}</span>;
         }
         // An MCP server is only known to work once a check has started it.
@@ -1501,11 +1502,16 @@ function MCPServerConfigureBody({
             {check?.state === 'failed' && (
                 <div className="connector-check connector-check--failed" role="alert">
                     <p>
-                        {check.slow
-                            ? t('settings.connectors.checkSlow', { name: connector.display_name })
-                            : keyless
-                              ? t('settings.connectors.checkFailed', { name: connector.display_name })
-                              : t('settings.connectors.checkFailedKey', { name: connector.display_name })}
+                        {t(
+                            check.reason === 'settings_changed'
+                                ? 'settings.connectors.checkSettingsChanged'
+                                : check.reason === 'timeout'
+                                  ? 'settings.connectors.checkSlow'
+                                  : keyless
+                                    ? 'settings.connectors.checkFailed'
+                                    : 'settings.connectors.checkFailedKey',
+                            { name: connector.display_name },
+                        )}
                     </p>
                     <details>
                         <summary>{t('settings.connectors.checkDetails')}</summary>

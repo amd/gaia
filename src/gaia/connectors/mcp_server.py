@@ -586,27 +586,74 @@ class McpServerHandler:
 
     async def test(self, spec: ConnectorSpec) -> Dict[str, Any]:
         """
-        Start the server once, the way chat does, and report whether it started.
+        Check the saved launch against the catalog before starting the server once.
 
         A server that checks its token at startup (Slack) fails here on a bad
         one. A server that only checks it on a tool call (GitHub) still passes.
         ``reason`` is ``"timeout"`` when it was too slow to tell (a first
         ``npx`` download), so callers don't blame the token.
         """
+        from gaia.connectors.registry import REGISTRY
+
+        servers = _read_mcp_servers_json()
+        entry = rederive_catalog_entries(servers).get(spec.id)
+        if entry is not None:
+            if not isinstance(entry, dict):
+                return {
+                    "ok": False,
+                    "detail": "Invalid connector entry in mcp_servers.json",
+                }
+            if entry.get("disabled"):
+                return {
+                    "ok": False,
+                    "reason": "disabled",
+                    "detail": "turned off; turn it on to use and check it",
+                }
+            # Native chat reads the saved launch. Checking a different command
+            # would report a false success. Never run an edited catalog command.
+            changed = (
+                _launch_difference(servers[spec.id], entry)
+                if spec.id in REGISTRY
+                else None
+            )
+            if changed:
+                repair = (
+                    "enter your credentials again in Settings > Connectors and save"
+                    if spec.mcp_env_keys
+                    else f"run `gaia connectors configure {spec.id}`"
+                )
+                return {
+                    "ok": False,
+                    "reason": "settings_changed",
+                    "detail": (
+                        f"Chat uses the {changed} saved in mcp_servers.json. It differs "
+                        "from the catalog, so GAIA skipped this check. "
+                        f"To restore the catalog settings, {repair}."
+                    ),
+                }
+
         missing = [k for k in spec.mcp_env_keys if _saved_secret(spec, k) is None]
         if missing:
             return {"ok": False, "detail": f"missing keyring entries: {missing!r}"}
-
-        entry = rederive_catalog_entries(_read_mcp_servers_json()).get(spec.id)
         if entry is None:
             return {"ok": False, "detail": "not configured"}
-        if entry.get("disabled"):
-            return {
-                "ok": False,
-                "reason": "disabled",
-                "detail": "turned off; turn it on to use and check it",
-            }
         return await asyncio.to_thread(_start_once, spec.id, entry)
+
+
+def _launch_difference(saved: Dict[str, Any], catalog: Dict[str, Any]) -> Optional[str]:
+    # Return only field names. Launch settings can contain secrets.
+    # Native chat requires an explicit type if both command and URL are present.
+    if saved.get("type", "stdio") != "stdio" or (
+        "url" in saved and "type" not in saved
+    ):
+        return "transport"
+    if saved.get("command") != catalog["command"]:
+        return "command"
+    if saved.get("args", []) != catalog["args"]:
+        return "argument list"
+    if saved.get("env", {}) != catalog["env"]:
+        return "environment"
+    return None
 
 
 def _start_once(name: str, entry: Dict[str, Any]) -> Dict[str, Any]:
