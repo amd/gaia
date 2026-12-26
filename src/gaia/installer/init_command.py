@@ -1388,11 +1388,6 @@ _GRAPHICS_MEMORY_RE = re.compile(
     re.IGNORECASE,
 )
 
-#: Lemonade's watchdog reset a backend (loom-serve, llama-server) that died mid-request.
-_SERVER_CRASHED_RE = re.compile(
-    r"backend_watchdog_reset|backend connection failed during request"
-)
-
 
 def _test_error(e: Exception, limit: int = 200) -> str:
     """A failed test's reason; a server that stopped answering is not a broken model."""
@@ -1402,6 +1397,7 @@ def _test_error(e: Exception, limit: int = 200) -> str:
         AdminKeyRequiredError,
         GaiaLemonadeNotAnsweringError,
         LemonadeUnresponsiveError,
+        model_server_stopped,
     )
 
     unanswered = (
@@ -1428,7 +1424,7 @@ def _test_error(e: Exception, limit: int = 200) -> str:
             "The model server couldn't get the graphics memory it needed. Another "
             f"program may be using it: {short}"
         )
-    if _SERVER_CRASHED_RE.search(text):
+    if model_server_stopped(text):
         return ServerCrashed(f"The model server stopped during the test: {short}")
     return short
 

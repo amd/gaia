@@ -5421,6 +5421,38 @@ class LemonadeServerDownError(LemonadeClientError):
         super().__init__(message)
 
 
+#: Lemonade's words for a llama-server that died under a request, sent after its
+#: own reload and resend failed too.
+_ENGINE_DIED_RE = re.compile(
+    r"backend_watchdog_reset|backend connection failed during request", re.IGNORECASE
+)
+
+
+def model_server_stopped(failure: Union[BaseException, str]) -> bool:
+    """Whether *failure*, an error or its text, says the model server stopped.
+
+    True for a dead engine Lemonade reports, and for an error raised by a
+    connection that was dropped or refused. A timeout is not a stop.
+    """
+    if isinstance(failure, str):
+        return bool(_ENGINE_DIED_RE.search(failure))
+    error: Optional[BaseException] = failure
+    while error is not None:
+        if isinstance(error, requests.exceptions.Timeout):
+            return False
+        if isinstance(
+            error,
+            (
+                LemonadeServerDownError,
+                requests.exceptions.ConnectionError,
+                requests.exceptions.ChunkedEncodingError,
+            ),
+        ) or _ENGINE_DIED_RE.search(str(error)):
+            return True
+        error = error.__cause__
+    return False
+
+
 class GaiaLemonadeNotAnsweringError(LemonadeClientError):
     """GAIA's own server is up but not answering yet; the daemon left it be."""
 

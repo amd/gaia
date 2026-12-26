@@ -613,6 +613,9 @@ question then says why it stopped.
 - **When it can't check.** If the model isn't loaded, the check fails or the
   answer can't be read, GAIA asks and says so; open **Details** on the card
   for what went wrong. A failed check is never a yes.
+  If the model server stops during a check, GAIA loads the model again and checks
+  once more, then asks you if that fails too, within 90 seconds of starting.
+  **Stop** ends the wait at once.
   The reason is shown in the app's language, and the model writes its own in
   the language you wrote in.
   A local chat is never checked by a cloud model.

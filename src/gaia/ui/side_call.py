@@ -92,3 +92,18 @@ def ask_resident_model(
             auto_download=False,
             **kwargs,
         )
+
+
+def reload_model(model_id: str, *, base_url: Optional[str], timeout: float) -> None:
+    """Load local *model_id* again after its server stopped under a side call.
+
+    No-op when Lemonade already has it back. *timeout* bounds only the wait for
+    the model slot; the load itself takes as long as Lemonade needs. Errors
+    propagate as in :func:`ask_resident_model`.
+    """
+    from gaia.daemon.broker_client import lease_wait_limit
+    from gaia.llm.lemonade_client import LemonadeClient
+
+    client = LemonadeClient(base_url=base_url, verbose=False)
+    with lease_wait_limit(timeout):
+        client._ensure_model_loaded(model_id)  # pylint: disable=protected-access

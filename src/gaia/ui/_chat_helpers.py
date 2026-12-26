@@ -848,7 +848,12 @@ def _auto_reviewer(
     cloud model standing in for a local one.
     """
     from gaia.ui import session_environment
-    from gaia.ui.auto_mode import AutoReviewer, model_asker, user_messages_of
+    from gaia.ui.auto_mode import (
+        AutoReviewer,
+        model_asker,
+        model_reloader,
+        user_messages_of,
+    )
 
     folders = session_environment.load(db, session_id)["folders"] or [
         _session_working_directory()
@@ -860,6 +865,7 @@ def _auto_reviewer(
             db.get_messages(session_id, limit=-1), latest_msg
         ),
         ask_model=model_asker(check_model) if check_model else None,
+        reload_model=model_reloader(check_model) if check_model else None,
         no_model_reason=(
             "Auto mode has no model it may use for this chat's checks: its model "
             "is a safety classifier, and a local chat is never sent to a cloud "
