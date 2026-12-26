@@ -1,6 +1,6 @@
 ---
 title: "Terminal UI"
-description: "gaia-cli is a free, open-source AI agent for your terminal that runs on a local model on your own PC, with no account. It reads and edits files, runs commands and searches the web, and asks before it acts."
+description: "gaia-cli is a free, open-source AI agent for your terminal that runs on a local model on your own PC, with no account. It can edit files in your project and asks before running commands in the default mode."
 icon: "terminal"
 ---
 
@@ -819,7 +819,7 @@ the clipboard directly.
 | `/full-access off` | Turn full access off for this session |
 | `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |
 | `/full-access never` | Stop it coming back on future launches |
-| `/trust` | Trust the project you started GAIA in: files are saved without asking, now and next time, and GAIA can use its instructions and skills. The same as `gaia trust add` |
+| `/trust` | Trust the current project and allow ordinary file edits here. Your model and `project_context` setting determine which instructions load. See [Permission modes](#permission-modes) |
 | `/workspace` | Turn [workspace mode](#workspace-mode) on for this session: allow eligible edits in the folder you started GAIA in |
 | `/workspace off` | Turn it off for this session |
 | `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
@@ -1042,13 +1042,17 @@ without a question and still asks before commands and anything risky. It starts 
 - you started it in your home folder or a drive root
 - the project has its own instructions for agents (`CLAUDE.md`, `AGENTS.md` or a
   `.claude` folder) or its own tool servers (`mcp_servers.json`), and you haven't
-  trusted it. GAIA asks once, when you start it there: `y` switches to `accept edits`
-  and lets GAIA use the project's instructions, skills and tool servers, `n` keeps
-  `ask`, and `Esc` keeps `ask` this time and asks again next time. `/trust` changes a
-  no, and `gaia trust forget` forgets your answer
+  trusted it. Press `y` to trust the project and use `accept edits`, `n` to keep
+  `ask`, or `Esc` to decide next time. Type `/trust` to change a previous no.
+  Run `gaia trust forget` to remove the saved answer
 - GAIA can't read `project_trust.json`, where your answers about folders are saved. A
   note names the file: fix it, or delete it to forget every answer
 - GAIA runs through the background service, which has no `accept edits`
+
+A trusted project can supply skills. GAIA clients that read the project's
+`mcp_servers.json` can also start its tool servers. The terminal still asks before
+editing that file in `accept edits`. Local models skip project instructions by default. See [project context and trust](/guides/project-map#trusting-a-folder)
+for how the model and `project_context` setting affect what loads.
 
 `Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you
 pick stays for the session, also when the agent restarts:

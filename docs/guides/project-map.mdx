@@ -77,6 +77,12 @@ Omit the path to select the current repository. Decisions live in
 folder, including future changes in the same checkout. A separate clone needs
 its own decision.
 
+In the terminal app, trusting a project that has instructions or tool servers,
+or one you previously declined, also enables ordinary file edits without a
+prompt by default. To review each edit, press `Shift+Tab` until the status bar shows `ask`
+or run `gaia config set ask_mode true` for future sessions. The model and
+`project_context` still determine which instructions load.
+
 The native engine requires a saved approval even with `project_context=full`
 or Full access. A missing, declined or forgotten decision keeps project
 instructions and skills out of the chat. Fast mode, withholding `file_read` or

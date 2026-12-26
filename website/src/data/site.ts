@@ -138,8 +138,8 @@ export const CAPABILITIES: Bullet[] = [
     body: 'Mail, calendar and spreadsheets work with a large local model or a cloud model.',
   },
   {
-    title: 'Asks before it acts',
-    body: 'Writing a file, editing one, running a command or running code waits for your yes until you decide otherwise.',
+    title: 'Choose which edits to review',
+    body: 'The terminal can save ordinary project files and still ask before running commands. To review each edit, press Shift+Tab until the status bar shows ask mode.',
   },
 ];
 

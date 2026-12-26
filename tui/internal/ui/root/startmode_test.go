@@ -339,7 +339,7 @@ func TestNoTrustQuestionWhereTheModeIsAlreadyChosen(t *testing.T) {
 
 // A yes also lets GAIA start servers the project names, so both texts say so.
 func TestTheTrustQuestionNamesTheProjectsToolServers(t *testing.T) {
-	const line = "It can also start this project's own tool servers."
+	const line = "GAIA clients that read project settings can start its tool servers."
 	for _, tc := range []struct {
 		name, title string
 		files       []string
@@ -360,11 +360,18 @@ func TestTheTrustQuestionNamesTheProjectsToolServers(t *testing.T) {
 			if !strings.Contains(asked, "Trust this project? It has its own "+tc.title+".") {
 				t.Errorf("wrong question:\n%s", asked)
 			}
+			const guidance = "GAIA can load project instructions when your model and settings allow it. Local models skip them by default."
+			if strings.Contains(asked, guidance) != (tc.title == "instructions for agents") {
+				t.Errorf("the question misstates when project instructions load:\n%s", asked)
+			}
 			if strings.Contains(asked, line) != tc.servers {
 				t.Errorf("the question names tool servers: %v", !tc.servers)
 			}
 			m = tapKey(m, "y")
 			wantMode(t, m, onAcceptEdits)
+			if !says(m, guidance) {
+				t.Error("the trust note omits the local model default")
+			}
 			if says(m, line) != tc.servers {
 				t.Errorf("the trust note names tool servers: %v", !tc.servers)
 			}
