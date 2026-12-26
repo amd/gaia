@@ -43,11 +43,14 @@ from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     EMBED_MAX_CHARS,
     EMBEDDER_LLAMACPP_ARGS,
+    EMBEDDER_MODELS,
     EMBEDDER_UBATCH_TOKENS,
     RERANK_QUERY_MAX_CHARS,
     RERANKER_LLAMACPP_ARGS,
+    model_load_id,
     resident_vision_model,
     resolve_default_vision_model,
+    resolve_lemonade_base_url,
     resolve_local_chat_model,
     vision_off_reason,
 )
@@ -498,15 +501,27 @@ _EMBEDDER_SWAP = _EmbedderSwapLock()
 EMBEDDER_RELEASE_DELAY_S = 20.0
 
 
+class _MissingEmbedderError(RuntimeError):
+    """The server answered but didn't list the requested model as downloaded."""
+
+
 def _require_downloaded_embedder(client: Any, model: str) -> None:
     """Check the same server that will embed the document, before any model swap."""
     catalog = client.list_models(show_all=True)
-    if not downloaded_on_this_pc(model, catalog=catalog):
-        raise RuntimeError(
-            "It isn't downloaded on this Lemonade server. Download it in "
-            "Lemonade's Model Manager or run setup with document search enabled."
+    # /unload and /embeddings use the configured id, but /load may add
+    # user. for a registered model. Check both before disturbing either.
+    targets = dict.fromkeys((model, model_load_id(model)))
+    if not all(downloaded_on_this_pc(name, catalog=catalog) for name in targets):
+        # Setup knows how to register the default embedder, but an SDK
+        # caller's base_url can point at a different server than setup uses.
+        hint = "Download it in that server's Model Manager."
+        if model in EMBEDDER_MODELS and client.base_url == resolve_lemonade_base_url():
+            hint = f"Run `gaia init --download-model {DEFAULT_EMBEDDING_MODEL}`."
+        raise _MissingEmbedderError(
+            f"The embedding model {model} isn't downloaded on this Lemonade server. "
+            f"{hint}"
         )
-    if not runs_on_this_pc(model, catalog=catalog):
+    if not all(runs_on_this_pc(name, catalog=catalog) for name in targets):
         raise RuntimeError(
             "Lemonade can't confirm it runs locally. Choose a downloaded local "
             "embedding model for document search."
@@ -569,13 +584,18 @@ class EmbeddingUnavailableError(RuntimeError):
     ``unreachable`` is True when Lemonade Server itself could not be reached,
     as opposed to the server answering with an error. ``busy`` is True when
     the server was reached but did not answer in time — the hardware it runs
-    on is shared with other work.
+    on is shared with other work. ``missing`` means the model must be
+    downloaded on the server before a retry can work.
     """
 
     def __init__(self, model: str, cause: BaseException):
         self.model = model
+        self.missing = isinstance(cause, _MissingEmbedderError)
         self.unreachable = _is_connection_failure(cause)
         self.busy = not self.unreachable and _is_read_timeout(cause)
+        if self.missing:
+            super().__init__(str(cause))
+            return
         if self.unreachable:
             what = (
                 f"Lemonade Server is not reachable, so the embedding model "
@@ -5249,6 +5269,7 @@ These positions indicate where to split the text."""
         stats["error_type"] = "embedding_unavailable"
         stats["lemonade_unreachable"] = error.unreachable
         stats["embedder_busy"] = error.busy
+        stats["embedder_missing"] = error.missing
         return stats
 
     def _retrieve_chunks_from_file(self, query: str, file_path: str) -> tuple:

@@ -82,6 +82,7 @@ import { FLAGSHIP_AGENT_ID } from '../utils/newTask';
 import { isPlaceholderTitle, shownTitle } from '../utils/sessionTitle';
 import { laterTurns, lastSentMessage } from '../utils/editLast';
 import { addDroppedFiles, showAddedDocuments } from '../utils/chatDocuments';
+import { CHAT_FAILURE_TITLES } from '../utils/documentFailure';
 import { requestErrorParam } from '../utils/requestErrors';
 import { MAX_SESSION_TITLE_CHARS, RECONNECTING_PHASE } from '../utils/constants';
 import { scrollBehavior } from '../utils/motion';
@@ -1928,12 +1929,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         setActionError(null);
         const failures = await addDroppedFiles(sessionId, documents);
         if (failures.length > 0) {
-            setActionError(failures.map(({ name, stage, error }) => (stage === 'unreadable' || stage === 'server' || stage === 'busy'
-                ? t(stage === 'server' ? 'docsBar.serverTitle' : stage === 'busy' ? 'docsBar.busyTitle' : 'docsBar.failedTitle', { name })
-                : t(
+            setActionError(failures.map(({ name, stage, error }) => (stage === 'attach' || stage === 'upload'
+                ? t(
                     stage === 'attach' ? 'chat.dropAttachFailed' : 'chat.dropUploadFailed',
                     { name, error: requestErrorParam(error) },
-                ))).join(' '));
+                )
+                : t(CHAT_FAILURE_TITLES[stage], { name }))).join(' '));
         }
     }, [sessionId, attach, t]);
 

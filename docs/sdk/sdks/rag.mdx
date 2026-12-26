@@ -47,8 +47,11 @@ RAG searches your documents and answers using real information.
 Run `gaia init --profile rag` before indexing. The SDK checks the embedding
 model on the configured Lemonade server and only loads a downloaded local
 model. If you skipped the default embedding model during setup, add it with
-`gaia init --download-model user.embeddinggemma-300m-GGUF` and retry. For a
-custom `RAGConfig.embedding_model`, install it on that server first.
+`gaia init --download-model user.embeddinggemma-300m-GGUF` and retry. If
+`RAGConfig.base_url` points to another server or you set a custom
+`RAGConfig.embedding_model`, install the configured model on that server
+first. A missing model returns `error_type="embedding_unavailable"` and
+`embedder_missing=True`.
 
 **RAG** stands for **Retrieval-Augmented Generation**:
 - **Retrieval** → Find relevant information from your documents
