@@ -42,6 +42,11 @@ describe('memoryApi requests', () => {
         expect(sent().map((s) => s.path)).toEqual(['/memory/knowledge', '/goals']);
     });
 
+    it('looks up one off-page memory by its encoded ID', async () => {
+        await memory.getKnowledgeItem('a/b');
+        expect(sent()).toEqual([{ method: 'GET', path: '/memory/knowledge/a%2Fb', body: undefined }]);
+    });
+
     it('confirms one reviewed memory without sending its text or using the ordinary delete', async () => {
         await memory.forgetSuggestion({ id: 'a/b', revision: 'abc', content: 'Review only' });
         expect(sent()).toEqual([

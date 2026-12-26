@@ -154,6 +154,52 @@ describe('What GAIA knows about you', () => {
         expect(mockedApi.createKnowledge).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: first.content, category: 'note' }));
     });
 
+    it('keeps an off-page suggestion until a refresh can check that row', async () => {
+        const suggestion = { id: 'later', content: 'I reside in Calgary', revision: 'r1' };
+        const page = Array.from({ length: 200 }, (_, i) => row({ id: 'm' + i, content: 'Note ' + i }));
+        const props = { memoryEnabled: true, onChanged: vi.fn(), onOpenAdvanced: vi.fn(), showToast: vi.fn() };
+        mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions: [suggestion] });
+        const { rerender } = render(<MemoryDashboardAboutYou {...props} reloadKey={0} />);
+        fireEvent.click(await screen.findByRole('button', { name: /Forget: Lives in Calgary/ }));
+        const banner = await screen.findByRole('status');
+        expect(within(banner).getByText(suggestion.content)).toBeVisible();
+
+        mockedApi.getKnowledge.mockResolvedValue({ items: page, total: 201, offset: 0, limit: 200 });
+        mockedApi.getKnowledgeItem.mockResolvedValue(row(suggestion));
+        rerender(<MemoryDashboardAboutYou {...props} reloadKey={1} />);
+        await screen.findByText('Note 199');
+        expect(within(banner).getByText(suggestion.content)).toBeVisible();
+
+        expect(mockedApi.getKnowledgeItem).toHaveBeenCalledWith('later');
+        // Once a later page shows that this note is now private, withdraw its quote.
+        mockedApi.getKnowledge.mockImplementation(async ({ offset } = {}) => ({
+            items: offset ? [row({ ...suggestion, sensitive: true })] : page,
+            total: 201, offset: offset ?? 0, limit: 200,
+        }));
+        fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
+        await waitFor(() => expect(within(banner).queryByText(suggestion.content)).toBeNull());
+        expect(mockedApi.forgetSuggestion).not.toHaveBeenCalled();
+    });
+
+    it('withdraws removed, retired and newly private suggestions outside the loaded page', async () => {
+        const suggestions = ['gone', 'retired', 'hidden'].map(id => ({ id, content: 'Quote ' + id, revision: 'r1' }));
+        mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions });
+        const props = { memoryEnabled: true, onChanged: vi.fn(), onOpenAdvanced: vi.fn(), showToast: vi.fn() };
+        const { rerender } = render(<MemoryDashboardAboutYou {...props} reloadKey={0} />);
+        fireEvent.click(await screen.findByRole('button', { name: /Forget: Lives in Calgary/ }));
+        const banner = await screen.findByRole('status');
+        expect(within(banner).getAllByRole('button', { name: /Forget this too/ })).toHaveLength(3);
+        mockedApi.getKnowledge.mockResolvedValue({ items: [TEAL], total: 205, offset: 0, limit: 200 });
+        mockedApi.getKnowledgeItem.mockImplementation(async id => {
+            if (id === 'gone') throw new ApiError('gone', 404, 'not found', null);
+            return row({ id, content: 'Quote ' + id, superseded_by: id === 'retired' ? 'new' : null, sensitive: id === 'hidden' });
+        });
+        rerender(<MemoryDashboardAboutYou {...props} reloadKey={1} />);
+        await waitFor(() => expect(within(banner).queryByText(/Quote/)).toBeNull());
+        expect(mockedApi.getKnowledgeItem).toHaveBeenCalledTimes(3);
+        expect(within(banner).getByRole('button', { name: /Undo/ })).toBeEnabled();
+    });
+
     it('withdraws a stale suggestion and leaves Undo for the original memory', async () => {
         const suggestion = { id: 'n', content: 'I reside in Calgary', revision: 'old' };
         mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions: [suggestion] });

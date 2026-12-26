@@ -5,7 +5,7 @@
 
 import { ApiError } from './apiErrors';
 import { apiFetch } from './apiFetch';
-import type { MemoryForgetSuggestion } from '../types/api.gen';
+import type { MemoryForgetSuggestion, MemoryKnowledgeItem } from '../types/api.gen';
 import { getApiBase } from '../utils/apiBase';
 
 function toQuery(params: Record<string, unknown>): string {
@@ -96,6 +96,10 @@ export interface KnowledgeListParams {
 
 export function getKnowledge(params: KnowledgeListParams = {}) {
     return apiFetch<any>('GET', `/memory/knowledge${toQuery(params as Record<string, unknown>)}`);
+}
+
+export function getKnowledgeItem(id: string) {
+    return apiFetch<MemoryKnowledgeItem>('GET', `/memory/knowledge/${encodeURIComponent(id)}`);
 }
 
 export interface KnowledgeCreateBody {

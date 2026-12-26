@@ -63,6 +63,10 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
     const generation = useRef(0);
     // How many rows to show; a reload after an edit keeps the pages already open.
     const wanted = useRef(ABOUT_PAGE_SIZE);
+    const offers = useRef<Set<string>>(new Set());
+    useEffect(() => {
+        offers.current = new Set(forgotten.flatMap(entry => entry.suggestions.map(s => s.id)));
+    }, [forgotten]);
 
     const load = useCallback(async (want?: number) => {
         const mine = ++generation.current;
@@ -96,13 +100,29 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 // A short page is the end of what the store holds right now.
                 if (data.items.length < limit || rows.length >= Math.min(count, found)) break;
             }
+            // Suggestions come from the entire store. Check just the missing IDs
+            // so a partial refresh can also withdraw deleted, retired or private quotes.
+            const loaded = new Map(rows.map(row => [row.id, row]));
+            if (rows.length < found) {
+                for (const id of offers.current) {
+                    if (loaded.has(id)) continue;
+                    try {
+                        const row = await memoryApi.getKnowledgeItem(id);
+                        if (row.id === id && !row.superseded_by) loaded.set(id, row);
+                    } catch (err) {
+                        if (!(err instanceof ApiError && err.httpStatus === 404)) throw err;
+                    }
+                    if (mine !== generation.current) return;
+                }
+            }
             wanted.current = count;
             setItems(rows);
-            // A refresh can hide or change a row that was quoted in a banner.
             setForgotten(prev => prev.map(entry => ({
                 ...entry,
-                suggestions: entry.suggestions.filter(s => rows.some(row =>
-                    row.id === s.id && !row.sensitive && row.content === s.content)),
+                suggestions: entry.suggestions.filter(s => {
+                    const row = loaded.get(s.id);
+                    return row && !row.sensitive && row.content === s.content;
+                }),
             })));
             setTotal(found);
             setLoadError(null);
