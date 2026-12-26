@@ -357,7 +357,7 @@ _LINE_END = re.compile(r"[ \t]*$")
 _INLINE_WORD = re.compile(r"[\"']?([\w.\-]+)")
 
 #: A TOML or INI section heading.
-_CONFIG_SECTION = re.compile(r"[ \t]*\[+([\w.\-]+)\]+[ \t]*$")
+_CONFIG_SECTION = re.compile(r"[ \t]*\[+([\w.\-]+)\]+[ \t]*(?:[#;].*)?$")
 
 _SECRET_NAME = re.compile(
     r"(?:password|passwd|passphrase|pwd|secret|token|credential|requirepass|masterauth"

@@ -1138,8 +1138,10 @@ std::string redactConfigSecrets(const std::string& text) {
         const View body = trimSetting(line, " \t");
         const auto indent = line.find_first_not_of(" \t");
         if (!body.empty() && !item.commented) {
-            if (body.front() == '[' && body.back() == ']') {
-                auto section = lowerCopy(std::string(trimSetting(body, "[]")));
+            // A trailing INI/TOML comment doesn't end a section of named secrets.
+            const View header = trimSetting(body.substr(0, body.find_first_of("#;")), " \t");
+            if (!header.empty() && header.front() == '[' && header.back() == ']') {
+                auto section = lowerCopy(std::string(trimSetting(header, "[]")));
                 group = secretGroup(section) ? section : "";
                 groupIndent = childIndent = View::npos;  // INI/TOML section
                 out += line;
