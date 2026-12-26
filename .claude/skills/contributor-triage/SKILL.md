@@ -23,8 +23,9 @@ holds. Both skills use that one bar:
 
 - the review bot's latest verdict approves, **or** it requested changes and you've confirmed
   each requested item is fixed in the current diff (a commit after it proves nothing on its
-  own). The bot's per-push re-review is silent unless it finds a new regression, so an old
-  "Request changes" never clears itself; confirming the items yourself is enough.
+  own). After a "Request changes", the bot's per-push re-review answers each time: a
+  `Cleared:` line when every item is fixed, or "Request changes" again. If that run failed or
+  was cancelled, confirming the items yourself is enough.
 - every human comment and inline thread is addressed
 - CI on the *current* head commit has been read. **Bias to velocity:** a failing test,
   especially one unrelated to the change, doesn't hold a reviewed PR. Read its log, merge

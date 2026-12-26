@@ -276,19 +276,24 @@ def _computed_scope(db: ChatDatabase, session: Dict[str, Any]) -> List[str]:
     return _compute_allowed_paths(rag + library)
 
 
-# Paths approved at a relayed agent's prompt; its sidecar holds the grant itself.
-_approved_paths: Dict[str, List[str]] = {}
+# Paths approved at a relayed agent's prompt, each with where it led when it was
+# shown; its sidecar holds the grant itself.
+_approved_paths: Dict[str, Dict[str, str]] = {}
 # Paths approved since the current turn began, including re-approvals.
 _approved_this_turn: Dict[str, Set[str]] = {}
 _approved_guard = threading.Lock()
 
 
-def note_approved_path(session_id: str, path: str) -> None:
-    """Record that the user let *session_id*'s relayed agent open *path*."""
+def note_approved_path(
+    session_id: str, path: str, leads_to: Optional[str] = None
+) -> None:
+    """Record that the user let *session_id*'s relayed agent open *path*.
+
+    *leads_to* is where it led when they were asked; now, when not given.
+    """
+    leads_to = leads_to or os.path.realpath(path)
     with _approved_guard:
-        paths = _approved_paths.setdefault(session_id, [])
-        if path not in paths:
-            paths.append(path)
+        _approved_paths.setdefault(session_id, {})[path] = leads_to
         _approved_this_turn.setdefault(session_id, set()).add(path)
 
 
@@ -305,7 +310,7 @@ def begin_turn(session_id: str) -> List[str]:
     """Start tracking a new turn's approvals; returns what was approved before it."""
     with _approved_guard:
         _approved_this_turn.pop(session_id, None)
-        return list(_approved_paths.get(session_id, []))
+        return list(_approved_paths.get(session_id, {}))
 
 
 def forget_approved_before(session_id: str, before: List[str]) -> None:
@@ -325,7 +330,7 @@ def forget_approved_before(session_id: str, before: List[str]) -> None:
         paths = _approved_paths.get(session_id)
         if not paths:
             return
-        remaining = [p for p in paths if p not in stale]
+        remaining = {p: to for p, to in paths.items() if p not in stale}
         if remaining:
             _approved_paths[session_id] = remaining
         else:
@@ -333,8 +338,10 @@ def forget_approved_before(session_id: str, before: List[str]) -> None:
 
 
 def _approved(session_id: str) -> List[str]:
+    """The approved paths that still lead where they did when the user was asked."""
     with _approved_guard:
-        return list(_approved_paths.get(session_id, []))
+        paths = dict(_approved_paths.get(session_id, {}))
+    return [p for p, leads_to in paths.items() if os.path.realpath(p) == leads_to]
 
 
 def _env_scope_entries() -> List[Path]:

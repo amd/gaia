@@ -10895,6 +10895,11 @@ class LemonadeClient:
                 raise
             if stopped.is_set():
                 raise cancelled()
+            if not received_complete:
+                raise LemonadeClientError(
+                    f"The download of {model_name} ended before it was complete. "
+                    "Try again to resume it."
+                )
 
             self.log.info(f"Installed {model_name} successfully via streaming")
 

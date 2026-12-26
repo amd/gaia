@@ -673,6 +673,10 @@ about in `args`, or `args.paths` when `gaiacpp` asks about several files at once
 `gaiacpp` asks about new files written in one step outside the folders as one
 `write_files` prompt, with every file in `args.files`. Its prompt may also carry
 `changes_scope`, a second standing answer given with the decision `always_changes`.
+A shell command that reaches outside the folders is one `bash_execute` prompt with
+every such place in `prompt_context.places`: `allow` opens them for that run only,
+and `always` (`always_scope` is `these places`, absent when a place may not stay
+open) for the chat.
 
 `/health` is liveness only. It says nothing about whether Lemonade is up or a
 model is loaded — `/v1/gaia/init` answers that.

@@ -36,6 +36,7 @@ issue #2109 plan for the full rationale.
 
 from __future__ import annotations
 
+import os
 import re
 import time
 import uuid
@@ -68,6 +69,7 @@ from gaia.ui.event_narration import (
 from gaia.ui.sidecar.native_tools import (
     NATIVE_MUTATING_TOOLS,
     NATIVE_TOOL_LABELS,
+    PLACES_ARG,
     as_flagship_call,
     grant_tool,
     is_chat_only_scope,
@@ -484,10 +486,18 @@ def _dispatch_one(
             if tool == PATH_ACCESS_PROMPT_TOOL and isinstance(event_args, dict):
                 named = event_args.get("paths")
                 opens = named if isinstance(named, list) else [event_args.get("path")]
+            context = event.get("prompt_context")
+            places = context.get("places") if isinstance(context, dict) else None
+            places = places if isinstance(places, list) else []
             handler.set_relay_confirmation(
                 confirm_id,
                 always_scope or None,
-                [path for path in opens if isinstance(path, str)],
+                # Where each leads now: the yes is to that, not to a link put there later.
+                {
+                    path: os.path.realpath(path)
+                    for path in opens
+                    if isinstance(path, str)
+                },
                 grant_tool(tool),
                 str(event.get("always_label") or "") or None,
                 changes_scope or None,
@@ -526,9 +536,11 @@ def _dispatch_one(
             # and resolved path from args, as in-process, so prompt_context goes
             # back there.
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
-            args.pop(SITE_ARG, None)  # GAIA's to say, never the model's
-            context = event.get("prompt_context")
+            for own in (SITE_ARG, PLACES_ARG):
+                args.pop(own, None)  # GAIA's to say, never the model's
             if isinstance(context, dict):
+                if places:
+                    args[PLACES_ARG] = places
                 if context.get("working_directory"):
                     args["working_directory"] = str(context["working_directory"])
                 if context.get("risk_note"):
@@ -581,6 +593,14 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and isinstance(event.get("opened_places"), list):
+        from gaia.ui import session_environment
+
+        # A command's places, opened for the chat: sent once its answer is final.
+        for path in event["opened_places"]:
+            if isinstance(path, str) and session_id:
+                session_environment.note_approved_path(session_id, path)
+        return False
     if etype == "status" and isinstance(event.get("plan"), dict):
         plan_event = _plan_event(event["plan"])
         if plan_event:
