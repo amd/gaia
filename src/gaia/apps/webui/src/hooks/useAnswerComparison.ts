@@ -21,8 +21,8 @@ export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessag
     isStale: () => boolean;
     setMessages: (messages: Message[]) => void;
     refreshContext: () => void;
-    /** Sends a delete still waiting on its Undo, so the other model reads the chat without it; says what went wrong. */
-    settleDeletes: () => Promise<string | null>;
+    /** Sends a delete still waiting on its Undo, so the other model reads the chat without it. */
+    settleDeletes: () => Promise<string | void>;
 }) {
     const [comparison, setComparison] = useState<Comparison | null>(null);
     const comparing = comparison?.state.status === 'running';
@@ -33,15 +33,18 @@ export function useAnswerComparison({ sessionId, isStreaming, isStale, setMessag
 
     useEffect(() => { setComparison(null); }, [sessionId]);
 
-    const handleRetryWith = useCallback((message: Message, model: string) => {
+    const handleRetryWith = useCallback(async (message: Message, model: string) => {
         if (isStreaming || comparingRef.current) return;
         log.chat.info(`Retrying message ${message.id} with ${model}`);
         setComparison({ messageId: message.id, state: { status: 'running', model }, keeping: null });
-        settleDeletes()
-            .then((notDeleted) => {
-                if (notDeleted !== null) throw new Error(notDeleted);
-                return api.retryWith(sessionId, message.id, model);
-            })
+        const failure = await settleDeletes();
+        if (isStale()) return;
+        if (failure) {
+            // The chat already shows why the delete failed. No comparison started.
+            setComparison(null);
+            return;
+        }
+        api.retryWith(sessionId, message.id, model)
             .then((result) => {
                 if (isStale()) return;
                 setComparison((c) => (c && c.messageId === message.id

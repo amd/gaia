@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatView } from '../ChatView';
 import { useChatStore } from '../../stores/chatStore';
 import { useNotificationStore } from '../../stores/notificationStore';
+import * as modelGate from '../../stores/modelNeededStore';
 import type { Message, Session, SystemStatus } from '../../types';
 import * as api from '../../services/api';
 import { REMOVE_UNDO_MS } from '../../utils/undo';
@@ -64,6 +65,7 @@ beforeEach(() => {
 afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
 });
 
 const shownIds = () => useChatStore.getState().messages.map((m) => m.id);
@@ -105,28 +107,121 @@ describe('deleting a message', () => {
         expect(order).toEqual(['deleted 2', 'sent And how wide?']);
     });
 
-    it('keeps a second deleted message off the screen while the chat refreshes', async () => {
+    it('keeps the second deletion hidden when a poll notices the first', async () => {
         await deleteFirstAnswer();
         fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[2]);
-        await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
-        expect(mockedApi.deleteMessage).toHaveBeenCalledTimes(1);
-        expect(mockedApi.getMessages.mock.calls.length).toBeGreaterThan(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+        expect(order).toEqual(['deleted 2']);
         expect(shownIds()).toEqual([1, 3]);
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
         expect(shownIds()).toEqual([1, 3, 4]);
     });
 
-    it('sends nothing when the delete fails: the message is back, and the text stays in the box', async () => {
-        mockedApi.deleteMessage.mockRejectedValue(new Error('disk full'));
+    it('keeps the draft and stops the turn if deletion fails, then lets the user send again', async () => {
         await deleteFirstAnswer();
-        const box = screen.getByRole('textbox', { name: /message/i });
+        mockedApi.deleteMessage.mockRejectedValueOnce(new Error('Offline'));
+        const box = screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
         fireEvent.change(box, { target: { value: 'And how wide?' } });
         await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
-        await waitFor(() => expect(screen.getByText(/Couldn't delete the message/)).toBeTruthy());
-        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(mockedApi.deleteMessage).toHaveBeenCalledOnce();
         expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
         expect(shownIds()).toEqual([1, 2, 3, 4]);
-        expect(box).toHaveValue('And how wide?');
+        expect(box.value).toBe('And how wide?');
+        expect(screen.getByText(/Couldn't delete the message/)).toBeTruthy();
+        await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+        expect(order).toEqual(['sent And how wide?']);
+    });
+
+    it('does not erase text edited while a delete is in flight', async () => {
+        await deleteFirstAnswer();
+        let finish!: () => void;
+        mockedApi.deleteMessage.mockImplementationOnce(() => new Promise<void>((done) => { finish = done; }));
+        const box = screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
+        fireEvent.change(box, { target: { value: 'Old text' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(mockedApi.deleteMessage).toHaveBeenCalledOnce());
+        fireEvent.change(box, { target: { value: 'Updated text' } });
+        await act(async () => { finish(); });
+        expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
+        expect(box.value).toBe('Updated text');
+    });
+
+    it('stops a resend if an earlier delete fails', async () => {
+        await deleteFirstAnswer();
+        mockedApi.deleteMessage.mockRejectedValueOnce(new Error('Offline'));
+        await act(async () => {
+            fireEvent.click(screen.getAllByRole('button', { name: 'Resend message' })[1]);
+        });
+        expect(mockedApi.deleteMessage).toHaveBeenCalledOnce();
+        expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
+        expect(shownIds()).toEqual([1, 2, 3, 4]);
+    });
+
+    it('restores the original order after a later row fails and the earlier one is undone', async () => {
+        render(<ChatView sessionId={SESSION.id} />);
+        await waitFor(() => expect(screen.getByText('About 193 km.')).toBeTruthy());
+        mockedApi.deleteMessage.mockRejectedValueOnce(new Error('Offline'));
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[2]);
+        act(() => { vi.advanceTimersByTime(300); });
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[1]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+        expect(shownIds()).toEqual([1, 3, 4]);
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        expect(shownIds()).toEqual([1, 2, 3, 4]);
+    });
+
+    it('does not restore a removed answer during the post-turn id refresh', async () => {
+        render(<ChatView sessionId={SESSION.id} />);
+        await waitFor(() => expect(screen.getByText('About 193 km.')).toBeTruthy());
+        const box = screen.getByRole('textbox', { name: /message/i });
+        fireEvent.change(box, { target: { value: 'Who built it?' } });
+        await act(async () => { fireEvent.keyDown(box, { key: 'Enter' }); });
+        server.push(row(5, 'user', 'Who built it?'), row(6, 'assistant', 'The canal company.'));
+        const callbacks = mockedApi.sendMessageStream.mock.calls[0][2] as api.StreamCallbacks;
+        await act(async () => {
+            callbacks.onDone({ type: 'done', message_id: 6, content: 'The canal company.' });
+        });
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[1]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(shownIds()).not.toContain(2);
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+        expect(shownIds()).toEqual([1, 2, 3, 4, 5, 6]);
+    });
+
+    it('stops if the Undo timer fires and deletion fails during model selection', async () => {
+        await deleteFirstAnswer();
+        let ready!: (value: boolean) => void;
+        vi.spyOn(modelGate, 'modelKnownReady').mockReturnValue(false);
+        const ensure = vi.spyOn(modelGate, 'ensureModel').mockImplementation(() => new Promise<boolean>((done) => { ready = done; }));
+        mockedApi.deleteMessage.mockRejectedValueOnce(new Error('Offline'));
+        const box = screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
+        fireEvent.change(box, { target: { value: 'Keep this draft' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(ensure).toHaveBeenCalled());
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        expect(mockedApi.deleteMessage).toHaveBeenCalledOnce();
+        await act(async () => { ready(true); });
+        expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
+        expect(box.value).toBe('Keep this draft');
+    });
+
+    it('remembers a second delete failure while the first request is still pending', async () => {
+        await deleteFirstAnswer();
+        let finish!: () => void;
+        mockedApi.deleteMessage
+            .mockImplementationOnce(() => new Promise<void>((done) => { finish = done; }))
+            .mockRejectedValueOnce(new Error('Offline'));
+        const box = screen.getByRole('textbox', { name: /message/i }) as HTMLTextAreaElement;
+        fireEvent.change(box, { target: { value: 'Keep this draft' } });
+        fireEvent.keyDown(box, { key: 'Enter' });
+        await waitFor(() => expect(mockedApi.deleteMessage).toHaveBeenCalledOnce());
+        fireEvent.click(screen.getAllByRole('button', { name: 'Delete message' })[2]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(REMOVE_UNDO_MS); });
+        expect(mockedApi.deleteMessage).toHaveBeenCalledTimes(2);
+        await act(async () => { finish(); });
+        expect(mockedApi.sendMessageStream).not.toHaveBeenCalled();
+        expect(box.value).toBe('Keep this draft');
     });
 
     it('says a delete failed after the chat was left', async () => {

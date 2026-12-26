@@ -517,24 +517,18 @@ export function MemoryDashboard() {
             await action();
         } catch (err) {
             log.system.error(`Goal action failed (${failure})`, err);
-            showToast(t('mem.goals.failed', { what: ref(failure), error: errorText(err) }), 'error');
-            return;
+            const words = t('mem.goals.failed', { what: ref(failure), error: errorText(err) });
+            showToast(words, 'error');
+            return words;
         }
         loadGoals();
     }, [loadGoals, showToast, t]);
 
     const { pending: deletedGoal, gone: goneGoals, remove: deleteGoal, undo: undoDeleteGoal, flush: flushGoalDelete } = useUndoableDelete<Goal>(
-        async (goal, keepalive) => {
+        (goal, keepalive) => runGoalAction(async () => {
             await memoryApi.deleteGoal(goal.id, { keepalive });
             setGoals((prev) => prev.filter((g) => g.id !== goal.id));
-            loadGoals();
-        },
-        (err, goal, viewOpen) => {
-            log.system.error(`Failed to delete goal ${goal.id}`, err);
-            const words = t('mem.goals.failed', { what: ref('mem.goals.deleteFailed'), error: errorText(err) });
-            if (viewOpen) showToast(words, 'error');
-            return words;
-        },
+        }, 'mem.goals.deleteFailed'),
     );
     const goals = useMemo(() => loadedGoals.filter((g) => !goneGoals.some((x) => x.id === g.id)), [loadedGoals, goneGoals]);
 
@@ -746,26 +740,25 @@ export function MemoryDashboard() {
 
     const { pending: deletedEntry, gone: goneEntries, remove: deleteEntry, undo: undoDeleteEntry, flush: flushEntryDelete } = useUndoableDelete<KnowledgeEntry>(
         async (entry, keepalive) => {
-            const result = await memoryApi.deleteKnowledge(entry.id, { keepalive });
-            log.ui.info(`Deleted knowledge ${entry.id}`);
-            setKnowledge((prev) => prev && { ...prev, items: prev.items.filter((e) => e.id !== entry.id) });
-            // The server drops every copy of the fact, and the Undo bar named only one row.
-            const count = result.knowledge_ids?.length ?? 1;
-            if (count > 1) {
-                showToast(entry.sensitive || result.sensitive
-                    ? t('mem.about.forgottenSensitiveMany', { count })
-                    : t('mem.about.forgottenMany', { content: oneLineQuote(entry.content), count }), 'info');
-            }
-            refreshKnowledgeViews();
-        },
-        (err, _entry, viewOpen) => {
-            log.system.error('Failed to delete knowledge', err);
-            const words = t('mem.toast.deleteFailed', { error: errorText(err) });
-            if (viewOpen) {
+            try {
+                const result = await memoryApi.deleteKnowledge(entry.id, { keepalive });
+                log.ui.info(`Deleted knowledge ${entry.id}`);
+                setKnowledge((prev) => prev && { ...prev, items: prev.items.filter((e) => e.id !== entry.id) });
+                // The server drops every copy of the fact, and the Undo bar named only one row.
+                const count = result.knowledge_ids?.length ?? 1;
+                if (count > 1) {
+                    showToast(entry.sensitive || result.sensitive
+                        ? t('mem.about.forgottenSensitiveMany', { count })
+                        : t('mem.about.forgottenMany', { content: oneLineQuote(entry.content), count }), 'info');
+                }
+            } catch (err) {
+                log.system.error('Failed to delete knowledge', err);
+                const words = t('mem.toast.deleteFailed', { error: errorText(err) });
                 showToast(words, 'error');
                 refreshKnowledgeViews();
+                return words;
             }
-            return words;
+            refreshKnowledgeViews();
         },
     );
     const shownEntries = (knowledge?.items ?? []).filter((entry) => !goneEntries.some((x) => x.id === entry.id));

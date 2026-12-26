@@ -24,21 +24,17 @@ function notifyFailed(title: string): void {
 /**
  * A delete that waits on its Undo: the item leaves the screen at once, and *commit* runs when the
  * time is up, when another item is deleted, or when the view closes. Undo is exact, because
- * nothing has been deleted yet. When *commit* throws, *failed* puts the item back on screen and
- * says so in the view, and returns the words; after the view closes they become a notification.
+ * nothing has been deleted yet. *commit* reports its own failure and can return a reason to stop a dependent action.
  */
-export function useUndoableDelete<T>(
-    commit: (item: T, keepalive: boolean) => Promise<void>,
-    failed: (err: unknown, item: T, viewOpen: boolean) => string,
-) {
+export function useUndoableDelete<T>(commit: (item: T, keepalive: boolean) => Promise<string | void>) {
     const [pending, setPending] = useState<T | null>(null);
     // Waiting or being deleted: a row must not come back while its delete is on its way.
     const [gone, setGone] = useState<readonly T[]>([]);
     const waiting = useRef<{ item: T; timer: number } | null>(null);
-    const running = useRef(new Set<Promise<string | null>>());
+    const running = useRef(new Set<Promise<string | void>>());
     const viewOpen = useRef(true);
-    const callbacks = useRef({ commit, failed });
-    callbacks.current = { commit, failed };
+    const commitRef = useRef(commit);
+    commitRef.current = commit;
 
     const take = useCallback((): T | null => {
         const held = waiting.current;
@@ -49,21 +45,22 @@ export function useUndoableDelete<T>(
         return held.item;
     }, []);
 
-    /** Deletes the waiting item now; resolves once every running delete has finished, to what went wrong, if anything. */
-    const flush = useCallback(async (keepalive = false): Promise<string | null> => {
+    /** Wait for all current deletes. A failure stops this action, not a later, deliberate retry. */
+    const flush = useCallback(async (keepalive = false): Promise<string | void> => {
         const item = take();
         if (item !== null) {
-            const sent = callbacks.current.commit(item, keepalive).then(() => null, (err: unknown) => {
-                const words = callbacks.current.failed(err, item, viewOpen.current);
-                if (!viewOpen.current) notifyFailed(words);
-                return words;
+            const sent = commitRef.current(item, keepalive).then((error) => {
+                // The view that would have said so is gone.
+                if (error && !viewOpen.current) notifyFailed(error);
+                return error;
             }).finally(() => {
                 running.current.delete(sent);
                 setGone((g) => g.filter((x) => x !== item));
             });
             running.current.add(sent);
         }
-        return (await Promise.all(running.current)).find((words) => words !== null) ?? null;
+        const results = await Promise.all(running.current);
+        return results.find((error) => !!error);
     }, [take]);
 
     const remove = useCallback((item: T) => {
@@ -84,10 +81,10 @@ export function useUndoableDelete<T>(
         const leave = () => void flush(true);
         window.addEventListener('pagehide', leave);
         viewOpen.current = true;
-        const quitting = finishBeforeQuit(() => flush());
+        const quitting = finishBeforeQuit(async () => (await flush()) || null);
         return () => {
-            quitting();
             viewOpen.current = false;
+            quitting();
             window.removeEventListener('pagehide', leave);
             leave();
         };
