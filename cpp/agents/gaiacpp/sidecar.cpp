@@ -227,7 +227,6 @@ struct TurnTally {
     long outputTokens = 0;
 };
 
-// Agent console output -> the UI's canonical SSE events.
 /// A browser call's arguments for the step list, without the typed text: it can be a password.
 json argsForStep(const std::string& tool, json args) {
     if (tool == "browser_type" && args.is_object()) args.erase("text");
@@ -240,6 +239,7 @@ json argsForStep(const std::string& tool, json args) {
     return args;
 }
 
+// Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
     void attach(std::shared_ptr<Run> run, bool reasoning) {
