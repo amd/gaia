@@ -882,7 +882,7 @@ TEST(GaiaAgentTest, AFolderWithANonAsciiNameStillMakesAValidRequest) {
     ASSERT_EQ(mock.receivedBodies().size(), 1u);
     const std::string system = json::parse(mock.receivedBodies()[0])["messages"][0]["content"];
     const std::string name = "caf\xC3\xA9 notes";
-    EXPECT_NE(system.find("Working directory: " + folder.u8string()), std::string::npos);
+    EXPECT_NE(system.find("Working folder: " + folder.u8string()), std::string::npos);
     EXPECT_NE(system.find(name), std::string::npos);
 }
 
@@ -907,7 +907,7 @@ TEST(GaiaAgentTest, ThePromptListsTheWorkingFolderTwoLevelsDeep) {
     const json sent = json::parse(mock.receivedBodies()[0])["messages"];
     const std::string system = sent[0]["content"];
     const std::string asked = sent.back()["content"];
-    EXPECT_NE(asked.find("In the working directory as this turn began: budget_2025.md, exports/, exports/deep/, "
+    EXPECT_NE(asked.find("In the working folder as this turn began: budget_2025.md, exports/, exports/deep/, "
                          "exports/orders.csv, out/\n"),
               std::string::npos)
         << asked;
@@ -978,14 +978,14 @@ TEST(GaiaAgentTest, AFileWrittenThisTurnIsNotListedAsThereWhenTheTurnBegan) {
         for (const auto& m : body["messages"]) {
             if (m["role"] != "user") continue;
             const std::string text = m["content"];
-            const size_t at = text.find("In the working directory as this turn began: ");
+            const size_t at = text.find("In the working folder as this turn began: ");
             if (at != std::string::npos) latest = text.substr(at, text.find('\n', at) - at);
         }
         return latest;
     };
-    EXPECT_EQ(listing(0), "In the working directory as this turn began: old.txt, out/");
+    EXPECT_EQ(listing(0), "In the working folder as this turn began: old.txt, out/");
     EXPECT_EQ(listing(1), listing(0)) << "the second call of the turn must not list the file the turn created";
-    EXPECT_EQ(listing(2), "In the working directory as this turn began: hello.txt, old.txt, out/");
+    EXPECT_EQ(listing(2), "In the working folder as this turn began: hello.txt, old.txt, out/");
     auto system = [&](size_t request) {
         return json::parse(mock.receivedBodies()[request])["messages"][0]["content"].get<std::string>();
     };
@@ -1064,7 +1064,7 @@ TEST(GaiaAgentTest, AFolderThatDidNotChangeIsNotListedAgain) {
     auto lastAsked = [&](size_t request) {
         return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
     };
-    const std::string holds = "In the working directory as this turn began: ";
+    const std::string holds = "In the working folder as this turn began: ";
     EXPECT_NE(lastAsked(0).find(holds + "old.txt, out/\n"), std::string::npos) << lastAsked(0);
     EXPECT_EQ(lastAsked(1).find(holds), std::string::npos) << lastAsked(1);
     EXPECT_NE(lastAsked(2).find(holds + "new.txt, old.txt, out/\n"), std::string::npos) << lastAsked(2);
@@ -1093,7 +1093,7 @@ TEST(GaiaAgentTest, AFolderWithNothingToListTakesBackTheListingTheChatLastStated
     auto lastAsked = [&](size_t request) {
         return json::parse(mock.receivedBodies()[request])["messages"].back()["content"].get<std::string>();
     };
-    const std::string holds = "In the working directory as this turn began: ";
+    const std::string holds = "In the working folder as this turn began: ";
     EXPECT_NE(lastAsked(0).find(holds + "empty/, old.txt, out/\n"), std::string::npos) << lastAsked(0);
     // Without this the chat's newest listing would still name old.txt.
     EXPECT_NE(lastAsked(1).find(holds + "nothing to list\n"), std::string::npos) << lastAsked(1);
@@ -1128,7 +1128,7 @@ TEST(GaiaAgentTest, OnlyGaiasOwnFolderIsListedAsLeftoversOfOtherChats) {
         std::vector<std::string> lines;
         for (const auto& body : mock.receivedBodies()) {
             const std::string asked = json::parse(body)["messages"].back()["content"];
-            const size_t at = asked.find("In the working directory as this turn began: ");
+            const size_t at = asked.find("In the working folder as this turn began: ");
             lines.push_back(at == std::string::npos ? "" : asked.substr(at, asked.find('\n', at) - at));
         }
         return lines;

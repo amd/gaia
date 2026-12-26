@@ -318,9 +318,9 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
     for (size_t i = 0; i < missing.size(); ++i) {
         list += (i == 0 ? "" : i + 1 == missing.size() ? ", or " : ", ") + missing[i];
     }
-    std::string block = "\n\n## Not available here\nYou can't " + list +
-                        ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it from the "
-                        "agent menu under the message box in the app, or with /agent in the terminal app. "
+    std::string block = "\n\n## Only if asked for one of these\nYou can't " + list +
+                        ". The user can by picking Full-featured in the menu under the message box (/agent in "
+                        "the terminal app). "
                         "You can't search for or install new skills from the skill library either: the user "
                         "adds them in Settings > Abilities > Skills > Add skills.";
     if (compact && !imageModelSet) {
@@ -328,7 +328,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "
                  "model list.";
     }
-    return block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
+    return block + " Say so in a sentence and stop: don't work around it with the shell, "
                    "scripts or connector setup, and never make up a result.";
 }
 

@@ -338,7 +338,10 @@ TEST(SkillUnavailableReasonTest, PythonOnlyToolsPointToFullFeaturedOnAnyModel) {
 TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     const std::string full = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false);
     EXPECT_NE(full.find("read or send email"), std::string::npos) << full;
-    EXPECT_NE(full.find("Full-featured agent (gaiapy)"), std::string::npos) << full;
+    EXPECT_NE(full.find("picking Full-featured in the menu under the message box"), std::string::npos) << full;
+    // An internal name, and a standing notice, were read out to people who asked "what can you do?".
+    EXPECT_EQ(full.find("gaiapy"), std::string::npos) << full;
+    EXPECT_NE(full.find("## Only if asked for one of these"), std::string::npos) << full;
     EXPECT_EQ(full.find("creating pictures"), std::string::npos) << full;
     EXPECT_NE(full.find("install new skills from the skill library"), std::string::npos) << full;
     EXPECT_NE(full.find("Settings > Abilities > Skills > Add skills"), std::string::npos) << full;
