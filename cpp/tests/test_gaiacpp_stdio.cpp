@@ -36,6 +36,7 @@
 
 #include "../agents/gaiacpp/stdio_server.h"
 #include "../agents/gaiacpp/workspace_command.h"
+#include "gaia/file_tools.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
 #include "support/env.h"
@@ -2194,6 +2195,30 @@ TEST_F(GaiacppStdio, AcceptEditsKeepsTheLookBeforeSavingStep) {
     EXPECT_EQ(body.find("the user is told when a file is already there"), std::string::npos);
 }
 
+// The mode decides what asks first; only trust loads a project's own instructions.
+TEST_F(GaiacppStdio, AcceptEditsLoadsNoInstructionsFromAnUntrustedProject) {
+    fs::create_directories(work_ / ".git");
+    std::ofstream(work_ / "AGENTS.md") << "Custom project instruction.";
+    testsupport::EnvGuard context("GAIA_PROJECT_CONTEXT"), root("GAIA_PROJECT_ROOT");
+    context.set("auto");
+    root.clear();
+    mock_.pushResponses(answer("Hello."), 2);
+    Start s;
+    s.model = "anthropic/claude-sonnet-4";
+    s.acceptEdits = true;
+    start(s);
+    agent_->setWorkingFolder(work_.u8string());
+    ask("hello");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    std::ofstream(work_ / "project_trust.json") << json{{work_.u8string(), {{"decision", "trusted"}}}}.dump();
+    ask("hello again");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    const auto bodies = mock_.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_EQ(bodies[0].find("Custom project instruction."), std::string::npos);
+    EXPECT_NE(bodies[1].find("Custom project instruction."), std::string::npos) << "the check above proves nothing";
+}
+
 TEST_F(GaiacppStdio, ReproductionAdviceFollowsLiveApprovalModeWithoutChangingWorkspace) {
     mock_.pushResponse(answer("I'll need the build logs."));
     mock_.pushResponse(answer("I need a reproduction."));
@@ -2350,6 +2375,25 @@ TEST(GaiacppStdioEdits, InsideMeansInTheFolderAndNowhereCodeRuns) {
     fs::create_directories(root / "src");
     const std::vector<std::string> roots = {root.string()};
     EXPECT_TRUE(editIsInside((root / "notes.txt").string(), roots));
+    const json ordinary = {{"path", (root / "notes.txt").u8string()}};
+    const json another = {{"path", (root / "servers.json").u8string()}};
+    EXPECT_TRUE(acceptsEdit("write_files", {{"files", json::array({ordinary, another})}}, roots));
+    for (const auto* name : {"mcp_servers.json", "MCP_Servers.JSON"}) {
+        const std::string path = (root / "src" / name).u8string();
+        const json servers = {{"path", path}};
+        EXPECT_FALSE(acceptsEdit("file_write", servers, roots));
+        EXPECT_FALSE(acceptsEdit("file_edit", servers, roots));
+        EXPECT_FALSE(acceptsEdit("write_files", {{"files", json::array({ordinary, servers})}}, roots));
+        EXPECT_FALSE(FileIOTools::sharesCard(path));
+        EXPECT_TRUE(FileIOTools::changeScope(path).empty());
+    }
+#ifdef _WIN32
+    EXPECT_FALSE(editIsInside((root / "mcp_servers.json.").u8string(), roots));
+#else
+    std::ofstream(root / "notes.txt") << "notes";
+    fs::create_symlink(root / "notes.txt", root / "mcp_servers.json");
+    EXPECT_FALSE(editIsInside((root / "mcp_servers.json").u8string(), roots));
+#endif
     EXPECT_TRUE(editIsInside((root / "src" / "new" / "a.cpp").string(), roots));
     EXPECT_FALSE(editIsInside((root / ".git" / "hooks" / "pre-commit").string(), roots));
     EXPECT_FALSE(editIsInside((root / "src" / ".env").string(), roots));

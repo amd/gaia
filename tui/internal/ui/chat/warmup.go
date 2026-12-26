@@ -49,6 +49,8 @@ func (m ChatModel) WithLaunchTime(t time.Time) ChatModel {
 
 func (m ChatModel) startWarmUp() (tea.Model, tea.Cmd) {
 	m.warming = true
+	// The stage would cover the trust question while its keys still answer it.
+	m.warmHidden = m.trustAsk != nil
 	m.warmStart = time.Now()
 	if !m.launchTime.IsZero() {
 		// Process start is earlier than the restore turn, so it wins. It

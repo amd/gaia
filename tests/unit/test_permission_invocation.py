@@ -204,6 +204,9 @@ class TestLookAlikeNamesInTheTerminalCard:
         )
         assert "C:/pro[U+200D]j" in summary
         assert "AGENTS[U+200D].md" in summary
+        assert "new terminal sessions" in summary
+        assert "save ordinary files here without asking" in summary
+        assert "Ask mode" in summary
 
     def test_a_joiner_in_a_shell_program_and_its_folder_is_coded(self):
         summary = self._summary(

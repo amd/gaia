@@ -141,6 +141,22 @@ TEST(SkillLibraryTest, GaiaOwnedRootStillRefusesALongDescription) {
     ASSERT_EQ(lib.failures().size(), 1u);
 }
 
+#ifdef _WIN32
+TEST(SkillLibraryTest, ReadsTheTerminalsLowercaseWindowsProjectKey) {
+    TempTree t;
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard config("GAIA_CONFIG_FILE");
+    config.set((t.path() / "config.json").u8string());
+    const auto project = t.path() / fs::u8path("\xc3\x89quipe");
+    fs::create_directories(project);
+    const auto saved = fs::canonical(t.path()) / fs::u8path("\xc3\xa9quipe");
+    std::ofstream(t.path() / "project_trust.json")
+        << json{{saved.u8string(), {{"decision", "trusted"}}}}.dump();
+    EXPECT_TRUE(SkillLibrary::projectTrusted(project.u8string()));
+    EXPECT_FALSE(SkillLibrary::projectTrusted((t.path() / "Equipe").u8string()));
+}
+#endif
+
 #ifndef _WIN32
 TEST(SkillLibraryTest, ProjectSkillsPinTheTrustedFolderBeforeReturningTheRoots) {
     TempTree t;

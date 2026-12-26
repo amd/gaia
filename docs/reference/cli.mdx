@@ -2064,7 +2064,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `skipped_models` | _(empty)_ | Models you chose not to download; `gaia init` and first-run setup leave them out. Comma-separated with `gaia config set`; also set by `gaia init --skip-model` and the setup screens. See [Choosing models](#choosing-models) |
 | `full_access` | `false` | Launch `gaia-cli` with confirmation prompts off — see [Full access](#full-access) |
 | `device_pairing` | `false` | Let phones and tablets pair with this PC over the home network (in development). Read only from this file, never from an environment variable or `.env` — see [Phone App](/guides/mobile) and [Paired devices](/sdk/sdks/agent-ui#paired-devices) |
-| `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set; the terminal UI ignores it. See [Auto mode](/guides/agent-ui/control#auto-mode) |
+| `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set. The terminal UI also starts in Ask when it is on, and otherwise in [accept edits](/guides/tui#permission-modes). See [Auto mode](/guides/agent-ui/control#auto-mode) |
 | `llamacpp_backend` | _(unset = auto)_ | llama.cpp backend GAIA asks Lemonade for when it loads a local chat model: `vulkan`, the one GAIA has tested, or `auto` to let Lemonade choose. Any other runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`) is accepted only with `experimental_backends` on; one saved earlier still loads. Applies on the next load; the embedding model keeps its own. See [Which server and which GPU backend](/guides/agent-ui/settings#which-server-and-which-gpu-backend) |
 | `experimental_backends` | `false` | Offer backends GAIA hasn't tested: llama.cpp on ROCm, Metal or the CPU, and models on Lemonade engines such as gufo and Loom (other than `Qwen4-35B-A3B-Loom`, which GAIA has tested), each tagged Untested backend. Off, a backend or model already chosen still loads. See [Try backends GAIA hasn't tested](/guides/install#try-backends-gaia-hasnt-tested) |
 | `hybrid_cheap_model` | `amd.DeepSeek-V4.1-Flash` | Model the `hybrid` model id runs routine turns on. `""` restores the default. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
@@ -2160,9 +2160,10 @@ GAIA versions released before this setting existed ignore the file.
 
 ### Full access
 
-By default the agent asks before it runs a shell command or writes a file.
-**Full access** stops the asking, and the refusing: every gated tool runs
-without a prompt, and the shell and Python tools run what the agent gives them.
+The terminal normally starts in [accept edits](/guides/tui#permission-modes).
+It can save ordinary files in the starting folder without asking and still asks
+about commands, Python and protected files. In **Full access**, the shell and
+Python tools run what the agent gives them without a prompt.
 
 - **Any program.** There is no command list. `pip`, `where`, `gaia`, `rm`,
   `rmdir`, `del`, a program given by its full path and one GAIA has never heard
@@ -2210,12 +2211,13 @@ to the chat, so one chat can't read another's documents or attachments that
 way.
 
 Full access is one of four permission modes. `Shift+Tab` in the TUI cycles
-them, and the status bar shows the one that is on:
+them, and the status bar shows the one that is on. A new session starts in `accept edits`,
+or in `ask` [in some folders](/guides/tui#permission-modes) and with `ask_mode` on:
 
 | Mode | What still asks |
 |---|---|
-| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
+| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |
+| `accept edits` (default) | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
 | `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. Deletes are refused. See [Workspace mode](/guides/tui#workspace-mode) |
 | `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 
@@ -2311,6 +2313,13 @@ gaia project trust <subcommand> [OPTIONS]
 ```
 
 _Alias:_ `gaia trust <subcommand> [OPTIONS]` — `gaia trust list`, `gaia trust add`, `gaia trust decline` and `gaia trust forget` behave exactly like their `gaia project trust` forms.
+
+In the terminal app, `/trust` saves your choice for the current project. When a project
+has its own instructions or tool servers, or you previously declined it, trusting
+it also allows ordinary file edits without a prompt in new terminal sessions.
+An explicit permission mode such as `ask_mode` still takes precedence.
+If `GAIA_PROJECT_ROOT` points to a different project, the terminal stays in
+`ask` and `/trust` saves nothing. See [terminal permission modes](/guides/tui#permission-modes).
 
 Only you can trust a folder. The agent cannot run `gaia trust` or `gaia project trust` from its tools, with or without your approval, and a `trusted` answer saved by an agent, or by a process it started, is refused.
 
