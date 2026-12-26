@@ -383,6 +383,7 @@ a set of prompts would route, run `python util/hybrid_classify_live.py "<prompt>
 |---|---|
 | `models` lists nothing | Lemonade only discovers models once it has a working token. Run `gaia gateway auth`. |
 | Setting a token returns a conflict | `LEMONADE_AMD_API_KEY` is set in Lemonade's environment and wins. Keep using it, or unset it and restart Lemonade. To keep it, set it in GAIA's environment too, so Claude models use the same key. |
+| `The AMD LLM Gateway rejected the API key (HTTP 401)` | The token Lemonade holds is wrong, expired or revoked. Run `gaia gateway auth` with a current one. |
 | Claude models fail with HTTP 401 while other gateway models work | The two routes hold different tokens. The error says which one Claude sent. Run `gaia gateway auth` with the current token, or make `LEMONADE_AMD_API_KEY` the same in GAIA's and Lemonade's environments. |
 | Warning `two copies that can drift apart`, or a Claude 401 saying `those copies differ` | Lemonade runs on its own `LEMONADE_AMD_API_KEY`, which GAIA can't read, and Claude models send a separate copy. Set `LEMONADE_AMD_API_KEY` to that key in GAIA's environment. |
 | `GAIA's Lemonade Server is restarting and is not back yet` | GAIA's own Lemonade was stopped and the background service has not brought it back yet, so the token was sent nowhere. Try again in a moment; if it persists, run `gaia daemon status`. GAIA never sends the token to another server on the default port. Set `LEMONADE_BASE_URL` to use a different server. |

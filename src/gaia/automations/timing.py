@@ -132,7 +132,8 @@ _STORED_CLOCK_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2})$")
 
 def parse_clock(clock: str) -> Tuple[int, int, int]:
     """A stored ``"02:30:00"`` -> hour, minute, second."""
-    match = _STORED_CLOCK_RE.match(clock)
+    # A hand edit can leave a number or null here.
+    match = _STORED_CLOCK_RE.match(clock) if isinstance(clock, str) else None
     if match:
         hour, minute, second = (int(part) for part in match.groups())
         if hour <= 23 and minute <= 59 and second <= 59:
@@ -249,7 +250,7 @@ def on_allowed_day(slot: float, every: int, days: str, clock: str = "") -> float
         return day_allowed(days, datetime.fromtimestamp(at).astimezone())
 
     week = 7 * 86400
-    for step, tries in ((every, max(7, week // every + 1)), (86400, 7)):
+    for step, tries in ((every, max(7, int(week // every) + 1)), (86400, 7)):
         if step % 86400 == 0:
             wall = _at_clock(datetime.fromtimestamp(slot), clock)
             for _ in range(tries):

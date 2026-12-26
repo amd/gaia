@@ -33,43 +33,43 @@
       }
     },
     "tui": {
-      "componentVersion": "0.28.1",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/terminal-hub/0.28.1",
+      "componentVersion": "0.28.2",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/terminal-hub/0.28.2",
       "platforms": {
         "win32-x64": {
           "filename": "gaia-win-x64.exe",
           "executable": "gaia-cli.exe",
-          "sha256": "8421b95b6676ee674162a2cfe48c2e99d1e4e7b22cb97d25c6e353492b068175",
-          "size": 26413568
+          "sha256": "bac748a7a21803499f9a645cc42d02082f29b794c220cbc84f0ecd04855bdd62",
+          "size": 26443776
         },
         "win32-arm64": {
           "filename": "gaia-win-arm64.exe",
           "executable": "gaia-cli.exe",
-          "sha256": "74a747420cf24463428aca0162cc37ffb9baac18e837ff655b50f8ec46474bdf",
-          "size": 24485376
+          "sha256": "1b9ec665387dfff53fcb9f2a8e915cae8ba4831d323120e30ecea40c9075963c",
+          "size": 24513024
         },
         "darwin-arm64": {
           "filename": "gaia-darwin-arm64",
           "executable": "gaia-cli",
-          "sha256": "5fce5f79d9bebbd8575d878d1d0435b22e2b1f137c0f0c830dc91260918b37f7",
-          "size": 24338370
+          "sha256": "f84613220d0664999d7f8184cc30bffcff577c549350d2c7d30dff4d7f779e82",
+          "size": 24388130
         },
         "darwin-x64": {
           "filename": "gaia-darwin-x64",
           "executable": "gaia-cli",
-          "sha256": "5877b34452bb0468638d3b85307d313b62f0b143bb4ffabeae2f853475f4d9ce",
-          "size": 25845808
+          "sha256": "38e7d477ca3a37694a6af3468d370a8260575191b94cefbc7246879e0073ef01",
+          "size": 25878816
         },
         "linux-x64": {
           "filename": "gaia-linux-x64",
           "executable": "gaia-cli",
-          "sha256": "f647b665d31e88c2d12c3fc4712d8b686be29694e4f2b73d8ac68cd2e9bf0be2",
-          "size": 25448610
+          "sha256": "fd5274aae47acba8106020c3708db759e425326a15ce3c01efc288edde34d2b7",
+          "size": 25477282
         },
         "linux-arm64": {
           "filename": "gaia-linux-arm64",
           "executable": "gaia-cli",
-          "sha256": "1b33b6c28b73a2a39ab64d45e2e35d9bbafcfd0bcda71889d060b9426efd34b3",
+          "sha256": "9d4914ad5a622ea5111ff682348575c0d02f8603e286b2c495198e25b7bfc83a",
           "size": 23855266
         }
       }

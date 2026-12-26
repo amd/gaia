@@ -6405,12 +6405,9 @@ Let me know your answer!
         if getattr(args, "eval_command", None) == "code":
             from gaia.eval.code_bench import run, save, scorecard
             from gaia.eval.session_eval import TUIDriver
+            from gaia.home import tui_home
 
-            control = args.control or os.path.join(
-                os.environ.get("GAIA_TUI_HOME")
-                or os.path.join(os.path.expanduser("~"), ".gaia", "tui"),
-                "control.json",
-            )
+            control = args.control or str(tui_home() / "control.json")
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "
@@ -6471,6 +6468,7 @@ Let me know your answer!
         if getattr(args, "eval_command", None) == "sessions":
             from gaia.eval.session_dataset import build_dataset
             from gaia.eval.session_eval import TUIDriver, run, save, scorecard
+            from gaia.home import tui_home
 
             out_dir = Path(
                 args.out or f"eval/results/sessions-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -6487,11 +6485,7 @@ Let me know your answer!
                 print(f"[OUTPUT] {path.resolve()}")
                 return
 
-            control = args.control or os.path.join(
-                os.environ.get("GAIA_TUI_HOME")
-                or os.path.join(os.path.expanduser("~"), ".gaia", "tui"),
-                "control.json",
-            )
+            control = args.control or str(tui_home() / "control.json")
             if not Path(control).is_file():
                 raise FileNotFoundError(
                     f"No running TUI found at {control}. Start one with "

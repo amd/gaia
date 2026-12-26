@@ -25,9 +25,9 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Models, control and privacy › Choose where GAIA runs › What each mode moves",
+            "title": "Models, control and privacy › Permissions › Auto mode",
             "where": [],
-            "text_bytes": 876
+            "text_bytes": 262
           }
         ],
         "app_card": {
@@ -368,9 +368,9 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Keys",
             "where": [],
-            "text_bytes": 1522
+            "text_bytes": 807
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -615,7 +615,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 757
+            "text_bytes": 744
           },
           {
             "app": "GAIA desktop app",
@@ -623,7 +623,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1074
+            "text_bytes": 1072
           },
           {
             "app": "GAIA desktop app",
@@ -661,7 +661,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › When GAIA asks permission",
             "where": [],
-            "text_bytes": 1497
+            "text_bytes": 1505
           },
           {
             "app": "GAIA terminal app",
@@ -685,7 +685,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 757
+            "text_bytes": 744
           },
           {
             "app": "GAIA desktop app",
@@ -693,7 +693,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1074
+            "text_bytes": 1072
           },
           {
             "app": "GAIA desktop app",
@@ -1139,15 +1139,15 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › When GAIA asks permission",
-            "where": [],
-            "text_bytes": 1497
-          },
-          {
-            "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › Saying something while the agent is still working",
             "where": [],
             "text_bytes": 1434
+          },
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › When GAIA asks permission",
+            "where": [],
+            "text_bytes": 1505
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

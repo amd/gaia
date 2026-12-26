@@ -4,18 +4,12 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
 ## [0.4.0]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Changed
 
-- **A saved `fireworks.deepseek-v4p1-flash` moves to `fireworks.deepseek-v4p1-flash-1214`.**
-  Fireworks removes the older model on January 19, 2027. The terminal UI and `gaiacpp`
-  use its replacement and the terminal UI says so once. A host that passes the old id
-  itself must change it. Developer mode now runs on the new id only.
 - **One native engine.** Chat, terminal and Python sessions now run on
   `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
   Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
@@ -33,6 +27,26 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
   `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
   `fetchGaiacpp` and `ConfigError`.
+
+## [0.3.15]
+
+Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
+
+### Changed
+
+- **A saved `fireworks.deepseek-v4p1-flash` moves to `fireworks.deepseek-v4p1-flash-1214`.**
+  Fireworks removes the older model on January 19, 2027. The terminal UI and `gaiacpp`
+  use its replacement and the terminal UI says so once. A host that passes the old id
+  itself must change it. Developer mode now runs on the new id only.
+- **The terminal UI is 0.28.2, up from 0.25.0.** Each release of this package now
+  pins the newest published terminal UI and `gaiacpp` instead of repeating the last
+  pin.
+- **`gaia fetch` lists the agent GAIA will start.** Its JSON names `gaiacpp` or
+  `sidecar`, with `kept` when an installed `gaiacpp` was left in place. For the
+  Python agent whatever is configured, use `gaia fetch --component sidecar`;
+  `fetchAll()` and `gaia serve` still use it. `--sidecar-dir` with `gaiacpp` as the
+  agent is an error. New: `--component gaiacpp`, `fetchForRun`, `fetchGaiacpp`,
+  `ConfigError`.
 - **One question for several files outside the chat's folders.** `gaiacpp` asks
   once for the new files of one step (`write_files`, listed in `args.files`), and
   "always" covers new files in that folder for the chat. Reading several files is
@@ -46,10 +60,12 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
 ### Fixed
 
-- **`npx @amd-gaia/gaia` installs the agent GAIA starts.** The launcher
-  installs `gaiacpp` in the GAIA home under `bin`, preserves a newer
-  installation and skips the wrapper for terminal sessions. Missing or
-  invalid native downloads stop the launch.
+- **`npx @amd-gaia/gaia` installs the agent GAIA starts.** It downloaded only the
+  150 MB Python agent, while GAIA starts `gaiacpp` on Windows x64, Linux x64 and
+  Apple-silicon macOS, so setup stopped at "gaiacpp, which is not installed on this
+  PC". It now installs `gaiacpp` into `~/.gaia/bin`, never over a newer one, and
+  skips the Python agent. With `flagship_agent` set to `gaiapy`, and on an Intel Mac,
+  it installs the Python agent as before.
 - **With `GAIA_HOME` set, the agent is installed where GAIA looks for it.** The
   sidecar and its `.installed` record always went to `~/.gaia/agents/gaia`, so
   the daemon, which follows `GAIA_HOME` (else `GAIA_CONFIG_DIR`), found no

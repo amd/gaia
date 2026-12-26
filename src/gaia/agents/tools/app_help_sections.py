@@ -33,7 +33,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › Why people use it › It does the work",
-        "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before it changes anything.",
+        "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before anything risky.",
     ),
     (
         "agent_ui",
@@ -63,7 +63,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › What it's good for › Get work done in your folders",
-        "GAIA asks first, shows what it changed, and **Undo** puts the files it edited back.",
+        "GAIA asks before anything risky, shows what it changed, and **Undo** puts the files it edited back.",
     ),
     (
         "agent_ui",
@@ -403,7 +403,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Stay in control › It asks first",
-        "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
+        "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
     ),
     (
         "agent_ui",
@@ -503,12 +503,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The message box › What each control in the message box does",
-        "- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a\n  new chat or **This chat's folders** in an open one, **Use a skill**,\n  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n  as a chip beside **+**; click the chip to turn it off. The folder GAIA works in\n  shows there too, and opens the chat's folders in the session panel. With the\n  internet off, an open chat says so in a line above the box, with **Turn on**.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box**, from the start: the permission mode, where chat runs and on\n  which model (**Local** or **Cloud**), **Customize** for the run modes,\n  and, once the chat has answered, **Context**: how full the model's\n  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n  narrow window puts them on two lines. A new chat also says there whether it will\n  be remembered (**Remember across chats: on**); click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **Research:** in the **+** menu. While it is on,\n  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a\n  new chat's first message, it stays on in the chat that starts; other chats",
+        "- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a\n  new chat or **This chat's folders** in an open one, **Use a skill**,\n  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n  as a chip beside **+**; click the chip to turn it off. The folder you gave the\n  chat shows there too (**+1** means there is one more), and opens the chat's\n  folders in the session panel. With the\n  internet off, an open chat says so in a line above the box, with **Turn on**.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box**, from the start: the permission mode, where chat runs and on\n  which model (**Local** or **Cloud**), **Customize** for the run modes,\n  and, once the chat has answered, **Context**: how full the model's\n  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n  narrow window puts them on two lines. A new chat also says there whether it will\n  be remembered (**Remember across chats: on**); click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **Research:** in the **+** menu. While it is on,\n  each message in that chat is researched: GAIA searches the web, reads the\n  sources and writes a report that cites each page it read. Turned on before a",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › The message box › What each control in the message box does",
-        "  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n\n`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
+        "  new chat's first message, it stays on in the chat that starts; other chats\n  are not affected. Typing `/research <topic>` does the same for one message. See Deep research.\n\n`Enter` sends and `Shift+Enter` starts a new line. The rest are under Shortcuts.",
     ),
     (
         "agent_ui",
@@ -958,7 +958,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy",
-        "You choose which model answers, the app tells you where each chat goes, and GAIA asks before it changes anything.",
+        "You choose which model answers, the app tells you where each chat goes, and you decide how much GAIA asks before it acts.",
     ),
     (
         "agent_ui",
@@ -1133,7 +1133,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions",
-        "GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield under the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
+        "New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield under the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
     ),
     (
         "agent_ui",
@@ -1158,12 +1158,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Ask before acting, Full access and Settings → Safety and privacy → Permissions",
-        'Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, the default, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask. Opening a step that ran without asking shows a small shield note\ninside it ("Full access: ran without asking"), instead of adding a separate\nline under each step. Older chats that listed a "didn\'t ask first" line under\neach step show that note inside the step instead.',
+        'Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask. Opening a step that ran without asking shows a small shield note\ninside it ("Full access: ran without asking"), instead of adding a separate\nline under each step. Older chats that listed a "didn\'t ask first" line under\neach step show that note inside the step instead.',
     ),
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Auto mode",
-        "Pick **Auto** from the shield and GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
+        "In **Auto**, the mode new chats start in, GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
     ),
     (
         "agent_ui",
@@ -1203,7 +1203,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Settings and saved choices › Settings → Safety and privacy → Permissions in full",
-        "**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask (the default), Auto or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
+        "**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask, Auto (the default) or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
     ),
     (
         "agent_ui",
@@ -1248,7 +1248,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Privacy › Privacy settings in detail",
-        "- **Local only.** **Settings → Safety and privacy → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See Cloud providers and keys.\n- **Where your data is kept.** **Settings → Safety and privacy → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n- **Private chats** aren't saved to memory; see Private chat.\n- **Deleting chats.** **Settings → Safety and privacy → Privacy → Delete all chats** removes every chat; see Delete a chat for what goes with them.\n- **Deleting old chats.** **Settings → Safety and privacy → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).\n- **Undo history.** **Settings → Safety and privacy → Privacy → Undo history** sets how long the copies behind Undo are kept.\n- **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see Logs.",
+        "- **Local only.** **Settings → Safety and privacy → Privacy → Local only** refuses every cloud provider, so no chat can leave this PC. See Cloud providers and keys.\n- **Where your data is kept.** **Settings → Safety and privacy → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see Where things live.\n- **Private chats** aren't saved to memory; see Private chat.\n- **Deleting chats.** **Settings → Safety and privacy → Privacy → Delete all chats** removes every chat; see Delete a chat for what goes with them.\n- **Deleting old chats.** **Settings → Safety and privacy → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions, the messaging adapters' transcripts and the sessions `gaiacpp` saves follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).\n- **Undo history.** **Settings → Safety and privacy → Privacy → Undo history** sets how long the copies behind Undo are kept.\n- **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see Logs.",
     ),
     (
         "agent_ui",
@@ -2103,12 +2103,12 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence › When the agent asks first",
-        'A command GAIA doesn\'t run unasked — `python script.py`, `git commit`, `npm test`\nwith no skill loaded for it — gets this prompt rather than an error. `a` covers\nthat one command family (`git commit`, `python (any script)`) for the session and\nnothing wider, until `/clear` starts the conversation over or `/sessions`\nreopens another one. If you deny it, the agent is told that this one command is off:\nit must not run it through another tool or script, and it carries on with the\nrest of the task by other means and says what it could not do.\n\nA command GAIA\'s own checks don\'t cover — `git push`, `git fetch`, Python passed\nwith `-c`, a PowerShell command it can\'t read, a line with `$(…)`, a path outside\nthe project — is asked about too, with three differences. The prompt shows the\nexact line the shell will run, unshortened, and the full folder it runs in. A\nrisk line says what it can do: "Sends your commits to the remote repository.",\n"Reads or changes files outside this project: …", or "Can run any code with your\npermissions — GAIA can\'t inspect this command." And only `y` and `n` are offered:\napproving runs that exact line once, and the next one asks again.\n\n```\n WRITE  Run this command?\n git push\n in ~/work/proj\n Sends your commits to the remote repository.\n y once · n/esc deny\n```',
+        "A command GAIA doesn't run unasked — `python script.py`, `git commit`, `npm test`\nwith no skill loaded for it — gets this prompt rather than an error. `a` covers\nthat one command family (`git commit`, `python (any script)`) for the session and\nnothing wider, until `/clear` starts the conversation over or `/sessions`\nreopens another one. If you deny it, the agent is told that this one command is off:\nit must not run it through another tool or script, and it carries on with the\nrest of the task by other means and says what it could not do.\n\nSome commands are asked about every time: only `y` and `n` are offered, and\napproving runs that exact line once. Which ones depends on the\nagent program:\n\n- **Fast and light (`gaiacpp`):** one that prints or changes a sign-in\n  (`gh auth token`, `git credential`), hides a script (Python passed with `-c`,\n  PowerShell passed as text, `$(…)`, `gh alias`, `git -c`, or a `git config`\n  setting that runs a program), writes with `gh api`, runs `git push`, or ends\n  something on GitHub (`gh pr merge`, `gh issue close`; refused while the\n  `github-triage` skill is loaded). Routine commands such as\n  `git fetch`, `git pull` and `gh pr checkout` keep `a`.\n- **Full-featured (`gaiapy`):** all of those, except that it refuses the ones that\n  end something on GitHub, and any other command its checks don't cover: `git fetch`,\n  a line with `>`, a path outside the project.",
     ),
     (
         "tui",
         "Terminal UI › The boot sequence › When the agent asks first",
-        "A few stay refused with no prompt: a PowerShell `-EncodedCommand` or a line\nwith invisible characters or a carriage return (the prompt couldn't show what runs),\na command of several lines on Windows (the command prompt runs only the first), a\nline whose quoting GAIA can't split the way the shell would, a line its checks\ndon't cover that also deletes or discards work (`git push --force`, `git reset\n--hard`, `git clean`, `rm` outside the project), a granted CLI's actions that\nend someone else's work (`gh issue close`, `gh pr merge`), and folders no\napproval can open (credential folders, the system temp folder, a whole drive or\nyour home folder), and reading credential files (`.env`, private keys, `.npmrc`).\nThe agent says what it would have run, so you can run it yourself. Under full\naccess none of these is refused: the shell runs any command.",
+        "The prompt shows the exact line. When GAIA can't check what the command does, a\nline under it says so. The agent also can't wait on a command that is asked about\nevery time, since a wait runs it over and over.\n\n```\n WRITE  Run this command?\n git push\n in ~/work/proj\n Sends your commits to the remote repository.\n y once · n/esc deny\n```\n\nA few stay refused with no prompt: a PowerShell `-EncodedCommand` or a line\nwith invisible characters or a carriage return (the prompt couldn't show what runs),\na command of several lines on Windows (the command prompt runs only the first), a\nline whose quoting GAIA can't split the way the shell would, a line its checks\ndon't cover that also deletes or discards work (`git push --force`, `git reset\n--hard`, `git clean`, `rm` outside the project), a granted CLI's actions that\nend someone else's work (`gh issue close`, `gh pr merge`), and folders no\napproval can open (credential folders, the system temp folder, a whole drive or\nyour home folder), and reading credential files (`.env`, private keys, `.npmrc`).\nThe agent says what it would have run, so you can run it yourself. Under full\naccess none of these is refused: the shell runs any command.",
     ),
     (
         "tui",
@@ -2128,7 +2128,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › The boot sequence › When the agent asks first › Permission modes",
-        "Commands GAIA's checks don't cover — printing a credential (`gh auth token`), a\n`git` option that hides a script — ask once in `ask`, `accept edits` and\n`workspace`, showing the exact line, and no `a` answer covers them. An encoded PowerShell command, or\none that deletes or discards work on such a line, stays refused. Full access\nlifts all of this: the shell runs any command, asks nothing and refuses\nnothing. See Full access.",
+        "Commands that are asked about every time, such as\n`gh auth token`, `git push` or a `git` option that hides a script, still ask in\n`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer\ncovers them. An encoded PowerShell command, or\none that deletes or discards work on such a line, stays refused. Full access\nlifts all of this: the shell runs any command, asks nothing and refuses\nnothing. See Full access.",
     ),
     (
         "tui",
@@ -2158,7 +2158,7 @@ SECTIONS = (
     (
         "tui",
         "Terminal UI › When GAIA asks permission",
-        "**y** runs it once, **a** then **Enter** runs it and stops asking about that\nkind of call for the session, **n** or **esc** denies. Typing a message while the\nprompt is up never answers it — see\nWhen the agent asks first. Denying is a normal outcome, not an\nerror — the agent is told you said no to that one action, doesn't do the same\nthing through another tool, and carries on with the task by other means. A no\ncovers the command on what it named (`pip install pandas`, not every `pip\ninstall`), and a declined script's own new output files can still be produced\nanother way. The exact call you denied isn't asked about again in that chat,\neven one that changes nothing such as `echo`, until you ask for it again or\n`/clear` the conversation. When nobody can answer — a\nscheduled or background run, or a prompt that expires — the command doesn't run.\nA command GAIA's own checks don't cover offers no `a`: it shows the exact line\nand a risk line, and runs once if you say yes (see\nWhen the agent asks first).\n\nThe prompt names the tool *and its arguments*, because the argument is usually\nthe part that matters. An \"always allow\" answer, where offered, is scoped to\nthat specific call — approving `gh issue list` once does not hand over your\nshell for the session.\n\n`--full-access` runs every tool without asking, and the shell and Python\ntools run whatever the agent gives them. The TUI shows a\npersistent warning the whole time it is on. `/full-access off` turns it off\nmid-session.",
+        "**y** runs it once, **a** then **Enter** runs it and stops asking about that\nkind of call for the session, **n** or **esc** denies. Typing a message while the\nprompt is up never answers it — see\nWhen the agent asks first. Denying is a normal outcome, not an\nerror — the agent is told you said no to that one action, doesn't do the same\nthing through another tool, and carries on with the task by other means. A no\ncovers the command on what it named (`pip install pandas`, not every `pip\ninstall`), and a declined script's own new output files can still be produced\nanother way. The exact call you denied isn't asked about again in that chat,\neven one that changes nothing such as `echo`, until you ask for it again or\n`/clear` the conversation. When nobody can answer — a\nscheduled or background run, or a prompt that expires — the command doesn't run.\nSome commands, such as `gh auth token` and `git push`, offer no `a`: the prompt\nshows the exact line, which runs once if you say yes (see\nWhen the agent asks first).\n\nThe prompt names the tool *and its arguments*, because the argument is usually\nthe part that matters. An \"always allow\" answer, where offered, is scoped to\nthat specific call — approving `gh issue list` once does not hand over your\nshell for the session.\n\n`--full-access` runs every tool without asking, and the shell and Python\ntools run whatever the agent gives them. The TUI shows a\npersistent warning the whole time it is on. `/full-access off` turns it off\nmid-session.",
     ),
     (
         "tui",

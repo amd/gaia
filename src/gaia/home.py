@@ -55,6 +55,20 @@ def default_gaia_home(user_home: Optional[Path] = None) -> Path:
     return (Path.home() if user_home is None else user_home) / ".gaia"
 
 
+def tui_home() -> Path:
+    """The TUI's folder: ``control.json`` and chat ``history/``.
+
+    The TUI's own rule (``Dir`` in ``tui/internal/control/paths.go``):
+    ``GAIA_TUI_HOME`` as given, else ``~/.gaia/tui``. ``GAIA_HOME`` does not
+    move it.
+
+    Raises:
+        RuntimeError: When no home directory can be found.
+    """
+    override = os.environ.get("GAIA_TUI_HOME")
+    return Path(override) if override else default_gaia_home() / "tui"
+
+
 def devices_dir(home: Optional[Path] = None) -> Path:
     """The owner-only folder for paired devices: the listener's key, its
     certificate and the device table, under *home* (default: :func:`gaia_home`).

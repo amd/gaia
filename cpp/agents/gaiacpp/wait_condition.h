@@ -33,4 +33,7 @@ ToolInfo waitForConditionTool(const ToolInfo& shell, std::function<bool()> cance
 /// from `working_directory` when one is given, not from the shell's folder.
 std::string waitCommandAsRun(const json& args);
 
+/// Why this wait can't be polled: its command is approved one run at a time. "" when it can.
+std::string onceOnlyWaitRefusal(const json& args);
+
 }  // namespace gaia

@@ -467,7 +467,7 @@ def _prune_old_transcripts() -> None:
     from gaia.config import GaiaConfigError
 
     try:
-        chat_retention.prune_transcripts(chat_retention.retention_days())
+        chat_retention.prune_history(chat_retention.retention_days())
     except (chat_retention.RetentionError, GaiaConfigError, OSError) as e:
         # Old transcripts staying a little longer must not stop the chat.
         log.error("Chat retention: %s", e)

@@ -276,6 +276,7 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
 
 StdioServer::~StdioServer() {
     agent_.setSkillFullAccess({});
+    agent_.setFullAccessCheck({});
     if (options_.questions) agent_.toolRegistry().removeTool("request_user_input");
     agent_.toolRegistry().setSandboxExecutor({});
     if (reader_.joinable()) reader_.join();
@@ -1179,6 +1180,10 @@ int StdioServer::run() {
         };
         agent_.setFileCards(std::move(cards));
         agent_.setSkillFullAccess([this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return fullAccess_;
+        });
+        agent_.setFullAccessCheck([this] {
             std::lock_guard<std::mutex> lock(mutex_);
             return fullAccess_;
         });

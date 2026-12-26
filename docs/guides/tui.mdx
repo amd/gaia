@@ -958,14 +958,24 @@ reopens another one. If you deny it, the agent is told that this one command is 
 it must not run it through another tool or script, and it carries on with the
 rest of the task by other means and says what it could not do.
 
-A command GAIA's own checks don't cover — `git push`, `git fetch`, Python passed
-with `-c`, a PowerShell command it can't read, a line with `$(…)`, a path outside
-the project — is asked about too, with three differences. The prompt shows the
-exact line the shell will run, unshortened, and the full folder it runs in. A
-risk line says what it can do: "Sends your commits to the remote repository.",
-"Reads or changes files outside this project: …", or "Can run any code with your
-permissions — GAIA can't inspect this command." And only `y` and `n` are offered:
-approving runs that exact line once, and the next one asks again.
+Some commands are asked about every time: only `y` and `n` are offered, and
+approving runs that exact line once. Which ones depends on the
+[agent program](#which-agent-program-answers):
+
+- **Fast and light (`gaiacpp`):** one that prints or changes a sign-in
+  (`gh auth token`, `git credential`), hides a script (Python passed with `-c`,
+  PowerShell passed as text, `$(…)`, `gh alias`, `git -c`, or a `git config`
+  setting that runs a program), writes with `gh api`, runs `git push`, or ends
+  something on GitHub (`gh pr merge`, `gh issue close`; refused while the
+  `github-triage` skill is loaded). Routine commands such as
+  `git fetch`, `git pull` and `gh pr checkout` keep `a`.
+- **Full-featured (`gaiapy`):** all of those, except that it refuses the ones that
+  end something on GitHub, and any other command its checks don't cover: `git fetch`,
+  a line with `>`, a path outside the project.
+
+The prompt shows the exact line. When GAIA can't check what the command does, a
+line under it says so. The agent also can't wait on a command that is asked about
+every time, since a wait runs it over and over.
 
 ```
  WRITE  Run this command?
@@ -1030,9 +1040,10 @@ reaches it in a session, GAIA explains what it does and stays in `ask`; type
 straight to it. Turning it off is never gated. While it is on, a banner says so
 on every frame.
 
-Commands GAIA's checks don't cover — printing a credential (`gh auth token`), a
-`git` option that hides a script — ask once in `ask`, `accept edits` and
-`workspace`, showing the exact line, and no `a` answer covers them. An encoded PowerShell command, or
+Commands that are [asked about every time](#when-the-agent-asks-first), such as
+`gh auth token`, `git push` or a `git` option that hides a script, still ask in
+`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer
+covers them. An encoded PowerShell command, or
 one that deletes or discards work on such a line, stays refused. Full access
 lifts all of this: the shell runs any command, asks nothing and refuses
 nothing. See [Full access](/reference/cli#full-access).
@@ -1178,8 +1189,8 @@ another way. The exact call you denied isn't asked about again in that chat,
 even one that changes nothing such as `echo`, until you ask for it again or
 `/clear` the conversation. When nobody can answer — a
 scheduled or background run, or a prompt that expires — the command doesn't run.
-A command GAIA's own checks don't cover offers no `a`: it shows the exact line
-and a risk line, and runs once if you say yes (see
+Some commands, such as `gh auth token` and `git push`, offer no `a`: the prompt
+shows the exact line, which runs once if you say yes (see
 [When the agent asks first](#when-the-agent-asks-first)).
 
 The prompt names the tool *and its arguments*, because the argument is usually

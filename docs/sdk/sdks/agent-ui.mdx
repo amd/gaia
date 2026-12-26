@@ -1235,8 +1235,8 @@ Deleting a chat deletes its copies.
     Set `days` (0–3650), then delete what is already past it:
     `{"days": 30, "deleted": 4}`. Pinned chats and a chat with a turn running are
     kept; each chat goes as `DELETE /api/sessions/{id}` would remove it, and the
-    TUI's and messaging adapters' transcripts follow. **422** for a value out of
-    range; **500** when the setting was saved but something could not be deleted.
+    TUI's and messaging adapters' transcripts and the sessions `gaiacpp` saves
+    follow. **422** for a value out of range; **500** when the setting was saved but something could not be deleted.
   </Accordion>
 
   <Accordion title="GET /api/settings/undo">
@@ -2369,7 +2369,7 @@ one else's:
 
     **Response:** `{"default_mode", "sessions": [{"session_id", "mode", "grants": [{"key", "label"}]}], "saved": [{"key", "label", "at"}]}`
     — `default_mode` is the mode a new chat starts in: `full_access` when it is
-    set in `~/.gaia/config.json`, else `auto` when `auto_mode` is, otherwise `ask`.
+    set in `~/.gaia/config.json`, else `ask` when `ask_mode` is, otherwise `auto`.
     `saved` lists the grants kept for every chat, oldest first (`at` in seconds
     since the epoch). A damaged
     `always_allow.json` is moved aside and reported as a **500** once; until
@@ -2384,7 +2384,7 @@ one else's:
   </Accordion>
 
   <Accordion title="PUT /api/chat/permissions">
-    Set the mode new chats start in. Writes `full_access` and `auto_mode` (true
+    Set the mode new chats start in. Writes `full_access` and `ask_mode` (true
     or false) to `~/.gaia/config.json` and keeps every other key. `full_access`
     is the key the TUI's `/full-access always` writes; the TUI has no Auto and
     starts in `ask`. Chats already open keep their mode.

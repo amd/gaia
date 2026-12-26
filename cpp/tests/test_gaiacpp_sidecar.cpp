@@ -2592,6 +2592,22 @@ TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
     EXPECT_FALSE(fs::exists(hook));
 }
 
+// Denied, so no gh runs here.
+TEST_F(GaiacppSidecar, ACredentialCommandsCardOffersNoAlways) {
+    for (const char* command : {"gh auth token", "env X=1 gh auth token", "git push origin main"}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("Not run."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const char* run : {"run-once1", "run-once2", "run-once3"}) {
+        auto card = runTurn(*this, port_, run, "chat-once", json::array({work_.string()}), "deny");
+        ASSERT_TRUE(card) << run;
+        EXPECT_NE((*card)["prompt_context"].value("risk_note", ""), "") << card->dump();
+        EXPECT_FALSE(card->contains("always_scope")) << card->dump();
+        EXPECT_FALSE(card->contains("always_label")) << card->dump();
+    }
+}
+
 #ifndef _WIN32
 // The desktop card for "mkdir a && rm -rf b" must not offer "Always allow Run `mkdir b`".
 TEST_F(GaiacppSidecar, ALineOfSeveralCommandsIsNotOfferedAlways) {

@@ -607,26 +607,99 @@ def test_a_record_from_before_the_clock_field_gets_one_on_its_first_run():
     assert store.load()[0].clock == "08:00:00"
 
 
-def test_a_bad_clock_stops_only_its_own_automation():
+@pytest.mark.parametrize("bad", ["8:00", 8, 0, True, None, ["08:00:00"]])
+def test_a_bad_clock_stops_only_its_own_automation(bad):
     _add(name="Broken", every="1d", at="08:00", prompt="News")
     _add(name="Fine", every="1d", at="08:00", prompt="Weather")
-    store.update("Broken", clock="8:00")
+    store.update("Broken", clock=bad)
     sink = Sink()
     due = store.load()[0].next_at + 1
     runner.run_due(sink, due)
     assert len(sink.turns) == 1 and "Weather" in sink.turns[0]["prompt"]
     (said,) = sink.posts
-    for part in ("**Broken**", "'8:00'", "automations.json", "automation edit"):
+    for part in ("**Broken**", repr(bad), "automations.json", "automation edit"):
         assert part in said
     broken = store.find(store.load(), "Broken")
-    assert broken.paused and broken.clock == "8:00", "paused, never rewritten"
+    assert broken.paused and broken.clock == bad, "paused, never rewritten"
     runner.run_due(sink, due + 86400)
     assert [p for p in sink.posts if "Broken" in p] == [said], "said once"
     out = []
     assert cli.run_edit(ref="Broken", days="mon-fri", emit=out.append) == 2
-    assert "'8:00'" in out[-1]
+    assert repr(bad) in out[-1]
     assert cli.run_edit(ref="Broken", at="08:00", emit=out.append) == 0
     assert store.find(store.load(), "Broken").clock == "08:00:00"
+
+
+@pytest.mark.parametrize(
+    "field,bad",
+    [
+        ("every_seconds", "1d"),
+        ("every_seconds", 10**15),
+        ("every_seconds", True),
+        ("every_seconds", False),
+        ("next_at", "08:00"),
+        ("next_at", None),
+        ("next_at", True),
+        ("quiet", 8),
+        ("days", ["mon"]),
+        ("runs", "x"),
+        ("runs", True),
+    ],
+)
+def test_a_field_of_the_wrong_type_stops_only_its_own_automation(field, bad):
+    _add(name="Broken", every="1d", at="08:00", prompt="News")
+    _add(name="Fine", every="1d", at="08:00", prompt="Weather")
+    due = store.load()[0].next_at + 1
+    store.update("Broken", **{field: bad})
+    sink = Sink()
+    runner.run_due(sink, due)
+    assert len(sink.turns) == 1 and "Weather" in sink.turns[0]["prompt"]
+    (said,) = sink.posts
+    for part in ("**Broken**", repr(field), repr(bad), "automations.json", "resume"):
+        assert part in said
+    assert "try again" not in said
+    broken = store.find(store.load(), "Broken")
+    assert broken.paused and getattr(broken, field) == bad, "paused, never rewritten"
+    out = []
+    cli.run_list(emit=out.append)
+    row, fine = json.loads(out[-1])
+    assert field in row["status"] and fine["status"] == "active"
+
+
+def test_a_one_time_reminder_fires_whatever_its_days_and_quiet_hours_hold():
+    _add(name="Stretch", at="10m", say="Stand up")
+    store.update("Stretch", days=["mon"], quiet=8)
+    sink = Sink()
+    runner.run_due(sink, store.load()[0].next_at + 1)
+    assert sink.posts == ["⏰ **Stand up**"] and store.load() == []
+
+
+def test_an_interval_saved_as_a_decimal_still_runs():
+    _add(name="Digest", every="1d", at="08:00", prompt="News")
+    due = store.load()[0].next_at
+    store.update("Digest", every_seconds=86400.0)
+    sink = Sink()
+    runner.run_due(sink, due + 1)
+    assert len(sink.turns) == 1 and not sink.posts
+    assert store.load()[0].next_at > due
+
+
+def test_an_edit_replaces_a_field_of_the_wrong_type():
+    _add(name="Broken", every="1d", at="08:00", prompt="News")
+    out = []
+    for field, bad, fix in (
+        ("every_seconds", "1d", {"every": "1d"}),
+        ("next_at", "08:00", {"at": "08:00"}),
+        ("days", ["mon"], {"days": "mon"}),
+        ("quiet", 8, {"quiet": "22:00-07:00"}),
+    ):
+        store.update("Broken", **{field: bad})
+        if field != "quiet":
+            other = {"at": "09:00"} if field != "next_at" else {"days": "mon-fri"}
+            assert cli.run_edit(ref="Broken", emit=out.append, **other) == 2
+            assert repr(field) in out[-1]
+        assert cli.run_edit(ref="Broken", emit=out.append, **fix) == 0, out[-1]
+        store.check_schedule(store.load()[0])
 
 
 def test_an_edit_while_a_check_runs_keeps_the_new_baseline():
