@@ -5,8 +5,10 @@ import { useEffect, useId, useState, type ReactNode } from 'react';
 import { AlertTriangle, FileText, Image, MessageSquare, Palette, Sparkles } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
+import { ExperimentalBackendsSwitch } from '../ExperimentalBackendsSwitch';
 import { ExperimentalWarning } from '../ExperimentalTag';
 import { SupportTag } from '../SupportTag';
+import { BackendChoice } from './BackendChoice';
 import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
@@ -25,6 +27,20 @@ interface RadioRowProps {
     children?: ReactNode;
 }
 
+function ModelTags({ entry, recommended }: Pick<RadioRowProps, 'entry' | 'recommended'>) {
+    const t = useT();
+    return (
+        <>
+            {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
+            <SupportTag
+                support={recommended && entry.support === 'verified' ? null : entry.support}
+                experimental={!!entry.experimental}
+                backendUntested={!!entry.backend_untested}
+            />
+        </>
+    );
+}
+
 function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPick, children }: RadioRowProps) {
     const t = useT();
     return (
@@ -35,8 +51,7 @@ function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPi
                     <span className="mc-name-line">
                         <span className="mc-name" title={e.id}><bdi>{e.name}</bdi></span>
                         <span className="mc-chips">
-                            {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
-                            <SupportTag support={e.support} experimental={!!e.experimental} backendUntested={!!e.backend_untested} />
+                            <ModelTags entry={e} recommended={recommended} />
                             {isNpu(e) && <bdi className="mc-chip is-npu">{t('setup.models.npu')}</bdi>}
                         </span>
                     </span>
@@ -116,6 +131,8 @@ interface Props {
     plan: SetupPlan;
     selection: Selection;
     onSelection: (selection: Selection) => void;
+    onRecheck: () => void;
+    gpuOption?: ReactNode;
     disabled?: boolean;
 }
 
@@ -123,13 +140,12 @@ interface Props {
  * Models by the job they do. Each job depends on the chat model, so picking one
  * updates the others here rather than leaving the user to work the links out.
  */
-export function JobModels({ plan, selection, onSelection, disabled }: Props) {
+export function JobModels({ plan, selection, onSelection, onRecheck, gpuOption, disabled }: Props) {
     const t = useT();
     const groupId = useId();
     const catalog = catalogOf(plan);
     const [showVision, setShowVision] = useState(false);
     const chat = catalog.find((e) => e.id === selection.defaultChat);
-    // Only the models for where the chat model runs, as chosen in Run on above.
     const onNpu = !!chat && isNpu(chat);
     const chatRows = catalog.filter((e) => e.chat_choice && !isEmbedding(e) && (e.gaia_model || e.downloaded) && isNpu(e) === onNpu
         && (e.setup_offer || e.id === selection.defaultChat));
@@ -137,6 +153,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const untested = chatRows.filter((e) => e.support !== 'verified');
     const visionPick = resolveVision(catalog, selection);
     const builtIn = !!chat?.reads_images;
+    const useChatOrSkip = builtIn ? visionPick === chat?.id : visionPick === null;
     // The one GAIA would pick, whatever the user picks.
     const visionAdvice = builtIn ? null : resolveVision(catalog, { ...selection, vision: null });
     const visionRows = catalog
@@ -169,7 +186,6 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
         <div className="mc">
             <section className="mc-job" aria-labelledby={`${groupId}-chat`}>
                 <h3 className="mc-job-title" id={`${groupId}-chat`}><MessageSquare size={18} className="duo" data-hue="sky" aria-hidden="true" /> {t('setup.job.chat')}</h3>
-                <p className="setup-hint">{t('setup.job.verifiedNote')}</p>
                 <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-chat`}>
                     {verified.map((e) => (
                         <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={e} checked={e.id === selection.defaultChat} recommended={e.id === plan.recommended_model} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
@@ -187,7 +203,13 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                     </details>
                 )}
                 {untestedPicked && <p className="mc-warn" role="note"><AlertTriangle size={13} aria-hidden="true" /> {t('setup.job.untestedPicked')}</p>}
+                {plan.lemonade.reachable && (
+                    <ExperimentalBackendsSwitch enabled={!!plan.experimental_backends} onChanged={onRecheck} disabled={disabled} />
+                )}
             </section>
+
+            <BackendChoice plan={plan} selection={selection} onSelection={onSelection} disabled={disabled} onRecheck={onRecheck} />
+            {gpuOption}
 
             <section className="mc-job" aria-labelledby={`${groupId}-vision`}>
                 <h3 className="mc-job-title" id={`${groupId}-vision`}><Image size={18} className="duo" data-hue="rose" aria-hidden="true" /> {t('setup.job.vision')}</h3>
@@ -210,13 +232,13 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                         {visionRows.map((e) => (
                             <RadioRow key={e.id} name={`${groupId}-vision-model`} entry={e} checked={visionPick === e.id} recommended={e.id === visionAdvice && e.support === 'verified'} disabled={disabled} remote={remote} onPick={() => chooseVision(e.id)} />
                         ))}
-                        <li className={`mc-row${visionPick === null ? ' is-ticked' : ''}`}>
+                        <li className={`mc-row${useChatOrSkip ? ' is-ticked' : ''}`}>
                             <label className="mc-row-main">
                                 <input
                                     type="radio"
                                     className="mc-radio"
                                     name={`${groupId}-vision-model`}
-                                    checked={builtIn ? visionPick === chat?.id : visionPick === null}
+                                    checked={useChatOrSkip}
                                     disabled={disabled}
                                     onChange={() => chooseVision(builtIn ? null : VISION_NONE)}
                                 />
@@ -241,7 +263,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                             checked={selection.ticked.has(embedder.id)}
                             disabled={disabled}
                             warning={selection.ticked.has(embedder.id) ? null : t('setup.job.documentsOff')}
-                            chips={<><span className="mc-pill">{t('setup.models.recommended')}</span><SupportTag support={embedder.support} experimental={!!embedder.experimental} /></>}
+                            chips={<ModelTags entry={embedder} recommended />}
                             onChange={(on) => set(embedder.id, on)}
                         />
                     </ul>
