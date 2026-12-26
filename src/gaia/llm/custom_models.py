@@ -340,7 +340,14 @@ def supported_architectures(tag: str) -> frozenset:
             ) from e
     url = LLAMA_ARCH_SOURCE.format(tag=tag)
     try:
+        # GitHub's raw file service can briefly return a gateway error.
+        # Retry only the idempotent lookup, never a model installation.
         resp = _http_get(url)
+        for delay in (1, 2):
+            if resp.status_code not in (502, 503, 504):
+                break
+            time.sleep(delay)
+            resp = _http_get(url)
     except requests.RequestException as e:
         raise CustomModelError(
             f"Could not fetch llama.cpp {tag}'s architecture list from GitHub "
