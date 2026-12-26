@@ -39,7 +39,7 @@ SCRIPTS = {
 def _payload(tmp_path: Path, record: dict | None) -> Path:
     payload = tmp_path / "payload"
     (payload / "core" / "_internal").mkdir(parents=True)
-    for name in ("gaia-cli", "core/gaia"):
+    for name in ("gaia-cli", "gaiacpp", "core/gaia"):
         (payload / name).write_bytes(b"#!/bin/sh\n")
     (payload / "gaia-agent").write_bytes(AGENT)
     (payload / "LICENSE.md").write_text("MIT\n", encoding="utf-8")
@@ -76,6 +76,17 @@ def _build(script: str, payload: Path, tmp_path: Path):
 
 def _toolchain_reached(result) -> bool:
     return "'fpm' not found" in result.stderr or "'pkgbuild' not found" in result.stderr
+
+
+@posix_bash
+@pytest.mark.parametrize("script", SCRIPTS)
+def test_a_wrapper_without_the_required_native_engine_cannot_ship(script, tmp_path):
+    payload = _payload(tmp_path, None)
+    (payload / "gaiacpp").unlink()
+    result = _build(script, payload, tmp_path)
+    assert result.returncode == 1
+    assert "payload is missing 'gaiacpp'" in result.stderr
+    assert not _toolchain_reached(result)
 
 
 @posix_bash

@@ -1,0 +1,112 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Finding the gaiacpp binary the way the GAIA apps find it."""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections import deque
+from pathlib import Path
+from typing import Deque, Dict, List, Optional, Sequence, Tuple, Union
+
+from gaia.gaiacpp_client.errors import GaiacppError, GaiacppNotFoundError
+
+PathLike = Union[str, os.PathLike[str]]
+
+#: How much of gaiacpp's stderr is kept for an error message.
+STDERR_TAIL_LINES = 40
+
+
+def find_gaiacpp(binary: Optional[PathLike] = None) -> Path:
+    """The gaiacpp to run.
+
+    *binary* names one outright. Otherwise the search is GAIA's own:
+    ``GAIA_GAIACPP_PATH``, then the copy GAIA downloaded (checked against its
+    download record), then beside a packaged ``gaia``.
+
+    Raises:
+        GaiacppNotFoundError: none was found, or the one found fails its checksum.
+    """
+    if binary is not None:
+        path = Path(binary)
+        if not path.is_file():
+            raise GaiacppNotFoundError(
+                f"{path} is not a file. Pass the path of a gaiacpp binary, or "
+                "leave it out to use the one GAIA installed."
+            )
+        return path.resolve()
+
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
+
+    try:
+        found = fetch.verified_native_flagship()
+    except IntegrityError as e:
+        raise GaiacppNotFoundError(str(e)) from e
+    if found is None:
+        looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
+        raise GaiacppNotFoundError(
+            f"gaiacpp, the GAIA agent, isn't installed (looked in {looked}). "
+            "Install GAIA from https://amd-gaia.ai, or point "
+            f"{fetch.NATIVE_FLAGSHIP_PATH_ENV} at a gaiacpp build of your own "
+            "(docs: https://amd-gaia.ai/docs/cpp/setup)."
+        )
+    return found
+
+
+def native_command(
+    argv: Sequence[str], env: Optional[Dict[str, str]]
+) -> Tuple[List[str], Dict[str, str]]:
+    """Prepare launch settings and report any failures through the SDK."""
+    from gaia.daemon.sidecars.native_launch import prepare_launch
+
+    try:
+        return prepare_launch(argv, env)
+    except ValueError as exc:
+        raise GaiacppError(str(exc)) from exc
+
+
+def own_group_kwargs() -> dict:
+    """Popen kwargs for a gaiacpp that can be stopped with everything it started.
+
+    POSIX: its own session, which ``kill_tree`` signals as a group. Windows: no
+    console window; ``kill_tree`` follows the process tree there.
+    """
+    if sys.platform != "win32":
+        return {"start_new_session": True}
+    from gaia.utils.terminal import windows_hidden_popen_kwargs
+
+    return windows_hidden_popen_kwargs()
+
+
+def common_argv(
+    model: Optional[str],
+    base_url: Optional[str],
+    cwd: Optional[PathLike],
+    args: Sequence[str],
+) -> List[str]:
+    """The switches both ways of running gaiacpp share."""
+    argv: List[str] = []
+    if model:
+        argv += ["--model", model]
+    if base_url:
+        argv += ["--base-url", base_url]
+    if cwd is not None:
+        argv += ["--cwd", os.fspath(cwd)]
+    argv += [str(a) for a in args]
+    return argv
+
+
+class StderrTail:
+    """The last lines gaiacpp wrote to stderr, drained so the pipe never fills."""
+
+    def __init__(self) -> None:
+        self._lines: Deque[str] = deque(maxlen=STDERR_TAIL_LINES)
+
+    def drain(self, stream) -> None:
+        for raw in iter(stream.readline, b""):
+            self._lines.append(raw.decode("utf-8", errors="replace").rstrip())
+
+    def text(self) -> str:
+        return "\n".join(self._lines)

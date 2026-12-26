@@ -119,7 +119,7 @@ class TestConsumesMcpServers:
         # the registration hardcodes the flag. Guard it against the class-level
         # source of truth drifting apart.
         pytest.importorskip("gaiapy")
-        from gaiapy.chat_agent import ChatAgent
+        from gaia_reference.chat_agent import ChatAgent
 
         registry = AgentRegistry()
         registry.discover()

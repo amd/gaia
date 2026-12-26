@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Guards the amd-gaia dependency floor against ChatAgent's real core needs.
 
-ChatAgent (``gaiapy.chat_agent``, moved here from gaia-agent-chat in #6099)
+ChatAgent (``gaia_reference.chat_agent``, moved here from gaia-agent-chat in #6099)
 imports ``get_embedding_model_for_device`` from
 ``gaia.agents.registry`` at module load; that symbol first shipped in core
 v0.22.0. With a lower floor a fresh resolver may legally select an older
@@ -54,7 +54,7 @@ def _floor_tuple(version: str) -> tuple[int, ...]:
 
 def test_agent_module_imports_and_registry_symbol_exists():
     """The exact import chain that crashed fresh installs in #2112."""
-    import gaiapy.chat_agent  # noqa: F401
+    import gaia_reference.chat_agent  # noqa: F401
 
     from gaia.agents.registry import get_embedding_model_for_device
 
@@ -64,7 +64,7 @@ def test_agent_module_imports_and_registry_symbol_exists():
 def test_agent_module_imports_and_gaia_home_symbol_exists():
     """#4381: the agent imports gaia.config.gaia_home at module load; a
     core released before that symbol (e.g. 0.24.1) dies here."""
-    import gaiapy.chat_agent  # noqa: F401
+    import gaia_reference.chat_agent  # noqa: F401
 
     from gaia.config import gaia_home
 
@@ -258,3 +258,34 @@ def test_manifest_floors_match_pyproject():
         f"({pyproject_floor.group(1)}) vs gaia-agent.yaml min_gaia_version "
         f"({min_gaia.group(1)}) / python dependency ({dep.group(1)})"
     )
+
+
+def _check_native_client_floor(root: Path, core: tuple[int, ...]):
+    import yaml
+
+    manifest = yaml.safe_load((root / "gaia-agent.yaml").read_text(encoding="utf-8"))
+    project = (root / "pyproject.toml").read_text(encoding="utf-8")
+    version = manifest["min_gaia_version"]
+    dependency = f"amd-gaia>={version}"
+    assert dependency in manifest["python"]["dependencies"]
+    assert f'"{dependency}"' in project
+    floor = _floor_tuple(version)
+    assert floor <= core, "The wrapper cannot require an unreleased core"
+    # The public 0.28.2 core lacks the native SDK, even if a local build has it.
+    assert floor >= (0, 28, 3), "Raise the floor for gaia.gaiacpp_client"
+
+
+def test_native_wrapper_requires_a_compatible_release():
+    _check_native_client_floor(FLAGSHIP_ROOT, _core_release())
+
+
+def test_native_wrapper_rejects_a_stale_floor_at_release(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(
+        'dependencies = ["amd-gaia>=0.28.2"]', encoding="utf-8"
+    )
+    (tmp_path / "gaia-agent.yaml").write_text(
+        'min_gaia_version: "0.28.2"\npython:\n  dependencies: ["amd-gaia>=0.28.2"]\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(AssertionError, match="gaia.gaiacpp_client"):
+        _check_native_client_floor(tmp_path, (0, 28, 3))

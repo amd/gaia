@@ -283,20 +283,14 @@ class TestInitCommand(unittest.TestCase):
         cmd._print_step(4, 5, "Installing [rag] dependencies")
         self.assertIn("[rag]", buf.getvalue())
 
-    def test_hub_agent_bootstrap_installs_with_trust(self):
-        """`gaia init` installs its curated profile agent WITH the trust opt-in.
-
-        Every non-verified agent now needs an explicit trust acknowledgement to
-        install. The curated first-run profile agent is a hardcoded INIT_PROFILES
-        id (trusted by GAIA's own curation), so the bootstrap must pass the flag
-        — otherwise `gaia init` hard-fails for exactly the new users it targets.
-        """
+    def test_compatibility_launcher_refresh_installs_with_trust(self):
+        """Updating an existing optional launcher verifies the curated Hub entry."""
         from gaia.hub import catalog as hub_catalog
         from gaia.hub import installer as hub_installer
         from gaia.installer.init_command import INIT_PROFILES, InitCommand
 
-        agent_id = INIT_PROFILES["chat"]["agent"]
-        cmd = InitCommand(profile="chat", yes=True)
+        agent_id = INIT_PROFILES["gaia"]["agent"]
+        cmd = InitCommand(profile="gaia", yes=True)
 
         index = MagicMock()
         index.agents = [{"id": agent_id}]
@@ -307,7 +301,7 @@ class TestInitCommand(unittest.TestCase):
             patch.object(hub_installer, "install") as mock_install,
         ):
             mock_install.return_value = MagicMock(path="not-a-real-path")
-            cmd._ensure_hub_agent_installed()
+            cmd._ensure_hub_agent_package()
 
         mock_install.assert_called_once()
         self.assertEqual(mock_install.call_args.args[0], agent_id)
@@ -1117,97 +1111,36 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.addCleanup(path_dir.cleanup)
         self.path_dir = Path(path_dir.name)
         os.environ["PATH"] = path_dir.name
+        os.environ.pop("GAIA_GAIACPP_PATH", None)
+        checkout = patch(
+            "gaia.daemon.sidecars.fetch.checkout_native_flagships", return_value=[]
+        )
+        checkout.start()
+        self.addCleanup(checkout.stop)
         self._install_flagship()
-        # The hub, as `gaia init` reads it: a build for this machine unless a
-        # test serves a different one.
-        self.hub_manifest = self._flagship_manifest(
-            ("win32-x64", "linux-x64", "darwin-arm64")
-        )
-        self.hub_fetches = []
         self.host_key = "win32-x64"
-        from gaia.hub import catalog as hub_catalog
-
-        self.real_fetch_bytes = hub_catalog.fetch_bytes
-        hub = patch("gaia.hub.catalog.fetch_bytes", side_effect=self._serve_hub)
-        hub.start()
-        self.addCleanup(hub.stop)
-        for target in (
-            "gaia.hub.installer.current_platform_key",
-            "gaia.hub.compatibility.current_platform_key",
-        ):
-            host = patch(target, side_effect=lambda *a: self.host_key)
-            host.start()
-            self.addCleanup(host.stop)
-
-    @staticmethod
-    def _flagship_manifest(platform_keys):
-        names = {
-            "win32-x64": "gaia-agent-win32-x64.exe",
-            "linux-x64": "gaia-agent-linux-x64",
-            "darwin-arm64": "gaia-agent-darwin-arm64",
-        }
-        artifacts = [
-            {
-                "filename": names[k],
-                "path": f"agents/gaia/0.3.2/{names[k]}",
-                "size_bytes": 1,
-                "sha256": "ab" * 32,
-            }
-            for k in platform_keys
-        ]
-        return {
-            "id": "gaia",
-            "language": "python",
-            "security_tier": "verified",
-            "latest_version": "0.3.2",
-            "requirements": {"platforms": []},
-            "versions": {
-                "0.3.2": {
-                    "version": "0.3.2",
-                    "artifact": artifacts[0],
-                    "artifacts": artifacts,
-                }
-            },
-        }
-
-    def _serve_hub(self, url, *args, **kwargs):
-        import json
-
-        self.hub_fetches.append(url)
-        if url.startswith("file://"):
-            return self.real_fetch_bytes(url)
-        if isinstance(self.hub_manifest, bytes):
-            return self.hub_manifest
-        if self.hub_manifest is None:
-            from gaia.hub.catalog import CatalogError
-
-            raise CatalogError(f"could not reach {url}")
-        if url.endswith("/agents/gaia/manifest.json"):
-            return json.dumps(self.hub_manifest).encode("utf-8")
-        raise AssertionError(f"the check must download nothing else: {url}")
-
-    @staticmethod
-    def _install_flagship():
-        from gaia.hub import installer as hub_installer
-
-        install_dir = hub_installer.agent_install_dir("gaia")
-        install_dir.mkdir(parents=True, exist_ok=True)
-        hub_installer._write_sentinel(
-            "gaia",
-            "0.3.2",
-            "python",
-            "ab" * 32,
-            install_dir,
-            artifact_kind=hub_installer.ARTIFACT_KIND_BINARY,
-            executable="gaia-agent.exe",
+        host = patch(
+            "gaia.daemon.sidecars.platform.current_platform_key",
+            side_effect=lambda *a: self.host_key,
         )
-        return install_dir / hub_installer.SENTINEL_NAME
+        host.start()
+        self.addCleanup(host.stop)
+        # Checking setup should work offline, including on unsupported machines.
+        hub = patch(
+            "gaia.hub.catalog.fetch_bytes",
+            side_effect=AssertionError("setup queried the Hub"),
+        )
+        self.fetch_hub = hub.start()
+        self.addCleanup(hub.stop)
 
-    @staticmethod
-    def _remove_flagship():
-        from gaia.hub import installer as hub_installer
+    def _install_flagship(self):
+        return self._install_terminal_agent().parent / "gaiacpp.install.json"
 
-        hub_installer._sentinel_path("gaia").unlink()
+    def _remove_flagship(self):
+        binary = self._terminal_agent_path()
+        binary.unlink()
+        (binary.parent / "gaiacpp.install.json").unlink()
+        binary.parent.rmdir()
 
     def test_stopped_server_is_started_through_the_daemon_first(self):
         from gaia.installer.init_command import check_setup_status
@@ -1514,27 +1447,23 @@ class TestCheckSetupStatus(unittest.TestCase):
 
         self.assertEqual(status.reasons, [self.AGENT_MISSING])
 
-    def test_a_corrupt_sentinel_is_not_an_installed_agent(self):
-        sentinel = self._install_flagship()
-        sentinel.write_text("{not json", encoding="utf-8")
-
-        status, _ = self._check_with_models()
-
-        self.assertEqual(status.reasons, [self.AGENT_MISSING])
-
-    def test_a_sentinel_with_an_unsafe_executable_is_not_an_installed_agent(self):
+    def test_a_record_without_a_version_is_not_an_installed_agent(self):
         import json
 
-        sentinel = self._install_flagship()
-        data = json.loads(sentinel.read_text(encoding="utf-8"))
-        data["executable"] = "..\\..\\evil.exe"
-        sentinel.write_text(json.dumps(data), encoding="utf-8")
-
+        record = self._install_flagship()
+        data = json.loads(record.read_text(encoding="utf-8"))
+        del data["version"]
+        record.write_text(json.dumps(data), encoding="utf-8")
         status, _ = self._check_with_models()
-
         self.assertEqual(status.reasons, [self.AGENT_MISSING])
 
-    def test_sentinel_is_read_from_gaia_home_not_the_profile_home(self):
+    def test_a_wrapper_sentinel_cannot_supply_a_missing_engine(self):
+        self._remove_flagship()
+        with patch("gaia.hub.installer.read_sentinel", return_value=object()):
+            status, _ = self._check_with_models()
+        self.assertEqual(status.reasons, [self.AGENT_MISSING])
+
+    def test_engine_is_read_from_gaia_home_not_the_profile_home(self):
         """The check and `gaia init` resolve one agents dir, honouring GAIA_HOME."""
         import os
         import tempfile
@@ -1563,37 +1492,19 @@ class TestCheckSetupStatus(unittest.TestCase):
         status, _ = self._check_with_models()
 
         self.assertTrue(status.ready)
-        self.assertEqual(self.hub_fetches, [])
+        self.fetch_hub.assert_not_called()
 
     @staticmethod
     def _terminal_agent_path():
         from gaia.home import gaia_home
 
-        name = "gaia-agent.exe" if sys.platform == "win32" else "gaia-agent"
+        name = "gaiacpp.exe" if sys.platform == "win32" else "gaiacpp"
         return gaia_home() / "bin" / name
 
     def _install_terminal_agent(self, mode=0o755, record=True):
         """What install.sh / install.ps1 leave: the agent in GAIA's bin dir and
         its install record beside it, no sentinel."""
-        import hashlib
-        import json
-
-        path = self._terminal_agent_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"\x7fELF")
-        path.chmod(mode)
-        if record:
-            (path.parent / "gaia-agent.install.json").write_text(
-                json.dumps(
-                    {
-                        "id": "gaia",
-                        "version": "0.3.9",
-                        "sha256": hashlib.sha256(b"\x7fELF").hexdigest(),
-                    }
-                ),
-                encoding="utf-8",
-            )
-        return path
+        return self._write_agent(self._terminal_agent_path().parent, mode, record)
 
     def test_terminal_installer_agent_is_ready(self):
         """#6642: install.sh / install.ps1 put the agent in ~/.gaia/bin, not
@@ -1607,9 +1518,8 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertEqual(status.reasons, [])
         self.assertEqual(status.warnings, [])
 
-    def test_terminal_installer_agent_without_a_record_is_not_ready(self):
-        """#7187: the daemon cannot verify a copy with no install record, so the
-        check must not count it either."""
+    def test_an_unversioned_engine_without_a_record_is_not_ready(self):
+        """Without an install record the executable must answer --version."""
         self._remove_flagship()
         self._install_terminal_agent(record=False)
         status, _ = self._check_with_models()
@@ -1628,7 +1538,7 @@ class TestCheckSetupStatus(unittest.TestCase):
     def test_a_corrupt_terminal_install_record_is_not_ready(self):
         self._remove_flagship()
         path = self._install_terminal_agent()
-        (path.parent / "gaia-agent.install.json").write_text("{not json")
+        (path.parent / "gaiacpp.install.json").write_text("{not json")
         status, _ = self._check_with_models()
 
         self.assertEqual(status.reasons, [self.AGENT_MISSING])
@@ -1639,7 +1549,7 @@ class TestCheckSetupStatus(unittest.TestCase):
         status, _ = self._check_with_models()
 
         self.assertTrue(status.ready)
-        self.assertEqual(self.hub_fetches, [])
+        self.fetch_hub.assert_not_called()
 
     def test_terminal_installer_agent_still_needs_the_models(self):
         self._remove_flagship()
@@ -1651,17 +1561,17 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertNotIn(self.AGENT_MISSING, status.reasons)
 
     def _write_agent(self, directory, mode=0o755, record=True):
-        """A packaged gaia-agent and, as every package now ships, its install record."""
+        """A packaged gaiacpp and, as every package now ships, its install record."""
         import hashlib
         import json
 
-        name = "gaia-agent.exe" if sys.platform == "win32" else "gaia-agent"
+        name = "gaiacpp.exe" if sys.platform == "win32" else "gaiacpp"
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
         path.write_bytes(b"\x7fELF")
         path.chmod(mode)
         if record:
-            (directory / "gaia-agent.install.json").write_text(
+            (directory / "gaiacpp.install.json").write_text(
                 json.dumps(
                     {
                         "id": "gaia",
@@ -1685,7 +1595,7 @@ class TestCheckSetupStatus(unittest.TestCase):
 
     def test_agent_beside_the_frozen_gaia_is_ready(self):
         """The Windows setup's terminal component installs gaia.exe and
-        gaia-agent.exe side by side, with no sentinel and nothing in ~/.gaia/bin."""
+        gaiacpp.exe side by side, with no sentinel and nothing in ~/.gaia/bin."""
         import tempfile
 
         self._remove_flagship()
@@ -1698,10 +1608,10 @@ class TestCheckSetupStatus(unittest.TestCase):
 
         self.assertTrue(status.ready, status.reasons)
         self.assertFalse(status.agent_missing)
-        self.assertEqual(self.hub_fetches, [])
+        self.fetch_hub.assert_not_called()
 
-    def test_agent_beside_the_frozen_gaia_without_a_record_is_not_ready(self):
-        """#7849: the daemon refuses a packaged agent with no install record."""
+    def test_invalid_unrecorded_engine_beside_the_frozen_gaia_is_not_ready(self):
+        """An unrecorded packaged binary still needs a working version probe."""
         import tempfile
 
         self._remove_flagship()
@@ -1715,7 +1625,7 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertEqual(status.reasons, [self.AGENT_MISSING])
         self.assertTrue(status.agent_missing)
 
-    def test_agent_on_path_without_a_record_is_not_ready(self):
+    def test_unversioned_agent_on_path_without_a_record_is_not_ready(self):
         import tempfile
 
         self._remove_flagship()
@@ -1729,7 +1639,7 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertEqual(status.reasons, [self.AGENT_MISSING])
 
     def test_agent_on_path_is_ready(self):
-        """The .deb, .rpm and .pkg put gaia-agent in /usr/bin or /usr/local/bin
+        """The .deb, .rpm and .pkg put gaiacpp in /usr/bin or /usr/local/bin
         and the frozen gaia under lib/gaia, so only PATH finds the agent."""
         import tempfile
 
@@ -1744,8 +1654,25 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertTrue(status.ready, status.reasons)
         self.assertFalse(status.agent_missing)
 
+    def test_tampered_agent_on_path_cannot_bypass_the_record(self):
+        """A PATH lookup (including Windows PATHEXT) must enforce the checksum."""
+        import tempfile
+
+        self._remove_flagship()
+        binary = self._write_agent(self.path_dir)
+        binary.write_bytes(b"replaced")
+        core = tempfile.TemporaryDirectory()
+        self.addCleanup(core.cleanup)
+        self._frozen_at(Path(core.name))
+
+        with patch("gaia.daemon.sidecars.fetch.native_flagship_stamp") as version:
+            status, _ = self._check_with_models()
+
+        self.assertTrue(status.agent_missing)
+        version.assert_not_called()
+
     def test_agent_on_a_pip_install_path_is_not_the_agent(self):
-        """A pip or source gaia: a gaia-agent console script on PATH is not
+        """A pip or source gaia: a gaiacpp console script on PATH is not
         something a GAIA installer shipped."""
         self._remove_flagship()
         self._write_agent(self.path_dir)
@@ -1774,7 +1701,7 @@ class TestCheckSetupStatus(unittest.TestCase):
         self._remove_flagship()
         install = tempfile.TemporaryDirectory()
         self.addCleanup(install.cleanup)
-        name = "gaia-agent.exe" if sys.platform == "win32" else "gaia-agent"
+        name = "gaiacpp.exe" if sys.platform == "win32" else "gaiacpp"
         (Path(install.name) / name).mkdir()
         self._frozen_at(Path(install.name))
 
@@ -1783,7 +1710,7 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertEqual(status.reasons, [self.AGENT_MISSING])
 
     def test_agent_beside_a_source_interpreter_is_not_the_agent(self):
-        """From a checkout sys.executable is Python; a stray gaia-agent in its
+        """From a checkout sys.executable is Python; a stray gaiacpp in its
         folder is not something an installer shipped."""
         import tempfile
 
@@ -1904,81 +1831,21 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.assertTrue(status.agent_missing)
         self.assertEqual(status.warnings, [])
 
-    def test_an_unreachable_hub_reports_the_agent_missing(self):
-        """Not knowing is not "no build": setup then names the hub error."""
+    def test_checking_a_missing_engine_never_depends_on_the_hub(self):
         self._remove_flagship()
-        self.hub_manifest = None
+        for url in ("https://hub.example.test", "file:///does-not-exist"):
+            with self.subTest(url=url), patch.dict("os.environ", {"GAIA_HUB_URL": url}):
+                status, _ = self._check_with_models()
+                self.assertEqual(status.stage, "setup")
+                self.assertTrue(status.agent_missing)
+                self.assertEqual(status.reasons, [self.AGENT_MISSING])
+                self.fetch_hub.assert_not_called()
+
+    def test_verified_local_build_is_usable_without_a_published_platform(self):
+        self.host_key = "linux-arm64"
         status, _ = self._check_with_models()
-
-        self.assertEqual(status.stage, "setup")
-        self.assertTrue(status.agent_missing)
-        self.assertEqual(len(status.reasons), 1)
-        self.assertTrue(status.reasons[0].startswith(self.AGENT_MISSING))
-        self.assertIn("GAIA_HUB_URL", status.reasons[0])
-
-    def _assert_unreadable_hub_names_its_url(self, status, url):
-        self.assertFalse(status.ready)
-        self.assertEqual(status.stage, "setup")
-        self.assertTrue(status.agent_missing)
+        self.assertTrue(status.ready)
         self.assertFalse(status.no_agent_build)
-        self.assertEqual(len(status.reasons), 1)
-        reason = status.reasons[0]
-        self.assertTrue(reason.startswith(self.AGENT_MISSING), reason)
-        self.assertIn(url, reason)
-        self.assertIn("GAIA_HUB_URL", reason)
-
-    def test_a_captive_portal_page_is_not_a_crash(self):
-        """A 200 that is HTML, not the manifest, must not crash the check."""
-        import os
-
-        os.environ["GAIA_HUB_URL"] = "https://hub.example.test"
-        self._remove_flagship()
-        self.hub_manifest = b"<html><body>Sign in to the Wi-Fi</body></html>"
-        status, _ = self._check_with_models()
-
-        self._assert_unreadable_hub_names_its_url(status, "https://hub.example.test")
-
-    def test_a_file_hub_that_is_not_there_is_not_a_crash(self):
-        import os
-        import tempfile
-        from pathlib import Path
-
-        with tempfile.TemporaryDirectory() as root:
-            url = (Path(root) / "no-such-hub").as_uri()
-            os.environ["GAIA_HUB_URL"] = url
-            self._remove_flagship()
-            status, _ = self._check_with_models()
-
-        self._assert_unreadable_hub_names_its_url(status, url)
-
-    def test_a_malformed_manifest_is_not_a_crash(self):
-        """Valid JSON of the wrong shape (artifacts as a dict) used to crash."""
-        import os
-
-        os.environ["GAIA_HUB_URL"] = "https://hub.example.test"
-        self._remove_flagship()
-        entry = self.hub_manifest["versions"]["0.3.2"]
-        entry["artifacts"] = {a["filename"]: a for a in entry["artifacts"]}
-        status, _ = self._check_with_models()
-
-        self._assert_unreadable_hub_names_its_url(
-            status, "https://hub.example.test/agents/gaia/manifest.json"
-        )
-        self.assertIn("artifacts is dict, not a list", status.reasons[0])
-
-    def test_a_full_disk_is_reported_not_read_as_no_build(self):
-        from gaia.hub import installer as hub_installer
-
-        self._remove_flagship()
-        with patch.object(
-            hub_installer,
-            "no_build_reason",
-            side_effect=hub_installer.DiskSpaceError("Not enough disk space"),
-        ):
-            status, _ = self._check_with_models()
-
-        self.assertEqual(status.stage, "setup")
-        self.assertIn("Not enough disk space", status.reasons[0])
 
     def test_no_agent_build_is_flagged_for_the_apps(self):
         self._on_a_pc_without_a_build()
@@ -2574,14 +2441,8 @@ def _fake_catalog_result(agents):
     return CatalogResult(agents=agents, offline=False, source="network")
 
 
-class _HubInstallWiringTestBase(unittest.TestCase):
-    """Shared run()-reaching harness for the #2358 hub-install wiring tests.
-
-    Patches every `InitCommand.run()` step OTHER than the (not-yet-written)
-    hub-install step, so `run()` can be exercised end-to-end deterministically
-    without touching the network, a real Lemonade server, real pip, or the
-    user's real ``~/.gaia/config.json``.
-    """
+class _AgentInstallTestBase(unittest.TestCase):
+    """Run each profile against an isolated native engine installation."""
 
     def _make_cmd(self, profile, **kwargs):
         from gaia.installer.init_command import InitCommand
@@ -2591,7 +2452,7 @@ class _HubInstallWiringTestBase(unittest.TestCase):
 
     def _patch_common_steps(self, cmd, order=None):
         """Patch every step so run() reaches (and passes through) the
-        hub-install step deterministically. Records call order in *order*
+        native installation deterministically. Records call order in *order*
         when provided (list of step-name strings).
         """
 
@@ -2626,260 +2487,145 @@ class _HubInstallWiringTestBase(unittest.TestCase):
             ),
             # Never touch the real user's ~/.gaia/config.json during a test.
             patch("gaia.config.GaiaConfig"),
-            # Same reason: _is_hub_agent_available falls back to the install
-            # sentinel under the real ~/.gaia/agents, so without this whether
-            # a developer happens to have run `gaia hub install` would decide
-            # the result of these tests.
             patch("gaia.hub.installer.read_sentinel", return_value=None),
+            patch(
+                "gaia.daemon.sidecars.fetch.verified_native_flagship", return_value=None
+            ),
+            patch(
+                "gaia.daemon.sidecars.gaiacpp_fetch.asset_name",
+                return_value="gaiacpp-linux-x64",
+            ),
+            patch(
+                "gaia.daemon.sidecars.gaiacpp_fetch.download",
+                side_effect=_tracked("native", Path("gaiacpp")),
+            ),
+            patch("gaia.installer.init_command._native_agent_ready", return_value=True),
         ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
 
 
-class TestHubInstallWiringFlagshipProfile(_HubInstallWiringTestBase):
-    """AC: `gaia init` (the flagship profile) installs its agent from the Hub
-    when it isn't already present, and skips the install when it is.
+class TestNativeInstallWiring(_AgentInstallTestBase):
+    def test_flagship_profiles_install_one_native_engine_without_hub_access(self):
+        for profile in ("gaia", "npu"):
+            with self.subTest(profile=profile):
+                cmd = self._make_cmd(profile)
+                order = []
+                self._patch_common_steps(cmd, order)
+                with (
+                    patch(
+                        "gaia.hub.catalog.load_index",
+                        side_effect=AssertionError("unexpected Hub query"),
+                    ),
+                    patch("gaia.hub.installer.install") as wrapper,
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                ):
+                    self.assertEqual(cmd.run(), 0)
+                self.assertEqual(order.count("native"), 1)
+                self.assertLess(order.index("download_models"), order.index("native"))
+                self.assertLess(order.index("pip_extras"), order.index("native"))
+                self.assertLess(order.index("native"), order.index("verify"))
+                wrapper.assert_not_called()
+                self.assertNotIn(_SOURCE_INSTALL_MARKER, stdout.getvalue())
 
-    Was the `chat` profile until `chat` left the catalog: the wheel is
-    source-install only, so `gaia` is now the only id `gaia init` can fetch.
-    """
-
-    def _sentinel_after_install(self, install_side_effect=None):
-        """A hub install writes the agent's sentinel; the completion check reads
-        it back, so a stubbed install has to leave one behind too."""
-        installed = []
-
-        def _install(*args, **kwargs):
-            installed.append(args[0])
-            if install_side_effect is not None:
-                install_side_effect(*args, **kwargs)
-            return MagicMock(hot_registered=True)
-
-        sentinel = patch(
-            "gaia.hub.installer.read_sentinel",
-            side_effect=lambda agent_id: {"id": agent_id} if installed else None,
-        )
-        return _install, sentinel
-
-    def test_installs_flagship_agent_when_not_available_and_published(self):
-        cmd = self._make_cmd("gaia")
-        self._patch_common_steps(cmd)
-        install, sentinel = self._sentinel_after_install()
-        with (
-            patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch(
-                "gaia.hub.catalog.load_index",
-                return_value=_fake_catalog_result(
-                    [{"id": "gaia", "latest_version": "0.1.0"}]
-                ),
-            ),
-            patch("gaia.hub.installer.install", side_effect=install) as mock_install,
-            sentinel,
-        ):
-            rc = cmd.run()
-
-        self.assertEqual(rc, 0)
-        mock_install.assert_called_once()
-
-    def test_npu_profile_installs_the_flagship_too(self):
-        """#2972: the NPU profile left the Agent UI with zero agents because it
-        installed none. It now takes the flagship through the same hub path."""
-        cmd = self._make_cmd("npu")
-        self._patch_common_steps(cmd)
-        install, sentinel = self._sentinel_after_install()
-        with (
-            patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch(
-                "gaia.hub.catalog.load_index",
-                return_value=_fake_catalog_result(
-                    [{"id": "gaia", "latest_version": "0.1.0"}]
-                ),
-            ),
-            patch("gaia.hub.installer.install", side_effect=install) as mock_install,
-            sentinel,
-            patch("sys.stdout", new_callable=io.StringIO) as mock_stdout,
-        ):
-            rc = cmd.run()
-
-        self.assertEqual(rc, 0)
-        mock_install.assert_called_once_with("gaia", trusted=True)
-        self.assertNotIn(_SOURCE_INSTALL_MARKER, mock_stdout.getvalue())
-
-    def test_npu_profile_with_unreachable_hub_is_incomplete(self):
-        """Same contract as the default profile: no agent, non-zero exit."""
-        cmd = self._make_cmd("npu")
-        self._patch_common_steps(cmd)
-        with (
-            patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch(
-                "gaia.hub.catalog.load_index",
-                side_effect=OSError("network is unreachable"),
-            ),
-            patch("gaia.hub.installer.install") as mock_install,
-            patch("sys.stdout", new_callable=io.StringIO) as mock_stdout,
-        ):
-            rc = cmd.run()
-
-        self.assertNotEqual(rc, 0)
-        mock_install.assert_not_called()
-        out = mock_stdout.getvalue()
-        self.assertIn("not installed yet -- run: gaia init --profile npu", out)
-        self.assertNotIn("gaia hub", out)
-        self.assertNotIn(_SOURCE_INSTALL_MARKER, out)
-
-    def test_skips_install_when_flagship_agent_already_available(self):
-        cmd = self._make_cmd("gaia")
-        self._patch_common_steps(cmd)
-        with (
-            # Only the installed binary counts for the flagship.
-            patch("gaia.hub.installer.read_sentinel", return_value=MagicMock()),
-            patch.object(cmd, "_installed_agent_is_stale", return_value=False),
-            patch("gaia.hub.prerelease.flagship_source", return_value=None),
-            patch("gaia.hub.installer.install") as mock_install,
-        ):
-            rc = cmd.run()
-
-        self.assertEqual(rc, 0)
-        mock_install.assert_not_called()
-
-    def test_hub_install_runs_after_download_models_and_pip_extras_still_runs(self):
-        """Ordering: the hub-install attempt happens AFTER `_download_models()`
-        (models must exist before the agent that uses them is wired in), and
-        the `[rag]` pip-extras step still runs independently -- the hub
-        install targets `~/.gaia/agents/gaia/` while the extras step targets
-        the ACTIVE interpreter's site-packages; one must not replace or block
-        the other (#2358 plan amendment A9).
-        """
-        cmd = self._make_cmd("gaia")
-        order = []
-        self._patch_common_steps(cmd, order)
-
-        install, sentinel = self._sentinel_after_install(
-            lambda *_a, **_k: order.append("hub_install")
-        )
-        with (
-            patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch(
-                "gaia.hub.catalog.load_index",
-                return_value=_fake_catalog_result([{"id": "gaia"}]),
-            ),
-            patch("gaia.hub.installer.install", side_effect=install),
-            sentinel,
-        ):
-            rc = cmd.run()
-
-        self.assertEqual(rc, 0)
-        self.assertIn("download_models", order)
-        self.assertIn("hub_install", order)
-        self.assertIn("pip_extras", order)
-        self.assertLess(
-            order.index("download_models"),
-            order.index("hub_install"),
-            f"hub install must happen after model downloads; order was {order}",
-        )
-
-
-class TestHubInstallWiringFailsLoudly(_HubInstallWiringTestBase):
-    """AC: `gaia init` never reports success without the profile's hub agent.
-
-    A failed install, an unreachable catalog and a catalog that does not list
-    the agent all leave it missing, so all three exit non-zero. The last two
-    still finish the other steps, so the models are not downloaded twice.
-    """
-
-    def test_returns_nonzero_when_published_install_genuinely_fails(self):
-        from gaia.hub.installer import InstallError
-
-        cmd = self._make_cmd("gaia")
-        self._patch_common_steps(cmd)
-        with (
-            patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch(
-                "gaia.hub.catalog.load_index",
-                return_value=_fake_catalog_result(
-                    [{"id": "gaia", "latest_version": "0.1.0"}]
-                ),
-            ),
-            patch(
-                "gaia.hub.installer.install",
-                side_effect=InstallError("simulated genuine hub install failure"),
-            ),
-        ):
-            rc = cmd.run()
-
-        self.assertNotEqual(
-            rc,
-            0,
-            "a genuine hub-install failure for a published agent must fail "
-            "`gaia init` loudly, not warn-and-continue like the pip-extras "
-            "step does",
-        )
-
-    def _run_with_catalog(self, **load_index):
+    @patch(
+        "gaia.daemon.sidecars.gaiacpp_fetch.installed_version", return_value="0.28.2"
+    )
+    def test_an_existing_native_install_needs_neither_download_nor_hub(self, _version):
         cmd = self._make_cmd("gaia")
         order = []
         self._patch_common_steps(cmd, order)
         with (
             patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
+                "gaia.daemon.sidecars.fetch.verified_native_flagship",
+                return_value=Path("gaiacpp"),
             ),
-            patch("gaia.hub.catalog.load_index", **load_index),
-            patch("gaia.hub.installer.install") as mock_install,
-            patch.object(cmd, "_print_error") as error,
+            patch(
+                "gaia.daemon.sidecars.gaiacpp_fetch.update_available",
+                return_value=False,
+            ),
+            patch("gaia.hub.installer.install") as wrapper,
+        ):
+            self.assertEqual(cmd.run(), 0)
+        self.assertNotIn("native", order)
+        wrapper.assert_not_called()
+
+    def test_download_errors_leave_both_flagship_profiles_incomplete(self):
+        from gaia.daemon.sidecars.errors import IntegrityError
+
+        for profile, failure in (
+            ("gaia", IntegrityError("bad release checksum")),
+            ("npu", RuntimeError("network unreachable")),
+            ("gaia", OSError("disk full")),
+        ):
+            with self.subTest(profile=profile, error=str(failure)):
+                cmd = self._make_cmd(profile)
+                self._patch_common_steps(cmd)
+                with (
+                    patch(
+                        "gaia.daemon.sidecars.gaiacpp_fetch.download",
+                        side_effect=failure,
+                    ),
+                    patch("gaia.hub.installer.install") as wrapper,
+                    patch.object(cmd, "_print_error") as errors,
+                    patch("sys.stdout", new_callable=io.StringIO) as stdout,
+                ):
+                    self.assertEqual(cmd.run(), 1)
+                wrapper.assert_not_called()
+                self.assertIn(str(failure), str(errors.call_args_list))
+                self.assertNotIn("GAIA initialization complete!", stdout.getvalue())
+
+    def test_no_build_for_this_machine_preserves_model_setup_and_warns(self):
+        from gaia.daemon.sidecars.errors import PlatformError
+
+        cmd = self._make_cmd("gaia")
+        self._patch_common_steps(cmd)
+        with (
+            patch(
+                "gaia.daemon.sidecars.gaiacpp_fetch.asset_name",
+                side_effect=PlatformError("unsupported PC"),
+            ),
             patch("gaia.installer.init_command.RICH_AVAILABLE", False),
             patch("sys.stdout", new_callable=io.StringIO) as stdout,
         ):
-            rc = cmd.run()
-        mock_install.assert_not_called()
-        errors = " ".join(str(c.args[0]) for c in error.call_args_list)
-        return rc, errors, order, stdout.getvalue()
+            self.assertEqual(cmd.run(), 0)
+        self.assertIn("has no build for this machine", stdout.getvalue())
+        self.assertIn("unsupported PC", stdout.getvalue())
+        self.assertNotIn("GAIA initialization complete!", stdout.getvalue())
+
+
+class TestOptionalWrapperErrors(_AgentInstallTestBase):
+    def _run_with_catalog(self, **load_index):
+        cmd = self._make_cmd("gaia")
+        with (
+            patch("gaia.hub.prerelease.flagship_source", return_value=None),
+            patch("gaia.hub.installer.read_sentinel", return_value=None),
+            patch("gaia.hub.catalog.load_index", **load_index),
+            patch("gaia.hub.installer.install") as install,
+            patch.object(cmd, "_print_error") as error,
+        ):
+            cmd._ensure_hub_agent_package()
+        install.assert_not_called()
+        self.assertEqual(cmd._agent_component_state(), "failed")
+        return " ".join(str(c.args[0]) for c in error.call_args_list)
 
     def test_agent_missing_from_catalog_fails(self):
-        rc, errors, _, out = self._run_with_catalog(
-            return_value=_fake_catalog_result([])
-        )
+        errors = self._run_with_catalog(return_value=_fake_catalog_result([]))
 
-        self.assertEqual(rc, 1)
         self.assertIn("does not list the 'gaia' agent", errors)
         self.assertIn("run `gaia init` again", errors)
         self.assertNotIn("gaia hub", errors)
-        self.assertIn("incomplete", out)
 
     def test_unreachable_catalog_fails_with_an_actionable_error(self):
-        """Before: "Setup continues without it" and exit 0, so the Agent UI
-        wizard said "GAIA is ready" with no agent to run."""
         from gaia.hub.catalog import DEFAULT_HUB_URL
 
-        rc, errors, order, out = self._run_with_catalog(
-            side_effect=ConnectionError("hub unreachable")
-        )
+        errors = self._run_with_catalog(side_effect=ConnectionError("hub unreachable"))
 
-        self.assertEqual(rc, 1)
         self.assertIn(f"download server at {DEFAULT_HUB_URL}", errors)
         self.assertIn("hub unreachable", errors)
         self.assertIn("run `gaia init` again", errors)
         self.assertNotIn("gaia hub", errors)
-        self.assertIn("incomplete", out)
-        self.assertNotIn("initialization complete", out)
-        # The remaining steps still ran; only the agent is missing.
-        self.assertIn("verify", order)
 
     def test_untrusted_proxy_certificate_names_the_fix(self):
         from gaia.hub.catalog import CatalogError
@@ -2893,45 +2639,15 @@ class TestHubInstallWiringFailsLoudly(_HubInstallWiringTestBase):
         wrapped = CatalogError("Could not reach the GAIA Agent Hub")
         wrapped.__cause__ = ssl_error
 
-        rc, errors, _, _ = self._run_with_catalog(side_effect=wrapped)
+        errors = self._run_with_catalog(side_effect=wrapped)
 
-        self.assertEqual(rc, 1)
         self.assertIn("CERTIFICATE_VERIFY_FAILED", errors)
         self.assertIn("root certificate in the system certificate store", errors)
         self.assertIn("https://amd-gaia.ai/docs/reference/troubleshooting", errors)
 
-    def test_no_build_for_this_machine_still_exits_zero(self):
-        """Nothing the user can run would add the agent, so this is not a
-        failure -- but the headline must not claim the agent is there."""
-        from gaia.hub.installer import UnsupportedPlatformError
 
-        cmd = self._make_cmd("gaia")
-        self._patch_common_steps(cmd)
-        with (
-            patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch(
-                "gaia.hub.catalog.load_index",
-                return_value=_fake_catalog_result([{"id": "gaia"}]),
-            ),
-            patch(
-                "gaia.hub.installer.install",
-                side_effect=UnsupportedPlatformError("no artifact for win-arm64"),
-            ),
-            patch("gaia.installer.init_command.RICH_AVAILABLE", False),
-            patch("sys.stdout", new_callable=io.StringIO) as stdout,
-        ):
-            rc = cmd.run()
-
-        self.assertEqual(rc, 0)
-        self.assertIn("has no build for this machine", stdout.getvalue())
-        self.assertNotIn("GAIA initialization complete!", stdout.getvalue())
-
-
-class TestHubInstallWiringFlagshipOnlyScope(_HubInstallWiringTestBase):
-    """AC: only profiles whose declared agent is in ``HUB_INSTALL_AGENTS``
+class TestNativeInstallProfileScope(_AgentInstallTestBase):
+    """AC: only profiles whose declared agent is in ``NATIVE_INSTALL_AGENTS``
     trigger the hub install. A generic "install the profile's agent" would
     make `gaia init --profile sd/rag/vlm/minimal/all` hard-fail, since none
     of those agents are in the hub index (#2358 review finding).
@@ -2967,21 +2683,21 @@ class TestHubInstallWiringFlagshipOnlyScope(_HubInstallWiringTestBase):
         """There is no chat agent package to publish (#6103), so a profile
         that asked the Hub for `chat` would wait on a publish that can never
         land."""
-        from gaia.installer.init_command import HUB_INSTALL_AGENTS, INIT_PROFILES
+        from gaia.installer.init_command import INIT_PROFILES, NATIVE_INSTALL_AGENTS
 
-        self.assertNotIn("chat", HUB_INSTALL_AGENTS)
-        self.assertNotIn(INIT_PROFILES["chat"]["agent"], HUB_INSTALL_AGENTS)
+        self.assertNotIn("chat", NATIVE_INSTALL_AGENTS)
+        self.assertNotIn(INIT_PROFILES["chat"]["agent"], NATIVE_INSTALL_AGENTS)
 
     def test_profile_to_agent_mapping(self):
         """Which profiles install the flagship. The Agent UI lists no agent
         without it, so the NPU profile must be on this list (#2972)."""
-        from gaia.installer.init_command import HUB_INSTALL_AGENTS, INIT_PROFILES
+        from gaia.installer.init_command import INIT_PROFILES, NATIVE_INSTALL_AGENTS
 
         installs_flagship = {
             name for name, cfg in INIT_PROFILES.items() if cfg["agent"] == "gaia"
         }
         self.assertEqual(installs_flagship, {"gaia", "npu"})
-        self.assertIn("gaia", HUB_INSTALL_AGENTS)
+        self.assertIn("gaia", NATIVE_INSTALL_AGENTS)
         # The NPU profile keeps its own FLM models and device keys.
         npu = INIT_PROFILES["npu"]
         self.assertEqual(
@@ -2992,7 +2708,7 @@ class TestHubInstallWiringFlagshipOnlyScope(_HubInstallWiringTestBase):
         self.assertEqual(npu["pip_extras"], INIT_PROFILES["gaia"]["pip_extras"])
 
 
-class TestUnverifiedChatModelIsNotPinned(_HubInstallWiringTestBase):
+class TestUnverifiedChatModelIsNotPinned(_AgentInstallTestBase):
     """A hardware-picked model setup could not load must not become everyone's
     ``default_model`` (#5582); the profile is still saved."""
 
@@ -3028,7 +2744,7 @@ class TestUnverifiedChatModelIsNotPinned(_HubInstallWiringTestBase):
         self.assertEqual(cfg.default_model, LARGE_DEFAULT_MODEL_NAME)
 
 
-class TestWebuiBuildGatesInitCompletion(_HubInstallWiringTestBase):
+class TestWebuiBuildGatesInitCompletion(_AgentInstallTestBase):
     """AC4/4b/5 (#2880): a hard Agent UI build failure (too-old Node, or a
     build failure with no usable dist/) must not let `gaia init` report
     plain success -- but verify_setup and config persistence, which don't
@@ -3393,7 +3109,12 @@ class TestPrintCompletionHeadlineGate(unittest.TestCase):
         from gaia.installer.init_command import InitCommand
 
         cmd = InitCommand(profile=profile, yes=True)
-        cmd._is_hub_agent_available = MagicMock(return_value=agent_available)
+        native = patch(
+            "gaia.installer.init_command._native_agent_ready",
+            return_value=agent_available,
+        )
+        native.start()
+        self.addCleanup(native.stop)
         cmd._tui_command = MagicMock(return_value="gaia-cli")
         return cmd
 
@@ -3455,7 +3176,7 @@ class TestPrintCompletionHeadlineGate(unittest.TestCase):
 
     def test_no_build_for_this_machine_is_not_a_failed_setup(self):
         cmd = self._make_cmd("npu", agent_available=False)
-        cmd._no_hub_build_for_machine = True
+        cmd._no_agent_build_for_machine = True
         complete, out = self._render(cmd, rich=False)
         self.assertTrue(complete)
         self.assertIn("it has no build for this machine yet", out)
@@ -3488,19 +3209,15 @@ class TestPrintCompletionHeadlineGate(unittest.TestCase):
 
 
 class TestAgentInstallNote(unittest.TestCase):
-    """The flagship counts as installed whether it came from the hub (a
-    binary, seen only by its sentinel) or a source checkout (importable)."""
+    """The completion message reflects the engine that will actually run."""
 
-    def test_hub_sentinel_counts_as_installed(self):
+    def test_a_native_install_alone_is_enough(self):
         from gaia.installer.init_command import InitCommand
 
         cmd = InitCommand(profile="chat", yes=True)
         with (
-            patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch("gaia.hub.installer.read_sentinel", return_value=object()),
+            patch("gaia.installer.init_command._native_agent_ready", return_value=True),
+            patch("gaia.hub.installer.read_sentinel", return_value=None),
         ):
             self.assertIsNone(cmd._agent_install_note())
 
@@ -3519,7 +3236,10 @@ class TestAgentInstallNote(unittest.TestCase):
                         "gaia.installer.init_command.importlib.util.find_spec",
                         return_value=None,
                     ),
-                    patch("gaia.hub.installer.read_sentinel", return_value=None),
+                    patch(
+                        "gaia.installer.init_command._native_agent_ready",
+                        return_value=False,
+                    ),
                 ):
                     note = cmd._agent_install_note()
                 self.assertIn(expected, note)
@@ -4005,7 +3725,7 @@ class TestHardwareChatModel(unittest.TestCase):
         self.assertFalse(any(LARGE_DEFAULT_MODEL_NAME in r for r in status.reasons))
 
 
-class TestNpuProfileMemlockOffer(_HubInstallWiringTestBase):
+class TestNpuProfileMemlockOffer(_AgentInstallTestBase):
     """`gaia init --profile npu` only asks Lemonade about memlock when it can
     prompt on Linux, and a Lemonade that doesn't answer never aborts setup."""
 
@@ -4013,24 +3733,13 @@ class TestNpuProfileMemlockOffer(_HubInstallWiringTestBase):
         cmd = self._make_cmd("npu")
         cmd.yes = yes
         self._patch_common_steps(cmd)
-        install, sentinel = TestHubInstallWiringFlagshipProfile._sentinel_after_install(
-            self
-        )
         client = MagicMock()
         client.get_system_info.side_effect = system_info
         with (
             patch(
-                "gaia.installer.init_command.importlib.util.find_spec",
-                return_value=None,
-            ),
-            patch(
-                "gaia.hub.catalog.load_index",
-                return_value=_fake_catalog_result(
-                    [{"id": "gaia", "latest_version": "0.1.0"}]
-                ),
-            ),
-            patch("gaia.hub.installer.install", side_effect=install) as mock_install,
-            sentinel,
+                "gaia.daemon.sidecars.gaiacpp_fetch.download",
+                return_value=Path("gaiacpp"),
+            ) as mock_install,
             patch("gaia.installer.init_command.stdin_is_tty", return_value=tty),
             patch("gaia.llm.npu_linux._on_linux", return_value=on_linux),
             patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
@@ -4048,7 +3757,7 @@ class TestNpuProfileMemlockOffer(_HubInstallWiringTestBase):
         self.assertEqual(rc, 0)
         client.get_system_info.assert_not_called()
         applied.assert_not_called()
-        mock_install.assert_called_once_with("gaia", trusted=True)
+        mock_install.assert_called_once()
 
     def test_yes_never_asks_lemonade(self):
         rc, client, _, applied, _ = self._run_npu(
@@ -4071,7 +3780,7 @@ class TestNpuProfileMemlockOffer(_HubInstallWiringTestBase):
         self.assertEqual(rc, 0)
         client.get_system_info.assert_called_once()
         applied.assert_not_called()
-        mock_install.assert_called_once_with("gaia", trusted=True)
+        mock_install.assert_called_once()
         self.assertIn("locked-memory check is skipped", out)
         self.assertIn("connection refused", out)
         self.assertNotIn("Unexpected error", out)

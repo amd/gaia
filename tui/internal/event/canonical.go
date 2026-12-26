@@ -252,6 +252,8 @@ type CanonicalNeedsConfirmationEvent struct {
 	// AlwaysLabel is the grant in words ("Run `gh issue list`"), from an agent
 	// whose AlwaysScope is its own key (bash_execute:exact:…). Empty otherwise.
 	AlwaysLabel string `json:"always_label,omitempty"`
+	// ChangesScope is the separate, wider folder grant offered over HTTP.
+	ChangesScope string `json:"-"`
 	// Risk is what the agent read the call as doing: read, write, execute or
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`

@@ -42,8 +42,10 @@ export async function getSessionChanges(sessionId: string): Promise<SessionChang
     return apiFetch('GET', `${sessionPath(sessionId)}/changes/total`);
 }
 
-export async function undoAllChanges(sessionId: string, force = false): Promise<UndoAllResult> {
-    return apiFetch('POST', `${sessionPath(sessionId)}/changes/undo`, { force });
+export async function undoAllChanges(sessionId: string, force = false, originalPaths: string[] = []): Promise<UndoAllResult> {
+    return apiFetch('POST', `${sessionPath(sessionId)}/changes/undo`, {
+        force, ...(originalPaths.length ? { original_paths: originalPaths } : {}),
+    });
 }
 
 export async function getSessionGit(sessionId: string): Promise<SessionGit> {

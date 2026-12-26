@@ -81,7 +81,19 @@ from gaia.utils.user_folders import documents_dir
 logger = get_logger(__name__)
 
 
-def _read_delimited_rows(content: str, delimiter: str) -> tuple:
+def _bounded_rows(reader):
+    """Limit materialization even for sparse or compressed sheets."""
+    cells = 0
+    for index, row in enumerate(reader):
+        cells += len(row)
+        if index >= 100_000 or cells > 1_000_000:
+            raise ValueError("Analysis exceeds 100,000 rows or 1,000,000 cells")
+        yield row
+
+
+def _read_delimited_rows(
+    content: str, delimiter: str, *, bounded: bool = False
+) -> tuple:
     """Rows, column names and a note on the header.
 
     A first row that holds a number where the rows below do, and that the
@@ -137,7 +149,7 @@ def _read_delimited_rows(content: str, delimiter: str) -> tuple:
                 )
 
     reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
-    rows = [dict(row) for row in reader]
+    rows = list(_bounded_rows(reader) if bounded else reader)
     return rows, reader.fieldnames or [], header_note
 
 
@@ -1911,185 +1923,6 @@ class FileSearchToolsMixin:
                     "operation": "write_file",
                 }
 
-        # --- Helper functions for new file browsing/analysis tools ---
-
-        def _read_tabular_file(file_path: str, sheet: Optional[str] = None) -> tuple:
-            """
-            Read a tabular data file (CSV, TSV, or Excel) into a list of dicts.
-
-            Args:
-                file_path: The file to read.
-                sheet: For a workbook, the sheet to read (default: the active one).
-
-            Returns:
-                Tuple of (rows: List[Dict], columns: List[str], error: str or None,
-                sheets: workbook sheet names and the one read, or for CSV/TSV
-                an optional header_note when the first row may be data).
-            """
-            ext = Path(file_path).suffix.lower()
-            rows: List[Dict[str, Any]] = []
-            columns: List[str] = []
-            error = None
-            sheets = None
-
-            if ext in (".xlsx", ".xls"):
-                try:
-                    import openpyxl
-
-                    wb = openpyxl.load_workbook(
-                        file_path, read_only=True, data_only=True
-                    )
-                    names = list(wb.sheetnames)
-                    if sheet is None:
-                        ws = wb.active
-                    else:
-                        wanted = sheet.strip().lower()
-                        match = next(
-                            (n for n in names if n.strip().lower() == wanted), None
-                        )
-                        if match is None:
-                            wb.close()
-                            return (
-                                [],
-                                [],
-                                f"No sheet named {sheet!r}. Sheets: {', '.join(names)}",
-                                {"sheets": names},
-                            )
-                        ws = wb[match]
-                    sheets = {"sheet": ws.title, "sheets": names}
-                    ws_rows = list(ws.iter_rows(values_only=True))
-                    wb.close()
-                    if not ws_rows:
-                        return [], [], None, sheets
-                    header = _header_row_index(ws_rows)
-                    columns = [
-                        str(c) if c is not None else f"Column_{i}"
-                        for i, c in enumerate(ws_rows[header])
-                    ]
-                    for row_vals in ws_rows[header + 1 :]:
-                        if all(v is None or not str(v).strip() for v in row_vals):
-                            continue
-                        row_dict = {}
-                        for i, val in enumerate(row_vals):
-                            col_name = columns[i] if i < len(columns) else f"Column_{i}"
-                            row_dict[col_name] = val
-                        rows.append(row_dict)
-                except ImportError:
-                    error = (
-                        "Excel support requires openpyxl. "
-                        f"{missing_package_hint('openpyxl')} "
-                        "Alternatively, save the file as CSV and try again."
-                    )
-                except Exception as e:
-                    error = f"Error reading Excel file: {e}"
-            else:
-                # CSV or TSV
-                delimiter = "\t" if ext == ".tsv" else ","
-                try:
-                    with open(file_path, "rb") as f:
-                        content = decode_text(f.read())[0]
-                except UnicodeDecodeError as exc:
-                    error = (
-                        f"Could not decode {file_path} as text "
-                        f"(tried {TRIED_ENCODINGS}): {exc.reason}. "
-                        "Re-save it as UTF-8 CSV and try again."
-                    )
-                    return [], [], error, None
-
-                try:
-                    # Use csv.Sniffer to detect delimiter if possible
-                    try:
-                        sample = content[:4096]
-                        dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
-                        delimiter = dialect.delimiter
-                    except csv.Error:
-                        pass  # Use default delimiter
-
-                    rows, columns, header_note = _read_delimited_rows(
-                        content, delimiter
-                    )
-                    sheets = {"header_note": header_note} if header_note else None
-                except Exception as e:
-                    error = f"Error parsing CSV/TSV file: {e}"
-
-            return rows, columns, error, sheets
-
-        def _infer_column_type(values: list) -> str:
-            """Infer the data type of a column from its values."""
-            numeric_count = 0
-            date_count = 0
-            total = 0
-
-            for val in values:
-                if val is None or (isinstance(val, str) and val.strip() == ""):
-                    continue
-                total += 1
-                # Check numeric
-                try:
-                    cleaned = (
-                        str(val)
-                        .replace(",", "")
-                        .replace("$", "")
-                        .replace("£", "")
-                        .replace("€", "")
-                        .strip()
-                    )
-                    if cleaned.startswith("(") and cleaned.endswith(")"):
-                        cleaned = cleaned[1:-1]  # Handle accounting negatives
-                    float(cleaned)
-                    numeric_count += 1
-                    continue
-                except (ValueError, TypeError):
-                    pass
-                # Check date-like
-                val_str = str(val).strip()
-                if any(sep in val_str for sep in ["/", "-"]) and len(val_str) >= 6:
-                    date_count += 1
-
-            if total == 0:
-                return "empty"
-            if numeric_count / total > 0.7:
-                return "numeric"
-            if date_count / total > 0.7:
-                return "date"
-            return "text"
-
-        def _read_number(val) -> Optional[float]:
-            """A cell as a float, or None when it holds no number ("N/A", "NaN", "").
-
-            Handles currency symbols and accounting format.
-            """
-            if val is None:
-                return None
-            cleaned = (
-                str(val)
-                .replace(",", "")
-                .replace("$", "")
-                .replace("£", "")
-                .replace("€", "")
-                .strip()
-            )
-            negative = False
-            if cleaned.startswith("(") and cleaned.endswith(")"):
-                cleaned = cleaned[1:-1]
-                negative = True
-            if cleaned.startswith("-"):
-                cleaned = cleaned[1:]
-                negative = True
-            try:
-                result = float(cleaned)
-            except (ValueError, TypeError):
-                return None
-            if not math.isfinite(result):
-                return None
-            return -result if negative else result
-
-        def _parse_numeric(val) -> float:
-            """A cell's amount for a running total; one without a number adds nothing."""
-            return _read_number(val) or 0.0
-
-        # --- New tool definitions ---
-
         @_tool_or_reuse(
             "edit_file",
             "gaia.agents.tools.file_io_tools",
@@ -2749,726 +2582,9 @@ class FileSearchToolsMixin:
                         "operation": "analyze_data_file",
                     }
 
-                # Read the file (use resolved fp path in case of fallback)
-                rows, all_columns, read_error, sheet_info = _read_tabular_file(
-                    str(fp), sheet
+                return analyze_tabular_file(
+                    fp, analysis_type, columns, group_by, date_range, sheet
                 )
-                sheet_fields = {}
-                if sheet_info and "header_note" in sheet_info:
-                    sheet_fields["header_note"] = sheet_info["header_note"]
-                if sheet_info and "sheet" in sheet_info:
-                    read, names = sheet_info["sheet"], sheet_info["sheets"]
-                    sheet_fields = {"sheet": read, "sheets": names}
-                    others = [n for n in names if n != read]
-                    if others:
-                        sheet_fields["other_sheets_note"] = (
-                            f"This covers sheet {read!r} only. The workbook also "
-                            f"has {', '.join(repr(n) for n in others)}; pass "
-                            "sheet=<name> to analyze one."
-                        )
-
-                if read_error:
-                    return {
-                        "status": "error",
-                        "error": read_error,
-                        "has_errors": True,
-                        "operation": "analyze_data_file",
-                    }
-
-                if not rows:
-                    return {
-                        "status": "success",
-                        "file": fp.name,
-                        "row_count": 0,
-                        "columns": all_columns,
-                        **sheet_fields,
-                        "message": "File is empty or contains only headers.",
-                    }
-
-                # --- Date range filtering ---
-                if date_range:
-                    parsed_range = parse_date_range(date_range)
-                    if parsed_range is None:
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"Unsupported date_range: {date_range!r}. "
-                                f"Use a {DATE_RANGE_FORMATS}."
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-                    start_ym, end_ym = parsed_range
-
-                    # Find a date column
-                    date_col_candidates = [
-                        c
-                        for c in all_columns
-                        if any(
-                            kw in c.lower()
-                            for kw in (
-                                "date",
-                                "time",
-                                "posted",
-                                "period",
-                                "month",
-                                "year",
-                                "quarter",
-                            )
-                        )
-                    ]
-                    if not date_col_candidates:
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"date_range {date_range!r} given, but no date "
-                                "column was found (looked for a column name "
-                                "containing date/time/posted/period/month/year/"
-                                f"quarter). Available columns: {', '.join(all_columns)}"
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-                    date_col_filter = date_col_candidates[0]
-
-                    filtered = []
-                    unreadable = []
-                    dated = 0
-                    for row in rows:
-                        dv = row.get(date_col_filter)
-                        if dv is None or str(dv).strip() == "":
-                            continue
-                        span = _cell_month_span(dv)
-                        if span is None:
-                            unreadable.append(str(dv))
-                            continue
-                        dated += 1
-                        if start_ym <= span[0] and span[1] <= end_ym:
-                            filtered.append(row)
-                    if unreadable and not dated:
-                        examples = ", ".join(repr(v) for v in unreadable[:3])
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"date_range {date_range!r} could not be applied: "
-                                f"no value in column '{date_col_filter}' reads as "
-                                f"a date (e.g. {examples}). Cells must hold a "
-                                "quarter ('2025-Q1', 'Q1 2025'), year, month "
-                                "('2025-03') or date. Call again without "
-                                "date_range, using group_by="
-                                f"'{date_col_filter}' to split the rows by it."
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-                    rows = filtered
-                    if not rows:
-                        return {
-                            "status": "success",
-                            "file": fp.name,
-                            "row_count": 0,
-                            "date_filter_applied": date_range,
-                            "date_filter_parsed": {"start": start_ym, "end": end_ym},
-                            "date_column": date_col_filter,
-                            **(
-                                {"date_rows_unreadable": len(unreadable)}
-                                if unreadable
-                                else {}
-                            ),
-                            "message": (
-                                f"No rows in column '{date_col_filter}' fall "
-                                f"between {start_ym} and {end_ym} (inclusive), "
-                                f"parsed from date_range {date_range!r}."
-                            ),
-                        }
-
-                # Filter columns if specified
-                focus_columns = all_columns
-                if columns:
-                    requested = [c.strip() for c in columns.split(",")]
-                    focus_columns = [
-                        m
-                        for m in (_match_column(c, all_columns) for c in requested)
-                        if m
-                    ]
-                    if not focus_columns:
-                        return {
-                            "status": "error",
-                            "error": (
-                                f"None of the requested columns found. "
-                                f"Available columns: {', '.join(all_columns)}"
-                            ),
-                            "has_errors": True,
-                            "operation": "analyze_data_file",
-                        }
-
-                result = {
-                    "status": "success",
-                    "file": fp.name,
-                    "file_path": str(fp.resolve()),
-                    **sheet_fields,
-                    "row_count": len(rows),
-                    "columns": all_columns,
-                    "column_count": len(all_columns),
-                }
-                if date_range:
-                    result["date_filter_applied"] = date_range
-                    result["date_filter_parsed"] = {"start": start_ym, "end": end_ym}
-                    result["date_column"] = date_col_filter
-                    if unreadable:
-                        result["date_rows_unreadable"] = len(unreadable)
-
-                # Infer column types
-                column_types = {}
-                for col in all_columns:
-                    col_values = [row.get(col) for row in rows]
-                    column_types[col] = _infer_column_type(col_values)
-                result["column_types"] = column_types
-
-                # --- Summary analysis ---
-                if analysis_type in ("summary", "full"):
-                    summary = {}
-                    for col in focus_columns:
-                        col_values = [row.get(col) for row in rows]
-                        col_type = column_types.get(col, "text")
-
-                        col_summary: Dict[str, Any] = {"type": col_type}
-
-                        if col_type == "numeric":
-                            filled = [
-                                v
-                                for v in col_values
-                                if v is not None and str(v).strip() != ""
-                            ]
-                            numeric_vals = [
-                                n for n in map(_read_number, filled) if n is not None
-                            ]
-                            if len(numeric_vals) < len(filled):
-                                col_summary["cells_without_number"] = len(filled) - len(
-                                    numeric_vals
-                                )
-                            if numeric_vals:
-                                numeric_vals_sorted = sorted(numeric_vals)
-                                col_summary["min"] = round(min(numeric_vals), 2)
-                                col_summary["max"] = round(max(numeric_vals), 2)
-                                col_summary["sum"] = round(sum(numeric_vals), 2)
-                                col_summary["mean"] = round(
-                                    sum(numeric_vals) / len(numeric_vals), 2
-                                )
-                                mid = len(numeric_vals_sorted) // 2
-                                if (
-                                    len(numeric_vals_sorted) % 2 == 0
-                                    and len(numeric_vals_sorted) > 1
-                                ):
-                                    col_summary["median"] = round(
-                                        (
-                                            numeric_vals_sorted[mid - 1]
-                                            + numeric_vals_sorted[mid]
-                                        )
-                                        / 2,
-                                        2,
-                                    )
-                                else:
-                                    col_summary["median"] = round(
-                                        numeric_vals_sorted[mid], 2
-                                    )
-                                col_summary["count"] = len(numeric_vals)
-                        else:
-                            # Text or date column
-                            non_empty = [
-                                str(v).strip()
-                                for v in col_values
-                                if v is not None and str(v).strip()
-                            ]
-                            col_summary["unique_values"] = len(set(non_empty))
-                            counter = Counter(non_empty)
-                            col_summary["top_values"] = [
-                                {"value": val, "count": cnt}
-                                for val, cnt in counter.most_common(10)
-                            ]
-                            col_summary["total_non_empty"] = len(non_empty)
-
-                        summary[col] = col_summary
-
-                    result["summary"] = summary
-                    groupable = [
-                        col
-                        for col, info in summary.items()
-                        if info["type"] != "numeric"
-                        and 1 < info.get("unique_values", 0) <= 20
-                    ]
-                    has_numeric = any(
-                        info["type"] == "numeric" for info in summary.values()
-                    )
-                    if groupable and has_numeric and not group_by:
-                        # Models read the overall sum as the answer to "which X has the most".
-                        result["per_group_totals"] = (
-                            "Not computed in this summary. Call analyze_data_file "
-                            f"again with group_by set to one of {groupable} to sum "
-                            "every numeric column per value."
-                        )
-
-                    # Sample rows (first 5)
-                    result["sample_rows"] = rows[:5]
-
-                # --- Spending analysis ---
-                if analysis_type in ("spending", "full"):
-                    spending = {}
-
-                    # Auto-detect amount columns
-                    amount_keywords = {
-                        "amount",
-                        "debit",
-                        "credit",
-                        "total",
-                        "balance",
-                        "price",
-                        "cost",
-                        "payment",
-                        "charge",
-                        "withdrawal",
-                        "deposit",
-                        "net",
-                        "gross",
-                        "fee",
-                    }
-                    date_keywords = {
-                        "date",
-                        "time",
-                        "posted",
-                        "transaction",
-                        "effective",
-                        "settlement",
-                        "booking",
-                    }
-                    desc_keywords = {
-                        "description",
-                        "desc",
-                        "memo",
-                        "merchant",
-                        "payee",
-                        "category",
-                        "name",
-                        "vendor",
-                        "details",
-                        "narrative",
-                        "reference",
-                        "particulars",
-                    }
-
-                    def _find_columns(keywords: set) -> List[str]:
-                        found = []
-                        for col in all_columns:
-                            col_lower = col.lower()
-                            for kw in keywords:
-                                if kw in col_lower:
-                                    found.append(col)
-                                    break
-                        return found
-
-                    amount_cols = _find_columns(amount_keywords)
-                    date_cols = _find_columns(date_keywords)
-                    desc_cols = _find_columns(desc_keywords)
-
-                    # Also consider numeric columns as potential amount columns
-                    if not amount_cols:
-                        amount_cols = [
-                            col
-                            for col in all_columns
-                            if column_types.get(col) == "numeric"
-                        ]
-
-                    spending["detected_amount_columns"] = amount_cols
-                    spending["detected_date_columns"] = date_cols
-                    spending["detected_description_columns"] = desc_cols
-
-                    if amount_cols:
-                        # Use the first amount column for primary analysis
-                        primary_amount_col = amount_cols[0]
-                        amounts = []
-                        for row in rows:
-                            amount = _read_number(row.get(primary_amount_col))
-                            if amount is not None:
-                                amounts.append(amount)
-
-                        debits = [a for a in amounts if a < 0]
-                        credits = [a for a in amounts if a > 0]
-
-                        spending["primary_amount_column"] = primary_amount_col
-                        spending["total_transactions"] = len(amounts)
-                        spending["total_spending"] = (
-                            round(abs(sum(debits)), 2) if debits else 0
-                        )
-                        spending["total_income"] = (
-                            round(sum(credits), 2) if credits else 0
-                        )
-                        spending["net"] = round(sum(amounts), 2)
-                        spending["avg_transaction"] = (
-                            round(sum(amounts) / len(amounts), 2) if amounts else 0
-                        )
-                        spending["largest_expense"] = (
-                            round(min(debits), 2) if debits else 0
-                        )
-                        spending["largest_income"] = (
-                            round(max(credits), 2) if credits else 0
-                        )
-
-                        # Check for separate debit/credit columns
-                        debit_cols = [
-                            c
-                            for c in amount_cols
-                            if "debit" in c.lower()
-                            or "withdrawal" in c.lower()
-                            or "charge" in c.lower()
-                        ]
-                        credit_cols = [
-                            c
-                            for c in amount_cols
-                            if "credit" in c.lower() or "deposit" in c.lower()
-                        ]
-
-                        if debit_cols and credit_cols:
-                            debit_col = debit_cols[0]
-                            credit_col = credit_cols[0]
-                            total_debits = 0.0
-                            total_credits = 0.0
-                            for row in rows:
-                                dv = row.get(debit_col)
-                                cv = row.get(credit_col)
-                                if dv is not None and str(dv).strip():
-                                    total_debits += abs(_parse_numeric(dv))
-                                if cv is not None and str(cv).strip():
-                                    total_credits += abs(_parse_numeric(cv))
-                            spending["separate_columns_detected"] = True
-                            spending["debit_column"] = debit_col
-                            spending["credit_column"] = credit_col
-                            spending["total_debits"] = round(total_debits, 2)
-                            spending["total_credits"] = round(total_credits, 2)
-
-                        # Group by category/merchant
-                        if desc_cols:
-                            primary_desc_col = desc_cols[0]
-                            category_spending: Dict[str, float] = {}
-                            for row in rows:
-                                desc = str(row.get(primary_desc_col, "")).strip()
-                                if not desc:
-                                    desc = "Unknown"
-                                amount_val = _parse_numeric(row.get(primary_amount_col))
-                                if amount_val < 0:
-                                    # Accumulate spending (as positive values)
-                                    category_spending[desc] = category_spending.get(
-                                        desc, 0
-                                    ) + abs(amount_val)
-
-                            # Sort by total spending, top 20
-                            sorted_categories = sorted(
-                                category_spending.items(),
-                                key=lambda x: x[1],
-                                reverse=True,
-                            )[:20]
-                            spending["spending_by_category"] = [
-                                {"category": cat, "total": round(total, 2)}
-                                for cat, total in sorted_categories
-                            ]
-                            spending["description_column"] = primary_desc_col
-
-                        # Monthly breakdown if dates detected
-                        if date_cols:
-                            primary_date_col = date_cols[0]
-                            monthly_totals: Dict[str, float] = {}
-                            monthly_spending: Dict[str, float] = {}
-                            monthly_income: Dict[str, float] = {}
-                            quarterly_totals: Dict[str, float] = {}
-                            quarterly_spending: Dict[str, float] = {}
-                            quarterly_income: Dict[str, float] = {}
-                            unplaced = 0
-
-                            for row in rows:
-                                date_val = row.get(primary_date_col)
-                                amount_val = _parse_numeric(row.get(primary_amount_col))
-                                period = (
-                                    None
-                                    if date_val is None or str(date_val).strip() == ""
-                                    else _cell_period(date_val)
-                                )
-                                if period is None:
-                                    unplaced += 1
-                                    continue
-                                kind, key, _day = period
-                                if kind == "quarter":
-                                    totals, spent, income = (
-                                        quarterly_totals,
-                                        quarterly_spending,
-                                        quarterly_income,
-                                    )
-                                else:
-                                    totals, spent, income = (
-                                        monthly_totals,
-                                        monthly_spending,
-                                        monthly_income,
-                                    )
-                                totals[key] = totals.get(key, 0) + amount_val
-                                if amount_val < 0:
-                                    spent[key] = spent.get(key, 0) + abs(amount_val)
-                                else:
-                                    income[key] = income.get(key, 0) + amount_val
-
-                            for name, label, totals, spent, income in (
-                                (
-                                    "monthly_breakdown",
-                                    "month",
-                                    monthly_totals,
-                                    monthly_spending,
-                                    monthly_income,
-                                ),
-                                (
-                                    "quarterly_breakdown",
-                                    "quarter",
-                                    quarterly_totals,
-                                    quarterly_spending,
-                                    quarterly_income,
-                                ),
-                            ):
-                                if not totals:
-                                    continue
-                                spending[name] = [
-                                    {
-                                        label: k,
-                                        "net": round(totals.get(k, 0), 2),
-                                        "spending": round(spent.get(k, 0), 2),
-                                        "income": round(income.get(k, 0), 2),
-                                    }
-                                    for k in sorted(totals)
-                                ]
-                                spending["date_column"] = primary_date_col
-                            if unplaced:
-                                spending["date_rows_unplaced"] = unplaced
-                    else:
-                        spending["message"] = (
-                            "Could not auto-detect amount columns. "
-                            "Try specifying columns manually with the 'columns' parameter."
-                        )
-
-                    result["spending_analysis"] = spending
-
-                # --- Trends analysis ---
-                if analysis_type in ("trends", "full"):
-                    trends: Dict[str, Any] = {}
-
-                    # Find date and amount columns
-                    date_keywords_t = {
-                        "date",
-                        "time",
-                        "posted",
-                        "transaction",
-                        "effective",
-                    }
-                    amount_keywords_t = {
-                        "amount",
-                        "debit",
-                        "credit",
-                        "total",
-                        "price",
-                        "cost",
-                        "payment",
-                    }
-
-                    def _find_cols(keywords: set) -> List[str]:
-                        found = []
-                        for col in all_columns:
-                            cl = col.lower()
-                            for kw in keywords:
-                                if kw in cl:
-                                    found.append(col)
-                                    break
-                        return found
-
-                    trend_date_cols = _find_cols(date_keywords_t)
-                    trend_amount_cols = _find_cols(amount_keywords_t)
-
-                    if not trend_amount_cols:
-                        trend_amount_cols = [
-                            col
-                            for col in all_columns
-                            if column_types.get(col) == "numeric"
-                        ]
-
-                    if trend_date_cols and trend_amount_cols:
-                        date_col = trend_date_cols[0]
-                        amount_col = trend_amount_cols[0]
-
-                        monthly_data: Dict[str, List[float]] = {}
-                        weekly_data: Dict[str, List[float]] = {}
-                        quarterly_data: Dict[str, List[float]] = {}
-                        trend_unplaced = 0
-
-                        for row in rows:
-                            date_val = row.get(date_col)
-                            amount_val = _read_number(row.get(amount_col))
-                            period = (
-                                None
-                                if date_val is None or str(date_val).strip() == ""
-                                else _cell_period(date_val)
-                            )
-                            if period is None:
-                                trend_unplaced += 1
-                                continue
-                            if amount_val is None:
-                                continue
-                            kind, key, day = period
-                            if kind == "quarter":
-                                quarterly_data.setdefault(key, []).append(amount_val)
-                                continue
-                            monthly_data.setdefault(key, []).append(amount_val)
-                            if day is not None:
-                                weekly_data.setdefault(
-                                    day.strftime("%Y-W%W"), []
-                                ).append(amount_val)
-
-                        if monthly_data:
-                            monthly_summary = []
-                            for month in sorted(monthly_data.keys()):
-                                vals = monthly_data[month]
-                                monthly_summary.append(
-                                    {
-                                        "period": month,
-                                        "total": round(sum(vals), 2),
-                                        "count": len(vals),
-                                        "average": (
-                                            round(sum(vals) / len(vals), 2)
-                                            if vals
-                                            else 0
-                                        ),
-                                    }
-                                )
-                            trends["monthly"] = monthly_summary
-
-                            # Identify highest/lowest periods
-                            if len(monthly_summary) > 1:
-                                by_total = sorted(
-                                    monthly_summary, key=lambda x: x["total"]
-                                )
-                                trends["lowest_period"] = by_total[0]
-                                trends["highest_period"] = by_total[-1]
-
-                        if weekly_data:
-                            weekly_summary = []
-                            for week in sorted(weekly_data.keys()):
-                                vals = weekly_data[week]
-                                weekly_summary.append(
-                                    {
-                                        "period": week,
-                                        "total": round(sum(vals), 2),
-                                        "count": len(vals),
-                                    }
-                                )
-                            # Limit weekly to most recent 20 weeks
-                            trends["weekly"] = weekly_summary[-20:]
-
-                        if quarterly_data:
-                            trends["quarterly"] = [
-                                {
-                                    "period": quarter,
-                                    "total": round(sum(vals), 2),
-                                    "count": len(vals),
-                                    "average": round(sum(vals) / len(vals), 2),
-                                }
-                                for quarter, vals in sorted(quarterly_data.items())
-                            ]
-                        if trend_unplaced:
-                            trends["date_rows_unplaced"] = trend_unplaced
-
-                        trends["date_column"] = date_col
-                        trends["amount_column"] = amount_col
-                    else:
-                        trends["message"] = (
-                            "Could not detect both date and amount columns for trend analysis. "
-                            f"Date columns found: {trend_date_cols}, "
-                            f"Amount columns found: {trend_amount_cols}"
-                        )
-
-                    result["trends_analysis"] = trends
-
-                # --- GROUP BY aggregation ---
-                if group_by:
-                    group_by = _match_column(group_by, all_columns) or group_by
-                    if group_by not in all_columns:
-                        result["group_by_error"] = (
-                            f"Column '{group_by}' not found. Available: {', '.join(all_columns)}"
-                        )
-                    else:
-                        # Determine which numeric columns to aggregate
-                        agg_columns = focus_columns if columns else all_columns
-                        numeric_agg_cols = [
-                            c
-                            for c in agg_columns
-                            if column_types.get(c) == "numeric" and c != group_by
-                        ]
-                        # Group and sum
-                        group_sums: Dict[str, Dict[str, float]] = {}
-                        group_counts: Dict[str, int] = {}
-                        for row in rows:
-                            key = str(row.get(group_by, "")).strip() or "(empty)"
-                            if key not in group_sums:
-                                group_sums[key] = {c: 0.0 for c in numeric_agg_cols}
-                                group_counts[key] = 0
-                            group_counts[key] += 1
-                            for c in numeric_agg_cols:
-                                raw = row.get(c)
-                                if raw is not None and str(raw).strip():
-                                    group_sums[key][c] += _parse_numeric(raw)
-                        # Sort by the most "revenue-like" numeric column first.
-                        # Try keywords in priority order so "revenue" beats "unit_price".
-                        _SORT_PRIORITY = (
-                            "revenue",
-                            "sales",
-                            "total",
-                            "amount",
-                            "gross",
-                            "net",
-                            "value",
-                        )
-                        sort_col = None
-                        for _kw in _SORT_PRIORITY:
-                            _match = next(
-                                (c for c in numeric_agg_cols if _kw in c.lower()), None
-                            )
-                            if _match:
-                                sort_col = _match
-                                break
-                        if sort_col is None:
-                            sort_col = numeric_agg_cols[0] if numeric_agg_cols else None
-                        sorted_groups = sorted(
-                            group_sums.items(),
-                            key=lambda kv: kv[1].get(sort_col, 0) if sort_col else 0,
-                            reverse=True,
-                        )
-                        group_by_result = []
-                        for grp_key, grp_sums in sorted_groups[:25]:
-                            entry: Dict[str, Any] = {
-                                group_by: grp_key,
-                                "row_count": group_counts[grp_key],
-                            }
-                            for c in numeric_agg_cols:
-                                entry[f"{c}_total"] = round(grp_sums[c], 2)
-                            group_by_result.append(entry)
-                        result["group_by"] = group_by
-                        result["group_by_sort_column"] = sort_col
-                        result["group_by_results"] = group_by_result
-                        if group_by_result:
-                            result["top_1"] = group_by_result[0]
-
-                # Limit output size for LLM context
-                # Truncate sample_rows if too many columns
-                if "sample_rows" in result and len(all_columns) > 20:
-                    for i, row in enumerate(result["sample_rows"]):
-                        truncated_row = {k: row[k] for k in list(row.keys())[:20]}
-                        truncated_row["_note"] = (
-                            f"Showing 20 of {len(all_columns)} columns"
-                        )
-                        result["sample_rows"][i] = truncated_row
-
-                return result
 
             except ImportError as e:
                 logger.error(f"Missing dependency for data analysis: {e}")
@@ -3763,3 +2879,884 @@ class FileSearchToolsMixin:
                     "has_errors": True,
                     "operation": "list_recent_files",
                 }
+
+
+def _read_tabular_file(
+    file_path: str, sheet: Optional[str] = None, snapshot: Optional[bytes] = None
+) -> tuple:
+    """
+    Read a tabular data file (CSV, TSV, or Excel) into a list of dicts.
+
+    Args:
+        file_path: The file to read.
+        sheet: For a workbook, the sheet to read (default: the active one).
+
+    Returns:
+        Tuple of (rows: List[Dict], columns: List[str], error: str or None,
+        sheets: workbook sheet names and the one read, or for CSV/TSV
+        an optional header_note when the first row may be data).
+    """
+    ext = Path(file_path).suffix.lower()
+    rows: List[Dict[str, Any]] = []
+    columns: List[str] = []
+    error = None
+    sheets = None
+
+    if ext in (".xlsx", ".xls"):
+        try:
+            from io import BytesIO
+
+            import openpyxl
+
+            wb = openpyxl.load_workbook(
+                BytesIO(snapshot) if snapshot is not None else file_path,
+                read_only=True,
+                data_only=True,
+                keep_links=False,
+            )
+            names = list(wb.sheetnames)
+            if sheet is None:
+                ws = wb.active
+            else:
+                wanted = sheet.strip().lower()
+                match = next((n for n in names if n.strip().lower() == wanted), None)
+                if match is None:
+                    wb.close()
+                    return (
+                        [],
+                        [],
+                        f"No sheet named {sheet!r}. Sheets: {', '.join(names)}",
+                        {"sheets": names},
+                    )
+                ws = wb[match]
+            sheets = {"sheet": ws.title, "sheets": names}
+            try:
+                values = ws.iter_rows(values_only=True)
+                ws_rows = list(
+                    _bounded_rows(values) if snapshot is not None else values
+                )
+            finally:
+                wb.close()
+            if not ws_rows:
+                return [], [], None, sheets
+            header = _header_row_index(ws_rows)
+            columns = [
+                str(c) if c is not None else f"Column_{i}"
+                for i, c in enumerate(ws_rows[header])
+            ]
+            for row_vals in ws_rows[header + 1 :]:
+                if all(v is None or not str(v).strip() for v in row_vals):
+                    continue
+                row_dict = {}
+                for i, val in enumerate(row_vals):
+                    col_name = columns[i] if i < len(columns) else f"Column_{i}"
+                    row_dict[col_name] = val
+                rows.append(row_dict)
+        except ImportError:
+            error = (
+                "Excel support requires openpyxl. "
+                f"{missing_package_hint('openpyxl')} "
+                "Alternatively, save the file as CSV and try again."
+            )
+        except Exception as e:
+            error = f"Error reading Excel file: {e}"
+    else:
+        # CSV or TSV
+        delimiter = "\t" if ext == ".tsv" else ","
+        try:
+            data = Path(file_path).read_bytes() if snapshot is None else snapshot
+            content = decode_text(data)[0]
+        except UnicodeDecodeError as exc:
+            error = (
+                f"Could not decode {file_path} as text "
+                f"(tried {TRIED_ENCODINGS}): {exc.reason}. "
+                "Re-save it as UTF-8 CSV and try again."
+            )
+            return [], [], error, None
+
+        try:
+            # Use csv.Sniffer to detect delimiter if possible
+            try:
+                sample = content[:4096]
+                dialect = csv.Sniffer().sniff(sample, delimiters=",\t;|")
+                delimiter = dialect.delimiter
+            except csv.Error:
+                pass  # Use default delimiter
+
+            rows, columns, header_note = _read_delimited_rows(
+                content, delimiter, bounded=snapshot is not None
+            )
+            sheets = {"header_note": header_note} if header_note else None
+        except Exception as e:
+            error = f"Error parsing CSV/TSV file: {e}"
+
+    return rows, columns, error, sheets
+
+
+def _infer_column_type(values: list) -> str:
+    """Infer the data type of a column from its values."""
+    numeric_count = 0
+    date_count = 0
+    total = 0
+
+    for val in values:
+        if val is None or (isinstance(val, str) and val.strip() == ""):
+            continue
+        total += 1
+        # Check numeric
+        try:
+            cleaned = (
+                str(val)
+                .replace(",", "")
+                .replace("$", "")
+                .replace("£", "")
+                .replace("€", "")
+                .strip()
+            )
+            if cleaned.startswith("(") and cleaned.endswith(")"):
+                cleaned = cleaned[1:-1]  # Handle accounting negatives
+            float(cleaned)
+            numeric_count += 1
+            continue
+        except (ValueError, TypeError):
+            pass
+        # Check date-like
+        val_str = str(val).strip()
+        if any(sep in val_str for sep in ["/", "-"]) and len(val_str) >= 6:
+            date_count += 1
+
+    if total == 0:
+        return "empty"
+    if numeric_count / total > 0.7:
+        return "numeric"
+    if date_count / total > 0.7:
+        return "date"
+    return "text"
+
+
+def _read_number(val) -> Optional[float]:
+    """A cell as a float, or None when it holds no number ("N/A", "NaN", "").
+
+    Handles currency symbols and accounting format.
+    """
+    if val is None:
+        return None
+    cleaned = (
+        str(val)
+        .replace(",", "")
+        .replace("$", "")
+        .replace("£", "")
+        .replace("€", "")
+        .strip()
+    )
+    negative = False
+    if cleaned.startswith("(") and cleaned.endswith(")"):
+        cleaned = cleaned[1:-1]
+        negative = True
+    if cleaned.startswith("-"):
+        cleaned = cleaned[1:]
+        negative = True
+    try:
+        result = float(cleaned)
+    except (ValueError, TypeError):
+        return None
+    if not math.isfinite(result):
+        return None
+    return -result if negative else result
+
+
+def _parse_numeric(val) -> float:
+    """A cell's amount for a running total; one without a number adds nothing."""
+    return _read_number(val) or 0.0
+
+
+def analyze_tabular_file(
+    fp: Path,
+    analysis_type: str = "summary",
+    columns: Optional[str] = None,
+    group_by: Optional[str] = None,
+    date_range: Optional[str] = None,
+    sheet: Optional[str] = None,
+    *,
+    snapshot: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """Analyze a caller-authorized file or its bytes without running an agent."""
+    # Read the file (use resolved fp path in case of fallback)
+    rows, all_columns, read_error, sheet_info = _read_tabular_file(
+        str(fp), sheet, snapshot
+    )
+    sheet_fields = {}
+    if sheet_info and "header_note" in sheet_info:
+        sheet_fields["header_note"] = sheet_info["header_note"]
+    if sheet_info and "sheet" in sheet_info:
+        read, names = sheet_info["sheet"], sheet_info["sheets"]
+        sheet_fields = {"sheet": read, "sheets": names}
+        others = [n for n in names if n != read]
+        if others:
+            sheet_fields["other_sheets_note"] = (
+                f"This covers sheet {read!r} only. The workbook also "
+                f"has {', '.join(repr(n) for n in others)}; pass "
+                "sheet=<name> to analyze one."
+            )
+
+    if read_error:
+        return {
+            "status": "error",
+            "error": read_error,
+            "has_errors": True,
+            "operation": "analyze_data_file",
+        }
+
+    if not rows:
+        return {
+            "status": "success",
+            "file": fp.name,
+            "row_count": 0,
+            "columns": all_columns,
+            **sheet_fields,
+            "message": "File is empty or contains only headers.",
+        }
+
+    # --- Date range filtering ---
+    if date_range:
+        parsed_range = parse_date_range(date_range)
+        if parsed_range is None:
+            return {
+                "status": "error",
+                "error": (
+                    f"Unsupported date_range: {date_range!r}. "
+                    f"Use a {DATE_RANGE_FORMATS}."
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+        start_ym, end_ym = parsed_range
+
+        # Find a date column
+        date_col_candidates = [
+            c
+            for c in all_columns
+            if any(
+                kw in c.lower()
+                for kw in (
+                    "date",
+                    "time",
+                    "posted",
+                    "period",
+                    "month",
+                    "year",
+                    "quarter",
+                )
+            )
+        ]
+        if not date_col_candidates:
+            return {
+                "status": "error",
+                "error": (
+                    f"date_range {date_range!r} given, but no date "
+                    "column was found (looked for a column name "
+                    "containing date/time/posted/period/month/year/"
+                    f"quarter). Available columns: {', '.join(all_columns)}"
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+        date_col_filter = date_col_candidates[0]
+
+        filtered = []
+        unreadable = []
+        dated = 0
+        for row in rows:
+            dv = row.get(date_col_filter)
+            if dv is None or str(dv).strip() == "":
+                continue
+            span = _cell_month_span(dv)
+            if span is None:
+                unreadable.append(str(dv))
+                continue
+            dated += 1
+            if start_ym <= span[0] and span[1] <= end_ym:
+                filtered.append(row)
+        if unreadable and not dated:
+            examples = ", ".join(repr(v) for v in unreadable[:3])
+            return {
+                "status": "error",
+                "error": (
+                    f"date_range {date_range!r} could not be applied: "
+                    f"no value in column '{date_col_filter}' reads as "
+                    f"a date (e.g. {examples}). Cells must hold a "
+                    "quarter ('2025-Q1', 'Q1 2025'), year, month "
+                    "('2025-03') or date. Call again without "
+                    "date_range, using group_by="
+                    f"'{date_col_filter}' to split the rows by it."
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+        rows = filtered
+        if not rows:
+            return {
+                "status": "success",
+                "file": fp.name,
+                "row_count": 0,
+                "date_filter_applied": date_range,
+                "date_filter_parsed": {"start": start_ym, "end": end_ym},
+                "date_column": date_col_filter,
+                **({"date_rows_unreadable": len(unreadable)} if unreadable else {}),
+                "message": (
+                    f"No rows in column '{date_col_filter}' fall "
+                    f"between {start_ym} and {end_ym} (inclusive), "
+                    f"parsed from date_range {date_range!r}."
+                ),
+            }
+
+    # Filter columns if specified
+    focus_columns = all_columns
+    if columns:
+        requested = [c.strip() for c in columns.split(",")]
+        focus_columns = [
+            m for m in (_match_column(c, all_columns) for c in requested) if m
+        ]
+        if not focus_columns:
+            return {
+                "status": "error",
+                "error": (
+                    f"None of the requested columns found. "
+                    f"Available columns: {', '.join(all_columns)}"
+                ),
+                "has_errors": True,
+                "operation": "analyze_data_file",
+            }
+
+    result = {
+        "status": "success",
+        "file": fp.name,
+        "file_path": str(fp.resolve() if snapshot is None else fp),
+        **sheet_fields,
+        "row_count": len(rows),
+        "columns": all_columns,
+        "column_count": len(all_columns),
+    }
+    if date_range:
+        result["date_filter_applied"] = date_range
+        result["date_filter_parsed"] = {"start": start_ym, "end": end_ym}
+        result["date_column"] = date_col_filter
+        if unreadable:
+            result["date_rows_unreadable"] = len(unreadable)
+
+    # Infer column types
+    column_types = {}
+    for col in all_columns:
+        col_values = [row.get(col) for row in rows]
+        column_types[col] = _infer_column_type(col_values)
+    result["column_types"] = column_types
+
+    # --- Summary analysis ---
+    if analysis_type in ("summary", "full"):
+        summary = {}
+        for col in focus_columns:
+            col_values = [row.get(col) for row in rows]
+            col_type = column_types.get(col, "text")
+
+            col_summary: Dict[str, Any] = {"type": col_type}
+
+            if col_type == "numeric":
+                filled = [
+                    v for v in col_values if v is not None and str(v).strip() != ""
+                ]
+                numeric_vals = [n for n in map(_read_number, filled) if n is not None]
+                if len(numeric_vals) < len(filled):
+                    col_summary["cells_without_number"] = len(filled) - len(
+                        numeric_vals
+                    )
+                if numeric_vals:
+                    numeric_vals_sorted = sorted(numeric_vals)
+                    col_summary["min"] = round(min(numeric_vals), 2)
+                    col_summary["max"] = round(max(numeric_vals), 2)
+                    col_summary["sum"] = round(sum(numeric_vals), 2)
+                    col_summary["mean"] = round(
+                        sum(numeric_vals) / len(numeric_vals), 2
+                    )
+                    mid = len(numeric_vals_sorted) // 2
+                    if (
+                        len(numeric_vals_sorted) % 2 == 0
+                        and len(numeric_vals_sorted) > 1
+                    ):
+                        col_summary["median"] = round(
+                            (numeric_vals_sorted[mid - 1] + numeric_vals_sorted[mid])
+                            / 2,
+                            2,
+                        )
+                    else:
+                        col_summary["median"] = round(numeric_vals_sorted[mid], 2)
+                    col_summary["count"] = len(numeric_vals)
+            else:
+                # Text or date column
+                non_empty = [
+                    str(v).strip()
+                    for v in col_values
+                    if v is not None and str(v).strip()
+                ]
+                col_summary["unique_values"] = len(set(non_empty))
+                counter = Counter(non_empty)
+                col_summary["top_values"] = [
+                    {"value": val, "count": cnt} for val, cnt in counter.most_common(10)
+                ]
+                col_summary["total_non_empty"] = len(non_empty)
+
+            summary[col] = col_summary
+
+        result["summary"] = summary
+        groupable = [
+            col
+            for col, info in summary.items()
+            if info["type"] != "numeric" and 1 < info.get("unique_values", 0) <= 20
+        ]
+        has_numeric = any(info["type"] == "numeric" for info in summary.values())
+        if groupable and has_numeric and not group_by:
+            # Models read the overall sum as the answer to "which X has the most".
+            result["per_group_totals"] = (
+                "Not computed in this summary. Call analyze_data_file "
+                f"again with group_by set to one of {groupable} to sum "
+                "every numeric column per value."
+            )
+
+        # Sample rows (first 5)
+        result["sample_rows"] = rows[:5]
+
+    # --- Spending analysis ---
+    if analysis_type in ("spending", "full"):
+        spending = {}
+
+        # Auto-detect amount columns
+        amount_keywords = {
+            "amount",
+            "debit",
+            "credit",
+            "total",
+            "balance",
+            "price",
+            "cost",
+            "payment",
+            "charge",
+            "withdrawal",
+            "deposit",
+            "net",
+            "gross",
+            "fee",
+        }
+        date_keywords = {
+            "date",
+            "time",
+            "posted",
+            "transaction",
+            "effective",
+            "settlement",
+            "booking",
+        }
+        desc_keywords = {
+            "description",
+            "desc",
+            "memo",
+            "merchant",
+            "payee",
+            "category",
+            "name",
+            "vendor",
+            "details",
+            "narrative",
+            "reference",
+            "particulars",
+        }
+
+        def _find_columns(keywords: set) -> List[str]:
+            found = []
+            for col in all_columns:
+                col_lower = col.lower()
+                for kw in keywords:
+                    if kw in col_lower:
+                        found.append(col)
+                        break
+            return found
+
+        amount_cols = _find_columns(amount_keywords)
+        date_cols = _find_columns(date_keywords)
+        desc_cols = _find_columns(desc_keywords)
+
+        # Also consider numeric columns as potential amount columns
+        if not amount_cols:
+            amount_cols = [
+                col for col in all_columns if column_types.get(col) == "numeric"
+            ]
+
+        spending["detected_amount_columns"] = amount_cols
+        spending["detected_date_columns"] = date_cols
+        spending["detected_description_columns"] = desc_cols
+
+        if amount_cols:
+            # Use the first amount column for primary analysis
+            primary_amount_col = amount_cols[0]
+            amounts = []
+            for row in rows:
+                amount = _read_number(row.get(primary_amount_col))
+                if amount is not None:
+                    amounts.append(amount)
+
+            debits = [a for a in amounts if a < 0]
+            credits = [a for a in amounts if a > 0]
+
+            spending["primary_amount_column"] = primary_amount_col
+            spending["total_transactions"] = len(amounts)
+            spending["total_spending"] = round(abs(sum(debits)), 2) if debits else 0
+            spending["total_income"] = round(sum(credits), 2) if credits else 0
+            spending["net"] = round(sum(amounts), 2)
+            spending["avg_transaction"] = (
+                round(sum(amounts) / len(amounts), 2) if amounts else 0
+            )
+            spending["largest_expense"] = round(min(debits), 2) if debits else 0
+            spending["largest_income"] = round(max(credits), 2) if credits else 0
+
+            # Check for separate debit/credit columns
+            debit_cols = [
+                c
+                for c in amount_cols
+                if "debit" in c.lower()
+                or "withdrawal" in c.lower()
+                or "charge" in c.lower()
+            ]
+            credit_cols = [
+                c
+                for c in amount_cols
+                if "credit" in c.lower() or "deposit" in c.lower()
+            ]
+
+            if debit_cols and credit_cols:
+                debit_col = debit_cols[0]
+                credit_col = credit_cols[0]
+                total_debits = 0.0
+                total_credits = 0.0
+                for row in rows:
+                    dv = row.get(debit_col)
+                    cv = row.get(credit_col)
+                    if dv is not None and str(dv).strip():
+                        total_debits += abs(_parse_numeric(dv))
+                    if cv is not None and str(cv).strip():
+                        total_credits += abs(_parse_numeric(cv))
+                spending["separate_columns_detected"] = True
+                spending["debit_column"] = debit_col
+                spending["credit_column"] = credit_col
+                spending["total_debits"] = round(total_debits, 2)
+                spending["total_credits"] = round(total_credits, 2)
+
+            # Group by category/merchant
+            if desc_cols:
+                primary_desc_col = desc_cols[0]
+                category_spending: Dict[str, float] = {}
+                for row in rows:
+                    desc = str(row.get(primary_desc_col, "")).strip()
+                    if not desc:
+                        desc = "Unknown"
+                    amount_val = _parse_numeric(row.get(primary_amount_col))
+                    if amount_val < 0:
+                        # Accumulate spending (as positive values)
+                        category_spending[desc] = category_spending.get(desc, 0) + abs(
+                            amount_val
+                        )
+
+                # Sort by total spending, top 20
+                sorted_categories = sorted(
+                    category_spending.items(),
+                    key=lambda x: x[1],
+                    reverse=True,
+                )[:20]
+                spending["spending_by_category"] = [
+                    {"category": cat, "total": round(total, 2)}
+                    for cat, total in sorted_categories
+                ]
+                spending["description_column"] = primary_desc_col
+
+            # Monthly breakdown if dates detected
+            if date_cols:
+                primary_date_col = date_cols[0]
+                monthly_totals: Dict[str, float] = {}
+                monthly_spending: Dict[str, float] = {}
+                monthly_income: Dict[str, float] = {}
+                quarterly_totals: Dict[str, float] = {}
+                quarterly_spending: Dict[str, float] = {}
+                quarterly_income: Dict[str, float] = {}
+                unplaced = 0
+
+                for row in rows:
+                    date_val = row.get(primary_date_col)
+                    amount_val = _parse_numeric(row.get(primary_amount_col))
+                    period = (
+                        None
+                        if date_val is None or str(date_val).strip() == ""
+                        else _cell_period(date_val)
+                    )
+                    if period is None:
+                        unplaced += 1
+                        continue
+                    kind, key, _day = period
+                    if kind == "quarter":
+                        totals, spent, income = (
+                            quarterly_totals,
+                            quarterly_spending,
+                            quarterly_income,
+                        )
+                    else:
+                        totals, spent, income = (
+                            monthly_totals,
+                            monthly_spending,
+                            monthly_income,
+                        )
+                    totals[key] = totals.get(key, 0) + amount_val
+                    if amount_val < 0:
+                        spent[key] = spent.get(key, 0) + abs(amount_val)
+                    else:
+                        income[key] = income.get(key, 0) + amount_val
+
+                for name, label, totals, spent, income in (
+                    (
+                        "monthly_breakdown",
+                        "month",
+                        monthly_totals,
+                        monthly_spending,
+                        monthly_income,
+                    ),
+                    (
+                        "quarterly_breakdown",
+                        "quarter",
+                        quarterly_totals,
+                        quarterly_spending,
+                        quarterly_income,
+                    ),
+                ):
+                    if not totals:
+                        continue
+                    spending[name] = [
+                        {
+                            label: k,
+                            "net": round(totals.get(k, 0), 2),
+                            "spending": round(spent.get(k, 0), 2),
+                            "income": round(income.get(k, 0), 2),
+                        }
+                        for k in sorted(totals)
+                    ]
+                    spending["date_column"] = primary_date_col
+                if unplaced:
+                    spending["date_rows_unplaced"] = unplaced
+        else:
+            spending["message"] = (
+                "Could not auto-detect amount columns. "
+                "Try specifying columns manually with the 'columns' parameter."
+            )
+
+        result["spending_analysis"] = spending
+
+    # --- Trends analysis ---
+    if analysis_type in ("trends", "full"):
+        trends: Dict[str, Any] = {}
+
+        # Find date and amount columns
+        date_keywords_t = {
+            "date",
+            "time",
+            "posted",
+            "transaction",
+            "effective",
+        }
+        amount_keywords_t = {
+            "amount",
+            "debit",
+            "credit",
+            "total",
+            "price",
+            "cost",
+            "payment",
+        }
+
+        def _find_cols(keywords: set) -> List[str]:
+            found = []
+            for col in all_columns:
+                cl = col.lower()
+                for kw in keywords:
+                    if kw in cl:
+                        found.append(col)
+                        break
+            return found
+
+        trend_date_cols = _find_cols(date_keywords_t)
+        trend_amount_cols = _find_cols(amount_keywords_t)
+
+        if not trend_amount_cols:
+            trend_amount_cols = [
+                col for col in all_columns if column_types.get(col) == "numeric"
+            ]
+
+        if trend_date_cols and trend_amount_cols:
+            date_col = trend_date_cols[0]
+            amount_col = trend_amount_cols[0]
+
+            monthly_data: Dict[str, List[float]] = {}
+            weekly_data: Dict[str, List[float]] = {}
+            quarterly_data: Dict[str, List[float]] = {}
+            trend_unplaced = 0
+
+            for row in rows:
+                date_val = row.get(date_col)
+                amount_val = _read_number(row.get(amount_col))
+                period = (
+                    None
+                    if date_val is None or str(date_val).strip() == ""
+                    else _cell_period(date_val)
+                )
+                if period is None:
+                    trend_unplaced += 1
+                    continue
+                if amount_val is None:
+                    continue
+                kind, key, day = period
+                if kind == "quarter":
+                    quarterly_data.setdefault(key, []).append(amount_val)
+                    continue
+                monthly_data.setdefault(key, []).append(amount_val)
+                if day is not None:
+                    weekly_data.setdefault(day.strftime("%Y-W%W"), []).append(
+                        amount_val
+                    )
+
+            if monthly_data:
+                monthly_summary = []
+                for month in sorted(monthly_data.keys()):
+                    vals = monthly_data[month]
+                    monthly_summary.append(
+                        {
+                            "period": month,
+                            "total": round(sum(vals), 2),
+                            "count": len(vals),
+                            "average": (round(sum(vals) / len(vals), 2) if vals else 0),
+                        }
+                    )
+                trends["monthly"] = monthly_summary
+
+                # Identify highest/lowest periods
+                if len(monthly_summary) > 1:
+                    by_total = sorted(monthly_summary, key=lambda x: x["total"])
+                    trends["lowest_period"] = by_total[0]
+                    trends["highest_period"] = by_total[-1]
+
+            if weekly_data:
+                weekly_summary = []
+                for week in sorted(weekly_data.keys()):
+                    vals = weekly_data[week]
+                    weekly_summary.append(
+                        {
+                            "period": week,
+                            "total": round(sum(vals), 2),
+                            "count": len(vals),
+                        }
+                    )
+                # Limit weekly to most recent 20 weeks
+                trends["weekly"] = weekly_summary[-20:]
+
+            if quarterly_data:
+                trends["quarterly"] = [
+                    {
+                        "period": quarter,
+                        "total": round(sum(vals), 2),
+                        "count": len(vals),
+                        "average": round(sum(vals) / len(vals), 2),
+                    }
+                    for quarter, vals in sorted(quarterly_data.items())
+                ]
+            if trend_unplaced:
+                trends["date_rows_unplaced"] = trend_unplaced
+
+            trends["date_column"] = date_col
+            trends["amount_column"] = amount_col
+        else:
+            trends["message"] = (
+                "Could not detect both date and amount columns for trend analysis. "
+                f"Date columns found: {trend_date_cols}, "
+                f"Amount columns found: {trend_amount_cols}"
+            )
+
+        result["trends_analysis"] = trends
+
+    # --- GROUP BY aggregation ---
+    if group_by:
+        group_by = _match_column(group_by, all_columns) or group_by
+        if group_by not in all_columns:
+            result["group_by_error"] = (
+                f"Column '{group_by}' not found. Available: {', '.join(all_columns)}"
+            )
+        else:
+            # Determine which numeric columns to aggregate
+            agg_columns = focus_columns if columns else all_columns
+            numeric_agg_cols = [
+                c
+                for c in agg_columns
+                if column_types.get(c) == "numeric" and c != group_by
+            ]
+            # Group and sum
+            group_sums: Dict[str, Dict[str, float]] = {}
+            group_counts: Dict[str, int] = {}
+            for row in rows:
+                key = str(row.get(group_by, "")).strip() or "(empty)"
+                if key not in group_sums:
+                    group_sums[key] = {c: 0.0 for c in numeric_agg_cols}
+                    group_counts[key] = 0
+                group_counts[key] += 1
+                for c in numeric_agg_cols:
+                    raw = row.get(c)
+                    if raw is not None and str(raw).strip():
+                        group_sums[key][c] += _parse_numeric(raw)
+            # Sort by the most "revenue-like" numeric column first.
+            # Try keywords in priority order so "revenue" beats "unit_price".
+            _SORT_PRIORITY = (
+                "revenue",
+                "sales",
+                "total",
+                "amount",
+                "gross",
+                "net",
+                "value",
+            )
+            sort_col = None
+            for _kw in _SORT_PRIORITY:
+                _match = next((c for c in numeric_agg_cols if _kw in c.lower()), None)
+                if _match:
+                    sort_col = _match
+                    break
+            if sort_col is None:
+                sort_col = numeric_agg_cols[0] if numeric_agg_cols else None
+            sorted_groups = sorted(
+                group_sums.items(),
+                key=lambda kv: kv[1].get(sort_col, 0) if sort_col else 0,
+                reverse=True,
+            )
+            group_by_result = []
+            for grp_key, grp_sums in sorted_groups[:25]:
+                entry: Dict[str, Any] = {
+                    group_by: grp_key,
+                    "row_count": group_counts[grp_key],
+                }
+                for c in numeric_agg_cols:
+                    entry[f"{c}_total"] = round(grp_sums[c], 2)
+                group_by_result.append(entry)
+            result["group_by"] = group_by
+            result["group_by_sort_column"] = sort_col
+            result["group_by_results"] = group_by_result
+            if group_by_result:
+                result["top_1"] = group_by_result[0]
+
+    # Limit output size for LLM context
+    # Truncate sample_rows if too many columns
+    if "sample_rows" in result and len(all_columns) > 20:
+        for i, row in enumerate(result["sample_rows"]):
+            truncated_row = {k: row[k] for k in list(row.keys())[:20]}
+            truncated_row["_note"] = f"Showing 20 of {len(all_columns)} columns"
+            result["sample_rows"][i] = truncated_row
+
+    return result
