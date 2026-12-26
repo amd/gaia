@@ -39,6 +39,7 @@ PLATFORMS = {
     "gaiacpp-windows-x64.zip": ("gaiacpp.exe", "gaiacpp-windows-x64.exe"),
     "gaiacpp-linux-x64.tar.gz": ("gaiacpp", "gaiacpp-linux-x64"),
     "gaiacpp-darwin-arm64.tar.gz": ("gaiacpp", "gaiacpp-darwin-arm64"),
+    "gaiacpp-darwin-x64.tar.gz": ("gaiacpp", "gaiacpp-darwin-x64"),
 }
 
 

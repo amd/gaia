@@ -157,6 +157,8 @@ public:
     /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
     /// An entry that looks like a credential is replaced by a notice.
     std::string promptBlock(int limit = 10);
+    /// Keep saved facts, but advertise only retrieval tools available in this run.
+    std::string promptBlock(int limit, bool canRecall, bool canSearchChats);
 
     /// remember, recall, update_memory, forget, forget_everything,
     /// search_past_conversations. update_memory, forget and forget_everything ask first,

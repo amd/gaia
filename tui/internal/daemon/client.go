@@ -966,14 +966,13 @@ func DevModeApplies(agentID string) (bool, error) {
 	return harness != "gaiacpp", nil
 }
 
-// PythonProgram is the GAIA agent program a daemon sidecar session talks to;
-// the terminal UI runs gaiacpp only as its own child.
-const PythonProgram = "gaiapy"
+// FlagshipProgram is the only engine the TUI requests from the daemon.
+const FlagshipProgram = "gaiacpp"
 
 func ensureRequestBody(agentID string, replace bool) ([]byte, error) {
 	body := map[string]any{}
 	if agentID == "gaia" {
-		body["program"] = PythonProgram
+		body["program"] = FlagshipProgram
 		if replace {
 			body["replace_program"] = true
 		}

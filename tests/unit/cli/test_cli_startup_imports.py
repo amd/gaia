@@ -76,8 +76,19 @@ def _run(code, *args, tmp_path):
         (["-p", "hi", "--no-such-flag"], 2),
         (["-p", "hi", "--provider", "openai"], 0),
         (["--cli"], 0),
+        (["-p", "hi", "--harness", "gaiapy", "--provider", "openai"], 0),
+        (["--cli", "--harness", "gaiapy"], 0),
     ],
-    ids=["version", "help", "empty-prompt", "wrong-flag", "print", "cli"],
+    ids=[
+        "version",
+        "help",
+        "empty-prompt",
+        "wrong-flag",
+        "print",
+        "cli",
+        "old-p",
+        "old-cli",
+    ],
 )
 def test_entry_point_loads_no_heavy_module(argv, exit_code, tmp_path):
     code, loaded = _run(_CHILD, json.dumps(HEAVY), *argv, tmp_path=tmp_path)

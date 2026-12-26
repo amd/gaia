@@ -65,18 +65,31 @@ def home(tmp_path, monkeypatch):
 def dialog(monkeypatch):
     """Reads of folders in ``held`` block until ``answer`` is set, like TCC; ``refused`` ones are denied."""
     state = {"held": set(), "refused": set(), "answer": threading.Event(), "reads": []}
+    blocked = threading.Semaphore(0)
     real = protected_folders._read_first_entry
 
     def read(folder):
         state["reads"].append(folder.name)
         if folder.name in state["held"]:
-            state["answer"].wait(10)
+            blocked.release()
+            state["answer"].wait(60)
         if folder.name in state["refused"]:
             return DENIED
         return real(folder)
 
     monkeypatch.setattr(protected_folders, "_read_first_entry", read)
     monkeypatch.setattr(protected_folders, "MACOS_PROMPT_WAIT_S", 0.05)
+    real_join = protected_folders._Probe.join
+
+    def join(self, timeout=None):
+        # Only a read the dialog holds may run out of time, never a slow thread.
+        held = self.folder.name in state["held"] and not state["answer"].is_set()
+        if held and not getattr(self, "seen_blocked", False):
+            assert blocked.acquire(timeout=30)
+            self.seen_blocked = True
+        real_join(self, timeout if held else 30)
+
+    monkeypatch.setattr(protected_folders._Probe, "join", join)
     yield state
     state["answer"].set()
 

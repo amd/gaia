@@ -95,7 +95,8 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
     std::vector<std::pair<std::string, int>> toolScores;
     for (const auto& [name, tool] : registry.allTools()) {
         // Held-back tools stay searchable: hidden from the sent list is not off.
-        if (!tool.enabled || name == "search_tools" || name == "call_tool") continue;
+        if (!tool.enabled || tool.policy == ToolPolicy::DENY || registry.isWithheld(name) ||
+            name == "search_tools" || name == "call_tool") continue;
         toolScores.emplace_back(name, score(wanted, name, tool.description));
     }
     std::vector<std::pair<std::string, int>> skillScores;
@@ -108,8 +109,9 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
                 {"tools", json::array()},
                 {"skills", json::array()},
                 {"message",
-                 "Nothing matches. Tell the user this is not available. Asked for a new skill: say you "
-                 "can't find or install skills, and they add one in Settings > Abilities > Skills > Add skills."}};
+                 registry.isEnabled("search_skill_hub")
+                     ? "Nothing matches. For a new skill use search_skill_hub."
+                     : "Nothing matches. For a new skill see Settings > Abilities > Skills > Add skills."}};
     }
 
     json toolNames = json::array();
@@ -122,14 +124,23 @@ json searchTools(const ToolRegistry& registry, const std::map<std::string, std::
     }
     json skillList = json::array();
     for (const auto& [name, _] : skillHits) skillList.push_back({{"name", name}, {"description", skills.at(name)}});
+    std::string next;
+    if (!toolNames.empty()) {
+        next = "Call a tool above directly";
+        if (registry.isEnabled("call_tool") && !registry.isWithheld("call_tool")) {
+            next += ", or through call_tool when it is not in your tool list";
+        }
+        next += ".";
+    }
+    if (!skillList.empty()) {
+        if (!next.empty()) next += " ";
+        next += "Call load_skill first for a skill.";
+    }
     return {{"status", "success"},
             {"tools", toolNames},
             {"skills", skillList},
             {"docs", docs},
-            // A held-back hit runs through call_tool, which keeps the sent list (and the
-            // prompt cache behind it) unchanged for the rest of the run.
-            {"next_step", "Call a tool above directly, or through call_tool when it is not in your tool list. "
-                          "Call load_skill first for a skill."}};
+            {"next_step", next}};
 }
 
 /// Run one held-back tool by name, through every check the direct call gets.

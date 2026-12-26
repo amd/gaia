@@ -28,7 +28,7 @@ func audioSeconds(v interface{}) string {
 	return fmt.Sprintf("%.1f s", f)
 }
 
-// audioNarration is the call row for the three audio tools; ok is false for
+// audioNarration is the call row for audio tools; ok is false for
 // any other tool. The sidecar's own narration still wins when it sends one.
 func audioNarration(tool string, args json.RawMessage) (string, bool) {
 	var line string
@@ -38,6 +38,10 @@ func audioNarration(tool string, args json.RawMessage) (string, bool) {
 		seconds = audioSeconds(obj["duration"])
 	}
 	switch tool {
+	case "text_to_speech":
+		return "Recording speech", true
+	case "dictate_document":
+		return "Reading a document aloud", true
 	case "list_audio_generation_models":
 		return "Checking which audio models are downloaded", true
 	case "generate_music":

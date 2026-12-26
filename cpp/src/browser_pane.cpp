@@ -299,6 +299,10 @@ constexpr const char* kFindJs = R"JS(
 }
 )JS";
 
+json cancelledLogin(const std::string& lastUrl) {
+    return {{"status", "ok"}, {"resumed", false}, {"cancelled", true}, {"url", lastUrl}};
+}
+
 class BridgeHttpError : public std::runtime_error {
 public:
     BridgeHttpError(std::string code, const std::string& message)
@@ -881,6 +885,8 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
     try {
         HttpResponse res = client.post("/v1/" + op, body.dump(), headers, timeoutSec, connectTimeoutSec);
         return res.body.empty() ? json::object() : json::parse(res.body);
+    } catch (const HttpCancelledError&) {
+        throw;
     } catch (const HttpError& e) {
         throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e));
     }
@@ -900,6 +906,27 @@ json BrowserPaneSession::showPane() {
         {"tab_count", tabCount},
         {"message", "GAIA Browser pane is open beside this chat."},
     };
+}
+
+std::string BrowserPaneSession::openRefusal(const std::string& rawUrl) const {
+    try {
+        const std::string url = normalizeBrowserUrl(rawUrl);
+        checkInternetPolicy(url);
+        return postBridge("checkUrl", {{"url", url}}).value("refusal", "");
+    } catch (const BridgeHttpError& e) {
+        if (e.code() == "unknown_op") return "";  // an older desktop app refuses only when it opens the page
+        return e.what();
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+}
+
+std::string BrowserPaneSession::linkTarget(const std::string& ref) const {
+    std::lock_guard<std::mutex> lock(mu_);
+    const auto meta = lookupRefMetaLocked(ref);
+    if (!meta) return "";
+    const std::string scheme = detail::lowerAscii(meta->href.substr(0, meta->href.find(':')));
+    return scheme == "http" || scheme == "https" || scheme == "file" ? meta->href : "";
 }
 
 json BrowserPaneSession::openUrl(const std::string& rawUrl) {
@@ -1602,17 +1629,32 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, int timeoutSec,
 
 json BrowserPaneSession::waitForLogin(const std::string& reason, const std::string& url, bool wait,
                                       int timeoutSec, int pollIntervalMs) {
+    // Cancellation can arrive before or during any bridge call, including
+    // navigation, handoff and polling. Only return a URL observed on the bridge.
+    std::string lastUrl;
+    try {
+        return loginHandoff(reason, url, wait, timeoutSec, pollIntervalMs, lastUrl);
+    } catch (const HttpCancelledError&) {
+        return cancelledLogin(lastUrl);
+    }
+}
+
+json BrowserPaneSession::loginHandoff(const std::string& reason, const std::string& url, bool wait,
+                                      int timeoutSec, int pollIntervalMs, std::string& lastUrl) {
     const std::string sid = requireSessionId();
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
     }
 
+    if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
     const std::string trimmedReason = detail::trimAllSpace(reason);
     const std::string targetUrl = detail::trimAllSpace(url);
     if (!targetUrl.empty()) {
         try {
             openUrl(targetUrl);
+        } catch (const HttpCancelledError&) {
+            throw;
         } catch (const std::exception& e) {
             return {
                 {"status", "error"},
@@ -1677,6 +1719,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         };
     }
 
+    lastUrl = activeUrl;
     json pauseBody = {
         {"sessionId", sid},
         {"op", "pause_for_login"},
@@ -1690,7 +1733,7 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         pauseReply.contains("tabId") && pauseReply["tabId"].is_string()
             ? pauseReply["tabId"].get<std::string>()
             : std::string();
-    std::string lastUrl =
+    lastUrl =
         pauseReply.contains("url") && pauseReply["url"].is_string()
             ? pauseReply["url"].get<std::string>()
             : std::string();
@@ -1721,40 +1764,19 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(effectiveTimeoutSec);
 
     while (std::chrono::steady_clock::now() < deadline) {
-        if (cancelCheck_ && cancelCheck_()) {
-            return {
-                {"status", "ok"},
-                {"resumed", false},
-                {"cancelled", true},
-                {"url", lastUrl},
-            };
-        }
+        if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
 
         const auto sleepUntil = (std::min)(
             deadline,
             std::chrono::steady_clock::now() + std::chrono::milliseconds(effectiveIntervalMs));
         while (std::chrono::steady_clock::now() < sleepUntil) {
-            if (cancelCheck_ && cancelCheck_()) {
-                return {
-                    {"status", "ok"},
-                    {"resumed", false},
-                    {"cancelled", true},
-                    {"url", lastUrl},
-                };
-            }
+            if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
             const auto remainingMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                 sleepUntil - std::chrono::steady_clock::now()).count();
             if (remainingMs <= 0) break;
             std::this_thread::sleep_for(std::chrono::milliseconds((std::min)(50LL, static_cast<long long>(remainingMs))));
         }
-        if (cancelCheck_ && cancelCheck_()) {
-            return {
-                {"status", "ok"},
-                {"resumed", false},
-                {"cancelled", true},
-                {"url", lastUrl},
-            };
-        }
+        if (cancelCheck_ && cancelCheck_()) return cancelledLogin(lastUrl);
 
         json listing = postBridge("tabs", {{"sessionId", sid}, {"op", "list"}});
         const json* matchedTab = nullptr;
@@ -1831,6 +1853,8 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
                             result["title"] = snap["title"];
                         }
                     }
+                } catch (const HttpCancelledError&) {
+                    throw;
                 } catch (...) {
                 }
             }
@@ -2046,8 +2070,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         try {
             if (toolName == "open") {
                 const std::string rawUrl = detail::trimAllSpace(args.value("url", ""));
+                if (const std::string why = openRefusal(rawUrl); !why.empty()) throw std::runtime_error(why);
                 const std::string url = normalizeBrowserUrl(rawUrl);
-                checkInternetPolicy(url);
                 const std::string origin = browserOriginOf(url);
                 if (!originApproved(origin)) {
                     stoppedReason = "Origin " + origin + " is not approved yet; call browser_open directly to request approval.";

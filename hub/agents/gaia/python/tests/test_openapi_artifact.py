@@ -103,22 +103,157 @@ def test_docs_url_is_disabled_but_openapi_json_is_reachable():
     assert app.openapi_url == "/openapi.json"
 
 
-def test_exported_operations_match_the_real_server(spec, monkeypatch):
-    # The export app copies the probe routes by hand; a route added only to
-    # server.build_app must not be missing from the published contract.
-    from gaiapy import caller_auth
-    from gaiapy.server import build_app
+def test_exported_operations_match_native_registrations(spec):
+    source = export_openapi.NATIVE_SOURCE.read_text(encoding="utf-8")
+    assert spec["info"]["version"] == export_openapi.native_version(source)
+    assert set(export_openapi.native_operations(source)) == {
+        (path, method) for path, ops in spec["paths"].items() for method in ops
+    }
 
-    monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
-    monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)
-    caller_auth.reset()
-    try:
-        live = build_app().openapi()
-    finally:
-        caller_auth.reset()
 
-    def operations(doc):
-        return {(path, method) for path, ops in doc["paths"].items() for method in ops}
+def test_native_route_drift_breaks_the_export(tmp_path, monkeypatch):
+    source = export_openapi.NATIVE_SOURCE.read_text(encoding="utf-8")
+    changed = tmp_path / "sidecar.cpp"
+    changed.write_text(
+        source + '\nserver_.Post("/v1/gaia/extra", handler);\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(export_openapi, "NATIVE_SOURCE", changed)
+    with pytest.raises(ValueError, match="/v1/gaia/extra"):
+        export_openapi.build_spec()
 
-    assert set(spec["paths"]) == set(live["paths"])
-    assert operations(spec) == operations(live)
+
+def test_native_memory_and_events_are_protected_and_typed(spec):
+    paths = spec["paths"]
+    for path, verb, name in [
+        ("/v1/gaia/memory", "post", "NewMemory"),
+        ("/v1/gaia/memory/{id}", "put", "MemoryEdit"),
+        ("/v1/gaia/memory/{id}", "delete", None),
+        ("/v1/gaia/events", "post", "AgentEvent"),
+    ]:
+        op = paths[path][verb]
+        assert op["security"] == [{"bearerAuth": []}]
+        if name:
+            body = op["requestBody"]["content"]["application/json"]["schema"]
+            assert body["$ref"] == f"#/components/schemas/{name}"
+    schemas = spec["components"]["schemas"]
+    assert set(schemas["AgentEvent"]["required"]) == {"session_id", "source", "payload"}
+    assert schemas["NewMemory"]["required"] == ["content"]
+    assert schemas["MemoryEdit"]["required"] == ["content"]
+    assert (
+        "always_changes"
+        in schemas["ToolDecisionRequest"]["properties"]["decision"]["enum"]
+    )
+
+
+def test_native_query_supports_short_ids_and_one_shot_allowlist():
+    request = dict(query="hello", run_id="run-1", context=[], allowed_tools=["file_*"])
+    assert export_openapi.QueryRequest(**request, ctx_size=1024).ctx_size == 1024
+    with pytest.raises(ValueError):
+        export_openapi.QueryRequest(**request, ctx_size=512)
+    with pytest.raises(ValueError):
+        export_openapi.QueryRequest(**request, session_id="chat")
+
+
+def test_native_query_uses_local_provider_and_turn_controls(spec):
+    request = dict(query="hello", run_id="r1", context=[])
+    model = export_openapi.QueryRequest
+    for provider in ("local", "lemonade", None):
+        parsed = model(
+            **request, provider=provider, vision_model="image", reasoning_effort="high"
+        )
+        assert parsed.vision_model == "image"
+    for extra in (
+        {"provider": "claude"},
+        {"reasoning_effort": "two words"},
+        {"reasoning_effort": ""},
+        {"vision_model": ""},
+        {"vision_unavailable": ""},
+        {"vision_model": "vlm", "vision_unavailable": "offline"},
+    ):
+        with pytest.raises(ValueError):
+            model(**request, **extra)
+    props = spec["components"]["schemas"]["QueryRequest"]["properties"]
+    assert {"vision_model", "vision_unavailable", "reasoning_effort"} <= props.keys()
+    assert props["provider"]["anyOf"][0]["enum"] == ["lemonade", "local"]
+    assert "claude" not in str(props["model"]).lower()
+
+
+def test_native_reply_and_followup_bodies(spec):
+    schemas = spec["components"]["schemas"]
+    assert set(schemas["QueryRespondRequest"]["required"]) == {"request_id", "value"}
+    assert "response" not in schemas["QueryRespondRequest"]["properties"]
+    with pytest.raises(ValueError):
+        export_openapi.QueryRespondRequest(request_id="ask", response="answer")
+    reply = {"run_id": "r", "delivered": True, "tracks_taken": True}
+    assert export_openapi.QueryFollowUpResponse(**reply).model_dump() == reply
+    assert "tracks_taken" in schemas["QueryFollowUpResponse"]["required"]
+    filters = spec["paths"]["/v1/gaia/memory"]["get"]["parameters"]
+    assert {field["name"] for field in filters} == {"q", "category", "limit"}
+
+
+@pytest.mark.parametrize("reason", [None, "blocked", "not_installed", "unsupported_os"])
+def test_native_version_objects_describe_the_advertised_controls(spec, reason):
+    # Payloads from the native /version and /v1/gaia/version handlers.
+    capabilities = dict(
+        one_shot_fields=["no_web"],
+        vision_model=True,
+        reasoning_effort=True,
+        ctx_size=True,
+        workspace_folders=True,
+        workspace_commands_ask=reason,
+        turns_complete=True,
+        end_session=True,
+    )
+    settings = dict(
+        memory=True,
+        web=True,
+        skills=True,
+        documents=True,
+        vision=False,
+        media=True,
+        file_tools=True,
+        browser=True,
+        scratchpad=True,
+        step_list=True,
+        image_generation=True,
+        image_editing=True,
+        mesh_generation=False,
+        audio_generation=True,
+        max_helpers=None,
+        ctx_size=8192,
+    )
+    for path, model, fields in (
+        ("/version", export_openapi.ServerVersion, dict(agentVersion="1")),
+        (
+            "/v1/gaia/version",
+            export_openapi.AgentVersion,
+            dict(version="1", agent="gaia"),
+        ),
+    ):
+        body = dict(
+            apiVersion=spec["info"]["version"],
+            capabilities=capabilities,
+            harness_settings=settings,
+            **fields,
+        )
+        assert model.model_validate(body).model_dump() == body
+        content = spec["paths"][path]["get"]["responses"]["200"]["content"]
+        assert content["application/json"]["schema"]["$ref"].endswith(
+            "/" + model.__name__
+        )
+        props = spec["components"]["schemas"][model.__name__]["properties"]
+        assert props["capabilities"]["$ref"].endswith("/Capabilities")
+        assert props["harness_settings"]["$ref"].endswith("/HarnessSettings")
+    legacy = dict(settings)
+    for field in (
+        "file_tools",
+        "browser",
+        "scratchpad",
+        "step_list",
+        "image_generation",
+        "image_editing",
+        "mesh_generation",
+        "audio_generation",
+    ):
+        del legacy[field]
+    assert export_openapi.HarnessSettings.model_validate(legacy).browser is None

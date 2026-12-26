@@ -67,8 +67,8 @@ jobs:
       - name: Install dependencies
         run: |
           uv pip install --system -e .[dev,rag]
-          # verify_*.py instantiate ChatAgent, which ships in the flagship
-          # gaia-agent-gaia wheel (#6099).
+          # The checkout-only reference exercises the shared Python guards.
+          # Native command and file grants run in the C++ and harness suites.
           uv pip install --system -e hub/agents/gaia/python
 
       - name: Run Path Validator Security Tests
@@ -164,8 +164,8 @@ jobs:
       - name: Install dependencies
         run: |
           uv pip install --system -e .[dev,rag]
-          # verify_*.py instantiate ChatAgent, which ships in the flagship
-          # gaia-agent-gaia wheel (#6099).
+          # The checkout-only reference exercises the shared Python guards.
+          # Native command and file grants run in the C++ and harness suites.
           uv pip install --system -e hub/agents/gaia/python
         shell: pwsh
 
