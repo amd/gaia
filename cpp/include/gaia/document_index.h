@@ -9,7 +9,7 @@
 // with vector ranking when an embedding model is configured. Without one it is
 // keyword-only, and every result says which mode produced it.
 //
-// PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
+// PDFs are read with `pdftotext -layout -enc UTF-8` where it is installed; without it, on a Mac
 // by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
 // page numbers. Office Open XML files (.docx, .xlsx, .pptx) are read directly from their zip XML
 // parts, with slide numbers for .pptx and sheet headers for .xlsx. EPUB chapters follow the
@@ -93,6 +93,13 @@ public:
     /// that revision's extracted pages without repeating overlapping chunks.
     uint64_t exportRevision(const std::string& file) const;
     std::string exportText(const std::string& file, uint64_t revision) const;
+
+    /// PDF pages covered by a prefix of exportText ending at its last non-space byte.
+    /// Other formats return empty ranges.
+    struct PageCoverage {
+        std::string covered, partial, missing, withoutText;
+    };
+    PageCoverage pageCoverage(const std::string& file, uint64_t revision, size_t bytes) const;
 
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
@@ -199,7 +206,12 @@ private:
     ChunkingConfig chunking_;
     bool retainText_;
     uint64_t nextRevision_ = 0;
-    std::map<std::string, std::pair<uint64_t, std::string>> extracts_;
+    struct Extract {
+        uint64_t revision;
+        std::string text;
+        std::vector<std::pair<int, size_t>> pageEnds;
+    };
+    std::map<std::string, Extract> extracts_;
 
     mutable std::mutex mutex_;
     std::vector<DocumentChunk> chunks_;

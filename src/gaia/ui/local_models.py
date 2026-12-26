@@ -95,10 +95,21 @@ def _size_gb(model: Dict[str, Any]) -> Optional[float]:
     return req.size_gb if req is not None and req.size_gb else None
 
 
-def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[str]:
+def _fit(
+    model: Dict[str, Any],
+    size_gb: Optional[float],
+    capacity,
+    *,
+    embedder_available: bool,
+) -> Optional[str]:
     """Why the model does not fit this PC's memory, '' when it does, None if unknown."""
     from gaia.installer.model_choice import memory_reason
-    from gaia.llm.lemonade_client import find_model_requirement, runs_on_npu
+    from gaia.llm.lemonade_client import (
+        TINY_DEFAULT_MODEL_NAME,
+        find_model_requirement,
+        kv_cache_for,
+        runs_on_npu,
+    )
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -115,8 +126,13 @@ def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[
         if capacity is None:
             return "runs on a Ryzen AI NPU, and Lemonade reports none on this PC"
     req = find_model_requirement(model["id"])
-    kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
-    kv += runtime_extra_gb(model.get("recipe"), size_gb)
+    if req and req.model_id == TINY_DEFAULT_MODEL_NAME:
+        kv = kv_cache_for(
+            req, capacity, size_gb=size_gb, embedder_available=embedder_available
+        )
+    else:
+        kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
+        kv += runtime_extra_gb(model.get("recipe"), size_gb)
     # A downloaded model's disk is already spent.
     cap = replace(capacity, disk_free_gb=None) if model.get("downloaded") else capacity
     verdict = check_fit(size_gb, cap, kv)
@@ -129,33 +145,30 @@ def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[
     )
 
 
-def _tight(model: Dict[str, Any], size_gb: Optional[float], capacity) -> bool:
+def _tight(
+    model: Dict[str, Any],
+    size_gb: Optional[float],
+    capacity,
+    *,
+    embedder_available: bool,
+) -> bool:
     """The model fits, but would leave other apps less RAM than GAIA keeps for
-    them (``model_fit.with_app_headroom``). Never for an NPU model, nor for the
-    ladder's floor, which has no smaller model to suggest instead."""
-    from gaia.llm.lemonade_client import (
-        DEFAULT_MODEL_LADDER,
-        _model_ids_match,
-        find_model_requirement,
-        runs_on_npu,
-    )
-    from gaia.llm.model_fit import (
-        kv_cache_gb,
-        required_memory_gb,
-        runtime_extra_gb,
-        with_app_headroom,
-    )
+    them (``model_fit.with_app_headroom``). Never for an NPU model."""
+    from gaia.llm.lemonade_client import runs_on_npu
+    from gaia.llm.model_fit import with_app_headroom
 
     if capacity is None or size_gb is None:
         return False
     if runs_on_npu(model["id"]) or model.get("recipe") == "flm":
         return False
-    if _model_ids_match(model["id"], DEFAULT_MODEL_LADDER[-1]):
-        return False
-    req = find_model_requirement(model["id"])
-    kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
-    kv += runtime_extra_gb(model.get("recipe"), size_gb)
-    return required_memory_gb(size_gb, kv) > with_app_headroom(capacity).memory_gb
+    return bool(
+        _fit(
+            model,
+            size_gb,
+            with_app_headroom(capacity),
+            embedder_available=embedder_available,
+        )
+    )
 
 
 def annotate_local_models(
@@ -166,6 +179,7 @@ def annotate_local_models(
     capacity,
     preferred_backend: Optional[str],
     speeds: Dict[str, float],
+    embedder_available: bool = True,
 ) -> List[Dict[str, Any]]:
     """Add state, placement, fit and speed to each local model from ``_list_models``.
 
@@ -188,7 +202,7 @@ def annotate_local_models(
     for m in models:
         entry = find_loaded(loaded, m["id"])
         size = _size_gb(m)
-        fit_reason = _fit(m, size, capacity)
+        fit_reason = _fit(m, size, capacity, embedder_available=embedder_available)
         recipe_reason = (
             None
             if entry is not None or (serving and m.get("recipe") == "flm")
@@ -212,7 +226,8 @@ def annotate_local_models(
                 ),
                 "size_gb": round(size, 1) if size else None,
                 "fits": None if fit_reason is None else fit_reason == "",
-                "tight": fit_reason == "" and _tight(m, size, capacity),
+                "tight": fit_reason == ""
+                and _tight(m, size, capacity, embedder_available=embedder_available),
                 "available": unavailable is None,
                 "unavailable_reason": unavailable,
                 # The same reasons, for the UI to say in its own language.

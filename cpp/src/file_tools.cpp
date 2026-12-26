@@ -28,6 +28,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 #include "gaia/file_changes.h"
@@ -2497,6 +2498,8 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         json matches = json::array();
         int total = 0;
         int ignoredSkipped = 0;
+        int unreadableFolders = 0;
+        int unreadableFiles = 0;
         int credentialSkipped = 0;
         int tooLargeSkipped = 0;
         bool stopped = false;
@@ -2550,12 +2553,14 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 return;
             }
             std::error_code sizeEc;
-            if (fs::file_size(file, sizeEc) > kMaxSearchedFileBytes && !sizeEc) {
+            const auto bytes = fs::file_size(file, sizeEc);
+            if (sizeEc) { ++statSkipped; return; }
+            if (bytes > kMaxSearchedFileBytes) {
                 ++tooLargeSkipped;
                 return;
             }
             std::ifstream in(file);
-            if (!in.is_open()) return;
+            if (!in.is_open()) { ++unreadableFiles; return; }
             std::string line;
             int lineNum = 0;
             while (std::getline(in, line)) {
@@ -2569,8 +2574,9 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                     matches.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
                 }
             }
+            if (in.bad() || (in.fail() && !in.eof())) ++unreadableFiles;
         };
-        const auto finish = [&] {
+        const auto finish = [&](const fs::path& searched) {
             for (const auto& [key, bytes] : latest) {
                 using Seconds = std::chrono::seconds;
                 const auto age = std::chrono::duration_cast<Seconds>(now.time_since_epoch()) -
@@ -2579,12 +2585,19 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             }
             json result{
                 {"matches", matches},
+                {"searched", searched.generic_u8string()},
                 {"total", total},
                 {"ignored_skipped", ignoredSkipped},
             };
             if (statSkipped > 0) result["metadata_unavailable"] = statSkipped;
             if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
             if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+            if (unreadableFolders > 0) result["unreadable_folders"] = unreadableFolders;
+            if (unreadableFiles > 0) result["unreadable_files"] = unreadableFiles;
+            if (unreadableFolders > 0 || unreadableFiles > 0 || statSkipped > 0) {
+                result["incomplete"] = true;
+                result["note"] = "Some files or folders could not be checked. There may be more matches.";
+            }
             if (stopped) {
                 result["incomplete"] = true;
                 result["note"] = "The search was stopped before it finished, so there may be more matches.";
@@ -2605,10 +2618,14 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             std::error_code fileEc;
             if (fs::is_regular_file(file, fileEc)) {
                 consider(file, file.filename().u8string(), file.generic_u8string());
+            } else if (fileEc && fileEc != std::errc::no_such_file_or_directory &&
+                       fileEc != std::errc::not_a_directory) {
+                return json{{"error", "Cannot check " + scope.target + ": " + fileEc.message()}};
             }
-            json result = finish();
-            if (total == 0 && recent) result["note"] = "No recent match at " + scope.target + ".";
-            else if (total == 0 && contentPattern.empty()) result["note"] = "No file at " + scope.target + ".";
+            json result = finish(file);
+            if (total == 0 && contentPattern.empty() && !result.contains("incomplete")) {
+                result["note"] = (recent ? "No recent match at " : "No file at ") + scope.target + ".";
+            }
             return result;
         }
 
@@ -2658,53 +2675,98 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                                    /*caseInsensitive=*/false};
 
         WorkingFolderHandoff::release();
+        struct Folder {
+            fs::directory_iterator entries;
+            fs::path visited;
+        };
         std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(walkDir, fs::directory_options::skip_permission_denied, ec);
-             it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (ended()) break;
-            if (ec) {
-                ec.clear();
-                continue;
-            }
-
-            const fs::path& entryPath = it->path();
-            const std::string filename = entryPath.filename().u8string();
-
-            if (it->is_directory(ec) && !ec) {
-                // A folder link is never walked, even one that stays inside: it can loop back on itself.
-                const fs::file_status linkStatus = it->symlink_status(ec);
-                bool folderLink = ec || fs::is_symlink(linkStatus);
+        fs::directory_iterator first(walkDir, ec), end;
+        if (ec) return json{{"error", "Cannot list " + walkDir.generic_u8string() + ": " + ec.message()}};
+        std::vector<Folder> folders{{first, {}}};
+        const auto enterFolder = [&](const fs::directory_entry& dir) {
+            // Junctions, like symlinks, can loop back even when their target stays inside.
+            std::error_code statusEc;
+            const auto status = dir.symlink_status(statusEc);
+            if (fs::is_symlink(status)) return false;
 #ifdef _MSC_VER
-                folderLink = folderLink || linkStatus.type() == fs::file_type::junction;
+            if (status.type() == fs::file_type::junction) return false;
 #endif
-                ec.clear();
-                if (folderLink || !resolvesInsideRoot(entryPath)) {
-                    it.disable_recursion_pending();
-                    continue;
-                }
-                // .git is never interesting and is huge; it is pruned always
-                // and is not counted as an ignore-rule skip, or the counter
-                // would be non-zero on every repository and say nothing.
-                if (filename == ".git" || (filename == "snapshots" && isUndoStore(entryPath.u8string()))) {
-                    it.disable_recursion_pending();
-                    continue;
-                }
-                if (ignore.isIgnored(entryPath.u8string(), /*isDirectory=*/true)) {
-                    it.disable_recursion_pending();
-                    ++ignoredSkipped;
-                    continue;
-                }
-                ignore.addFile((entryPath / ".gitignore").u8string());
+            const fs::path& path = dir.path();
+            if (statusEc || !resolvesInsideRoot(path)) {
+                ++unreadableFolders;
+                return false;
+            }
+            if (path.filename() == ".git" || (path.filename() == "snapshots" && isUndoStore(path.u8string())))
+                return false;
+            if (ignore.isIgnored(path.u8string(), /*isDirectory=*/true)) {
+                ++ignoredSkipped;
+                return false;
+            }
+            fs::directory_iterator entries(path, statusEc);
+            if (statusEc) {
+                ++unreadableFolders;
+                return false;
+            }
+            ignore.addFile((path / ".gitignore").u8string());
+            folders.push_back({entries, {}});
+            return true;
+        };
+
+        // Start down the branch to home only through entries the ordinary walk can enter.
+        // Compare spellings without probing home or changing the paths used for access checks.
+        const auto orderPath = [](const fs::path& path) {
+#ifdef _WIN32
+            return fs::u8path(detail::lowerAscii(path.u8string()));
+#else
+            return path;
+#endif
+        };
+        const auto home = orderPath(homeFolder().lexically_normal());
+        const auto route = home.lexically_relative(orderPath(walkDir.lexically_normal()));
+        if (home.is_absolute() && !route.empty() && *route.begin() != ".." && route != ".") {
+            fs::path parent = walkDir;
+            for (const auto& part : route) {
+                fs::directory_iterator child(parent, ec);
+                while (!ec && child != end && orderPath(child->path().filename()) != part && !ended())
+                    child.increment(ec);
+                if (ec || child == end || ended() || !child->is_directory(ec)) break;
+                parent = child->path();
+                folders.back().visited = parent;
+                if (!enterFolder(*child)) break;
+            }
+        }
+
+        while (!folders.empty()) {
+            auto& folder = folders.back();
+            if (folder.entries == end) {
+                folders.pop_back();
                 continue;
             }
-            ec.clear();
-
-            if (!it->is_regular_file(ec)) continue;
-            if (ec) { ec.clear(); continue; }
+            if (ended()) break;
+            const auto entry = *folder.entries;
+            folder.entries.increment(ec);
+            if (ec) ++unreadableFolders;
+            const fs::path& entryPath = entry.path();
+            if (entryPath == folder.visited) continue;
+            const bool directory = entry.is_directory(ec);
+            if (ec) {
+                // A dangling link has no file to search.
+                std::error_code linkEc;
+                if (ec != std::errc::no_such_file_or_directory || !entry.is_symlink(linkEc)) ++statSkipped;
+                continue;
+            }
+            if (directory) {
+                enterFolder(entry);
+                continue;
+            }
+            if (!entry.is_regular_file(ec)) {
+                if (ec) ++statSkipped;
+                continue;
+            }
 
             // A file's own folder was checked on the way in, so only a link can lead out.
-            const bool fileLink = it->is_symlink(ec) || ec;
-            ec.clear();
+            const bool fileLink = entry.is_symlink(ec);
+            if (ec) { ++statSkipped; continue; }
             if (fileLink && (!resolvesInsideRoot(entryPath) || isUndoStore(entryPath.u8string()))) continue;
 
             if (ignore.isIgnored(entryPath.u8string(), /*isDirectory=*/false)) {
@@ -2712,6 +2774,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 continue;
             }
 
+            const std::string filename = entryPath.filename().u8string();
             bool nameMatches;
             if (pathPattern) {
                 std::error_code relEc;
@@ -2727,7 +2790,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             consider(entryPath, filename, shownPath(entryPath));
         }
 
-        return finish();
+        return finish(walkDir);
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};
     }

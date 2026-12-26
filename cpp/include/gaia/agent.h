@@ -548,8 +548,13 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// Chat and tools that call the same model share a temporary window through the end of the turn.
+    void ensureTurnModelLoaded(const AgentConfig& cfg);
+
     /// The time left before this turn's time limit, if it has one.
     std::optional<std::chrono::steady_clock::duration> turnTimeLeft(bool reserveAnswer = false) const;
+
+    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
 
     /// Tests only: move the clock the time limit is measured on forward, as a long command would.
     void advanceClockForTest(std::chrono::steady_clock::duration d) { clockSkew_ += d; }
@@ -643,10 +648,15 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// A broader test run after focused checks passed may use at most the usual shell timeout.
+    virtual bool optionalSuite(const std::string& /*command*/) const { return false; }
+
     /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
     json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
     /// One plain reply from the model with no tools offered and thinking off: a short side answer.
     std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
+    std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt,
+                              std::optional<std::chrono::steady_clock::time_point> deadline);
 
     /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
     /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
@@ -804,10 +814,11 @@ private:
     /// @param thinkingOverride  when set, overrides knownThinking(cfg.modelId) for this call.
     LlmResult callLlm(const std::vector<Message>& messages, const std::string& systemPrompt,
                       const AgentConfig& cfg, bool allowTools = true,
-                      std::optional<bool> thinkingOverride = std::nullopt);
+                      std::optional<bool> thinkingOverride = std::nullopt,
+                      std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
 
     /// callLlm with cfg.llmRetries extra attempts on transient failures, and
-    /// one retry after eliding old tool output when the context overflows.
+    /// a single attempt to restore a shrunken window before trimming the request in stages.
     /// Each elided result's whole text goes into `originals`, keyed by its stub.
     LlmResult callLlmResilient(std::vector<Message>& messages, std::map<std::string, std::string>& originals,
                                const std::string& systemPrompt, const AgentConfig& cfg, bool allowTools = true,
@@ -1043,11 +1054,19 @@ private:
     /// The clock the time limit is measured on: the steady clock, moved on by `clockSkew_`, which
     /// only tests set (to run a 15-minute limit in a second).
     std::chrono::steady_clock::duration clockSkew_{};
-    std::chrono::steady_clock::time_point turnClock() const { return std::chrono::steady_clock::now() + clockSkew_; }
     // Retries spent after a transient model failure this turn, and how many
     // of them followed an HTTP 429. Reset at the start of each turn.
     int turnLlmRetries_ = 0;
     int turnRateLimited_ = 0;
+    struct WindowRetry {
+        enum Phase { None, Restore, UseServerWindow } phase = None;
+        std::string modelId;
+        int size = 0;
+
+        bool usingServerWindow(const std::string& model) const {
+            return phase == UseServerWindow && modelId == model;
+        }
+    } turnWindowRetry_;
     double toolApprovalWait_ = 0.0;
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;

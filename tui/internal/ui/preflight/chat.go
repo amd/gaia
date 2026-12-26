@@ -210,9 +210,6 @@ func readNPUVerdictFrom(ctx context.Context, api setupapi.API) (setupapi.NPU, bo
 	return *plan.NPU, true
 }
 
-// gbPerGiB turns Lemonade's GiB into the decimal GB setup shows.
-const gbPerGiB = 1.073741824
-
 // fitLine says whether the local chat model fits this PC. An NPU model is
 // judged by the plan's own NPU verdict first, in four states that must stay
 // distinct: no NPU found says so; one that is there but can't load a model yet
@@ -251,18 +248,35 @@ func fitLine(c lemonade.Capacity, npu setupapi.NPU, known bool, chat gaiainit.Mo
 	}
 	// Lemonade counts GiB; shown in decimal GB with one decimal, the figure
 	// the setup plan reports (model_choice.to_decimal_gb), so both agree.
-	have := fmt.Sprintf("this PC has %.1f GB for models (%s)", c.MemoryGB*gbPerGiB, c.MemorySource)
+	budget := c
+	if !isFLMModel(chat.ID) {
+		budget = c.WithAppHeadroom()
+	}
+	memory := fmt.Sprintf("%.1f GB for models (%s)", budget.DecimalMemoryGB(), c.MemorySource)
+	have := "this PC has " + memory
 	if !knownSize || chat.SizeGB == nil {
 		return "Setup picks the model that fits; " + have + "." + caveat
 	}
 	kv := 0.0
 	for _, r := range lemonade.RecommendedFor("local") {
 		if r.Matches(chat.ID) {
+			// The smallest model's runtime depends on vision and search.
+			// Only setup knows those choices, and a resumed download may
+			// report just the remaining bytes.
+			if r.Floor {
+				return "Setup checks " + chat.ID + " with your selected features. This PC has " + memory + "."
+			}
 			kv = r.KVCacheGB()
 		}
 	}
 	if fits, why := c.Fit(*chat.SizeGB, kv); !fits {
+		if budget.MemoryGB < c.MemoryGB && lemonade.RequiredMemoryGB(*chat.SizeGB, kv) > c.MemoryGB {
+			return chat.ID + " will not fit: " + have + "."
+		}
 		return chat.ID + " will not fit: " + why + "." + caveat
+	}
+	if fits, _ := budget.Fit(*chat.SizeGB, kv); !fits {
+		return chat.ID + ": " + have + ". " + lemonade.TightNote + caveat
 	}
 	return chat.ID + " fits: " + have + "." + caveat
 }

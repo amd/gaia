@@ -411,6 +411,11 @@ struct Start {
 
 class GaiacppStdio : public ::testing::Test {
 protected:
+    struct TestAgent : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        using Agent::turnToolCalls;
+    };
+
     fs::path work_;
     testsupport::EnvGuard configGuard_{"GAIA_CONFIG_FILE"};
     bench::MockLlmServer mock_;
@@ -420,7 +425,7 @@ protected:
     std::istream in_{&inBuf_};
     std::ostream out_{&outBuf_};
     std::ostream log_{&logBuf_};
-    std::unique_ptr<GaiaAgent> agent_;
+    std::unique_ptr<TestAgent> agent_;
     std::unique_ptr<StdioServer> server_;
     std::thread thread_;
     std::promise<void> returned_;
@@ -456,7 +461,7 @@ protected:
         o.memoryPath = (work_ / "memory.db").string();
         o.automationsPath = (work_ / "automations" / "automations.json").string();
         if (s.shell) o.shell = BashTools::newSession(work_.string());
-        agent_ = std::make_unique<GaiaAgent>(c, o);
+        agent_ = std::make_unique<TestAgent>(c, o);
         agent_->setConfig(c);  // the constructor lets GAIA_* variables override
         StdioOptions so;
         so.fullAccess = s.fullAccess;
@@ -1255,7 +1260,13 @@ TEST_F(GaiacppStdio, QuestionTimeoutCannotChooseDefault) {
     ask("choose");
     ASSERT_TRUE(waitFor("needs_input").is_object());
     EXPECT_NE(waitFor("tool_result").dump().find("__NO_RESPONSE__"), std::string::npos);
-    EXPECT_TRUE(waitTerminal(1).is_object());
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    stop();
+    const auto& calls = agent_->turnToolCalls();
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_EQ(calls.front().name, "request_user_input");
+    EXPECT_GE(calls.front().approvalWaitSeconds, 0.09);
+    EXPECT_LE(calls.front().approvalWaitSeconds, calls.front().wallSeconds);
 }
 
 TEST_F(GaiacppStdio, AModelOnlyTheServerCallsToolCallingStreamsItsAnswer) {
@@ -1591,8 +1602,8 @@ TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
     s.shell = true;
     start(s);
     int query = 0;
-    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d)", "mkdir \"$(date +%s)\"",
-                                "mkdir e\nrmdir e", "mkdir f &"}) {
+    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d; rmdir d)", "mkdir \"$(date +%s)\"",
+                                "mkdir e\nrmdir e"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", chained}}));
         mock_.pushResponse(answer("Not run."));
         ask("run it");
@@ -1668,6 +1679,40 @@ TEST_F(GaiacppStdio, ACommandPrintingBytesThatArentUtf8StillShowsItsLines) {
 }
 #endif
 
+// The model writes a new script each time; one "always" answers for all of them.
+TEST_F(GaiacppStdio, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
+    Start s;
+    s.shell = true;
+    start(s);
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 << 'EOF'\nopen('one.txt', 'w').write('1')\nEOF"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("write one");
+    const json card = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("always_scope", ""), "Run Python code, which can read and change any file you can, start other programs and use the internet") << card.dump();
+    decide("always", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 -c \"\nfor n in 'ab':\n    open(n + '.txt', 'w').write(n)\n\""}}));
+    mock_.pushResponse(answer("Done."));
+    ask("write two more");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a second, different script asked again";
+#ifndef _WIN32
+    EXPECT_TRUE(fs::exists(work_ / "one.txt"));
+    EXPECT_TRUE(fs::exists(work_ / "b.txt"));
+#endif
+
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 x.py && rm -rf one.txt"}}));
+    mock_.pushResponse(answer("Not run."));
+    ask("clean up");
+    const json chain = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(chain.is_object()) << "a delete ran on Python's grant";
+    EXPECT_FALSE(chain.contains("always_scope")) << chain.dump();
+    decide("deny", chain["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
+}
+
 // "Always" on "mkdir a && cp x a/y" covers lines of those programs, as Full-featured's grant does, and nothing more.
 TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
     Start s;
@@ -1692,9 +1737,16 @@ TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
     EXPECT_EQ(count("needs_confirmation"), 1u) << "the granted pair asked again";
     EXPECT_TRUE(fs::exists(work_ / "second" / "copy.txt"));
 
-    // One of the two alone, or the pair with another program, still asks.
-    size_t cards = 1, query = 2;
-    for (const char* other : {"mkdir third", "mkdir fourth && mv notes.txt fourth/"}) {
+    // Either program without the other is named in the grant; the pair with another program still asks.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir third"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("one more folder");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u);
+    EXPECT_TRUE(fs::exists(work_ / "third"));
+
+    size_t cards = 1, query = 3;
+    for (const char* other : {"mkdir fourth && mv notes.txt fourth/", "mv notes.txt third/"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", other}}));
         mock_.pushResponse(answer("Not run."));
         ask("one more");
@@ -1703,7 +1755,6 @@ TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
         decide("deny", asked["confirm_id"]);
         ASSERT_TRUE(waitTerminal(++query).is_object());
     }
-    EXPECT_FALSE(fs::exists(work_ / "third"));
     EXPECT_FALSE(fs::exists(work_ / "fourth"));
 }
 

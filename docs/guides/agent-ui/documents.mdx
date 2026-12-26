@@ -34,9 +34,10 @@ Drag files into the chat, or attach them with **+** in the message box, and ask 
 In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide
 the values of settings whose names end in a word such as `password`, `secret`,
 `token` or `credential`, or in a key such as `api_key` or `private_key`, before it
-indexes them. The setting's name stays searchable. A secret under another name, such
-as `license_key`, isn't recognized, so keep files that hold real secrets out of the
-library.
+indexes them. That includes settings that are commented out and command-line flags
+such as `--password`. The setting's name stays searchable. A secret under another name,
+such as `license_key`, isn't recognized, so keep files that hold real secrets out of
+the library.
 
 </Accordion>
 
@@ -102,6 +103,10 @@ copy: add the file again and remove the old one.
 If a document was moved, renamed or deleted, or another program has it locked,
 GAIA says it can't read it instead of answering from its old text.
 
+If the PDF reader times out, split the file into smaller PDFs and try again.
+If it stops with an exit code, open the PDF in a viewer, save a new copy
+and attach that copy.
+
 </Accordion>
 
 <Accordion title="Limits, indexing progress and links to pages">
@@ -111,6 +116,11 @@ books), at once. Attach more and the bar above the chat says so, naming the
 limit the chat reached: the document count, or the passages a few long
 documents fill. The first ones attached are searched, and asking about any
 other attached file by name loads it for that question.
+
+GAIA summarizes long documents in sections. If it runs out of time or reaches
+the section limit, the partial summary tells you how far it got. For PDFs,
+check which pages it covered and which had no readable text. Ask about a
+specific topic to search the rest of the document.
 
 While a large document indexes, its row in the library shows how far it has
 got: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each
@@ -169,7 +179,9 @@ Indexing problems are covered under [Troubleshooting](/guides/agent-ui/settings#
 
 ## Find anything on your PC
 
-Ask GAIA to find files across your drives by name, type, content or date.
+Ask GAIA to find files by name, type, content or date. Name the folder to
+search, or use the chat's working folder. Use **Add a folder** in the **+**
+menu to give the chat access to another folder.
 
 > *"Find all Python files in my Downloads folder"*
 >
@@ -177,7 +189,9 @@ Ask GAIA to find files across your drives by name, type, content or date.
 >
 > *"Search my project for files that import pandas"*
 
-GAIA searches your common folders first, then offers a deep search across all drives if nothing turns up.
+If nothing matches, the search stops at that folder. In **Ask** mode, GAIA
+asks about each additional folder before searching it. Choosing **Deny**
+keeps that folder out of the search. You can ask again in a later message.
 
 ## The folder GAIA works in
 
@@ -214,9 +228,9 @@ Each chat has a panel on the right that shows what the latest answer used, where
 | Section | What it shows |
 |---|---|
 | **Environment** | Where the chat runs and what it may touch: folders, permissions, internet, phone access |
-| **This answer** | Sources, files and data destinations of the latest turn |
-| **Outputs** | Everything the chat produced |
-| **Changes** | Files the chat changed, with review, undo and commit |
+| **This answer** | Sources and data destinations of the latest turn |
+| **Outputs** | Files and other things the chat produced, with actions for each file |
+| **Changes** | Totals for the whole chat, with review, undo and commit |
 | **Skills** | Skills the chat used |
 | **Details** | **Context & performance**, **Agent info** and **Session** |
 
@@ -233,13 +247,14 @@ than about 1,100 px it opens on top of the chat instead, and Escape closes it.
 
 Until you have closed it yourself, the panel opens on its own when an answer
 in the chat you are looking at creates or changes the chat's first file, so you
-can see it under **Outputs** and **Changes**. Opening a chat that already made
+can see it under **Outputs**. Opening a chat that already made
 files leaves it closed, a narrow window never gets it on top of the chat, and
 the cursor stays in the message box. Once you close it, it stays closed until
 you open it again.
 
 The panel reads when it opens, when you expand a section, and when an answer
-finishes. It never checks on a timer, and a closed panel reads nothing.
+finishes. With **Outputs** expanded, GAIA also checks the latest answer's
+files for edits and deletions every few seconds. A closed panel reads nothing.
 
 </Accordion>
 
@@ -283,15 +298,11 @@ A chat can be several of these at once. A chip with a section takes you to it.
 <Accordion title="This answer">
 
 **This answer** shows what the latest turn used and where its data went. A
-turn answered on this PC that read no sources, wrote no files and contacted
-no website has nothing to report, so the section is absent:
+turn answered on this PC that read no sources and contacted no website
+usually has nothing to report here. Find any files it wrote under **Outputs**.
 
 - **Sources:** the web pages it read and the document passages it drew on,
   named by file and page.
-- **Files:** what it created or changed, with **Open** and **Show in
-  folder**. Scripts, programs and web pages offer only Show in folder,
-  because opening them would run code. A file deleted since the turn shows
-  as no longer on disk, and one changed since then says so.
 - **This turn:** only what happened gets a line: the cloud provider that
   answered (such as Fireworks AI or the AMD LLM Gateway), whether your
   documents stayed here, which websites GAIA's web tools contacted, and the
@@ -356,22 +367,27 @@ turning the internet off while an older one is working ends that turn.
 
 <Accordion title="Outputs">
 
-**Outputs** appears once the chat has produced something. It lists
-everything, newest first: files created
-or changed, exports (PDF, Word, Excel, CSV and similar), images, generated
-music and sound effects, documents indexed, scheduled tasks and memories
-saved. Each shows when it was made and
-**Go to turn** scrolls to the answer that made it. Files have **Open** and
-**Show in folder**, with the same rule as above for scripts and web pages.
-Items an undo removed show as **Undone**.
+**Outputs** lists what the chat made, newest first. Each file has one row.
+**Go to turn** takes you to the last change still in effect. Undo the latest
+edit and the row returns to the earlier version. The line counts cover the
+whole chat, so a file GAIA created and then edited still says **Created**
+beside the counts. The row also shows whether the file changed outside GAIA.
+
+Use **Open** or **Show in folder**. Scripts, programs and web pages offer
+only **Show in folder** because opening them could run code. A missing file
+says **No longer on disk**. Items an undo removed show as **Undone**.
+
+Exports, images, generated audio, scheduled tasks and saved memories also
+appear here. A document GAIA newly indexed can appear here. A file you
+attached stays under **Documents** when GAIA indexes it again.
 
 </Accordion>
 
 <Accordion title="Changes: review, undo all, commit and create PR">
 
-**Changes** appears once the chat has changed files. It totals them, such as
-"4 files changed, +120 −8", and lists each file with the turns that touched
-it.
+**Changes** totals the edits across the chat, such as "4 files changed,
++120 −8". Its actions apply to the whole chat. The actions under an answer
+apply only to that turn.
 
 - **Review changes** shows each file as one diff, from before the chat's
   first turn to after its last. For a file that also changed while GAIA was
@@ -571,6 +587,7 @@ much they use now.
 ## Your chats
 
 The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them.
+While the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.
 
 <AccordionGroup>
 <Accordion title="The sidebar">
