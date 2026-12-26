@@ -127,7 +127,7 @@ def test_a_commands_own_exit_code_2_is_not_read_as_a_timeout(turn):
 _SLEEPER = (
     "import os, sys, time; "
     "open(sys.argv[1], 'w').write(str(os.getpid())); "
-    "time.sleep(60)"
+    "time.sleep(300)"
 )
 
 
@@ -141,12 +141,18 @@ def _wait_for_pid(pid_file, timeout_s=10.0):
 
 
 def _alive(pid):
+    """Whether *pid* keeps running: Windows can list an ended process a moment longer."""
     import psutil
 
+    deadline = time.monotonic() + 60  # _SLEEPER, left alone, runs far longer
     try:
-        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        while psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+            if time.monotonic() >= deadline:
+                return True
+            time.sleep(0.05)
     except psutil.NoSuchProcess:
-        return False
+        pass
+    return False
 
 
 def _lock_is_free(turn):
