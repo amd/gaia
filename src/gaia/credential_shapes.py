@@ -30,7 +30,7 @@ TOKEN_SHAPES: Tuple[str, ...] = (
 #: The userinfo of a URL (``https://user:token@host``): between ``://`` and
 #: the ``@`` before the host. scp-style ``git@host:repo`` and email addresses
 #: have no ``://`` and are left alone.
-URL_USERINFO = r"(?<=://)[^/\s@?#]+(?=@)"
+URL_USERINFO = r"""(?<=://)[^/\s@?#]+(?:@[^/\s@?#,"'<>]*)*(?=@)"""
 
 #: A query parameter whose value is a credential: ``?access_token=…``.
 _SECRET_QUERY_NAME = (
@@ -237,10 +237,6 @@ def redact_tool_output(value: Any) -> Any:
     return _map_strings(value, _mask_command_output)
 
 
-#: ``user:password@`` in a URL. A bare ``user@`` (``git@``, ``postgres@``) is
-#: a login name, not a secret.
-_FILE_USERINFO = re.compile(r"(?<=://)([^/\s@?#:]+)(?::([^/\s@?#]*))?(?=@)")
-
 #: A query value is a secret only at this length; ``?key=abc`` is a placeholder.
 _MIN_QUERY_SECRET = 8
 
@@ -299,10 +295,10 @@ def _looks_generated(text: str) -> bool:
 
 
 def _mask_file_userinfo(match: "re.Match[str]") -> str:
-    user, password = match.group(1), match.group(2)
-    if password is not None and not _placeholder(password):
+    user, colon, password = match.group(0).partition(":")
+    if user and colon and not _placeholder(password):
         return REDACTED
-    if password is None and len(user) >= 20 and _looks_generated(user):
+    if not colon and len(user) >= 20 and _looks_generated(user):
         return REDACTED  # a token used as the user name
     return match.group(0)
 
@@ -332,7 +328,7 @@ def redact_file_text(text: str) -> str:
     """
     if not text:
         return text
-    text = _FILE_USERINFO.sub(_mask_file_userinfo, text)
+    text = _USERINFO.sub(_mask_file_userinfo, text)
     text = _FILE_SECRET_QUERY.sub(_mask_file_query, text)
     for pattern in _TOKENS:
         text = pattern.sub(_mask_file_token, text)

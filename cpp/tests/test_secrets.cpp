@@ -245,6 +245,14 @@ TEST(RedactCredentialsTest, MasksTokensUrlUserinfoAndSecretQueryValues) {
               "origin\thttps://[redacted]@github.com/amd/gaia.git (fetch)");
     EXPECT_EQ(redactCredentials("GET https://h/x?access_token=" + kGlpat + "&page=2"),
               "GET https://h/x?access_token=[redacted]&page=2");
+    EXPECT_EQ(redactCredentials(std::string("https://alice:") + "hunter@2@example.com/api"),
+              "https://[redacted]@example.com/api");
+    EXPECT_EQ(redactCredentials(std::string("https://alice:") + "p,w@example.com/x"),
+              "https://[redacted]@example.com/x");
+    EXPECT_EQ(redactCredentials(std::string("https://a:1@h,https://b:") + "2@h"),
+              "https://[redacted]@h,https://[redacted]@h");
+    EXPECT_EQ(redactCredentials(std::string("{\"url\":\"https://a:1@h\",\"email\":\"") + "user@example.com\"}"),
+              "{\"url\":\"https://[redacted]@h\",\"email\":\"user@example.com\"}");
 }
 
 TEST(RedactCredentialsTest, LeavesOrdinaryTextAlone) {
@@ -421,6 +429,8 @@ TEST(RedactFileTextTest, RealSecretsInFileTextAreStillMasked) {
         {std::string("postgresql://app:") + "HUNTERPASS@db/app", "HUNTERPASS"},
         {std::string("mysql://root:") + "$ecretP4ss@db/app", "$ecretP4ss"},
         {std::string("mysql://root:") + "${mixed_Case9}@db/app", "mixed_Case9"},
+        {std::string("postgresql://alice:") + "hunter@2@db/app", "hunter@2"},
+        {std::string("https://alice@corp.com:") + "s3cr3tPw9@host/x", "s3cr3tPw9"},
         {std::string("https://acct.blob.core.windows.net/c/b?sv=2022-11-02&sp=r") + "&sig=" +
              "Xk2bLq9vPz4Rt7Yw1Mn5Cd8Ef3Gh6Jk0%2BaBcD%2FeFgH%3D%3D",
          "Xk2bLq9vPz4Rt7Yw1Mn5Cd8Ef3Gh6Jk0"},

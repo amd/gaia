@@ -57,6 +57,8 @@ PEM = _fake("-----BEGIN PRIVATE", " KEY-----")
             "s3cr3tvalue1",
         ),
         (_fake("HTTPS://User:", "Pa55w0rdXYZ@Example.COM/x"), "Pa55w0rdXYZ"),
+        (_fake("https://alice:", "hunter@2@example.com/api"), "hunter@2"),
+        (_fake("https://alice:", "p,w@example.com/x"), "p,w"),
         (f"export AWS_ACCESS_KEY_ID={AKIA}", AKIA),
         (f"token: {GHP.upper().replace('GHP_', 'ghp_')}", GHP.upper()[4:]),
         (f"GITLAB={GLPAT.upper().replace('GLPAT-', 'glpat-')}", GLPAT.upper()[6:]),
@@ -87,6 +89,20 @@ def test_credentials_are_masked(text, secret):
 )
 def test_ordinary_text_is_left_alone(text):
     assert redact_credentials(text) == text
+
+
+def test_userinfo_with_at_does_not_cross_adjacent_urls_or_emails():
+    two_urls = _fake("https://a:1@h,https://b:", "2@h")
+    assert redact_credentials(two_urls) == f"https://{REDACTED}@h,https://{REDACTED}@h"
+
+    json_email = _fake('{"url":"https://a:1@h","email":"', 'user@example.com"}')
+    assert (
+        redact_credentials(json_email)
+        == f'{{"url":"https://{REDACTED}@h","email":"user@example.com"}}'
+    )
+
+    at_pw = _fake("https://alice:", "hunter@2@example.com/api")
+    assert redact_credentials(at_pw) == f"https://{REDACTED}@example.com/api"
 
 
 def test_nested_results_are_masked_and_rebuilt():
