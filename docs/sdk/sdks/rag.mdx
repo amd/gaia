@@ -577,19 +577,15 @@ Think of the difference like this:
 GAIA's agents use RAG as a **tool**, not just a pipeline. This is the key architectural difference:
 
 ```python
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+from gaiapy import GaiaAgent
 
-# Create an agent with RAG capability
-config = ChatAgentConfig(
-    rag_documents=["quarterly_reports/", "policies/", "meeting_notes/"]
-)
-
-agent = ChatAgent(config)
-
-# The agent can now reason about retrieval
-result = agent.process_query(
-    "Compare our Q3 and Q4 revenue and explain any differences"
-)
+folders = ["quarterly_reports/", "policies/", "meeting_notes/"]
+with GaiaAgent(rag_documents=folders) as agent:
+    result = agent.process_query(
+        "Compare our Q3 and Q4 revenue and explain any differences",
+        timeout=60,
+    )
+    print(result["result"])
 ```
 
 **What happens under the hood:**

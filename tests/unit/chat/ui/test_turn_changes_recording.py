@@ -101,7 +101,9 @@ def _relay_to_a_sidecar_that_edits(monkeypatch, api_version, created, deleted):
 
     handle = types.SimpleNamespace(
         api_version=api_version,
-        proxy=lambda: types.SimpleNamespace(init=lambda: (200, {})),
+        proxy=lambda: types.SimpleNamespace(
+            init=lambda: (200, {}), capabilities=lambda: {}
+        ),
     )
     monkeypatch.setattr(daemon_client, "acquire_handle", lambda _agent: handle)
     monkeypatch.setattr(helpers, "_should_relay_to_sidecar", lambda *_a: True)

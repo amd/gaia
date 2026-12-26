@@ -506,7 +506,7 @@
 }
 
 /* Compact controls omit the bracketed English gloss so RTL overflow never slices its opening words. */
-:is(.composer-chip-agent, .composer-chip-memory) .composer-chip-label .i18n-gloss.i18n-gloss {
+.composer-chip-memory .composer-chip-label .i18n-gloss.i18n-gloss {
     display: none;
 }
 :is(.composer-chip-label, .composer-chip-detail, .composer-send-word, .composer-stop-too, .context-meter-word, .run-mode-customize-word) .i18n-gloss.i18n-gloss {

@@ -1362,17 +1362,10 @@ type fullAccessRequest struct {
 	Enabled bool `json:"enabled"`
 }
 
-// decisionWire validates a decision before it goes on the wire.
-//
-// PermissionDecision's values ARE the wire words — a deliberate cross-process
-// contract with gaiapy.stdio's DECISION_* constants and the server's
-// _TOOL_DECISIONS — so there is nothing to translate, only something to check.
-// The agent fails closed on a value it does not recognise, which would turn the
-// approval the user just gave into a silent denial; catching that here names it
-// instead.
+// Validate the sidecar's HTTP decisions before sending them. Stdio has a smaller set.
 func decisionWire(d PermissionDecision) (string, error) {
 	switch d {
-	case PermissionAllow, PermissionAlways, PermissionDeny, PermissionTimeout:
+	case PermissionAllow, PermissionAlways, PermissionAlwaysChanges, PermissionDeny, PermissionTimeout:
 		return string(d), nil
 	default:
 		return "", fmt.Errorf(

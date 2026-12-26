@@ -124,6 +124,9 @@ class _Proc:
 class _Proxy:
     """The flagship sidecar: records what each query asked for."""
 
+    def capabilities(self):
+        return {}
+
     agent_id = "gaia"
 
     def __init__(self, fails_on=()):
@@ -160,6 +163,9 @@ class _Handle:
 @pytest.fixture
 def sidecar(monkeypatch):
     """The real test turn, relayed to a recording sidecar, as a chat turn is."""
+    monkeypatch.setattr(
+        "gaia.daemon.sidecars.fetch.verified_native_flagship", lambda: "verified"
+    )
     monkeypatch.setattr(sr, "_agent_turn_problem", sr._agent_turn_problem.real)
     monkeypatch.setattr(sr, "check", lambda *a, **k: {"ready": True})
     monkeypatch.setattr(sr.subprocess, "Popen", lambda *a, **k: _Proc())
@@ -176,7 +182,7 @@ def sidecar(monkeypatch):
         return proxy, acquired
 
     with (
-        patch("gaia.hub.installer.read_sentinel", return_value=object()),
+        patch("gaia.hub.installer.read_sentinel", return_value=None),
         patch("gaia.ui._chat_helpers._replay_cloud_key_for_relay"),
     ):
         yield run
@@ -231,11 +237,11 @@ def test_a_chosen_model_that_fails_its_chat_fails_setup_though_the_default_answe
     row = _agent_row(view)
     assert row["state"] == "failed" and row["kind"] == "agent"
     assert row["subject"] == NPU_DEFAULT_MODEL_NAME
-    # A plain sentence naming the model and the device; the agent's own
-    # words go to the log, which the setup report carries.
+    # Preserve the agent failure and identify the model which passed its own test.
     assert view["error"] == row["error"]
     assert "Gemma 4 E4B NPU" in row["error"] and "NPU" in row["error"]
-    assert "LemonadeNetworkError" not in row["error"]
+    assert row["agent"] == "gaiacpp"
+    assert "LemonadeNetworkError" in row["agent_error"]
     assert any(
         "LemonadeNetworkError" in line for line in runner.report()["logs"]["test"]
     )
@@ -381,7 +387,7 @@ def test_a_chat_that_fails_on_gaiacpp_blames_the_agent_not_the_model(monkeypatch
     assert row["error"] == problem
     assert "runs on gaiacpp, and it didn't answer" in problem
     assert "could not be read. " in problem and ".." not in problem
-    assert "Finish setup on the Python agent" in problem
+    assert "Check the agent installation" in problem
     assert "choose another chat model" not in problem
 
 
@@ -425,13 +431,13 @@ def test_a_model_server_outage_on_gaiacpp_is_not_blamed_on_the_agent(monkeypatch
 
 
 def test_the_test_chat_marks_a_server_outage(monkeypatch):
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import fetch
     from gaia.ui import _chat_helpers as helpers
 
     def down(*_a, **_k):
         raise helpers.ModelServerDownError("GAIA's model server isn't running.")
 
-    monkeypatch.setattr(hub_installer, "read_sentinel", lambda _id: {"v": 1})
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: "verified")
     monkeypatch.setattr(helpers, "relay_one_prompt", down)
     why = sr._agent_turn_problem.real(QWEN)
     assert isinstance(why, sr.ModelServerDown)
@@ -439,16 +445,13 @@ def test_the_test_chat_marks_a_server_outage(monkeypatch):
 
 
 @pytest.mark.parametrize("saved", [None, "gaiapy"])
-def test_a_chat_that_fails_on_the_python_agent_keeps_the_model_message(
-    monkeypatch, saved
-):
+def test_a_chat_failure_after_an_upgrade_names_native(monkeypatch, saved):
     if saved:
         _save(flagship_agent=saved)
     problem, row = _failed_agent_row(monkeypatch)
     assert row["kind"] == "agent"
-    assert "agent" not in row and "agent_error" not in row
-    assert "choose another chat model" in problem
-    assert "gaiacpp" not in problem
+    assert row["agent"] == "gaiacpp" and row["agent_error"] == _SIDECAR_WHY
+    assert "gaiacpp" in problem
 
 
 def test_the_setup_status_carries_the_failed_agent(monkeypatch):
