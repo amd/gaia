@@ -178,6 +178,39 @@ export const ARCHITECTURE: Bullet[] = [
   },
 ];
 
+export interface Demo {
+  title: string;
+  /** The first message, word for word. */
+  prompt: string;
+  body: string;
+  video: string;
+  poster: string;
+}
+
+// Filmed on GAIA v0.28.2 with Qwen4-35B-A3B on a Strix Halo PC (128 GB); waiting is sped up and labelled in the videos.
+export const DEMOS = {
+  title: 'Ask in plain words. Watch it work.',
+  body: 'Two real jobs, done by a model running on one PC. Waiting is sped up, and the videos say by how much.',
+  items: [
+    {
+      title: 'A solar system you can fly through',
+      prompt:
+        'Build me a 3D solar system that looks like the opening of a space movie. Fly me past the planets with some chill space music, then let me explore on my own. Make it gorgeous, and show me when it\'s ready!',
+      body: 'One message, 11 minutes. GAIA wrote the page and its music, watched its own tour in the built-in browser and fixed the timing.',
+      video: 'https://assets.amd-gaia.ai/videos/solar-system.mp4',
+      poster: '/demos/solar-system.jpg',
+    },
+    {
+      title: "A coffee shop's website, tested like a customer",
+      prompt: 
+        "Build a one-page website for Harbor Coffee from the files in this folder: our story, the full menu, and this month's best sellers. Make it warm and inviting, save it in a folder called site, then open it in the browser beside this chat.",
+      body: 'Two messages, a little over three minutes. GAIA read the notes, prices and sales, built the site, then clicked through it and added the menu it was missing.',
+      video: 'https://assets.amd-gaia.ai/videos/coffee-shop-website.mp4',
+      poster: '/demos/coffee-shop.jpg',
+    },
+  ] as Demo[],
+};
+
 export interface Stat {
   value: string;
   label: string;

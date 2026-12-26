@@ -18,6 +18,7 @@ import {
   ARCHITECTURE,
   AUDIENCES,
   CAPABILITIES,
+  DEMOS,
   DOCS,
   LEDE,
   NATIVE_AGENT,
@@ -336,6 +337,11 @@ The current stable release is ${release.tag}.
 
 It runs locally by default, on the GPU or NPU of an AMD Ryzen AI PC, and also on other Windows, macOS and Linux machines. The first launch downloads a model of several GB. Cloud models are opt-in.`,
 
+    `## ${DEMOS.title.replace(/\.$/, '')}
+
+${DEMOS.body}
+
+${DEMOS.items.map((d) => `- **${d.title}**: ${d.body} Video: ${d.video}\n  Asked: "${d.prompt}"`).join('\n')}`,
     `## Use the GAIA agent, or build your own\n\n${audiences}`,
     `## What the GAIA agent can do\n\n${bullets(CAPABILITIES)}`,
     `## ${NATIVE_AGENT.title.replace(/\.$/, '')}
