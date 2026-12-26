@@ -846,6 +846,7 @@ export const DEVICE_STATES: Record<string, { status: Record<string, unknown>; de
         devices: [IPAD],
     },
     portInUse: { status: { ...DEVICE_STATUS_BASE, listening: false, error_code: 'port_in_use', error_detail: 'Port 4243 is in use.' }, devices: [IPAD] },
+    tailnetWaiting: { status: { ...DEVICE_STATUS_BASE, routes: [{ kind: 'tailnet', on: false, wanted: true, origin: null, error_code: null }] }, devices: [IPAD] },
 };
 
 /** A pairing code as the PC shows it; never a real invitation. */

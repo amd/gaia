@@ -2337,6 +2337,12 @@ one else's:
     the status. **409** with `code` `listener_off` while the listener is off,
     or `no_tailscale_address` when Tailscale isn't up on the PC; **404** for a
     kind GAIA doesn't have. PC-only.
+    Also let paired devices reach the PC over an away route (`tailnet`), and
+    keep it on after a restart (waiting, `wanted` without `on`, until
+    Tailscale starts): `DeviceAccessStatus` out. **409** with `code`
+    `listener_off` while the listener is off, or `no_tailscale_address` when
+    Tailscale isn't running on the PC. Pairing still happens on the home
+    network only. PC-only.
   </Accordion>
 
   <Accordion title="DELETE /api/devices/routes/{kind}">

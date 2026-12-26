@@ -271,3 +271,33 @@ async def test_reset_while_tailscale_is_down_keeps_the_route_off(setup, monkeypa
     assert not access.routes.get("tailnet").wanted
     device = _device(app, access, TAILNET_PEER, OWN, token)
     assert device.get(ROUTES).status_code == 403
+
+
+async def test_restart_while_tailscale_is_down_waits_and_off_sticks(setup, tmp_path):
+    app, access, _, address = setup
+    access._store = access._open_store()
+    await access.set_route("tailnet", True)
+    address["value"] = None
+
+    restarted = DeviceAccess(app, folder=tmp_path / "devices")
+    restarted._store = restarted._open_store()
+    restarted._listener = _Listening()
+    await restarted._resume_routes(restarted._store)
+    app.state.devices = restarted
+    pc = TestClient(app, client=PC)
+    waiting = _route_status(pc.get("/api/devices/status").json())
+    assert (waiting["on"], waiting["wanted"], waiting["error_code"]) == (
+        False,
+        True,
+        None,
+    )
+
+    off = _route_status(pc.delete("/api/devices/routes/tailnet").json())
+    assert (off["on"], off["wanted"]) == (False, False)
+
+    address["value"] = OWN
+    assert not restarted.routes.get("tailnet").on
+    again = DeviceAccess(app, folder=tmp_path / "devices")
+    await again._resume_routes(again._open_store())
+    assert not again.routes.get("tailnet").wanted
+    assert not again.routes.get("tailnet").on
