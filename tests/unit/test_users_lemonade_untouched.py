@@ -468,6 +468,26 @@ class TestSetupConnect:
         assert _yeses() == []
         assert keyring == {}
 
+    def test_list_outage_rolls_back_new_consent_but_keeps_the_key_for_retry(
+        self, client, users_server, keyring, monkeypatch
+    ):
+        from gaia.llm.providers import fireworks
+
+        outage = fireworks.ModelListCheck(fireworks.ModelListState.FAILING, "HTTP 503")
+        monkeypatch.setattr(fireworks, "check_model_list", lambda _key: outage)
+        users_server.auth_models = 0
+        r = client.post(
+            "/api/providers/fireworks/connect",
+            json={"api_key": "pasted", "allow_server_change": True},
+        )
+        assert r.status_code == 503, r.text
+        assert users_server.posts("uninstall") == [
+            {"backend": "cloud", "provider": "fireworks"}
+        ]
+        assert _yeses() == []
+        assert "pasted" in keyring.values()
+        assert "pasted" not in r.text
+
     def test_a_failed_connect_on_a_yes_from_before_removes_nothing(
         self, client, users_server, keyring
     ):
