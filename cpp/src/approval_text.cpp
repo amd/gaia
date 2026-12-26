@@ -263,6 +263,7 @@ std::string toolRisk(const std::string& tool) {
 }
 
 std::string grantLabel(const std::string& key) {
+    if (key == kPlacesGrant) return key;
     for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
         const std::string shell = tool;
         if (key.rfind(shell, 0) != 0) continue;

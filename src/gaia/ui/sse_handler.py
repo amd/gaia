@@ -745,7 +745,7 @@ class SSEOutputHandler(OutputHandler):
     _relay_warned: bool = False
 
     #: The paths that prompt asks to open, when it is a path-access prompt.
-    _relay_path_access: Tuple[str, ...] = ()
+    _relay_path_access: Dict[str, str] = {}
 
     #: The sidecar's tool name on that prompt, and the wording of its "always".
     _relay_tool: Optional[str] = None
@@ -874,7 +874,7 @@ class SSEOutputHandler(OutputHandler):
         # Only this id may be answered, so a late click cannot approve a newer one.
         self._relay_confirm_id = None
         self._relay_always_scope = None
-        self._relay_path_access = ()
+        self._relay_path_access = {}
         self._relay_tool = None
         self._relay_always_label = None
         self._relay_changes_scope = None
@@ -3202,7 +3202,7 @@ class SSEOutputHandler(OutputHandler):
         self,
         confirm_id: Optional[str],
         always_scope: Optional[str] = None,
-        path_access: Optional[List[str]] = None,
+        path_access: Optional[Dict[str, str]] = None,
         tool: Optional[str] = None,
         always_label: Optional[str] = None,
         changes_scope: Optional[str] = None,
@@ -3213,14 +3213,15 @@ class SSEOutputHandler(OutputHandler):
         *always_scope* is what an "always" answer grants, when one is offered,
         and *always_label* its wording. *tool* is the sidecar's own name for the
         call, which a grant saved for every chat is matched on.
-        *path_access* is the paths a path-access prompt asks to open, and
+        *path_access* is the paths a path-access prompt asks to open, each with
+        where it led when the prompt was made, and
         *changes_scope* the wider "always" the same prompt offers, if any.
         *warned* says it carries a risk note, so no saved grant answers it.
         """
         with self._confirm_lock:
             self._relay_confirm_id = confirm_id
             self._relay_always_scope = always_scope if confirm_id else None
-            self._relay_path_access = tuple(path_access or ()) if confirm_id else ()
+            self._relay_path_access = dict(path_access or {}) if confirm_id else {}
             self._relay_tool = tool if confirm_id else None
             self._relay_always_label = always_label if confirm_id else None
             self._relay_changes_scope = changes_scope if confirm_id else None
@@ -3298,12 +3299,12 @@ class SSEOutputHandler(OutputHandler):
                 and self._relay_warned
             )
 
-    def relay_path_access(self, confirm_id: Optional[str]) -> List[str]:
-        """The paths the pending prompt *confirm_id* asks to open."""
+    def relay_path_access(self, confirm_id: Optional[str]) -> Dict[str, str]:
+        """The paths the pending prompt *confirm_id* asks to open, and where they led."""
         with self._confirm_lock:
             if not confirm_id or confirm_id != self._relay_confirm_id:
-                return []
-            return list(self._relay_path_access)
+                return {}
+            return dict(self._relay_path_access)
 
     def allow_relay_without_asking(self, confirm_id: str) -> bool:
         """Allow a sidecar prompt a grant saved for every chat covers; no card shows.
@@ -3350,7 +3351,7 @@ class SSEOutputHandler(OutputHandler):
                 return False
             self._relay_confirm_id = None
             self._relay_always_scope = None
-            self._relay_path_access = ()
+            self._relay_path_access = {}
             self._relay_tool = None
             self._relay_always_label = None
             self._relay_changes_scope = None

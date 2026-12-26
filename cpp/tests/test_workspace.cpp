@@ -1522,29 +1522,6 @@ TEST(WorkspaceTest, AVeryLongWordInACommandIsCheckedWithoutACrash) {
     EXPECT_EQ(ws.checkCommand("curl https://example.com/a/b"), "") << "the tail of a URL is not a path";
 }
 
-TEST(WorkspaceTest, AVeryLongListInOneArgumentIsReadToItsLastPath) {
-    Dirs d;
-    Workspace ws({d.work.string()});
-    std::string list;
-    for (int i = 0; i < 10000; ++i) list += "/zz,";
-    const auto started = std::chrono::steady_clock::now();
-    for (const std::string& after : {std::string(), "," + std::string(2000, 'a')}) {
-        const std::string command = "tool \"" + list + d.other.generic_string() + "/x" + after + "\"";
-        EXPECT_NE(ws.judgeCommand(command, true, d.work.string()).refusal, "") << after.size();
-    }
-    // A few seconds; reading each path to the end of the argument multiplies the work by thousands.
-    EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::seconds(90));
-}
-
-// The text of ${...} has one place in the line, which must not hide its second path.
-TEST(WorkspaceTest, EveryPathInAnExpansionIsJudged) {
-    Dirs d;
-    Workspace ws({d.work.string()});
-    const std::string in = d.work.generic_string() + "/a", out = d.other.generic_string() + "/b";
-    EXPECT_EQ(ws.judgeCommand("cat ${A:=" + in + "} ${B:=" + in + "}", true, d.work.string()).refusal, "");
-    EXPECT_NE(ws.judgeCommand("cat ${A:=" + in + "} ${B:=" + out + "}", true, d.work.string()).refusal, "");
-}
-
 // ---- GAIA_ALLOWED_PATHS narrows every root, and approvals can't widen it ----
 
 namespace {

@@ -46,6 +46,26 @@ describe('a prompt Auto mode raised', () => {
         expect(screen.getByTestId('perm-auto-reason').textContent).toBe('Auto mode always asks before this.');
     });
 
+    it('lists the places a command reaches and offers them for the chat, "allow once" first', () => {
+        const places = ['D:\\Old Stuff', 'D:\\Third Place'];
+        const note = `This command reaches outside this chat's folders: ${places.map((p) => `\`${p}\``).join(', ')}. It goes online.`;
+        show({ alwaysScope: 'these places', toolArgs: { command: 'cp a b', _places: places, _risk_note: note } });
+        expect(screen.getByTestId('perm-paths')).toHaveTextContent('Third Place');
+        expect(screen.queryByText(/This command reaches outside/)).toBeNull();
+        expect(screen.getByText(/It goes online/)).toBeInTheDocument();
+        const buttons = [...document.querySelectorAll('.perm-card-actions button')].map((b) => b.textContent);
+        expect(buttons).toEqual(['Allow once', 'Allow these places for this chat', 'Deny']);
+        expect(document.activeElement?.closest('.perm-card-actions')).toBeNull();
+        fireEvent.click(screen.getByTestId('perm-always'));
+        expect(useNotificationStore.getState().respondToPermission).toHaveBeenCalledWith('perm-1', 'always');
+    });
+
+    it('offers no answer for the chat when a place may not stay open', () => {
+        show({ toolArgs: { command: 'ls ~/.ssh', _places: ['C:\\Users\\me\\.ssh'] } });
+        expect(screen.getByTestId('perm-paths')).toHaveTextContent('.ssh');
+        expect(screen.queryByTestId('perm-always')).toBeNull();
+    });
+
     it('says plainly that a check could not run, with what went wrong under Details', () => {
         const raw = 'Error in chat completions (status 500) from the model server at localhost:59331: {"error":"x"}';
         show({ autoReason: 'x', autoReasonCode: 'check_failed', autoReasonDetail: raw });

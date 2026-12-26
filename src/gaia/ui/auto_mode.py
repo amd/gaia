@@ -38,6 +38,7 @@ from gaia.agents.base.tool_grants import (
     PATH_TOOLS,
     PROJECT_TRUST_PROMPT_TOOL,
 )
+from gaia.agents.tools.wait_tools import MAX_SLEEP_SECONDS
 from gaia.llm.reasoning import strip_reasoning
 from gaia.logger import get_logger
 from gaia.ui.sidecar.native_tools import WRITE_FILES_PROMPT
@@ -66,7 +67,7 @@ _ALWAYS_ASKED = "Auto mode always asks before this."
 _CHECK_FAILED = "Auto mode couldn't check this action, so it's asking you."
 
 # Spaces and tabs only: a line break would start a second command.
-_ONLY_WAITS = re.compile(r"[ \t]*sleep[ \t]+[0-9]+(\.[0-9]+)?[smh]?[ \t]*")
+_ONLY_WAITS = re.compile(r"[ \t]*sleep[ \t]+([0-9]+(?:\.[0-9]+)?)([smh]?)[ \t]*")
 
 #: How many of the user's latest messages the check reads, and how much of each.
 _USER_MESSAGES = 8
@@ -266,11 +267,13 @@ class AutoReviewer:
     @staticmethod
     def _only_waits(tool: str, args: Dict[str, Any]) -> bool:
         command = args.get("command")
-        return (
-            tool == "run_shell_command"
-            and isinstance(command, str)
-            and bool(_ONLY_WAITS.fullmatch(command))
-        )
+        if tool != "run_shell_command" or not isinstance(command, str):
+            return False
+        wait = _ONLY_WAITS.fullmatch(command)
+        if wait is None:
+            return False
+        seconds = float(wait[1]) * {"m": 60, "h": 3600}.get(wait[2], 1)
+        return seconds <= MAX_SLEEP_SECONDS
 
     def _edits_inside(self, args: Any) -> bool:
         # The agent may run in another process, so a relative path names no place here.
