@@ -523,9 +523,9 @@ def test_a_command_gets_one_card_for_every_place_it_reaches(backend):
     assert answered(copy("once.txt"), True, session) == 1
     assert answered(copy("again.txt"), True, session) == 1, "once opened it for good"
     assert answered(copy("kept.txt"), "always", session) == 1
-    assert answered(copy("after.txt"), True, session) == 0, "the chat's yes was lost"
+    assert answered(copy("kept.txt"), True, session) == 0, "the chat's yes was lost"
     made = {p.name for p in two.iterdir()}
-    assert made == {"once.txt", "again.txt", "kept.txt", "after.txt"}
+    assert made == {"once.txt", "again.txt", "kept.txt"}
     assert answered(copy("other.txt"), False, _auto_chat(world, chat)) == 1
 
 

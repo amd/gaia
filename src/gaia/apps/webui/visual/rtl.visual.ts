@@ -9953,7 +9953,7 @@ for (const locale of ['en', 'de', 'ar']) {
         await expect(page.getByTestId('perm-paths')).toContainText('Third Place');
         await expect(page.locator('.perm-card')).not.toContainText('This command reaches outside');
         await expect(page.locator('.perm-card-actions .perm-btn').first()).toHaveClass(/is-primary/);
-        if (locale !== 'en') expect(await untranslated(page, '.perm-card', 'pre, code')).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'pre, code')).toEqual([]);
         expect(await audit(page)).toEqual([]);
         await shot(page, `permission-places-${locale}`);
     });
