@@ -1340,6 +1340,71 @@ TEST_F(GaiacppCli, AStreamJsonRunThatThrowsStillEndsWithTheRecord) {
     EXPECT_EQ(out["error_kind"], "setup") << out.dump();
 }
 
+// It would be dropped without a word: a hosted model has no such switch, the daemon sets its own.
+TEST_F(GaiacppCli, ThinkingIsRefusedWhereItCannotWork) {
+    bench::MockLlmServer mock;
+    const auto hosted = run(mock, "", " -m fireworks.some-model --thinking off");
+    EXPECT_EQ(hosted.exitCode, 2) << hosted.stderr_output;
+    EXPECT_NE(hosted.stderr_output.find("--thinking applies to local models"), std::string::npos) << hosted.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+
+    auto env = isolated();
+    env["GAIA_GAIA_SIDECAR_TOKEN"] = "test-token";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const auto daemon = gaia::ProcessRunner::run(bin + " --port 0 --thinking off --base-url " + mock.baseUrl(), 30000,
+                                                 (dir_ / "work").string(), env);
+    EXPECT_EQ(daemon.exitCode, 2) << daemon.stderr_output;
+    EXPECT_NE(daemon.stderr_output.find("--thinking doesn't apply to the GAIA daemon"), std::string::npos)
+        << daemon.stderr_output;
+    // The daemon's agent reads no "thinking" from a settings file, so the message must not send anyone there.
+    EXPECT_NE(daemon.stderr_output.find("Settings > Models > Agent"), std::string::npos) << daemon.stderr_output;
+}
+
+TEST_F(GaiacppCli, ThinkingIsRefusedForAProviderIdentifiedByTheCatalogue) {
+    for (const auto& entry : {json{{"recipe", "cloud"}}, json{{"cloud_provider", "venice"}},
+                              json{{"labels", json::array({"chat", "cloud"})}}}) {
+        SCOPED_TRACE(entry.dump());
+        bench::MockLlmServer mock;
+        auto model = entry;
+        model["id"] = "venice.some-model";
+        mock.setModelsList(json{{"data", json::array({model})}}.dump());
+        const auto r = run(mock, "", " -m venice.some-model --thinking on --ctx-size 16384");
+        EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find("--thinking applies to local models"), std::string::npos) << r.stderr_output;
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
+}
+
+TEST_F(GaiacppCli, SavedThinkingWarnsOnHostedModelsUnlessOverridden) {
+    std::ofstream(dir_ / "work" / "settings.json") << json{{"thinking", "off"}}.dump();
+    for (const std::string target : {" -m accounts/fireworks/models/example", " --provider fireworks",
+                                     " -m catalogue-alias"}) {
+        SCOPED_TRACE(target);
+        for (bool overrideWithAuto : {false, true}) {
+            bench::MockLlmServer mock;
+            // run() supplies mock-model unless the target names its own model.
+            mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true},
+                                           {"id":"accounts/fireworks/models/example","downloaded":true},
+                                           {"id":"catalogue-alias","recipe":"cloud"}]})");
+            mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
+            std::string args = target + " --config settings.json --effort high";
+            if (overrideWithAuto) args += " --thinking auto";
+            const auto r = run(mock, "", args, {{"FIREWORKS_API_KEY", "test-only-key"}});
+            ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+            const bool warned = r.stderr_output.find("thinking applies to local models") != std::string::npos;
+            EXPECT_EQ(warned, !overrideWithAuto) << r.stderr_output;
+            if (!overrideWithAuto) EXPECT_NE(r.stderr_output.find("--effort"), std::string::npos);
+            const auto bodies = mock.receivedBodies();
+            ASSERT_FALSE(bodies.empty());
+            const auto req = json::parse(bodies.back());
+            EXPECT_FALSE(req.contains("chat_template_kwargs"));
+            EXPECT_EQ(req.value("reasoning_effort", ""), "high");
+            EXPECT_TRUE(json::parse(r.stdout_output).is_object());
+        }
+    }
+}
+
 TEST_F(GaiacppCli, BadNumericFlagsAndVariablesAreUsageErrors) {
     bench::MockLlmServer mock;
     const auto refused = [&](const std::string& args, const std::map<std::string, std::string>& env,
@@ -1871,6 +1936,106 @@ TEST_F(GaiacppCli, AnAnswerThatMissesTheSchemaGetsOneRepairWithoutTools) {
     const std::string asked = repair["messages"].back()["content"].get<std::string>();
     EXPECT_NE(asked.find("The TODOs are: fix the parser."), std::string::npos) << asked;
     EXPECT_NE(asked.find("not a JSON value"), std::string::npos) << asked;
+}
+
+TEST_F(GaiacppCli, SchemaRepairKeepsTheLocalThinkingChoiceAndTheHostedEffort) {
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    for (const std::string mode : {"off", "on", "auto", "hosted", "label"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+        std::string args = " --effort high --json-schema \"" + schema.string() + "\"";
+        if (mode == "hosted" || mode == "label") {
+            std::ofstream(dir_ / "work" / "settings.json") << json{{"thinking", "off"}}.dump();
+            args += " --config settings.json";
+            if (mode == "hosted") {
+                args += " --provider fireworks";
+            } else {
+                mock.setModelsList(R"({"data":[{"id":"venice.some-model","labels":["cloud"]}]})");
+                args += " -m venice.some-model";
+            }
+        } else {
+            args += " --thinking " + mode;
+        }
+        const auto r = run(mock, "", args, {{"FIREWORKS_API_KEY", "test-only-key"}});
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (mode == "hosted" || mode == "label") {
+            EXPECT_NE(r.stderr_output.find("thinking applies to local models"), std::string::npos);
+        }
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        for (const auto& body : bodies) {
+            const auto request = json::parse(body);
+            if (mode == "on" || mode == "off") {
+                EXPECT_EQ(request.at("chat_template_kwargs"), (json{{"enable_thinking", mode == "on"}}));
+            } else {
+                EXPECT_FALSE(request.contains("chat_template_kwargs"));
+            }
+            if (mode == "off") {
+                EXPECT_FALSE(request.contains("reasoning_effort"));
+            } else {
+                EXPECT_EQ(request.value("reasoning_effort", ""), "high");
+            }
+        }
+    }
+}
+
+TEST_F(GaiacppCli, SchemaRepairUsesTheEffectiveQwenThinkingChoiceOnlyForLocalModels) {
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    for (const std::string effort : {"none", "off", "high"}) {
+        SCOPED_TRACE(effort);
+        for (const bool cloud : {false, true}) {
+            SCOPED_TRACE(cloud);
+            bench::MockLlmServer mock;
+            if (cloud) {
+                mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","labels":["cloud"]}]})");
+            } else {
+                mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","recipe":"llamacpp","downloaded":true}]})");
+            }
+            mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+            mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+            const auto r = run(mock, "", " -m Qwen4-35B-A3B-GGUF --effort " + effort +
+                                             " --json-schema \"" + schema.string() + "\"");
+            ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+            const auto bodies = mock.receivedBodies();
+            ASSERT_EQ(bodies.size(), 2u);
+            for (const auto& body : bodies) {
+                const json request = json::parse(body);
+                EXPECT_EQ(request.value("reasoning_effort", ""), effort);
+                if (cloud) {
+                    EXPECT_FALSE(request.contains("chat_template_kwargs"));
+                } else {
+                    EXPECT_EQ(request.at("chat_template_kwargs"), (json{{"enable_thinking", effort == "high"}}));
+                }
+            }
+        }
+    }
+}
+
+TEST_F(GaiacppCli, ExplicitThinkingOnOmitsADisablingEffortOnBothSchemaRequests) {
+    const fs::path schema = dir_ / "todos.schema.json";
+    std::ofstream(schema) << kTodoSchema.dump();
+    for (const std::string effort : {"none", "off"}) {
+        SCOPED_TRACE(effort);
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[{"id":"Qwen4-35B-A3B-GGUF","recipe":"llamacpp","downloaded":true}]})");
+        mock.pushResponse(withUsage(finalAnswer("The TODOs are: fix the parser."), 50, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer(R"({"todos": ["fix the parser"]})"), 30, 0, 7));
+        const std::string args = " -m Qwen4-35B-A3B-GGUF --thinking on --json-schema \"" + schema.string() + "\"";
+        const auto r = effort == "off" ? run(mock, "", args, {{"GAIA_REASONING_EFFORT", effort}})
+                                       : run(mock, "", args + " --effort " + effort);
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        for (const auto& body : bodies) {
+            const json request = json::parse(body);
+            EXPECT_EQ(request.at("chat_template_kwargs"), (json{{"enable_thinking", true}}));
+            EXPECT_FALSE(request.contains("reasoning_effort"));
+        }
+    }
 }
 
 TEST_F(GaiacppCli, AnAnswerStillOffTheSchemaAfterTheRepairFailsTheRunNeverFreeText) {
@@ -3386,7 +3551,8 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
     std::mutex mu;
     std::vector<std::string> seen, keys, efforts;
     std::deque<std::string> replies = {withUsage(toolCall("file_read", json{{"path", "note.txt"}}.dump()), 100, 0, 5),
-                                       withUsage(finalAnswer("it says hello"), 100, 0, 5)};
+                                       withUsage(finalAnswer("it says hello"), 100, 0, 5),
+                                       withUsage(finalAnswer("blue"), 100, 0, 5)};
     // Every method on every path is logged, so a request to anything but chat completions shows.
     const auto handle = [&](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard<std::mutex> lk(mu);
@@ -3417,21 +3583,27 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
     std::map<std::string, std::string> env = isolated();
     env["BENCH_KEY"] = "sk-test";
-    const std::string cmd = bin + " -p \"what does note.txt say\" -m some-org/some-model"
-                                  " --base-url http://127.0.0.1:" + std::to_string(port) + "/v1"
+    const std::string args = " --base-url http://127.0.0.1:" + std::to_string(port) + "/v1"
                                   " --api-key-env BENCH_KEY --effort high --ctx-size 131072 --max-tokens 8192"
                                   " --native-tools always --output-format json --max-steps 0 --no-final-check"
                                   " --yolo --bare";
-    const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    const auto run = [&](const std::string& task) {
+        return gaia::ProcessRunner::run(bin + " -p " + task + args, 60000, (dir_ / "work").string(), env);
+    };
+    const auto r = run("\"what does note.txt say\" -m some-org/some-model");
+    // A listed model also knows a thinking switch. Auto must not look it up on a plain endpoint.
+    const auto listed = run("\"what color is the sky\" -m Qwen4-35B-A3B-GGUF");
     server.stop();
     listener.join();
 
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output << r.stdout_output;
     EXPECT_EQ(json::parse(r.stdout_output)["status"], "success") << r.stdout_output;
+    ASSERT_EQ(listed.exitCode, 0) << listed.stderr_output << listed.stdout_output;
+    EXPECT_EQ(json::parse(listed.stdout_output)["status"], "success") << listed.stdout_output;
     std::set<std::string> distinct(seen.begin(), seen.end());
     EXPECT_EQ(distinct, std::set<std::string>{"POST /v1/chat/completions"})
         << "requests other than chat completions: " << json(seen).dump();
-    EXPECT_EQ(seen.size(), 2u) << json(seen).dump();
+    EXPECT_EQ(seen.size(), 3u) << json(seen).dump();
     EXPECT_EQ(keys, std::vector<std::string>(seen.size(), "Bearer sk-test"));
     EXPECT_EQ(efforts, std::vector<std::string>(seen.size(), "high"));
 }

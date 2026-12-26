@@ -597,6 +597,25 @@ struct AgentConfig {
     /// ...: whichever levels the model takes). Empty sends nothing, and the
     /// server uses its own default. Also set by GAIA_REASONING_EFFORT.
     std::string reasoningEffort;
+    /// A provider or catalogue confirmed this (server, model) at launch. Runtime only:
+    /// a different model or a helper on a different server must make its own decision.
+    std::optional<std::pair<std::string, std::string>> hostedTarget;
+    bool matchesHostedTarget() const {
+        return hostedTarget && hostedTarget->first == baseUrl && hostedTarget->second == modelId;
+    }
+    /// Whether a local model thinks before it answers: "on", "off", or "auto" (GAIA's choice
+    /// for the model, knownThinking). "off" also sends no reasoningEffort on a local model.
+    std::string thinking = "auto";
+    /// What a request carries as ``chat_template_kwargs.enable_thinking``; nothing sends no switch.
+    GAIA_API std::optional<bool> requestedThinking() const;
+    /// Keep a compatible effort, never one that contradicts the local template.
+    bool sendReasoningEffort(bool hosted, std::optional<bool> enabled) const {
+        if (reasoningEffort.empty()) return false;
+        if (hosted) return true;
+        if (thinking == "off") return false;
+        const bool asksForThinking = reasoningEffort != "off" && reasoningEffort != "none";
+        return !enabled.has_value() || *enabled == asksForThinking;
+    }
     /// reasoningEffort is a preference for every hosted model (GAIA's cloud_reasoning_effort): a
     /// model that refuses it is asked again without it, instead of ending the turn.
     bool reasoningEffortOptional = false;

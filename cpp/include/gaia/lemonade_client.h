@@ -116,6 +116,9 @@ GAIA_API int loadedContextSize(const json& entry);
 /// The window a hosted model gets when its catalogue entry lists none. Mirrors Python CLOUD_DEFAULT_CTX.
 inline constexpr int kHostedDefaultWindow = 131072;
 
+/// A model can be marked as hosted by the recipe, a provider, or a cloud label.
+GAIA_API bool catalogModelIsCloud(const json& entry);
+
 /// The window one /models catalogue entry is shown with, or 0 when it lists none: a cloud
 /// entry's max_context_window (its context_length is the window Lemonade last "loaded" it
 /// at), else its context_length. Only a positive whole number counts. Mirrors Python

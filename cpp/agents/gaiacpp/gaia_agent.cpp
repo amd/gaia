@@ -4353,17 +4353,20 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                      {"messages", json::array({m.toJson()})}};
         AgentConfig readerCfg = c;
         readerCfg.modelId = model;
-        const std::string readerCloud = resolveCloudProvider(readerCfg);
-        const std::optional<bool> thinking = knownThinking(model);
+        const bool hosted = hostedRequest(readerCfg);
+        std::optional<bool> thinking;
+        if (!hosted) {
+            thinking = c.thinking != "auto" && model == c.modelId ? c.requestedThinking() : knownThinking(model);
+        }
         // Same per-model choice as the main request and Python's vision path, unless an earlier
         // reasoning cut-off on this local model already switched thinking off.
-        if (readerCloud.empty() && noThinking) {
+        if (!hosted && noThinking) {
             body["chat_template_kwargs"] = {{"enable_thinking", false}};
         } else if (thinking) {
             body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
         } else {
             // At its default, DeepSeek on Venice spent all 8192 tokens reasoning about one image and never answered.
-            if (readerCloud == "venice") body["reasoning_effort"] = "none";
+            if (hosted && resolveCloudProvider(readerCfg) == "venice") body["reasoning_effort"] = "none";
         }
         // A failure, with the run's tally: two with none that worked, or a model that can't take
         // images at all, turn the tool off so no more time goes into it.
@@ -4466,7 +4469,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             if (!modelHold) return {{"status", "error"}, {"error", "Cancelled while waiting for the model"}};
         }
         const auto canRetryWithoutThinking = [&](int attempt, bool reasoningCutOff) {
-            return attempt == 0 && readerCloud.empty() && !noThinking &&
+            return attempt == 0 && !hosted && !noThinking &&
                    thinking != std::optional<bool>(false) && reasoningCutOff;
         };
         const auto isNullContentCutOff = [](const std::string& raw) {
@@ -11310,7 +11313,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         }
         req["temperature"] = 0.2;
 
-        const bool isCloud = (lemonade().recipeOf(cfg.modelId) == "cloud");
+        const bool isCloud = hostedRequest(cfg);
         const bool isLocalEndpoint = endsWithApiV1(cfg.baseUrl) || endsWithApiV1(lemonade().baseUrl());
         if (!isCloud &&
             (isCompactModel(cfg.modelId) || knownThinking(cfg.modelId).has_value() || isLocalEndpoint)) {

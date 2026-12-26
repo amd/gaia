@@ -443,6 +443,7 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", ""), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "off"), std::optional<bool>(false));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", " OFF "), std::optional<bool>(false));
+    EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "none"), std::optional<bool>(false));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "low"), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "high"), std::optional<bool>(true));
     EXPECT_EQ(knownThinking("Qwen4-35B-A3B-GGUF", "xhigh"), std::optional<bool>(true));
@@ -467,6 +468,67 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
     EXPECT_DOUBLE_EQ((*qwen4On)["temperature"].get<double>(), 1.0);
     EXPECT_DOUBLE_EQ((*qwen4On)["top_p"].get<double>(), 0.95);
     EXPECT_DOUBLE_EQ((*qwen4On)["presence_penalty"].get<double>(), 0.0);
+}
+
+TEST(NativeToolCallsTest, AChosenTopPSurvivesAnExplicitThinkingSwitch) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen4-35B-A3B-GGUF");
+    cfg.cardSampling = true;
+    cfg.topP = 0.62;
+    cfg.thinking = "off";
+    cfg.reasoningEffort = "high";
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+    const auto sent = mock.receivedBodies();
+    ASSERT_EQ(sent.size(), 1u);
+    const auto body = json::parse(sent.front());
+    EXPECT_DOUBLE_EQ(body.at("top_p").get<double>(), 0.62);
+    EXPECT_DOUBLE_EQ(body.at("temperature").get<double>(), 0.7);
+    EXPECT_EQ(body.at("chat_template_kwargs"), (json{{"enable_thinking", false}}));
+    EXPECT_FALSE(body.contains("reasoning_effort"));
+}
+
+TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
+    bench::MockLlmServer mock;
+    for (int i = 0; i < 10; ++i) mock.pushResponse(kPlainAnswer);
+    ToolAgent agent(makeCfg(mock.baseUrl(), "user.Some-Hybrid-3B-GGUF"));
+    agent.initForTest();
+    const auto run = [&](const std::string& model, const std::string& thinking, const std::string& effort) {
+        AgentConfig c = agent.config();
+        c.modelId = model;
+        c.thinking = thinking;
+        c.reasoningEffort = effort;
+        agent.setConfig(c);
+        agent.processQuery("hello", 1);
+        return json::parse(mock.receivedBodies().back());
+    };
+    EXPECT_FALSE(run("user.Some-Hybrid-3B-GGUF", "auto", "").contains("chat_template_kwargs"));
+    const json off = run("user.Some-Hybrid-3B-GGUF", "off", "high");
+    EXPECT_EQ(off["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_FALSE(off.contains("reasoning_effort")) << "an effort would contradict the switch";
+    EXPECT_EQ(run("user.Some-Hybrid-3B-GGUF", "on", "")["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_FALSE(run("user.Some-Hybrid-3B-GGUF", "on", "none").contains("reasoning_effort"));
+    EXPECT_EQ(run("user.Some-Hybrid-3B-GGUF", "on", "high").value("reasoning_effort", ""), "high");
+    // This model thinks on a turn's first reply by default; the setting wins over that too.
+    EXPECT_EQ(run("Qwen3.5-2B-GGUF", "off", "")["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    for (const char* effort : {"off", "none"}) {
+        const json first = run("Qwen3.5-2B-GGUF", "auto", effort);
+        EXPECT_EQ(first["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+        EXPECT_EQ(first.value("reasoning_effort", ""), effort);
+    }
+
+    // A provider can refuse a field it doesn't know, so a hosted model keeps only its effort.
+    for (const char* model : {"fireworks.some-model", "accounts/fireworks/models/example"}) {
+        const json hosted = run(model, "off", "high");
+        EXPECT_EQ(hosted.at("model"), model);
+        EXPECT_FALSE(hosted.contains("chat_template_kwargs"));
+        EXPECT_EQ(hosted.value("reasoning_effort", ""), "high");
+    }
+
+    EXPECT_EQ(AgentConfig::fromJson(json{{"thinking", "off"}}).thinking, "off");
+    EXPECT_THROW(AgentConfig::fromJson(json{{"thinking", "maybe"}}), std::invalid_argument);
 }
 
 TEST(NativeToolCallsTest, Qwen4ThinkingAndSamplingAgreeWithReasoningEffort) {
@@ -825,6 +887,41 @@ public:
 const char* kTwoStageGate = R"({"id":"gate-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant",
     "content":"{\"stages\":[\"Open TradingView\",\"Draw the boxes\"]}"},"finish_reason":"stop"}]})";
 }  // namespace
+
+TEST(NativeToolCallsTest, TheThinkingSettingStaysLocalOnTheStageCheckToo) {
+    for (const std::string model : {"accounts/fireworks/models/example", "proxy-alias"}) {
+        SCOPED_TRACE(model);
+        bench::MockLlmServer mock;
+        mock.passStageGateToQueue(true);
+        mock.pushResponse(kPlainAnswer);
+        mock.pushResponse(kPlainAnswer);
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.thinking = "off";
+        cfg.reasoningEffort = "high";
+        if (model == "proxy-alias") cfg.hostedTarget.emplace(cfg.baseUrl, cfg.modelId);
+        std::vector<json> plans;
+        StageAgent agent(cfg, &plans);
+        agent.initForTest();
+        agent.processQuery("What is the capital of France?", 5);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 1u) << "this provider has no local switch for the planning request";
+        const auto request = json::parse(bodies.front());
+        EXPECT_FALSE(request.contains("chat_template_kwargs"));
+        EXPECT_EQ(request.value("reasoning_effort", ""), "high");
+    }
+}
+
+TEST(NativeToolCallsTest, TheThinkingSettingDoesNotTreatOtherModelsOrEndpointsAsHosted) {
+    AgentConfig cfg = makeCfg("http://127.0.0.1:1", "alias");
+    cfg.hostedTarget.emplace(cfg.baseUrl, cfg.modelId);
+    EXPECT_TRUE(cfg.matchesHostedTarget());
+    cfg.modelId = "local";
+    EXPECT_FALSE(cfg.matchesHostedTarget());
+    cfg.modelId = "alias";
+    cfg.baseUrl = "http://127.0.0.1:2";
+    EXPECT_FALSE(cfg.matchesHostedTarget());
+    EXPECT_FALSE(cfg.toJson().contains("hostedTarget"));
+}
 
 TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
     bench::MockLlmServer mock;

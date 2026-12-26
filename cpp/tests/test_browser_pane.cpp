@@ -1038,6 +1038,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseRecoversFromBlankNewTab) {
     });
     llm.Post("/api/v1/chat/completions", [&](const httplib::Request& req, httplib::Response& res) {
         auto body = gaia::json::parse(req.body);
+        EXPECT_FALSE(body.contains("chat_template_kwargs")) << "browser worker sent a local switch to a provider";
         int stepIdx = 0;
         {
             std::lock_guard<std::mutex> lock(mu);
@@ -1086,6 +1087,8 @@ TEST(BrowserPanePhase3Test, BrowserBrowseRecoversFromBlankNewTab) {
     gaia::AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
     cfg.modelId = "mock-4b";
+    // This hosted alias has a local-looking name and a proxy URL.
+    cfg.hostedTarget.emplace(cfg.baseUrl, cfg.modelId);
     cfg.silentMode = true;
 
     gaia::GaiaAgent::Options opts;

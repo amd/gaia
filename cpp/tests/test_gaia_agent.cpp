@@ -3646,6 +3646,7 @@ TEST(GaiaAgentTest, AnalyzeImageTurnsThinkingOffOnAVeniceModel) {
     mock.pushResponse(answer("A pixel."));
     AgentConfig cfg = cfgFor(mock);
     cfg.modelId = "venice.deepseek-fast";
+    cfg.thinking = "on";  // A local template preference must not reach the hosted image reader.
     GaiaAgent::Options o = optionsFor(w);
     o.visionModel = "venice.deepseek-fast";
     GaiaAgent agent(cfg, o);

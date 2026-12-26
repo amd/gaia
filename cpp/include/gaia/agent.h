@@ -547,6 +547,9 @@ public:
     void setDebug(bool debug);
 
 protected:
+    /// Whether this request goes to a hosted model, directly or through Lemonade.
+    bool hostedRequest(const AgentConfig& cfg);
+
     /// The time left before this turn's time limit, if it has one.
     std::optional<std::chrono::steady_clock::duration> turnTimeLeft(bool reserveAnswer = false) const;
 

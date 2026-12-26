@@ -476,6 +476,34 @@ TEST(HistoryFolding, AFactFromTheFirstTurnSurvivesFiftyTurns) {
     EXPECT_GE(unchanged, 25u);
 }
 
+TEST(HistoryFolding, AModelGaiaDoesNotListIsAskedForNotesWithoutReasoning) {
+    Rig rig([](AgentConfig& cfg) { cfg.modelId = "user.Some-Hybrid-3B-GGUF"; });
+    rig.mock.pushResponses(answer("- noted"), 40);
+    for (int i = 0; i < 12 && summaryCalls(rig.mock) == 0; ++i) rig.turn(filler(i, 6000));
+    ASSERT_GT(summaryCalls(rig.mock), 0u);
+    for (const auto& body : rig.mock.receivedBodies()) {
+        const json request = json::parse(body);
+        if (isSummaryCall(body)) {
+            EXPECT_EQ(request.value("chat_template_kwargs", json()), (json{{"enable_thinking", false}}));
+        } else {
+            EXPECT_FALSE(request.contains("chat_template_kwargs")) << "a chat request is left to the model";
+        }
+    }
+}
+
+TEST(HistoryFolding, DirectProviderSummariesDoNotSendLocalTemplateSwitches) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.modelId = "accounts/fireworks/models/example";
+        cfg.contextSizeChosen = true;
+    });
+    rig.mock.pushResponses(answer("- noted"), 40);
+    for (int i = 0; i < 12 && summaryCalls(rig.mock) == 0; ++i) rig.turn(filler(i, 6000));
+    ASSERT_GT(summaryCalls(rig.mock), 0u);
+    for (const auto& body : rig.mock.receivedBodies()) {
+        EXPECT_FALSE(json::parse(body).contains("chat_template_kwargs"));
+    }
+}
+
 TEST(HistoryFolding, AFailedSummaryDropsOnlyWhatNoLongerFitsAndSaysSo) {
     Rig rig;
     rig.turn("My locker code is 4719.");

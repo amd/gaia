@@ -41,6 +41,7 @@
 #include <gaia/console.h>
 #include <gaia/history_summary.h>
 #include <gaia/http_client.h>
+#include <gaia/local_only.h>
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/model_registry.h>
 #include <gaia/repl.h>
@@ -178,6 +179,7 @@ struct Cli {
     std::string transcribeModel;
     std::string imageModel;
     std::string effort;
+    std::string thinking;
     std::string configFile;
     std::string host = "127.0.0.1";
     std::string serveKeyEnv;
@@ -308,6 +310,10 @@ void printUsage() {
         "                            low or high; the levels differ by model, and one\n"
         "                            it refuses ends the run with the levels it takes\n"
         "                            (env GAIA_REASONING_EFFORT; default: not sent)\n"
+        "  --thinking on|off|auto    off: answer without thinking first, which is faster;\n"
+        "                            works on any model whose template has the switch\n"
+        "                            (settings \"thinking\"; default auto: GAIA's choice\n"
+        "                            for the model)\n"
         "Run:\n"
         "  -p, --print [PROMPT]      Headless: answer on stdout, exit 0/1 (pass -- before\n"
         "                            a flag-shaped prompt). Text piped in goes to the model\n"
@@ -725,6 +731,11 @@ Cli parseArgs(int argc, char** argv) {
             if (cli.reasoningBudget < 0) usageError(a + " needs a whole number, 0 for no budget, got '" + v + "'");
         }
         else if (a == "--effort" || a == "--reasoning-effort") cli.effort = toEffort(a, need(i, a));
+        else if (a == "--thinking") {
+            cli.thinking = need(i, a);
+            if (cli.thinking != "auto" && cli.thinking != "on" && cli.thinking != "off")
+                usageError(a + " needs on, off or auto, got '" + cli.thinking + "'");
+        }
         else if (a == "--max-steps") cli.maxSteps = toStepLimit(a, need(i, a));
         else if (a == "--max-helpers") cli.maxHelpers = toHelperCount(a, need(i, a));
         else if (a == "--cwd") cli.cwd = need(i, a);
@@ -1035,7 +1046,7 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     };
     for (const char* key : {"baseUrl", "modelId", "apiKeyEnv", "apiKeyHeader", "featureTier", "responseMode",
                             "nativeToolCalls", "embeddingModel", "transcribeModel", "audioBaseUrl",
-                            "imageModel", "mcpConfig", "provider", "reasoningEffort",
+                            "imageModel", "mcpConfig", "provider", "reasoningEffort", "thinking",
                             "appendSystemPrompt"}) {
         if (j.contains(key) && !j[key].is_string()) fail(key, "a string");
     }
@@ -1095,6 +1106,9 @@ void checkSettingsFile(const gaia::json& j, const std::string& where) {
     if (j.contains("reasoningEffort") && j["reasoningEffort"].is_string() &&
         !gaia::validReasoningEffort(j["reasoningEffort"].get<std::string>())) {
         fail("reasoningEffort", "one word such as low or high");
+    }
+    if (j.contains("thinking") && j["thinking"] != "auto" && j["thinking"] != "on" && j["thinking"] != "off") {
+        fail("thinking", "\"on\", \"off\" or \"auto\"");
     }
     if (j.contains("temperature") &&
         !(j["temperature"].is_number() && validTemperature(j["temperature"].get<double>()))) {
@@ -1204,9 +1218,10 @@ constexpr int kUnsetWindow = 32768;
 
 // Whether a provider runs the model, asking the server only when its name doesn't say.
 bool hostedModel(gaia::LemonadeClient& client, const gaia::AgentConfig& cfg, const std::string& provider) {
-    if (provider == "fireworks" || gaia::isHostedModel(cfg.modelId, cfg.baseUrl)) return true;
+    if (provider == "fireworks" || gaia::isHostedModel(cfg.modelId, cfg.baseUrl) ||
+        !gaia::cloudServerName(cfg.baseUrl).empty()) return true;
     const std::optional<gaia::json> entry = gaia::catalogEntry(client, cfg.modelId);  // any other cloud provider
-    return entry && entry->is_object() && entry->value("recipe", "") == "cloud";
+    return entry && gaia::catalogModelIsCloud(*entry);
 }
 
 Settings buildSettings(const Cli& cli) {
@@ -1331,6 +1346,7 @@ Settings buildSettings(const Cli& cli) {
     if (cli.maxTurnSeconds) merged["maxTurnSeconds"] = *cli.maxTurnSeconds;
     if (cli.maxTurnTokens) merged["maxTurnTokens"] = *cli.maxTurnTokens;
     if (!cli.effort.empty()) merged["reasoningEffort"] = cli.effort;
+    if (!cli.thinking.empty()) merged["thinking"] = cli.thinking;
     if (cli.temperature) merged["temperature"] = *cli.temperature;
     if (cli.temperature) userTemperature = true;
     merged["cardSampling"] = !userTemperature;
@@ -1545,6 +1561,31 @@ Settings buildSettings(const Cli& cli) {
         gaia::LemonadeClient catalogue(
             gaia::LemonadeClientConfig{s.cfg.baseUrl, s.cfg.modelId, s.cfg.contextSize, s.cfg.debug});
         catalogue.setApiKey(gaia::resolveApiKey(s.cfg), s.cfg.apiKeyHeader);
+        // A proxy can use an ordinary model name and a custom URL. Preserve what
+        // this launch knows even when neither string identifies the provider.
+        const auto hosted = [&] {
+            if (s.cfg.matchesHostedTarget()) return true;
+            if (!hostedModel(catalogue, s.cfg, provider)) return false;
+            s.cfg.hostedTarget.emplace(s.cfg.baseUrl, s.cfg.modelId);
+            return true;
+        };
+        if (provider == "fireworks") s.cfg.hostedTarget.emplace(s.cfg.baseUrl, s.cfg.modelId);
+        // Lemonade can serve a local-looking alias remotely. A plain /v1 endpoint
+        // needs no catalogue probe for auto unless a schema repair may follow.
+        const auto& url = catalogue.baseUrl();
+        const bool lemonade = url.size() >= 7 && url.compare(url.size() - 7, 7, "/api/v1") == 0;
+        const bool checkSwitch = s.cfg.thinking != "auto" || !cli.jsonSchema.empty() || lemonade;
+        const bool hostedSwitch = checkSwitch && s.cfg.requestedThinking().has_value() && hosted();
+        if (hostedSwitch && s.cfg.thinking != "auto") {
+            if (!cli.thinking.empty()) {
+                usageError("--thinking applies to local models, and " + s.cfg.modelId +
+                           " is a hosted one: set how much it reasons with --effort instead");
+            }
+            // A shared file can also serve local models. Keep it usable and explain
+            // why this run cannot honor the saved template switch.
+            std::cerr << "gaiacpp: warning: " << settingsFrom << ": thinking applies to local models. "
+                      << "For the hosted model " << s.cfg.modelId << ", use --effort instead.\n";
+        }
         if (hostedUnset) s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
         try {
             if (!windowGiven && !hostedUnset) {
@@ -1552,7 +1593,7 @@ Settings buildSettings(const Cli& cli) {
             }
             if (!appChild && s.cfg.reasoningEffort.empty()) {
                 const std::string effort = gaia::savedCloudEffort(s.cfg.modelId);
-                if (!effort.empty() && hostedModel(catalogue, s.cfg, provider)) {
+                if (!effort.empty() && hosted()) {
                     s.cfg.reasoningEffort = effort;
                     s.cfg.reasoningEffortOptional = true;
                 }
@@ -2206,7 +2247,16 @@ std::string repairToSchema(const gaia::AgentConfig& cfg, const gaia::json& schem
                {"content", "JSON Schema:\n" + schema.dump(2) + "\n\nAnswer:\n" + answer +
                                "\n\nWhy it does not meet the schema:\n" + listed}}})}};
     // GAIA's level for hosted models isn't for a side call, and this one couldn't ask again without it.
-    if (!cfg.reasoningEffort.empty() && !cfg.reasoningEffortOptional) body["reasoning_effort"] = cfg.reasoningEffort;
+    // Match the run's effective local template choice, including model-specific
+    // effort levels. A saved local preference must never reach a hosted model.
+    const bool hosted = cfg.matchesHostedTarget();
+    const auto thinking = cfg.requestedThinking();
+    if (!hosted && thinking.has_value()) {
+        body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
+    }
+    if (!cfg.reasoningEffortOptional && cfg.sendReasoningEffort(hosted, thinking)) {
+        body["reasoning_effort"] = cfg.reasoningEffort;
+    }
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{cfg.baseUrl, cfg.modelId, cfg.contextSize, cfg.debug});
     client.setApiKey(gaia::resolveApiKey(cfg), cfg.apiKeyHeader);
     // Counted whether or not it succeeds: it was sent.
@@ -2914,6 +2964,10 @@ int main(int argc, char** argv) {
             if (!cli.allowedTools.empty()) {
                 usageError("--allowed-tools doesn't apply to the GAIA daemon's agent: set \"allowedTools\" "
                            "in its settings file, or send allowed_tools with each /query instead");
+            }
+            if (!cli.thinking.empty()) {
+                usageError("--thinking doesn't apply to the GAIA daemon's agent: choose the model's thinking level in "
+                           "GAIA under Settings > Models > Agent instead");
             }
             if (cli.maxTurnSeconds) {
                 usageError("--max-turn-seconds doesn't apply to the GAIA daemon's agent: "
