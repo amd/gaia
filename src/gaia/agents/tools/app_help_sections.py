@@ -908,7 +908,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Your chats",
-        "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them.",
+        "The sidebar lists your chats under search, **New chat**, **Memory**, **Usage**, **Scheduled**, **Connectors**, **Documents** and **Skills**. Press `Ctrl+K` (`⌘K` on macOS) to search chats by title or by anything said in them.\nWhile the list shows **Loading**, you can start a new chat. If the list fails to load, GAIA tells you and tries again automatically.",
     ),
     (
         "agent_ui",

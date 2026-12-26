@@ -24,6 +24,7 @@ const messages: Messages = {
     'sidebar.matchCount.one': '{n} chat coincide',
     'sidebar.matchCount.other': '{n} chats coinciden',
     'sidebar.empty': 'Todavía no hay chats.',
+    'sidebar.retrying': 'No se pudieron cargar los chats. Volviendo a intentar…',
     'sidebar.searchFailed': 'No se pudo buscar dentro de los chats: {error}',
     'sidebar.markReadFailed': 'No se pudo marcar el chat como leído: {error}',
     'sidebar.pinFailed': 'No se pudo fijar el chat.',

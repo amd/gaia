@@ -28,6 +28,7 @@ const messages: Messages = {
     'sidebar.matchCount.one': 'المحادثات المطابقة: {n}',
     'sidebar.matchCount.other': 'المحادثات المطابقة: {n}',
     'sidebar.empty': 'لا توجد محادثات بعد.',
+    'sidebar.retrying': 'تعذّر تحميل المحادثات. جارٍ إعادة المحاولة…',
     'sidebar.searchFailed': 'تعذّر البحث داخل المحادثات: {error}',
     'sidebar.markReadFailed': 'تعذّر تعليم المحادثة كمقروءة: {error}',
     'sidebar.pinFailed': 'تعذّر تثبيت المحادثة.',

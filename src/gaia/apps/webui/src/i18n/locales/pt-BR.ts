@@ -24,6 +24,7 @@ const messages: Messages = {
     'sidebar.matchCount.one': '{n} conversa corresponde',
     'sidebar.matchCount.other': '{n} conversas correspondem',
     'sidebar.empty': 'Nenhuma conversa ainda.',
+    'sidebar.retrying': 'Não foi possível carregar as conversas. Tentando novamente…',
     'sidebar.searchFailed': 'Não foi possível pesquisar nas conversas: {error}',
     'sidebar.markReadFailed': 'Não foi possível marcar a conversa como lida: {error}',
     'sidebar.pinFailed': 'Não foi possível fixar a conversa.',
