@@ -146,6 +146,17 @@
     --slide-panel: #F3F4F6;
     --slide-rule: #D1D5DB;
 
+    /* Screen-print inks stay on their own paper in both themes. */
+    --print-sage: #D8E9DC;
+    --print-pine: #25584D;
+    --print-sand: #FAE0BF;
+    --print-clay: #85452C;
+    --print-mist: #DCE4F5;
+    --print-navy: #394F77;
+    --print-ivory: #FFF8DD;
+    --print-honey: #E7A035;
+    --print-sun: #FFDF95;
+
     --bg-primary: #F2F1EE;           /* canvas */
     --bg-secondary: #ECEBE8;         /* header / composer band */
     --bg-tertiary: #E7E6E3;          /* badges, tool panels */
@@ -327,6 +338,16 @@
     --border-light: #4E4D4C;     /* against a raised surface */
     --border-recessed: #3C3B39;  /* against a sunk one */
     --border-control: #7D7C79;    /* the edge of what you type in or press: 3:1 */
+    /* Lower the paper brightness on the dark canvas. */
+    --print-sage: #ADC8BA;
+    --print-pine: #173D35;
+    --print-sand: #D7B996;
+    --print-clay: #6B351F;
+    --print-mist: #B6C6DF;
+    --print-navy: #2C4066;
+    --print-ivory: #F7EDD6;
+    --print-honey: #D89030;
+    --print-sun: #F5CE85;
 
     --shadow-sm: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 10px rgba(0, 0, 0, 0.25);
     --shadow-md: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(255, 255, 255, 0.05), 0 2px 6px rgba(0, 0, 0, 0.4), 0 14px 30px rgba(0, 0, 0, 0.4);
@@ -858,6 +879,11 @@ textarea:focus-visible {
 
 /* Warning amber sits next to brass in hue, so a warning always carries its
  * icon as well as its words. Drawn here so the markup stays as it is. */
+.server-in-use { flex: 1 1 240px; min-width: 0; }
+.server-in-use summary { cursor: pointer; text-decoration: underline; }
+.server-in-use details:not([open]) { display: inline-block; margin-inline-start: 10px; }
+.server-in-use p { overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
+
 .app-notice.is-warning {
     background: var(--accent-yellow-dim);
 }

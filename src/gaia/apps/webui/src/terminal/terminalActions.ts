@@ -61,12 +61,14 @@ export function startAgentTerminal() {
     if (mirroring || !api?.agentRuns) return;
     mirroring = true;
     const enabled = agentTerminalEnabled();
-    // Loaded before the first command starts, so the tab shows its first output.
+    // A start creates the tab and subscribes to output. Don't enable commands
+    // until that handler can run before the next IPC message arrives.
     const runs = enabled ? import('./agentRuns') : null;
     api.onAgent((event) => {
         (runs ?? import('./agentRuns')).then((m) => m.onAgentEvent(event)).catch(report);
     });
-    api.agentRuns(enabled).then((existing) => {
+    const start = () => api.agentRuns(enabled);
+    (runs ? runs.then(start) : start()).then((existing) => {
         if (existing.length > 0) return (runs ?? import('./agentRuns')).then((m) => m.restore(existing));
         return undefined;
     }).catch(report);

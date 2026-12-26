@@ -146,3 +146,19 @@ describe('a finished turn', () => {
         expect(windowOf(container)!.querySelector('.flow-error')).toBeNull();
     });
 });
+
+it('reveals a clipped live log once and leaves the reader alone on later updates', () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this.matches('.messages-scroll')) return { top: 60, bottom: 500 } as DOMRect;
+        if (this.matches('.flow-group')) return { top: 410 } as DOMRect;
+        return { bottom: 640 } as DOMRect;
+    });
+    const chat = (n: number) => <div className="messages-scroll"><AgentActivity steps={calls(n)} isActive running /></div>;
+    const { container, rerender } = render(chat(24));
+    const list = container.querySelector<HTMLElement>('.messages-scroll')!;
+    fireEvent.click(container.querySelector('.flow-live-row')!);
+    expect(list.scrollTop).toBe(152);
+    list.scrollTop = 15;
+    rerender(chat(25));
+    expect(list.scrollTop).toBe(15);
+});

@@ -120,6 +120,12 @@ describe('ChangesSection', () => {
         expect(dialog).toHaveTextContent('C:\\repo\\app.py');
         expect(dialog).toHaveTextContent('x = 2');
         expect(dialog).toHaveTextContent('C:\\repo\\util.py');
+        const filter = within(dialog).getByRole('searchbox');
+        fireEvent.change(filter, { target: { value: 'UTIL' } });
+        expect(dialog).not.toHaveTextContent('app.py');
+        expect(dialog).toHaveTextContent('1 / 3');
+        fireEvent.change(filter, { target: { value: '' } });
+        expect(dialog).toHaveTextContent('app.py');
     });
 
     it('undoes everything only after confirmation', async () => {

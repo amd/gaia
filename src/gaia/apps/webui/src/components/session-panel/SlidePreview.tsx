@@ -1,7 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import { scrollBehavior } from '../../utils/motion';
 import { FileText, Loader2 } from 'lucide-react';
 import * as api from '../../services/api';
 import { useSlideDraftStore, type SlideDraft } from '../../stores/slideDraftStore';
@@ -99,6 +100,7 @@ export function SlidePreview({ sessionId }: { sessionId: string }) {
     const catchingUp = !!draft?.previous && draft.status === 'writing' && draft.markdown.length < draft.previous.length;
     const shown = catchingUp ? draft.previous ?? '' : draft?.markdown ?? '';
     const slides = useMemo(() => parseSlides(shown), [shown]);
+    const preview = useRef<HTMLDivElement>(null);
     const [openError, setOpenError] = useState<string | null>(null);
     const t = useT();
     if (!draft) return null;
@@ -106,7 +108,7 @@ export function SlidePreview({ sessionId }: { sessionId: string }) {
     const name = draft.path?.split(/[\\/]/).pop() ?? '';
     return (
         <PanelSection id="slide" title={t('slide.title')} summary={working ? t('slide.live') : undefined}>
-            <div className="sd-preview">
+            <div className="sd-preview" ref={preview}>
                 <div className={`sd-status${draft.status === 'failed' ? ' is-error' : ''}`} role="status">
                     {working && <Loader2 size={12} className="sd-spin" aria-hidden="true" />}
                     {catchingUp
@@ -115,6 +117,15 @@ export function SlidePreview({ sessionId }: { sessionId: string }) {
                             ? t('slide.status.failedWith', { error: draft.error })
                             : t(STATUS[draft.status])}
                 </div>
+                {slides.length > 3 && (
+                    <select className="sd-index" aria-label={t('slide.title')} value="" onChange={(e) => {
+                        const slide = preview.current?.querySelectorAll<HTMLElement>('.sd-slide')[Number(e.target.value)];
+                        slide?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+                    }}>
+                        <option value="" disabled>{t('slide.title')} · {slides.length}</option>
+                        {slides.map((slide, i) => <option key={i} value={i}>{i + 1} · {slide.title}</option>)}
+                    </select>
+                )}
                 {slides.length === 0 && working && <div className="sd-slide sd-empty" aria-hidden="true" />}
                 {slides.map((s, i) => <Slide key={i} slide={s} n={i + 1} t={t} />)}
                 {draft.status === 'done' && draft.path && (

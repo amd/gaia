@@ -114,7 +114,7 @@ describe('AgentChip', () => {
         useActiveAgentStore.setState({ mode: 'balanced' });
         render(<AgentChip />);
         const chip = await screen.findByRole('button', { name: 'Fast and light' });
-        await waitFor(() => expect(chip).toHaveTextContent('Fast and lightFeatures: Balanced'));
+        expect(chip.textContent).toBe('Fast and light');
         await userEvent.click(chip);
         await userEvent.click(screen.getByRole('button', { name: /Features: .*Balanced/ }));
         expect(useChatStore.getState().settingsSection).toBe('features');
@@ -131,10 +131,10 @@ describe('AgentChip', () => {
             act(() => useChatStore.setState({ settingsSection: null }));
         };
         reopen();
-        await waitFor(() => expect(chip).toHaveTextContent('Fast and lightFeatures: Balanced'));
+        await waitFor(() => expect(chip.title).toContain('Features: Balanced'));
         vi.mocked(api.getHarness).mockRejectedValue(new Error('down'));
         reopen();
-        await waitFor(() => expect(chip.textContent).toBe('Fast and light'));
+        await waitFor(() => expect(chip.title).not.toContain('Features:'));
         expect(warn).toHaveBeenCalledWith(expect.stringMatching(/how much of GAIA runs/), expect.any(Error));
     });
 

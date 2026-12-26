@@ -1462,8 +1462,9 @@ describe('Chat App Integration', () => {
       expectTranslated(docContent, "aria-label={t('docs.close')}", 'docs.close', 'Close document library');
     });
 
-    it('should have aria-label on document delete buttons', () => {
-      expectTranslated(docContent, "aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}", 'docs.removeAria', 'Remove {name}');
+    it('labels document delete buttons with the safe file name and any folder hint', () => {
+      expect(docContent).toContain('[visibleName(doc.filename), folderHint(doc)]');
+      expectTranslated(docContent, "aria-label={t('docs.removeAria', { name: accessibleName(doc) })}", 'docs.removeAria', 'Remove {name}');
     });
   });
 

@@ -78,6 +78,12 @@ function describeFolderResult(t: Translate, folderName: string, result: IndexFol
 
 /** A library longer than this gets a filter box. */
 const FILTER_AFTER = 5;
+const LIBRARY_PAGE = 30;
+
+function folderOf(doc: Document): string {
+    const path = doc.filepath || '';
+    return path.slice(0, Math.max(0, path.lastIndexOf('/'), path.lastIndexOf('\\')));
+}
 
 interface PendingRemoval { id: string; name: string }
 
@@ -179,7 +185,9 @@ export function DocumentLibrary() {
     const [notice, setNotice] = useState('');
     const [filter, setFilter] = useState('');
     const filterText = documents.length > FILTER_AFTER ? filter.trim().toLowerCase() : '';
-    const matchesFilter = (doc: Document) => !filterText || doc.filename.toLowerCase().includes(filterText);
+    const [limits, setLimits] = useState<Record<string, number>>({});
+    const matchesFilter = (doc: Document) => !filterText || doc.filename.toLowerCase().includes(filterText)
+        || folderOf(doc).toLowerCase().includes(filterText);
     /** The document the notice is about, so removing it takes the notice with it. */
     const noticeDocId = useRef<string | null>(null);
     const closeLibrary = useCallback(() => setShowDocLibrary(false), [setShowDocLibrary]);
@@ -857,7 +865,7 @@ export function DocumentLibrary() {
                             className="btn-cancel"
                             onClick={(e) => { e.stopPropagation(); handleCancelIndexing(doc.id); }}
                             title={t('docs.cancelIndexing')}
-                            aria-label={t('docs.cancelIndexingAria', { name: visibleName(doc.filename) })}
+                            aria-label={t('docs.cancelIndexingAria', { name: accessibleName(doc) })}
                         >
                             <StopCircle size={14} />
                             {t('docs.cancel')}
@@ -885,7 +893,7 @@ export function DocumentLibrary() {
                                 className={hint ? 'btn-retry btn-retry-quiet' : 'btn-retry'}
                                 onClick={(e) => { e.stopPropagation(); handleReindex(doc.id); }}
                                 title={hint ? t('docs.retryTitleFix') : t('docs.retryTitle')}
-                                aria-label={t('docs.retryAria', { name: visibleName(doc.filename) })}
+                                aria-label={t('docs.retryAria', { name: accessibleName(doc) })}
                                 disabled={reindexingIds.has(doc.id) || docsOff}
                             >
                                 <RefreshCcw size={hint ? 12 : 14} />
@@ -961,12 +969,40 @@ export function DocumentLibrary() {
     };
 
     // What this chat searches first, then the rest of the library.
+    const names = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const doc of shownDocs) {
+        const name = doc.filename.toLowerCase();
+        if (names.has(name)) duplicates.add(name);
+        names.add(name);
+    }
+    const folderHint = (doc: Document) => duplicates.has(doc.filename.toLowerCase()) ||
+        (filterText && !doc.filename.toLowerCase().includes(filterText)) ? visibleName(folderOf(doc)) : '';
+    const accessibleName = (doc: Document) => [visibleName(doc.filename), folderHint(doc)].filter(Boolean).join(' · ');
+
     const hereDocs = shownDocs.filter(inThisChat);
     const otherDocs = shownDocs.filter((d) => !inThisChat(d));
     const groups = [
         { key: 'here', title: currentSession ? t('docs.group.here') : t('docs.group.next'), docs: hereDocs },
         { key: 'other', title: hereDocs.length > 0 ? t('docs.group.other') : t('docs.group.all'), docs: otherDocs },
-    ].filter((g) => g.docs.length > 0);
+    ].map((group) => {
+        const matching = group.docs.filter(matchesFilter);
+        const limit = limits[group.key] ?? LIBRARY_PAGE;
+        // Keep failed and in-progress files reachable while the library updates.
+        let firstHidden = -1;
+        let nextLimit = limit;
+        let more = 0;
+        const visible = matching.filter((doc, i) => {
+            if (i < limit || isIndexing(doc.indexing_status) || doc.indexing_status === 'failed') return true;
+            if (firstHidden < 0) firstHidden = i;
+            if (more < LIBRARY_PAGE) {
+                more++;
+                nextLimit = i + 1;
+            }
+            return false;
+        });
+        return { ...group, docs: visible, total: matching.length, more, firstHidden, nextLimit };
+    }).filter((g) => g.total > 0);
 
     return (
         <div ref={dialogRef} className="modal-overlay" onClick={() => setShowDocLibrary(false)} role="dialog" aria-modal="true" aria-label={t('docs.title')}>
@@ -1163,13 +1199,13 @@ export function DocumentLibrary() {
                                 type="search"
                                 className="doc-filter-input"
                                 value={filter}
-                                onChange={(e) => setFilter(e.target.value)}
+                                onChange={(e) => { setFilter(e.target.value); setLimits({}); }}
                                 placeholder={t('docs.filterPlaceholder')}
                                 aria-label={t('docs.filterAria')}
                             />
                         </div>
                     )}
-                    {filterText && documents.length > 0 && !documents.some(matchesFilter) && (
+                    {filterText && shownDocs.length > 0 && groups.length === 0 && (
                         <p className="doc-filter-empty">{t('docs.filterNone', { text: filter.trim() })}</p>
                     )}
 
@@ -1192,14 +1228,15 @@ export function DocumentLibrary() {
                             </div>
                         )}
                         {groups.map((group) => (
-                            <section key={group.key} className="library-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
-                                <h4 className="library-group-title">{group.title}</h4>
+                            <section key={group.key} className="library-group" aria-label={group.title}>
+                                <h4 className="library-group-title">{group.title}{group.total > LIBRARY_PAGE && <> · <bdi dir="ltr">{group.total}</bdi></>}</h4>
                                 {group.docs.map((doc) => (
-                                    <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
+                                    <div key={doc.id} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
                                         <div className="doc-row-head">
                                             <FileText size={16} strokeWidth={1.75} className="doc-row-icon" aria-hidden="true" />
                                             <div className="doc-info">
                                                 <DocName name={visibleName(doc.filename)} />
+                                                {folderHint(doc) && <bdi className="doc-folder-hint">{folderHint(doc)}</bdi>}
                                             </div>
                                             <div className="doc-row-actions">
                                                 {doc.filepath && (
@@ -1207,7 +1244,7 @@ export function DocumentLibrary() {
                                                         className="btn-icon-sm doc-open-folder"
                                                         onClick={() => handleOpenFolder(doc.filepath, doc.filename)}
                                                         title={t('docs.openFolder', { path: visibleName(doc.filepath) })}
-                                                        aria-label={t('docs.openFolderAria', { name: visibleName(doc.filename) })}
+                                                        aria-label={t('docs.openFolderAria', { name: accessibleName(doc) })}
                                                     >
                                                         <FolderOpen size={14} />
                                                     </button>
@@ -1222,8 +1259,8 @@ export function DocumentLibrary() {
                                                         onClick={() => handleAttachDoc(doc.id)}
                                                         title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
                                                         aria-label={targetSessionId
-                                                            ? t('docs.attachAria', { name: visibleName(doc.filename), chat: targetChatName })
-                                                            : t('docs.attachNextAria', { name: visibleName(doc.filename) })}
+                                                            ? t('docs.attachAria', { name: accessibleName(doc), chat: targetChatName })
+                                                            : t('docs.attachNextAria', { name: accessibleName(doc) })}
                                                     >
                                                         <MessageSquarePlus size={14} />
                                                     </button>
@@ -1233,7 +1270,7 @@ export function DocumentLibrary() {
                                                         className="btn-icon-sm doc-delete"
                                                         onClick={() => handleDeleteDoc(doc.id)}
                                                         title={t('docs.remove')}
-                                                        aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}
+                                                        aria-label={t('docs.removeAria', { name: accessibleName(doc) })}
                                                     >
                                                         <Trash2 size={14} />
                                                     </button>
@@ -1244,6 +1281,18 @@ export function DocumentLibrary() {
                                         {renderDocStatus(doc)}
                                     </div>
                                 ))}
+                                {group.more > 0 && (
+                                    <button type="button" className="btn-secondary library-more" onClick={(event) => {
+                                        const section = event.currentTarget.parentElement;
+                                        setLimits((prev) => ({ ...prev, [group.key]: group.nextLimit }));
+                                        requestAnimationFrame(() => {
+                                            section?.querySelectorAll<HTMLElement>('.doc-row')[group.firstHidden]
+                                                ?.querySelector<HTMLButtonElement>('button:enabled')?.focus();
+                                        });
+                                    }}>
+                                        {t('out.more', { n: group.more })}
+                                    </button>
+                                )}
                             </section>
                         ))}
                     </div>

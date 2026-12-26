@@ -46,6 +46,32 @@ beforeEach(() => {
     fetchPanel.mockReset().mockResolvedValue();
 });
 
+it('waits for the terminal module before accepting commands that may print immediately', async () => {
+    vi.resetModules();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const loading = vi.fn(() => pending);
+    vi.doMock('../agentRuns', async () => {
+        await loading();
+        return { onAgentEvent: vi.fn(), restore: vi.fn() };
+    });
+    const agentRuns = vi.fn(async () => []);
+    vi.stubGlobal('gaiaTerminal', { onAgent: vi.fn(), agentRuns });
+    vi.stubGlobal('localStorage', { getItem: () => '1' });
+    try {
+        const { startAgentTerminal } = await import('../terminalActions');
+        startAgentTerminal();
+        await vi.waitFor(() => expect(loading).toHaveBeenCalled());
+        expect(agentRuns).not.toHaveBeenCalled();
+        release();
+        await vi.waitFor(() => expect(agentRuns).toHaveBeenCalledWith(true));
+    } finally {
+        release();
+        vi.doUnmock('../agentRuns');
+        vi.unstubAllGlobals();
+    }
+});
+
 describe('opening the terminal panel', () => {
     it('waits for the panel code, then starts one shell and shows the panel without a loading state', async () => {
         let arrive = () => {};

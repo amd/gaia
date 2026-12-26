@@ -206,7 +206,7 @@ export function NeedsInputCard({ data }: { data: unknown }) {
     }
 
     return (
-        <div className="render-needs-input">
+        <div className="render-needs-input render-needs-input--live">
             <div className="render-needs-input__header">
                 <span className="render-needs-input__badge">{t('question.badge')}</span>
                 {data.sensitive && (

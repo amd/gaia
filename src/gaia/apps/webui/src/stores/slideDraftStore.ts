@@ -8,7 +8,6 @@
 
 import { create } from 'zustand';
 import type { StreamEvent } from '../types';
-import { clampWidth, useSessionPanelStore } from './sessionPanelStore';
 import { outlineToMarkdown } from '../utils/slideMarkdown';
 
 export type SlideDraftStatus = 'preparing' | 'writing' | 'building' | 'retrying' | 'done' | 'failed';
@@ -22,18 +21,14 @@ export interface SlideDraft {
     error?: string;
 }
 
-/**
- * The live slide preview in the session panel. Off for now: set to true to
- * mount <SlidePreview> and follow the turn's slide events again.
- */
-export const SLIDE_PREVIEW_ENABLED = false;
+/** Keep only recent decks. The normal session panel owns opening and resizing. */
+const MAX_DRAFTS = 8;
 
 const SLIDE_SKILL = 'slide-decks';
 const DRAFT_TOOL = `${SLIDE_SKILL}/build_deck_from_markdown`;
 /** The JSON-outline build: drawn from its outline once the call is made. */
 const OUTLINE_TOOL = `${SLIDE_SKILL}/build_deck`;
 const BUILD_TOOLS = [DRAFT_TOOL, OUTLINE_TOOL];
-const SLIDE_PANEL_WIDTH = 600;
 
 interface SlideDraftState {
     drafts: Record<string, SlideDraft>;
@@ -50,18 +45,18 @@ export const useSlideDraftStore = create<SlideDraftState>((set) => ({
             const base: SlideDraft = finished(prev)
                 ? { status: 'preparing', markdown: '', previous: prev?.markdown || undefined }
                 : prev;
-            return { drafts: { ...s.drafts, [sessionId]: { ...base, ...patch } } };
+            const drafts = { ...s.drafts };
+            delete drafts[sessionId];
+            const keys = Object.keys(drafts);
+            if (keys.length >= MAX_DRAFTS) delete drafts[keys.find((id) => finished(drafts[id])) ?? keys[0]];
+            const next = { ...base, ...patch };
+            if (finished(next)) delete next.previous;
+            return { drafts: { ...drafts, [sessionId]: next } };
         }),
 }));
 
 function begin(sessionId: string, patch: Partial<SlideDraft>): void {
-    const fresh = finished(useSlideDraftStore.getState().drafts[sessionId]);
     useSlideDraftStore.getState().update(sessionId, patch);
-    if (!fresh) return;
-    const panel = useSessionPanelStore.getState();
-    panel.reveal('slide');
-    // Wide enough to read a slide; not remembered, so the user's own width returns.
-    if (panel.width < SLIDE_PANEL_WIDTH) useSessionPanelStore.setState({ width: clampWidth(SLIDE_PANEL_WIDTH) });
 }
 
 /** A tool_result as either wire shape: the handler's flat one, or the relayed one under `data`. */
@@ -90,9 +85,8 @@ export function followSlideEvent(sessionId: string, event: StreamEvent): boolean
         }
         return true;
     }
-    if (event.type === 'tool_args' && event.tool === 'load_skill' && args.name === SLIDE_SKILL) {
-        begin(sessionId, { status: 'preparing' });
-    } else if (event.type === 'tool_args' && event.tool === DRAFT_TOOL && typeof args.markdown === 'string') {
+    // Loading the skill to verify or edit an existing deck is not a new build.
+    if (event.type === 'tool_args' && event.tool === DRAFT_TOOL && typeof args.markdown === 'string') {
         begin(sessionId, { status: 'building', markdown: args.markdown });
     } else if (event.type === 'tool_args' && event.tool === OUTLINE_TOOL) {
         const markdown = outlineToMarkdown(args.outline);
@@ -114,6 +108,16 @@ export function followSlideEvent(sessionId: string, event: StreamEvent): boolean
         );
     }
     return false;
+}
+
+/** Detaching loses the result event. Only a replay can restore a live preview. */
+export function leaveSlideDraft(sessionId: string): void {
+    useSlideDraftStore.setState((state) => {
+        if (finished(state.drafts[sessionId])) return state;
+        const drafts = { ...state.drafts };
+        delete drafts[sessionId];
+        return { drafts };
+    });
 }
 
 /** The turn ended, failed or was stopped: a draft still in progress will not be finished. */

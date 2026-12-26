@@ -28,13 +28,49 @@
     background: var(--bg-input);
     border-radius: 20px;
     /* The edge of the one thing on the page you type in: 3:1 in every palette. */
-    box-shadow: inset 0 0 0 1px var(--border-control);
+    box-shadow: inset 0 0 0 1px var(--border-control), var(--shadow-sm);
     pointer-events: none;
     transition: box-shadow var(--duration-fast) var(--ease);
 }
 
 .composer:focus-within::before {
-    box-shadow: inset 0 0 0 1.5px var(--accent);
+    box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow-md);
+}
+
+.composer.is-drop-ready::before {
+    outline: 2px dashed var(--accent);
+    outline-offset: 3px;
+    background: color-mix(in srgb, var(--accent) 9%, var(--bg-input));
+}
+.composer-batch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--radius-md);
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+    font-size: var(--fs-label);
+    white-space: nowrap;
+}
+.composer-batch span { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; }
+.composer-batch::after { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; rotate: 45deg; }
+.composer-batch[aria-expanded="true"]::after { rotate: 225deg; }
+@media (prefers-reduced-motion: no-preference) {
+    .composer-attachment:nth-child(-n + 4), .composer-batch { animation: attach-in var(--duration) var(--ease); }
+    .composer-send:enabled:not(.is-stop) > svg:not(.spin) { animation: send-ready var(--duration) var(--ease); }
+}
+@keyframes attach-in {
+    from { opacity: 0; translate: 0 -7px; }
+    78% { translate: 0 1px; }
+    to { opacity: 1; translate: 0 0; }
+}
+@keyframes send-ready {
+    from { opacity: .4; translate: 0 4px; }
+    65% { translate: 0 -2px; }
+    to { opacity: 1; translate: 0 0; }
 }
 
 /* Above the surface. No specificity, so the menus keep their own position. */
@@ -187,9 +223,31 @@
 
 .composer-status .composer-chip-label { flex-shrink: 0; max-width: 100%; }
 
-.composer-chip-agent .composer-chip-detail::before { content: '·'; margin-inline-end: 6px; }
+.agent-menu [role="radio"] { padding-block: 10px; }
+.agent-menu [role="radio"] > svg { flex: none; margin-top: 2px; }
+.agent-menu [aria-checked="true"] { background: var(--bg-hover); }
+.agent-menu [aria-checked="true"] .popover-item-title { font-weight: var(--fw-title); }
 
-@container composer-status (max-width: 700px) {
+@media (prefers-reduced-motion: no-preference) {
+    /* Leave the popover's horizontal viewport correction intact. */
+    .agent-menu {
+        --agent-offset: 8px;
+        animation: agent-unfold var(--duration) var(--ease);
+    }
+    .agent-menu.popover-below {
+        --agent-offset: -8px;
+    }
+    .composer-chip-agent > svg:last-child { transition: rotate var(--duration-fast) var(--ease); }
+    .composer-chip-agent[aria-expanded="true"] > svg:last-child { rotate: 180deg; }
+}
+
+@keyframes agent-unfold {
+    from { opacity: 0; translate: 0 var(--agent-offset); }
+    75% { opacity: 1; translate: 0 -1px; }
+    to { translate: 0 0; }
+}
+
+@container composer-status (max-width: 800px) {
     .run-mode-customize-word { display: none; }
 }
 
@@ -316,6 +374,10 @@
 }
 
 .composer-attachments {
+    max-height: min(160px, 20vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 3px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;

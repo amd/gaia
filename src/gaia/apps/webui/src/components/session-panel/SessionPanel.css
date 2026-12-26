@@ -690,6 +690,27 @@
 
 /* Slide preview: the deck drawn from its Markdown, in the deck's light theme. */
 .sd-preview { display: flex; flex-direction: column; gap: 10px; }
+.sd-index {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    max-width: 100%;
+    padding: 6px 9px;
+    border-radius: var(--radius-md);
+    color: var(--text-primary);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    font-size: var(--fs-label);
+}
+.sd-slide { box-shadow: var(--shadow-sm); }
+@media (prefers-reduced-motion: no-preference) {
+    .sd-slide:last-of-type { animation: slide-arrive var(--duration) var(--ease); }
+}
+@keyframes slide-arrive {
+    from { opacity: .6; translate: 0 -9px; }
+    80% { translate: 0 1px; }
+    to { opacity: 1; translate: 0 0; }
+}
 .sd-status { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
 .sd-status.is-error { color: var(--danger); }
 .sd-spin { animation: spin var(--duration-spin) var(--ease-linear) infinite; }

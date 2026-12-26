@@ -27,6 +27,8 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   chat shows there too (**+1** means there is one more), and opens the chat's
   folders in the session panel. With the
   internet off, an open chat says so in a line above the box, with **Turn on**.
+- **Attached files** fold into a count once five or more finish uploading.
+  Click the count to check or remove files. Failed uploads stay visible.
 - **The one button** says what it will do: **Send**, **Queue** while GAIA is
   answering, **Answer** when it asked you something, or **Stop** when the box is
   empty. While you type during a reply, **Stop** stays beside **Queue**.
@@ -35,11 +37,11 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   size, and, once the chat has answered, **Context**: how full the model's
   view of the chat is. A priced cloud model adds what the chat has cost beside it. A
   narrow window puts them on two lines. A new chat also says there whether it will
-  be remembered (**Remember across chats: on**); click it to choose **Private
+  be remembered (**Memory · On**). Click it to choose **Private
   chat**, or, when memory is off, to open the setting.
 - **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)
-  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:
-  Balanced**. Click it to switch agents, or for the way to **Settings › Abilities ›
+  or **Full-featured** (`gaiapy`). Click it to see the feature level, switch
+  agents, or open **Settings › Abilities ›
   Features** and **Settings › Models › Agent**.
 - **Research:** in the **+** menu. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
@@ -80,6 +82,9 @@ One quiet line with GAIA's eyes says what it is doing now, opens to a card of it
   to download a model never hides behind the line. If a local model spends a
   whole reply thinking without answering, the line reads "Trying again without
   extended reasoning" while GAIA asks it once more with thinking off.
+- **Reading files** groups a run of three or more file reads under one label.
+  The count tracks completed steps across the turn. Open the line to see
+  individual filenames and the latest step.
 - **On a longer job** GAIA first lists the stages it will go through, two to
   five short lines in its own words ("Get the price", "Check market signals",
   "Weigh the evidence"), and ticks each one off as it finishes. The list stays
@@ -280,6 +285,14 @@ Ask for a recipe, a workout, a packing list, a trip plan or a tip split, and the
 <AccordionGroup>
 
 <Accordion title="The cards and what you can do with each">
+
+On a wide screen, drag a starter into place or focus it and press
+`Alt+Left` or `Alt+Right`. Click it to put its prompt in the message box.
+You can edit it before sending.
+
+When the slide-decks skill shares a draft, open the session panel to see
+**Slide preview**. In decks with four or more slides, choose a title to jump
+to that slide. Open the PowerPoint file to check the final layout.
 
 Ask for a recipe, a workout, how to fix something, a packing list, a trip plan,
 a tip split or a loan payment, and the answer arrives as a card you can use

@@ -100,6 +100,44 @@
     width: 860px;
 }
 
+.changes-filter {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 16px 10px;
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+}
+.changes-filter input {
+    min-width: 0;
+    flex: 1;
+    border: 1px solid var(--border);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    border-radius: var(--radius-md);
+    padding: 7px 10px;
+}
+.git-files summary { cursor: pointer; }
+.git-files ul {
+    max-height: 9rem;
+    overflow: auto;
+    padding: 0;
+    list-style: none;
+}
+.git-files li {
+    border-bottom: 1px solid var(--border-light);
+    padding-block: 4px;
+    overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .changes-review, .sp-git-dialog { animation: review-enter var(--duration) var(--ease); }
+}
+@keyframes review-enter {
+    from { opacity: .5; translate: 0 7px; }
+    to { opacity: 1; translate: 0 0; }
+}
+
 .changes-review-body {
     overflow-y: auto;
     display: flex;

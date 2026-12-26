@@ -80,6 +80,10 @@ function panel() {
 }
 
 describe('ChatView session panel: this answer', () => {
+    // These assertions read the docked panel. At jsdom's 1024px the panel is a closed overlay.
+    beforeEach(() => narrowWindow(false));
+    afterEach(() => { delete (window as { matchMedia?: unknown }).matchMedia; });
+
     it('appears when the turn ends with a summary', async () => {
         render(<ChatView sessionId={SESSION.id} />);
         expect(screen.queryByRole('button', { name: 'This answer' })).not.toBeInTheDocument();

@@ -110,6 +110,12 @@ const UPGRADE_WAIT_MS = 5 * 60_000;
 /** The embedded server's update ended in failure, as opposed to still running. */
 class UpgradeFailed extends Error {}
 
+// The installer reports a plain-text stop refusal. Keep unknown failures intact.
+function serverInUse(error: string): boolean {
+    return error.includes("GAIA's Lemonade Server (pid ") &&
+        (error.includes('belongs to GAIA daemon pid ') || error.includes('is managed by a running GAIA daemon'));
+}
+
 /** The setup check found nothing listening: GAIA's backend never started. */
 class BackendNotStarted extends Error {
     constructor(readonly refusal: Error) {
@@ -270,9 +276,14 @@ function App() {
                 }
                 // A new pinned embedded server is an update, not first-run setup: the models stay.
                 if (!check.ready && check.stage === 'upgrade') {
-                    setSetup({ state: 'upgrading' });
                     // A re-check after the wait timed out finds that update still going: follow it.
                     const run = await api.getSetupStatus();
+                    // A reload shares the backend and its last refusal. Only an explicit retry
+                    // should start another installer while the user is resolving ownership.
+                    if (waitForStart && run.upgrade_embedded && run.state === 'failed' && run.error && serverInUse(run.error)) {
+                        throw new UpgradeFailed(run.error);
+                    }
+                    setSetup({ state: 'upgrading' });
                     const updating = run.upgrade_embedded && (run.state === 'running' || run.state === 'verifying');
                     if (!updating) await api.startSetup(remote, false, { upgradeEmbedded: true });
                     await waitForEmbeddedUpgrade();
@@ -1083,7 +1094,15 @@ function App() {
                 {setup.state === 'unknown' && (setup.upgradeFailed ? (
                     <>
                         <div className="app-notice is-warning" role="status">
-                            <span>{t('setup.upgrading.failed', { error: setup.error })}</span>
+                            {serverInUse(setup.error) ? (
+                                <div className="server-in-use">
+                                    {t('setup.upgrading.inUse')}
+                                    <details>
+                                        <summary>{t('settings.errors.details')}</summary>
+                                        <p dir="auto">{setup.error}</p>
+                                    </details>
+                                </div>
+                            ) : <span>{t('setup.upgrading.failed', { error: setup.error })}</span>}
                             <button type="button" className="link-btn" onClick={() => void checkSetup()}>{t('setup.upgrading.retry')}</button>
                         </div>
                         <GoBackOffer className="app-go-back" />

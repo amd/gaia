@@ -564,6 +564,31 @@ describe('first-run setup', () => {
         expect(mocked.startSetup).not.toHaveBeenCalled();
     });
 
+    it('does not retry a refused server replacement on reload until asked', async () => {
+        const error = "GAIA's Lemonade Server (pid 123) is managed by a running GAIA daemon";
+        mocked.checkSetup.mockResolvedValue({ ready: false, stage: 'upgrade', steps: [] });
+        mocked.getSetupStatus.mockResolvedValue({ state: 'failed', error, upgrade_embedded: true } as never);
+        mocked.startSetup.mockResolvedValue({ state: 'running', upgrade_embedded: true } as never);
+        render(<App />);
+        await screen.findByText(/Another GAIA session/);
+        expect(mocked.startSetup).not.toHaveBeenCalled();
+        await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+        await waitFor(() => expect(mocked.startSetup).toHaveBeenCalledTimes(1));
+    });
+
+    it('keeps a shared server refusal available without filling the chat with process details', async () => {
+        const error = "GAIA's Lemonade Server (pid 123) belongs to GAIA daemon pid 456";
+        mocked.checkSetup.mockResolvedValue({ ready: false, stage: 'upgrade', steps: [] });
+        mocked.startSetup.mockResolvedValue({ state: 'running', upgrade_embedded: true } as never);
+        mocked.getSetupStatus.mockImplementation(async () => (mocked.startSetup.mock.calls.length
+            ? { state: 'failed', error } as never : { state: 'idle' }));
+        render(<App />);
+        expect(await screen.findByText(/Another GAIA session/)).toBeInTheDocument();
+        expect(screen.getByText(error)).not.toBeVisible();
+        await userEvent.click(screen.getByText('Technical details'));
+        expect(screen.getByText(error)).toBeVisible();
+    });
+
     it('a failed update says so and offers to try again, not "could not check"', async () => {
         mocked.checkSetup.mockResolvedValue({ ready: false, stage: 'upgrade', steps: [] });
         mocked.startSetup.mockResolvedValue({ state: 'running', upgrade_embedded: true } as never);

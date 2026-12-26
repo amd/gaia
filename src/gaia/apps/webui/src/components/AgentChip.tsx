@@ -90,8 +90,6 @@ export function AgentChip() {
             >
                 <Icon size={13} aria-hidden="true" />
                 <span className="composer-chip-label" dir="auto">{t(agent.label)}</span>
-                {/* The title carries it for a screen reader. */}
-                {features && <span className="composer-chip-detail" aria-hidden="true">{features}</span>}
                 <ChevronDown size={12} aria-hidden="true" />
             </button>
             <Popover open={open} onClose={close} anchor={anchor} label={t('agentMenu.label')} align="end" className="agent-menu">
@@ -112,12 +110,13 @@ export function AgentChip() {
                             disabled={switching !== null}
                             onClick={() => void choose(a.id)}
                         >
-                            <span className="popover-item-check" aria-hidden="true">
-                                {switching === a.id ? <Loader2 size={13} className="spin" /> : current === a.id ? <Check size={13} /> : null}
-                            </span>
+                            {a.id === 'gaiacpp' ? <Feather size={16} aria-hidden="true" /> : <Sparkles size={16} aria-hidden="true" />}
                             <span className="popover-item-body">
                                 <span className="popover-item-title">{t(a.label)}</span>
                                 <span className="popover-item-note">{t(a.note)}</span>
+                            </span>
+                            <span className="popover-item-check" aria-hidden="true">
+                                {switching === a.id ? <Loader2 size={13} className="spin" /> : current === a.id ? <Check size={13} /> : null}
                             </span>
                         </button>
                     ))}
