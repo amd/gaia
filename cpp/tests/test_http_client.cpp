@@ -961,11 +961,7 @@ TEST(HttpClientTest, PostWithLimitsEndsAReplyThatNeverFinishes) {
         EXPECT_EQ(e.status(), 0);
     }
     const auto waited = std::chrono::steady_clock::now() - t0;
-    // The next burst can arrive after the socket deadline, even on a busy sender.
-    // Either the receive callback or that deadline must enforce the one-second limit.
-    EXPECT_TRUE(failure.find("still arriving 1s after") != std::string::npos ||
-                failure.find("no complete response within the 1s read timeout") != std::string::npos)
-        << failure;
+    EXPECT_NE(failure.find("had started but was not finished 1s after"), std::string::npos) << failure;
     EXPECT_GE(waited, std::chrono::milliseconds(950));
     EXPECT_LT(waited, std::chrono::seconds(10));
     HttpReplyLimits roomy;
@@ -993,6 +989,16 @@ TEST(HttpClientTest, PostWithLimitsEndsAReplyThatGoesQuiet) {
             return false;
         });
     });
+    // Compressed, blanks shrink so far that the server holds them back: after the first bytes it
+    // needs 4 MB, some 20 s of these, before it sends more.
+    const std::string blanks(4 * 1024, ' ');
+    quiet.Post("/compressed", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_chunked_content_provider("application/json", [&](size_t, httplib::DataSink& sink) {
+            if (stop.load()) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return sink.write(blanks.data(), blanks.size());
+        });
+    });
     quiet.Post("/slow", [](const httplib::Request&, httplib::Response& res) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1500));
         res.set_content("done", "text/plain");
@@ -1004,18 +1010,21 @@ TEST(HttpClientTest, PostWithLimitsEndsAReplyThatGoesQuiet) {
     HttpClient http("http://127.0.0.1:" + std::to_string(port));
     HttpReplyLimits limits;
     limits.totalTimeoutSec = 1;
-    for (const char* path : {"/silent", "/stalls"}) {
+    for (const char* path : {"/silent", "/stalls", "/compressed"}) {
         SCOPED_TRACE(path);
         const auto t0 = std::chrono::steady_clock::now();
         std::string failure;
         try {
-            http.postWithLimits(path, "{}", limits, {}, 15);
+            http.postWithLimits(path, "{}", limits, {}, 30);
         } catch (const HttpError& e) {
             failure = e.what();
             EXPECT_EQ(e.transport(), TransportFailure::Timeout);
         }
         const auto waited = std::chrono::steady_clock::now() - t0;
-        EXPECT_NE(failure.find("no complete response within the 1s"), std::string::npos) << failure;
+        const bool began = std::string(path) != "/silent";
+        EXPECT_NE(failure.find(began ? "had started but was not finished 1s after" : "no complete response within the 1s"),
+                  std::string::npos) << failure;
+        EXPECT_EQ(failure.find("Check that the service is running") == std::string::npos, began) << failure;
         EXPECT_GE(waited, std::chrono::milliseconds(950));
         EXPECT_LT(waited, std::chrono::seconds(10)) << "the read timeout ended it, not the total limit";
     }

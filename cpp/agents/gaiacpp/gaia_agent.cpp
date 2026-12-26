@@ -4444,8 +4444,12 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             }
             // A reply that never came within the read timeout is the model's: one that thinks that long
             // about every image would take that long each time.
-            const bool timedOut = status == 0 && (what.find("read timeout") != std::string::npos ||
-                                                  what.find("no data for") != std::string::npos);
+            // A write timeout counts as a transport timeout too, but the model may never have
+            // seen the request. Count only a wait for the reply, including a partial one.
+            const bool timedOut =
+                status == 0 && (what.find("no complete response within the ") != std::string::npos ||
+                                what.find("no data for") != std::string::npos ||
+                                what.find("the reply had started but was not finished") != std::string::npos);
             // A 5xx, 429, no connection, or a server still loading or busy is the server's state, not
             // the model's, and never turns the tool off.
             static const std::regex busy(R"(\b(?:loading|busy|overloaded|unavailable|try\s+again|rate\s+limit)\w*)",
