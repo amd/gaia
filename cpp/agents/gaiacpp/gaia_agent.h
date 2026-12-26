@@ -706,6 +706,8 @@ private:
     // switching a held-back tool on never lists it mid-run.
     std::vector<std::string> heldBackTools_;
     bool startingSetPicked_ = false;
+    // Those tools' docs for this turn's note, when the sent list must not change (promptInMemory()).
+    std::string turnToolDocs_;
     static std::string guardTargetKey(const std::filesystem::path& path);
     void noteGuardedRefusal(const std::string& target, const std::filesystem::path& lock);
     std::optional<GuardedRefusal> guardedRefusalFor(const std::string& target) const;

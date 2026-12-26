@@ -45,6 +45,23 @@ def test_the_window_state_reaches_the_lease(at_this_pc, said, hidden):
     said.assert_called_once_with(hidden)
 
 
+def test_only_a_window_that_comes_back_gets_the_agent_ready(at_this_pc, monkeypatch):
+    from gaia.llm import lemonade_service
+    from gaia.ui import warmup
+
+    asked = []
+    monkeypatch.setattr(lemonade_service, "_WINDOW_HIDDEN", None)
+    monkeypatch.setattr(warmup, "request_warm_up", lambda reason: asked.append(reason))
+
+    counts = []
+    for hidden in (False, True, False, False):
+        at_this_pc.post(ROUTE, json={"hidden": hidden}, headers=UI)
+        counts.append(len(asked))
+
+    assert counts == [0, 0, 1, 1]
+    assert asked == [warmup.WINDOW_SHOWN]
+
+
 @pytest.mark.parametrize("body", [{}, {"hidden": "sometimes"}, {"hidden": None}])
 def test_a_body_that_does_not_say_is_refused(at_this_pc, said, body):
     resp = at_this_pc.post(ROUTE, json=body, headers=UI)

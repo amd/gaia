@@ -1396,6 +1396,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         }
     }
 
+    if (promptObserver_ && chatCall_ && sideCallTimeoutSec_ == 0) promptObserver_(requestBody);
+
     if (cfg.debug) {
         std::cerr << "[LLM] POST /chat/completions, messages=" << msgArray.size()
                   << ", native_tools=" << (requestBody.contains("tools") ? "yes" : "no")
@@ -3893,6 +3895,16 @@ json Agent::processQuery(const std::vector<Message>& messages, int maxSteps) {
     return processQueryInternal(messages, maxSteps);
 }
 
+json Agent::primePrompt() {
+    struct Priming {
+        bool& on;
+        explicit Priming(bool& flag) : on(flag) { on = true; }
+        ~Priming() { on = false; }
+    } priming{priming_};
+    // Too short for the stage check, and says nothing a tool would be picked for.
+    return processQuery("Hello", 1);
+}
+
 // RAII helper: atomic flip-flop. Flips inFlight_ true via
 // compare_exchange_strong; restores on scope exit. Throws if already set.
 namespace {
@@ -5056,6 +5068,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     // Only where thinking can be turned off: elsewhere a reasoning model can spend the 140 tokens thinking.
     const auto stageCheckFits = [&] {
+        // With one slot, this other prompt would push out the one the model has already read.
+        if (promptInMemory_) {
+            const ModelCapacity cap = lemonade_.modelCapacity(cfg.modelId);
+            if (cap.recipe == "llamacpp" && cap.slots == 1) return false;
+        }
         const std::string provider = resolveCloudProvider(cfg);
         return provider.empty() || provider == "venice";
     };
@@ -5609,9 +5626,21 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             lastBudget = stepCfg.reasoningBudget;
             lastLimit = stepCfg.replyTokenLimit();
             shortNext = false;
+            if (priming_) {
+                stepCfg.streaming = false;
+                stepCfg.maxTokens = 1;
+                chatCall_ = true;
+                struct EndChatCall {
+                    bool& on;
+                    ~EndChatCall() { on = false; }
+                } endChatCall{chatCall_};
+                const UsageStats read = callLlm(messages, turnSystemPrompt, stepCfg, true, thinkingFor).usage;
+                return {{"prompt_tokens", read.promptTokens}, {"cached_tokens", read.cachedTokens}};
+            }
             llmResult = callLlmResilient(messages, evictedOriginals, turnSystemPrompt, stepCfg, true, thinkingFor);
             if (thinkFirst && llmResult.finishReason == "length") thinkingCutOff = true;
         } catch (const std::exception& e) {
+            if (priming_) throw;
             if (!cfg.streaming) console_->stopProgress();
             if (cancelRequested()) {
                 halt(true);

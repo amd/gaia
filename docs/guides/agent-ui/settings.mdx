@@ -276,9 +276,15 @@ gaia config set lemonade_idle_timeout_minutes 30
 
 The new value applies within seconds; no restart is needed.
 
-GAIA doesn't load a model when it opens. The model loads when you pick it, or
-with your first message, and the chat says "Loading … into memory" while it
-waits. Once loaded, GAIA keeps it loaded while its window is on screen, so every
+When GAIA opens, it starts its agent and gets your local chat model ready, so
+the first answer comes sooner. It loads the model then only when that leaves
+plenty of memory for your other apps: the PC has at least 24 GB of RAM, about
+8 GB stays free with the model loaded, no other chat model is in memory, and the
+desktop app's window is on screen (not started in the tray). On your own
+Lemonade Server GAIA loads nothing until you ask.
+Otherwise the model loads when you pick it, or with your first message, and the
+chat says "Loading … into memory" while it waits. GAIA never sends a cloud model
+anything before your first message, and never downloads a model for this. Once loaded, GAIA keeps it loaded while its window is on screen, so every
 message after that answers at once. A desktop app that sits in the tray or minimised gives that
 memory back after 15 minutes without a request. Your next message loads the
 model again, which takes about as long as the first message after a start.

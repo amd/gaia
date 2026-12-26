@@ -250,6 +250,10 @@ def apply_change(before: hm.HarnessSetup, after: hm.HarnessSetup, db=None) -> li
             "llm", "the chat model's settings changed", only=_gaia_chat_models(db)
         )
         _reload_chat_model(db)
+    else:
+        from gaia.ui import warmup
+
+        warmup.request_warm_up(warmup.AGENT_RESTART, fresh=True)
     return failed
 
 

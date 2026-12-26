@@ -37,6 +37,7 @@ issue #2109 plan for the full rationale.
 from __future__ import annotations
 
 import re
+import threading
 import time
 import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional
@@ -1075,6 +1076,47 @@ def _emit_documents_left(handler: Any, left: int, profile: RelayProfile) -> None
     )
 
 
+def _relay_warm_up(handler: Any, proxy: Any, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Have the sidecar read *body*'s prompt into the model; return what it read.
+
+    ``{}`` when it was stopped for a message: ``handler.cancelled`` stops it from
+    here, and the sidecar stops it by itself as soon as a chat turn arrives.
+
+    Raises:
+        SidecarError: the sidecar refused or failed.
+    """
+    import requests
+
+    done = threading.Event()
+
+    def _stop_when_cancelled() -> None:
+        while not done.wait(0.1):
+            if handler.cancelled.is_set():
+                _best_effort_cancel(proxy, body["run_id"])
+                return
+
+    threading.Thread(
+        target=_stop_when_cancelled, name="gaia-warm-up-stop", daemon=True
+    ).start()
+    try:
+        for event in proxy.query_stream(body, route="warm_up"):
+            if event.get("type") == "final":
+                return event.get("warm_up") or {}
+            if event.get("type") == "error":
+                raise SidecarError(str(event.get("detail") or event))
+    except SidecarHTTPError as exc:
+        if exc.status_code == 409:
+            return {}  # a chat turn got there first
+        raise
+    except (requests.exceptions.RequestException, ValueError) as exc:
+        if handler.cancelled.is_set():
+            return {}
+        raise SidecarError(f"the agent stopped during its warm-up: {exc}") from exc
+    finally:
+        done.set()
+    raise SidecarError("the agent's warm-up stream ended without a result")
+
+
 def relay_query(
     handler: Any,
     proxy: Any,
@@ -1107,6 +1149,8 @@ def relay_query(
     reasoning_effort: Optional[str] = None,
     ctx_size: Optional[int] = None,
     on_followup_taken: Optional[Callable[[str], None]] = None,
+    sends_bypass: bool = False,
+    warm_up: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Drive one ``/query`` run and relay it as UI-vocabulary SSE events.
 
@@ -1185,6 +1229,14 @@ def relay_query(
     mode could not be set is stopped rather than run on a mode the user did
     not pick.
 
+    *sends_bypass* — the sidecar lists ``capabilities.bypass``, so *full_access*
+    rides on ``/query`` itself: a new chat's first prompt is then written for the
+    mode it runs in, not for ask.
+
+    *warm_up* — send the body to ``/warm_up`` instead, so the model reads what
+    this turn would open with and answers nobody. Filled with what it read; a
+    failure raises ``SidecarError``. ``if_changed`` in it is passed on.
+
     *workspace_folders* is the chat's Workspace mode, for a sidecar that takes
     it (``profiles.workspace_supported``): its folders when the chat is in
     Workspace, ``[]`` to turn it off, ``None`` to leave the sidecar alone. It
@@ -1209,7 +1261,7 @@ def relay_query(
     # later in the SAME turn only erases what is stale from before it — not
     # what this turn's own prompt just approved.
     approved_before: List[str] = []
-    if session_id:
+    if session_id and warm_up is None:
         from gaia.ui import session_environment
 
         approved_before = session_environment.begin_turn(session_id)
@@ -1270,8 +1322,15 @@ def relay_query(
         body["ctx_size"] = ctx_size
 
     syncs_mode = full_access is not None and bool(session_id)
+    if syncs_mode and sends_bypass:
+        body["bypass"] = full_access
+    if warm_up is not None:
+        if warm_up.get("if_changed"):
+            body["if_changed"] = True
+        warm_up["read"] = _relay_warm_up(handler, proxy, body)
+        return
     enable_after_start = False
-    if syncs_mode:
+    if syncs_mode and not sends_bypass:
         try:
             proxy.set_bypass(session_id, full_access)
         except SidecarHTTPError as exc:

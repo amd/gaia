@@ -1054,7 +1054,8 @@ def test_warm_up_does_not_load_the_model_on_a_small_machine(monkeypatch):
     def must_not_run(*args, **kwargs):
         raise AssertionError("warm-up built an agent or loaded a model")
 
-    monkeypatch.setattr(_chat_helpers, "get_agent_registry", must_not_run)
+    monkeypatch.setattr(_chat_helpers, "get_agent_registry", lambda: None)
+    monkeypatch.setattr(_chat_helpers, "_build_create_kwargs", must_not_run)
     monkeypatch.setattr(_chat_helpers, "_maybe_load_expected_model", must_not_run)
     assert warmup._warm_new_chat_prefix(db=None) is None
     assert "16 GB" in warmup.preload_skip_reason()

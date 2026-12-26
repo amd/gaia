@@ -377,6 +377,11 @@ def _register(lease: _Lease, host_dir: Optional[Path]) -> None:
     lease.ids[host_dir] = client_id
 
 
+def window_hidden() -> bool:
+    """Whether this app said its window is out of sight."""
+    return bool(_WINDOW_HIDDEN)
+
+
 def set_window_hidden(hidden: bool) -> None:
     """Tell the daemon this app's window went out of sight, or came back.
 

@@ -150,7 +150,9 @@ ToolInfo callToolTool(ToolRegistry& registry) {
     return info;
 }
 
-std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest) {
+namespace {
+
+std::vector<std::string> startingMatches(const ToolRegistry& registry, const std::string& firstRequest) {
     // One leading segment of a tool name, at least five letters, that a word in
     // the request starts with. Longer segments win, so "screenshot" matching
     // take_screenshot does not also pull in every "take_*" tool on noise alone.
@@ -183,12 +185,30 @@ std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::stri
     std::sort(hits.begin(), hits.end(), [](const auto& a, const auto& b) {
         return a.second != b.second ? a.second > b.second : a.first < b.first;
     });
-    std::vector<std::string> picked;
+    std::vector<std::string> names;
     for (const auto& [name, width] : hits) {
-        if (picked.size() >= 4) break;
+        if (names.size() >= 4) break;
+        names.push_back(name);
+    }
+    return names;
+}
+
+}  // namespace
+
+std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest) {
+    std::vector<std::string> picked;
+    for (const auto& name : startingMatches(registry, firstRequest)) {
         if (registry.setListed(name, true)) picked.push_back(name);
     }
     return picked;
+}
+
+std::string startingToolDocs(const ToolRegistry& registry, const std::string& firstRequest) {
+    std::string docs;
+    for (const auto& name : startingMatches(registry, firstRequest)) {
+        docs += (docs.empty() ? "" : "\n\n") + formatDocs(*registry.findTool(name));
+    }
+    return docs;
 }
 
 ToolInfo searchToolsTool(const ToolRegistry& registry, std::function<std::map<std::string, std::string>()> skills,

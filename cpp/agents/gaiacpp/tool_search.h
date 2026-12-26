@@ -43,4 +43,8 @@ ToolInfo callToolTool(ToolRegistry& registry);
 /// newly listed (the critical set is assumed already listed).
 std::vector<std::string> startingToolSet(ToolRegistry& registry, const std::string& firstRequest);
 
+/// Docs for the tools startingToolSet would list, which stay held back: for a chat whose tool list the
+/// model has already read, where listing one would make it read the whole prompt again. "" for none.
+std::string startingToolDocs(const ToolRegistry& registry, const std::string& firstRequest);
+
 }  // namespace gaia

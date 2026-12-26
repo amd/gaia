@@ -28,6 +28,7 @@ const START: StartScreen = {
 beforeEach(() => {
     vi.clearAllMocks();
     useChatStore.setState({ systemStatus: null });
+    vi.mocked(api.requestWarmUp).mockResolvedValue({ state: 'ready' });
     vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'ready' });
     vi.mocked(api.getStartScreen).mockResolvedValue(START);
     vi.mocked(api.listSkills).mockResolvedValue({ skills: [], invalid: {} });
@@ -351,7 +352,7 @@ describe('NewChat while the chat is being created (#5712)', () => {
 describe('NewChat while the first prompt is being primed', () => {
     it('shows the wait without holding the message box', async () => {
         useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-        vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 4.6 });
+        vi.mocked(api.requestWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 4.6 });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 5.2 });
         const onSend = vi.fn().mockResolvedValue(undefined);
         render(<NewChat onSend={onSend} />);
@@ -368,7 +369,7 @@ describe('NewChat while the first prompt is being primed', () => {
         vi.useFakeTimers({ shouldAdvanceTime: true });
         try {
             useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-            vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 2 });
+            vi.mocked(api.requestWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 2 });
             vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'ready', elapsed_seconds: 3 });
             render(<NewChat onSend={vi.fn()} />);
 
@@ -382,23 +383,23 @@ describe('NewChat while the first prompt is being primed', () => {
 
     it('stays quiet while a warm-up is too short to mention', async () => {
         useChatStore.setState({ systemStatus: { init_state: 'ready' } as SystemStatus });
-        vi.mocked(api.getWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 0.4 });
+        vi.mocked(api.requestWarmUp).mockResolvedValueOnce({ state: 'warming', elapsed_seconds: 0.4 });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 1.2 });
         render(<NewChat onSend={vi.fn()} />);
-        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
+        await waitFor(() => expect(api.requestWarmUp).toHaveBeenCalled());
         expect(screen.queryByText(/Getting GAIA ready/)).toBeNull();
     });
 
     it('stays quiet when nothing needs priming', async () => {
         render(<NewChat onSend={vi.fn()} />);
-        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
+        await waitFor(() => expect(api.requestWarmUp).toHaveBeenCalled());
         expect(screen.queryByText(/Getting GAIA ready/)).toBeNull();
     });
 
-    it('opening a new chat loads no model: it only watches a load already under way', async () => {
+    it('opening a new chat asks the backend once to get ready', async () => {
         render(<NewChat onSend={vi.fn()} />);
-        await waitFor(() => expect(api.getWarmUp).toHaveBeenCalled());
-        expect(api.requestWarmUp).not.toHaveBeenCalled();
+        await waitFor(() => expect(api.requestWarmUp).toHaveBeenCalledTimes(1));
+        expect(api.requestWarmUp).toHaveBeenCalledWith();
     });
 });
 
@@ -652,7 +653,7 @@ describe('NewChat empty state', () => {
 describe('NewChat warm-up line', () => {
 
     it('names the model and device being loaded', async () => {
-        vi.mocked(api.getWarmUp).mockResolvedValueOnce({
+        vi.mocked(api.requestWarmUp).mockResolvedValueOnce({
             state: 'warming', elapsed_seconds: 3.4, model: 'Qwen3.6-35B-A3B-GGUF', device: 'gpu',
         });
         vi.mocked(api.getWarmUp).mockResolvedValue({ state: 'warming', elapsed_seconds: 4 });

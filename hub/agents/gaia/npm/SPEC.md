@@ -337,6 +337,7 @@ the header.
 | `GET`  | `/v1/gaia/memory`                | The `/memory` snapshot (contract ≥ 2.13)       |
 | `GET`  | `/v1/gaia/skills`                | The skills the agent can load (contract ≥ 2.17) |
 | `POST` | `/v1/gaia/query`                 | The streaming surface (`text/event-stream`)    |
+| `POST` | `/v1/gaia/warm_up`               | `gaiacpp` only, listed as `capabilities.warm_up`: has a local model read what a chat's first message opens with, from the same body as `/query`. Sends a cloud model nothing; a query stops it |
 | `POST` | `/v1/gaia/query/{run_id}/cancel` | Cancel a run by its host-minted `run_id`       |
 | `POST` | `/v1/gaia/query/{run_id}/respond`| Answer a mid-run question                      |
 | `POST` | `/v1/gaia/query/{run_id}/tool_decision` | Answer a confirmation-gated tool (≥ 2.14) |

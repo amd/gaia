@@ -61,6 +61,7 @@ from ._chat_helpers import (
     WORKING_DIR_ENV,
     WorkingDirEnvError,
     env_working_dir,
+    preload_turn_modules,
     writing_tool_registry,
 )
 from .agent_loop import agent_loop
@@ -557,9 +558,7 @@ def create_app(
         def _restore_model():
             """Record the model the TUI may have picked since this app last ran.
 
-            Nothing loads here: the model loads when it is picked or a message is
-            sent, so an app left open holds no model memory and a different pick
-            never evicts one loaded for nothing.
+            Nothing loads here: :mod:`gaia.ui.warmup` does, where the PC has room.
             """
             from gaia.ui.routers.providers import restore_last_model
 
@@ -574,12 +573,23 @@ def create_app(
         lemonade_id = queue.dispatch(
             "Checking LLM server", _check_lemonade, visible=True, step="check_server"
         )
-        queue.dispatch(
+        restored_id = queue.dispatch(
             "Restoring the last model", _restore_model, depends_on=lemonade_id
         )
         from gaia.ui import warmup
 
         warmup.configure(db)
+        # After the visible steps, so they aren't slowed down by it.
+        queue.dispatch(
+            "Loading what a message needs",
+            preload_turn_modules,
+            depends_on=restored_id,
+        )
+        queue.dispatch(
+            "Getting the agent ready",
+            lambda: warmup.request_warm_up(warmup.APP_START),
+            depends_on=restored_id,
+        )
 
         # A connected Discord bridge set to autostart comes back with the app.
         queue.dispatch("Starting Discord", messaging_router_mod.autostart_discord)

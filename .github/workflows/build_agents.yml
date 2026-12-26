@@ -30,6 +30,7 @@ on:
       - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
+      - 'tests/integration/test_first_message_reads_only_its_text.py'
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
@@ -52,6 +53,7 @@ on:
       - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'
       # The suite the build job runs on the gaiacpp it built.
+      - 'tests/integration/test_first_message_reads_only_its_text.py'
       - 'tests/integration/test_harness_surface_contract.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
@@ -296,6 +298,20 @@ jobs:
             tests/integration/test_gaia_p_other_model_server.py \
             tests/integration/test_gaiacpp_memory_contract.py \
             tests/integration/test_gaiacpp_undo_contract.py -q --timeout=300
+
+      # A chat's first message, after the app read its prompt ahead of time.
+      - name: First message suite
+        if: >-
+          !inputs.version &&
+          (matrix.lemonade_os == 'linux' || github.event_name != 'pull_request')
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
+          [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
+          GAIA_TEST_GAIACPP="${bin}" python -m pytest \
+            tests/integration/test_first_message_reads_only_its_text.py -q --timeout=300
 
       - name: Package agents for ${{ matrix.platform }}
         run: >-

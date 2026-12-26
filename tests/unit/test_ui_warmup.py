@@ -16,6 +16,22 @@ import pytest
 
 from gaia.ui import warmup
 
+
+@pytest.fixture(autouse=True)
+def agent_starts(monkeypatch):
+    """Record the sidecar starts a warm-up asks for instead of making them."""
+    starts = []
+
+    def start():
+        starts.append(1)
+        thread = threading.Thread(target=lambda: None)
+        thread.start()
+        return thread
+
+    monkeypatch.setattr(warmup, "_start_agent", start)
+    return starts
+
+
 # ── PrefixWarmer ────────────────────────────────────────────────────────────
 
 
@@ -812,3 +828,292 @@ def test_the_warm_up_does_not_wait_for_mcp_servers_to_exit(ui_flagship, monkeypa
     monkeypatch.setattr(_registry, "create_agent", create)
     warmup._warm_new_chat_prefix(db)
     assert closes == [{"wait_for_mcp": False}]
+
+
+# ── gaiacpp in its daemon sidecar ────────────────────────────────────────
+
+
+class _Free:
+    def __init__(self, gb):
+        self.free_gb = gb
+
+
+@pytest.fixture
+def roomy(monkeypatch):
+    """A 64 GB PC whose own model server holds nothing; tests change one fact."""
+    from types import SimpleNamespace
+
+    from gaia.llm import lemonade_client
+
+    facts = SimpleNamespace(ram=64.0, free=40.0, loaded=[], source="AMD iGPU")
+    monkeypatch.setattr("gaia.llm.model_fit.ram_total_gb", lambda: facts.ram)
+    monkeypatch.setattr(
+        lemonade_client, "resolve_lemonade_base_url", lambda *a: "http://127.0.0.1:9"
+    )
+    monkeypatch.setattr("gaia.llm.lemonade_choice.is_users_server", lambda url: False)
+    monkeypatch.setattr(
+        lemonade_client.LemonadeClient,
+        "health_check",
+        lambda self, **k: {"all_models_loaded": facts.loaded},
+    )
+    monkeypatch.setattr(
+        lemonade_client,
+        "_free_memory_for",
+        lambda url, model: (facts.free and _Free(facts.free), {}),
+    )
+    monkeypatch.setattr(
+        lemonade_client,
+        "machine_capacity",
+        lambda url: SimpleNamespace(memory_source=facts.source),
+    )
+    monkeypatch.setattr(lemonade_client, "resolve_ctx_size", lambda model: 65536)
+    return facts
+
+
+GEMMA = "Gemma-4-E4B-it-GGUF"
+
+
+def test_a_background_load_goes_ahead_where_other_apps_keep_room(roomy):
+    assert warmup._background_load_problem(GEMMA) is None
+
+
+@pytest.mark.parametrize(
+    "change, why",
+    [
+        # The idle laptop the start-up load was once removed for.
+        ({"ram": 32.0, "free": 11.0}, "would leave other apps under 8 GB"),
+        ({"ram": 16.0}, "16 GB of memory"),
+        ({"free": None}, "doesn't report its free memory"),
+        ({"loaded": [{"model_name": "Other", "type": "llm"}]}, "Other is loaded"),
+    ],
+)
+def test_a_background_load_never_costs_other_apps(roomy, change, why):
+    for name, value in change.items():
+        setattr(roomy, name, value)
+    assert why in warmup._background_load_problem(GEMMA)
+
+
+def test_a_window_in_the_tray_loads_nothing(roomy, monkeypatch):
+    monkeypatch.setattr("gaia.llm.lemonade_service._WINDOW_HIDDEN", True)
+    assert "window is hidden" in warmup._background_load_problem(GEMMA)
+
+
+def test_a_window_shown_while_the_agent_starts_gets_its_own_warm_up():
+    started, release, ran = threading.Event(), threading.Event(), []
+
+    def job():
+        ran.append(warmer.reason)
+        started.set()
+        release.wait(5)
+
+    warmer = warmup.PrefixWarmer(job)
+    warmer.request(warmup.APP_START)
+    assert started.wait(5)
+    warmer.request(warmup.WINDOW_SHOWN)
+    release.set()
+    deadline = time.monotonic() + 5
+    while len(ran) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert ran == [warmup.APP_START, warmup.WINDOW_SHOWN]
+
+
+def test_a_loaded_embedder_does_not_stop_a_background_load(roomy):
+    roomy.loaded = [{"model_name": "embed", "type": "embedding"}]
+    assert warmup._background_load_problem(GEMMA) is None
+
+
+def test_a_background_load_on_a_graphics_card_only_has_to_fit(roomy):
+    roomy.source, roomy.free = "NVIDIA GPU", 12.0
+    assert warmup._background_load_problem(GEMMA) is None
+
+
+def test_a_background_load_never_touches_the_users_own_server(roomy, monkeypatch):
+    monkeypatch.setattr("gaia.llm.lemonade_choice.is_users_server", lambda url: True)
+    assert "not GAIA's own" in warmup._background_load_problem(GEMMA)
+
+
+@pytest.mark.parametrize("model", [GEMMA, None])
+def test_any_turn_stops_a_warm_up_that_yields(model):
+    started, release = threading.Event(), threading.Event()
+
+    def job():
+        warmer.yield_to_turns()
+        started.set()
+        release.wait(5)
+
+    warmer = warmup.PrefixWarmer(job)
+    warmer.request(warmup.APP_START)
+    assert started.wait(5)
+    warmer.set_target(GEMMA, "gpu")
+    warmer.note_turn(model)
+    assert warmer.cancel.is_set()
+    release.set()
+    assert warmer.wait(5)
+
+
+def test_a_turn_that_came_first_still_stops_a_warm_up_that_yields():
+    entered, noted = threading.Event(), threading.Event()
+
+    def job():
+        entered.set()
+        noted.wait(5)
+        warmer.yield_to_turns()
+
+    warmer = warmup.PrefixWarmer(job)
+    warmer.request(warmup.APP_START)
+    assert entered.wait(5)
+    warmer.note_turn(None)
+    noted.set()
+    assert warmer.wait(5)
+    assert warmer.cancel.is_set()
+
+
+def test_a_background_request_never_replaces_a_waiting_pick():
+    busy = True
+    ran = []
+    warmer = warmup.PrefixWarmer(lambda: ran.append(warmer.reason) or {"seconds": 0})
+    warmer.set_busy_check(lambda: busy)
+    warmer.request("model pick", fresh=True)
+    warmer.request(warmup.AGENT_RESTART, fresh=True)
+    busy = False
+    assert warmer.turn_ended()
+    assert warmer.wait(5)
+    assert ran == ["model pick"]
+
+
+@pytest.mark.parametrize(
+    "phase, shown",
+    [
+        ("starting agent", warmup.IDLE),
+        ("loading", warmup.WARMING),
+        ("reading prompt", warmup.READY),
+    ],
+)
+def test_the_status_says_loading_only_while_a_model_loads(phase, shown):
+    started, release = threading.Event(), threading.Event()
+
+    def job():
+        warmer.set_phase(phase)
+        started.set()
+        release.wait(5)
+
+    warmer = warmup.PrefixWarmer(job)
+    warmer.request(warmup.APP_START)
+    assert started.wait(5)
+    assert warmer.snapshot()["state"] == shown
+    release.set()
+    assert warmer.wait(5)
+
+
+@pytest.mark.parametrize("name", ["GAIA_EVAL_SCRIPTED_USER", "GAIA_EVAL_CORPUS_DIR"])
+def test_an_eval_backend_warms_nothing_unasked(monkeypatch, name):
+    monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(warmup, "_start_agent", lambda: pytest.fail("agent started"))
+    assert warmup._warm_relayed_chat(None, None, None, warmup.APP_START) is None
+
+
+@pytest.fixture
+def gaiacpp_chat(monkeypatch):
+    """A new chat on gaiacpp; records what the warm-up loads and primes."""
+    from gaia.llm import lemonade_client
+    from gaia.ui import _chat_helpers as chat
+
+    seen = SimpleNamespace(
+        loads=[],
+        primes=[],
+        resident=False,
+        room=None,
+        downloaded=True,
+        model=GEMMA,
+        theirs=None,
+    )
+    monkeypatch.setattr(chat, "get_agent_registry", lambda: None)
+    monkeypatch.setattr(
+        warmup, "new_chat_model", lambda db, registry: (seen.model, None)
+    )
+    monkeypatch.setattr(warmup, "_device_for", lambda client, model: "gpu")
+    monkeypatch.setattr(warmup, "_background_load_problem", lambda model: seen.room)
+    monkeypatch.setattr(warmup, "_not_gaias_server", lambda: seen.theirs)
+    monkeypatch.setattr(warmup, "preload_skip_reason", lambda: None)
+    client = lemonade_client.LemonadeClient
+    monkeypatch.setattr(
+        client, "get_model_info", lambda self, m: {"downloaded": seen.downloaded}
+    )
+    monkeypatch.setattr(
+        client, "get_status", lambda self, **k: SimpleNamespace(running=True)
+    )
+    monkeypatch.setattr(
+        client, "_find_loaded_entry", lambda self, status, m: seen.resident
+    )
+    monkeypatch.setattr(
+        chat, "_maybe_load_expected_model", lambda m, **k: seen.loads.append(m)
+    )
+
+    def prime(db, session, model, cancel, if_changed):
+        seen.primes.append((model, if_changed))
+        return {"prompt_tokens": 9, "cached_tokens": 0}
+
+    monkeypatch.setattr(chat, "warm_up_sidecar", prime)
+    return seen
+
+
+def _warm(reason):
+    return warmup._warm_relayed_chat(None, None, threading.Event(), reason)
+
+
+def test_opening_the_app_loads_and_primes_the_new_chats_model(
+    gaiacpp_chat, agent_starts
+):
+    result = _warm(warmup.APP_START)
+    assert gaiacpp_chat.loads == [GEMMA]
+    assert gaiacpp_chat.primes == [(GEMMA, False)]
+    assert (result["primed"], result["prompt_tokens"]) == (True, 9)
+    assert agent_starts == [1]
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {"model": "fireworks.deepseek-v4p1"},
+        {"downloaded": False},
+        {"room": "no room"},
+    ],
+    ids=["cloud", "not-downloaded", "low-memory"],
+)
+def test_the_agent_starts_alone_where_nothing_may_load(
+    gaiacpp_chat, agent_starts, facts
+):
+    for name, value in facts.items():
+        setattr(gaiacpp_chat, name, value)
+    assert _warm(warmup.APP_START) is None
+    assert agent_starts == [1]
+    assert gaiacpp_chat.loads == gaiacpp_chat.primes == []
+
+
+def test_a_loaded_model_is_primed_however_little_room_is_left(gaiacpp_chat):
+    gaiacpp_chat.resident, gaiacpp_chat.room = True, "no room"
+    _warm(warmup.NEW_CHAT)
+    assert gaiacpp_chat.loads == []
+    assert gaiacpp_chat.primes == [(GEMMA, True)], "an unchanged prompt is skipped"
+
+
+def test_a_model_loaded_on_the_users_own_server_is_sent_nothing_unasked(
+    gaiacpp_chat, agent_starts
+):
+    gaiacpp_chat.resident, gaiacpp_chat.theirs = True, "not GAIA's own"
+    assert _warm(warmup.APP_START) is None
+    assert agent_starts == [1]
+    assert gaiacpp_chat.primes == []
+    _warm("model pick")
+    assert gaiacpp_chat.primes == [(GEMMA, False)], "the user asked for this one"
+
+
+def test_a_failed_prime_leaves_the_loaded_model_ready(gaiacpp_chat, monkeypatch):
+    from gaia.daemon.sidecars.errors import SidecarError
+    from gaia.ui import _chat_helpers as chat
+
+    def refuse(*args, **kwargs):
+        raise SidecarError("the agent stopped")
+
+    monkeypatch.setattr(chat, "warm_up_sidecar", refuse)
+    assert _warm(warmup.APP_START)["primed"] is False
