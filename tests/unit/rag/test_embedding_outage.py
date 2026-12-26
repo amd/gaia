@@ -11,13 +11,24 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 import requests
+import responses
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.tools import rag_tools
 from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.daemon.broker_client import LeaseWaitCancelled
-from gaia.llm.lemonade_client import LemonadeClientError
-from gaia.rag.sdk import RAGSDK, EmbeddingUnavailableError, IndexingStopped, RAGConfig
+from gaia.llm.lemonade_client import (
+    DEFAULT_EMBEDDING_MODEL,
+    LemonadeClient,
+    LemonadeClientError,
+)
+from gaia.rag.sdk import (
+    RAGSDK,
+    EmbeddingUnavailableError,
+    IndexingStopped,
+    RAGConfig,
+    _EmbedderRelease,
+)
 
 # A stop is Cancel reaching the indexer, or a cancelled model-slot wait.
 _STOPS = [
@@ -115,6 +126,176 @@ class TestSdk:
         rag._get_hmac_key = lambda: b"test-index-key" * 3
         return rag
 
+    @pytest.mark.parametrize(
+        "model, entries",
+        [
+            (DEFAULT_EMBEDDING_MODEL, []),
+            (
+                DEFAULT_EMBEDDING_MODEL,
+                [{"id": DEFAULT_EMBEDDING_MODEL, "downloaded": False}],
+            ),
+            (
+                DEFAULT_EMBEDDING_MODEL,
+                [{"id": DEFAULT_EMBEDDING_MODEL, "downloaded": "false"}],
+            ),
+            (DEFAULT_EMBEDDING_MODEL, [{"id": DEFAULT_EMBEDDING_MODEL}]),
+            (
+                "embed-gemma-300m-FLM",
+                [{"id": DEFAULT_EMBEDDING_MODEL, "downloaded": True}],
+            ),
+            (
+                "user.Twin",
+                [
+                    {"id": "Twin", "recipe": "llamacpp", "downloaded": True},
+                    {"id": "user.Twin", "recipe": "llamacpp", "downloaded": False},
+                ],
+            ),
+            (
+                "user.Twin",
+                [
+                    {"id": "Twin", "recipe": "llamacpp", "downloaded": True},
+                    {"id": "TWIN", "recipe": "llamacpp", "downloaded": False},
+                ],
+            ),
+        ],
+        ids=[
+            "unregistered",
+            "missing",
+            "bad-flag",
+            "no-flag",
+            "wrong-model",
+            "missing-exact",
+            "ambiguous-alias",
+        ],
+    )
+    def test_indexing_never_pulls_or_loads_a_missing_embedder(
+        self, sdk, tmp_path, model, entries
+    ):
+        doc = tmp_path / "doc.txt"
+        doc.write_text("The plant inventory is 391.", encoding="utf-8")
+        sdk.config.embedding_model = model
+        sdk.config.base_url = "http://rag.test:9123/api/v1"
+        with responses.RequestsMock() as http:
+            http.get(f"{sdk.config.base_url}/models", json={"data": entries})
+            result = sdk.index_document(str(doc))
+            assert [(c.request.method, c.request.url) for c in http.calls] == [
+                ("GET", f"{sdk.config.base_url}/models?show_all=true")
+            ]
+        assert not result["success"] and result["error_type"] == "embedding_unavailable"
+        assert model in result["error"] and "download" in result["error"]
+        assert result["embedder_missing"] is True
+        assert not result["lemonade_unreachable"] and not result["embedder_busy"]
+        # An SDK override points at a different server than gaia init would use.
+        assert "Model Manager" in result["error"] and "gaia init" not in result["error"]
+        assert sdk.embedder is None and not sdk.indexed_files
+
+    def test_install_advice_for_the_setup_server(self, sdk, monkeypatch):
+        url = "http://setup.test:9123/api/v1"
+        monkeypatch.setenv("LEMONADE_BASE_URL", url)
+        with responses.RequestsMock() as http:
+            http.get(f"{url}/models", json={"data": []})
+            with pytest.raises(EmbeddingUnavailableError) as exc:
+                sdk._load_embedder()
+            assert [c.request.method for c in http.calls] == ["GET"]
+        assert exc.value.missing
+        assert f"gaia init --download-model {DEFAULT_EMBEDDING_MODEL}" in str(exc.value)
+        advice = rag_tools._embedding_error(exc.value)
+        assert "download" in advice["next_step"]
+        assert "--profile rag" not in advice["next_step"]
+
+    @pytest.mark.parametrize("recipe", ["cloud", "collection.router"])
+    def test_a_hosted_or_routed_embedder_is_never_loaded(self, sdk, recipe):
+        sdk.config.embedding_model = "company.embedding"
+        sdk.llm_client = MagicMock()
+        sdk.llm_client.list_models.return_value = {
+            "data": [{"id": "company.embedding", "downloaded": True, "recipe": recipe}]
+        }
+        with pytest.raises(EmbeddingUnavailableError, match="local"):
+            sdk._load_embedder()
+        sdk.llm_client.load_model.assert_not_called()
+        sdk.llm_client.unload_model.assert_not_called()
+
+    @pytest.mark.parametrize("alias", [False, True])
+    @pytest.mark.parametrize(
+        "metadata",
+        [
+            {"labels": ["cloud"]},
+            {"cloud_provider": "venice"},
+            {"recipe": "llamacpp", "labels": ["embedding", "cloud"]},
+        ],
+    )
+    def test_cloud_metadata_rules_out_a_declared_embedder(self, sdk, alias, metadata):
+        model = DEFAULT_EMBEDDING_MODEL
+        name = model.removeprefix("user.") if alias else model
+        client = sdk.llm_client = MagicMock()
+        client.list_models.return_value = {
+            "data": [{"id": name, "downloaded": True, **metadata}]
+        }
+        with pytest.raises(EmbeddingUnavailableError, match="local"):
+            sdk._load_embedder()
+        _EmbedderRelease.release(client, model, sdk.log)
+        client.unload_model.assert_not_called()
+        client.load_model.assert_not_called()
+
+    @pytest.mark.parametrize("missing", [True, False])
+    def test_check_the_id_lemonade_will_load_before_either_swap(self, sdk, missing):
+        registered = DEFAULT_EMBEDDING_MODEL
+        alias = registered.removeprefix("user.")
+        assert alias != registered
+        sdk.config.embedding_model = alias
+        client = sdk.llm_client = LemonadeClient(base_url="http://127.0.0.1:1/api/v1")
+        catalog = {
+            "data": [
+                {"id": alias, "recipe": "llamacpp", "downloaded": True},
+                {
+                    "id": registered,
+                    "recipe": "llamacpp" if missing else "cloud",
+                    "downloaded": not missing,
+                },
+            ]
+        }
+        with (
+            patch.object(client, "list_models", return_value=catalog),
+            patch.object(client, "is_users_server", return_value=False),
+            patch.object(client, "unload_model") as unload,
+            patch.object(client, "_load_model_leased", return_value={}) as load,
+            patch("gaia.daemon.broker_client.model_lease"),
+        ):
+            with pytest.raises(
+                EmbeddingUnavailableError, match="downloaded" if missing else "local"
+            ):
+                sdk._load_embedder()
+            _EmbedderRelease.release(client, alias, sdk.log)
+            unload.assert_not_called()
+            load.assert_not_called()
+
+    def test_failed_catalog_read_is_not_reported_as_a_missing_download(self, sdk):
+        sdk.llm_client = MagicMock()
+        sdk.llm_client.list_models.side_effect = _lemonade_down()
+        with pytest.raises(EmbeddingUnavailableError) as exc:
+            sdk._load_embedder()
+        assert exc.value.unreachable and not exc.value.missing
+        sdk.llm_client.ensure_model_downloaded.assert_not_called()
+        sdk.llm_client.load_model.assert_not_called()
+
+    def test_retry_after_setup_recognises_a_downloaded_stripped_id(self, sdk):
+        model = sdk.config.embedding_model
+        sdk.llm_client = MagicMock()
+        sdk.llm_client.list_models.side_effect = [
+            {"data": []},
+            {"data": [{"id": model.removeprefix("user.").lower(), "downloaded": True}]},
+        ]
+        with patch("gaia.daemon.broker_client.model_lease"):
+            with pytest.raises(EmbeddingUnavailableError):
+                sdk._load_embedder()
+            sdk._load_embedder()
+            sdk._load_embedder()
+        assert sdk.llm_client.list_models.call_count == 2
+        sdk.llm_client.ensure_model_downloaded.assert_not_called()
+        sdk.llm_client.load_model.assert_called_once()
+        assert sdk.llm_client.load_model.call_args.args == (model,)
+        assert sdk.embedder is sdk.llm_client
+
     def test_encode_failure_raises_embedding_unavailable(self, sdk, monkeypatch):
         monkeypatch.setattr("gaia.rag.sdk.time.sleep", lambda _s: None)
         sdk.embedder = MagicMock()
@@ -125,6 +306,9 @@ class TestSdk:
 
     def test_embedder_load_failure_raises_embedding_unavailable(self, sdk):
         sdk.llm_client = MagicMock()
+        sdk.llm_client.list_models.return_value = {
+            "data": [{"id": sdk.config.embedding_model, "downloaded": True}]
+        }
         sdk.llm_client.load_model.side_effect = _lemonade_down()
         with patch("gaia.daemon.broker_client.model_lease"):
             with pytest.raises(EmbeddingUnavailableError) as exc:
@@ -139,6 +323,9 @@ class TestSdk:
         embedder failure, it was logged as one."""
         stopped = make_stop()
         sdk.llm_client = MagicMock()
+        sdk.llm_client.list_models.return_value = {
+            "data": [{"id": sdk.config.embedding_model, "downloaded": True}]
+        }
         sdk.llm_client.load_model.side_effect = LemonadeClientError("wrapped")
         sdk.llm_client.load_model.side_effect.__cause__ = stopped
         with patch("gaia.daemon.broker_client.model_lease"):
@@ -272,6 +459,24 @@ class TestIndexTools:
         result = _tool("index_directory", directory_path=str(tmp_path))
         assert result["status"] == "error"
         assert result["error_type"] == "embedding_unavailable"
+        assert rag.index_document.call_count == 1
+
+    def test_missing_embedder_needs_a_download_before_retry(self, tmp_path):
+        for name in ("a.txt", "b.txt"):
+            (tmp_path / name).write_text(name, encoding="utf-8")
+        rag = MagicMock()
+        rag.index_document.return_value = {
+            "success": False,
+            "error": "Download the model in Lemonade's Model Manager.",
+            "error_type": "embedding_unavailable",
+            "embedder_missing": True,
+        }
+        _RagHost(rag).register_rag_tools()
+        result = _tool("index_directory", directory_path=str(tmp_path))
+        assert result["status"] == "error"
+        assert "Model Manager" in result["error"]
+        assert "download" in result["next_step"]
+        assert "gaia init" not in result["next_step"]
         assert rag.index_document.call_count == 1
 
     def test_index_directory_with_every_file_failing_is_an_error(self, tmp_path):
