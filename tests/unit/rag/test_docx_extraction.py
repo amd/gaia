@@ -24,6 +24,8 @@ import pytest
 docx = pytest.importorskip("docx")
 
 from docx import Document  # noqa: E402
+from docx.opc.packuri import PackURI  # noqa: E402
+from docx.opc.part import Part  # noqa: E402
 from docx.oxml import parse_xml  # noqa: E402
 from docx.oxml.ns import nsdecls  # noqa: E402
 
@@ -160,6 +162,47 @@ class TestDocxTextExtraction:
 # ---------------------------------------------------------------------------
 # Tests — Rich content (content controls, nested tables, hyperlinks)
 # ---------------------------------------------------------------------------
+
+
+_MATH_NS = nsdecls("w") + (
+    ' xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+)
+
+
+def _run(text: str) -> str:
+    return f"<m:r><m:t>{text}</m:t></m:r>"
+
+
+def _arg(tag: str, text: str) -> str:
+    return f"<m:{tag}>{_run(text)}</m:{tag}>"
+
+
+def _add_notes(doc, kind: str, *texts: str) -> None:
+    """Attach a footnotes or endnotes part, laid out the way Word writes it."""
+    notes = "".join(
+        f'<w:{kind} w:id="{i}"><w:p><w:r><w:{kind}Ref/></w:r>'
+        f"<w:r><w:t> {text}</w:t></w:r></w:p></w:{kind}>"
+        for i, text in enumerate(texts, 1)
+    )
+    xml = (
+        f"<w:{kind}s {nsdecls('w')}>"
+        f'<w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p>'
+        f"</w:{kind}>{notes}</w:{kind}s>"
+    )
+    doc.part.relate_to(
+        Part(
+            PackURI(f"/word/{kind}s.xml"),
+            "application/vnd.openxmlformats-officedocument."
+            f"wordprocessingml.{kind}s+xml",
+            xml.encode(),
+            doc.part.package,
+        ),
+        f"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}s",
+    )
+
+
+def _note_ref(kind: str, note_id: int):
+    return parse_xml(f'<w:r {nsdecls("w")}><w:{kind}Reference w:id="{note_id}"/></w:r>')
 
 
 class TestDocxRichContent:
@@ -349,6 +392,138 @@ class TestDocxRichContent:
         doc.save(str(docx_path))
 
         assert rag._extract_text_from_docx(str(docx_path)) == "A.\nB. Pay 100."
+
+    @pytest.mark.parametrize(
+        "omml, expected",
+        [
+            (_run("D=5 mg"), "D=5 mg"),
+            (f"<m:f>{_arg('num', 'a+b')}{_arg('den', 'c')}</m:f>", "(a+b)/c"),
+            (f"<m:sSup>{_arg('e', 'x')}{_arg('sup', '2')}</m:sSup>", "x^2"),
+            (f"<m:sSup>{_arg('e', 'x')}{_arg('sup', '2a')}</m:sSup>", "x^(2a)"),
+            (f"<m:sSup>{_arg('e', '(a+b)')}{_arg('sup', '2')}</m:sSup>", "(a+b)^2"),
+            (
+                f"<m:sSup>{_arg('e', '(a)+(b)')}{_arg('sup', '2')}</m:sSup>",
+                "((a)+(b))^2",
+            ),
+            (
+                f"<m:func><m:fName><m:limLow>{_arg('e', 'lim')}{_arg('lim', 'x→0')}"
+                f"</m:limLow></m:fName>{_arg('e', 'f')}</m:func>",
+                "lim_(x→0)(f)",
+            ),
+            (f"<m:limUpp>{_arg('e', 'x')}{_arg('lim', 'n')}</m:limUpp>", "x^n"),
+            (f"<m:sSub>{_arg('e', 'x')}{_arg('sub', 'i+1')}</m:sSub>", "x_(i+1)"),
+            (f"<m:rad><m:deg/>{_arg('e', 'x')}</m:rad>", "√(x)"),
+            (f"<m:rad>{_arg('deg', '3')}{_arg('e', 'x')}</m:rad>", "root 3 of (x)"),
+            (
+                f"<m:nary><m:naryPr><m:chr m:val='∑'/></m:naryPr>{_arg('sub', 'i=1')}"
+                f"{_arg('sup', 'n')}{_arg('e', 'i')}</m:nary>",
+                "∑_(i=1)^n i",
+            ),
+            (f"<m:d>{_arg('e', 'a')}{_arg('e', 'b')}</m:d>", "(a|b)"),
+            (
+                f"<m:d><m:dPr><m:begChr m:val='['/><m:endChr m:val=''/></m:dPr>"
+                f"{_arg('e', 'a')}</m:d>",
+                "[a",
+            ),
+            (f"<m:func>{_arg('fName', 'sin')}{_arg('e', 'x')}</m:func>", "sin(x)"),
+            (
+                f"<m:m><m:mr>{_arg('e', '1')}{_arg('e', '2')}</m:mr>"
+                f"<m:mr>{_arg('e', '3')}{_arg('e', '4')}</m:mr></m:m>",
+                "[1, 2; 3, 4]",
+            ),
+            (f"<w:del w:id='1' w:author='me'>{_run('9')}</w:del>{_run('8')}", "8"),
+        ],
+    )
+    def test_equation_text_captured(self, rag, tmp_path, omml, expected):
+        """An equation is part of its sentence, not dropped from it."""
+        doc = Document()
+        para = doc.add_paragraph("Dose ")
+        para._p.append(parse_xml(f"<m:oMath {_MATH_NS}>{omml}</m:oMath>"))
+        para.add_run(" per day")
+        docx_path = tmp_path / "equation.docx"
+        doc.save(str(docx_path))
+
+        text = rag._extract_text_from_docx(str(docx_path))
+
+        assert text == f"Dose {expected} per day"
+
+    def test_display_equations_captured(self, rag, tmp_path):
+        """Equations on lines of their own are kept, one per line."""
+        doc = Document()
+        doc.add_paragraph()._p.append(
+            parse_xml(
+                f"<m:oMathPara {_MATH_NS}><m:oMath>{_run('a=1')}</m:oMath>"
+                f"<m:oMath>{_run('b=2')}</m:oMath></m:oMathPara>"
+            )
+        )
+        docx_path = tmp_path / "display_equation.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == "a=1\nb=2"
+
+    def test_notes_follow_their_paragraph(self, rag, tmp_path):
+        """Footnotes and endnotes are stored apart from the body, not dropped."""
+        doc = Document()
+        _add_notes(doc, "footnote", "Except in January.", "Paid monthly.")
+        _add_notes(doc, "endnote", "See the 2024 report.")
+        para = doc.add_paragraph("The fee is 5%")
+        para._p.append(_note_ref("footnote", 1))
+        para.add_run(" of sales.")
+        para._p.append(_note_ref("endnote", 1))
+        cell = doc.add_table(rows=1, cols=2).rows[0].cells
+        cell[0].text, cell[1].text = "Rent", "900"
+        cell[1].paragraphs[0]._p.append(_note_ref("footnote", 2))
+        docx_path = tmp_path / "notes.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == (
+            "The fee is 5% of sales.\n"
+            "Footnote: Except in January.\n"
+            "Endnote: See the 2024 report.\n"
+            "Rent | 900 Footnote: Paid monthly."
+        )
+
+    def test_note_with_two_paragraphs_stays_in_its_row(self, rag, tmp_path):
+        """A note is one line, so it can't be taken for body text or split a row."""
+        doc = Document()
+        second = "</w:t></w:r></w:p><w:p><w:r><w:t>Second."
+        _add_notes(doc, "footnote", f"First.{second}")
+        cells = doc.add_table(rows=1, cols=3).rows[0].cells
+        for cell, text in zip(cells, ("Rent", "900", "Due")):
+            cell.text = text
+        cells[1].paragraphs[0]._p.append(_note_ref("footnote", 1))
+        docx_path = tmp_path / "long_note.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == (
+            "Rent | 900 Footnote: First. Second. | Due"
+        )
+
+    def test_crafted_notes_are_read_once(self, rag, tmp_path):
+        """Notes that refer to notes, or are referred to often, stay bounded."""
+        doc = Document()
+        ref = '</w:t></w:r><w:r><w:footnoteReference w:id="{}"/></w:r><w:r><w:t>'
+        chain = [f"Note {i}.{ref.format(i + 1)}" for i in range(1, 2000)]
+        _add_notes(doc, "footnote", *chain, f"Last.{ref.format(1)}")
+        para = doc.add_paragraph("Body")
+        for _ in range(3):
+            para._p.append(_note_ref("footnote", 1))
+        docx_path = tmp_path / "crafted_notes.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == "Body\nFootnote: Note 1."
+
+    def test_deleted_note_is_not_read(self, rag, tmp_path):
+        """Track Changes keeps the reference of a deleted footnote."""
+        doc = Document()
+        _add_notes(doc, "footnote", "Old note.")
+        deleted = parse_xml(f'<w:del {nsdecls("w")} w:id="9" w:author="me"/>')
+        deleted.append(_note_ref("footnote", 1))
+        doc.add_paragraph("Kept.")._p.append(deleted)
+        docx_path = tmp_path / "deleted_note.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == "Kept."
 
     def test_sdt_wrapped_table_row_captured(self, rag, tmp_path):
         """A row wrapped in a repeating-section content control is not dropped."""

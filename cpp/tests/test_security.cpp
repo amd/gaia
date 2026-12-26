@@ -1217,19 +1217,13 @@ TEST(AllowedToolsStoreHomeTest, NoHomeIsAnErrorNotASharedFolder) {
 #else
     const char* name = "HOME";
 #endif
-    const char* was = std::getenv(name);
-    const std::string saved = was ? was : "";
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
-    unsetenv(name);
-#endif
+    testsupport::EnvGuard home(name);
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    home.clear();
+    gaia.clear();
+    config.clear();
     EXPECT_THROW(AllowedToolsStore{}, std::runtime_error);
-#ifdef _WIN32
-    _putenv_s(name, saved.c_str());
-#else
-    if (was) setenv(name, saved.c_str(), 1);
-#endif
 }
 
 TEST_F(AllowedToolsStoreTest, SaveLeavesNoTemporaryFile) {

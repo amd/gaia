@@ -485,7 +485,7 @@ class TestChatAgentInheritsTheNarrowedScope:
         pytest.importorskip("gaiapy")
         from unittest.mock import patch
 
-        from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
         config = ChatAgentConfig(
             prompt_profile="doc",
@@ -493,8 +493,8 @@ class TestChatAgentInheritsTheNarrowedScope:
             allowed_paths=[str(confined.home)],
         )
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.SessionManager"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.SessionManager"),
         ):
             agent = ChatAgent(config)
 
@@ -519,7 +519,7 @@ class TestHostsRefuseToStart:
 
     def test_flagship_sidecar(self, monkeypatch, capsys):
         pytest.importorskip("gaiapy")
-        from gaiapy.server import serve_http
+        from gaia_reference.server import serve_http
 
         monkeypatch.setenv(ALLOWED_PATHS_ENV, "relative")
         assert serve_http(["--serve"]) == 2
@@ -558,7 +558,7 @@ class TestNothingLeftInScope:
 
     def test_flagship_code_search_start_survives_an_empty_scope(self):
         pytest.importorskip("gaiapy")
-        from gaiapy.agent import _code_search_start
+        from gaia_reference.agent import _code_search_start
 
         assert _code_search_start([]) == os.getcwd()
 

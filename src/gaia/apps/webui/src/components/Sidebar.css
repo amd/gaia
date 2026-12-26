@@ -791,6 +791,20 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--accent-yellow);
 }
 
+/* With a place to name, it takes the icon and the dot beside it, and the model name the whole line below. */
+.sb-location:has(.sb-location-place) {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    gap: 1px 5px;
+    align-content: center;
+}
+
+.sb-location:has(.sb-location-place) .sb-location-text { display: contents; }
+
+.sb-location:has(.sb-location-place) .sb-location-name { grid-area: 2 / 1 / auto / -1; }
+
+.sb-location:has(.sb-location-place) > svg { width: 11px; height: 11px; }
+
 /* Wraps rather than cuts, so "DeepSeek-V4.1-Flash" reads whole in a narrow sidebar. */
 .sb-location-name {
     display: -webkit-box;

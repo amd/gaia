@@ -85,6 +85,12 @@ public:
     /// Open or navigate to `url` in the browser pane and return a compact snapshot.
     json openUrl(const std::string& url);
 
+    /// Why the pane would refuse `url` whoever approves it, or "". Ask before the user is asked.
+    std::string openRefusal(const std::string& url) const;
+
+    /// The web or file address the link `ref` leads to, or "" when it isn't such a link.
+    std::string linkTarget(const std::string& ref) const;
+
     /// Read a compact ref-addressable snapshot of the active tab in the browser pane.
     json snapshot(const std::string& cursorLabel = "");
 
@@ -171,6 +177,8 @@ private:
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
     };
 
+    json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
+                      int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     std::string requireSessionId() const;
     json takeSnapshot(const std::string& cursorLabel = "");

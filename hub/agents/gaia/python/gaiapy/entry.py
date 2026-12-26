@@ -1,29 +1,10 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The one place argv chooses a transport.
-
-``gaia-agent`` serves two: the HTTP sidecar the daemon and the Agent UI speak,
-and the newline-delimited JSON wire a parent process spawns it for. Which one
-runs is decided here, and **nothing heavy is imported until the decision is
-made**.
-
-That last part is the whole reason this module exists rather than the dispatch
-living in :mod:`gaiapy.server`. ``server`` imports FastAPI, Starlette and
-Pydantic at module scope and builds the ASGI app on import — and FastAPI is not
-a dependency of the base install, it ships in the ``[ui]``/``[api]`` extras. A
-console script pointing at ``server:main`` would therefore make the *stdio*
-transport require FastAPI and construct a web app it never serves, on a machine
-that may not have it installed at all.
-
-Before this module the console script pointed straight at ``stdio:main``, past
-the dispatcher entirely, so ``gaia-agent --serve`` exited with ``unrecognized
-arguments: --serve``. The frozen binary and the daemon's dev mode both reach the
-app by module path, which is why the documented HTTP transport was unreachable
-only from the package that documents it.
-"""
+"""Compatibility launcher for native GAIA sidecar, stdio and print modes."""
 
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 from typing import List, Optional
@@ -68,11 +49,11 @@ def selects_print(argv: List[str]) -> bool:
 
 
 def print_main(argv: List[str]) -> int:
-    """``gaiapy -p``: ``gaia -p`` on the Python agent, flags and all."""
+    """``gaiapy -p``: ``gaia -p`` with legacy permission defaults."""
     import importlib.util
 
-    # The amd-gaia pin allows one from before `gaia -p --harness`.
-    if importlib.util.find_spec("gaia.harness_cli") is None:
+    # Old cores understood --harness but still dispatched it to Python.
+    if importlib.util.find_spec("gaia.gaiacpp_client") is None:
         fix = (
             "Update GAIA, which brings a gaia-agent that has it."
             if getattr(sys, "frozen", False)
@@ -90,16 +71,8 @@ def print_main(argv: List[str]) -> int:
     return 0
 
 
-def _configure_logging() -> None:
-    try:
-        from gaia.logger import configure
-    except ImportError:  # older amd-gaia sets up logging on import; the pin allows it
-        return
-    configure()
-
-
 def _discard_keychain_credential() -> None:
-    """Delete a keychain credential this amd-gaia cannot use.
+    """Delete an older daemon's keychain credential before native launch.
 
     Left behind, the file and its path in the environment would reach every
     command the agent runs.
@@ -110,13 +83,19 @@ def _discard_keychain_credential() -> None:
     try:
         os.unlink(path)
     except FileNotFoundError:
-        pass
+        return
     except OSError as e:
         raise RuntimeError(
             f"Could not delete the keychain credential the GAIA daemon left at "
             f"{path}: {e}. Delete it, then restart the agent with "
             "`gaia daemon restart`."
         ) from e
+    print(
+        "WARNING: the native launcher cannot read the keychain through the GAIA daemon. "
+        "The unused keychain credential was deleted.",
+        file=sys.stderr,
+        flush=True,
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -166,45 +145,93 @@ def main(argv: Optional[List[str]] = None) -> int:
     if selects_print(args):
         return print_main(args)
 
+    # The compatibility launcher owns its process. Keep diagnostics off the
+    # native stdio wire and configure the file logger only at launch time.
+    from gaia import logger
+
+    configure = getattr(logger, "configure", None)  # older cores configure on import
+    if configure is not None:
+        configure()
+    logger.route_console_logging_to_stderr()
+
     if selects_http(args):
-        # Imported here, not at module scope: this is the branch that may use
-        # FastAPI, and it is the only one that should have to have it.
-        _configure_logging()
-        # Before the server imports anything that may read a secret.
-        try:
-            from gaia.connectors.daemon_keyring import install_daemon_keyring_from_env
-        except ImportError:  # amd-gaia older than this; the pin allows it
-            _discard_keychain_credential()
-            print(
-                "WARNING: this amd-gaia cannot read the keychain through the GAIA "
-                "daemon, so macOS may ask for keychain access after each update. "
-                "Fix: pip install --upgrade amd-gaia",
-                file=sys.stderr,
-                flush=True,
+        parser = argparse.ArgumentParser(prog="gaia-agent --serve", allow_abbrev=False)
+        parser.add_argument("--serve", action="store_true")
+        parser.add_argument("--host", default="127.0.0.1")
+        parser.add_argument("--port", type=int, default=8141)
+        bind = parser.parse_args(args)
+        if bind.host not in ("localhost", "127.0.0.1", "::1"):
+            parser.error(
+                "the sidecar only binds loopback (127.0.0.1, ::1 or localhost)"
             )
-        else:
-            install_daemon_keyring_from_env()
-        from gaiapy.server import serve_http
+        # Without a token these arguments start the native interactive shell.
+        if not any(
+            os.environ.get(key, "").strip()
+            for key in ("GAIA_GAIA_SIDECAR_TOKEN", "GAIA_GAIA_SIDECAR_TOKEN_FILE")
+        ):
+            parser.error(
+                "gaia-agent refuses to start without a caller-auth token. "
+                "Set GAIA_GAIA_SIDECAR_TOKEN_FILE or GAIA_GAIA_SIDECAR_TOKEN"
+            )
+        # A daemon may launch us against a core too old to dispatch gaiacpp.
+        # Consume its one-shot credential even when the import below fails.
+        try:
+            _discard_keychain_credential()
+        except RuntimeError as exc:
+            print(f"gaia-agent: {exc}", file=sys.stderr)
+            return 1
+        native = ["--host", bind.host, "--port", str(bind.port)]
+    else:
+        if any(arg in ("-h", "--help") for arg in args):
+            print(TRANSPORT_HELP)
+        parser = argparse.ArgumentParser(prog="gaia-agent", allow_abbrev=False)
+        parser.add_argument(
+            "--json-events", action="store_true", help="JSON lines (default)"
+        )
+        parser.add_argument("--model")
+        parser.add_argument("--history-file")
+        parser.add_argument("--session-kind")
+        parser.add_argument("--dev", action="store_true")
+        access = parser.add_mutually_exclusive_group()
+        access.add_argument("--full-access", action="store_true")
+        access.add_argument("--workspace", action="store_true")
+        parser.add_argument("--use-claude", action="store_true")
+        parser.add_argument("--claude-model")
+        parser.add_argument("--accept-edits", action="store_true")
+        options = parser.parse_args(args)
+        if options.claude_model is not None and not options.use_claude:
+            parser.error("--claude-model requires --use-claude")
+        native = ["--stdio"]
+        if options.model is not None:
+            native.extend(["--model", options.model])
+        for name in ("dev", "full_access", "accept_edits", "workspace", "use_claude"):
+            if getattr(options, name):
+                native.append("--" + name.replace("_", "-"))
+        if options.claude_model is not None:
+            native.extend(["--claude-model", options.claude_model])
+        if options.history_file:
+            native.extend(["--history-file", options.history_file])
+        if options.session_kind:
+            native.extend(["--session-kind", options.session_kind])
 
-        return serve_http(args)
+    try:
+        from gaia.harness_cli import HarnessLaunchError, resolve_gaiacpp, run_program
+    except ImportError as exc:
+        print(f"gaia-agent needs a newer amd-gaia. Update GAIA. {exc}", file=sys.stderr)
+        return 1
 
-    # The stdio parser cannot mention a mode it does not own.
-    if any(arg in ("-h", "--help") for arg in args):
-        print(TRANSPORT_HELP)
+    try:
+        binary = str(resolve_gaiacpp())
+        if os.name == "posix" and argv is None:
+            from gaia.harness_cli import native_command
 
-    # stdout is about to become the event wire, so nothing imported below may
-    # log to it — a stray line reaches the reader as a malformed event.
-    from gaia.logger import route_console_logging_to_stderr
-
-    # This transport owns the process too, so install GAIA's handlers before
-    # moving them: route_console_logging_to_stderr() only moves handlers that
-    # configure() created.
-    _configure_logging()
-    route_console_logging_to_stderr()
-
-    from gaiapy.stdio import main as stdio_main
-
-    return stdio_main(args)
+            # Preserve signal delivery and the PID watched by a stdio host.
+            command, env = native_command([binary, *native])
+            os.execve(binary, command, env)
+        return run_program([binary, *native])
+    except (HarnessLaunchError, OSError) as exc:
+        print(f"gaia-agent: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":  # pragma: no cover

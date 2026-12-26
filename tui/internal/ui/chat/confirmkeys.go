@@ -20,7 +20,7 @@ type answerGuard struct {
 	// held is the y or n waiting out confirmAnswerHold; id names its timer.
 	held string
 	id   int
-	// armed is the a or A that highlighted "always", kept so the letter can be
+	// armed is the letter that highlighted a session grant, kept so it can be
 	// given back to the composer if more typing follows it.
 	armed string
 }
@@ -68,8 +68,8 @@ func (m ChatModel) handleConfirmationKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.answer.id++
 			hold := confirmHoldMsg{seq: m.answer.seq, id: m.answer.id}
 			return m, tea.Tick(confirmAnswerHold, func(time.Time) tea.Msg { return hold })
-		case "a", "A":
-			if m.confirmation.OffersAlways() {
+		case "a", "A", "c", "C":
+			if m.confirmation.OffersGrant(text) {
 				m.answer.armed = text
 				return m.forwardToConfirmation(msg)
 			}
@@ -155,7 +155,7 @@ func (m ChatModel) resolveConfirmHold(msg confirmHoldMsg) (tea.Model, tea.Cmd) {
 	return m.releaseHeldAnswer()
 }
 
-// answeringByLetter reports whether y, a and n answer the pending prompt right
+// answeringByLetter reports whether letters answer the pending prompt right
 // now. With a message in the composer they are typed into it instead.
 func (m ChatModel) answeringByLetter() bool {
 	return m.input.Value() == ""

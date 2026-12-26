@@ -921,7 +921,11 @@ def _rag_unavailable_message(host: Any) -> str:
     return f"RAG failed to start: {type(error).__name__}: {error}"
 
 
-def _embedding_next_step(unreachable: bool, retry: str, busy: bool = False) -> str:
+def _embedding_next_step(
+    unreachable: bool, retry: str, busy: bool = False, missing: bool = False
+) -> str:
+    if missing:
+        return f"Once the embedding model is downloaded on that server, {retry}."
     if busy:
         return (
             "The embedding model's GPU or CPU is busy with another model or app. "
@@ -945,7 +949,10 @@ def _embedding_error(error: EmbeddingUnavailableError) -> Dict[str, Any]:
         "error_type": "embedding_unavailable",
         "error": f"Document search did not run. {error}",
         "next_step": _embedding_next_step(
-            error.unreachable, "retry the search", busy=error.busy
+            error.unreachable,
+            "retry the search",
+            busy=error.busy,
+            missing=error.missing,
         ),
         "instruction": (
             "Tell the user document search is unavailable, why, and the next "
@@ -965,6 +972,7 @@ def _index_embedding_error(stats: Dict[str, Any]) -> Dict[str, Any]:
             bool(stats.get("lemonade_unreachable")),
             "index it again",
             busy=bool(stats.get("embedder_busy")),
+            missing=bool(stats.get("embedder_missing")),
         ),
     }
 
@@ -1379,6 +1387,32 @@ class RAGToolsMixin:
     are provided by FileSearchToolsMixin from gaia.agents.tools.file_tools
     """
 
+    def _generate_search_keys(self, query: str) -> List[str]:
+        """Keep the Python retrieval benchmark comparable to the original ChatAgent."""
+        stop_words = set(
+            "what how when where who why is are was were the a an and or but "
+            "in on at to for of with by from about can could would should do "
+            "does did tell me you".split()
+        )
+        keys = [query]
+        words = query.lower().split()
+        keywords = [
+            word.strip("?,.:;!")
+            for word in words
+            if word not in stop_words and len(word) > 2
+        ]
+        keyword_query = " ".join(keywords)
+        if keywords and keyword_query != query:
+            keys.append(keyword_query)
+        if query.lower().startswith("what is"):
+            topic = query[8:].strip("?").strip()
+            keys.extend([f"{topic} definition", f"{topic} explanation"])
+        elif query.lower().startswith("how to"):
+            topic = query[7:].strip("?").strip()
+            keys.extend([f"{topic} steps", f"{topic} guide"])
+        logger.debug("Generated search keys: %s", keys)
+        return keys
+
     def _no_documents_message(self) -> str:
         """What an empty index means, as the tools report it to the model.
 
@@ -1420,9 +1454,33 @@ class RAGToolsMixin:
             self.rebuild_system_prompt()
         return save_warning
 
+    def _report_background_indexes(self) -> None:
+        """Send each finished index once, over the next live chat stream."""
+        pending = getattr(self, "_pending_index_reports", None)
+        if not pending:
+            return
+        report = getattr(self.console, "report_indexed_document", None)
+        if report is None:
+            return
+        for path, job in list(pending.items()):
+            if not job.done.is_set():
+                continue
+            # The user may have removed or replaced the file between turns.
+            if (
+                job.failure() is None
+                and path in self.indexed_files
+                and self.rag
+                and self.rag.is_current(path)
+            ):
+                report(path, job.result.get("num_chunks", 0))
+            del pending[path]
+
     def register_rag_tools(self) -> None:
         """Register RAG-related tools."""
         from gaia.agents.base.tools import tool
+
+        if not hasattr(self, "_pending_index_reports"):
+            self._pending_index_reports: Dict[str, _IndexJob] = {}
 
         @tool(
             atomic=True,
@@ -2579,6 +2637,8 @@ class RAGToolsMixin:
 
                 # Resolve to real path for consistent validation
                 real_file_path = os.path.realpath(file_path)
+                # A retry supplies its own result, even if it joins the same job.
+                self._pending_index_reports.pop(real_file_path, None)
                 # Before the guard: a background index can finish right after it.
                 asked_at = time.perf_counter()
 
@@ -2621,6 +2681,10 @@ class RAGToolsMixin:
                     since=asked_at,
                 )
                 if result is None:
+                    if hasattr(
+                        getattr(self, "console", None), "report_indexed_document"
+                    ):
+                        self._pending_index_reports[real_file_path] = job
                     return _indexing_in_progress(job)
 
                 if result.get("success"):

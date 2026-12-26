@@ -702,6 +702,7 @@ function OAuthConfigureBody({
         ),
     );
 
+    const [disconnectAsk, setDisconnectAsk] = useState(false);
     // Accounts the server found when this tile showed one: removed only once the user agrees.
     const [removeAll, setRemoveAll] = useState<string[] | null>(null);
     const handleDisconnect = async (all = false) => {
@@ -859,6 +860,21 @@ function OAuthConfigureBody({
                     <AlertCircle size={12} /> {err}
                 </div>
             )}
+            {disconnectAsk && (
+                <ConfirmSheet
+                    title={t('settings.connectors.disconnectAsk', { name: connector.display_name })}
+                    confirmLabel={t('settings.connectors.disconnect')}
+                    cancelLabel={t('settings.connectors.cancel')}
+                    onConfirm={() => {
+                        setDisconnectAsk(false);
+                        void handleDisconnect();
+                    }}
+                    onCancel={() => setDisconnectAsk(false)}
+                    danger
+                >
+                    <p>{t('settings.connectors.disconnectSignInBody', { name: connector.display_name })}</p>
+                </ConfirmSheet>
+            )}
             {removeAll && (
                 <ConfirmSheet
                     title={t('settings.connectors.disconnectAllAsk', { n: removeAll.length, name: connector.display_name })}
@@ -890,7 +906,7 @@ function OAuthConfigureBody({
                         <button
                             className="btn-secondary"
                             disabled={busy}
-                            onClick={() => void handleDisconnect()}
+                            onClick={() => setDisconnectAsk(true)}
                         >
                             {busy ? <Loader2 size={12} className="spin" /> : t('settings.connectors.disconnect')}
                         </button>
@@ -1159,7 +1175,6 @@ function MCPServerConfigureBody({
     // The minted key, shown once and dropped when the panel closes.
     const [revealedKey, setRevealedKey] = useState<string | null>(null);
     const [copied, setCopied] = useState(false);
-    // A key GAIA generated has no other copy, so removing it asks first.
     const [disconnectAsk, setDisconnectAsk] = useState(false);
 
     // Reset inputs when the key set changes (e.g. after a server-side update).
@@ -1395,7 +1410,9 @@ function MCPServerConfigureBody({
             )}
             {disconnectAsk && (
                 <ConfirmSheet
-                    title={t('settings.connectors.disconnectGeneratedTitle')}
+                    title={connector.can_generate
+                        ? t('settings.connectors.disconnectGeneratedTitle')
+                        : t('settings.connectors.disconnectAsk', { name: connector.display_name })}
                     confirmLabel={t('settings.connectors.disconnect')}
                     cancelLabel={t('settings.connectors.cancel')}
                     onConfirm={() => {
@@ -1406,7 +1423,11 @@ function MCPServerConfigureBody({
                     danger
                     busy={busy}
                 >
-                    <p>{t('settings.connectors.disconnectGeneratedBody')}</p>
+                    <p>
+                        {connector.can_generate
+                            ? t('settings.connectors.disconnectGeneratedBody')
+                            : t(keyless ? 'settings.connectors.disconnectServerBody' : 'settings.connectors.disconnectKeysBody', { name: connector.display_name })}
+                    </p>
                 </ConfirmSheet>
             )}
             <div className="configure-actions">
@@ -1449,11 +1470,7 @@ function MCPServerConfigureBody({
                     <button
                         className="btn-secondary"
                         disabled={busy}
-                        onClick={() => {
-                            // A generated key has no other copy: ask before deleting it.
-                            if (connector.can_generate) setDisconnectAsk(true);
-                            else void handleDisconnect();
-                        }}
+                        onClick={() => setDisconnectAsk(true)}
                     >
                         {t('settings.connectors.disconnect')}
                     </button>

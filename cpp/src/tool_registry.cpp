@@ -31,7 +31,14 @@ std::string deniedActionLabel(const std::string& tool) {
     if (tool == "web_fetch") return "Reading that web page";
     if (tool == "web_search") return "Searching the web";
     if (tool == "take_screenshot") return "Taking a screenshot";
+    if (tool == "dictate_document") return "Dictating";
+    if (tool == "text_to_speech") return "Speaking";
+    if (tool == "generate_music") return "Generating music";
+    if (tool == "generate_sound_effect") return "Generating a sound effect";
     if (tool == "generate_image") return "Generating an image";
+    if (tool == "edit_image") return "Editing an image";
+    if (tool == "upscale_image") return "Upscaling an image";
+    if (tool == "generate_3d_model") return "Generating a 3D model";
     if (tool == "create_automation") return "Creating that automation";
     if (tool == "edit_automation") return "Editing that automation";
     if (tool == "remove_automation") return "Removing that automation";
@@ -145,8 +152,9 @@ json ToolRegistry::callIdentity(const std::string& name, const json& args) const
         const std::string resolved = resolveName(name);
         if (!resolved.empty()) tool = findTool(resolved);
     }
-    if (!tool || tool->displayOnlyArgs.empty() || !args.is_object()) return args;
-    json out = args;
+    if (!tool || !args.is_object()) return args;
+    // Pending calls on a declined card may still have the model's original arguments.
+    json out = tool->validateArgs || tool->parameters.empty() ? args : coerceArgsToSchema(tool->parameters, args);
     for (const auto& key : tool->displayOnlyArgs) out.erase(key);
     return out;
 }
@@ -483,6 +491,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     }
 
     if (argRewrite_) argRewrite_(*tool, effectiveArgs);
+    if (settingsCheck_) {
+        if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+    }
     if (preCheck_) {
         if (auto refused = preCheck_(*tool, effectiveArgs)) return *refused;
     }
@@ -490,11 +501,40 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // A gate's note puts the call to the user even when its policy allows it.
     const std::string riskNote = callGate_ ? callGate_(*tool, effectiveArgs) : "";
 
+    ToolPreview preview;
+    if (tool->preview && tool->policy == ToolPolicy::CONFIRM) {
+        try {
+            preview = tool->preview(effectiveArgs);
+        } catch (const std::exception& e) {
+            return json{{"status", "error"}, {"error", e.what()}, {"executed", false}};
+        }
+        if (preview.refused) return *preview.refused;
+    }
+
     // 3. CONFIRM check
     // A reworded title is the same call: yes and no are remembered without it.
     const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
-        (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        (tool->policy == ToolPolicy::CONFIRM && preview.asks &&
+         !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
+        if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
+            if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) {
+                // The fenced executor never enters the ordinary shell callback.
+                // Its changes cannot be replayed through the normal Undo hooks.
+                if (changeRecorder_ && executed->is_object() && executed->value("sandboxed", false)) {
+                    try {
+                        changeRecorder_->noteUntracked("shell", effectiveArgs.value("command", ""));
+                    } catch (const std::exception& e) {
+                        return json{{"status", "error"}, {"executed", true}, {"sandboxed", true},
+                                    {"error", std::string("Sandboxed command ran but Undo could not record it: ") +
+                                                  e.what()}};
+                    }
+                }
+                return *executed;
+            }
+        }
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
@@ -515,16 +555,18 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
+            json cardArgs = effectiveArgs;
+            if (!preview.shown.empty()) cardArgs.update(preview.shown);
+            const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
                 return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
                                      : confirmCallback_(resolvedName, shown);
             };
             if (!preApproved && riskNote.empty()) {
-                decision = put(effectiveArgs);
+                decision = put(cardArgs);
             } else if (!preApproved) {
-                json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
+                json shown = cardArgs.is_object() ? cardArgs : json{{"args", cardArgs}};
                 shown["_risk_note"] = riskNote;
                 decision = put(shown);
                 // A grant can't cover what a later call will carry.
@@ -552,6 +594,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
                                           (unattendedRemedy_.empty() ? "" : " " + unattendedRemedy_)}};
             }
             // ALLOW_ONCE falls through
+            if (settingsCheck_) {
+                if (auto refused = settingsCheck_(*tool, effectiveArgs)) return *refused;
+            }
         }
     }
 

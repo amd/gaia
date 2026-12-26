@@ -74,6 +74,10 @@ _TWINS: Dict[str, Tuple[str, Dict[str, str]]] = {
 
 #: gaiacpp tools the Python agent has no twin for, in the profile's label style.
 NATIVE_TOOL_LABELS: Dict[str, str] = {
+    "review_skill_suggestion": "Reviewing a skill correction",
+    "dismiss_skill_suggestion": "Dismissing a skill correction",
+    "undo_skill_changes": "Undoing skill changes",
+    "list_skill_suggestions": "Checking pending skill corrections",
     "git_status": "Checking git status",
     "git_diff": "Reading changes",
     "git_log": "Reading git history",
@@ -97,14 +101,16 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
     WRITE_FILES_PROMPT: "Writing files",
-    # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
-    # words when it can, so this only names the wrapper itself.
+    # gaiacpp's wrapper for a held-back tool, when it doesn't say which.
     "call_tool": "Running a found tool",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
 NATIVE_MUTATING_TOOLS = frozenset(
     {
+        "review_skill_suggestion",
+        "dismiss_skill_suggestion",
+        "undo_skill_changes",
         "browser_browse",
         "create_automation",
         "edit_automation",
@@ -116,6 +122,7 @@ NATIVE_MUTATING_TOOLS = frozenset(
 
 #: Tools both agents name the same way, whose gaiacpp argument names differ.
 _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
+    "analyze_data_file": {"path": "file_path"},
     "index_document": {"path": "file_path"},
 }
 
@@ -123,8 +130,18 @@ _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
 NATIVE_TOOL_NAMES = frozenset(_TWINS) | frozenset(NATIVE_TOOL_LABELS) | {"file_search"}
 
 
+def unwrap_call_tool(tool: str, args: Any) -> Tuple[str, Any]:
+    """The held-back tool gaiacpp's ``call_tool`` ran, with its arguments; any other call unchanged."""
+    if tool == "call_tool" and isinstance(args, dict):
+        inner, inner_args = args.get("name"), args.get("arguments")
+        if isinstance(inner, str) and inner and inner != tool:
+            return inner, inner_args if isinstance(inner_args, dict) else {}
+    return tool, args
+
+
 def as_flagship_call(tool: str, args: Any) -> Tuple[str, Any]:
     """*tool* and *args* under the flagship's names; unchanged for any other tool."""
+    tool, args = unwrap_call_tool(tool, args)
     if tool == "file_search":
         return _file_search(args)
     twin = _TWINS.get(tool)

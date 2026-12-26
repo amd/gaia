@@ -33,6 +33,10 @@ With --script FILE the chat endpoint plays a model that calls tools. The file
 is JSON, read on every request so a test can rewrite it between turns: a list
 of rules; a rule applies to the conversation whose user message contains its
 ``when`` text, so give each turn a text of its own.
+Set ``error`` to return its text as an HTTP 400. Two rules with ``pair`` set
+to true wait for one another before answering, to test overlapping chats.
+``requires`` rejects the turn if the agent never supplied the specified
+text anywhere in the messages, such as the instructions for a command.
 
     [{"when": "write the note",
       "tool_calls": [{"name": "write_file", "arguments": {"path": "a.txt"}}],
@@ -41,9 +45,9 @@ of rules; a rule applies to the conversation whose user message contains its
 The rule's ``tool_calls`` are the reply to the user's message; once their
 results are in the conversation the reply is ``then``, followed by what the
 tools returned (without its JSON punctuation) when ``echo_results`` is true, so
-a test reads what the model was told. A rule with no ``tool_calls`` answers
-``then`` straight away, and ``delay`` seconds pass before each of a rule's
-replies.
+a test reads what the model was told. Use ``tool_sequence`` for one call per
+model round, advancing after each result. With neither field the rule answers
+``then`` immediately. Each reply waits ``delay`` seconds when specified.
 
 With --catalog it plays a Lemonade on a PC that has downloaded nothing, for the
 first-run setup journey. Only --model ids start downloaded. /pull streams
@@ -79,6 +83,10 @@ labelled vision accepts an image. Environment:
     FAKE_LEMONADE_LOG_SYSTEM      1: the request log also keeps each chat request's
                                    system prompt, so a test can read what the agent
                                    put there (its saved memories, say)
+    FAKE_LEMONADE_LOG_OPTIONS     1: keep the model, load and thinking options from
+                                   /load and /chat/completions for contract tests
+    FAKE_LEMONADE_PARALLEL        number of independent requests each loaded model
+                                   reports it can serve at once in /health
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -205,6 +213,7 @@ _lock = threading.Lock()
 _loaded: Dict[str, int] = {}  # model id -> ctx_size
 _log_path: Optional[Path] = None
 _lemonade_version = "0.0.0"
+_chat_pair = threading.Barrier(2, timeout=20)
 #: What --catalog lists; empty means every model id counts as downloaded.
 _catalog: Dict[str, Dict[str, Any]] = {}
 _downloaded: Dict[str, bool] = {}
@@ -513,6 +522,9 @@ _NEEDS_A_DOWNLOADED_MODEL = frozenset(
         "/audio/transcriptions",
         "/audio/speech",
         "/images/generations",
+        "/images/edits",
+        "/images/upscale",
+        "/3d/generations",
     }
 )
 
@@ -563,6 +575,24 @@ def _system(body: Dict[str, Any]) -> str:
     )
 
 
+def _request_options(body: dict[str, Any]) -> dict[str, Any]:
+    """Keep absent, false and null distinct without logging prompts or tool results."""
+    keys = (
+        "model",
+        "model_name",
+        "llamacpp_args",
+        "llamacpp_backend",
+        "ctx_size",
+        "reasoning_effort",
+        "enable_thinking",
+    )
+    options = {key: body[key] for key in keys if key in body}
+    kwargs = body.get("chat_template_kwargs")
+    if isinstance(kwargs, dict) and "enable_thinking" in kwargs:
+        options["chat_template_kwargs"] = {"enable_thinking": kwargs["enable_thinking"]}
+    return options
+
+
 def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The --script reply to this chat request: ``content`` or ``tool_calls``."""
     if _script_path is None or not _script_path.is_file():
@@ -582,12 +612,27 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             break
     if rule is None:
         return None
+    if rule.get("error"):
+        return {"error": rule["error"]}
+    if rule.get("requires") and not any(
+        rule["requires"] in _text(m.get("content")) for m in messages
+    ):
+        return {"error": "The message is missing required instructions"}
+    if rule.get("pair"):
+        try:
+            _chat_pair.wait()
+        except threading.BrokenBarrierError:
+            return {"error": "Two chats did not reach the model server together"}
     results = [
         _text(m.get("content"))
         for m in messages[asked + 1 :]
         if m.get("role") == "tool"
     ]
     delay = float(rule.get("delay") or 0)
+    # One call per model round lets the next request see an older result.
+    sequence = rule.get("tool_sequence", [])
+    if len(results) < len(sequence):
+        return {"tool_calls": [sequence[len(results)]], "delay": delay}
     if rule.get("tool_calls") and not results:
         return {"tool_calls": rule["tool_calls"], "delay": delay}
     answer = rule.get("then", ANSWER)
@@ -707,6 +752,13 @@ class Handler(BaseHTTPRequestHandler):
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
                 **(
+                    {"options": _request_options(body)}
+                    if body is not None
+                    and self._path() in ("/load", "/chat/completions")
+                    and os.environ.get("FAKE_LEMONADE_LOG_OPTIONS") == "1"
+                    else {}
+                ),
+                **(
                     {"opening": _opening(body)} if body and body.get("messages") else {}
                 ),
                 **(
@@ -757,6 +809,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             with _lock:
                 models = sorted(_loaded)
+            parallel = int(os.environ.get("FAKE_LEMONADE_PARALLEL", "0"))
             payload = {
                 "status": "ok",
                 "version": _lemonade_version,
@@ -769,6 +822,11 @@ class Handler(BaseHTTPRequestHandler):
                         "device": "npu" if _recipe(m) == "flm" else "gpu",
                         "recipe": _recipe(m),
                         "recipe_options": {"ctx_size": _loaded[m]},
+                        **(
+                            {"parallel": {"requests": parallel, "kv": "per_request"}}
+                            if parallel
+                            else {}
+                        ),
                         "backend_url": "http://127.0.0.1:0",
                     }
                     for m in models
@@ -937,7 +995,28 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/audio/speech":
             _remember(_catalog_id(model))
             self._pcm()
-        elif path == "/images/generations":
+        elif path == "/3d/generations":
+            if model != "TRELLIS-3D" or not body.get("image"):
+                self._refuse(400, "A TRELLIS model and image are required", body)
+                return
+            _remember(_catalog_id(model))
+            # GLB 2.0 container with a single padded JSON chunk.
+            asset = b'{"asset":{"version":"2.0"}} '
+            header = struct.pack(
+                "<4sIII4s", b"glTF", 2, 20 + len(asset), len(asset), b"JSON"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "model/gltf-binary")
+            self.send_header("Content-Length", str(len(header) + len(asset)))
+            self.end_headers()
+            self.wfile.write(header + asset)
+        elif path in ("/images/generations", "/images/edits", "/images/upscale"):
+            if path != "/images/generations" and not body.get("image"):
+                self._refuse(400, "missing source image", body)
+                return
+            if path == "/images/edits" and not body.get("prompt"):
+                self._refuse(400, "missing edit prompt", body)
+                return
             _remember(_catalog_id(model))
             image = base64.b64encode(_fake_png()).decode("ascii")
             self._json(
@@ -1048,6 +1127,9 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 12, "completion_tokens": 12, "total_tokens": 24}
         answer = VISION_ANSWER if _has_image(body) else ANSWER
         scripted = _scripted(body) or {}
+        if "error" in scripted:
+            self._refuse(400, scripted["error"], body)
+            return
         time.sleep(scripted.get("delay", 0))
         answer = scripted.get("content", answer)
         calls = scripted.get("tool_calls")
@@ -1242,6 +1324,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     _lemonade_version = version
     if args.catalog:
         _catalog.update(CATALOG)
+        for name, labels in (
+            ("Flux-2-Klein-4B", ["image"]),
+            ("RealESRGAN-x4plus", ["image", "upscaling"]),
+        ):
+            if name in args.model:
+                _catalog[name] = {
+                    "size": None,
+                    "labels": labels,
+                    "recipe": "sd-cpp",
+                    "checkpoint": "test/" + name,
+                }
+        if "TRELLIS-3D" in args.model:
+            _catalog["TRELLIS-3D"] = {
+                "size": None,
+                "labels": ["3d"],
+                "recipe": "trellis",
+                "checkpoint": "test/trellis",
+            }
         for m_id in args.model:
             _finish_pull(m_id, {"embedding": "embed" in m_id.lower()})
     else:

@@ -68,7 +68,7 @@ class TestScratchHolders:
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 
 @pytest.fixture
@@ -79,8 +79,8 @@ def make_agent():
 
     def build(allowed_path, **config):
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(
                 ChatAgentConfig(
@@ -201,7 +201,7 @@ class TestRunPythonSurvivesADeletedScratchDir:
         def fail(*_a, **_k):
             raise NotADirectoryError(267, "The directory name is invalid")
 
-        monkeypatch.setattr("gaiapy.chat_agent.run_python_job", fail)
+        monkeypatch.setattr("gaia_reference.chat_agent.run_python_job", fail)
 
         result = run_python(code="print(1)")
 

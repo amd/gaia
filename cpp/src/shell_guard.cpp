@@ -948,8 +948,9 @@ bool isCertutilHashfile(const std::string& baseName, const std::vector<Field>& f
 
 class Judge {
 public:
-    Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out)
-        : ws_(ws), env_(env), out_(out) {
+    Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out,
+          std::vector<ShellScriptInvocation>* invocations)
+        : ws_(ws), env_(env), out_(out), invocations_(invocations) {
         // The folders programs are looked up in, as this process will hand them to the shell.
         searchPath_ = searchPathFolders(getEnvVar("PATH"));
 #ifdef _WIN32
@@ -1373,6 +1374,26 @@ private:
 
     // Whether path() will see everything this program changes, and where cp and mv put things.
     void noteWrites(const std::string& name, const std::vector<Field>& fields, size_t from, const State& st) {
+        // Only the Undo planner asks for invocations. Keep the normal shell
+        // judgement opaque even when Black can report individual rewrites.
+        if (invocations_) {
+            size_t tool = from;
+            if (interpreterLanguage(name) == "python" && from + 2 < fields.size() && fields[from + 1].text() == "-m")
+                tool += 2;
+            if ((tool == from ? name : fields[tool].text()) == "black") {
+                out_.writes.complete = false;
+                for (size_t i = tool + 1; i < fields.size(); ++i) {
+                    const auto arg = fields[i].text();
+                    if (arg == "--check" || arg == "--diff" || arg == "--help" || arg == "--version") return;
+                }
+                for (size_t i = tool + 1; i < fields.size(); ++i) {
+                    if (isOption(fields[i]) || fields[i].text() == "-" || fields[i].unknown) continue;
+                    for (const auto& base : st.folders)
+                        invocations_->push_back({"black", joined(base, fields[i].text()), base});
+                }
+                return;
+            }
+        }
         // Programs whose every change is a file they name, with the options that keep it so.
         static const std::map<std::string, std::string> letters = {
             {"rm", "rRfivdI"}, {"unlink", ""}, {"rmdir", "pv"}, {"mv", "finuv"},    {"cp", "rRafinupvPdL"},
@@ -1514,10 +1535,9 @@ private:
             st.folderUnknown = true;
             return;
         }
-        if (!ws_) return;
         // The folder an attached file sits in: the shell may stand there, and every
         // word is still judged as a file of its own, so nothing else there is opened.
-        if (!operands[0].wildcard) {
+        if (ws_ && !operands[0].wildcard) {
             const std::vector<std::string> from = isAbsolute(target) ? std::vector<std::string>{""} : st.folders;
             std::vector<std::string> beside;
             for (const auto& base : from) {
@@ -1552,11 +1572,19 @@ private:
                 found.push_back(target);
             }
             for (const auto& f : found) {
-                const Workspace::Place where = ws_->locate(f, base);
+                // Undo also resolves later writes from the new directory when
+                // the caller has no workspace restrictions to enforce.
+                std::string folder;
+                if (ws_) {
+                    const auto where = ws_->locate(f, base);
+                    if (!where.allowed) continue;
+                    folder = where.real;
+                } else {
+                    folder = joined(base, f);
+                }
                 std::error_code ec;
-                if (!where.allowed) continue;
-                if (!fs::is_directory(fs::u8path(where.real), ec)) allThere = false;
-                next = merged(std::move(next), {where.real});
+                if (!fs::is_directory(fs::u8path(folder), ec)) allThere = false;
+                next = merged(std::move(next), {folder});
             }
         }
         if (next.size() > kMaxFolders) st.folderUnknown = true;
@@ -1732,7 +1760,14 @@ private:
                 }
                 opaque("it runs the program file " + named(name) + ", which GAIA can't inspect" +
                        std::string(certutilHash ? "; for hashing a file, sha256sum (in Git Bash) is the checked equivalent GAIA allows" : ""));
-                noteScript("file", first, st);
+                // An absolute interpreter path stays opaque to the policy
+                // check. The recorder still needs the script and its cwd.
+                if (!ws_ && invocations_ && interpreterLanguage(baseName) == "python") {
+                    noteWrites(baseName, fields, from, st);
+                    interpreter(fields, from, st, call, baseName, "python");
+                } else {
+                    noteScript("file", first, st);
+                }
                 looseOperands(fields, from + 1, st);
                 return;
             }
@@ -2069,7 +2104,11 @@ private:
 
     void noteScript(const std::string& language, const Field& file, const State& st) {
         if (file.unknown || file.wildcard) return;
-        for (const auto& base : st.folders) out_.scripts.emplace_back(language, joined(base, file.text()));
+        for (const auto& base : st.folders) {
+            const auto path = joined(base, file.text());
+            out_.scripts.emplace_back(language, path);
+            if (invocations_) invocations_->push_back({language, path, base});
+        }
     }
 
     void nested(const std::string& text, State& st, bool sameShell) {
@@ -3047,6 +3086,7 @@ private:
     const Workspace* ws_;
     const std::map<std::string, std::string>& env_;
     ShellJudgement& out_;
+    std::vector<ShellScriptInvocation>* invocations_;
     int depth_ = 0;
     int nesting_ = 0;
     int commands_ = 0;
@@ -3089,6 +3129,13 @@ public:
 
 ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                  const std::map<std::string, std::string>& env, const Workspace* ws) {
+    return judgeShellCommandWithScripts(command, cwd, env, ws, nullptr);
+}
+
+ShellJudgement judgeShellCommandWithScripts(
+    const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
+    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations) {
+    if (invocations) invocations->clear();
     ShellJudgement out;
     // Shells differ on a carriage return: a blank, a letter or nothing.
     if (command.find('\r') != std::string::npos) out.uncertain = out.unlisted = true;
@@ -3118,7 +3165,7 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         if (steers(name)) out.opaque = "an earlier command changed " + named(name) + ", which decides what later commands do";
         (void)value;
     }
-    Judge judge(ws, env, out);
+    Judge judge(ws, env, out, invocations);
 #ifdef _WIN32
     judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
 #else
