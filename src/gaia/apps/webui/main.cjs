@@ -948,6 +948,8 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
       preload: path.join(__dirname, "preload.cjs"), // C2 fix: expose IPC via contextBridge
     },
   });
@@ -1194,6 +1196,7 @@ function initializeServices() {
     isPackaged: app.isPackaged,
     userDataDir: app.getPath("userData"),
     savePathFor: saveFolderFor,
+    locale: app.getLocale(),
     // GAIA's backend, the bridge and GAIA's other local services: no pane page may reach any.
     blockedPorts: appPorts,
     devServers,

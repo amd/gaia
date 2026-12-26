@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -249,6 +250,7 @@ class World:
         self,
         port: Optional[int] = None,
         models: Optional[List[str]] = None,
+        lemonade_version: str | None = None,
         **fake_env: str,
     ) -> int:
         """Start the fake and record it the way GAIA's embedded Lemonade does.
@@ -271,6 +273,8 @@ class World:
         ]
         for model in models if models is not None else [SAVED_MODEL, LAST_MODEL]:
             argv += ["--model", model]
+        if lemonade_version is not None:
+            argv += ["--lemonade-version", lemonade_version]
         log = (self.logs / "fake.log").open("ab")
         self.fake = subprocess.Popen(
             argv, env=self.env(**fake_env), cwd=self.root, stdout=log, stderr=log
@@ -495,6 +499,35 @@ class World:
             for pid in pids:
                 _kill_pid(pid)
         self.stop_model_server()
+
+
+@contextmanager
+def packaged_world(
+    root: Path,
+    harness: str,
+    *,
+    model: str = SAVED_MODEL,
+    models: list[str] | None = None,
+    lemonade_version: str | None = None,
+    **fake_env: str,
+) -> Iterator[World]:
+    """A fresh install for one case, without another case's skills or loaded models."""
+    if harness == "gaiacpp" and gaiacpp_binary() is None:
+        raise FileNotFoundError("Set GAIA_TEST_GAIACPP to the packaged executable.")
+    world = World(root / harness, source_agent=harness == "gaiapy")
+    world.harness = harness
+    try:
+        world.configure(default_model=model, flagship_agent=harness)
+        world.mark_agent_installed()
+        world.start_model_server(
+            models=models, lemonade_version=lemonade_version, **fake_env
+        )
+        yield world
+    except Exception:
+        print(world.describe())
+        raise
+    finally:
+        world.stop()
 
 
 def _ok(url: str) -> bool:
