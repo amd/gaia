@@ -206,7 +206,7 @@ describe("AgentCursor", () => {
       globalThis: {},
       setTimeout: (fn) => timers.push(fn),
       clearTimeout: () => {},
-      window: { innerWidth: 1024, innerHeight: 768 },
+      window: { innerWidth: 1024, innerHeight: 768, addEventListener: () => {}, removeEventListener: () => {} },
       document: {
         createElement: (tag) => (tag === "gaia-agent-cursor" ? host : refuseHtml(makeEl(tag))),
         createElementNS: (_ns, tag) => refuseHtml(makeEl(tag)),
@@ -361,7 +361,7 @@ describe("AgentCursor", () => {
     const sandbox = {
       globalThis: {},
       CSSStyleSheet: FakeCSSStyleSheet,
-      window: { innerWidth: 1024, innerHeight: 768 },
+      window: { innerWidth: 1024, innerHeight: 768, addEventListener: () => {}, removeEventListener: () => {} },
       document: {
         createElement: (tag) => (tag === "gaia-agent-cursor" ? host : makeEl(tag)),
         createElementNS: (_ns, tag) => makeEl(tag),
@@ -413,7 +413,7 @@ describe("AgentCursor", () => {
 });
 
 describe("PaneHost cursor lifecycle", () => {
-  function makeHost({ cdpOverride } = {}) {
+  function makeHost({ cdpOverride, locale } = {}) {
     const ses = new EventEmitter();
     ses.cookies = { get: jest.fn(() => Promise.resolve([])) };
     const cdps = [];
@@ -428,6 +428,7 @@ describe("PaneHost cursor lifecycle", () => {
       onToggleRequest: jest.fn(),
       onShowRequest: jest.fn(),
       openExternal: jest.fn(),
+      locale,
       createCdp: (wcArg) => {
         const cdp = cdpOverride ? cdpOverride(wcArg) : fakeCdp();
         cdps.push(cdp);
@@ -608,6 +609,25 @@ describe("PaneHost cursor lifecycle", () => {
     expect(statusEvals).toHaveLength(1);
     expect(statusEvals[0]).toContain('"label":"Thinking..."');
     expect(statusEvals[0]).toContain('"eyes":"think"');
+  });
+
+  test.each([
+    ["de-DE", "Denkt nach...", "Liest die Seite..."],
+    ["es-419", "Pensando...", "Leyendo la página..."],
+    ["pt-BR", "Pensando...", "Lendo a página..."],
+    ["ar", "جارٍ التفكير...", "جارٍ قراءة الصفحة..."],
+    ["en-US", "Thinking...", "Observing page..."],
+    ["fr-FR", "Thinking...", "Observing page..."],
+  ])("the cursor's own labels follow the OS language: %s", async (locale, thinking, observing) => {
+    const { host, tab, wc, cursor } = makeHost({ locale });
+    const setStatus = jest.spyOn(cursor, "setStatus").mockResolvedValue(undefined);
+    jest.spyOn(host, "settle").mockResolvedValue(undefined);
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(setStatus.mock.calls.map(([label]) => label)).toEqual([thinking]);
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ ok: true });
+    await host.agentEvaluate("chat-1", tab.state.id, "() => ({ ok: true })", null, "main", APP);
+    expect(setStatus.mock.calls.map(([label]) => label)).toEqual([thinking, observing, thinking]);
+    host.dispose();
   });
 
   test("agentEvaluate with label transitions cursor to Thinking and lingers for ACT_LINGER_MS", async () => {

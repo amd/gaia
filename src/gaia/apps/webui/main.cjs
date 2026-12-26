@@ -1203,6 +1203,7 @@ function initializeServices() {
     isPackaged: app.isPackaged,
     userDataDir: app.getPath("userData"),
     savePathFor: saveFolderFor,
+    locale: app.getLocale(),
     // GAIA's backend, the bridge and GAIA's other local services: no pane page may reach any.
     blockedPorts: appPorts,
     devServers,
