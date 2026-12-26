@@ -561,7 +561,6 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnFirstReplyOnlyAndSwitchesSampling) {
 
     AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen3.5-2B-GGUF");
     cfg.cardSampling = true;
-    cfg.featureTier = "full";  // keep replyTokenLimit > 4096 so the first-reply cap is observable
     cfg.maxTokens = 8192;
     cfg.contextSize = 65536;
     ToolAgent agent(cfg);
@@ -585,7 +584,7 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnFirstReplyOnlyAndSwitchesSampling) {
     EXPECT_EQ(turn1Step2["chat_template_kwargs"], (json{{"enable_thinking", false}}));
     EXPECT_DOUBLE_EQ(turn1Step2["temperature"].get<double>(), 0.7);
     EXPECT_DOUBLE_EQ(turn1Step2["top_p"].get<double>(), 0.8);
-    EXPECT_EQ(turn1Step2["max_tokens"], 8192);
+    EXPECT_EQ(turn1Step2["max_tokens"], 4096) << "a small model's reply cap";
 
     EXPECT_EQ(turn2Step1["chat_template_kwargs"], (json{{"enable_thinking", true}}));
     EXPECT_EQ(turn2Step2["chat_template_kwargs"], (json{{"enable_thinking", false}}));
@@ -1023,8 +1022,7 @@ TEST(NativeToolCallsTest, ToolCallingModelDropsTheResponseFormatTemplate) {
     bench::MockLlmServer mock;
     mock.pushResponse(kPlainAnswer);
 
-    AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
-    cfg.featureTier = "full";  // a compact model also drops the prose tool list
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen3-8B-GGUF");  // a small model also drops the prose tool list
     ToolAgent agent(cfg);
     agent.initForTest();
     agent.processQuery("hello", 1);
@@ -2633,7 +2631,6 @@ TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {
     mock.pushResponse(kPlainAnswer);
 
     AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
-    cfg.featureTier = "compact";
     ToolAgent agent(cfg);
     agent.initForTest();
     agent.processQuery("hello", 1);
@@ -2648,7 +2645,6 @@ TEST(NativeToolCallsTest, ACompactModelOnThePromptJsonPathKeepsTheToolList) {
     mock.pushResponse(kPlainAnswer);
 
     AgentConfig cfg = makeCfg(mock.baseUrl(), kToolCallingModel);
-    cfg.featureTier = "compact";
     cfg.nativeToolCalls = NativeToolCalls::Never;
     ToolAgent agent(cfg);
     agent.initForTest();

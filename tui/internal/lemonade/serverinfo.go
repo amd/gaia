@@ -16,12 +16,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/filelock"
 )
 
-// DefaultChatModel is DEFAULT_MODEL_NAME in gaia.llm.lemonade_client, pinned
-// by tests/unit/test_default_model_drift.py.
-const DefaultChatModel = "Gemma-4-E4B-it-GGUF"
+// DefaultChatModel is DEFAULT_MODEL_NAME in gaia.llm.lemonade_client.
+const DefaultChatModel = catalog.DefaultChatModel
 
 // llamacppBackends are the backends Lemonade's /load accepts, the same list as
 // gaia.llm.model_server_info.LLAMACPP_BACKENDS.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import * as api from '../services/api';
 import { ref } from '../i18n/registry';
 import { useT, type Translate } from '../i18n/useT';
@@ -11,18 +12,54 @@ import { syncModelAfterSettingChange, useModelStore } from '../stores/modelStore
 import { harnessSaveErrorText } from '../utils/harnessErrors';
 import { isNetworkError, requestErrorText } from '../utils/requestErrors';
 import { log } from '../utils/logger';
-import type { HarnessView } from '../types';
+import type { HarnessPartId, HarnessView } from '../types';
 import './HarnessNotice.css';
 
-/** The parts the agent in use would run under Full but doesn't now. */
+/** The parts Full would add for the agent in use. */
 function offText(view: HarnessView, t: Translate): string | null {
     const off = view.part_ids.filter((part) => part !== 'full_model_server'
         && !view.parts[part]
         && (view.applies_to[part]?.includes(view.harness) ?? false));
     if (off.length === 0) return null;
-    return t.compose((say) => say('harnessNotice.off', {
-        parts: off.map((part) => say(`features.part.${part}.name`)).join(say('mem.listSeparator')),
+    return partsText('harnessNotice.off', off, t);
+}
+
+function partsText(key: 'harnessNotice.off' | 'harnessNotice.on', parts: HarnessPartId[], t: Translate): string {
+    return t.compose((say) => say(key, {
+        parts: parts.map((part) => say(`features.part.${part}.name`)).join(say('mem.listSeparator')),
     }));
+}
+
+/** One line after a chat model switch that changed what Automatic runs: which size now, and what went on or off. */
+export function FeaturesChangedNotice() {
+    const t = useT();
+    const openSettings = useChatStore((s) => s.openSettings);
+    const active = useModelStore((s) => s.active);
+    const changed = useModelStore((s) => s.featuresChanged);
+    const dismiss = useModelStore((s) => s.dismissFeaturesChanged);
+    if (!changed) return null;
+    const told = (parts: HarnessPartId[]) => parts.filter((part) => part !== 'full_model_server');
+    const on = told(changed.turned_on);
+    const off = told(changed.turned_off);
+    if (!on.length && !off.length) return null;
+    return (
+        <div className="app-notice harness-notice" role="status">
+            <span className="harness-notice-text">
+                <span className="harness-notice-title">
+                    {t('harnessNotice.changed', { model: active?.display_name ?? active?.model ?? '', mode: ref(`features.mode.${changed.mode}.name`) })}
+                </span>
+                <span className="harness-notice-off">
+                    {[on.length && partsText('harnessNotice.on', on, t), off.length && partsText('harnessNotice.off', off, t)].filter(Boolean).join(' ')}
+                </span>
+            </span>
+            <button type="button" className="link-btn harness-notice-settings" onClick={() => openSettings('features')}>
+                {t('settings.section.features')}
+            </button>
+            <button type="button" className="app-notice-close" onClick={dismiss} aria-label={t('banner.dismiss')}>
+                <X size={14} aria-hidden="true" />
+            </button>
+        </div>
+    );
 }
 
 /**
@@ -129,7 +166,7 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
     return (
         <div className="app-notice harness-notice" role="status" data-mode={view.mode}>
             <span className="harness-notice-text">
-                <span className="harness-notice-title">{t('harnessNotice.title', { mode })}</span>
+                <span className="harness-notice-title">{view.auto_reason === 'model' ? t('features.auto.why.model', { mode, model: view.chat_model ?? '' }) : t('harnessNotice.title', { mode })}</span>
                 {off && <span className="harness-notice-off">{off}</span>}
                 {error && <span className="harness-notice-error" role="alert">{error}</span>}
             </span>

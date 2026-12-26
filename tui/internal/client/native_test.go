@@ -171,7 +171,7 @@ func TestTheNativeAgentStartsOnGAIAsLocalModel(t *testing.T) {
 		config string
 		want   []string
 	}{
-		{`{"harness_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--stdio", "--model", "Qwen3.5-2B-GGUF"}},
+		{`{"harness_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--stdio", "--model", "Qwen3.5-2B-GGUF", "--all-features"}},
 		{`{"default_model":"claude-sonnet-4-6"}`, []string{"--stdio"}},
 	} {
 		path := filepath.Join(t.TempDir(), "config.json")
@@ -364,9 +364,9 @@ func TestTheNativeAgentGetsTheFlagsForTheSavedFeatures(t *testing.T) {
 		config string
 		want   []string
 	}{
-		{`{"harness_mode":"light"}`, []string{"--stdio", "--model", "m", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}},
-		{`{"harness_mode":"full","harness_parts":{"web":false}}`, []string{"--stdio", "--model", "m", "--no-web"}},
-		{`{"harness_mode":"full","harness_parts":{"full_model_server":false}}`, []string{"--stdio", "--model", "m", "--no-full-model-server"}},
+		{`{"harness_mode":"light"}`, []string{"--stdio", "--model", "m", "--all-features", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--max-helpers", "0", "--no-full-model-server"}},
+		{`{"harness_mode":"full","harness_parts":{"web":false}}`, []string{"--stdio", "--model", "m", "--all-features", "--no-web"}},
+		{`{"harness_mode":"full","harness_parts":{"full_model_server":false}}`, []string{"--stdio", "--model", "m", "--all-features", "--no-full-model-server"}},
 		{`{}`, []string{"--stdio", "--model", "m"}},
 	} {
 		t.Setenv(catalog.HarnessRAMEnv, "64")
@@ -420,7 +420,7 @@ func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
 	}
 	defer c.Close()
 	args := c.(*SubprocessClient).args
-	want := []string{"--stdio", "--model", "fireworks.glm", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}
+	want := []string{"--stdio", "--model", "fireworks.glm", "--all-features", "--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--max-helpers", "0", "--no-full-model-server"}
 	if !reflect.DeepEqual(args, want) {
 		t.Errorf("argv = %v, want %v", args, want)
 	}
@@ -432,27 +432,29 @@ func TestTheNativeAgentOnACloudModelGetsNoWindowCap(t *testing.T) {
 }
 
 // With no saved mode the flags follow this PC: a 16 GB one, or one of up to
-// 32 GB whose chat model is the 2B, runs Light, and never on a cloud chat model.
+// 32 GB whose chat model is the 2B, runs Light, and a cloud chat model runs Full.
 // The user's own overrides go on top.
 func TestTheNativeAgentGetsTheFlagsAutomaticPicks(t *testing.T) {
-	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--max-helpers", "0", "--no-full-model-server"}
+	// Gemma, the default: gaiacpp leaves pictures and helpers out for it by itself.
+	light := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-full-model-server"}
+	unlisted := []string{"--no-memory", "--no-documents", "--no-vision", "--no-skills", "--no-pictures", "--max-helpers", "0", "--no-full-model-server"}
 	for _, tc := range []struct {
 		ram, config string
 		want        []string
 	}{
 		{"16", `{}`, light},
 		{"15.9", `{"harness_mode":null}`, light},
-		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, light},
+		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, []string{"--no-documents", "--no-vision", "--no-full-model-server"}},
 		{"32.1", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
 		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, nil},
-		{"16", `{"run_mode":"cloud"}`, []string{"--max-helpers", "0", "--no-full-model-server"}},
-		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, []string{"--max-helpers", "0", "--no-full-model-server"}},
-		{"16", `{"last_model":"hybrid"}`, light},
+		{"16", `{"run_mode":"cloud"}`, nil},
+		{"16", `{"last_model":"fireworks.glm-5","default_model":"Qwen3.5-2B-GGUF"}`, nil},
+		{"16", `{"last_model":"hybrid"}`, unlisted},
 		{"64", `{"run_mode":"cloud"}`, nil},
-		{"16", `{"harness_parts":{"memory":true}}`, light[1:]},
-		{"32", `{}`, []string{"--max-helpers", "0", "--no-full-model-server"}},
+		{"16", `{"harness_parts":{"memory":true}}`, append([]string{"--all-features"}, unlisted[1:]...)},
+		{"32", `{}`, []string{"--no-full-model-server"}},
 		{"64", `{}`, nil},
-		{"16", `{"harness_mode":"full"}`, nil},
+		{"16", `{"harness_mode":"full"}`, []string{"--all-features"}},
 	} {
 		path := filepath.Join(t.TempDir(), "config.json")
 		if err := os.WriteFile(path, []byte(tc.config), 0o600); err != nil {

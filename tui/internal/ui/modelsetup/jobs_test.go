@@ -38,7 +38,7 @@ func bigPC() setupapi.Plan {
 	for i := range p.Catalog {
 		e := &p.Catalog[i]
 		e.Source = f.Str("huggingface.co/x/" + e.Name)
-		e.FeatureTier = "full"
+		e.CreatesImages = true
 		switch e.ID {
 		case qwen, gemma:
 			e.ReadsImages = true
@@ -46,7 +46,7 @@ func bigPC() setupapi.Plan {
 			e.ChatChoice = false
 		}
 		if e.ID == gemma {
-			e.FeatureTier = setupapi.TierCompact
+			e.CreatesImages = false
 		}
 	}
 	p = labelled(p)

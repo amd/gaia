@@ -2,23 +2,32 @@
 # SPDX-License-Identifier: MIT
 """Shared fixtures for the flagship agent's hub-package tests.
 
-These tests cover the flagship's whole tool surface, so they run it on the full
-tier. The default model is Gemma, whose compact tier withholds some tools; that
-feature tier has its own tests in ``tests/unit/agents/test_model_features.py``.
+These tests cover the flagship's whole tool surface, so they run it with no
+model limits. The default model is Gemma, which isn't offered some tools; those
+limits have their own tests in ``tests/unit/agents/test_offered_tools.py``.
 """
 
 import pytest
 
-from gaia.agents.base.model_features import TIER_ENV
+from gaia import harness_modes
 
 
 # Module scope: module-scoped fixtures here build agents before any
 # function-scoped fixture would run, and autouse ones go first within a scope.
 @pytest.fixture(autouse=True, scope="module")
-def _full_feature_tier():
+def _no_model_limits():
     with pytest.MonkeyPatch.context() as mp:
-        mp.setenv(TIER_ENV, "full")
+        mp.setattr(harness_modes, "AUTO_ROWS", ())
+        mp.setattr(harness_modes, "MODELS", {})
         yield
+
+
+@pytest.fixture
+def shipped_model_limits(monkeypatch):
+    """What each model gets, as shipped, on a PC with room for all of it."""
+    monkeypatch.setenv(harness_modes.RAM_ENV, "64")
+    monkeypatch.setattr(harness_modes, "AUTO_ROWS", harness_modes.shipped_auto_rows())
+    monkeypatch.setattr(harness_modes, "MODELS", harness_modes.shipped_models())
 
 
 @pytest.fixture(autouse=True)

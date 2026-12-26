@@ -208,11 +208,18 @@ def reads_images(model_id: str) -> bool:
     return any(ids_match(model_id, m) for m in VISION_CHAT_MODELS)
 
 
-def feature_tier(model_id: str) -> str:
-    from gaia.llm.lemonade_client import find_model_requirement
+def creates_images(model_id: str) -> bool:
+    """Whether automatic features include creating pictures on *model_id*."""
+    from gaia import harness_modes
 
-    requirement = find_model_requirement(model_id)
-    return requirement.feature_tier if requirement else "full"
+    return "pictures" not in harness_modes.auto_parts_off(model_id)
+
+
+def reads_mail(model_id: str) -> bool:
+    """Whether automatic features include email on *model_id*."""
+    from gaia import harness_modes
+
+    return "email" not in harness_modes.auto_parts_off(model_id)
 
 
 def purpose(roles: Iterable[str]) -> str:

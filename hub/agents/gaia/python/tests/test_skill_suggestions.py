@@ -19,7 +19,7 @@ from gaiapy.agent import GaiaAgent, GaiaAgentConfig, _apply_fast_mode
 
 from gaia.agents.base import skill_budget
 from gaia.agents.base.agent import Agent
-from gaia.agents.base.model_features import COMPACT
+from gaia.agents.base.offered_tools import ModelFeatures
 from gaia.agents.base.skill_budget import SKILL_BUDGET_CEILING, skill_body_budget
 from gaia.agents.base.skill_suggester import (
     DEFAULT_AUTOLOAD_MARGIN,
@@ -192,7 +192,7 @@ def test_a_typed_skill_is_never_suggested_back(monkeypatch):
 def test_skills_the_model_cannot_load_are_never_suggested(monkeypatch):
     # Same pool as the catalogue: a compact model is not offered the mail tools.
     agent = _wired(monkeypatch, [])
-    agent.model_features = COMPACT
+    agent.model_features = ModelFeatures(frozenset({"email"}), small=True)
     agent._select_skill_suggestions_for_turn("check my inbox")
     _, installed, _, _ = agent.skill_suggester.calls[0]
     assert installed == {"coding", "summarize"}

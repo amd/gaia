@@ -1154,10 +1154,10 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             .catch((err: unknown) => console.warn('[SetupScreen] could not read the agent in use for the Ready summary', err));
         return () => { live = false; };
     }, [stage]);
-    // Only jobs that work here: a first run has nothing to check in on, a compact
+    // Only jobs that work here: a first run has nothing to check in on, a small
     // model gets no mail tools, and Fast and light can't read mail.
     const noMail = (readyAgent ?? savedAgent) === 'gaiacpp'
-        || (!cloud && finalPlan?.catalog?.find((e) => e.id === answering)?.feature_tier === 'compact');
+        || (!cloud && finalPlan?.catalog?.find((e) => e.id === answering)?.reads_mail === false);
     const readyTasks = firstTasks.filter((c) => (again || c.skill !== 'check-in') && !(noMail && c.skill === 'inbox-triage'));
     const cppProgram = agents?.programs.find((p) => p.id === 'gaiacpp');
     const agentShown = agentPick?.id ?? agents?.current;

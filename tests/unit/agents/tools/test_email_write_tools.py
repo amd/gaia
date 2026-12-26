@@ -24,7 +24,7 @@ import pytest
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.call_risk import EXACT_TEXT_ARG, NEEDS_PERSON_ARG
 from gaia.agents.base.console import AgentConsole, format_confirmation_args
-from gaia.agents.base.model_features import COMPACT, FULL, withheld_tools
+from gaia.agents.base.offered_tools import FULL, features_for_model, withheld_tools
 from gaia.agents.base.offline import ONLINE_SERVICE_TOOLS
 from gaia.agents.base.tool_grants import grant_scope
 from gaia.agents.base.tools import _TOOL_REGISTRY
@@ -1112,7 +1112,7 @@ def test_comma_inside_a_quoted_name_stays_one_recipient():
 
 def test_compact_models_get_no_write_tools():
     named = {_ns(t) for t in SKILL_TOOLS}
-    assert named <= withheld_tools(COMPACT)
+    assert named <= withheld_tools(features_for_model("Gemma-4-E4B-it-GGUF"))
     assert not named & withheld_tools(FULL)
 
 
@@ -1121,7 +1121,7 @@ def test_a_compact_model_cannot_load_the_skill(mailbox, agent_for):
 
     agent = agent_for(_Asked(), _Gmail())
     assert agent.unload_skill("send-email")
-    agent.model_features = COMPACT
+    agent.model_features = features_for_model("Gemma-4-E4B-it-GGUF")
     with pytest.raises(SkillUnavailableError, match="larger model"):
         agent._load_send_email()
     assert not any(n.startswith("send-email/") for n in agent._tools_registry)

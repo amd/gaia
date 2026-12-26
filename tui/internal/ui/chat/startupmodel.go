@@ -4,12 +4,14 @@
 package chat
 
 import (
+	"reflect"
 	"strings"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/amd/gaia/tui/internal/lemonade"
+	"github.com/amd/gaia/tui/internal/ui/preflight"
 	"github.com/amd/gaia/tui/internal/ui/providers"
 )
 
@@ -211,11 +213,23 @@ func (m *ChatModel) rememberModel(choice savedChoice) {
 	if m.saveModel == nil || choice.model == "" {
 		return
 	}
+	before, _, readErr := preflight.ReadHarnessSetup()
 	if err := m.saveModel(choice.provider, choice.model); err != nil {
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
 			Content: "This model will not be remembered for the next launch: " + err.Error(),
 		})
+		return
+	}
+	after, _, err := preflight.ReadHarnessSetup()
+	if readErr != nil || err != nil {
+		return // /features and the launch gate report settings that can't be read
+	}
+	if line := featuresMoved(before, after, m.featureHarness()); line != "" {
+		m.messages = append(m.messages, Message{Role: RoleStatus, Content: line})
+	}
+	if !reflect.DeepEqual(before.LaunchParts(), after.LaunchParts()) {
+		m.featuresRestart = m.agentProgramHost
 	}
 }
 

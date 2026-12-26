@@ -102,6 +102,16 @@
         ],
         "title": "Downloaded"
       },
+      "features_changed": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/FeaturesChanged"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "inference_description": {
         "anyOf": [
           {
@@ -5510,6 +5520,49 @@
     "title": "FailedRedemption",
     "type": "object"
   },
+  "FeaturesChanged": {
+    "additionalProperties": true,
+    "description": "What automatic features changed when the chat model was switched.",
+    "properties": {
+      "mode": {
+        "title": "Mode",
+        "type": "string"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reason"
+      },
+      "turned_off": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Turned Off",
+        "type": "array"
+      },
+      "turned_on": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Turned On",
+        "type": "array"
+      }
+    },
+    "required": [
+      "mode",
+      "reason",
+      "turned_on",
+      "turned_off"
+    ],
+    "title": "FeaturesChanged",
+    "type": "object"
+  },
   "FeaturesUpdate": {
     "properties": {
       "mode": {
@@ -7231,6 +7284,10 @@
         "title": "Models",
         "type": "array"
       },
+      "pictures_turned_off": {
+        "title": "Pictures Turned Off",
+        "type": "boolean"
+      },
       "size": {
         "anyOf": [
           {
@@ -7261,7 +7318,8 @@
       "models",
       "model_available",
       "chat_model",
-      "chat_model_creates_images"
+      "chat_model_creates_images",
+      "pictures_turned_off"
     ],
     "title": "ImageSettings",
     "type": "object"
@@ -12191,6 +12249,16 @@
         ],
         "title": "Display Name"
       },
+      "features_changed": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/FeaturesChanged"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
       "inference_description": {
         "anyOf": [
           {
@@ -14891,21 +14959,6 @@
         "title": "Dynamic Tools Locked",
         "type": "boolean"
       },
-      "feature_tier": {
-        "default": "",
-        "enum": [
-          "",
-          "full",
-          "compact"
-        ],
-        "title": "Feature Tier",
-        "type": "string"
-      },
-      "feature_tier_locked": {
-        "default": false,
-        "title": "Feature Tier Locked",
-        "type": "boolean"
-      },
       "flagship_agent": {
         "default": "gaiacpp",
         "title": "Flagship Agent",
@@ -15043,23 +15096,6 @@
         "description": "Dynamic tool loading: send the tool list in short form and full docs only as needed, to cut first-turn TTFT without breaking the prompt cache. Applies to new chats. GAIA_DYNAMIC_TOOLS overrides this at runtime when set. Omit the field to leave the persisted value unchanged.",
         "title": "Dynamic Tools"
       },
-      "feature_tier": {
-        "anyOf": [
-          {
-            "enum": [
-              "",
-              "full",
-              "compact"
-            ],
-            "type": "string"
-          },
-          {
-            "type": "null"
-          }
-        ],
-        "description": "Force one feature tier for every chat model: full (every tool) or compact (the small-model set). An empty string follows the model again. A developer setting: small models have not passed the evals for the tools full adds. Applies from the next message. GAIA_FEATURE_TIER overrides the saved value. Omit to leave it unchanged.",
-        "title": "Feature Tier"
-      },
       "flagship_agent": {
         "anyOf": [
           {
@@ -15194,6 +15230,10 @@
         "title": "Chat Choice",
         "type": "boolean"
       },
+      "creates_images": {
+        "title": "Creates Images",
+        "type": "boolean"
+      },
       "downloaded": {
         "anyOf": [
           {
@@ -15204,14 +15244,6 @@
           }
         ],
         "title": "Downloaded"
-      },
-      "feature_tier": {
-        "enum": [
-          "compact",
-          "full"
-        ],
-        "title": "Feature Tier",
-        "type": "string"
       },
       "fit_code": {
         "anyOf": [
@@ -15333,6 +15365,10 @@
         "title": "Reads Images",
         "type": "boolean"
       },
+      "reads_mail": {
+        "title": "Reads Mail",
+        "type": "boolean"
+      },
       "recipe": {
         "anyOf": [
           {
@@ -15433,7 +15469,8 @@
       "chat_choice",
       "support",
       "reads_images",
-      "feature_tier",
+      "creates_images",
+      "reads_mail",
       "source",
       "fits",
       "need_gb",
@@ -16441,6 +16478,10 @@
         "title": "Chat Choice",
         "type": "boolean"
       },
+      "creates_images": {
+        "title": "Creates Images",
+        "type": "boolean"
+      },
       "downloaded": {
         "anyOf": [
           {
@@ -16451,14 +16492,6 @@
           }
         ],
         "title": "Downloaded"
-      },
-      "feature_tier": {
-        "enum": [
-          "compact",
-          "full"
-        ],
-        "title": "Feature Tier",
-        "type": "string"
       },
       "fit_code": {
         "anyOf": [
@@ -16580,6 +16613,10 @@
         "title": "Reads Images",
         "type": "boolean"
       },
+      "reads_mail": {
+        "title": "Reads Mail",
+        "type": "boolean"
+      },
       "recipe": {
         "anyOf": [
           {
@@ -16688,7 +16725,8 @@
       "chat_choice",
       "support",
       "reads_images",
-      "feature_tier",
+      "creates_images",
+      "reads_mail",
       "source",
       "fits",
       "need_gb",

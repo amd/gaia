@@ -185,7 +185,10 @@ class SetupCatalogEntry(WireModel):
     chat_choice: bool
     support: Optional[Literal["verified", "untested"]]
     reads_images: bool
-    feature_tier: Literal["compact", "full"]
+    # Whether creating pictures is offered with it as the chat model.
+    creates_images: bool
+    # Whether email is offered with it as the chat model.
+    reads_mail: bool
     source: Optional[str]
     fits: Optional[bool]
     need_gb: Optional[_Number]

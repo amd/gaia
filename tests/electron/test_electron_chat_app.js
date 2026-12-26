@@ -1381,7 +1381,7 @@ describe('Chat App Integration', () => {
       expect(developerContent).toContain('settings.advanced.dynamicTitle');
       expect(developerContent).toContain('mcp-status-connected');
       expect(developerContent).toContain("t('settings.developer.coderTitle')");
-      expect(developerContent).toContain("t('settings.developer.tierTitle')");
+      expect(developerContent).not.toContain('tierTitle');
       expect(dialogContent).toContain("lazyPage(() => import('./DeveloperSettings')");
     });
 

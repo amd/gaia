@@ -18,12 +18,6 @@ import './DeveloperSettings.css';
 
 type DeveloperMode = Pick<Settings,
     'developer_mode' | 'developer_mode_locked' | 'developer_mode_blocked_by' | 'developer_mode_chat_model'>;
-const TIERS: { value: Settings['feature_tier']; label: MessageKey }[] = [
-    { value: '', label: 'settings.developer.tierAuto' },
-    { value: 'full', label: 'settings.developer.tierFull' },
-    { value: 'compact', label: 'settings.developer.tierCompact' },
-];
-
 const CODERS: { value: Settings['developer_coder']; label: MessageKey }[] = [
     { value: 'gaia', label: 'settings.developer.coderGaia' },
     { value: 'claude-code', label: 'settings.developer.coderClaudeCode' },
@@ -46,10 +40,6 @@ export function DeveloperSettings() {
     const [savingCoder, setSavingCoder] = useState(false);
     const [coderError, setCoderError] = useState<string | null>(null);
 
-    const [tier, setTier] = useState<Pick<Settings, 'feature_tier' | 'feature_tier_locked'> | null>(null);
-    const [savingTier, setSavingTier] = useState(false);
-    const [tierError, setTierError] = useState<string | null>(null);
-
     const [dynamicTools, setDynamicTools] = useState(false);
     const [dynamicToolsLocked, setDynamicToolsLocked] = useState(false);
     const [savingDynamicTools, setSavingDynamicTools] = useState(false);
@@ -70,7 +60,6 @@ export function DeveloperSettings() {
             developer_coder_claude_code_installed: s.developer_coder_claude_code_installed,
         });
         setSavedError(s.developer_settings_error);
-        setTier({ feature_tier: s.feature_tier, feature_tier_locked: s.feature_tier_locked });
         setDynamicTools(s.dynamic_tools);
         setDynamicToolsLocked(s.dynamic_tools_locked);
     }, []);
@@ -121,23 +110,6 @@ export function DeveloperSettings() {
             setSavingCoder(false);
         }
     }, [adopt, coder, savingCoder]);
-
-    const saveTier = useCallback(async (next: Settings['feature_tier']) => {
-        if (!tier || tier.feature_tier_locked || savingTier || tier.feature_tier === next) return;
-        setTier({ ...tier, feature_tier: next });
-        setSavingTier(true);
-        setTierError(null);
-        try {
-            log.system.info('Saving feature_tier setting', { feature_tier: next });
-            adopt(await api.updateSettings({ feature_tier: next }));
-        } catch (err) {
-            log.system.error('Failed to save feature_tier', err);
-            setTier(tier);
-            setTierError(err instanceof Error ? err.message : String(err));
-        } finally {
-            setSavingTier(false);
-        }
-    }, [adopt, tier, savingTier]);
 
     const toggleDynamicTools = useCallback(async () => {
         if (dynamicToolsLocked || savingDynamicTools) return;
@@ -280,39 +252,6 @@ export function DeveloperSettings() {
                         </div>
                     )}
                     {coderError && <SaveError message={coderError} />}
-                </section>
-            )}
-
-            {tier && (
-                <section className="settings-card" aria-labelledby="developer-tier-label">
-                    <div className="settings-field">
-                        <strong id="developer-tier-label">{t('settings.developer.tierTitle')}</strong>
-                        <RadioGroup className="segmented" aria-labelledby="developer-tier-label" aria-describedby="developer-tier-hint">
-                            {TIERS.map((c) => (
-                                <button
-                                    key={c.value || 'auto'}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={tier.feature_tier === c.value}
-                                    className={tier.feature_tier === c.value ? 'is-active' : ''}
-                                    disabled={tier.feature_tier_locked || (!on && c.value !== '')}
-                                    onClick={() => void saveTier(c.value)}
-                                >
-                                    {t(c.label)}
-                                </button>
-                            ))}
-                        </RadioGroup>
-                        <span className="settings-hint" id="developer-tier-hint">
-                            {t(on ? 'settings.developer.tierHint' : 'settings.developer.tierNeedsMode')}
-                        </span>
-                    </div>
-                    {on && tier.feature_tier === 'full' && (
-                        <p className="model-status-hint developer-mode-state" role="status">
-                            <AlertCircle size={13} aria-hidden="true" /> {t('settings.developer.tierFullWarning')}
-                        </p>
-                    )}
-                    {tier.feature_tier_locked && <p className="model-status-hint">{t('settings.developer.tierLocked')}</p>}
-                    {tierError && <SaveError message={tierError} />}
                 </section>
             )}
 

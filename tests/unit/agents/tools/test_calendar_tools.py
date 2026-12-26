@@ -25,7 +25,7 @@ import pytest
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RISK_NOTE_ARG
 from gaia.agents.base.console import AgentConsole, format_confirmation_args
-from gaia.agents.base.model_features import COMPACT, FEATURE_TOOLS, FULL, withheld_tools
+from gaia.agents.base.offered_tools import FULL, features_for_model, withheld_tools
 from gaia.agents.base.offline import ONLINE_SERVICE_TOOLS, offline_refusal
 from gaia.agents.base.person_approval import (
     BLANK_LOOKING,
@@ -1262,8 +1262,7 @@ class TestGating:
 
     def test_compact_withholds_and_full_keeps(self):
         named = {_ns(t) for t in ALL_TOOLS}
-        assert FEATURE_TOOLS["calendar"] == named
-        assert named <= withheld_tools(COMPACT)
+        assert named <= withheld_tools(features_for_model("Gemma-4-E4B-it-GGUF"))
         assert not named & withheld_tools(FULL)
 
     def test_a_compact_model_cannot_load_the_skill(self, make_agent):
@@ -1271,7 +1270,7 @@ class TestGating:
 
         agent = make_agent(_FakeGoogle())
         agent.unload_skill("calendar")
-        agent.model_features = COMPACT
+        agent.model_features = features_for_model("Gemma-4-E4B-it-GGUF")
         with pytest.raises(SkillUnavailableError, match="larger model"):
             agent.load_skill(
                 "calendar",

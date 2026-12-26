@@ -72,9 +72,9 @@ func TestFeaturesListsTheModeAndEveryPart(t *testing.T) {
 		t.Error("listing the features relaunched the agent")
 	}
 	for _, want := range []string{
-		"Features: Light (customized). Recommended: Full for this PC (64 GB of memory)\n",
+		"Features: Light (customized). Recommended: Balanced because the chat model is Gemma 4 E4B\n",
 		"Remember things across chats", "Search documents by meaning", "Look things up on the web",
-		"Create pictures, music and speech", "Helper agents", "Full-size model server (full_model_server)",
+		"Create pictures", "Create music and speech", "Email and calendar", "Helper agents", "Full-size model server (full_model_server)",
 		"0.8 GB embedder", "Not used by the Full-featured agent", "changed from Light",
 		"Image reading (image_reading)",
 		"Add documents to your library and search them by meaning. Off: no document library, and the 0.8 GB search model is never loaded.",
@@ -232,22 +232,23 @@ func TestFeaturesSaysWhyAutomaticPickedTheMode(t *testing.T) {
 		{"16", `{}`, "Features: Light, chosen automatically for this PC (16 GB of memory)"},
 		{"15.9", `{"default_model":"Gemma-4-E4B-it-GGUF"}`, "Features: Light, chosen automatically for this PC (16 GB of memory)"},
 		{"31.8", `{}`, "Features: Balanced, chosen automatically for this PC (32 GB of memory)"},
-		{"64", `{}`, "Features: Full, chosen automatically for this PC (64 GB of memory)"},
+		{"64", `{}`, "Features: Balanced, chosen automatically because the chat model is Gemma 4 E4B\n"},
+		{"64", `{"last_model":"Qwen4-35B-A3B-GGUF"}`, "Features: Full, chosen automatically for this PC (64 GB of memory)"},
 		{"32", `{"default_model":"Qwen3.5-2B-GGUF"}`, "Features: Light, chosen automatically because the chat model is Qwen3.5 2B\n"},
 		{"24", `{"default_model":"user.Qwen3.5-2B-Text-GGUF"}`, "Features: Light, chosen automatically because the chat model is Qwen3.5 2B (text only)"},
-		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, "Features: Full, chosen automatically for this PC (64 GB of memory)"},
+		{"64", `{"default_model":"Qwen3.5-2B-GGUF"}`, "Features: Light, chosen automatically because the chat model is Qwen3.5 2B\n"},
 		{"16", `{"default_model":"Qwen3.5-2B-GGUF"}`, "Features: Light, chosen automatically for this PC (16 GB of memory)"},
-		{"16", `{"run_mode":"cloud"}`, "Features: Balanced, chosen automatically because the chat model runs in the cloud\n"},
-		{"8", `{"last_model":"fireworks.glm-5"}`, "Features: Balanced, chosen automatically because the chat model runs in the cloud\n"},
-		{"24", `{"run_mode":"cloud"}`, "Features: Balanced, chosen automatically for this PC (24 GB of memory)"},
+		{"16", `{"run_mode":"cloud"}`, "Features: Full, chosen automatically because the chat model runs in the cloud\n"},
+		{"8", `{"last_model":"fireworks.glm-5"}`, "Features: Full, chosen automatically because the chat model runs in the cloud\n"},
+		{"24", `{"run_mode":"cloud"}`, "Features: Full, chosen automatically because the chat model runs in the cloud\n"},
 		{"64", `{"run_mode":"cloud"}`, "Features: Full, chosen automatically for this PC (64 GB of memory)"},
-		{"16", `{"harness_mode":"light","run_mode":"cloud"}`, "Features: Light. Recommended: Balanced because the chat model runs in the cloud\n"},
-		{"16", `{"harness_mode":"balanced","run_mode":"cloud"}`, "Features: Balanced\n"},
+		{"16", `{"harness_mode":"light","run_mode":"cloud"}`, "Features: Light. Recommended: Full because the chat model runs in the cloud\n"},
+		{"16", `{"harness_mode":"balanced","run_mode":"cloud"}`, "Features: Balanced. Recommended: Full because the chat model runs in the cloud\n"},
 		{"16", `{"harness_parts":{"memory":true}}`, "Features: Light (customized), chosen automatically for this PC (16 GB of memory)"},
 		{"16", `{"harness_mode":"light"}`, "Features: Light\n"},
-		{"64", `{"harness_mode":"light"}`, "Features: Light. Recommended: Full for this PC (64 GB of memory)"},
+		{"64", `{"harness_mode":"light"}`, "Features: Light. Recommended: Balanced because the chat model is Gemma 4 E4B\n"},
 		{"32", `{"harness_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`, "Features: Full. Recommended: Light because the chat model is Qwen3.5 2B\n"},
-		{"64", `{"harness_mode":"full","default_model":"Qwen3.5-2B-GGUF"}`, "Features: Full\n"},
+		{"64", `{"harness_mode":"full","default_model":"Qwen4-35B-A3B-GGUF"}`, "Features: Full\n"},
 	} {
 		featuresConfig(t, c.config)
 		t.Setenv("GAIA_HARNESS_RAM_GB", c.ram)
@@ -413,5 +414,91 @@ func TestAModelChosenMidSessionFollowsTheSavedFeatures(t *testing.T) {
 	updated, _ := hostedGaiaModel(t).submit("/model Qwen3.5-2B-GGUF")
 	if got := updated.(ChatModel).switchTarget; got != "Qwen3.5-2B-GGUF" {
 		t.Errorf("with image reading on the pick became %q", got)
+	}
+}
+
+// Every part automatic leaves off says why, and a larger model has them all.
+func TestFeaturesSaysWhyAutomaticLeftAPartOff(t *testing.T) {
+	const model = "Not offered on Gemma 4 E4B. A larger chat model gets it."
+	featuresConfig(t, `{"default_model":"Gemma-4-E4B-it-GGUF"}`)
+	_, out, _ := runFeatures(t, nativeChat(t), "/features")
+	for _, want := range []string{
+		"GAIA has not measured Gemma 4 E4B at this size yet, so this is a default.",
+		model + " This model did not pass GAIA's tests for it. /features on pictures turns it on anyway.",
+		model + " This model has not been tested for it yet. /features on helpers turns it on anyway.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the listing lacks %q:\n%s", want, out)
+		}
+	}
+	for _, c := range []struct{ ram, config string }{
+		{"16", `{}`}, {"24", `{"last_model":"unlisted"}`}, {"64", `{}`}, {"64", `{"last_model":"Qwen3.5-2B-GGUF"}`},
+	} {
+		featuresConfig(t, c.config)
+		t.Setenv("GAIA_HARNESS_RAM_GB", c.ram)
+		setup, _, err := preflight.ReadHarnessSetup()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, harness := range []string{catalog.NativeAgentBinary, catalog.PythonAgentChoice} {
+			for _, p := range catalog.HarnessParts() {
+				if !setup.On(p.ID) && p.AppliesToHarness(harness) && featureNote(p, setup, harness) == "" {
+					t.Errorf("%s GB %s: %s is off on %s without a message", c.ram, c.config, p.ID, harness)
+				}
+			}
+		}
+	}
+	featuresConfig(t, `{"last_model":"Qwen4-35B-A3B-GGUF"}`)
+	if _, out, _ := runFeatures(t, nativeChat(t), "/features"); strings.Contains(out, "larger chat model") {
+		t.Errorf("a larger model is limited:\n%s", out)
+	}
+}
+
+// A part or a size chosen by hand is respected, and what the model isn't good at is named.
+func TestFeaturesRespectsAChoiceAndSaysWhatIsNotReliable(t *testing.T) {
+	path := featuresConfig(t, `{"default_model":"Gemma-4-E4B-it-GGUF"}`)
+	_, out, _ := runFeatures(t, nativeChat(t), "/features on pictures")
+	if saved, _ := os.ReadFile(path); !strings.Contains(string(saved), `"pictures"`) {
+		t.Errorf("the choice was not saved: %s", saved)
+	}
+	if !strings.Contains(out, "Create pictures is now on. Not reliable on Gemma 4 E4B. This model did not pass GAIA's tests for it.") {
+		t.Errorf("no warning:\n%s", out)
+	}
+	_, out, _ = runFeatures(t, nativeChat(t), "/features full")
+	if !strings.Contains(out, "Features set to Full. Not reliable on Gemma 4 E4B: picture creation, helper agents.") {
+		t.Errorf("no warning for the size:\n%s", out)
+	}
+}
+
+// Switching the chat model re-evaluates automatic, says what changed and why
+// in one line, and restarts an agent that was started with other features.
+func TestAModelSwitchSaysWhatItChangedInTheFeatures(t *testing.T) {
+	for _, c := range []struct {
+		ram, from, to, want string
+		restart             bool
+	}{
+		{"64", "Qwen4-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF",
+			"Features: Balanced because the chat model is Gemma 4 E4B; now off: picture creation, helper agents. See /features.", false},
+		{"64", "Gemma-4-E4B-it-GGUF", "Qwen4-35B-A3B-GGUF",
+			"Features: Full for this PC (64 GB of memory); now on: picture creation, helper agents. See /features.", false},
+		{"16", "Gemma-4-E4B-it-GGUF", "fireworks.glm-5",
+			"Features: Full because the chat model runs in the cloud; now on: memory, document search, image reading, skills, picture creation, helper agents, full-size model server. See /features.", true},
+		{"64", "Gemma-4-E4B-it-GGUF", "Qwen3.5-4B-GGUF", "", false},
+	} {
+		path := featuresConfig(t, fmt.Sprintf(`{"last_model":%q}`, c.from))
+		t.Setenv("GAIA_HARNESS_RAM_GB", c.ram)
+		m := nativeChat(t).WithAgentPrograms()
+		m.saveModel = func(_, model string) error {
+			return os.WriteFile(path, []byte(fmt.Sprintf(`{"last_model":%q}`, model)), 0o600)
+		}
+		before := len(m.messages)
+		m.rememberModel(savedChoice{provider: "local", model: c.to})
+		got := ""
+		if len(m.messages) > before {
+			got = m.messages[len(m.messages)-1].Content
+		}
+		if got != c.want || len(m.messages) > before+1 || m.featuresRestart != c.restart {
+			t.Errorf("%s -> %s on %s GB: restart=%v, said %q\nwant restart=%v %q", c.from, c.to, c.ram, m.featuresRestart, got, c.restart, c.want)
+		}
 	}
 }

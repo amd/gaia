@@ -10,8 +10,9 @@ import pytest
 from gaiapy import stdio
 from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 
+from gaia import harness_modes
 from gaia.agents.base import model_switch  # noqa: E402
-from gaia.agents.base.model_features import COMPACT, FULL, TIER_ENV, withheld_tools
+from gaia.agents.base.offered_tools import FULL, ModelFeatures, withheld_tools
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
@@ -19,6 +20,9 @@ from gaia.llm.lemonade_client import (
     NPU_DEFAULT_MODEL_NAME,
 )
 from gaia.skills.errors import SkillUnavailableError
+
+#: What Gemma is offered as shipped.
+GEMMA = ModelFeatures(not_offered=frozenset({"pictures", "email"}), small=True)
 
 # Each needs a tool from one compact-withheld feature; calendar provides them.
 SKILLS_ON_WITHHELD_TOOLS = (
@@ -29,11 +33,18 @@ SKILLS_ON_WITHHELD_TOOLS = (
     "send-email",
 )
 
+# Registered only with ``enable_edit_tools``, which the flagship leaves off.
+OPT_IN_TOOLS = {"create_image_variation", "edit_image", "upscale_image"}
+
+
+def _skill_withheld():
+    return {name for name in withheld_tools(GEMMA) if "/" in name}
+
 
 def _core_withheld():
     """Withheld tools the agent registers itself; a skill's own (``x/y``) join
     only when it loads, and a compact model can't load that skill."""
-    return {name for name in withheld_tools(COMPACT) if "/" not in name}
+    return withheld_tools(GEMMA) - _skill_withheld() - OPT_IN_TOOLS
 
 
 @contextlib.contextmanager
@@ -45,7 +56,9 @@ def _agent(model_id, dynamic_tools=False, **config):
             mp.setenv("GAIA_MEMORY_DISABLED", "1")
             mp.setenv("GAIA_DYNAMIC_TOOLS", "1" if dynamic_tools else "0")
             mp.delenv("GAIA_FAST", raising=False)
-            mp.delenv(TIER_ENV, raising=False)
+            mp.setenv(harness_modes.RAM_ENV, "64")
+            mp.setattr(harness_modes, "AUTO_ROWS", harness_modes.shipped_auto_rows())
+            mp.setattr(harness_modes, "MODELS", harness_modes.shipped_models())
             yield GaiaAgent(
                 config=GaiaAgentConfig(silent_mode=True, model_id=model_id, **config)
             )
@@ -71,7 +84,7 @@ def test_gemma_loses_exactly_the_compact_features_tools(gemma, full_tools):
     # Every name in the table is a real tool, or the table is guarding nothing.
     assert withheld <= full_tools, sorted(withheld - full_tools)
     assert full_tools - set(gemma._tools_registry) == withheld
-    skill_tools = withheld_tools(COMPACT) - withheld
+    skill_tools = _skill_withheld()
     assert skill_tools and all(
         t.split("/")[0] in {"calendar", "send-email"} for t in skill_tools
     )
@@ -92,7 +105,7 @@ def test_gemma_is_told_capture_still_works_when_the_hub_is_withheld(gemma, tmp_p
 
     assert result["count"] == 0
     assert "capture_skill" in result["hint"]
-    assert "capture_skill" not in withheld_tools(COMPACT)
+    assert "capture_skill" not in withheld_tools(GEMMA)
 
 
 def test_gemma_is_not_told_about_withheld_features(gemma):
@@ -141,7 +154,7 @@ def _switch(agent, model_id):
 
 def test_switching_gemma_to_a_larger_model_and_back(gemma, full_tools):
     _switch(gemma, LARGE_DEFAULT_MODEL_NAME)
-    assert gemma.model_features is FULL
+    assert gemma.model_features == FULL
     assert set(gemma._tools_registry) == full_tools
     assert "DATA ANALYSIS WORKFLOW (Scratchpad)" in gemma.system_prompt
     assert gemma._scratchpad is not None
@@ -150,7 +163,7 @@ def test_switching_gemma_to_a_larger_model_and_back(gemma, full_tools):
         assert f"- {name}:" in catalog
 
     _switch(gemma, DEFAULT_MODEL_NAME)
-    assert gemma.model_features is COMPACT
+    assert gemma.model_features == GEMMA
     assert full_tools - set(gemma._tools_registry) == _core_withheld()
     assert "DATA ANALYSIS WORKFLOW (Scratchpad)" not in gemma.system_prompt
 
@@ -172,7 +185,7 @@ def test_a_failed_switch_keeps_the_old_features(gemma):
     gemma.rebuild_system_prompt = _boom
     with pytest.raises(RuntimeError, match="rolled back"):
         _switch(gemma, LARGE_DEFAULT_MODEL_NAME)
-    assert gemma.model_features is COMPACT
+    assert gemma.model_features == GEMMA
     assert set(gemma._tools_registry) == before
 
 
@@ -229,6 +242,6 @@ def test_a_session_started_on_claude_keeps_every_feature(monkeypatch, full_tools
         lambda: DEFAULT_MODEL_NAME,
     )
     with _agent(None, use_claude=True, claude_model="claude-sonnet-5") as agent:
-        assert agent.model_features is FULL
+        assert agent.model_features == FULL
         assert "create_table" in agent._tools_registry
         assert set(agent._tools_registry) == full_tools

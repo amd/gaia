@@ -450,7 +450,6 @@ TEST(RedTeamCombination, EverythingAtOnceKeepsItsInvariants) {
         cfg.streaming = false;
         cfg.llmRetries = 0;
         cfg.nativeToolCalls = NativeToolCalls::Always;
-        cfg.featureTier = "full";
         const long long tokenChoices[] = {0, 0, 150, 600};
         const double secondChoices[] = {0, 0, 0.3, 2.0};
         cfg.maxTurnTokens = tokenChoices[pick(4)];

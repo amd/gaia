@@ -70,7 +70,7 @@ func firstRunes(s string, n int) string {
 func StubGaiacppFlagsForTest() func() {
 	old := gaiacppKnownFlags
 	gaiacppKnownFlags = func(string) (map[string]bool, error) {
-		known := map[string]bool{}
+		known := map[string]bool{catalog.GaiacppDecidedFlag: true}
 		for _, part := range catalog.HarnessParts() {
 			for _, f := range part.GaiacppFlagsWhenOff {
 				known[f] = true

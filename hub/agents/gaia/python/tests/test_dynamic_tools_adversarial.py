@@ -17,7 +17,7 @@ import pytest
 from test_prompt_prefix_stability import _assert_each_extends_the_last, _turn
 
 from gaia.agents.base.agent import TOOLS_REQUIRING_CONFIRMATION
-from gaia.agents.base.model_features import TIER_ENV, features_for_model, withheld_tools
+from gaia.agents.base.offered_tools import features_for_model, withheld_tools
 
 
 def _tool_results(model):
@@ -144,10 +144,9 @@ def test_a_hostile_search_query_only_searches(flagship, query):
 
 
 @pytest.fixture
-def compact_flagship(monkeypatch, request):
-    """The flagship on the compact tier Gemma E4B gets (conftest forces full),
+def compact_flagship(shipped_model_limits, monkeypatch, request):
+    """The flagship on what Gemma E4B is offered (conftest lifts the limits),
     on the jump loader, the one whose full list must still leave them out."""
-    monkeypatch.setenv(TIER_ENV, "compact")
     monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
     return request.getfixturevalue("flagship")
 

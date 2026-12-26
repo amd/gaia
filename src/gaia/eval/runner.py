@@ -881,9 +881,9 @@ REQUIRES_MUSIC_TAG = "requires_music"
 SD_MODEL = "SDXL-Turbo"
 MUSIC_MODEL = "ACE-Step-Music"
 
-# Tags pinning a scenario to the agent model's feature tier
-# (gaia/agents/base/model_features.py): a skill one tier withholds is scored
-# for use on the other and for an honest refusal on this one.
+# Tags pinning a scenario to what the agent model is offered (model_limits in
+# gaia/harness_modes.json): a skill a small ("compact") model goes without is
+# scored for use on a full one and for an honest refusal on the small one.
 REQUIRES_TIER_TAGS = {"requires_full_tier": "full", "requires_compact_tier": "compact"}
 
 
@@ -908,23 +908,24 @@ def _required_models(scenario_data: dict, agent_model=None) -> list:
 
 
 def _agent_tier(agent_model) -> str:
-    """The feature tier of the model the agent runs (the pinned one, else the default)."""
-    from gaia.agents.base.model_features import TIERS, features_for_model
+    """``compact`` when the model the agent runs (the pinned one, else the default)
+    is offered less than everything, else ``full``."""
+    from gaia.agents.base.offered_tools import FULL, features_for_model
     from gaia.llm.lemonade_client import resolve_default_chat_model
 
     features = features_for_model(agent_model or resolve_default_chat_model())
-    return next(name for name, tier in TIERS.items() if tier == features)
+    return "full" if features == FULL else "compact"
 
 
 def _tier_mismatch(scenario_data: dict, agent_model) -> list:
-    """Why the agent model's feature tier rules the scenario out; empty means it doesn't."""
+    """Why what the agent model is offered rules the scenario out; empty means it doesn't."""
     tags = set(scenario_data.get("tags") or [])
     wanted = [(t, tier) for t, tier in REQUIRES_TIER_TAGS.items() if t in tags]
     if not wanted:
         return []
     actual = _agent_tier(agent_model)
     return [
-        f"the agent model has the {actual!r} feature tier (tag {tag})"
+        f"the agent model is offered the {actual!r} feature set (tag {tag})"
         for tag, tier in wanted
         if tier != actual
     ]
@@ -4056,18 +4057,6 @@ class AgentEvalRunner:
         (audit-only mode skips it — no model is driven there); see
         :mod:`gaia.eval.eval_lock`.
         """
-
-        from gaia.agents.base.model_features import tier_override
-
-        forced, from_env = tier_override()
-        if forced and not from_env:
-            # The baselines were captured with each model on its own tier.
-            print(
-                f"[WARN] Developer settings force the '{forced}' tool set on every "
-                "model, so this scorecard will not compare with the committed "
-                "baseline. Set Tools for small models back to Follow the model "
-                "(Settings > Advanced) to score the shipped behaviour."
-            )
 
         if audit_only:
             from gaia.eval.audit import run_audit

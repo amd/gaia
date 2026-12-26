@@ -757,13 +757,13 @@ describe('SetupScreen: first run, local', () => {
     });
 
     it.each([
-        ['full', 'gaiapy', true],
-        ['compact', 'gaiapy', false],
-        ['full', 'gaiacpp', false],
-    ] as const)('offers the inbox only where the model (%s) and the agent (%s) can read mail', async (tier, agent, offered) => {
+        [true, 'gaiapy', true],
+        [false, 'gaiapy', false],
+        [true, 'gaiacpp', false],
+    ] as const)('offers the inbox only where the model (reads mail: %s) and the agent (%s) can read mail', async (readsMail, agent, offered) => {
         mockedApi.getStartScreen.mockResolvedValue({ ...START, cards: [{ ...START.cards[0], skill: 'inbox-triage', title: 'Triage my inbox' }, START.cards[0]] });
         mockedApi.getAgentPrograms.mockResolvedValue({ current: agent, programs: [] } as never);
-        const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0, feature_tier: tier });
+        const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0, reads_mail: readsMail });
         mockedApi.getSetupPlan.mockResolvedValueOnce(COLD_BIG()).mockResolvedValue(plan([done(QWEN), done(EMBED)]));
         await startLocal();
         await screen.findByRole('button', { name: /Research a topic/ });

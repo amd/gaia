@@ -946,7 +946,10 @@ def test_every_gaiacpp_switch_is_gaias_passed_on_or_left_out_on_purpose():
         for option in action.option_strings
     }
     passed = harness_cli.GAIACPP_PRINT_SWITCHES
-    left_out = harness_cli.GAIACPP_SWITCHES_NOT_FOR_PRINT
+    left_out = {
+        **harness_cli.GAIACPP_SWITCHES_NOT_FOR_PRINT,
+        **harness_cli.GAIACPP_RETIRED_SWITCHES,
+    }
     where = "src/gaia/harness_cli.py"
 
     unplaced = sorted(set(theirs) - own - set(passed) - set(left_out))
@@ -970,6 +973,13 @@ def test_every_gaiacpp_switch_is_gaias_passed_on_or_left_out_on_purpose():
         f"{', '.join(twice)}: in GAIACPP_PRINT_SWITCHES in {where} and also "
         "gaia's own option or left out on purpose. Keep it in one place."
     )
+
+
+@pytest.mark.parametrize("words", [["--feature-tier", "full"], ["--feature-tier=full"]])
+def test_a_removed_switch_says_it_was_removed_and_what_to_use(words):
+    with pytest.raises(harness_cli.PassthroughUsageError, match="was removed") as e:
+        harness_cli.split_print_passthrough([*words, "-p", "hi"], cli.build_parser())
+    assert "--all-features" in str(e.value)
 
 
 # ── The model that reads pictures (#9960) ───────────────────────────────────

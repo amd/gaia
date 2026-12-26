@@ -1423,6 +1423,15 @@ class ProviderView(WireModel):
     network: Optional[ProviderNetwork] = None
 
 
+class FeaturesChanged(WireModel):
+    """What automatic features changed when the chat model was switched."""
+
+    mode: str
+    reason: Optional[str]
+    turned_on: List[str]
+    turned_off: List[str]
+
+
 class ProviderActiveView(WireModel):
     """The model new turns run, and where a new chat would be answered."""
 
@@ -1437,6 +1446,8 @@ class ProviderActiveView(WireModel):
     place: Optional[Literal["local", "cloud"]] = None
     inference_remote: Optional[bool] = None
     inference_description: Optional[str] = None
+    #: Set by a switch that moved Settings › Abilities › Features.
+    features_changed: Optional[FeaturesChanged] = None
 
 
 class ProviderListResponse(WireModel):
@@ -3013,7 +3024,11 @@ def select_model(
         # Load it now: nothing else would until the next message is sent.
         warmup.request_warm_up("model pick", fresh=True, model=model_id)
     clear_restore_notice()
-    return _active_view(db)
+    changed = features.features_changed(before, harness_modes.current())
+    return {
+        **_active_view(db),
+        **({"features_changed": changed} if changed else {}),
+    }
 
 
 #: The model picked under Model, which a cleared Custom model ID goes back to.

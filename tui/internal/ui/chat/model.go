@@ -162,6 +162,8 @@ type ChatModel struct {
 	gpuApplies bool
 	// agentProgramHost is set when the host answers AgentProgramMsg (/agent).
 	agentProgramHost bool
+	// featuresRestart is set when a model switch changed the features the agent is started with.
+	featuresRestart bool
 
 	// agentsPanel is the in-chat "/agents" listing (nil unless open). It only
 	// lists and selects (agents.SelectedMsg's own doc comment); switching to
@@ -878,6 +880,11 @@ func (m ChatModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	next, cmd := m.updateChat(msg)
+	if chat, ok := next.(ChatModel); ok && chat.featuresRestart && !chat.streaming {
+		// The new model runs other features, which the running agent was not started with.
+		chat.featuresRestart = false
+		next, cmd = chat, tea.Batch(cmd, func() tea.Msg { return FeaturesChangedMsg{} })
+	}
 	return next, tea.Batch(setupCmd, cmd)
 }
 

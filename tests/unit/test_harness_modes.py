@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Harness modes: which parts of the agent run, from one table both apps read."""
 
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -12,14 +13,116 @@ from gaia import harness_modes as hm
 from gaia.config import GaiaConfig, GaiaConfigError
 
 _ROOT = Path(__file__).resolve().parents[2]
-_TUI_TABLE = _ROOT / "tui" / "internal" / "catalog" / "harness_modes.json"
 _PY_TABLE = _ROOT / "src" / "gaia" / "harness_modes.json"
 
 
-def test_the_tui_reads_the_same_table():
-    assert json.loads(_TUI_TABLE.read_text(encoding="utf-8")) == json.loads(
-        _PY_TABLE.read_text(encoding="utf-8")
+def _sync_script():
+    path = _ROOT / "util" / "sync_harness_modes.py"
+    spec = importlib.util.spec_from_file_location("sync_harness_modes", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_tui_and_gaiacpp_read_the_same_table():
+    for path, text in _sync_script().copies().items():
+        assert (
+            path.read_text(encoding="utf-8") == text
+        ), f"{path.name} is stale: run util/sync_harness_modes.py"
+
+
+def test_the_tables_rows_name_real_sizes_parts_and_reasons():
+    for row in hm.AUTO_ROWS:
+        assert row.size in hm.MODES and set(row.plus) <= set(hm.PARTS), row
+        assert set(row.models or ()) <= set(hm.MODELS), row
+    for model, record in hm.MODELS.items():
+        assert set(record.measured) <= set(hm.MODES), model
+        for size, parts in record.unreliable.items():
+            assert size in hm.MODES and set(parts) <= set(hm.PARTS), model
+            assert set(parts.values()) <= {"failed_tests", "not_tested"}, model
+
+
+def test_every_chat_model_gaia_offers_has_a_row_and_a_record():
+    from gaia.llm import lemonade_client as lc
+
+    offered = {
+        *lc.DEFAULT_MODEL_LADDER,
+        *lc.NPU_MODEL_LADDER,
+        *lc.NPU_OPTIONAL_CHAT_MODELS,
+        *lc.EXPERIMENTAL_CHAT_MODELS,
+        lc.RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        lc.FLASH_OPTION_MODEL_NAME,
+        *hm.TEXT_TWINS.values(),
+    }
+    in_rows = {m for row in hm.AUTO_ROWS for m in row.models or ()}
+    for model in offered:
+        name = hm.vision_original(model) or model
+        assert any(hm._same_model(name, m) for m in in_rows), f"{model} has no row"
+        assert hm.model_record(model) is not hm._UNKNOWN_MODEL, model
+
+
+def test_gaiacpp_can_leave_out_every_part_it_runs():
+    source = (_ROOT / "cpp" / "src" / "model_registry.cpp").read_text(encoding="utf-8")
+    table = re.search(r"kPartTools = \{\n(.*?)\n    \};", source, re.S).group(1)
+    named = set(re.findall(r'^        \{"(\w+)", \{', table, re.M))
+    assert named == {p for p in hm.PARTS if "gaiacpp" in hm.APPLIES_TO[p]} - {
+        "full_model_server"
+    }
+
+
+GEMMA = "Gemma-4-E4B-it-GGUF"
+QWEN4 = "Qwen4-35B-A3B-GGUF"
+
+
+@pytest.mark.parametrize("ram", [16, 32, 128, None])
+@pytest.mark.parametrize("model", [GEMMA, "user.Qwen3.5-2B-Text-GGUF"])
+def test_automatic_leaves_out_what_a_small_model_cannot_do_on_any_pc(ram, model):
+    setup = hm.resolve(None, {}, ram_gb=ram, chat_model=model).for_model(model)
+    for part in ("pictures", "helpers"):
+        assert not setup.on(part) and part in setup.model_off, part
+    # The agent leaves these out by itself, so a switch to a larger model needs no restart.
+    flags = hm.gaiacpp_flags(setup)
+    assert not {"--no-pictures", "--max-helpers", hm.GAIACPP_DECIDED_FLAG} & set(flags)
+
+
+@pytest.mark.parametrize("model", [QWEN4, "fireworks.some-model", None])
+def test_nothing_is_left_out_for_a_larger_or_unlisted_model(model):
+    cloud = hm.runs_in_the_cloud(None, model)
+    setup = hm.resolve(None, {}, ram_gb=128, chat_model=model, cloud=cloud)
+    assert setup.is_full and not setup.model_off
+    assert hm.gaiacpp_flags(setup) == ()
+
+
+@pytest.mark.parametrize(
+    "mode, parts", [("full", {}), (None, {"pictures": True, "helpers": True})]
+)
+def test_a_choice_is_respected_and_says_what_is_not_reliable(mode, parts):
+    setup = hm.resolve(mode, parts, ram_gb=64, chat_model=GEMMA).for_model(GEMMA)
+    assert setup.decided and setup.on("pictures") and setup.on("helpers")
+    assert {"pictures", "helpers"} <= set(setup.unreliable)
+    # Told of the choice, gaiacpp leaves nothing out by itself.
+    assert hm.gaiacpp_flags(setup)[0] == hm.GAIACPP_DECIDED_FLAG
+
+
+def test_a_size_nobody_measured_is_known_to_be_a_default():
+    assert hm.resolve("full", {}).for_model("Qwen4-35B-A3B-Loom").measured
+    for model in ("Qwen3.5-4B-GGUF", "some-model-gaia-does-not-list"):
+        assert not hm.resolve("balanced", {}).for_model(model).measured, model
+
+
+@pytest.mark.parametrize("mode", hm.MODES)
+def test_replacement_model_does_not_inherit_old_measurements(mode):
+    assert (
+        not hm.resolve(mode, {})
+        .for_model("fireworks.deepseek-v4p1-flash-1214")
+        .measured
     )
+
+
+def test_a_tool_set_saved_by_an_older_gaia_still_loads(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text('{"feature_tier": "full", "profile": "chat"}', encoding="utf-8")
+    assert GaiaConfig.load(path).profile == "chat"
 
 
 def test_every_mode_names_every_part():
@@ -30,7 +133,7 @@ def test_every_mode_names_every_part():
 def test_full_runs_every_part_and_changes_nothing():
     full = hm.resolve("full", {})
     assert full.is_full and not full.auto
-    assert hm.gaiacpp_flags(full) == ()
+    assert hm.gaiacpp_flags(full) == (hm.GAIACPP_DECIDED_FLAG,)
     assert hm.gaiapy_tool_patterns(full) == ()
 
 
@@ -41,15 +144,17 @@ def test_full_runs_every_part_and_changes_nothing():
         (16.0, None, "light", "ram"),
         (31.8, None, "balanced", "ram"),
         (64, None, "full", "ram"),
-        # A small model makes a mid-size PC light; a big PC keeps everything.
+        # A larger model is proven at full wherever it runs; a small one is not.
+        (32, "Qwen4-35B-A3B-GGUF", "full", "model"),
         (32, "Qwen3.5-2B-GGUF", "light", "model"),
         (24, "user.qwen3.5-2b-text-gguf", "light", "model"),
         (16, "Qwen3.5-2B-GGUF", "light", "ram"),
-        (32.1, "Qwen3.5-2B-GGUF", "full", "ram"),
-        (64, "Qwen3.5-2B-GGUF", "full", "ram"),
-        (64, "Qwen3.5-4B-GGUF", "full", "ram"),
+        (64, "Qwen3.5-2B-GGUF", "light", "model"),
+        (32, "Qwen3.5-4B-GGUF", "balanced", "ram"),
+        (64, "Qwen3.5-4B-GGUF", "balanced", "model"),
+        (64, "gemma4-it-e4b-FLM", "balanced", "model"),
         (None, None, "full", "unknown_ram"),
-        (None, "Qwen3.5-2B-GGUF", "full", "unknown_ram"),
+        (None, "Qwen3.5-4B-GGUF", "balanced", "model"),
     ],
 )
 def test_automatic_follows_the_pc_and_the_chat_model(ram, model, mode, why):
@@ -101,9 +206,8 @@ def test_every_twin_is_a_registered_model_like_its_original():
     for original, twin in hm.TEXT_TWINS.items():
         a, b = lc.find_model_requirement(original), lc.find_model_requirement(twin)
         assert b is not None, twin
-        assert (b.thinking, b.feature_tier, b.kv_bytes_per_token, b.min_ctx_size) == (
+        assert (b.thinking, b.kv_bytes_per_token, b.min_ctx_size) == (
             a.thinking,
-            a.feature_tier,
             a.kv_bytes_per_token,
             a.min_ctx_size,
         )
@@ -128,49 +232,26 @@ def test_every_twin_is_a_registered_model_like_its_original():
 def test_light_is_barebones_but_keeps_the_core():
     light = hm.resolve("light", {})
     assert light.on("web")
-    for part in ("memory", "document_search", "image_reading", "skills", "media"):
+    for part in ("memory", "document_search", "image_reading", "skills", "pictures"):
         assert not light.on(part), part
     assert not light.on("full_model_server")
 
 
 @pytest.mark.parametrize(
-    "model, harness, limits",
+    "model, left_out",
     [
-        ("Qwen3.5-2B-GGUF", "gaiacpp", {"helpers": "all"}),
-        ("user.Qwen3.5-2B-Text-GGUF", "gaiapy", {"media": "pictures"}),
-        ("Gemma-4-E4B-it-GGUF", "gaiacpp", {"helpers": "all"}),
-        ("Qwen4-35B-A3B-GGUF", "gaiacpp", {}),
-        ("Qwen4-35B-A3B-GGUF", "gaiapy", {}),
-        # No saved model: agents run Gemma 4 E4B, a compact model.
-        (None, "gaiacpp", {"helpers": "all"}),
+        ("Qwen3.5-2B-GGUF", {"memory", "skills", "pictures", "email", "helpers"}),
+        ("user.Qwen3.5-2B-Text-GGUF", {"pictures", "helpers"}),
+        ("Gemma-4-E4B-it-GGUF", {"pictures", "email", "helpers"}),
+        ("Qwen4-35B-A3B-GGUF", set()),
+        (None, set()),
     ],
 )
-def test_a_small_model_names_the_parts_it_never_gets(
-    monkeypatch, model, harness, limits
-):
-    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
-    assert hm.not_offered(model, harness) == limits
-
-
-def test_a_forced_tier_decides_what_is_not_offered(monkeypatch):
-    monkeypatch.setenv("GAIA_FEATURE_TIER", "full")
-    assert hm.not_offered("Qwen3.5-2B-GGUF", "gaiacpp") == {}
-    monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
-    assert hm.not_offered("Qwen4-35B-A3B-GGUF", "gaiacpp") == {"helpers": "all"}
-
-
-def test_model_limits_match_what_each_tier_withholds():
-    from gaia.agents.base import model_features as mf
-
-    for tier, limits in hm.MODEL_LIMITS.items():
-        assert tier in mf.TIERS, tier
-        for part, kind in limits.items():
-            assert part in hm.PARTS and kind in ("all", "pictures"), (tier, part)
-    # "Pictures" is the image-generation feature, and the media part owns its tools.
-    for tier, features in mf.TIERS.items():
-        no_pictures = hm.MODEL_LIMITS.get(tier, {}).get("media") == "pictures"
-        assert no_pictures == (not features.image_generation), tier
-    assert mf.FEATURE_TOOLS["image_generation"] <= set(hm.GAIAPY_TOOL_PATTERNS["media"])
+def test_a_small_model_names_the_parts_it_never_gets(model, left_out):
+    setup = hm.resolve(None, {}, ram_gb=64, chat_model=model)
+    assert left_out <= set(setup.model_off)
+    assert bool(setup.model_off) == bool(left_out)
+    assert not any(setup.on(p) for p in setup.model_off)
 
 
 def test_modes_only_add_parts_going_up():
@@ -209,10 +290,12 @@ def test_unknown_part_lookup_raises():
 
 def test_gaiacpp_flags_for_light():
     assert hm.gaiacpp_flags(hm.resolve("light", {})) == (
+        "--all-features",
         "--no-memory",
         "--no-documents",
         "--no-vision",
         "--no-skills",
+        "--no-pictures",
         "--max-helpers",
         "0",
         "--no-full-model-server",
@@ -221,7 +304,7 @@ def test_gaiacpp_flags_for_light():
 
 def test_gaiacpp_flags_follow_overrides():
     flags = hm.gaiacpp_flags(hm.resolve("full", {"web": False}))
-    assert flags == ("--no-web",)
+    assert flags == ("--all-features", "--no-web")
 
 
 def test_gaiapy_patterns_cover_each_part_that_is_off():
@@ -237,11 +320,13 @@ def test_every_withheld_gaiapy_tool_exists():
         for root in (
             _ROOT / "src" / "gaia",
             _ROOT / "hub" / "agents" / "gaia" / "python",
+            _ROOT / "hub" / "skills",
         )
         for p in root.rglob("*.py")
     )
     defined = set(re.findall(r"def ([a-z_]+)\(", sources))
     for names in hm.GAIAPY_TOOL_PATTERNS.values():
+        names = [n.rsplit("/", 1)[-1] for n in names]  # a skill's own tools
         missing = [n for n in names if n not in defined]
         assert not missing, missing
 
@@ -397,40 +482,35 @@ def test_automatic_reads_the_config_and_this_pc(cfg_path, monkeypatch):
     monkeypatch.setenv(hm.RAM_ENV, "16")
     assert (hm.current().mode, hm.current().auto) == ("light", True)
     monkeypatch.setenv(hm.RAM_ENV, "64")
-    assert hm.current().mode == "full"
-    GaiaConfig.save_keys({"default_model": "Qwen3.5-2B-GGUF"})
+    assert (hm.current().mode, hm.current().auto_reason) == ("balanced", "model")
+    assert hm.current(QWEN4).mode == "full"
+    GaiaConfig.save_keys({"default_model": QWEN4})
     assert (hm.current().mode, hm.current().auto_reason) == ("full", "ram")
+    # The model chat runs on counts, not the saved default.
+    GaiaConfig.save_keys({"last_model": "Qwen3.5-2B-GGUF"})
+    assert (hm.current().mode, hm.current().auto_reason) == ("light", "model")
     monkeypatch.setenv(hm.RAM_ENV, "24")
     assert (hm.current().mode, hm.current().auto_reason) == ("light", "model")
     monkeypatch.setenv(hm.RAM_ENV, "16")
     GaiaConfig.save_keys({"run_mode": "cloud"})
-    assert (hm.current().mode, hm.current().auto_reason) == ("balanced", "cloud")
+    assert (hm.current().mode, hm.current().auto_reason) == ("full", "cloud")
     GaiaConfig.save_keys({"run_mode": "local"})
     assert (hm.current().mode, hm.current().auto_reason) == ("light", "ram")
     GaiaConfig.save_keys({"harness_mode": "balanced"})
     assert (hm.current().mode, hm.current().auto) == ("balanced", False)
 
 
-@pytest.mark.parametrize(
-    "ram, mode, why",
-    [
-        (8, "balanced", "cloud"),
-        (16, "balanced", "cloud"),
-        (24, "balanced", "ram"),
-        (64, "full", "ram"),
-        (None, "full", "unknown_ram"),
-    ],
-)
-def test_a_cloud_chat_model_never_runs_below_balanced(ram, mode, why):
-    """Its RAM is not spent on a model, so memory and documents stay."""
-    assert hm.auto_mode(ram, "fireworks.deepseek-v4p1-flash", cloud=True) == (mode, why)
-    # A small local model named on a cloud run does not pull it back down.
-    assert hm.auto_mode(ram, "Qwen3.5-2B-GGUF", cloud=True) == (mode, why)
+@pytest.mark.parametrize("ram", [8, 16, 24, 64, None])
+@pytest.mark.parametrize("model", ["fireworks.deepseek-v4p1-flash", "Qwen3.5-2B-GGUF"])
+def test_a_cloud_chat_model_gets_everything_on_any_pc(ram, model):
+    """Its RAM is not spent on a model, and a local model's name does not count."""
+    assert hm.auto_mode(ram, model, cloud=True)[0] == "full"
 
 
 def test_cloud_is_the_saved_run_mode_or_a_cloud_model_id():
     assert hm.runs_in_the_cloud("cloud", "Qwen3.5-2B-GGUF")
     assert hm.runs_in_the_cloud("local", "fireworks.deepseek-v4p1-flash")
+    assert hm.runs_in_the_cloud("local", "claude-opus-5-6")
     assert not hm.runs_in_the_cloud("local", "Qwen3.5-2B-GGUF")
     assert not hm.runs_in_the_cloud(None, "user.Qwen3.5-2B-Text-GGUF")
     assert not hm.runs_in_the_cloud(None, None)

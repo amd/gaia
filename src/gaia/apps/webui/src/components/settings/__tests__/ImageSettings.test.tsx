@@ -37,7 +37,7 @@ const SDXL: api.ImageModel = {
 const SETTINGS: api.ImageSettings = {
     model: 'Z-Image-Turbo', size: null, steps: null, max_steps: 100,
     models: [Z, SDXL], model_available: true,
-    chat_model: 'Qwen3.6-35B-A3B-GGUF', chat_model_creates_images: true,
+    chat_model: 'Qwen3.6-35B-A3B-GGUF', chat_model_creates_images: true, pictures_turned_off: false,
 };
 
 const text = (el: Element) => (el.textContent ?? '').replace(/[⁦⁩]/g, '');

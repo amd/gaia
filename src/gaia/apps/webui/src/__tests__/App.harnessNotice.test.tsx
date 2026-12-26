@@ -23,11 +23,11 @@ const MISSING: SetupCheck = { ready: false, stage: 'setup', reasons: ['Model Gem
 const LIGHT_UNTOLD = {
     mode: 'light', auto: true, auto_reason: 'ram', recommended: 'light', recommended_reason: 'ram', ram_gb: 16,
     chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780, overrides: {},
-    parts: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
+    parts: { memory: false, document_search: false, image_reading: false, web: true, skills: false, pictures: false, media: false, email: false, helpers: false, full_model_server: false }, model_off: [], unreliable: {}, measured: true,
+    part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'pictures', 'media', 'email', 'helpers', 'full_model_server'],
     modes: {}, applies_to: {
         memory: ['gaiapy'], document_search: ['gaiapy'], image_reading: ['gaiapy'], web: ['gaiapy'],
-        skills: ['gaiapy'], media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy'],
+        skills: ['gaiapy'], pictures: ['gaiapy', 'gaiacpp'], media: ['gaiapy'], email: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy'],
     },
     harness: 'gaiapy', saved_mb: 2930, mode_saved_mb: { light: 2930, balanced: 1090, full: 0 }, busy: false, notice: true,
 } as unknown as HarnessView;

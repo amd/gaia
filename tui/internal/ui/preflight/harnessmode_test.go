@@ -32,12 +32,12 @@ func harnessConfig(t *testing.T, body string) string {
 	return path
 }
 
-// No file is automatic: Full on a 64 GB PC, Light on a 16 GB one.
+// No file is automatic on Gemma: Balanced on a 64 GB PC, Light on a 16 GB one.
 func TestReadHarnessSetupWithNoFileIsAutomatic(t *testing.T) {
 	harnessConfig(t, "")
 	t.Setenv(catalog.HarnessRAMEnv, "64")
 	s, _, err := ReadHarnessSetup()
-	if err != nil || s.Mode != "full" || !s.Auto || s.Customized() {
+	if err != nil || s.Mode != "balanced" || !s.Auto || s.Customized() {
 		t.Fatalf("setup=%+v err=%v", s, err)
 	}
 	t.Setenv(catalog.HarnessRAMEnv, "16")

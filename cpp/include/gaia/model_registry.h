@@ -12,6 +12,7 @@
 
 #pragma once
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -100,13 +101,24 @@ GAIA_API std::optional<nlohmann::json> knownSampling(
     const std::string& modelId,
     std::optional<bool> enableThinking = std::nullopt);
 
-/// True for a small model that gets the compact feature set: fewer tools and no
-/// prose copy of the tool list, so every step re-reads a shorter prompt. Mirrors
-/// ``feature_tier="compact"`` in Python's ``MODELS``, plus the small local models
-/// gaiacpp has been measured on. Unlisted models get the full set.
+/// True for a small model: no prose copy of the tool list and none of
+/// ``compactWithheldTools``, so every step re-reads a shorter prompt. ``small`` in
+/// ``models`` of ``src/gaia/harness_modes.json``, compiled in as
+/// ``model_limits.inc`` by ``util/sync_harness_modes.py``. An unlisted model gets
+/// no small prompt, and a text-only twin follows its original.
 GAIA_API bool isCompactModel(const std::string& modelId);
 
-/// Tools a compact model is not offered: each has a shell or file-tool
+/// The parts (``pictures``, ``helpers``, ...) automatic leaves out for ``modelId`` whatever
+/// this PC's RAM, from the same table.
+GAIA_API const std::vector<std::string>& partsNotOffered(const std::string& modelId);
+
+/// Whether ``modelId`` is offered ``part``.
+GAIA_API bool modelOffersPart(const std::string& modelId, const std::string& part);
+
+/// The tools each part owns in gaiacpp. A part with no tools here (``email``) is absent.
+GAIA_API const std::map<std::string, std::vector<std::string>>& partTools();
+
+/// Tools a compact model goes without beside its parts: each has a shell or file-tool
 /// equivalent, and their schemas cost every step.
 GAIA_API const std::vector<std::string>& compactWithheldTools();
 
@@ -115,19 +127,20 @@ GAIA_API const std::vector<std::string>& compactWithheldTools();
 GAIA_API const std::vector<std::string>& fullFeaturedOnlyTools();
 
 /// Why gaiacpp can't run a skill that requires `toolsRequired`, as the model is to tell the
-/// user, or "" when it can. `compact` is the model's feature tier; `imageModelSet` gives a
-/// compact model the image tools back, as the agent does.
+/// user, or "" when it can. `imageModelSet` gives a model that isn't offered pictures the
+/// image tools back, as the agent does.
 GAIA_API std::string skillUnavailableReason(const std::string& skillName,
                                             const std::vector<std::string>& toolsRequired,
-                                            const std::string& modelId, bool compact,
-                                            bool imageModelSet);
+                                            const std::string& modelId, bool imageModelSet);
 
 /// The system-prompt block naming what the user may ask for that gaiacpp can't do: the
-/// Full-featured-only features on any model, and image creation on a compact one. A
-/// transcription model, a connected mail tool or the browser pane's tools take their line out.
-GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact,
-                                               bool imageModelSet, bool canTranscribe = false,
-                                               bool hasMailTools = false,
+/// Full-featured-only features on any model, and `notOffered`, the parts this model isn't
+/// offered. Omit available speech, mail and browser tools from the list.
+/// `picturesOff` and `helpersOff` turn those parts off for every model.
+GAIA_API std::string unavailableFeaturesPrompt(const std::string& modelId,
+                                               const std::vector<std::string>& notOffered,
+                                               bool canTranscribe = false, bool hasMailTools = false,
+                                               bool picturesOff = false, bool helpersOff = false,
                                                bool hasBrowserPane = false);
 
 } // namespace gaia

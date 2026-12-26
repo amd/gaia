@@ -13,13 +13,14 @@ pytest.importorskip("gaiapy")
 
 from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
-from gaia.agents.base.model_features import TIER_ENV  # noqa: E402
+from gaia import harness_modes  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
-def _full_feature_tier(monkeypatch):
-    """These tests cover every tool group; the compact tier has its own tests."""
-    monkeypatch.setenv(TIER_ENV, "full")
+def _no_model_limits(monkeypatch):
+    """These tests cover every tool group; a small model has its own tests."""
+    monkeypatch.setattr(harness_modes, "AUTO_ROWS", ())
+    monkeypatch.setattr(harness_modes, "MODELS", {})
 
 
 # ---------------------------------------------------------------------------

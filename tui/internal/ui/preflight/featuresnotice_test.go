@@ -23,20 +23,22 @@ func TestFeaturesNoticeDue(t *testing.T) {
 		{"16", `{}`, false, "light"},
 		{"24", `{"features_notice_seen":false}`, false, "balanced"},
 		{"16", `{"features_notice_seen":null}`, false, "light"},
-		{"16", `{"run_mode":"cloud"}`, false, "balanced"},
+		{"16", `{"run_mode":"cloud"}`, false, "full"},
 		{"16", `{"harness_parts":{"memory":true}}`, false, "light"},
 		{"16", `{"harness_last_mode":null}`, false, "light"},
-		{"64", `{}`, false, "full"},
+		{"64", `{}`, false, "balanced"},
 		// An earlier launch ran Full and GAIA now picks less for this PC.
 		{"16", `{"harness_last_mode":"full"}`, true, "light"},
 		{"24", `{"harness_last_mode":"full"}`, true, "balanced"},
 		{"16", `{"harness_last_mode":"full","features_notice_seen":false}`, true, "light"},
-		{"16", `{"harness_last_mode":"full","run_mode":"cloud"}`, true, "balanced"},
+		{"16", `{"harness_last_mode":"full","run_mode":"cloud"}`, false, "full"},
 		// Already told, no drop, or the user chose the mode.
 		{"16", `{"harness_last_mode":"full","features_notice_seen":true}`, false, "light"},
 		{"16", `{"harness_last_mode":"light"}`, false, "light"},
 		{"16", `{"harness_last_mode":"balanced"}`, false, "light"},
-		{"64", `{"harness_last_mode":"full"}`, false, "full"},
+		{"64", `{"harness_last_mode":"full","last_model":"Qwen4-35B-A3B-GGUF"}`, false, "full"},
+		// A small model runs less than Full on any PC.
+		{"64", `{"harness_last_mode":"full"}`, true, "balanced"},
 		{"16", `{"harness_last_mode":"full","harness_mode":"light"}`, false, "light"},
 		{"16", `{"harness_mode":"full"}`, false, "full"},
 	} {

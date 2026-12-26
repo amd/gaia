@@ -52,6 +52,8 @@ class ImageSettings(BaseModel):
     chat_model: str
     #: False when the chat model is too small to be offered image creation.
     chat_model_creates_images: bool
+    #: Pictures are off under Settings › Abilities › Features, whatever the chat model.
+    pictures_turned_off: bool
 
 
 class ImageSettingsUpdate(BaseModel):
@@ -96,12 +98,13 @@ def _chat_model(db: ChatDatabase) -> str:
 def _settings(
     config: GaiaConfig, choices: List[Dict[str, Any]], db: ChatDatabase
 ) -> ImageSettings:
-    from gaia.agents.base.model_features import features_for_model
+    from gaia.agents.base.offered_tools import features_for_model
 
     from .system import _get_download_progress
 
     model = config.image_model or DEFAULT_IMAGE_MODEL
     chat_model = _chat_model(db)
+    features = features_for_model(chat_model)
     return ImageSettings(
         model=model,
         size=config.image_size,
@@ -112,7 +115,8 @@ def _settings(
         ],
         model_available=any(c["id"] == model for c in choices),
         chat_model=chat_model,
-        chat_model_creates_images=features_for_model(chat_model).image_generation,
+        chat_model_creates_images="pictures" not in features.not_offered,
+        pictures_turned_off="pictures" in features.turned_off,
     )
 
 

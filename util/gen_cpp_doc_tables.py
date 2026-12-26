@@ -200,7 +200,8 @@ ENV_VARS: dict[str, EnvVar] = {
         "Prompt tokens past which old tool results are evicted",
     ),
     "GAIA_FEATURE_TIER": EnvVar(
-        "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
+        "Unset",
+        "Removed. Unset this and choose a size under Features or use `--all-features`",
     ),
     "GAIA_FINAL_CHECK": EnvVar(
         "`1`",

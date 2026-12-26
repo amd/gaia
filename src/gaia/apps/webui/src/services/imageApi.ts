@@ -32,6 +32,8 @@ export interface ImageSettings {
     chat_model: string;
     /** false when the chat model is too small to be offered image creation. */
     chat_model_creates_images: boolean;
+    /** Pictures are off under Settings › Abilities › Features, whatever the chat model. */
+    pictures_turned_off: boolean;
 }
 
 export async function getImageSettings(): Promise<ImageSettings> {

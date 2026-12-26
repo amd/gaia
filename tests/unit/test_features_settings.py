@@ -47,6 +47,8 @@ def stopped(monkeypatch):
     return calls
 
 
+QWEN4 = "Qwen4-35B-A3B-GGUF"
+
 #: The desktop app's own peer, so the local-PC guard on PUT lets it through.
 LOCAL_PEER = ("127.0.0.1", 50000)
 
@@ -88,19 +90,75 @@ def _mode(client, mode, overrides=None):
 # ---------------------------------------------------------------- the API
 
 
-def test_a_new_install_on_a_large_pc_runs_everything(client):
+def test_a_new_install_follows_the_default_chat_model(client):
+    body = client.get("/api/harness").json()
+    assert body["chat_model"] == "Gemma 4 E4B (Multimodal)"
+    assert (body["mode"], body["auto_reason"]) == ("balanced", "model")
+    assert body["auto"] and not body["parts"]["pictures"]
+
+
+def test_a_large_pc_with_qwen4_runs_everything(client):
+    GaiaConfig.save_key("default_model", QWEN4)
     body = client.get("/api/harness").json()
     assert body["mode"] == "full" and all(body["parts"].values())
     assert body["auto"] is True and body["auto_reason"] == "ram"
     assert body["recommended"] == "full" and body["ram_gb"] == 64.0
     assert body["embedder_mb"] == hm.EMBEDDER_MB
-    # No saved model: the agent runs the default one, and the page names it.
-    assert body["chat_model"] == "Gemma 4 E4B (Multimodal)"
-    assert body["image_reading_available"] is False
+    assert "Qwen4" in body["chat_model"] and body["image_reading_available"] is False
     assert body["overrides"] == {} and body["saved_mb"] == 0
     assert body["part_ids"] == list(hm.PARTS)
     assert body["harness"] == "gaiapy"
     assert body["mode_saved_mb"]["light"] > body["mode_saved_mb"]["balanced"] > 0
+
+
+def test_removed_tier_names_the_replacement_in_settings(client, monkeypatch):
+    monkeypatch.setenv("GAIA_FEATURE_TIER", "compact")
+    response = client.get("/api/harness")
+    assert response.status_code == 500
+    detail = response.json()["detail"]
+    assert detail["status"] == "features_unreadable"
+    assert "GAIA_FEATURE_TIER was removed" in detail["message"]
+    assert "Features" in detail["message"]
+    monkeypatch.setenv("GAIA_FEATURE_TIER", " ")
+    assert client.get("/api/harness").status_code == 200
+
+
+def test_automatic_says_what_the_chat_model_goes_without(client):
+    GaiaConfig.save_key("last_model", "Gemma-4-E4B-it-GGUF")
+    body = client.get("/api/harness").json()
+    assert (body["mode"], body["auto_reason"]) == ("balanced", "model")
+    assert not body["parts"]["pictures"] and body["overrides"] == {}
+    assert body["model_off"] == ["pictures", "email", "helpers"]
+    assert "Gemma" in body["chat_model"] and body["measured"] is False
+
+
+def test_a_choice_the_model_was_not_measured_for_is_kept_and_named(client):
+    GaiaConfig.save_key("last_model", "Gemma-4-E4B-it-GGUF")
+    body = _mode(client, "full").json()
+    assert all(body["parts"].values()) and body["model_off"] == []
+    assert set(body["unreliable"]) == {"pictures", "helpers", "email"}
+
+
+@pytest.mark.parametrize(
+    "harness, ram, stops",
+    [("gaiacpp", "64", []), ("gaiacpp", "16", ["gaia"]), ("gaiapy", "64", [])],
+)
+def test_a_model_switch_says_what_changed_and_restarts_only_when_needed(
+    client, stopped, monkeypatch, harness, ram, stops
+):
+    monkeypatch.setattr(router, "_harness_in_use", lambda: harness)
+    monkeypatch.setenv(hm.RAM_ENV, ram)
+    GaiaConfig.save_key("last_model", "Gemma-4-E4B-it-GGUF")
+    before = hm.current()
+    GaiaConfig.save_key("last_model", QWEN4)
+    router.after_model_pick(None, before)
+    changed = router.features_changed(before, hm.current())
+    assert changed["mode"] == "full" and changed["turned_off"] == []
+    assert "pictures" in changed["turned_on"]
+    assert changed["reason"] == ("ram" if ram == "64" else "model")
+    # gaiacpp follows the model by itself; only a part this PC had to drop needs a restart.
+    assert stopped["stopped"] == stops
+    assert router.features_changed(before, before) is None
 
 
 def test_choosing_light_saves_it_and_restarts_the_agent(client, stopped):
@@ -112,7 +170,7 @@ def test_choosing_light_saves_it_and_restarts_the_agent(client, stopped):
     # Light drops the embedder (memory and documents off) and the full server.
     assert sorted(stopped["freed"]) == ["embedding", "llm"]
     assert body["not_freed"] == [] and body["chat_model_changed"] is None
-    assert body["auto"] is False and body["recommended"] == "full"
+    assert body["auto"] is False and body["recommended"] == "balanced"
 
 
 def test_a_customized_part_is_kept_and_reported(client):
@@ -216,6 +274,7 @@ def test_the_compact_model_server_uses_the_measured_flags():
 def test_the_compact_server_reaches_gaiacpp_as_a_flag():
     # Only the flag carries an automatic Light or Balanced choice to gaiacpp.
     assert hm.gaiacpp_flags(hm.resolve("full", {"full_model_server": False})) == (
+        "--all-features",
         "--no-full-model-server",
     )
     assert "--no-full-model-server" in hm.gaiacpp_flags(hm.resolve("balanced", {}))
@@ -315,28 +374,6 @@ def test_image_reading_off_moves_chat_to_the_text_only_model(client, stopped):
     back = _mode(client, "full").json()
     assert GaiaConfig.load().default_model == "Qwen3.5-2B-GGUF"
     assert back["chat_model_changed"]["to"] == "Qwen3.5 2B (Multimodal)"
-
-
-def test_full_on_a_small_model_says_what_the_model_does_not_get(client, monkeypatch):
-    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
-    GaiaConfig.save_keys({"default_model": "Qwen3.5-2B-GGUF"})
-    body = client.get("/api/harness").json()
-    # A large PC runs Full, but the small model never gets pictures or helpers.
-    assert body["mode"] == "full" and all(body["parts"].values())
-    assert body["not_offered"] == {"media": "pictures"}
-    monkeypatch.setattr(router, "_harness_in_use", lambda: "gaiacpp")
-    assert client.get("/api/harness").json()["not_offered"] == {"helpers": "all"}
-    GaiaConfig.save_keys({"default_model": "Qwen4-35B-A3B-GGUF"})
-    assert client.get("/api/harness").json()["not_offered"] == {}
-
-
-def test_no_saved_model_names_the_small_model_agents_run(client, monkeypatch):
-    monkeypatch.delenv("GAIA_FEATURE_TIER", raising=False)
-    monkeypatch.setattr(router, "_harness_in_use", lambda: "gaiacpp")
-    body = client.get("/api/harness").json()
-    assert body["mode"] == "full" and all(body["parts"].values())
-    assert body["chat_model"] == "Gemma 4 E4B (Multimodal)"
-    assert body["not_offered"] == {"helpers": "all"}
 
 
 def test_a_model_with_no_text_only_build_says_so(client):
@@ -628,6 +665,7 @@ def test_a_first_launch_is_not_told_and_counts_as_seen(client, monkeypatch):
 
 
 def test_a_pc_that_ran_full_is_told_once_when_gaia_drops_below_it(client, monkeypatch):
+    GaiaConfig.save_key("last_model", "unlisted")
     monkeypatch.setenv(hm.RAM_ENV, "64")
     assert client.get("/api/harness").json()["mode"] == "full"  # the earlier run
     assert GaiaConfig.load().harness_last_mode == "full"
@@ -642,6 +680,7 @@ def test_a_pc_that_ran_full_is_told_once_when_gaia_drops_below_it(client, monkey
 
 
 def test_a_second_read_before_the_notice_still_gets_it(client, monkeypatch):
+    GaiaConfig.save_key("last_model", "unlisted")
     # /api/harness is read by Settings, the Memory pane, the document library
     # and the search-model check, not only the notice. Whichever reads first
     # after a drop must not use the notice up: these stand in for Settings.
@@ -658,6 +697,7 @@ def test_a_second_read_before_the_notice_still_gets_it(client, monkeypatch):
 
 
 def test_a_launch_is_recorded_once_not_on_every_read(client, monkeypatch):
+    GaiaConfig.save_key("last_model", "unlisted")
     # Each read used to write the record, so the second read saw the mode this
     # launch runs as the earlier one, and the notice was gone.
     monkeypatch.setenv(hm.RAM_ENV, "64")
@@ -678,6 +718,7 @@ def test_a_launch_is_recorded_once_not_on_every_read(client, monkeypatch):
 
 
 def test_opening_settings_while_the_notice_is_up_does_not_clear_it(client, monkeypatch):
+    GaiaConfig.save_key("last_model", "unlisted")
     monkeypatch.setenv(hm.RAM_ENV, "64")
     client.get("/api/harness")
     _relaunch(monkeypatch)
@@ -689,6 +730,7 @@ def test_opening_settings_while_the_notice_is_up_does_not_clear_it(client, monke
 
 
 def test_no_notice_when_everything_runs_or_the_user_chose(client, monkeypatch):
+    GaiaConfig.save_key("last_model", "unlisted")
     assert client.get("/api/harness").json()["notice"] is False  # 64 GB: full
     _relaunch(monkeypatch)
     monkeypatch.setenv(hm.RAM_ENV, "16")
@@ -713,10 +755,10 @@ def test_the_notice_needs_the_ui_header():
     assert any(d.call is require_ui_header for d in post.dependant.dependencies)
 
 
-def test_a_small_pc_on_a_cloud_model_keeps_memory_and_documents(client, monkeypatch):
+def test_a_small_pc_on_a_cloud_model_gets_everything(client, monkeypatch):
     monkeypatch.setenv(hm.RAM_ENV, "16")
     GaiaConfig.save_keys({"run_mode": "cloud"})
     body = client.get("/api/harness").json()
-    assert (body["mode"], body["auto_reason"]) == ("balanced", "cloud")
+    assert (body["mode"], body["auto_reason"]) == ("full", "cloud")
     assert body["recommended_reason"] == "cloud"
-    assert body["parts"]["memory"] and body["parts"]["document_search"]
+    assert all(body["parts"].values())

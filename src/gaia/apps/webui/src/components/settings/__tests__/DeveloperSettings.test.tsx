@@ -87,14 +87,6 @@ describe('DeveloperSettings', () => {
         expect(screen.getByRole('radio', { name: 'GAIA' })).toBeChecked();
     });
 
-    it('offers a forced tool set only while developer mode is on', async () => {
-        render(<DeveloperSettings />);
-        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(within(tiers).getByRole('radio', { name: 'All tools' })).toBeDisabled();
-        expect(within(tiers).getByRole('radio', { name: 'Follow the model' })).toBeEnabled();
-        expect(screen.getByText(/Turn on developer mode to force a tool set/)).toBeInTheDocument();
-    });
-
     it('says a fix cannot start when Claude Code is chosen but not installed', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_coder: 'claude-code', developer_coder_claude_code_installed: false }));
         render(<DeveloperSettings />);
@@ -105,33 +97,6 @@ describe('DeveloperSettings', () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_settings_error: "developer_coder must be one of gaia, claude-code, got 'cursor'." }));
         render(<DeveloperSettings />);
         expect(await screen.findByText(/must be one of gaia, claude-code/)).toBeInTheDocument();
-    });
-
-    it('forces every tool onto small models and warns that it is untested', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings(RUNNING));
-        mockedApi.updateSettings.mockResolvedValue(settings({ ...RUNNING, feature_tier: 'full' }));
-        render(<DeveloperSettings />);
-        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(within(tiers).getByRole('radio', { name: 'Follow the model' })).toBeChecked();
-        fireEvent.click(within(tiers).getByRole('radio', { name: 'All tools' }));
-        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ feature_tier: 'full' }));
-        expect(await screen.findByText(/haven't passed GAIA's tests/)).toBeInTheDocument();
-    });
-
-    it('does not show a native-agent workaround notice when Fast and light is active', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings({ flagship_agent: 'gaiacpp' }));
-        render(<DeveloperSettings />);
-        await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(screen.queryByText(/Fast and light doesn't read this setting/)).not.toBeInTheDocument();
-    });
-
-    it('cannot change the tool set while GAIA_FEATURE_TIER decides it', async () => {
-        mockedApi.getSettings.mockResolvedValue(settings({ feature_tier: 'compact', feature_tier_locked: true }));
-        render(<DeveloperSettings />);
-        const tiers = await screen.findByRole('radiogroup', { name: 'Tools for small models' });
-        expect(within(tiers).getByRole('radio', { name: 'Small-model set' })).toBeChecked();
-        expect(within(tiers).getByRole('radio', { name: 'All tools' })).toBeDisabled();
-        expect(screen.getByText(/Controlled by GAIA_FEATURE_TIER/)).toBeInTheDocument();
     });
 
     it('names the chat model that holds it back and leads to the model choice', async () => {

@@ -73,7 +73,7 @@ const OPTIONS: Record<SettingsSection, string[]> = {
     advanced: ['settings.advanced.modelServer', 'settings.advanced.load', 'settings.advanced.redownload', 'settings.advanced.details', 'logs.view',
         'settings.server.backend', 'settings.server.reload', 'settings.server.changeModel', 'settings.server.use', 'settings.server.useOwn',
         'settings.server.address', 'settings.server.key', 'settings.advanced.customTitle', 'settings.advanced.customSave'],
-    developer: ['settings.developer.modeTitle', 'settings.developer.coderTitle', 'settings.developer.coderModel', 'settings.developer.tierTitle',
+    developer: ['settings.developer.modeTitle', 'settings.developer.coderTitle', 'settings.developer.coderModel',
         'settings.advanced.dynamicTitle', 'settings.advanced.mcp'],
     about: ['settings.about.copy', 'settings.about.whatsNew', 'settings.about.docs', 'settings.about.report', 'settings.about.license'],
 };

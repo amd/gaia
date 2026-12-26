@@ -23,13 +23,14 @@ struct SidecarOptions {
     std::string defaultModel;  // used when a /query names none
     std::string baseUrl;       // --base-url; beats GAIA_BASE_URL. "" = that variable, else GAIA's own server
     int maxHelpers = -1;       // delegate_task: -1 = sized to the model, 0 = no tool
-    std::string featureTier;   // "", "auto", "full", or "compact"
     // Off for every chat; a request can't turn them back on.
     bool noMemory = false;
     bool noWeb = false;
     bool noSkills = false;
     bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
     bool noDocuments = false;  // no document or code search, and no embedding model
+    bool allFeatures = false;  // the user chose the features: leave nothing out for the model
+    bool noPictures = false;   // no generate_image or list_sd_models
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
     // What --native-tools asked for, for every chat's every turn. Empty keeps the

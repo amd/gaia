@@ -10,27 +10,63 @@ icon: "sliders"
 
 On a PC with 8 or 16 GB, GAIA's extras cost memory you may want for other apps.
 **Features** lets you choose how much of the agent runs. Out of the box GAIA
-chooses for your PC, and you can override it.
+chooses for your chat model and PC, and you can override it.
 
 | Mode | What runs | For |
 |---|---|---|
-| **Automatic** | GAIA picks Light, Balanced or Full for this PC | The default |
+| **Automatic** | GAIA picks Light, Balanced or Full for this chat model and PC | The default |
 | **Light** | Chat, files, code, the shell and the web | PCs with little memory, or when you only need the essentials |
-| **Balanced** | Light, plus memory across chats, document search and skills | Most laptops |
-| **Full** | Everything, including pictures, music, read-aloud and helper agents | PCs with memory to spare |
+| **Balanced** | Light, plus memory across chats, document search, reading images and skills | Most laptops |
+| **Full** | Everything, including pictures, music, read-aloud, email and helper agents | Large chat models and cloud models |
 
 Start from a mode, then turn single parts on or off. The Agent UI, the
 terminal app and `gaia config` share the setting.
 
 ## How Automatic chooses
 
-- By installed RAM: 16 GB or less is **Light**, up to 32 GB is **Balanced**,
-  more is **Full**.
-- Chat model is Qwen3.5 2B (either build) on a PC with 32 GB or less: **Light**.
-  On a larger PC it changes nothing.
-- Chat runs on a cloud model: never below **Balanced**. The PC's memory is not
-  spent on a model, so memory, document search and skills stay.
-- RAM can't be read: **Full**.
+GAIA looks up the chat model, where it runs and this PC's installed RAM in one
+table, and uses the first row that fits:
+
+| Chat model | Up to 16 GB | Up to 32 GB | More |
+|---|---|---|---|
+| Any cloud model | Full | Full | Full |
+| Qwen4 and the other large models GAIA lists (GPU or NPU) | Full | Full | Full |
+| Gemma 4 E4B, Qwen3.5 4B and other small models GAIA lists (GPU or NPU) | Light | Balanced | Balanced, music and speech, and the full-size model server |
+| Qwen3.5 2B (GPU or NPU) | Light | Light | Light, document search, image reading, music and speech, and the full-size model server |
+| A model GAIA doesn't list | Light | Balanced | Full |
+
+When RAM can't be read, the last column applies.
+
+A part Automatic leaves off says why: **Not offered on** the model's name, because a
+larger model has it, or off to save memory on this PC. Asked for one in chat,
+GAIA says so and names what to do. You can still turn it on.
+
+Pick a different chat model and Automatic looks again. When that changes a part,
+the app says what changed and why in one line.
+
+If you previously set `GAIA_FEATURE_TIER`, unset it before starting the agent.
+Choose a size here or use `gaiacpp --all-features` to offer every part. Saved
+`feature_tier` values no longer override your choice.
+
+### What was measured
+
+GAIA's feature tests ran at Full on Qwen4 (Loom), Gemma 4 E4B and Qwen3.5 2B,
+and at Light and Balanced on Qwen4 (Loom). Tests on the earlier DeepSeek V4.1
+Flash do not apply to its 1214 replacement. Any other pairing
+is a default, and Features says so. When you pick a size or a part by hand that a
+model hasn't passed, GAIA respects it and marks the part **Not reliable on** that
+model, with whether it failed the tests or hasn't been tested.
+
+| Chat model | Not reliable |
+|---|---|
+| Gemma 4 E4B | Failed: pictures, email and calendar. Not tested: helper agents |
+| Qwen3.5 2B | Failed: memory, skills. Not tested: pictures, helper agents, email and calendar |
+| Other small models GAIA lists | Not tested: pictures, helper agents, email and calendar |
+
+The sizes, the rows and the records are all in
+[`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
+To change one, edit that file and run `python util/sync_harness_modes.py`, which
+updates the copies the terminal app and gaiacpp build from.
 
 On Windows, installed RAM includes memory handed to an integrated GPU. Elsewhere
 it is the RAM the OS can use, so on Linux a large BIOS GPU carve-out is not
@@ -86,25 +122,15 @@ then try again.
 | Image reading | GAIA stops reading pictures and scans, and chat moves to a text-only build of the model (see below) |
 | Web | Web tools are withheld |
 | Skills | Skills are not listed, suggested or loaded |
-| Pictures and sound | Picture, music, sound-effect, read-aloud and transcription tools are withheld (Python agent only) |
+| Pictures | GAIA can't create or edit pictures |
+| Music and speech | Music, sound-effect, read-aloud and transcription tools are withheld (Python agent only) |
+| Email and calendar | Mail and calendar tools are withheld, whatever accounts are connected (Python agent only) |
 | Helper agents | The native agent works alone (native agent only) |
 | Full-size model server | A compact model server: one slot, a smaller cache, a 32K window |
 
 A part that one agent doesn't have is marked in Settings. Which parts each mode
 turns on is `modes` in
 [`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json).
-
-### Small chat models
-
-A small chat model (Gemma 4 E4B, and Qwen3.5 4B or 2B) never gets some parts,
-whatever the mode: helper agents on the native agent, and creating pictures on
-the Python agent (music, sound and read-aloud still work). Settings › Abilities ›
-Features says so on those parts, "Not offered on Qwen3.5 2B", and shows Helper agents
-off, since switching it on would change nothing. A larger chat model gets them.
-The list is `model_limits` in
-[`harness_modes.json`](https://github.com/amd/gaia/blob/main/src/gaia/harness_modes.json);
-the full set of tools a small model goes without is in the
-[GAIA agent guide](/guides/gaia).
 
 ### Image reading
 
@@ -132,8 +158,10 @@ About 1.1 GB less.
 
 ### The native agent
 
-[gaiacpp](/cpp/gaia-agent) gets launch flags for parts that are off:
-`--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills`,
+[gaiacpp](/cpp/gaia-agent) leaves out what Automatic leaves off for its chat model
+by itself, on every turn, `gaiacpp -p` included. It gets launch flags for the other parts
+that are off, and `--all-features` first when you picked the features yourself:
+`--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills`, `--no-pictures`,
 `--max-helpers 0` and `--no-full-model-server`.
 
 A gaiacpp older than GAIA does not know the newer flags and would refuse to
@@ -160,8 +188,8 @@ Light also shortens the Python agent's prompt, so each turn has less to read.
 If something could not be unloaded, or chat stayed on the normal build, the
 Agent UI says so and the rest of the change still applies.
 
-Agent evals pin `harness_mode` to `full` (`util/run_eval_lane.py`), so scorecards
-measure the whole agent.
+Agent evals run Automatic as on a 128 GB PC (`util/run_eval_lane.py`), so a
+scorecard measures what each model gets there.
 
 ## Related
 

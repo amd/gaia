@@ -48,8 +48,8 @@ Every `##` section is a short lead, then detail behind accordions:
 - **Labels in bold match the app**: check `src/gaia/apps/webui/src/i18n/locales/en.ts`.
 - **No terminal fixes for app users.** A CLI equivalent may sit inside an accordion.
 - **Only what's proven**: Vulkan GPU and FastFlowLM NPU; never ROCm, CPU or Auto.
-- **Say which models get it** when a feature is withheld from compact models
-  (`src/gaia/agents/base/model_features.py`).
+- **Say which models get it** when Automatic leaves a feature off for a chat model
+  (`auto` in `src/gaia/harness_modes.json`).
 - **Don't rename or remove a `##`/`###` heading**: other pages, runtime links and the
   app-help tests use the anchors. Grep `docs/` and `src/` for `#<anchor>` first.
 

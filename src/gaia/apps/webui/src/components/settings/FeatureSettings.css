@@ -87,7 +87,6 @@
 .features-part-what { color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
 .features-part-note { color: var(--text-secondary); font-size: 12.5px; }
 .features-part .toggle-switch { flex-shrink: 0; }
-
 .features-status {
     display: flex;
     flex-direction: column;

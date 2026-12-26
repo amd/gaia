@@ -6,15 +6,15 @@ import type { FlagshipAgent } from './index';
 /** How much of the GAIA agent runs (src/gaia/harness_modes.json). */
 export type HarnessModeId = 'light' | 'balanced' | 'full';
 
-export type HarnessPartId = 'memory' | 'document_search' | 'image_reading' | 'web' | 'skills' | 'media' | 'helpers' | 'full_model_server';
+export type HarnessPartId = 'memory' | 'document_search' | 'image_reading' | 'web' | 'skills' | 'pictures' | 'media' | 'email' | 'helpers' | 'full_model_server';
 
 export type HarnessParts = Record<HarnessPartId, boolean>;
 
-/** Why Automatic picked its mode: the PC's RAM, a chat model only small PCs get, RAM GAIA couldn't read, or a cloud chat model. */
-export type HarnessAutoReason = 'ram' | 'model' | 'unknown_ram' | 'cloud';
+/** Why a part isn't reliable on the chat model: it failed GAIA's tests for it, or has no passing test yet. */
+export type UnreliableReason = 'failed_tests' | 'not_tested';
 
-/** What a small chat model loses of a part (harness_modes.json `model_limits`). */
-export type HarnessNotOffered = 'all' | 'pictures';
+/** Why Automatic picked its mode: the PC's RAM, the chat model, RAM GAIA couldn't read, or a cloud chat model. */
+export type HarnessAutoReason = 'ram' | 'model' | 'unknown_ram' | 'cloud';
 
 /** GET/PUT /api/harness. */
 export interface HarnessView {
@@ -37,13 +37,19 @@ export interface HarnessView {
     embedder_mb: number;
     /** Parts switched away from the mode. */
     overrides: Partial<HarnessParts>;
-    /** Whether each part runs, mode and overrides together. */
+    /** Whether each part runs: the mode, what Automatic adds, then overrides. */
     parts: HarnessParts;
+    /** The same before the overrides: what a change is made against. */
+    base: HarnessParts;
+    /** Parts Automatic left out because of the chat model, not this PC's memory. */
+    model_off: HarnessPartId[];
+    /** Parts that aren't reliable on the chat model, whether on or off. */
+    unreliable: Partial<Record<HarnessPartId, UnreliableReason>>;
+    /** GAIA's feature tests ran on this chat model at this size. */
+    measured: boolean;
     part_ids: HarnessPartId[];
     modes: Record<HarnessModeId, HarnessParts>;
     applies_to: Record<HarnessPartId, FlagshipAgent[]>;
-    /** Parts the chat model never gets, whatever the mode: `all` of it, or only its `pictures`. */
-    not_offered?: Partial<Record<HarnessPartId, HarnessNotOffered>>;
     harness: FlagshipAgent;
     /** Memory saved compared with Full, for the agent in use. */
     saved_mb: number;
@@ -56,6 +62,14 @@ export interface HarnessView {
     not_freed?: string[];
     /** PUT only: the chat model swapped for its text-only build or back. */
     chat_model_changed?: { from: string; to: string } | null;
+}
+
+/** What Automatic changed when the chat model was switched. */
+export interface FeaturesChanged {
+    mode: HarnessModeId;
+    reason: HarnessAutoReason | null;
+    turned_on: HarnessPartId[];
+    turned_off: HarnessPartId[];
 }
 
 export interface HarnessUpdate {

@@ -6404,7 +6404,7 @@ for (const locale of ['ar', 'en']) {
         test('customized on Fast and light: Reset, and notes on parts it ignores', async ({ page }) => {
             await openFeatures(page, locale, harness('balanced', { media: true, helpers: true }, { harness: 'gaiacpp', saved_mb: 640 }));
             await expect(page.locator('.features-customized button')).toBeVisible();
-            // Document search works on both agents now; only Pictures and sound does nothing here.
+            // Document search works on both agents now; only Music and speech does nothing here.
             await expect(page.locator('.features-part[data-part="document_search"] .features-part-note')).toHaveCount(0);
             await expect(page.locator('.features-part[data-part="media"] .features-part-note')).toBeVisible();
             await shot(page, `features-${locale}-customized`);
@@ -6414,6 +6414,34 @@ for (const locale of ['ar', 'en']) {
             await shot(page, `features-${locale}-customized-end`);
             expect(await audit(page)).toEqual([]);
         });
+
+        for (const [name, small, mode] of [['small-model', true, 'auto'], ['small-model-full', true, 'full'], ['large-model', false, 'auto']] as const) {
+            test(`${mode} on a ${name}: parts say why they are off or not reliable`, async ({ page }) => {
+                const auto = mode === 'auto';
+                const view = harness(small && auto ? 'balanced' : 'full', {}, {
+                    harness: 'gaiacpp', auto, auto_reason: auto ? (small ? 'model' : 'ram') : null,
+                    chat_model: small ? 'Gemma 4 E4B' : 'Qwen4 35B', recommended: small ? 'balanced' : 'full', recommended_reason: small ? 'model' : 'ram',
+                    ...(small && { measured: false, unreliable: { pictures: 'failed_tests', helpers: 'not_tested', email: 'failed_tests' } }),
+                    ...(small && auto && { model_off: ['pictures', 'helpers'] }),
+                });
+                await openFeatures(page, locale, view);
+                for (const part of ['pictures', 'helpers']) {
+                    const row = page.locator(`.features-part[data-part="${part}"]`);
+                    await expect(row.getByRole('switch')).toBeEnabled();
+                    await expect(row.getByRole('switch')).toBeChecked({ checked: !(small && auto) });
+                    if (small) await expect(row.locator('.features-part-note')).toContainText('Gemma 4 E4B');
+                    else await expect(row.locator('.features-part-note')).toHaveCount(0);
+                }
+                await shot(page, `features-${locale}-${name}-top`);
+                await page.locator('.features-part[data-part="pictures"]').scrollIntoViewIfNeeded();
+                await shot(page, `features-${locale}-${name}`);
+                expect(await audit(page)).toEqual([]);
+                if (locale === 'ar') expect(await untranslated(page)).toEqual([]);
+                await scrollPane(page, 'bottom');
+                await shot(page, `features-${locale}-${name}-end`);
+                expect(await audit(page)).toEqual([]);
+            });
+        }
 
         test('a chat answering: every control waits and says why', async ({ page }) => {
             await openFeatures(page, locale, harness('full', {}, { busy: true }));
@@ -9467,7 +9495,7 @@ for (const locale of ['ar', 'en']) {
             await expect(notice.locator('.harness-notice-off')).toBeVisible();
             if (locale === 'en') {
                 await expect(notice).toContainText('GAIA is running in Light on this PC to save memory.');
-                await expect(notice.locator('.harness-notice-off')).toHaveText('Turned off: Memory, Document search, Image reading, Skills, Pictures and sound.');
+                await expect(notice.locator('.harness-notice-off')).toHaveText('Turned off: Memory, Document search, Image reading, Skills, Pictures, Music and speech, Email and calendar.');
             }
             await shot(page, `harness-notice-${locale}${at}`);
             if (width) {

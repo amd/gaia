@@ -252,8 +252,6 @@ bool AgentConfig::useNativeToolCalls() const {
 }
 
 bool AgentConfig::compactFeatures() const {
-    if (featureTier == "compact") return true;
-    if (featureTier == "full") return false;
     return isCompactModel(modelId);
 }
 
@@ -294,9 +292,6 @@ bool validReasoningEffort(const std::string& effort) {
 }
 
 void AgentConfig::validate() const {
-    if (featureTier != "auto" && featureTier != "full" && featureTier != "compact")
-        throw std::invalid_argument("featureTier must be \"auto\", \"full\" or \"compact\", got \"" +
-                                    featureTier + "\"");
     if (baseUrl.empty())
         throw std::invalid_argument("baseUrl must not be empty");
     if (modelId.empty())
@@ -476,7 +471,7 @@ AgentConfig AgentConfig::fromJson(const json& j) {
                             "structuredEvents"}) {
         if (j.contains(key) && !j.at(key).is_boolean()) throw std::invalid_argument(wrongType(j, key, "true or false"));
     }
-    for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "apiKeyEnv", "featureTier", "responseMode",
+    for (const char* key : {"baseUrl", "modelId", "reasoningEffort", "apiKeyEnv", "responseMode",
                             "nativeToolCalls"}) {
         if (j.contains(key) && !j.at(key).is_string()) throw std::invalid_argument(wrongType(j, key, "a string"));
     }
@@ -536,7 +531,6 @@ AgentConfig AgentConfig::fromJson(const json& j) {
     c.llmRetries            = j.value("llmRetries",            c.llmRetries);
     c.maxToolResultChars    = j.value("maxToolResultChars",    c.maxToolResultChars);
     c.stepBudgetNotices     = j.value("stepBudgetNotices",     c.stepBudgetNotices);
-    c.featureTier           = j.value("featureTier",           c.featureTier);
     if (j.contains("maxTurnTokens")) {
         const json& v = j.at("maxTurnTokens");
         // A whole number only: 0.9 would read as 0, which means no limit.
@@ -621,7 +615,6 @@ json AgentConfig::toJson() const {
         {"llmRetries",            llmRetries},
         {"maxToolResultChars",    maxToolResultChars},
         {"stepBudgetNotices",     stepBudgetNotices},
-        {"featureTier",           featureTier},
         {"maxTurnTokens",         maxTurnTokens},
         {"maxTurnSeconds",        maxTurnSeconds}
     };

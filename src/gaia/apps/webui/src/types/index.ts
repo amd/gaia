@@ -710,10 +710,6 @@ export interface Settings {
     developer_mode_recommended_model: string;
     /** Why a saved developer setting cannot be used, or ''. */
     developer_settings_error: string;
-    /** A feature tier forced on every chat model; '' follows the model. Applies only in developer mode. */
-    feature_tier: '' | 'full' | 'compact';
-    /** True when GAIA_FEATURE_TIER sets it. */
-    feature_tier_locked: boolean;
     /** Who does a developer-mode fix. */
     developer_coder: 'gaia' | 'claude-code';
     /** The model GAIA fixes on when it is the coder, and the ones it may use. */
@@ -1042,6 +1038,8 @@ export interface ActiveModel {
     /** Where a new chat would be answered, as the backend resolves it; null when it can't tell. */
     inference_remote?: boolean | null;
     inference_description?: string | null;
+    /** A switch only: what Settings › Abilities › Features changed to suit the new model. */
+    features_changed?: import('./harness').FeaturesChanged | null;
     /** `pending` while the model server is still starting; ask again. */
     /** `retry`: a failed cloud restore the backend checks again on the next read. */
     restore?: {
@@ -1071,7 +1069,7 @@ export interface RunModeCapability {
     model: string | null;
     /** The model's name as a person reads it. */
     display_name: string | null;
-    unavailable: 'platform' | 'npu' | 'chat_model' | null;
+    unavailable: 'platform' | 'npu' | 'chat_model' | 'features' | null;
     /** Why a remote mode leaves it on this PC; null in Local. */
     cloud_note: 'not_offered' | 'not_tested' | null;
     /** The settings section that changes it, when one does. */
@@ -1100,7 +1098,7 @@ export interface RunModesView {
     modes: RunMode[];
 }
 
-export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
+export type { FeaturesChanged, HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];

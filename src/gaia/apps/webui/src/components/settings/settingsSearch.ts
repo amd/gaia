@@ -127,7 +127,6 @@ const SETTINGS: SearchEntry[] = [
 
     { label: 'settings.developer.modeTitle', section: 'developer', target: '#developer-mode-title', also: ['settings.developer.modeHint'], words: 'settings.search.words.developer' },
     { label: 'settings.developer.coderTitle', section: 'developer', also: ['settings.developer.coderHint'] },
-    { label: 'settings.developer.tierTitle', section: 'developer', also: ['settings.developer.tierHint'] },
     { label: 'settings.advanced.dynamicTitle', section: 'developer', target: '#developer-dynamic-title', also: ['settings.advanced.dynamicDesc'], words: 'settings.search.words.dynamic' },
     { label: 'settings.advanced.mcp', section: 'developer', words: 'settings.search.words.mcp' },
 

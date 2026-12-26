@@ -11,6 +11,7 @@
 #include <gaia/agent.h>
 #include <gaia/history_summary.h>
 #include <gaia/memory_store.h>
+#include <gaia/model_registry.h>
 #include <httplib.h>
 
 #include <chrono>
@@ -1448,7 +1449,7 @@ TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {
     auto v = client().Get("/version");
     ASSERT_TRUE(v && v->status == 200);
     EXPECT_EQ(json::parse(v->body)["harness_settings"],
-              (json{{"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true},
+              (json{{"all_features", false}, {"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true}, {"pictures", true},
                     {"max_helpers", nullptr}, {"ctx_size", 32768}}))
         << v->body;
 
@@ -1479,10 +1480,10 @@ TEST_F(GaiacppSidecar, CtxSizeSetsEveryChatsWindowAndBeatsTheEnvironment) {
 TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
     ASSERT_NO_FATAL_FAILURE(startSidecar(
         {}, "",
-        {"--no-memory", "--no-web", "--no-skills", "--no-documents", "--no-vision", "--max-helpers", "0", "--ctx-size",
-         "32768"}));
-    const json want = {{"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false},
-                       {"max_helpers", 0}, {"ctx_size", 32768}};
+        {"--no-memory", "--no-web", "--no-skills", "--no-documents", "--no-vision", "--no-pictures", "--max-helpers",
+         "0", "--ctx-size", "32768"}));
+    const json want = {{"all_features", false}, {"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false},
+                       {"pictures", false}, {"max_helpers", 0}, {"ctx_size", 32768}};
     for (const char* route : {"/version", "/v1/gaia/version"}) {
         auto r = client().Get(route);
         ASSERT_TRUE(r && r->status == 200) << route;
@@ -7681,54 +7682,118 @@ TEST_F(GaiacppSidecar, DrainedFollowupEmitsTakenEventWithoutReturned) {
     EXPECT_FALSE(sawReturned) << t.describe();
 }
 
-TEST_F(GaiacppSidecar, FeatureTierFlagWithholdsCompactTools) {
-    mock().pushResponse(answerReply("ok"));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--feature-tier", "compact"}));
-    Turn t(port_, queryBody("run-tier-flag", "hi", {{"session_id", "chat-tier-flag"}}));
-    ASSERT_TRUE(t.waitDone()) << t.describe();
-    ASSERT_GE(mock().requestCount(), 1);
-    const std::string prompt =
-        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
-    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
-    ASSERT_NE(toolsPos, std::string::npos);
-    EXPECT_EQ(prompt.find("env_inspect", toolsPos), std::string::npos);
-    EXPECT_EQ(prompt.find("index_codebase", toolsPos), std::string::npos);
-}
-
-TEST_F(GaiacppSidecar, FeatureTierEnvWithholdsCompactTools) {
-    mock().pushResponse(answerReply("ok"));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FEATURE_TIER", std::string("compact")}}));
-    Turn t(port_, queryBody("run-tier-env", "hi", {{"session_id", "chat-tier-env"}}));
-    ASSERT_TRUE(t.waitDone()) << t.describe();
-    ASSERT_GE(mock().requestCount(), 1);
-    const std::string prompt =
-        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
-    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
-    ASSERT_NE(toolsPos, std::string::npos);
-    EXPECT_EQ(prompt.find("env_inspect", toolsPos), std::string::npos);
-    EXPECT_EQ(prompt.find("index_codebase", toolsPos), std::string::npos);
-}
-
-TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
-    mock().pushResponse(answerReply("ok"));
-    ASSERT_NO_FATAL_FAILURE(
-        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}, "", {"--feature-tier", "full"}));
-    Turn t(port_, queryBody("run-tier-full", "hi", {{"session_id", "chat-tier-full"}}));
-    ASSERT_TRUE(t.waitDone()) << t.describe();
-    ASSERT_GE(mock().requestCount(), 1);
-    const json body = json::parse(mock().receivedBodies().back());
-    const std::string prompt = body["messages"][0]["content"].get<std::string>();
-    // The full tier lists the extra tools in its schemas and, by name, in the prose list.
-    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
-    ASSERT_NE(toolsPos, std::string::npos);
-    EXPECT_NE(prompt.find("env_inspect", toolsPos), std::string::npos);
-    EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
-    std::set<std::string> offered;
-    for (const auto& tool : body.value("tools", json::array())) {
-        offered.insert(tool["function"].value("name", ""));
+// The daemon passes the features that were chosen, never a model's limits: those follow each turn's model.
+TEST_F(GaiacppSidecar, WhatASmallModelIsntOfferedFollowsTheTurnsModel) {
+    mock().pushResponses(answerReply("ok"), 2);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto toolsOn = [&](const std::string& model) {
+        Turn t(port_, queryBody("run-" + model, "draw a cat", {{"session_id", "chat-limits"}, {"model", model}}));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        std::set<std::string> offered;
+        const json body = json::parse(mock().receivedBodies().back());
+        for (const auto& tool : body.value("tools", json::array())) {
+            offered.insert(tool["function"].value("name", ""));
+        }
+        return offered;
+    };
+    const auto onGemma = toolsOn("Gemma-4-E4B-it-GGUF");
+    const auto large = toolsOn("Qwen3-8B-GGUF");
+    EXPECT_TRUE(onGemma.count("file_read"));
+    EXPECT_FALSE(onGemma.count("generate_image"));
+    for (const char* tool : {"delegate_task", "env_inspect"}) {
+        EXPECT_FALSE(onGemma.count(tool)) << tool;
+        EXPECT_TRUE(large.count(tool)) << tool;
     }
-    EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
-    EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
+}
+
+TEST_F(GaiacppSidecar, AllFeaturesLeavesNothingOutForASmallModel) {
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--all-features"}));
+    Turn t(port_, queryBody("run-all", "hand this to a helper", {{"session_id", "chat-all"}, {"model", "Gemma-4-E4B-it-GGUF"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const std::string body = mock().receivedBodies().back();
+    EXPECT_NE(body.find("\"delegate_task\""), std::string::npos);
+    EXPECT_EQ(body.find("isn't offered"), std::string::npos);
+}
+
+// What the model is told about each part of harness_modes.json that is off: turned off, or not on this model.
+const std::map<std::string, std::pair<std::string, std::string>> kOffMessages = {
+    {"memory", {"tell them memory is off", "remembering things across chats"}},
+    {"document_search", {"tell them document search is turned off", "searching the document library"}},
+    {"image_reading", {"tell them image reading is turned off", "reading pictures"}},
+    {"web", {"tell them web access is turned off", "looking things up on the web"}},
+    {"skills", {"tell them skills are turned off", "skills"}},
+    {"pictures", {"Creating pictures is turned off", "creating pictures"}},
+    {"helpers", {"Helper agents are turned off", "no helper agents on this model"}},
+};
+
+// No part may be off without the model being told to say so, at any size.
+class GaiacppSidecarSize : public GaiacppSidecar, public ::testing::WithParamInterface<const char*> {};
+
+TEST_P(GaiacppSidecarSize, EveryPartThatIsOffIsToldToTheModel) {
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / ".." / ".." / "src" / "gaia" / "harness_modes.json");
+    ASSERT_TRUE(in);
+    const json table = json::parse(in);
+    std::vector<std::string> flags{"--all-features"}, off, on;
+    for (const auto& part : table["parts"]) {
+        const std::string id = part["id"];
+        const auto& where = part["applies_to"];
+        if (id == "full_model_server" || std::find(where.begin(), where.end(), "gaiacpp") == where.end()) continue;
+        if (table["modes"][GetParam()][id].get<bool>()) {
+            on.push_back(id);
+            continue;
+        }
+        off.push_back(id);
+        for (const std::string flag : part["gaiacpp_flags_when_off"]) flags.push_back(flag);
+    }
+    mock().pushResponse(answerReply("ok"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", flags));
+    Turn t(port_, queryBody("run-size", "hello", {{"session_id", "chat-size"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const std::string body = mock().receivedBodies().back();
+    for (const auto& id : off) {
+        ASSERT_TRUE(kOffMessages.count(id)) << id << " has no message";
+        EXPECT_NE(body.find(kOffMessages.at(id).first), std::string::npos) << id << " is off without a message";
+    }
+    for (const auto& id : on) {
+        EXPECT_EQ(body.find(kOffMessages.at(id).first), std::string::npos) << id << " is on but said to be off";
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Sizes, GaiacppSidecarSize, ::testing::Values("light", "balanced", "full"));
+
+TEST_F(GaiacppSidecar, WhatAutomaticLeavesOutForAModelIsToldToIt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const std::string model : {"Gemma-4-E4B-it-GGUF", "Qwen3.5-2B-GGUF"}) {
+        mock().pushResponse(answerReply("ok"));
+        Turn t(port_, queryBody("run-" + model, "hello", {{"session_id", "chat-" + model}, {"model", model}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const std::string body = mock().receivedBodies().back();
+        const auto off = gaia::partsNotOffered(model);
+        ASSERT_FALSE(off.empty()) << model;
+        for (const auto& id : off) {
+            ASSERT_TRUE(kOffMessages.count(id)) << id << " has no message";
+            EXPECT_NE(body.find(kOffMessages.at(id).second), std::string::npos) << model << ": " << id;
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, TheRemovedFeatureTierFlagStopsStartupAndSaysSo) {
+    ASSERT_NO_THROW(spawn(baseEnv(mock().baseUrl()), {"--feature-tier", "compact"}));
+    ASSERT_TRUE(child_->waitExit(30000));
+    EXPECT_EQ(child_->exitCode(), 2);
+    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("--feature-tier was removed"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, TheRemovedFeatureTierEnvironmentNamesItsReplacement) {
+    auto env = baseEnv(mock().baseUrl());
+    env["GAIA_FEATURE_TIER"] = std::string("compact");
+    ASSERT_NO_THROW(spawn(env));
+    ASSERT_TRUE(child_->waitExit(30000));
+    EXPECT_EQ(child_->exitCode(), 2);
+    const auto error = readFile(root_ / "sidecar.stderr");
+    EXPECT_NE(error.find("GAIA_FEATURE_TIER was removed"), std::string::npos);
+    EXPECT_NE(error.find("--all-features"), std::string::npos);
 }
 
 // ---- Browser cards name what they click ----
@@ -8314,34 +8379,6 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItServesABuiltInSkillTheSetNames)
     EXPECT_TRUE(tools.count("file_read"));
 }
 #endif
-
-// The daemon hands the saved setting over in the environment, as the user's settings file wrote it.
-TEST_F(GaiacppSidecar, TheSavedToolTierIsReadWhateverItsCaseAndSpaces) {
-    mock().pushResponse(answerReply("ok"));
-    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_FEATURE_TIER", std::string("  Compact ")}}));
-    Turn t(port_, queryBody("run-tier-spaced", "hi", {{"session_id", "chat-tier-spaced"}}));
-    ASSERT_TRUE(t.waitDone()) << t.describe();
-    ASSERT_GE(mock().requestCount(), 1);
-    const std::string prompt =
-        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
-    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
-    ASSERT_NE(toolsPos, std::string::npos);
-    EXPECT_EQ(prompt.find("env_inspect", toolsPos), std::string::npos) << "\"  Compact \" is compact";
-    EXPECT_EQ(prompt.find("index_codebase", toolsPos), std::string::npos);
-}
-
-TEST_F(GaiacppSidecar, AnUnknownSavedToolTierStopsStartupAndNamesIt) {
-    auto env = baseEnv(mock().baseUrl());
-    env["GAIA_FEATURE_TIER"] = std::string("tiny");
-    ASSERT_NO_THROW(spawn(env));
-    ASSERT_TRUE(child_->waitExit(30000)) << "gaiacpp served with a tool tier it doesn't know";
-    EXPECT_NE(child_->exitCode(), 0);
-    const std::string log = readFile(root_ / "sidecar.stderr");
-    EXPECT_NE(log.find("featureTier"), std::string::npos) << log;
-    EXPECT_NE(log.find("\"tiny\""), std::string::npos) << "the error names the value it refused: " << log;
-    EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
-    EXPECT_EQ(mock().requestCount(), 0);
-}
 
 // Only a chat the user keeps, with memory on, is searchable later. A private chat, a chat with
 // memory off, a one-shot run and a stopped turn leave nothing behind, and what is kept is what

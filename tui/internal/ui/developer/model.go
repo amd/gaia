@@ -55,9 +55,6 @@ type Store struct {
 	WriteCoder func(coder, model string) (string, error)
 	// ClaudeInstalled reports the Claude Code CLI on PATH.
 	ClaudeInstalled func() bool
-	// ReadTier and WriteTier are the feature tier forced on every chat model.
-	ReadTier  func() preflight.FeatureTierConfig
-	WriteTier func(string) (string, error)
 }
 
 func defaultStore() Store {
@@ -65,7 +62,6 @@ func defaultStore() Store {
 		Read: preflight.ReadDeveloperMode, Write: preflight.WriteDeveloperMode,
 		ReadCoder: preflight.ReadDeveloperCoder, WriteCoder: preflight.WriteDeveloperCoder,
 		ClaudeInstalled: func() bool { _, err := exec.LookPath("claude"); return err == nil },
-		ReadTier:        preflight.ReadFeatureTier, WriteTier: preflight.WriteFeatureTier,
 	}
 }
 
@@ -73,25 +69,8 @@ func defaultStore() Store {
 const (
 	rowMode = iota
 	rowCoder
-	rowTier
 	rowCount
 )
-
-// tiers are the forced feature tiers in the order space cycles them; ""
-// follows the model. The names match TIERS in model_features.py.
-var tiers = []string{"", "full", "compact"}
-
-func tierLabel(tier string) string {
-	switch tier {
-	case "":
-		return "follow the model"
-	case "full":
-		return "all tools"
-	case "compact":
-		return "small-model set"
-	}
-	return tier
-}
 
 // choice is one thing the coder row can be set to.
 type choice struct{ coder, model string }
@@ -128,7 +107,6 @@ type Model struct {
 	coder    choice
 	coderErr string
 	claude   bool
-	tier     preflight.FeatureTierConfig
 
 	width, height int
 }
@@ -150,9 +128,6 @@ func newWith(store Store, session Session, width, height int) Model {
 	}
 	if store.ReadCoder != nil {
 		m.coder, m.coderErr = savedChoice(store.ReadCoder())
-	}
-	if store.ReadTier != nil {
-		m.tier = store.ReadTier()
 	}
 	return m
 }
@@ -204,9 +179,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.row == rowCoder {
 				return m.nextCoder(), nil
 			}
-			if m.row == rowTier {
-				return m.nextTier(), nil
-			}
 			return m.toggle(), nil
 		}
 	}
@@ -252,31 +224,6 @@ func (m Model) nextCoder() Model {
 }
 
 const claudeMissing = "Claude Code is not installed (`claude` is not on PATH), so it can't be chosen. Install it from https://claude.com/claude-code."
-
-// nextTier saves the next forced tier. A saved value that is not a tier goes
-// back to following the model.
-func (m Model) nextTier() Model {
-	if m.tier.Locked {
-		m.note, m.failed = preflight.FeatureTierEnv+" decides the tool set for this launch. Start GAIA without it to change it here.", true
-		return m
-	}
-	if m.store.WriteTier == nil {
-		return m
-	}
-	next := tiers[(slices.Index(tiers, m.tier.Tier)+1)%len(tiers)]
-	if !m.cfg.Enabled && next != "" {
-		m.note, m.failed = "Forcing a tool set is a developer-mode setting. Turn developer mode on first.", true
-		return m
-	}
-	path, err := m.store.WriteTier(next)
-	if err != nil {
-		m.note, m.failed = "Could not save the tool set: "+err.Error(), true
-		return m
-	}
-	m.tier, m.failed = preflight.FeatureTierConfig{Tier: next}, false
-	m.note = fmt.Sprintf("Saved in %s. Restart GAIA to apply it to this session.", path)
-	return m
-}
 
 func (m Model) saveCoder(next choice) Model {
 	if m.store.WriteCoder == nil {
@@ -370,24 +317,6 @@ func (m Model) View() string {
 		lines = append(lines, hang(muted, "      ", "      ", "Claude Code is not installed here, so GAIA is the only choice.", w)...)
 	default:
 		lines = append(lines, hang(muted, "      ", "      ", "GAIA, or Claude Code with its own sign-in and usage.", w)...)
-	}
-	lines = append(lines, "", title.Render(mark(rowTier)+"Tools for small models"))
-	lines = append(lines, hang(lipgloss.NewStyle().Bold(true), "      ", "      ", tierLabel(m.tier.Tier), w)...)
-	switch {
-	case m.tier.Err != nil:
-		lines = append(lines, hang(warn, "      ", "      ", m.tier.Err.Error(), w)...)
-	case !slices.Contains(tiers, m.tier.Tier):
-		lines = append(lines, hang(warn, "      ", "      ", fmt.Sprintf("%q is not a tool set GAIA has. Press space to choose again.", m.tier.Tier), w)...)
-	case m.session.Native:
-		lines = append(lines, hang(warn, "      ", "      ", "gaiacpp doesn't read this setting. Start GAIA with "+preflight.FeatureTierEnv+" set to force a tool set for it.", w)...)
-	case m.tier.Locked:
-		lines = append(lines, hang(muted, "      ", "      ", "Set by "+preflight.FeatureTierEnv+" for this launch.", w)...)
-	case !m.cfg.Enabled:
-		lines = append(lines, hang(muted, "      ", "      ", "Applies only in developer mode. While it is off, every chat model gets its own tool set.", w)...)
-	case m.tier.Tier == "full":
-		lines = append(lines, hang(warn, "      ", "      ", "Small models haven't passed GAIA's tests with the extra tools, so expect mistakes.", w)...)
-	default:
-		lines = append(lines, hang(muted, "      ", "      ", "Small chat models normally get fewer tools. Force one set to compare.", w)...)
 	}
 	trace := "off   start with --trace"
 	if m.launch.TracePath != "" {

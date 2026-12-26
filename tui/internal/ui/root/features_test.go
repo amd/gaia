@@ -72,7 +72,7 @@ func TestFeaturesChangeRelaunchesTheAgent(t *testing.T) {
 		t.Errorf("want one line saying the agent restarts, and none about the daemon:\n%s", all)
 	}
 	args := launchedArgs(t, m)
-	for _, flag := range []string{" --no-memory ", " --no-documents ", " --no-vision ", " --no-skills ", " --max-helpers 0 "} {
+	for _, flag := range []string{" --no-memory ", " --no-documents ", " --no-vision ", " --no-skills ", " --no-pictures ", " --max-helpers 0 "} {
 		if !strings.Contains(args, flag) {
 			t.Errorf("the relaunched gaiacpp was not started with%s: argv =%s", flag, args)
 		}

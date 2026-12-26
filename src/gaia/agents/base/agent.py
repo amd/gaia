@@ -139,7 +139,7 @@ from gaia.agents.base.grounding import (
     unverified_reasons,
 )
 from gaia.agents.base.look_first import LOOK_FIRST_PROMPT, named_workspace_paths
-from gaia.agents.base.model_features import (
+from gaia.agents.base.offered_tools import (
     FULL,
     ModelFeatures,
     features_for_model,
@@ -4225,7 +4225,7 @@ class Agent(metaclass=_AgentMeta):
     #: The SKILL.md files the catalogue last listed; None until it is built.
     _installed_skills_listed: Optional[Tuple[Tuple[str, int], ...]] = None
 
-    #: What this agent's model is offered; see :mod:`gaia.agents.base.model_features`.
+    #: What this agent's model is offered; see :mod:`gaia.agents.base.offered_tools`.
     model_features: ModelFeatures = FULL
 
     # Skill sets: the parsed manifest declarations, the explicit
@@ -6366,12 +6366,11 @@ Do NOT wrap conversational replies in JSON.
             )
         # getattr: tests build agents without running Agent.__init__.
         tools.update(getattr(self, "_withheld_tool_entries", {}))
+        patterns = withheld_tools(features) | set(platform_withheld_tools())
         self._withheld_tool_entries = {
             name: tools.pop(name)
-            for name in sorted(
-                withheld_tools(features) | set(platform_withheld_tools())
-            )
-            if name in tools
+            for name in sorted(tools)
+            if any(fnmatchcase(name, p) for p in patterns)
         }
         self._fit_load_skill_hint()
         self.model_features = features

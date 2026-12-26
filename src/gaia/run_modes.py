@@ -305,10 +305,10 @@ def capability_rows(mode: str, chat_model: str) -> List[Dict[str, Any]]:
 
     Every one runs on this PC today. ``model`` is None and ``unavailable`` codes
     why when the capability is off here: ``platform`` (no voice on macOS),
-    ``npu`` (no image reading while chat runs on the NPU) or ``chat_model`` (no
-    image creation on a compact chat model).
+    ``npu`` (no image reading while chat runs on the NPU), ``chat_model`` (no
+    image creation on a small chat model) or ``features`` (turned off there).
     """
-    from gaia.agents.base.model_features import features_for_model
+    from gaia.agents.base.offered_tools import features_for_model
     from gaia.agents.registry import machine_embedding_model
     from gaia.audio.lemonade_asr import DEFAULT_ASR_MODEL
     from gaia.audio.lemonade_tts import DEFAULT_TTS_MODEL
@@ -319,7 +319,7 @@ def capability_rows(mode: str, chat_model: str) -> List[Dict[str, Any]]:
     check_view_mode(mode)
     config = GaiaConfig.load()
     vision = resolve_default_vision_model(chat_model)
-    creates_images = features_for_model(chat_model).image_generation
+    features = features_for_model(chat_model)
     served = {
         "vision": (vision, None if vision else "npu"),
         "speech_to_text": (DEFAULT_ASR_MODEL, None),
@@ -329,7 +329,11 @@ def capability_rows(mode: str, chat_model: str) -> List[Dict[str, Any]]:
         ),
         "images": (
             config.image_model or DEFAULT_IMAGE_MODEL,
-            None if creates_images else "chat_model",
+            (
+                "chat_model"
+                if "pictures" in features.not_offered
+                else None if features.offers("pictures") else "features"
+            ),
         ),
         "documents": (machine_embedding_model(), None),
     }

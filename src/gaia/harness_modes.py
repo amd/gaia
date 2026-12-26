@@ -4,15 +4,21 @@
 
 One table, ``harness_modes.json`` beside this module, read by the config loader,
 the Agent UI backend, the daemon and both harnesses. The terminal UI carries the
-same file as ``tui/internal/catalog/harness_modes.json``;
+same file as ``tui/internal/catalog/harness_modes.json`` and gaiacpp what
+automatic leaves out per model as ``cpp/src/model_limits.inc``.
+``util/sync_harness_modes.py`` writes both;
 ``tests/unit/test_harness_modes.py`` fails if they drift.
 
 ``harness_mode`` in ``~/.gaia/config.json`` picks the mode. ``None`` is
-automatic: :func:`auto_mode` chooses from this PC's installed RAM and the chat
-model, so a small PC runs light without anyone setting it. ``harness_parts``
-holds the parts the user switched away from their mode's value; an empty dict is
-the mode as shipped. A part this version doesn't know is dropped rather than
-refused, so a config written by a newer GAIA still loads.
+automatic: :func:`auto_size` looks the chat model, where it runs and this PC's
+installed RAM up in the table's ``auto`` rows. ``harness_parts`` holds the parts
+the user switched away from that; an empty dict is the mode as shipped. A part
+this version doesn't know is dropped rather than refused, so a config written by
+a newer GAIA still loads.
+
+The size alone decides what runs. ``models`` in the table records what was
+measured per chat model: a part known not to work on it is reported
+(:meth:`HarnessSetup.for_model`), never switched off against the user's choice.
 
 While ``image_reading`` is off, the chat model is its text-only twin: the same
 weights registered without the vision projector (:func:`sync_chat_model`).
@@ -24,7 +30,7 @@ import json
 import math
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -39,10 +45,59 @@ _SPEC = json.loads(
 MODES: Tuple[str, ...] = tuple(_SPEC["modes"])
 PARTS: Tuple[str, ...] = tuple(p["id"] for p in _SPEC["parts"])
 EMBEDDER_MB: int = _SPEC["embedder_mb"]
-_AUTO = _SPEC["auto"]
+
+
+@dataclass(frozen=True)
+class AutoRow:
+    """One line of the automatic lookup; an absent condition fits anything."""
+
+    size: str
+    models: Tuple[str, ...] = ()
+    device: Optional[str] = None
+    max_ram_gb: Optional[float] = None
+    plus: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ModelRecord:
+    """What was measured of one chat model."""
+
+    #: The prompt leaves out tools and text another tool covers.
+    small: bool = False
+    #: The modes GAIA's feature tests ran at on it.
+    measured: Tuple[str, ...] = ()
+    #: Mode -> part -> why it isn't reliable: ``failed_tests`` or ``not_tested``.
+    unreliable: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+
+
+def shipped_auto_rows() -> Tuple[AutoRow, ...]:
+    """The table's automatic lookup, in order."""
+    return tuple(
+        AutoRow(
+            size=row["size"],
+            models=tuple(row.get("models", ())),
+            device=row.get("device"),
+            max_ram_gb=row.get("max_ram_gb"),
+            plus=tuple(row.get("plus", ())),
+        )
+        for row in _SPEC["auto"]["rows"]
+    )
+
+
+def shipped_models() -> Dict[str, ModelRecord]:
+    """The table's measurements: chat model -> its record."""
+    return {
+        model: ModelRecord(row["small"], tuple(row["measured"]), row["unreliable"])
+        for model, row in _SPEC["models"]["ids"].items()
+    }
+
+
+AUTO_ROWS: Tuple[AutoRow, ...] = shipped_auto_rows()
+MODELS: Dict[str, ModelRecord] = shipped_models()
+_UNKNOWN_MODEL = ModelRecord()
 #: Chat model -> the same weights without the vision projector.
 TEXT_TWINS: Dict[str, str] = dict(_SPEC["text_twins"]["models"])
-#: Installed RAM in GB for :func:`auto_mode`, in place of what the OS reports.
+#: Installed RAM in GB for :func:`auto_size`, in place of what the OS reports.
 RAM_ENV = "GAIA_HARNESS_RAM_GB"
 _SAVES_MB: Dict[str, int] = {p["id"]: p["saves_mb"] for p in _SPEC["parts"]}
 APPLIES_TO: Dict[str, Tuple[str, ...]] = {
@@ -53,13 +108,6 @@ _EMBEDDER_USERS: Dict[str, Tuple[str, ...]] = {
 }
 _GAIACPP_FLAGS: Dict[str, Tuple[str, ...]] = {
     p["id"]: tuple(p["gaiacpp_flags_when_off"]) for p in _SPEC["parts"]
-}
-#: Feature tier -> part -> what a chat model on that tier loses of it (``all``
-#: or ``pictures``), whatever the mode.
-MODEL_LIMITS: Dict[str, Dict[str, str]] = {
-    tier: dict(limits)
-    for tier, limits in _SPEC["model_limits"].items()
-    if tier != "comment"
 }
 
 #: llama.cpp flags for a chat model when ``full_model_server`` is off: one slot,
@@ -91,13 +139,15 @@ GAIAPY_TOOL_PATTERNS: Dict[str, Tuple[str, ...]] = {
         "clear_code_index",
     ),
     "image_reading": ("analyze_image", "answer_question_about_image"),
-    "media": (
+    "pictures": (
         "generate_image",
         "edit_image",
         "create_image_variation",
         "upscale_image",
         "list_sd_models",
         "get_generation_history",
+    ),
+    "media": (
         "generate_music",
         "generate_sound_effect",
         "list_audio_generation_models",
@@ -107,6 +157,31 @@ GAIAPY_TOOL_PATTERNS: Dict[str, Tuple[str, ...]] = {
         "analyze_transcript",
         "export_transcript",
         "refine_transcript",
+    ),
+    # The send-email and calendar skills bring their own tools; without these
+    # tools the skills can't load.
+    "email": (
+        "check_mailbox_access",
+        "list_inbox",
+        "search_email",
+        "read_email",
+        "list_mail_folders",
+        "get_thread",
+        "list_connected_mailboxes",
+        "list_waiting_on_you",
+        "send-email/list_drafts",
+        "send-email/create_draft",
+        "send-email/update_draft",
+        "send-email/discard_draft",
+        "send-email/send_draft",
+        "send-email/send_now",
+        "send-email/reply_to_message",
+        "send-email/forward_message",
+        "calendar/list_calendar_events",
+        "calendar/check_calendar_availability",
+        "calendar/create_calendar_event",
+        "calendar/update_calendar_event",
+        "calendar/cancel_calendar_event",
     ),
 }
 
@@ -157,6 +232,21 @@ def _same_model(a: Optional[str], b: Optional[str]) -> bool:
     return bool(a) and norm(a) == norm(b)
 
 
+def model_record(model: Optional[str]) -> ModelRecord:
+    """What was measured of *model*; a text-only twin is judged as its original."""
+    wanted = vision_original(model) or model
+    return next(
+        (r for m, r in MODELS.items() if _same_model(wanted, m)), _UNKNOWN_MODEL
+    )
+
+
+def model_device(model: Optional[str], cloud: bool = False) -> str:
+    """Where *model* runs, as the table's rows name it."""
+    if cloud:
+        return "cloud"
+    return "npu" if (model or "").strip().lower().endswith("-flm") else "gpu"
+
+
 def _windows_installed_kb() -> Optional[int]:
     """RAM fitted to this PC per its firmware, in KiB; None when Windows can't say."""
     import ctypes
@@ -198,53 +288,52 @@ def installed_ram_gb() -> Optional[float]:
         return None
 
 
+def auto_size(
+    ram_gb: Optional[float], model: Optional[str], cloud: bool = False
+) -> AutoRow:
+    """The table's row for *model* on this PC; RAM that can't be read is no limit."""
+    wanted = vision_original(model) or model
+    device = model_device(model, cloud)
+    for row in AUTO_ROWS:
+        if row.device not in (None, device):
+            continue
+        if row.max_ram_gb is not None and (ram_gb is None or ram_gb > row.max_ram_gb):
+            continue
+        if not row.models or any(_same_model(wanted, m) for m in row.models):
+            return row
+    return AutoRow("full")
+
+
 def auto_mode(
     ram_gb: Optional[float], chat_model: Optional[str], cloud: bool = False
 ) -> Tuple[str, str]:
     """``(mode, why)`` for a PC with ``ram_gb`` of RAM and ``chat_model`` as its chat model.
 
-    ``why`` is ``ram``, ``model`` (a small model on a small PC), ``cloud`` (the
-    chat model runs elsewhere, so the PC's RAM is not spent on it) or
-    ``unknown_ram``.
+    ``why`` is ``ram`` (any local model would get this mode here), ``model``,
+    ``cloud`` or ``unknown_ram``.
     """
-    if ram_gb is None:
-        return _AUTO["unknown_ram_mode"], "unknown_ram"
-    if ram_gb <= _AUTO["light_max_ram_gb"]:
-        by_ram = "light"
-    elif ram_gb <= _AUTO["balanced_max_ram_gb"]:
-        by_ram = "balanced"
-    else:
-        by_ram = "full"
-    if cloud:
-        floor = _AUTO["cloud_min_mode"]
-        if MODES.index(by_ram) < MODES.index(floor):
-            return floor, "cloud"
-        return by_ram, "ram"
-    light_model = any(_same_model(chat_model, m) for m in _AUTO["light_models"])
-    if light_model and ram_gb <= _AUTO["light_models_max_ram_gb"]:
-        return "light", "ram" if by_ram == "light" else "model"
-    return by_ram, "ram"
+    row = auto_size(ram_gb, chat_model, cloud)
+    if ram_gb is not None and row.size == auto_size(ram_gb, None).size:
+        return row.size, "ram"
+    if row.device == "cloud":
+        return row.size, "cloud"
+    return row.size, "model" if row.models else "unknown_ram"
 
 
-def not_offered(chat_model: Optional[str], harness: str) -> Dict[str, str]:
-    """Parts ``chat_model`` doesn't get on ``harness`` whatever the mode, and how.
+def auto_parts_off(model: Optional[str], cloud: bool = False) -> Tuple[str, ...]:
+    """The parts automatic leaves out for *model* whatever the PC's RAM.
 
-    Part -> ``all`` (it never runs on this model) or ``pictures`` (it runs
-    without creating pictures). Follows the model's feature tier, including a
-    tier forced with ``GAIA_FEATURE_TIER`` or Settings › Advanced. No
-    ``chat_model`` means the one an agent runs when none is saved.
+    What an agent started with no features chosen goes by: gaiacpp on its own
+    command line, and either agent once a turn names another model.
     """
-    from gaia.agents.base.model_features import tier_for_model
-    from gaia.llm.lemonade_client import resolve_default_chat_model
-
-    model = chat_model or resolve_default_chat_model()
-    limits = MODEL_LIMITS.get(tier_for_model(model), {})
-    return {p: kind for p, kind in limits.items() if harness in APPLIES_TO[p]}
+    row = auto_size(None, model, cloud)
+    parts = mode_parts(row.size)
+    return tuple(p for p in PARTS if not parts[p] and p not in row.plus)
 
 
 def runs_in_the_cloud(run_mode: Optional[str], chat_model: Optional[str]) -> bool:
     """Whether chat runs on a cloud model: the saved run mode, or the model's id."""
-    if run_mode == "cloud":
+    if run_mode == "cloud" or (chat_model or "").startswith("claude-"):
         return True
     from gaia.llm.lemonade_client import cloud_model_provider
 
@@ -256,13 +345,40 @@ class HarnessSetup:
     """The parts that run, and where they came from."""
 
     mode: str
+    #: What runs: the mode, what automatic adds to it, then the user's switches.
     parts: Dict[str, bool]
-    #: Parts switched away from the mode's value.
+    #: Parts the user switched away from that.
     overrides: Dict[str, bool]
+    #: Every part before those switches.
+    base: Dict[str, bool] = field(default_factory=dict)
     #: Nobody chose the mode: GAIA picked it for this PC and chat model.
     auto: bool = False
     #: Why automatic picked it: ``ram``, ``model``, ``cloud`` or ``unknown_ram``.
     auto_reason: Optional[str] = None
+    #: Parts automatic left out because of the chat model, not this PC's RAM.
+    model_off: Tuple[str, ...] = ()
+    #: Parts known not to work on the chat model -> why (see :class:`ModelRecord`).
+    unreliable: Mapping[str, str] = field(default_factory=dict)
+    #: Whether GAIA's feature tests ran on the chat model in this mode.
+    measured: bool = False
+
+    def for_model(self, model: Optional[str]) -> "HarnessSetup":
+        """This setup with what is known of *model* in its mode; no part changes."""
+        record = model_record(model)
+        known = record.unreliable.get(self.mode, record.unreliable.get("full", {}))
+        return replace(self, unreliable=known, measured=self.mode in record.measured)
+
+    @property
+    def launch_parts(self) -> Dict[str, bool]:
+        """What an agent is started with: ``parts``, plus those it leaves out by itself
+        for as long as the model needs that, so a switch to a larger one gives them back.
+        """
+        return {p: on or p in self.model_off for p, on in self.parts.items()}
+
+    @property
+    def decided(self) -> bool:
+        """The user chose the mode or a part, so the agent is not to go by the model."""
+        return not self.auto or bool(self.overrides)
 
     @property
     def customized(self) -> bool:
@@ -312,13 +428,15 @@ def resolve(
 ) -> HarnessSetup:
     """The parts ``mode`` runs once ``overrides`` are applied.
 
-    ``mode`` None is automatic, chosen from ``ram_gb`` and ``chat_model``.
+    ``mode`` None is automatic, looked up from ``ram_gb`` and ``chat_model``.
     """
     reason = None
     chosen = validate_mode(mode)
+    plus: Tuple[str, ...] = ()
     if chosen is None:
         chosen, reason = auto_mode(ram_gb, chat_model, cloud)
-    base = mode_parts(chosen)
+        plus = auto_size(ram_gb, chat_model, cloud).plus
+    base = {**mode_parts(chosen), **dict.fromkeys(plus, True)}
     clean = {k: v for k, v in validate_parts(overrides).items() if base.get(k) != v}
     return HarnessSetup(
         mode=chosen,
@@ -326,31 +444,70 @@ def resolve(
         overrides=clean,
         auto=mode is None,
         auto_reason=reason,
+        base=base,
+        model_off=(
+            tuple(
+                p for p in auto_parts_off(chat_model, cloud) if not {**base, **clean}[p]
+            )
+            if mode is None
+            else ()
+        ),
     )
 
 
 FULL = resolve("full", {})
 
 
-def current() -> HarnessSetup:
-    """The parts that run here: what ``~/.gaia/config.json`` asks for, or automatic."""
+def current(model: Optional[str] = None) -> HarnessSetup:
+    """The parts that run here: what ``~/.gaia/config.json`` asks for, or automatic,
+    on *model* (default: the one chat runs)."""
     from gaia.config import GaiaConfig
 
+    if os.environ.get("GAIA_FEATURE_TIER", "").strip():
+        raise ValueError(
+            "GAIA_FEATURE_TIER was removed. Unset it and choose a size under Features."
+        )
     cfg = GaiaConfig.load()
+    model = model or chat_model_in_use(cfg)
     if cfg.harness_mode is not None:
-        return resolve(cfg.harness_mode, cfg.harness_parts)
-    return resolve(
-        None,
-        cfg.harness_parts,
-        ram_gb=installed_ram_gb(),
-        chat_model=cfg.default_model,
-        cloud=runs_in_the_cloud(cfg.run_mode, cfg.last_model or cfg.default_model),
-    )
+        setup = resolve(cfg.harness_mode, cfg.harness_parts)
+    else:
+        setup = resolve(
+            None,
+            cfg.harness_parts,
+            ram_gb=installed_ram_gb(),
+            chat_model=model,
+            cloud=runs_in_the_cloud(cfg.run_mode, model),
+        )
+    return setup.for_model(model)
+
+
+def chat_model_in_use(cfg) -> str:
+    """The model chat runs with *cfg*: the last one picked, else the default."""
+    from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
+
+    return cfg.last_model or cfg.default_model or DEFAULT_MODEL_NAME
+
+
+#: gaiacpp's flag for "leave out only what the other flags name".
+GAIACPP_DECIDED_FLAG = "--all-features"
+
+
+def _launched_with(setup: HarnessSetup) -> Mapping[str, bool]:
+    # A decided gaiacpp leaves nothing out by itself, so it is told everything.
+    return setup.parts if setup.decided else setup.launch_parts
 
 
 def gaiacpp_flags(setup: HarnessSetup) -> Tuple[str, ...]:
-    """gaiacpp command-line flags for ``setup``; empty when every part is on."""
-    return tuple(f for p in PARTS if not setup.on(p) for f in _GAIACPP_FLAGS[p])
+    """gaiacpp command-line flags for ``setup``; empty when automatic runs every part.
+
+    On its own gaiacpp leaves out what automatic would for the model each turn
+    runs on, so a choice the user made is passed as one.
+    """
+    decided = (GAIACPP_DECIDED_FLAG,) if setup.decided else ()
+    return decided + tuple(
+        f for p in PARTS if not _launched_with(setup)[p] for f in _GAIACPP_FLAGS[p]
+    )
 
 
 def gaiacpp_flags_it_takes(
@@ -363,9 +520,11 @@ def gaiacpp_flags_it_takes(
     """
     flags: List[str] = []
     left_on: List[str] = []
+    if setup.decided and GAIACPP_DECIDED_FLAG in known:
+        flags.append(GAIACPP_DECIDED_FLAG)
     for part in PARTS:
         wanted = _GAIACPP_FLAGS[part]
-        if setup.on(part) or not wanted:
+        if _launched_with(setup)[part] or not wanted:
             continue
         if wanted[0] in known:
             flags += wanted
@@ -376,17 +535,17 @@ def gaiacpp_flags_it_takes(
 
 def gaiapy_tool_patterns(setup: HarnessSetup) -> Tuple[str, ...]:
     """``deny_tools`` patterns that withhold the Python agent's parts that are off."""
+    parts = _launched_with(setup)
+    patterns = [t for p in PARTS if not parts[p] for t in gaiapy_part_patterns(p)]
+    return tuple(dict.fromkeys(patterns))
+
+
+def gaiapy_part_patterns(part: str) -> Tuple[str, ...]:
+    """The Python agent's tools *part* owns; empty for a part with no tools there."""
     from gaia.print_mode import SKILL_TOOL_PATTERNS, WEB_TOOL_PATTERNS
 
-    patterns = []
-    if not setup.on("web"):
-        patterns += WEB_TOOL_PATTERNS
-    if not setup.on("skills"):
-        patterns += SKILL_TOOL_PATTERNS
-    for part, owned in GAIAPY_TOOL_PATTERNS.items():
-        if not setup.on(part):
-            patterns += owned
-    return tuple(dict.fromkeys(patterns))
+    by_name = {"web": tuple(WEB_TOOL_PATTERNS), "skills": tuple(SKILL_TOOL_PATTERNS)}
+    return by_name.get(part) or GAIAPY_TOOL_PATTERNS.get(part, ())
 
 
 def text_twin(model: Optional[str]) -> Optional[str]:
