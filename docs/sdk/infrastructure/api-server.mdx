@@ -50,6 +50,10 @@ Each request gets a fresh agent, loaded with the conversation the client sent:
 - **Sampling** — `temperature`, `top_p`, and `max_tokens` apply to every model
   call the agent makes while answering, so `max_tokens` caps each call, not
   the whole answer. Omit them to keep the agent's defaults.
+- **Reasoning** — the server uses the thinking level saved for the model or,
+  for hosted models, the [cloud reasoning setting](/guides/llm-gateway#reasoning).
+  The default `off` leaves the choice to the provider. An explicit
+  `GAIA_REASONING_EFFORT` on the server takes precedence.
 
 ### CORS
 
