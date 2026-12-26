@@ -311,15 +311,25 @@ jobs:
           if [[ "$current" == "$floor" && "$PUBLISHED_CORE" != "$floor" &&
                 "$(printf '%s\n' "$PUBLISHED_CORE" "$floor" | sort -V | head -n1)" == "$PUBLISHED_CORE" ]]; then
             echo "::notice::The flagship precedes core $floor. Verifying the wheel from this checkout."
-            python -m pip install --no-deps --only-binary=:all: --target "$target" .
-            test -d "$target/amd_gaia-$floor.dist-info"
+            core=.
           else
-            python -m pip install --no-deps --only-binary=:all: --target "$target" "amd-gaia==$floor"
+            core="amd-gaia==$floor"
           fi
+          python -m pip install --only-binary=amd-gaia --target "$target" "$core" "$PY_DIR"
+          test -d "$target/amd_gaia-$floor.dist-info"
           if [[ ! -f "$target/gaia/gaiacpp_client/__init__.py" ]]; then
             echo "::error::amd-gaia $floor lacks gaia.gaiacpp_client. Publish a compatible core and update the Hub and Python dependency floors before releasing gaiapy."
             exit 1
           fi
+
+          # Exclude the checkout and runner site-packages, including editable installs.
+          python -I -S - "$target" <<'PY'
+          import sys
+          sys.path.insert(0, sys.argv[1])
+          from gaia.gaiacpp_client import Session
+          from gaiapy import Session as ClientSession
+          assert ClientSession is Session
+          PY
 
       # `npm ci` (used by both the test gate and the publish job) requires a
       # committed lockfile — a release must install exactly the resolved

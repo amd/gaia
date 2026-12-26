@@ -91,14 +91,20 @@ def test_every_gaiacpp_is_hashed_from_its_own_bytes():
     assert (win["sha256"], win["size"]) == (hashlib.sha256(data).hexdigest(), len(data))
 
 
-def test_only_old_releases_can_omit_an_unadvertised_intel_binary(capsys):
+@pytest.mark.parametrize("version", ["0.28.1", "0.28.2"])
+def test_only_old_releases_can_omit_an_unadvertised_intel_binary(capsys, version):
     files = _release(missing="gaiacpp-darwin-x64")
-    metas = pins.gaiacpp_metas("0.28.1", get=_server(files=files))
+    older = {url.replace("v0.28.1", f"v{version}"): data for url, data in files.items()}
+    metas = pins.gaiacpp_metas(version, get=_server(files=older))
     assert {m["platform"] for m in metas} == {"darwin-arm64", "linux-x64", "win32-x64"}
     assert "No Intel pin" in capsys.readouterr().err
-    newer = {url.replace("v0.28.1", "v0.28.2"): data for url, data in files.items()}
+
+
+def test_first_native_release_requires_an_intel_binary():
+    files = _release(missing="gaiacpp-darwin-x64")
+    newer = {url.replace("v0.28.1", "v0.28.3"): data for url, data in files.items()}
     with pytest.raises(KeyError, match="gaiacpp-darwin-x64"):
-        pins.gaiacpp_metas("0.28.2", get=_server(files=newer))
+        pins.gaiacpp_metas("0.28.3", get=_server(files=newer))
 
 
 def test_a_missing_non_intel_binary_still_fails_on_older_releases():

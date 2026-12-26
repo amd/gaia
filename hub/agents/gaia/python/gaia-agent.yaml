@@ -37,14 +37,14 @@ tools_count: 109
 language: python
 # The native wrapper needs gaia.gaiacpp_client. Raise both floors together
 # with pyproject.toml when the first compatible core ships.
-min_gaia_version: "0.28.2"
+min_gaia_version: "0.28.3"
 models: [Gemma-4-E4B-it-GGUF]
 
 python:
   entry_module: gaiapy
   entry_class: GaiaAgent
   dependencies:
-    - "amd-gaia>=0.28.2"
+    - "amd-gaia>=0.28.3"
 
 interfaces:
   tui: true

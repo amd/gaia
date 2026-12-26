@@ -271,13 +271,8 @@ def _check_native_client_floor(root: Path, core: tuple[int, ...]):
     assert f'"{dependency}"' in project
     floor = _floor_tuple(version)
     assert floor <= core, "The wrapper cannot require an unreleased core"
-    # Keep checkout builds possible until core advances, then require a
-    # synchronized bump. The release job checks the actual published wheel.
-    last_core_without_client = (0, 28, 2)
-    if core > last_core_without_client:
-        assert (
-            floor > last_core_without_client
-        ), "Raise the floor for gaia.gaiacpp_client"
+    # The public 0.28.2 core lacks the native SDK, even if a local build has it.
+    assert floor >= (0, 28, 3), "Raise the floor for gaia.gaiacpp_client"
 
 
 def test_native_wrapper_requires_a_compatible_release():

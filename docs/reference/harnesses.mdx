@@ -42,15 +42,19 @@ terminal pin naming it resolves to `gaiacpp`. Unknown settings from a newer
 version remain readable and fail at launch. Reset with
 `gaia config set flagship_agent gaiacpp`.
 
-Use a core build that includes `gaia.gaiacpp_client` with the 0.4.0 Python
-client. The published `amd-gaia` 0.28.2 wheel lacks that module. Until a
-[compatible core ships](https://github.com/amd/gaia/issues/11590), install both
-packages from the same checkout in a fresh virtual environment and verify the import.
+The `gaia-agent-gaia` 0.4.0 Python client requires **`amd-gaia` 0.28.3 or newer**.
+The [published 0.28.2 wheel](https://github.com/amd/gaia/issues/11590) lacks
+`gaia.gaiacpp_client`. Until both packages are published, install them from
+the same checkout in a fresh virtual environment.
 
 ```bash
 python -m pip install -e . -e hub/agents/gaia/python
-python -I -c "from gaia.gaiacpp_client import Session"
+python -I -c "from gaiapy import Session"
 ```
+
+Once published, upgrade both packages together with
+`python -m pip install --upgrade "amd-gaia>=0.28.3" "gaia-agent-gaia>=0.4.0"`.
+Run `python -m pip check` and repeat the isolated import above.
 
 The `gaiapy.agent` compatibility module re-exports the native SDK.
 If an old wheel remains installed, the core registry uses its description and connector

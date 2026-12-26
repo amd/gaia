@@ -114,7 +114,7 @@ def gaiacpp_metas(version: str, get=_get) -> list[dict]:
         # A malformed or advertised entry still has to verify.
         if (
             platform == "darwin-x64"
-            and _key(version) <= (0, 28, 1)
+            and _key(version) <= (0, 28, 2)
             and filename not in listing
         ):
             print(

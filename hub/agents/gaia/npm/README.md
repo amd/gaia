@@ -44,7 +44,7 @@ however you arrive at the terminal UI, it behaves identically.
 - **On Linux x64**, the optional packaged Python wrapper used by
   `gaia serve --sidecar-dir <dir>` requires glibc 2.34 or newer.
   Check with `ldd --version` before requesting the wrapper.
-- The `gaia` Python CLI **0.28.2 or newer** on `PATH` for the daemon the terminal
+- The `gaia` Python CLI **0.28.3 or newer** on `PATH` for the daemon the terminal
   UI starts. An earlier core cannot run this agent, so the UI comes up with
   nothing behind it. Install it with
   `curl -fsSL https://amd-gaia.ai/install.sh | sh` (Windows:

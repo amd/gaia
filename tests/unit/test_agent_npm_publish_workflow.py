@@ -223,11 +223,9 @@ def test_version_check_runs_before_any_publish_step(name):
             ), (job_id, needs)
 
 
-@pytest.mark.parametrize("compatible", [True, False])
+@pytest.mark.parametrize("sdk", ["working", "missing", "broken"])
 @pytest.mark.parametrize("published", ["1.2.2", "1.2.3", "1.2.4"])
-def test_flagship_release_checks_the_minimum_core_wheel(
-    tmp_path, compatible, published
-):
+def test_flagship_release_checks_the_minimum_core_wheel(tmp_path, sdk, published):
     bash = shutil.which("bash")
     if bash is None:
         pytest.skip("bash not available")
@@ -247,17 +245,22 @@ def test_flagship_release_checks_the_minimum_core_wheel(
     stub.write_text(
         """#!/bin/bash
 set -eu
-if [[ "$1" == "-c" ]]; then exec python3 "$@"; fi
-[[ "$*" == "-m pip install --no-deps --only-binary=:all: --target "* ]]
+if [[ "$1" == "-c" || "$1" == "-I" ]]; then exec python3 "$@"; fi
+[[ "$*" == "-m pip install --only-binary=amd-gaia --target "* ]]
+[[ "$8" == "$PY_DIR" ]]
 if [[ "$PUBLISHED_CORE" == "1.2.2" ]]; then
-    [[ "$8" == "." ]]
-    mkdir -p "$7/amd_gaia-1.2.3.dist-info"
+    [[ "$7" == "." ]]
 else
-    [[ "$8" == "amd-gaia==1.2.3" ]]
+    [[ "$7" == "amd-gaia==1.2.3" ]]
 fi
-if [[ "$COMPATIBLE" == 1 ]]; then
-    mkdir -p "$7/gaia/gaiacpp_client"
-    touch "$7/gaia/gaiacpp_client/__init__.py"
+mkdir -p "$6/amd_gaia-1.2.3.dist-info" "$6/gaiapy"
+echo "from gaia.gaiacpp_client import Session" > "$6/gaiapy/__init__.py"
+if [[ "$SDK" != missing ]]; then
+    mkdir -p "$6/gaia/gaiacpp_client"
+    touch "$6/gaia/gaiacpp_client/__init__.py"
+    if [[ "$SDK" == working ]]; then
+        echo "class Session: pass" > "$6/gaia/gaiacpp_client/__init__.py"
+    fi
 fi
 """,
         encoding="utf-8",
@@ -270,7 +273,8 @@ fi
             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
             "TMPDIR": str(tmp_path),
             "MANIFEST": str(manifest),
-            "COMPATIBLE": str(int(compatible)),
+            "SDK": sdk,
+            "PY_DIR": "hub/agents/gaia/python",
             "PUBLISHED_CORE": published,
         },
         cwd=tmp_path,
@@ -278,5 +282,7 @@ fi
         text=True,
         check=False,
     )
-    assert result.returncode == (0 if compatible else 1), result.stderr
-    assert ("lacks gaia.gaiacpp_client" in result.stdout) == (not compatible)
+    assert result.returncode == (0 if sdk == "working" else 1), result.stderr
+    assert ("lacks gaia.gaiacpp_client" in result.stdout) == (sdk == "missing")
+    if sdk == "broken":
+        assert "ImportError" in result.stderr and "Session" in result.stderr

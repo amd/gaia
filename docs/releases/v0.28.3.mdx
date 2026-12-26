@@ -1,0 +1,20 @@
+---
+title: "v0.28.3"
+description: "One native agent for desktop, terminal, command line and Python, with a compatible core required for the Python client."
+---
+
+# GAIA v0.28.3 Release Notes
+
+## Summary
+
+- Desktop chat, the terminal UI, `gaia -p` and the Python client share the same native agent.
+- The Python client requires a core that ships the native session SDK.
+
+## What's New
+
+- **One agent across clients** — Desktop, terminal and Python sessions use `gaiacpp` for the agent loop, tools and approval decisions. Each client still controls how it presents prompts and results.
+- **Native sessions from Python** — Use `from gaiapy import Session` with `gaia-agent-gaia` 0.4.0 and `amd-gaia` 0.28.3 or newer. See the [harness guide](/reference/harnesses) for setup and permission defaults.
+
+## Bug Fixes
+
+- **Compatible installs** — Package managers and the Agent Hub now reject pairing the new Python client with GAIA 0.28.2, which lacks `gaia.gaiacpp_client`. ([#11590](https://github.com/amd/gaia/issues/11590))

@@ -199,45 +199,80 @@ def test_normal_upgrade_removes_legacy_agent(tmp_path):
             extra_modules={"interactive.py": "# legacy Python loop"},
         )
     )
+    binary = gaiacpp_binary()
+    assert binary, "Build gaiacpp or set GAIA_TEST_GAIACPP to the native executable"
+    world = World(tmp_path, source_agent=False)
+    core = _wheel(REPO, tmp_path / "core")
     candidate = _wheel(REPO / "hub/agents/gaia/python", tmp_path / "wrapper")
     venv = tmp_path / "upgrade"
     subprocess.run(
         ["uv", "venv", "--python", sys.executable, str(venv)], check=True, timeout=60
     )
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    install = [
-        "uv",
-        "pip",
-        "install",
-        "--python",
-        str(python),
-        "--no-index",
-        "--no-deps",
-    ]
-    subprocess.run([*install, str(legacy)], check=True, timeout=60)
-    agent = list(venv.rglob("gaiapy/interactive.py"))
-    assert len(agent) == 1
+    pip = ["uv", "pip", "install", "--python", str(python)]
+    # Use the public wheel. A local 0.28.2 build can already contain the SDK.
+    old = "amd-gaia==0.28.2"
+    subprocess.run([*pip, old, str(legacy)], check=True, timeout=180)
+    assert not list(venv.rglob("gaia/gaiacpp_client/__init__.py"))
+    (agent,) = venv.rglob("gaiapy/interactive.py")
+
+    rejected = subprocess.run(
+        [*pip, "--dry-run", old, str(candidate)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert rejected.returncode != 0
+    assert old in rejected.stderr and "amd-gaia>=" in rejected.stderr, rejected.stderr
+
+    # Ask for just the wrapper by name. Its dependency must force the core upgrade.
     subprocess.run(
         [
-            *install,
-            "--upgrade",
+            *pip,
+            "--upgrade-package",
+            "gaia-agent-gaia",
+            "--no-index",
             "--find-links",
             str(candidate.parent),
+            "--find-links",
+            str(core.parent),
             "gaia-agent-gaia",
         ],
         check=True,
-        timeout=60,
+        timeout=120,
     )
-    assert not agent[0].exists()
+    assert not agent.exists()
     subprocess.run(
-        [
-            str(python),
-            "-I",
-            "-c",
-            "import gaiapy, importlib.metadata as md; "
-            "assert gaiapy.__version__ == md.version('gaia-agent-gaia'); "
-            "assert 'Session' in gaiapy.__all__",
-        ],
-        check=True,
-        timeout=30,
+        ["uv", "pip", "check", "--python", str(python)], check=True, timeout=60
     )
+    model = "Gemma-4-E4B-it-GGUF"
+    world.play([{"when": "upgrade journey", "then": "Upgraded engine answered."}])
+    try:
+        port = world.start_model_server(models=[model])
+        subprocess.run(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "from importlib.metadata import version\n"
+                "from gaia.gaiacpp_client import Session\n"
+                "import gaiapy\n"
+                f"assert version('amd-gaia') == {core.name.split('-')[1]!r}\n"
+                f"assert version('gaia-agent-gaia') == gaiapy.__version__ == {candidate.name.split('-')[1]!r}\n"
+                "assert gaiapy.Session is Session\n"
+                f"with gaiapy.Session(model={model!r}) as agent:\n"
+                "    assert agent.ask('upgrade journey', timeout=60).answer == 'Upgraded engine answered.'",
+            ],
+            cwd=world.work,
+            env=world.env(
+                PYTHONPATH="",
+                VIRTUAL_ENV=str(venv),
+                GAIA_GAIACPP_PATH=str(binary),
+                LEMONADE_BASE_URL=f"http://127.0.0.1:{port}/api/v1",
+                LEMONADE_API_KEY=world.api_key,
+            ),
+            check=True,
+            timeout=120,
+        )
+    finally:
+        world.stop_model_server()

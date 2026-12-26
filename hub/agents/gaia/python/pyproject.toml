@@ -16,7 +16,7 @@ requires-python = ">=3.10"
 # Keep the published dependency floor in step with the Hub manifest.
 # Native sessions require a matching core with gaia.gaiacpp_client.
 dependencies = [
-  "amd-gaia>=0.28.2",
+  "amd-gaia>=0.28.3",
 ]
 
 [project.scripts]
