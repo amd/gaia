@@ -225,6 +225,21 @@ def test_a_full_scorecard_has_no_selection_key(scenario_dir, tmp_path, monkeypat
     assert "scenario_filter" not in card["config"]
 
 
+def test_repeated_category_flags_reach_runner_selection(
+    scenario_dir, tmp_path, monkeypatch
+):
+    _stub_the_run(monkeypatch)
+    from gaia.cli import build_parser
+
+    args = build_parser().parse_args(
+        ["eval", "agent", "--category", "cat_a", "--category", "cat_b"]
+    )
+    eval_runner = AgentEvalRunner(results_dir=tmp_path / "results")
+    card = eval_runner._run_locked(category=args.category)
+    assert [s["scenario_id"] for s in card["scenarios"]] == ["alpha", "beta", "gamma"]
+    assert card["config"]["plan"]["category"] == ["cat_a", "cat_b"]
+
+
 # --- driver usage ------------------------------------------------------------
 
 
