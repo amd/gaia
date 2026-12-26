@@ -260,3 +260,37 @@ def test_the_read_timeout_still_fires_when_nothing_aborts():
         client.close()
         took = time.monotonic() - started
     assert 0.7 < took < 3, f"read timeout fired after {took:.1f}s"
+
+
+@pytest.mark.parametrize(
+    "host, proxied", [("models.example", True), ("127.0.0.1", False)]
+)
+def test_a_stream_uses_the_proxy_except_for_this_pc(monkeypatch, host, proxied):
+    """Streaming honours HTTP_PROXY as ordinary calls do, and still reports bytes."""
+    asked = []
+
+    def answer(conn):
+        conn.sendall(HEADERS + _chunk(FRAME) + _chunk(b""))
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                asked.append(conn.recv(65536).split(b"\r\n", 1)[0].decode())
+                answer(conn)
+
+        threading.Thread(target=serve, daemon=True).start()
+        port = server.getsockname()[1]
+        for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        # For the direct case the proxy is a port nothing listens on.
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{port if proxied else 9}")
+        url = f"http://{host}/v1" if proxied else f"http://{host}:{port}/v1"
+        activity = ByteActivity()
+        seen = activity.last
+        with activity_http_client(activity, url) as client:
+            assert client.get(url, timeout=5).content == FRAME
+
+    assert asked == [f"GET {url if proxied else '/v1'} HTTP/1.1"]
+    assert activity.last >= seen
