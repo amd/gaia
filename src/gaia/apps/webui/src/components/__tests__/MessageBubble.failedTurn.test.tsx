@@ -1,9 +1,12 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageBubble } from '../MessageBubble';
+import * as api from '../../services/api';
+import { useModelStore } from '../../stores/modelStore';
+import { SETTINGS } from '../../test/setupApiMocks';
 import { useChatStore } from '../../stores/chatStore';
 import { describeFailedTurn, retryWontHelp } from '../../utils/failedTurn';
 import type { AgentStep, Message } from '../../types';
@@ -87,8 +90,10 @@ describe('a turn that failed on a model the server does not have', () => {
         expect(outside.textContent).not.toMatch(/gaia lemonade|re-run your/);
     });
 
-    it('offers Settings > Models > Model provider as a button', () => {
-        renderFailed(RAW);
+    it('keeps a named provider remedy next to the model picker', () => {
+        const content = 'Reconnect Fireworks AI under Settings > Models > Model provider, or pick another model.';
+        render(<MessageBubble message={{ ...baseMessage, content, failed: true, failure: 'model_unavailable' }} />);
+        expect(screen.getByRole('button', { name: 'Choose a model' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Model provider' }));
         expect(useChatStore.getState().settingsSection).toBe('model');
     });
@@ -98,7 +103,7 @@ describe('a turn that failed on a model the server does not have', () => {
         expect(screen.getByText("This model isn't available")).toBeInTheDocument();
         expect(container.querySelector('details.msg-failed-details')).toBeNull();
         expect(container.textContent).toContain('Check the name for a typo');
-        expect(screen.getByRole('button', { name: 'Open Settings › Model provider' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Choose a model' })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Open Settings › Advanced' }));
         expect(useChatStore.getState().settingsSection).toBe('advanced');
     });
@@ -280,7 +285,7 @@ describe('retryWontHelp', () => {
         expect(retryWontHelp('Model \'nope\' was not found.')).toBe(true);
         expect(retryWontHelp("Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model from the model menu next to the Send button.")).toBe(true);
         expect(retryWontHelp("Fireworks AI refused this request for flux-pro: your account may not have access to it, or its content filter blocked the message. Resending it is refused again; reword the message if it may have been filtered.")).toBe(true);
-        expect(describeFailedTurn("Fireworks AI doesn't offer gpt-oss-120b any more.").sections).toEqual(['model']);
+        expect(describeFailedTurn("Fireworks AI doesn't offer gpt-oss-120b any more.").kind).toBe('modelUnavailable');
     });
 
     it('keeps Try again for a fixable failure, whose fix is named in its text', () => {
@@ -294,5 +299,96 @@ describe('retryWontHelp', () => {
         expect(retryWontHelp('Fireworks AI is over its rate limit for gpt-oss-120b, so try again shortly.')).toBe(false);
         expect(retryWontHelp('Here is a partial answer.\n\nThe model stopped responding at step 2, so this request is unfinished. Send the message again once the service is back.')).toBe(false);
         expect(retryWontHelp('Not enough free memory to load Gemma-4-E4B-it-GGUF with a 32,768-token window: needs about 7.8 GB and only 6.0 GB is free. Close apps that use a lot of memory, then try again.')).toBe(false);
+    });
+});
+
+describe('clearing the custom ID of a failed model', () => {
+    const id = 'fireworks.no-such-model';
+    const active = { model: id, label: id, provider: 'fireworks', remote: true, is_default: false, is_custom: true } as const;
+    const stats = { model: id, input_tokens: 0, output_tokens: 0, time_to_first_token: 0 };
+    const failed: Message = { ...baseMessage, content: WORDED, stats, failed: true, failure: 'model_unavailable' };
+    const clear = () => screen.queryByRole('button', { name: 'Clear custom model ID' });
+    const restored = { ...active, model: 'fireworks.picked', is_custom: false };
+
+    afterEach(() => {
+        useModelStore.setState({ active: null, queued: null });
+        vi.clearAllMocks();
+    });
+
+    it('clears only on request, locks the button during the save and refreshes the picker and chats', async () => {
+        useModelStore.setState({ active });
+        let finish!: () => void;
+        vi.mocked(api.updateSettings).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(SETTINGS); }));
+        vi.mocked(api.getActiveModel).mockResolvedValueOnce(restored);
+        vi.mocked(api.listSessions).mockResolvedValueOnce({ sessions: [], total: 0 });
+        render(<MessageBubble message={{ ...failed, failure: 'provider_model_missing' }} canClearCustomModel />);
+        expect(api.updateSettings).not.toHaveBeenCalled();
+        act(() => {
+            fireEvent.click(clear()!);
+            fireEvent.click(clear()!);
+        });
+        expect(clear()).toBeDisabled();
+        expect(api.updateSettings).toHaveBeenCalledExactlyOnceWith({ custom_model: '', expected_custom_model: id });
+        await act(async () => finish());
+        expect(screen.getByText('Custom model ID cleared.')).toBeVisible();
+        expect(clear()).toBeNull();
+        expect(useModelStore.getState().active?.model).toBe(restored.model);
+        expect(api.listSessions).toHaveBeenCalledOnce();
+        expect(api.selectModel).not.toHaveBeenCalled();
+    });
+
+    it('never clears another selection, an old row, an unidentified failure or a rate limit', () => {
+        useModelStore.setState({ active });
+        const { rerender } = render(<MessageBubble message={failed} />);
+        expect(clear()).toBeNull();
+        for (const message of [{ ...failed, stats: undefined }, { ...failed, failure: 'provider_rate_limited' }]) {
+            rerender(<MessageBubble message={message} canClearCustomModel />);
+            expect(clear()).toBeNull();
+        }
+        rerender(<MessageBubble message={failed} canClearCustomModel />);
+        expect(clear()).toBeVisible();
+        act(() => useModelStore.setState({ queued: 'fireworks.next' }));
+        expect(clear()).toBeNull();
+        act(() => useModelStore.setState({ queued: null, active: { ...active, is_custom: false } }));
+        expect(clear()).toBeNull();
+        act(() => useModelStore.setState({ active: { ...active, model: id.toUpperCase() } }));
+        expect(clear()).toBeNull();
+        expect(api.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('reports a refused save and leaves the button usable', async () => {
+        useModelStore.setState({ active });
+        vi.mocked(api.updateSettings).mockRejectedValueOnce(new Error('Disk full'));
+        render(<MessageBubble message={failed} canClearCustomModel />);
+        fireEvent.click(clear()!);
+        expect(await screen.findByText(/Disk full/)).toBeVisible();
+        expect(clear()).toBeEnabled();
+        expect(useModelStore.getState().active).toEqual(active);
+        expect(api.listSessions).not.toHaveBeenCalled();
+    });
+
+    it('asks for a pick when clearing would keep the broken model', async () => {
+        useModelStore.setState({ active });
+        vi.mocked(api.updateSettings).mockRejectedValueOnce(Object.assign(new api.ApiError('', 409, '', null), { reason: 'custom_model_needs_pick' }));
+        render(<MessageBubble message={failed} canClearCustomModel />);
+        fireEvent.click(clear()!);
+        expect(await screen.findByText(/Choose another model first/)).toBeVisible();
+        expect(screen.queryByText('Custom model ID cleared.')).toBeNull();
+        expect(screen.getByRole('button', { name: 'Choose a model' })).toBeEnabled();
+        expect(useModelStore.getState().active).toEqual(active);
+        expect(api.listSessions).not.toHaveBeenCalled();
+    });
+
+    it('refreshes a stale override without retrying a write', async () => {
+        useModelStore.setState({ active });
+        vi.mocked(api.updateSettings).mockRejectedValueOnce(Object.assign(new api.ApiError('', 409, '', null), { reason: 'custom_model_changed' }));
+        vi.mocked(api.getActiveModel).mockResolvedValueOnce(restored);
+        vi.mocked(api.listSessions).mockResolvedValueOnce({ sessions: [], total: 0 });
+        render(<MessageBubble message={failed} canClearCustomModel />);
+        fireEvent.click(clear()!);
+        expect(await screen.findByText(/custom model ID has changed/i)).toBeVisible();
+        await waitFor(() => expect(clear()).toBeNull());
+        expect(api.updateSettings).toHaveBeenCalledOnce();
+        expect(useModelStore.getState().active?.model).toBe(restored.model);
     });
 });

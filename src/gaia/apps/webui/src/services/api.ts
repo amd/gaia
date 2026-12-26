@@ -4,7 +4,7 @@
 /** API client for GAIA Agent UI backend. */
 
 import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, IndexJob, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
-import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
+import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse, SettingsUpdateRequest } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import { getApiBase } from '../utils/apiBase';
@@ -62,7 +62,7 @@ export async function getSettings(): Promise<Settings> {
     return apiFetch<Settings>('GET', '/settings');
 }
 
-export async function updateSettings(data: Partial<Settings>): Promise<Settings> {
+export async function updateSettings(data: Partial<Settings> & Pick<SettingsUpdateRequest, 'expected_custom_model'>): Promise<Settings> {
     return apiFetch<Settings>('PUT', '/settings', data);
 }
 
