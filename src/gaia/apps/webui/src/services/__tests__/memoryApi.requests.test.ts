@@ -42,6 +42,13 @@ describe('memoryApi requests', () => {
         expect(sent().map((s) => s.path)).toEqual(['/memory/knowledge', '/goals']);
     });
 
+    it('confirms one reviewed memory without sending its text or using the ordinary delete', async () => {
+        await memory.forgetSuggestion({ id: 'a/b', revision: 'abc', content: 'Review only' });
+        expect(sent()).toEqual([
+            { method: 'DELETE', path: '/memory/knowledge/a%2Fb/suggestion?revision=abc', body: undefined },
+        ]);
+    });
+
     it('keeps an id with a slash or a space inside its path segment', async () => {
         await memory.editKnowledge('a/b c', { content: 'new' });
         await memory.deleteKnowledge('a/b c');

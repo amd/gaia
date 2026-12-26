@@ -12,6 +12,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryDashboard } from '../MemoryDashboard';
 import { dueLabel, MemoryDashboardAboutYou } from '../MemoryDashboardAboutYou';
 import * as memoryApi from '../../services/memoryApi';
+import { ApiError } from '../../services/apiErrors';
 import { PYTHON_MEMORY_STORE } from '../../test/memoryStore';
 
 vi.mock('../../services/memoryApi');
@@ -123,6 +124,47 @@ describe('What GAIA knows about you', () => {
         await waitFor(() => expect(mockedApi.createKnowledge).toHaveBeenCalledWith(
             expect.objectContaining({ content: 'Lives in Calgary', category: 'fact' }),
         ));
+    });
+
+    it('quotes possible rewordings, forgets only the one chosen, and undoes both entries', async () => {
+        const first = { id: 'a', content: "I'm based in Calgary, Alberta", revision: 'original' };
+        const second = { id: 'b', content: 'I reside in Calgary', revision: 'another' };
+        const items = [CALGARY, row(first), row(second)];
+        mockedApi.getKnowledge.mockResolvedValue({ items, total: 3 });
+        mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions: [first, second] });
+        mockedApi.forgetSuggestion.mockResolvedValue({ copies: [{ content: first.content, category: 'note' }] });
+        await renderAbout();
+
+        fireEvent.click(screen.getByRole('button', { name: /Forget: Lives in Calgary/ }));
+        const banner = await screen.findByRole('status');
+        expect(banner).toHaveTextContent('Other entries that may say the same thing (2)');
+        expect(within(banner).getByText(first.content)).toBeVisible();
+        expect(screen.getByRole('button', { name: /Forget: I'm based/ })).toBeVisible();
+        expect(mockedApi.forgetSuggestion).not.toHaveBeenCalled();
+
+        fireEvent.click(within(banner).getByRole('button', { name: /Forget this too .*based/ }));
+        await waitFor(() => expect(banner).toHaveTextContent('2 in all'));
+        expect(mockedApi.forgetSuggestion).toHaveBeenCalledWith(first);
+        expect(mockedApi.deleteKnowledge).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(first.content)).not.toBeInTheDocument();
+        expect(within(banner).getByText(second.content)).toBeVisible();
+        fireEvent.click(within(banner).getByRole('button', { name: /Undo/ }));
+        await waitFor(() => expect(mockedApi.createKnowledge).toHaveBeenCalledTimes(2));
+        expect(mockedApi.createKnowledge).toHaveBeenNthCalledWith(1, expect.objectContaining({ content: CALGARY.content }));
+        expect(mockedApi.createKnowledge).toHaveBeenNthCalledWith(2, expect.objectContaining({ content: first.content, category: 'note' }));
+    });
+
+    it('withdraws a stale suggestion and leaves Undo for the original memory', async () => {
+        const suggestion = { id: 'n', content: 'I reside in Calgary', revision: 'old' };
+        mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions: [suggestion] });
+        mockedApi.forgetSuggestion.mockRejectedValue(new ApiError('changed', 409, 'changed', null));
+        await renderAbout();
+        fireEvent.click(screen.getByRole('button', { name: /Forget: Lives in Calgary/ }));
+        fireEvent.click(await screen.findByRole('button', { name: /Forget this too/ }));
+        await waitFor(() => expect(screen.queryByText(suggestion.content)).not.toBeInTheDocument());
+        expect(screen.getByRole('button', { name: /Undo/ })).toBeEnabled();
+        expect(mockedApi.deleteKnowledge).toHaveBeenCalledTimes(1);
+        expect(screen.queryByText(/2 in all/)).not.toBeInTheDocument();
     });
 
     it('drops every copy the server forgot, not just the clicked row', async () => {

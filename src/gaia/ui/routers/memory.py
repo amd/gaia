@@ -346,6 +346,14 @@ class MemoryKnowledgePage(WireModel):
     limit: int
 
 
+class MemoryForgetSuggestion(WireModel):
+    """An active, plain row to review before forgetting it separately."""
+
+    id: str
+    content: str
+    revision: str
+
+
 class MemoryKnowledgeWriteResponse(WireModel):
     """Result of creating, editing or deleting a knowledge row."""
 
@@ -354,6 +362,7 @@ class MemoryKnowledgeWriteResponse(WireModel):
     embedded: Optional[bool] = None
     embed_error: Optional[str] = None
     knowledge_ids: Optional[List[str]] = None
+    suggestions: Optional[List[MemoryForgetSuggestion]] = None
 
 
 class MemoryEntity(WireModel):
@@ -906,6 +915,25 @@ _RESTORABLE_FIELDS = ("content", "category", "domain", "context", "entity", "due
 
 
 @router.delete(
+    "/api/memory/knowledge/{knowledge_id}/suggestion",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
+def forget_suggestion(knowledge_id: str, revision: str) -> Dict:
+    """Forget one confirmed suggestion, without following any other copies."""
+    row = _get_store().forget_suggestion(knowledge_id, revision)
+    if row is None:
+        raise HTTPException(
+            409, "This memory changed. Review it again before forgetting it."
+        )
+    return {
+        "status": "deleted",
+        "knowledge_id": knowledge_id,
+        "copies": [{key: row.get(key) for key in _RESTORABLE_FIELDS}],
+    }
+
+
+@router.delete(
     "/api/memory/knowledge/{knowledge_id}",
     response_model=MemoryKnowledgeWriteResponse,
     response_model_exclude_unset=True,
@@ -923,15 +951,11 @@ def delete_knowledge(knowledge_id: str, db: ChatDatabase = Depends(get_db)) -> D
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
     sensitive = bool(item.get("sensitive"))
     copies: List[Dict[str, Any]] = []
+    suggestions: List[Dict[str, Any]] = []
     if is_about_user(item):
-        # Copies of the same fact go too, or the deleted fact is still recalled.
-        # Read before the forget: Undo needs their text when none is sensitive.
-        copies = [
-            row
-            for kid in store.copies_of(knowledge_id)
-            if (row := store.get_item(kid)) is not None
-        ]
-        gone = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        gone, copies, suggestions = store.forget_for_review(
+            knowledge_id, allow_privileged=True
+        )
         deleted = gone.ids if gone else []
         sensitive = sensitive or bool(gone and gone.sensitive)
     elif store.delete(knowledge_id, allow_privileged=True):
@@ -948,6 +972,8 @@ def delete_knowledge(knowledge_id: str, db: ChatDatabase = Depends(get_db)) -> D
         "knowledge_id": knowledge_id,
         "sensitive": sensitive,
     }
+    if suggestions and not sensitive:
+        result["suggestions"] = suggestions
     if len(deleted) > 1:
         result["knowledge_ids"] = deleted
         if not sensitive:

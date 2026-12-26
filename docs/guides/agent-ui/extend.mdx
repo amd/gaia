@@ -56,6 +56,14 @@ Misconfigured MCP servers can cause slow responses. If you experience timeouts, 
 
 GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the [Agent Memory guide](/guides/memory).
 
+<Accordion title="Forget a memory saved in different words">
+
+Under **About you**, click **Forget**. GAIA removes the entry and its copies. If it finds a possible rewording, it shows the full text. Choose **Forget this too** beside each one you want removed. Anything you leave stays available to future chats.
+
+**Undo** restores the original entry, its copies and the rewordings you chose. Sensitive memories have no Undo or suggestions.
+
+</Accordion>
+
 <Accordion title="The embedding model and its device">
 
 **Settings → Memory** also shows the embedding model, which turns documents and memories into vectors for search, and the device it runs on. It runs on the GPU, on a PC with an NPU too, and every chat uses the same one. The NPU is listed but can't be chosen yet: its embedder's search results aren't reliable. A device this PC can't use is shown but can't be chosen either. Changing it waits for a running reply, and stored memory is re-embedded with the new model.

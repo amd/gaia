@@ -9716,6 +9716,31 @@
     "title": "MemoryEntity",
     "type": "object"
   },
+  "MemoryForgetSuggestion": {
+    "additionalProperties": true,
+    "description": "An active, plain row to review before forgetting it separately.",
+    "properties": {
+      "content": {
+        "title": "Content",
+        "type": "string"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "revision": {
+        "title": "Revision",
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "content",
+      "revision"
+    ],
+    "title": "MemoryForgetSuggestion",
+    "type": "object"
+  },
   "MemoryHealthResponse": {
     "additionalProperties": true,
     "description": "The damaged memory file, or nulls when it is sound.",
@@ -10049,6 +10074,20 @@
         ],
         "title": "Status",
         "type": "string"
+      },
+      "suggestions": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/MemoryForgetSuggestion"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Suggestions"
       }
     },
     "required": [

@@ -433,7 +433,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Connect and extend › Memory",
-        "GAIA remembers your preferences and what you've told it, across chats. You can search, edit and forget any of it.\n\n**Good for:** not repeating yourself. · Memory",
+        "GAIA remembers your preferences and what you've told it across chats. You can search, edit and forget entries. When you forget one, you can review other entries that may say the same thing.\n\n**Good for:** not repeating yourself. · Memory",
     ),
     (
         "agent_ui",
@@ -1304,6 +1304,11 @@ SECTIONS = (
         "agent_ui",
         "Connect and extend › Memory",
         "GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the Agent Memory guide.",
+    ),
+    (
+        "agent_ui",
+        "Connect and extend › Memory › Forget a memory saved in different words",
+        "Under **About you**, click **Forget**. GAIA removes the entry and its copies. If it finds a possible rewording, it shows the full text. Choose **Forget this too** beside each one you want removed. Anything you leave stays available to future chats.\n\n**Undo** restores the original entry, its copies and the rewordings you chose. Sensitive memories have no Undo or suggestions.",
     ),
     (
         "agent_ui",

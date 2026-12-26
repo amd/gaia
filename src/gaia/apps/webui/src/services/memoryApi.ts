@@ -5,6 +5,7 @@
 
 import { ApiError } from './apiErrors';
 import { apiFetch } from './apiFetch';
+import type { MemoryForgetSuggestion } from '../types/api.gen';
 import { getApiBase } from '../utils/apiBase';
 
 function toQuery(params: Record<string, unknown>): string {
@@ -143,6 +144,8 @@ export interface KnowledgeDeleteResult {
     sensitive?: boolean;
     /** The other rows erased, to restore on Undo; absent when any was sensitive. */
     copies?: ForgottenCopy[];
+    /** Possible rewordings left in memory until the user picks one. */
+    suggestions?: MemoryForgetSuggestion[];
 }
 
 export interface ForgottenCopy {
@@ -156,6 +159,12 @@ export interface ForgottenCopy {
 
 export function deleteKnowledge(id: string) {
     return apiFetch<KnowledgeDeleteResult>('DELETE', `/memory/knowledge/${encodeURIComponent(id)}`);
+}
+
+export function forgetSuggestion({ id, revision }: MemoryForgetSuggestion) {
+    return apiFetch<{ copies: [ForgottenCopy] }>(
+        'DELETE', `/memory/knowledge/${encodeURIComponent(id)}/suggestion${toQuery({ revision })}`,
+    );
 }
 
 // ── Entities & Contexts ─────────────────────────────────────────────────────

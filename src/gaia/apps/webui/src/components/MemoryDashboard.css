@@ -1900,6 +1900,7 @@ textarea.mem-input { resize: vertical; }
 }
 .mem-about-forgotten {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
@@ -1926,6 +1927,26 @@ textarea.mem-input { resize: vertical; }
 .mem-about-forgotten > span {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
+}
+.mem-about-suggestions {
+    flex: 1 0 100%;
+    min-width: 0;
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+}
+.mem-about-suggestions > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    margin-top: 8px;
+}
+.mem-about-suggestions bdi {
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 .mem-about-link:hover,
 .mem-about-link:focus-visible {
