@@ -301,6 +301,8 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
             "hub/agents/gaia/python/pyproject.toml",
             "hub/agents/gaia/python/openapi.gaia.json",
             "hub/agents/gaia/python/gaiapy/**",
+            "installer/core/smoke_test.py",
+            "src/gaia/skill_service.py",
             "hub/skills/**",
             "docs/cpp/gaia-agent.mdx",
             "src/gaia/engineering/**",

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from gaia.hub import installer as hub_installer
+from installer.core.smoke_test import Smoke
 from tests.fixtures.wheel_builder import (
     build_fixture_wheel_bytes,
     build_wheel_fetcher,
@@ -53,6 +54,12 @@ def test_clean_core_only_init_then_chat_journey(tmp_path, monkeypatch):
         check=True,
         timeout=300,
     )
+    # Check the private service protocol against the wheel before adding the
+    # wrapper. The same probe runs inside the frozen desktop distribution.
+    services = Smoke(python, world.work)
+    services.native_services()
+    assert not services.failures, services.failures
+
     env = world.env(PYTHONPATH="", VIRTUAL_ENV=str(venv), GAIA_GAIACPP_PATH=str(binary))
     env["PATH"] = os.pathsep.join([str(scripts), env["PATH"]])
 

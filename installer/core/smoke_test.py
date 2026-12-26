@@ -492,7 +492,7 @@ def sample_value():
             ("gaia.mail_service", "unsupported_operation", {}),
             (
                 "gaia.skill_service",
-                "run_skill_tool",
+                "prepare_skill_tool",
                 {
                     "online": True,
                     "cwd": str(self.home),
@@ -510,12 +510,22 @@ def sample_value():
             ),
         )
         for module, method, params in checks:
-            request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            requests = [{"jsonrpc": "2.0", "id": 1, "method": method, "params": params}]
+            if module == "gaia.skill_service":
+                # The checked call lives in this process and can run only once.
+                requests.append(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "run_skill_tool",
+                        "params": {},
+                    }
+                )
             result = subprocess.run(
                 [str(self.exe), "-I", "-B", "-m", module],
                 env=self.env,
                 cwd=str(self.home),
-                input=json.dumps(request) + "\n",
+                input="".join(json.dumps(req) + "\n" for req in requests),
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -524,17 +534,25 @@ def sample_value():
                 check=False,
             )
             try:
-                reply = json.loads(result.stdout)
+                replies = [json.loads(line) for line in result.stdout.splitlines()]
+                if [r["id"] for r in replies] != [req["id"] for req in requests]:
+                    raise ValueError("Missing or out-of-order service reply")
+                reply = replies[-1]
                 if module == "gaia.data_service":
                     ok = reply["result"]["row_count"] == 1
                 elif module == "gaia.media_service":
                     ok = "decode_audio" in reply["error"]["message"]
                 elif module == "gaia.skill_service":
-                    ok = reply["result"] == {
+                    expected = {
                         "skill_tool": "sample-check/sample_value",
                         "status": "success",
                         "result": 42,
+                        "uncertain": [],
                     }
+                    ok = (
+                        replies[0]["result"] == {"asks": False, "shown": {}}
+                        and reply["result"] == expected
+                    )
                 else:
                     ok = "only supports reading mail" in reply["error"]["message"]
             except (ValueError, TypeError, KeyError):

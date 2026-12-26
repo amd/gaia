@@ -40,6 +40,11 @@ on:
       - '!src/gaia/apps/webui/**'
       # test_flagship_tool_labels.py reads the UI's tool labels.
       - 'src/gaia/apps/webui/src/i18n/locales/**'
+      # test_npm_doc_min_version.py reads the manifest, launcher docs and setup guide.
+      - 'hub/agents/gaia/npm/README.md'
+      - 'hub/agents/gaia/npm/CHANGELOG.md'
+      - 'hub/agents/gaia/npm/SKILL.md'
+      - 'docs/guides/gaia.mdx'
       - 'docs/guides/building-skills.mdx'
       - 'docs/guides/starter-skills.mdx'
       # The tests this workflow names, and their conftests.
@@ -123,6 +128,11 @@ on:
       - '!src/gaia/apps/webui/**'
       # test_flagship_tool_labels.py reads the UI's tool labels.
       - 'src/gaia/apps/webui/src/i18n/locales/**'
+      # test_npm_doc_min_version.py reads the manifest, launcher docs and setup guide.
+      - 'hub/agents/gaia/npm/README.md'
+      - 'hub/agents/gaia/npm/CHANGELOG.md'
+      - 'hub/agents/gaia/npm/SKILL.md'
+      - 'docs/guides/gaia.mdx'
       - 'docs/guides/building-skills.mdx'
       - 'docs/guides/starter-skills.mdx'
       # The tests this workflow names, and their conftests.

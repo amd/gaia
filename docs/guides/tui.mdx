@@ -958,20 +958,14 @@ reopens another one. If you deny it, the agent is told that this one command is 
 it must not run it through another tool or script, and it carries on with the
 rest of the task by other means and says what it could not do.
 
-Some commands are asked about every time: only `y` and `n` are offered, and
-approving runs that exact line once. Which ones depends on the
-[agent program](#which-agent-program-answers):
-
-- **Fast and light (`gaiacpp`):** one that prints or changes a sign-in
-  (`gh auth token`, `git credential`), hides a script (Python passed with `-c`,
-  PowerShell passed as text, `$(…)`, `gh alias`, `git -c`, or a `git config`
-  setting that runs a program), writes with `gh api`, runs `git push`, or ends
-  something on GitHub (`gh pr merge`, `gh issue close`; refused while the
-  `github-triage` skill is loaded). Routine commands such as
-  `git fetch`, `git pull` and `gh pr checkout` keep `a`.
-- **Full-featured (`gaiapy`):** all of those, except that it refuses the ones that
-  end something on GitHub, and any other command its checks don't cover: `git fetch`,
-  a line with `>`, a path outside the project.
+The [native agent](#which-agent-program-answers) asks for one-time approval
+(`y` or `n`) for commands that expose credentials, run embedded scripts or
+make high-impact changes. Examples include `gh auth token`, `git credential`,
+`python -c`, PowerShell passed as text, `$(…)`, `gh alias`, `git -c`,
+a Git configuration that runs a program, `gh api` writes and `git push`.
+The `github-triage` skill blocks unbounded writes and commands such as
+`gh pr merge` and `gh issue close` while loaded. Routine commands such as
+`git fetch`, `git pull` and `gh pr checkout` keep the `a` option.
 
 The prompt shows the exact line. When GAIA can't check what the command does, a
 line under it says so. The agent also can't wait on a command that is asked about

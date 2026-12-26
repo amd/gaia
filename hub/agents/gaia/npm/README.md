@@ -53,7 +53,9 @@ however you arrive at the terminal UI, it behaves identically.
 ## Supported platforms
 
 On an Intel Mac, chat needs `gaiacpp-darwin-x64`, first built for GAIA 0.28.3.
-`gaia version` lists the engines this package pins. If yours is missing,
+An npm release pinned to 0.28.2 has no Intel engine. Installing a newer
+Python CLI does not change that pin. `npx @amd-gaia/gaia version` lists
+the engines this package pins. If yours is missing,
 upgrade to a release that includes it or point `GAIA_GAIACPP_PATH` at
 a trusted local build. The Python wrapper also requires this engine.
 
@@ -61,7 +63,7 @@ a trusted local build. The Python wrapper also requires this engine.
 | -------------- | :-----------------: | :----------: | :---------: |
 | `win32-x64`    |          ✅         |      ✅      |     ✅      |
 | `darwin-arm64` |          ✅         |      ✅      |     ✅      |
-| `darwin-x64`   |          ✅         |      ✅      |     ✅      |
+| `darwin-x64`   | Requires a 0.28.3+ pin | If published |     ✅      |
 | `linux-x64`    |          ✅         |      ✅      |     ✅      |
 | `linux-arm64`  |          —          |      —       |     ✅      |
 | `win32-arm64`  |          —          |      —       |     ✅      |

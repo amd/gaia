@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -245,7 +246,7 @@ def test_flagship_release_checks_the_minimum_core_wheel(tmp_path, sdk, published
     stub.write_text(
         """#!/bin/bash
 set -eu
-if [[ "$1" == "-c" || "$1" == "-I" ]]; then exec python3 "$@"; fi
+if [[ "$1" == "-c" || "$1" == "-I" ]]; then exec "$TEST_PYTHON" "$@"; fi
 [[ "$*" == "-m pip install --only-binary=amd-gaia --target "* ]]
 [[ "$8" == "$PY_DIR" ]]
 if [[ "$PUBLISHED_CORE" == "1.2.2" ]]; then
@@ -276,6 +277,7 @@ fi
             "SDK": sdk,
             "PY_DIR": "hub/agents/gaia/python",
             "PUBLISHED_CORE": published,
+            "TEST_PYTHON": Path(sys.executable).as_posix(),
         },
         cwd=tmp_path,
         capture_output=True,

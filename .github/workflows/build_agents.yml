@@ -92,6 +92,7 @@ on:
       - 'hub/agents/gaia/python/packaging/smoke_test.py'
       - 'hub/agents/gaia/npm/**'
       - 'tests/integration/test_chat_hub_wheel_journey.py'
+      - 'installer/core/smoke_test.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
       - 'src/gaia/messaging/**'
