@@ -2177,12 +2177,14 @@ private:
     bool servesFolder(const std::vector<Field>& fields, size_t from, const State& st, const Call& call) {
         const std::vector<std::string> words = knownWords(fields, from, call);
         const std::string port = loopbackServerPort(words);
-        if (port.empty() || !ws_ || st.folderUnknown || steersPython(st)) return false;
-        for (const auto& folder : st.folders) {
-            if (!ws_->locate(folder, "").allowed || holdsModules(folder)) return false;
-        }
-        out_.served.insert(port);
-        return true;
+        if (port.empty()) return false;
+        const bool known = ws_ && !st.folderUnknown && !steersPython(st) &&
+                           std::all_of(st.folders.begin(), st.folders.end(), [&](const std::string& folder) {
+                               return ws_->locate(folder, "").allowed && !holdsModules(folder);
+                           });
+        if (known) out_.served.insert(port);
+        else out_.servesOther = true;
+        return known;
     }
 
     void noteScript(const std::string& language, const Field& file, const State& st) {

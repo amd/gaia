@@ -415,7 +415,7 @@ std::string grantLabel(const std::string& key) {
             bool code = false;
             for (std::string name : detail::splitNonEmpty(scope.substr(5), ',')) {
                 name = detail::trim(name);
-                code = code || (languages.count(name.substr(0, name.find(' '))) && name != "python -m http.server on 127.0.0.1");
+                code = code || (languages.count(name.substr(0, name.find(' '))) && name != kLoopbackServer);
             }
             return "Run " + (language != languages.end() ? language->second + " code" : visible(scope.substr(5), Shown::Name) + " commands") +
                    (code ? ", which can read and change any file you can, start other programs and use the internet" : "");

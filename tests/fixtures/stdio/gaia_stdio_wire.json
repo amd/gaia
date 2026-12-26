@@ -55,8 +55,8 @@
     "tool_call": { "fields": ["tool", "args", "narration"] },
     "tool_result": { "fields": ["tool", "render", "data", "preview"], "not_sent_over_stdio": ["render"] },
     "needs_confirmation": {
-      "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "always_label", "no_always", "risk", "confirm_url", "rerun_question", "needs_person"],
-      "stdio_extension": ["full_summary"],
+      "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "always_label", "risk", "confirm_url", "rerun_question", "needs_person"],
+      "stdio_extension": ["full_summary", "no_always"],
       "not_sent_over_stdio": ["confirm_url", "always_label"]
     },
     "needs_input": {

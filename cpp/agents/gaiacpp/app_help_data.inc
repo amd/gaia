@@ -2660,29 +2660,33 @@ constexpr SectionEntry kSections[] = {
          "- a call GAIA warns about (one that could delete, overwrite or reach outside\n"
          "  what you asked, or that reaches another device on your network);\n"
          "- a shell line GAIA can't split into the programs it runs, or one that chains\n"
-         "  a delete (`rm`, `git reset`) with other commands;\n"
+         "  a delete or a branch switch (`rm`, `git reset`, `git checkout`) with other commands;\n"
+         "- a command that signs in, shows a password or key, or changes something online\n"
+         "  (`git push`, `gh pr merge`);\n"
          "- sharing context with a coding app in developer mode.\n"
          "\n"
          "A line of several commands (`mkdir out && cp a out`) does get **Always allow**,\n"
-         "for the programs it names (*Always allow running mkdir, cp commands*).\n"
-         "\n"
-         "For a script or inline code, the button names the language (*Always allow running\n"
+         "for the programs it names (*Always allow running mkdir, cp commands*).",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
+     "For a script or inline code, the button names the language (*Always allow running\n"
          "Python code in this chat*), so the next script runs without a question even though\n"
          "it is a different one. That lets GAIA read and change any file you can, not only\n"
          "this chat's folders, start other programs and use the internet, and the card says\n"
          "so. It lasts for this chat only: **Keep for\n"
          "every chat** isn't offered. It covers only that language: a line that also deletes\n"
          "something, prints a password or key, or runs a program GAIA can't name still asks,\n"
-         "and a module such as `python -m pip install` has its own answer.",
-     "",
-     ""},
-    {"agent_ui",
-     "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
-     "A web server for a folder that only this PC can reach (`python -m http.server\n"
+         "and a module such as `python -m pip install` has its own answer.\n"
+         "\n"
+         "A web server for a folder that only this PC can reach (`python -m http.server\n"
          "8123 --bind 127.0.0.1`) and a request to one port on this PC\n"
          "(`curl http://localhost:8123`) can be allowed for this chat too. The answer covers\n"
          "that port and no other address, never a request that follows redirects, and never\n"
-         "GAIA's own services. A server other PCs could reach is a separate, wider answer.\n"
+         "GAIA's own services. Allowing GAIA to read from the port doesn't let it send data\n"
+         "there: that card says *(any request)*. A server other PCs could reach, or one for\n"
+         "a folder with Python files in it, is a separate, wider answer.\n"
          "\n"
          "When a command has no **Always allow**, the card says why in one line.\n"
          "\n"

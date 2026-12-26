@@ -625,9 +625,9 @@ func safeGrantLabel(scope string) string {
 
 // noAlwaysReasons words the agent's reason for offering no "always".
 var noAlwaysReasons = map[string]string{
-	"warned":   "see the note above",
-	"one_time": "it can show a password or key, or run hidden code",
-	"delete":   "this also deletes files or undoes changes",
+	"warned":   "GAIA asks about this each time",
+	"one_time": "sign-ins, passwords, changes online and hidden code are approved one at a time",
+	"delete":   "part of this can delete files, undo changes or switch branches",
 	"unnamed":  "GAIA can't name everything this runs",
 }
 

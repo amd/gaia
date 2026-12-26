@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import sys
 
-import pytest
 import uvicorn
 
 import gaia.ports as ports
@@ -21,11 +20,6 @@ from tests.unit.chat.ui.test_relayed_ctx_size import _Proxy, _turn, sized  # noq
 
 APP_PORT = 54321
 CAN = {"vision_model": True, "ctx_size": True, "app_ports": True}
-
-
-@pytest.fixture(autouse=True)
-def no_ports(monkeypatch):
-    monkeypatch.setattr(ports, "_app_ports", set())
 
 
 def test_a_backend_started_as_the_desktop_app_does_sends_its_port(monkeypatch):

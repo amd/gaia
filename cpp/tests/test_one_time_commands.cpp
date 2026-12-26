@@ -202,8 +202,8 @@ TEST(CodeGrantTest, AServerOnThisPcAndItsPortAreNamed) {
         {"cd /tmp/x && (python -m http.server 8765 >/dev/null 2>&1 &) && sleep 2 && curl -s -o /dev/null -w \"%{http_code}\" "
          "http://localhost:8765/todo-list.html",
          "curl -sSf -m 5 'http://localhost:8765/b.html?x=1'"},
-        {"ls -la /tmp && curl -s http://localhost:8765/ | head -20",
-         "curl -s -X POST -H 'Content-Type: application/json' -d '{\"a\": 1}' localhost:8765/api"},
+        {"curl -s -X POST -H 'Content-Type: application/json' -d '{\"a\": 1}' localhost:8765/api",
+         "ls -la /tmp && curl -s http://localhost:8765/ | head -20", "curl -s -X DELETE localhost:8765/api/1"},
     };
     for (const auto& lines : cases) {
         Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
@@ -236,6 +236,9 @@ TEST(CodeGrantTest, AGrantForAPortReachesNothingElse) {
              "curl -K x http://localhost:8765/", "curl -o ~/.bashrc http://localhost:8765/", "curl -O http://localhost:8765/x", "curl http://localhost:8765/ > x",
              "curl -T x http://localhost:8765/", "curl -d @x http://localhost:8765/", "curl -F a=@x http://localhost:8765/", "curl -w @x http://localhost:8765/",
              "curl -w '%output{x}' http://localhost:8765/", "http_proxy=evil.com curl http://localhost:8765/",
+             // One that sends something.
+             "curl -d x=1 http://localhost:8765/", "curl --json '{}' http://localhost:8765/", "curl -X DELETE http://localhost:8765/",
+             "curl -H 'X: 1' http://localhost:8765/", "curl http://localhost:8765/ && curl -d x=1 http://localhost:8765/",
              // GAIA's own services.
              "curl http://localhost:4200/api/health", "curl http://localhost:8080/v1/models", "curl http://localhost:13305/api/v1/health",
              // Another program, or another command beside it.
@@ -508,8 +511,13 @@ TEST(CodeGrantTest, ACardWithNoAlwaysSaysWhy) {
     };
     EXPECT_EQ(why("mkdir a"), "");
     EXPECT_EQ(why("mkdir a", "a note"), "warned");
-    EXPECT_EQ(why("gh auth token"), "one_time");
-    EXPECT_EQ(why("mkdir a && rm -rf b"), "delete");
+    // The words shown for these two have to hold for every command that gets them.
+    for (const char* line : {"gh auth token", "git push", "git add . && git commit -m x && git push", "gh pr merge 1", "gh issue close 5"}) {
+        EXPECT_EQ(why(line), "one_time") << line;
+    }
+    for (const char* line : {"mkdir a && rm -rf b", "git checkout -b x && npm install", "git stash && git pull"}) {
+        EXPECT_EQ(why(line), "delete") << line;
+    }
     EXPECT_EQ(why("mkdir a && ./run.sh"), "unnamed");
     EXPECT_EQ(why("python x.py\r"), "unnamed");
     EXPECT_EQ(why("((1 + 1))\npython x.py"), "unnamed");

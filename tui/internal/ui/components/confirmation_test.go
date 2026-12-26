@@ -221,8 +221,8 @@ func TestProjectTrustPromptAsksInWords(t *testing.T) {
 
 func TestPromptSaysWhyThereIsNoAlways(t *testing.T) {
 	for code, want := range map[string]string{
-		"delete": "no always: this also deletes files", "warned": "no always: see the note above",
-		"one_time": "no always: it can show a password", "unnamed": "no always: GAIA can't name",
+		"delete": "no always: part of this can delete files", "warned": "no always: GAIA asks about this each time",
+		"one_time": "no always: sign-ins, passwords", "unnamed": "no always: GAIA can't name",
 		"": "", "from_a_newer_agent": "",
 	} {
 		m := NewConfirmationModel("run-1", "bash_execute", "Run: x", "").WithLiveChannel("cid-1", "").WithNoAlways(code)

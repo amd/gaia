@@ -317,6 +317,7 @@ indistinguishable from a dead one.
     "summary":     { "type": "string" },   // the literal text the user approves
     "confirm_id":  { "type": "string" },   // echoed back by a live decision channel
     "always_scope": { "type": "string" },  // what an "always" answer grants; absent = don't offer it
+    "no_always":   { "enum": ["warned", "one_time", "delete", "unnamed"] },  // why always_scope is absent
     "risk":        { "enum": ["read", "write", "execute", "destructive"] },
     "tool_label":  { "type": "string" },   // the tool in plain words
     "args":        { "type": "object" },   // exactly the model's arguments, values capped

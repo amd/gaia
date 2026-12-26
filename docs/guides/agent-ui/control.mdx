@@ -513,7 +513,9 @@ would defeat the reason for asking. Each of these asks every time:
 - a call GAIA warns about (one that could delete, overwrite or reach outside
   what you asked, or that reaches another device on your network);
 - a shell line GAIA can't split into the programs it runs, or one that chains
-  a delete (`rm`, `git reset`) with other commands;
+  a delete or a branch switch (`rm`, `git reset`, `git checkout`) with other commands;
+- a command that signs in, shows a password or key, or changes something online
+  (`git push`, `gh pr merge`);
 - sharing context with a coding app in developer mode.
 
 A line of several commands (`mkdir out && cp a out`) does get **Always allow**,
@@ -532,7 +534,9 @@ A web server for a folder that only this PC can reach (`python -m http.server
 8123 --bind 127.0.0.1`) and a request to one port on this PC
 (`curl http://localhost:8123`) can be allowed for this chat too. The answer covers
 that port and no other address, never a request that follows redirects, and never
-GAIA's own services. A server other PCs could reach is a separate, wider answer.
+GAIA's own services. Allowing GAIA to read from the port doesn't let it send data
+there: that card says *(any request)*. A server other PCs could reach, or one for
+a folder with Python files in it, is a separate, wider answer.
 
 When a command has no **Always allow**, the card says why in one line.
 

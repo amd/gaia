@@ -1119,6 +1119,38 @@ TEST(ShellPrivateFetchTest, AGrantThatNamesThePortCoversTheNextRequest) {
     fs::remove_all(work);
 }
 
+TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "without bash GAIA reads no command line";
+    TempHome home;
+    const fs::path work = freshDir("shellservegrant");
+    fs::create_directories(work / "tools");
+    std::ofstream(work / "tools" / "socket.py") << "print('hi')";  // Python would run this in place of the server's own
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), inItsOwnShell(work));
+    int asked = 0;
+    std::vector<std::string> offers;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& name, const json& shown) {
+        offers.push_back(grantKeyOf(*agent.tools().findTool(name), shown));
+        return ++asked == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
+    });
+    // A version no PC has, so nothing is started.
+    const std::string serve = "python3.99 -m http.server 8123 --bind 127.0.0.1", wide = "bash_execute:chat:python -m http.server";
+    const auto run = [&](const std::string& command) { agent.toolRegistry().executeTool("bash_execute", {{"command", command}}); };
+    run(serve);
+    run(serve + " &");
+    ASSERT_EQ(asked, 1);
+    EXPECT_EQ(offers[0], wide + " on 127.0.0.1");
+    run("(cd tools && " + serve + ")");
+    EXPECT_EQ(asked, 2) << "a folder that fails the check ran on the smaller answer";
+    run("(" + serve + ") ; (cd tools && " + serve + ")");
+    EXPECT_EQ(asked, 3) << "one server passes and one doesn't";
+    std::ofstream(work / "http.py") << "print('hi')";
+    run(serve);
+    EXPECT_EQ(asked, 4) << "the folder changed after the answer";
+    for (size_t i = 1; i < offers.size(); ++i) EXPECT_EQ(offers[i], wide) << i;
+    fs::remove_all(work);
+}
+
 TEST(ShellPrivateFetchTest, OnlyAnExplicitHostCanBeCheckedAsAPlainRequest) {
     const auto judge = [](const std::string& url) {
         return judgeShellCommand("curl -s '" + url + "'", fs::current_path().u8string(), {}, nullptr);

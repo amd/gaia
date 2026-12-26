@@ -1122,6 +1122,15 @@ void GaiaAgent::registerTools() {
             }
             return result;
         };
+        // The smaller grant is for a server of this chat's folders; any other counts as running code.
+        sh.grantScope = [this, base = sh.grantScope](const json& args) {
+            std::string scope = base(args);
+            const size_t at = scope.rfind("chat:", 0) == 0 ? scope.find(kLoopbackServer) : std::string::npos;
+            if (at == std::string::npos) return scope;
+            const ShellJudgement judged = judgeShell(args.value("command", ""));
+            if (judged.served.empty() || judged.servesOther) scope.replace(at, std::strlen(kLoopbackServer), "python -m http.server");
+            return scope;
+        };
         sh.needsConfirm = [this, proven](const json& args) {
             return !proven(args) && grantedGh(args.value("command", "")).access != GhAccess::Read;
         };
@@ -2387,9 +2396,11 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
             const auto env = (options_.shell ? *options_.shell : BashTools::defaultSession()).environment();
             const bool direct = std::none_of(env.begin(), env.end(), [](const auto& set) { return reroutesRequests(set.first); });
             const auto named = [&](const std::string& port) {
-                const std::string name = "curl localhost:" + port + ",";
-                return direct && !addOnHolds(port) && key.rfind(chat, 0) == 0 &&
-                       (key.rfind(chat + name, 0) == 0 || key.find(", " + name) != std::string::npos);
+                const auto holds = [&](const std::string& name) {
+                    return key.rfind(chat + name, 0) == 0 || key.find(", " + name) != std::string::npos;
+                };
+                const std::string name = "curl localhost:" + port;
+                return direct && !addOnHolds(port) && key.rfind(chat, 0) == 0 && (holds(name + ",") || holds(name + kAnyRequest + ","));
             };
             const std::string privateFetch = shellPrivateFetchNote(
                 tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>(), named);

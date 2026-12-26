@@ -84,6 +84,8 @@ struct ShellJudgement {
     bool inlineCodeOnly = false;
     /// Ports on this PC where the command serves a workspace folder to this PC alone.
     std::set<std::string> served;
+    /// It also starts such a server for a folder outside the workspace, or one holding Python modules.
+    bool servesOther = false;
     /// Addresses such a request goes to.
     std::vector<std::string> requested;
     /// The command on the line that made it opaque, roughly as written. "" = the whole line.
@@ -121,6 +123,11 @@ struct PlainRequest {
     bool sends = false;  // it carries a body, a header or a method of its own
 };
 GAIA_API std::optional<PlainRequest> plainRequest(const std::vector<std::string>& words);
+
+/// What follows a port's name in a grant (`curl localhost:8765`) that also covers requests which send something.
+constexpr const char* kAnyRequest = " (any request)";
+/// The grant for a server that only this PC can reach.
+constexpr const char* kLoopbackServer = "python -m http.server on 127.0.0.1";
 
 /// Where `python -m http.server` listens when only this PC can reach it and it serves the folder it
 /// runs in, or one below: its port. "" for any other command.

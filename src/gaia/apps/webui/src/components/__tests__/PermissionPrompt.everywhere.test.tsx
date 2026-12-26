@@ -153,7 +153,7 @@ describe('PermissionPrompt: always allow code', () => {
 
     it.each([
         ['warned', 'because of the note above'], ['one_time', 'approved one at a time'],
-        ['delete', 'also deletes files'], ['unnamed', "can't name everything"],
+        ['delete', 'can delete files'], ['unnamed', "can't name everything"],
     ])('says why there is no always allow (%s)', (noAlways, words) => {
         useNotificationStore.getState().addNotification(request({ alwaysScope: undefined, noAlways }));
         render(<PermissionPrompt sessionId="chat-1" />);
