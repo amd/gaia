@@ -452,6 +452,15 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
+TEST(WorkspaceTest, ReleasingUnacquiredScratchCannotRemoveAnotherFoldersFiles) {
+    Dirs d;
+    const auto folder = d.work / "gaia-scratch-unheld";
+    fs::create_directory(folder);
+    std::ofstream(folder / "keep.txt") << "keep";
+    EXPECT_FALSE(releaseScratchDir(folder.u8string()));
+    EXPECT_TRUE(fs::exists(folder / "keep.txt"));
+}
+
 TEST(WorkspaceTest, ScratchDirIsDeletedWhenItsLastHolderLetsGo) {
     Dirs d;
     const std::string first = acquireScratchDir(d.work.u8string());
@@ -783,6 +792,16 @@ TEST(WorkspaceTest, ReadOnlyRootsCountForReadOnlyShellCommands) {
     ws->setReadOnlyRoots([&d] { return std::vector<std::string>{d.other.u8string()}; });
     EXPECT_TRUE(ws->forReading()->readsStayInside(cat, d.work.u8string(), false));
     EXPECT_FALSE(ws->readsStayInside(cat, d.work.u8string(), false));
+}
+
+TEST(WorkspaceTest, AnAccentedValueWrittenAgainstItsOptionIsRead) {
+    Dirs d;
+    const std::string work = d.work.u8string();
+    const Workspace ws({work});
+    for (const char* command : {"git commit -m\"\xC3\xA9t\xC3\xA9\"", "grep -n\xC3\xA9 f.txt", "grep -f\xE6\x97\xA5\xE6\x9C\xAC f.txt"}) {
+        EXPECT_TRUE(judgeShellCommand(command, work, {}, &ws).outsideWord.empty()) << command;
+    }
+    EXPECT_FALSE(judgeShellCommand("tee -\xC3\xA9../out/x", work, {}, &ws).outsideWord.empty());
 }
 
 // The shell guard follows a command the read-only check can't (a variable, a cd): a pure reader

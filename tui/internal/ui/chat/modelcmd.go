@@ -13,22 +13,8 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/providers"
 )
 
-// `/model` and `/model <id>` — live model switching. Unlike /full-access this
-// command genuinely needs the AGENT: only it can discover which local
-// Lemonade models are downloaded and validate a Claude id against a live
-// credential. So it is recognized here (so the composer never treats it as a
-// question typed at the LLM) but still dispatched over the query channel —
-// see gaiapy.stdio.run_model_command for why that channel, not the
-// fire-and-forget control one /full-access uses, is the only one this transport
-// can reliably carry a response back on.
-
-// modelSwitchAgentID is the only agent whose transport understands `/model`
-// today — the flagship's stdio.py intercepts it before it ever reaches the
-// LLM (run_model_command). Every other agent (a daemon-relay agent, or another
-// subprocess agent) has no such interception, so sending it the literal text
-// would ship as an uncomprehended chat question. The feature lives agent-side,
-// not transport-side, so it has to be gated by WHICH agent, not by what kind
-// of connection this is.
+// The flagship stdio server handles /model before running a model turn.
+// Other agents can treat the literal command as a prompt.
 const modelSwitchAgentID = "gaia"
 
 // supportsModelCommand reports whether this session's agent understands
@@ -80,11 +66,11 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 		return "" // a bare `/model` lists; there is nothing to validate
 	}
 
+	if m.nativeAgent() && client.IsClaudeModelID(arg) != m.claudeMode {
+		return client.NativeClaudeUnavailable + " Nothing was switched: this session is still on " +
+			m.currentModelName() + "."
+	}
 	if client.IsClaudeModelID(arg) {
-		if m.nativeAgent() {
-			return client.NativeClaudeUnavailable + " Nothing was switched: this session is still on " +
-				m.currentModelName() + "."
-		}
 		if _, ok := client.KnownClaudeModel(arg); ok {
 			return ""
 		}
@@ -130,7 +116,10 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 // openModelPicker opens the provider panel, which lists only tested models and
 // labels them, in place of an agent's raw model list.
 func (m ChatModel) openModelPicker() (tea.Model, tea.Cmd) {
-	panel := providers.New(m.lemonadeBaseURL, m.width, m.height).WithCurrent(providerOfBackend(m.modelBackend)).WithCurrentModel(m.modelID)
+	panel := providers.New(m.lemonadeBaseURL, m.width, m.height).
+		WithCurrent(providerOfBackend(m.modelBackend)).
+		WithCurrentModel(m.modelID).
+		WithMissingModels(m.missingModels)
 	m.providerPanel = &panel
 	m.palette.open = false
 	return m, panel.Init()

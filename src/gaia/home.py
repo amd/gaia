@@ -50,10 +50,26 @@ def gaia_home() -> Path:
     return default_gaia_home()
 
 
-def default_gaia_home() -> Path:
-    """``~/.gaia``: the home of a process with no ``GAIA_HOME``, and so of the
-    machine's default daemon and its Lemonade Server."""
-    return Path.home() / ".gaia"
+def default_gaia_home(user_home: Optional[Path] = None) -> Path:
+    """Return the default GAIA directory under this user's or a child process's home."""
+    return (Path.home() if user_home is None else user_home) / ".gaia"
+
+
+def older_copy(path: Path) -> Path:
+    """Where a version that ignored ``GAIA_HOME`` kept *path*, a file in the GAIA home."""
+    try:
+        return default_gaia_home() / path.relative_to(gaia_home())
+    except ValueError:
+        return path
+
+
+def carried_over(path: Path) -> Path:
+    """What to read for *path*: its older copy until the GAIA home has one.
+
+    Always write to *path* itself.
+    """
+    older = older_copy(path)
+    return older if older.exists() and not path.exists() else path
 
 
 def tui_home() -> Path:

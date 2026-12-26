@@ -29,9 +29,7 @@ The engineering MCP server also refuses startup without its own explicit
 
 ## Start GAIA in developer mode
 
-Developer mode runs only on `fireworks.deepseek-v4p1-flash-1214`, with the
-Full-featured agent (`gaiapy`). A chat started on any other model leaves the
-engineering skill and tools out, and both apps say which model the chat is on.
+The native agent runs developer mode with `fireworks.deepseek-v4p1-flash-1214`. Engineering calls require that model and web access.
 A chat that switches away from that model mid-way keeps the tools listed, but
 each one refuses until the chat is back on it.
 
@@ -191,8 +189,8 @@ In the coding app:
 
 For a TUI preview, use a separate terminal, candidate binary and explicit candidate
 agent, with its own `GAIA_TUI_HOME` and `GAIA_MEMORY_DB`. For WebUI, use a separate
-backend, database and browser profile. `GAIA_HOME` alone does not relocate every
-state path; inspect the candidate's configuration. Different ports alone do not
+backend, database and browser profile. `GAIA_HOME` alone does not relocate
+connected accounts or the TUI's folder; inspect the candidate's configuration. Different ports alone do not
 isolate cookies. Do not replay real sends, deletions or production writes to reproduce
 an error. Keep test data synthetic unless you have separately approved its use.
 

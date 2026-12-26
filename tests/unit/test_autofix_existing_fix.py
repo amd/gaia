@@ -271,7 +271,65 @@ def _comments(*bodies, login=fix.BOT):
     return [[{"user": {"login": login}, "body": b} for b in bodies]]
 
 
-def test_a_skip_at_start_names_the_fix_and_how_to_rerun():
+def test_issue_11592_links_the_contributors_pr_once():
+    gh_json, _ = _fake_gh(closing=[(11593, "OPEN")])
+    reason = fix.find(REPO, 11592, gh_json)
+    posted = []
+    for stage in ("start", "publish"):
+        fix.tell_issue(
+            REPO,
+            11592,
+            stage,
+            reason,
+            gh_json=lambda args: _comments(*posted),
+            post=lambda repo, number, body: posted.append(body),
+        )
+    assert len(posted) == 1
+    assert posted[0].splitlines()[0] == (
+        "PR #11593 already proposes a fix. Please share any test results there."
+    )
+
+
+@pytest.mark.parametrize(
+    "earlier, login, expect_post",
+    [
+        ("A fix is ready for review in PR #11593.\n\nHow to test.", fix.BOT, False),
+        ("<!-- gaia-fix-pr: 11593 -->", fix.BOT, False),
+        ("<!-- gaia-fix-pr: 115930 -->", fix.BOT, True),
+        ("<!-- gaia-fix-pr: 11593 -->", "someone", True),
+        ("<!-- gaia-fix-pr: 11593 -->", None, True),
+        ("See #11593 for a related change.", fix.BOT, True),
+        (
+            "<!-- autofix-deferred: PR #11593 is open from its autofix branch -->",
+            fix.BOT,
+            False,
+        ),
+    ],
+)
+def test_publish_then_retry_only_announces_the_same_pr_once(
+    earlier, login, expect_post
+):
+    posted = []
+    assert (
+        fix.tell_issue(
+            REPO,
+            11592,
+            "start",
+            "PR #11593 is open and closes it",
+            gh_json=lambda _: [
+                *_comments("Another comment"),
+                *_comments(earlier, login=login),
+            ],
+            post=lambda repo, number, body: posted.append(body),
+        )
+        == expect_post
+    )
+    assert len(posted) == int(expect_post)
+    if posted:
+        assert posted[0].endswith("<!-- gaia-fix-pr: 11593 -->")
+
+
+def test_a_skip_points_to_the_contributors_fix():
     posted = []
     told = fix.tell_issue(
         REPO,
@@ -282,10 +340,8 @@ def test_a_skip_at_start_names_the_fix_and_how_to_rerun():
         post=lambda repo, number, body: posted.append(body),
     )
     assert told
-    assert posted[0].startswith(
-        "Auto-fix didn't start: PR #8548 is open and closes it."
-    )
-    assert "re-add the `bug` label" in posted[0]
+    assert posted[0].startswith("PR #8548 already proposes a fix.")
+    assert "re-add" not in posted[0]
     assert "<!-- autofix-deferred: PR #8548 is open and closes it -->" in posted[0]
 
 
@@ -321,7 +377,7 @@ def test_a_closed_issue_is_not_told_at_start_but_is_at_publish():
     assert fix.deferral_comment("start", fix.CLOSED) is None
     assert "closed meanwhile" in fix.deferral_comment("publish", fix.CLOSED)
     assert fix.deferral_comment("publish", "PR #9 is open and closes it").startswith(
-        "An automated fix was ready but wasn't opened as a PR: PR #9"
+        "PR #9 already proposes a fix."
     )
 
 

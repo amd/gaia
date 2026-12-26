@@ -129,6 +129,7 @@ class FakeGh:
         (record(verdict="clear"), (HEAD, "clear")),
         (record(verdict="Looks great"), (HEAD, "")),
         (record(pr=8), None),
+        (record(pr=7.0), None),
         (record(sha="not-a-sha"), None),
         ("not json", None),
     ],
@@ -185,10 +186,47 @@ def test_a_rereview_that_left_no_record_does_not_clear_the_block(verdict, monkey
     assert "state=pending" in gh.status()
 
 
-def test_a_finished_silent_rereview_clears_it(verdict, monkeypatch):
+@pytest.mark.parametrize(
+    "verdicts, state",
+    [
+        (["Request changes", "clear"], "failure"),
+        (["Request changes", "clear", "clear"], "failure"),
+        (["Request changes", "Unreadable", "clear"], "failure"),
+        (["Request changes", "Approve"], "success"),
+        (["Request changes", "Approve", "clear"], "success"),
+        (["Request changes", "Approve", "Request changes", "clear"], "failure"),
+        (["Approve with suggestions", "clear"], "success"),
+        (["clear"], "success"),
+    ],
+)
+def test_silence_never_clears_a_request_changes(verdict, monkeypatch, verdicts, state):
+    """A re-review that crashed or forgot to answer looks the same as a content one."""
+    runs = [(i, f"2026-01-0{i}T00:00:00Z") for i in range(1, len(verdicts) + 1)]
+    gh = FakeGh(
+        runs=runs,
+        artifacts={i: record(verdict=v) for i, v in enumerate(verdicts, 1)},
+    )
+    monkeypatch.setattr(verdict, "_gh", gh)
+    verdict.evaluate("amd/gaia", 7)
+    assert f"state={state}" in gh.status()
+
+
+def test_a_run_in_the_same_second_uses_the_newer_run_id(verdict, monkeypatch):
+    same_time = "2026-01-01T00:00:00Z"
+    gh = FakeGh(
+        runs=[(1, same_time), (2, same_time)],
+        artifacts={1: record(verdict="Approve"), 2: record()},
+    )
+    monkeypatch.setattr(verdict, "_gh", gh)
+    verdict.evaluate("amd/gaia", 7)
+    assert "state=failure" in gh.status()
+
+
+def test_silence_after_an_expired_record_still_passes(verdict, monkeypatch):
     gh = FakeGh(
         runs=[(1, "2026-01-01T00:00:00Z"), (2, "2026-01-02T00:00:00Z")],
-        artifacts={1: record(sha=OLD), 2: record(verdict="clear")},
+        artifacts={2: record(verdict="clear")},
+        expired=[1],
     )
     monkeypatch.setattr(verdict, "_gh", gh)
     verdict.evaluate("amd/gaia", 7)
@@ -311,6 +349,7 @@ def test_every_description_fits_a_commit_status(verdict):
         (HEAD, "Request changes"),
         (HEAD, ""),
         (OLD, "Request changes"),
+        (HEAD, verdict.UNANSWERED),
         verdict.EXPIRED,
     ):
         assert len(verdict.decide(review, HEAD, False)[1]) <= 140
@@ -446,12 +485,36 @@ def test_the_reviewer_is_told_the_verdict_line_the_check_reads(verdict):
     assert "No Summary / Strengths / Verdict" not in text
 
 
+def test_the_rereview_prompt_says_silence_does_not_clear_a_block():
+    claude = yaml.safe_load((WORKFLOWS / "claude.yml").read_text("utf-8"))
+    prompt = claude["jobs"]["pr-rereview"]["with"]["prompt"]
+    assert "silence does not clear it" in prompt
+    assert "**Verdict: Approve**" in prompt
+    assert "Cleared:" in prompt
+
+
 def test_bug_classes_reach_the_reviewer_from_the_base_branch():
     run = (WORKFLOWS / "claude-run.yml").read_text("utf-8")
     assert "FETCH_HEAD:scripts/audit/missed_bug_classes.md" in run
     review = (WORKFLOWS / "claude.yml").read_text("utf-8")
     assert "/tmp/missed-bug-classes.md" in review
     assert "Known bug classes" in (ROOT / "REVIEW.md").read_text("utf-8")
+
+
+def test_issue_and_fix_prompts_check_the_client_that_actually_runs():
+    jobs = yaml.safe_load((WORKFLOWS / "claude.yml").read_text("utf-8"))["jobs"]
+    reply = jobs["issue-handler"]["with"]["prompt"]
+    assert "PR covers the reported client" in reply
+    assert "proposed, merged and released" in reply
+    fix = next(
+        step["with"]["prompt"]
+        for step in jobs["auto-fix"]["steps"]
+        if "prompt" in step.get("with", {})
+    )
+    for prompt in (reply, fix):
+        assert "cpp/" in prompt and "src/gaia/" in prompt
+    assert "Compare the same input" in fix
+    assert "ordinary input alongside the failure" in fix
 
 
 def test_added_lines_reads_a_zero_context_diff(lines):

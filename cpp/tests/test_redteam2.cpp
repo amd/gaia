@@ -1681,12 +1681,24 @@ TEST(RedTeam2Events, OneTurnPerWakeUpDeliversEveryEventExactlyOnceUnderConcurren
                        << " event(s) were left waiting with no wake-up owed: a lost wake-up";
     std::printf("    %d events, %d wake-ups, %d turns, %d wake-ups with nothing to do, %d posts refused at the bound\n",
                 posters * perPoster, wakeUps, turns, emptyTurns, refusedPosts.load());
-    // The last request carries the whole history: each event is in it exactly once.
-    const std::string last = mock.receivedBodies().back();
+    // The context window can trim early turns even without a message cap.
+    // Count every user frame delivered after the previous answer, including
+    // events drained while the request was starting. Never recount history.
+    const auto requests = mock.receivedBodies();
+    ASSERT_EQ(requests.size(), static_cast<size_t>(turns));
+    std::string delivered;
+    for (const auto& request : requests) {
+        const auto messages = json::parse(request).at("messages");
+        for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+            const auto role = it->value("role", "");
+            if (role == "assistant") break;
+            if (role == "user") delivered += it->at("content").dump() + "\n";
+        }
+    }
     size_t missing = 0, repeated = 0;
     for (int t = 0; t < posters; ++t) {
         for (int i = 0; i < perPoster; ++i) {
-            const size_t n = countOf(last, "evt-" + std::to_string(t) + "-" + std::to_string(i) + "-end");
+            const size_t n = countOf(delivered, "evt-" + std::to_string(t) + "-" + std::to_string(i) + "-end");
             missing += n == 0;
             repeated += n > 1;
         }

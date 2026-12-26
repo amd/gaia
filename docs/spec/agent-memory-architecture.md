@@ -86,7 +86,7 @@ The working memory tier is bounded by the LLM's context window. The stable prefi
 
 ### Single Database: `~/.gaia/memory.db`
 
-`GAIA_MEMORY_DB` overrides the database file (a test harness points it at a throwaway file so a test drive never touches the user's real memory), and `GAIA_HOME` selects `$GAIA_HOME/memory.db` when `GAIA_MEMORY_DB` is unset. `GAIA_HOME` does not relocate config, logs, or all other `~/.gaia` state; config uses `GAIA_CONFIG_DIR`. Complete test isolation requires a separate OS user or container. An override that is blank or names a directory raises rather than falling back to the real store (`resolve_memory_db_path` in `memory_store.py`).
+`GAIA_MEMORY_DB` overrides the database file (a test harness points it at a throwaway file so a test drive never touches the user's real memory), and `GAIA_HOME` selects `$GAIA_HOME/memory.db` when `GAIA_MEMORY_DB` is unset. `GAIA_HOME` moves most other `~/.gaia` state too, but not the terminal UI's folder or logs, nor the desktop app's logs. Complete test isolation requires a separate OS user or container. An override that is blank or names a directory raises rather than falling back to the real store (`resolve_memory_db_path` in `memory_store.py`).
 
 One file, six tables. WAL mode for concurrent reads. Schema version 3.
 
@@ -234,6 +234,13 @@ CREATE INDEX IF NOT EXISTS idx_proc_enabled ON procedures(enabled)
 CREATE INDEX IF NOT EXISTS idx_proc_superseded ON procedures(superseded_by)
     WHERE superseded_by IS NOT NULL;
 
+-- The Python store also indexes source requests under the same procedure.
+-- Memory repair reads these rows by rowid. Both agents delete them on erase.
+CREATE TABLE IF NOT EXISTS procedure_goals (
+    procedure_id TEXT NOT NULL,
+    embedding    BLOB NOT NULL,
+    PRIMARY KEY (procedure_id, embedding)
+);
 
 -- Table 5: meta
 -- Internal key/value bookkeeping (consolidation cursors, the embedder id,

@@ -53,6 +53,7 @@ from gaia.harness_modes import (
     COMPACT_LLAMACPP_ARGS,
     vision_original,
 )
+from gaia.home import default_gaia_home
 from gaia.llm import call_ledger, stream_watchdog
 from gaia.llm.degenerate_output import DegenerateOutput, DegenerateOutputGuard
 from gaia.llm.hardware_facts import read_system_info
@@ -374,7 +375,7 @@ def _embedded_lemonade_state_path() -> Optional[Path]:
     ``gaia.logger._home_log_file`` for the same guard).
     """
     try:
-        return Path.home() / ".gaia" / "lemonade" / "state.json"
+        return default_gaia_home() / "lemonade" / "state.json"
     except RuntimeError:
         return None
 
@@ -3360,6 +3361,14 @@ def find_model_requirement(model_id: Optional[str]) -> Optional[ModelRequirement
     return requirement_for(entry) if entry is not None else None
 
 
+def model_load_id(model_name: str) -> str:
+    """The id /load uses, including the user. prefix a registered model needs."""
+    requirement = find_model_requirement(model_name)
+    if requirement and requirement.pull_kwargs():
+        return requirement.model_id
+    return model_name
+
+
 def listed_download_gb(model_id: Optional[str], listed_size: Any) -> Any:
     """*listed_size* (Lemonade's catalog ``size``), or GAIA's own figure for a model
     whose download is larger than what it loads, since Lemonade lists the smaller.
@@ -4896,7 +4905,7 @@ def streams_ok(model_id: Optional[str]) -> bool:
     return model_id not in _CLOUD_NON_STREAMING
 
 
-def _remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
+def remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
     """Record a cloud model's 404 in ``gateway.json``, or clear it on success.
 
     A bookkeeping failure must not replace the call's own outcome, so it is
@@ -8365,11 +8374,11 @@ class LemonadeClient:
                 except (CloudKeyError, GatewayError, requests.RequestException) as e:
                     if isinstance(e, CloudDisabledError):
                         raise
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from e
                 if not found:
                     # The 404 was Lemonade's own; it says nothing about the model.
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from error
                 self.log.warning(
                     f"GAIA's Lemonade Server had found no {provider} models; it "
@@ -8619,7 +8628,7 @@ class LemonadeClient:
                     f"Approximate response length: {token_count} characters"
                 )
             if self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
             return result
 
@@ -9097,7 +9106,7 @@ class LemonadeClient:
                 f"Completed streaming chat completion. Generated {tokens_generated} tokens."
             )
             if tokens_generated and self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
         except ModelOutputCorruptedError:
             raise
@@ -10239,7 +10248,7 @@ class LemonadeClient:
                 "another level, or to off, in ~/.gaia/config.json."
             )
         if isinstance(error, CloudModelUnavailableError):
-            _remember_cloud_availability(model, ok=False)
+            remember_cloud_availability(model, ok=False)
         error.http_status = status
         return error
 
@@ -10855,6 +10864,11 @@ class LemonadeClient:
                 raise
             if stopped.is_set():
                 raise cancelled()
+            if not received_complete:
+                raise LemonadeClientError(
+                    f"The download of {model_name} ended before it was complete. "
+                    "Try again to resume it."
+                )
 
             self.log.info(f"Installed {model_name} successfully via streaming")
 
@@ -11917,10 +11931,7 @@ class LemonadeClient:
                 "Send chat requests through Lemonade; select its provider in "
                 "the TUI provider settings if it is not connected."
             )
-        mr = find_model_requirement(model_name)
-        if mr and mr.pull_kwargs():
-            # Load under the user. name an auto-download registers it as.
-            model_name = mr.model_id
+        model_name = model_load_id(model_name)
         with self._model_slot_lease(model_name), _holding_model_alone(model_name):
             response = self._load_model_leased(
                 model_name,

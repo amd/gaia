@@ -57,12 +57,31 @@ def test_a_profile_without_the_floor_never_takes_it():
 # ── The dispatch reads the chat's mode and folders ─────────────────────────
 
 
+def test_unreachable_native_capabilities_surface_as_sidecar_error():
+    import requests
+
+    from gaia.ui.sidecar.proxy import SidecarProxy
+
+    class Offline:
+        def get(self, *args, **kwargs):
+            raise requests.ConnectionError("offline")
+
+    proxy = SidecarProxy("http://localhost", agent_id="gaia", session=Offline())
+    with pytest.raises(SidecarError, match="offline"):
+        proxy.capabilities()
+
+
 class _FakeHandle:
+    capabilities = {}
+
     def __init__(self, api_version):
         self.api_version = api_version
 
     def proxy(self):
         class _Proxy:
+            def capabilities(self):
+                return _FakeHandle.capabilities
+
             def init(self):
                 return 200, {}
 
@@ -253,7 +272,7 @@ def test_an_agent_that_cant_take_it_is_refused_by_name(
     monkeypatch.setattr(
         session_environment,
         "workspace_refusal",
-        lambda agent: "Workspace access isn't available for the native (C++) GAIA agent yet.",
+        lambda agent, **kwargs: "Workspace access isn't available for the native (C++) GAIA agent yet.",
     )
     resp = client.put(f"/api/chat/permissions/{sid}", json={"mode": "workspace"})
     assert resp.status_code == 409
@@ -263,7 +282,9 @@ def test_an_agent_that_cant_take_it_is_refused_by_name(
 
 def test_a_new_enough_agent_takes_it_mid_run(client, relayed_chat, monkeypatch):
     sid, folder = relayed_chat
-    monkeypatch.setattr(session_environment, "workspace_refusal", lambda agent: None)
+    monkeypatch.setattr(
+        session_environment, "workspace_refusal", lambda agent, **kwargs: None
+    )
     proxy = _Proxy()
     handler = SSEOutputHandler()
     handler.active_relay_proxy = proxy
@@ -284,7 +305,9 @@ def test_turning_it_off_that_cant_reach_the_run_stops_it(
     client, relayed_chat, monkeypatch
 ):
     sid, _ = relayed_chat
-    monkeypatch.setattr(session_environment, "workspace_refusal", lambda agent: None)
+    monkeypatch.setattr(
+        session_environment, "workspace_refusal", lambda agent, **kwargs: None
+    )
     session_permissions.for_session(sid).set_mode(session_permissions.MODE_WORKSPACE)
     handler = SSEOutputHandler()
     handler.active_relay_proxy = _Proxy(workspace_errors=[SidecarError("gone")])
@@ -333,22 +356,31 @@ def test_a_folder_added_mid_run_that_cant_reach_it_waits_for_the_next(
 
 
 @pytest.mark.parametrize(
-    "version, native, expected",
+    "version, expected",
     [
-        ("2.35", False, None),
-        ("2.34", False, "too old"),
-        ("2.27", True, "native (C++)"),
+        ("2.35", None),
+        ("2.34", "native (C++)"),
+        ("2.27", "native (C++)"),
     ],
 )
-def test_the_refusal_names_why_the_agent_cant_take_it(
-    monkeypatch, version, native, expected
-):
+def test_the_refusal_names_why_the_agent_cant_take_it(monkeypatch, version, expected):
     monkeypatch.setattr(
         daemon_client_module, "acquire_handle", lambda agent_id: _FakeHandle(version)
     )
-    monkeypatch.setattr(helpers, "_native_flagship_chosen", lambda: native)
     refusal = session_environment.workspace_refusal("gaia")
     if expected is None:
         assert refusal is None
     else:
         assert expected in refusal
+
+
+def test_native_workspace_uses_capability_on_earlier_contract(monkeypatch):
+    monkeypatch.setattr(
+        _FakeHandle,
+        "capabilities",
+        {"workspace_folders": True, "workspace_commands_ask": "blocked"},
+    )
+    kwargs, _ = _dispatched(monkeypatch, "2.27", session_permissions.MODE_WORKSPACE)
+    assert kwargs["workspace_folders"] == ["/w/proj"]
+    assert session_environment.workspace_refusal("gaia", session_id="sess-1") is None
+    assert session_permissions.for_session("sess-1").workspace_commands_ask == "blocked"

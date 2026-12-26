@@ -26,6 +26,7 @@
 
 #include <gaia/browser_pane.h>
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "support/env.h"
 
 namespace fs = std::filesystem;
 
@@ -1725,13 +1726,17 @@ TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
     } stopper{bridge, bridgeThread, llm, llmThread};
 
     const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-loop-" + std::to_string(gaia_getpid()) + ".json");
-    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), traceGuard("GAIA_BROWSER_TRACE_LOG");
+    const fs::path moved = home.path() / "relocated data";
+    gaiaHome.set(moved.u8string());
+    traceGuard.clear();
+    const fs::path traceFile = moved / "logs" / "browser-actions.jsonl";
     {
         std::ofstream out(discFile);
         out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
     }
     EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
-    EnvGuard traceGuard("GAIA_BROWSER_TRACE_LOG", traceFile.u8string());
 
     gaia::AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
@@ -1759,7 +1764,8 @@ TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
 
     // Outer BrowserPaneSession::click throws on the 3rd repeat, or browser_browse stops at 3 — either way <= 4 steps (never 10).
     EXPECT_LE(res.value("steps_taken", 99), 4);
-    EXPECT_TRUE(fs::exists(traceFile));
+    EXPECT_FALSE(fs::exists(home.path() / ".gaia" / "logs" / "browser-actions.jsonl"));
+    ASSERT_TRUE(fs::exists(traceFile));
     std::ifstream in(traceFile);
     std::string firstLine;
     ASSERT_TRUE(static_cast<bool>(std::getline(in, firstLine)));
@@ -2021,13 +2027,29 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginPausesAndResumesWhenControlReturns
     fs::remove(discFile, ec);
 }
 
-TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
+// Hold an actual bridge request until the client observes cancellation.
+// Request 1 lists tabs, 2 hands over control, 3 polls for a resumed session.
+static void cancelLoginAt(int stopAt, bool stall = false, bool openFirst = false) {
+    std::atomic<int> received{0};
+    std::atomic<bool> done{false};
     const std::string token = "login-cancel-tok";
 
     httplib::Server bridge;
     bridge.Post("/v1/tabs", [&](const httplib::Request& req, httplib::Response& res) {
         auto body = gaia::json::parse(req.body);
         const std::string op = body.value("op", "");
+        const int request = ++received;
+        if (stopAt < 0) {
+            res.status = 503;
+            res.set_content(R"({"error":"Bridge offline"})", "application/json");
+            return;
+        }
+        if (stall && request == stopAt) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+            while (!done && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
         res.status = 200;
         if (op == "pause_for_login") {
             res.set_content(gaia::json({
@@ -2060,6 +2082,7 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
         }
     } stopGuard{bridge, serverThread};
 
+    bridge.wait_until_ready();
     const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-cancel-" + std::to_string(gaia_getpid()) + ".json");
     {
         std::ofstream out(discFile);
@@ -2067,29 +2090,61 @@ TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
     }
     EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
 
-    std::atomic<bool> cancelled{false};
     auto session = std::make_shared<gaia::BrowserPaneSession>(
-        "chat-cancel", nullptr, [&]() { return cancelled.load(); });
+        "chat-cancel", nullptr, [&] { return stopAt >= 0 && received >= stopAt; });
 
-    std::thread cancelThread([&]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
-        cancelled.store(true);
-    });
-
-    const auto start = std::chrono::steady_clock::now();
-    const gaia::json res = session->waitForLogin("Sign in", 30, 500);
-    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
-                               std::chrono::steady_clock::now() - start)
-                               .count();
-    cancelThread.join();
-
-    EXPECT_FALSE(res.value("resumed", true));
-    EXPECT_TRUE(res.value("cancelled", false));
-    EXPECT_EQ(res.value("url", ""), "https://example.com/login");
-    EXPECT_LT(elapsedMs, 2000);
+    auto handoff = [&] {
+        return session->waitForLogin("Sign in", openFirst ? "https://example.com/login" : "", true,
+                                     10, stopAt == 2 && !stall ? 3000 : 10);
+    };
+    if (stopAt < 0) {
+        EXPECT_THROW(handoff(), std::runtime_error);
+    } else {
+        const auto start = std::chrono::steady_clock::now();
+        gaia::json res;
+        EXPECT_NO_THROW(res = handoff());
+        done = true;
+        EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(2));
+        EXPECT_EQ(received.load(), stopAt);
+        if (res.is_object()) {
+            EXPECT_EQ(res.value("status", ""), "ok");
+            EXPECT_FALSE(res.value("resumed", true));
+            EXPECT_TRUE(res.value("cancelled", false));
+            const std::string url = res.value("url", "missing");
+            if (stopAt == 1 && !stall) {
+                // The first response can race the HTTP cancellation check.
+                EXPECT_TRUE(url.empty() || url == "https://example.com/login") << url;
+            } else {
+                EXPECT_EQ(url, stopAt <= 1 ? "" : "https://example.com/login");
+            }
+        } else {
+            ADD_FAILURE() << "Expected login cancellation details";
+        }
+    }
 
     std::error_code ec;
     fs::remove(discFile, ec);
+}
+
+TEST(BrowserPaneLoginHandoffTest, WaitForLoginRespectsCancelCallback) {
+    cancelLoginAt(2);
+}
+
+TEST(BrowserPaneLoginHandoffTest, CancelBeforeOpeningOrPausing) {
+    cancelLoginAt(0, false, true);
+    cancelLoginAt(1);
+}
+
+TEST(BrowserPaneLoginHandoffTest, CancelDuringLoginBridgeRequests) {
+    cancelLoginAt(1, true, true);
+    for (int request = 1; request <= 3; ++request) {
+        SCOPED_TRACE(request);
+        cancelLoginAt(request, true);
+    }
+}
+
+TEST(BrowserPaneLoginHandoffTest, BridgeErrorsAreNotCancellation) {
+    cancelLoginAt(-1);
 }
 
 TEST(BrowserPaneLoginHandoffTest, BrowserBrowseExitsOnWaitForLoginAction) {

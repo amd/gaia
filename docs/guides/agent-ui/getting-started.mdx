@@ -68,7 +68,7 @@ Setup has five screens and does most of the work itself. No model downloads unti
   </Step>
 
   <Step title="Ready">
-    GAIA says hello and offers a few first jobs that suit the model and agent you chose.
+    GAIA says hello and offers a few first jobs that suit the model you chose.
     Pick one, or press **Start chatting**.
   </Step>
 </Steps>
@@ -151,7 +151,6 @@ Around the message box:
 - **+** attaches files (or drag them in), adds a folder, runs a skill, and turns on Research, a private chat or no internet.
 - The shield under the box picks the [permission mode](/guides/agent-ui/control#permissions): **Ask**, **Auto**, **Workspace** or **Full access**.
 - The run-mode chip says where chat runs, **Local** or **Cloud**, and names the model. Click it to [switch](/guides/agent-ui/control#choose-where-gaia-runs).
-- The chip after it says which size of GAIA answers: **Fast and light** or **Full-featured**.
 - The sidebar on the left holds **Memory**, **Scheduled**, **Connectors**, **Documents**, **Skills** and [your chats](/guides/agent-ui/documents#your-chats).
 
 </Accordion>
@@ -177,9 +176,7 @@ and keeps its own copy of each model, or **Use the one I have**, which
 keeps one copy of each model. **Continue** saves that choice and opens
 **Your setup**, unless GAIA's own server still has to be installed: that runs first. **Your setup** offers two cards of equal
 weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its
-download size and the reasons (where gaiacpp is on the PC or can be
-downloaded, it also names the agent, and **Change** opens Customize at the
-agent choice), and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.
+download size and the reasons for that recommendation, and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.
 **Download and start** takes the local setup; with the cloud or gateway card picked,
 **Continue** opens that card's connect screen. Each step's main action is at the
 bottom right, and the language can be changed from the first screen.
@@ -215,53 +212,40 @@ another server asks again.
 
 ### Customize
 
-Pick the device (graphics chip or NPU), the agent (**Fast and light**, the default, or **Full-featured**), and each model yourself.
+Open **Customize** to change the chat model, where it runs and what else GAIA downloads.
 
 <Accordion title="Every choice on Customize">
 
-**Customize**, at the bottom left of Your setup, opens the model choices; the steps beside the screen stay
-the same. **Run on** comes first: **Graphics (GPU)**, which uses llama.cpp
-on Vulkan, or **Ryzen AI NPU**, which uses FastFlowLM, on a PC whose NPU has
-the memory for one of GAIA's NPU models or already has an NPU model. These are the
-two GAIA has tested. **Experimental backends**, under it, also offers models
-on Lemonade backends GAIA hasn't tested, and Qwen4 35B A3B NPU, tagged
-**Untested backend**; GAIA asks before it turns on. Picking a device picks that device's chat model, and the
-chat list shows only that device's models. Setup keeps llama.cpp on Vulkan
-when it starts. On an integrated GPU, **Change how memory is split** opens GPU
-memory from there or from Check this PC. It is optional: unless you pick a
-new size, GAIA changes nothing. **Agent** picks the program that runs GAIA,
-each shown with its download size: **Fast and light** (`gaiacpp`, recommended and
-the default) starts in a fraction of a second and typically uses under 30 MB of
-memory, but has fewer tools so far; **Full-featured** (`gaiapy`) has every tool
-and feature, but uses more memory and starts more slowly. On a PC with no
-gaiacpp build (an Intel Mac, Windows or Linux on ARM), Full-featured is the default.
-A custom build of GAIA, run from source, has no Fast and light to download: its
-row says so, and Full-featured is the default until you build gaiacpp from the
-checkout's `cpp/`, which GAIA then uses and tags **Built from this checkout**.
-**Compare the two** under the choice lists what changes on Fast and light:
-document search matches words and not meaning, it can't
-transcribe audio, turn a document into speech, make music or read your mail,
-and with a local model the context meter shows
-how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before
-setup's test chat, so that chat talks to the agent you chose. If gaiacpp isn't
-on the PC, the **Download** step gets it first, with its own progress bar,
-while the models wait; then it becomes the agent and the models download, and
-the download total on the page counts it. Setup installs gaiapy when it isn't
-on the PC, whichever agent you pick, so on a fresh PC the total counts gaiapy
-too. An agent already on the PC adds nothing to the total, and neither does a model whose file is already in the
-model folder: its row says **On this PC, checked during setup**. If
-that download fails, or GAIA can't switch to it, setup stops there and offers
-to try again or carry on with gaiapy. Where this release offers no gaiacpp, its row says
-**Not installed** and the reason is shown under it. A gaiacpp left by another
-GAIA release is tagged **Out of date**, with an **Update** button that
-downloads this release's copy. You can switch later in Settings › Models › Agent. The models are grouped by job, and picking
-a chat model updates the jobs that depend on it:
+**Customize** is at the bottom left of **Your setup**. If everything is
+already on this PC, press **Change models** to see the choices.
+
+Setup names the agent, **Fast and light** (`gaiacpp`), then lists the
+**Chat** models. A filled radio button and a shaded row show your choice.
+**Recommended for this PC** stays on GAIA's pick even if you choose another.
+Other models that passed GAIA's evaluations say **Verified**.
+
+**Run on** follows the chat models. Changing the device selects a chat
+model for it and updates the list above.
+
+- **Graphics (GPU)** uses llama.cpp on Vulkan. On an integrated GPU,
+  **Change how memory is split** opens GPU memory here or from **Check this PC**.
+  GAIA changes nothing unless you pick a new size.
+- **Ryzen AI NPU** uses FastFlowLM. You can pick it when the NPU has room
+  for one of GAIA's NPU models or already has an NPU model it can run.
+
+**Experimental backends** sits with **Show untested models** under **Chat**.
+GAIA asks before turning it on. It also lists models on Lemonade backends
+GAIA hasn't tested, including Qwen4 35B A3B on the NPU, with an **Untested backend** tag.
+
+The download total includes the agent if it needs downloading. Setup checks
+models already in the model folder. Changing the chat model updates the jobs
+that depend on it.
 
 | Job | What you choose |
 |---|---|
-| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |
+| Chat | One model, from the ones that fit this PC. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |
 | Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected and is the one marked **Recommended for this PC**; you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |
-| Documents and memory | The embedding model. Full-featured and the document library search with it; Fast and light chats search by words, and the Ready screen says so |
+| Documents and memory | Chats search attached documents by words and, when the search model is installed locally, by meaning. Chat memory uses word search. |
 | Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |
 
 **What you'll get** shows the result of those choices. A chat model you
@@ -326,17 +310,10 @@ a smaller model. A
 test that doesn't finish in time stops with an error instead of hanging. Running `gaia init`
 yourself beforehand also works.
 
-The real message is answered by the agent you chose. If you chose **Fast and
-light** and that message fails after the model passed its own test, the failure
-names Fast and light instead of the model, shows what the agent said went wrong,
-and offers **Finish setup on Full-featured** beside **Test again**. That button saves
-gaiapy as your agent and runs the tests again on it; setup is ready only when
-they pass. You can switch back in Settings › Models › Agent.
-
-If the message fails because Fast and light's file is missing or fails its
-check, setup says so and offers the same two buttons as the new-chat screen:
-**Download gaiacpp again**, which runs the tests again once it's in, and **Use
-Full-featured**, which saves gaiapy and runs them again on it.
+After checking the model, GAIA sends a test message through `gaiacpp`.
+If the model passed but the agent failed, check the agent error and choose
+**Test again**. Setup needs a working copy of the native agent to finish.
+If its copy is missing or fails verification, select **Download Fast and light again** where available. GAIA retries the test after the download.
 
 </Accordion>
 

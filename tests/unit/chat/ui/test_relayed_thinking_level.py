@@ -123,11 +123,9 @@ def test_with_no_saved_level_nothing_is_sent(monkeypatch):
     assert "reasoning_effort" not in body and not errors
 
 
-def test_the_python_agent_is_sent_nothing_because_its_client_reads_the_setting(
-    monkeypatch,
-):
+def test_default_agent_receives_the_saved_thinking_level(monkeypatch):
     [body], errors = _turn(monkeypatch, _Proxy(CAN), thinking_levels={GRADED: "low"})
-    assert "reasoning_effort" not in body and not errors
+    assert body["reasoning_effort"] == "low" and not errors
 
 
 def test_a_gaiacpp_too_old_for_a_level_stops_the_turn_and_says_why(monkeypatch):

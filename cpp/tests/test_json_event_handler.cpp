@@ -903,6 +903,24 @@ TEST(JsonEventStdio, StepListCallsAreNotCountedAsToolsUsed) {
     EXPECT_FALSE(ev[1].contains("usage") && ev[1]["usage"].contains("tools_used")) << ev[1].dump();
 }
 
+TEST(JsonEventStdio, ProviderErrorAccompaniesTheReadableAnswerOnlyOnFailure) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json refusal = {{"status_code", 404}, {"model", "fireworks.gpt-oss-120b"}};
+    const std::string answer = "Fireworks AI doesn't offer gpt-oss-120b any more.";
+    h.emitRunResult({{"status", "error"}, {"result", answer}, {"provider_error", refusal}});
+    const std::string accountError = "Fireworks AI rejected the API key.";
+    h.emitRunResult({{"status", "error"}, {"result", accountError}, {"error_kind", "auth"}});
+    h.emitRunResult({{"status", "cancelled"}, {"provider_error", refusal}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 3u);
+    EXPECT_EQ(ev[0], json({{"type", "final"}, {"answer", answer}, {"failed", true}, {"provider_error", refusal}}));
+    EXPECT_EQ(ev[1], json({{"type", "final"}, {"answer", accountError}, {"failed", true}}));
+    EXPECT_EQ(ev[2], json({{"type", "final"}, {"answer", ""}}));
+}
+
 TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     LineSink sink;
     std::ostream out(&sink);
@@ -2001,7 +2019,9 @@ TEST(JsonEventParity, TheLibraryEmitsWhatGaiacppStdioEmitsForTheSameTurn) {
         agent->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
         LineSink sink;
         std::ostream out(&sink);
-        auto events = std::make_unique<JsonEventOutputHandler>(stdioOptions(out));
+        auto wire = stdioOptions(out);
+        wire.includeRunStatus = true;  // Match the server's terminal status contract.
+        auto events = std::make_unique<JsonEventOutputHandler>(wire);
         JsonEventOutputHandler* h = events.get();
         h->attach(*agent);
         agent->setOutputHandler(std::move(events));

@@ -96,19 +96,12 @@ At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD'
 
 <Accordion title="Agent">
 
-The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.
+The desktop and terminal apps use the same agent program, **Fast and light** (`gaiacpp`).
+**Agent** shows its installation status, the model in use, context size and thinking level.
+To change models, open **Model provider**. To choose how much of GAIA runs, open **Settings → Abilities → Features**.
 
-**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music or read your mail, and with a local model the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
-
-A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.
-
-The terminal UI shares the agent with the Agent UI, and a terminal session on Full-featured restarts it on gaiapy. When the program running differs from the one picked here, the card says which one is answering; picking your choice again switches back. A switch never cuts off an answer: while the terminal is answering, it is refused with a note saying so, and you can switch once that answer finishes.
-
-A chip under the message box names the agent in use, **Fast and light** or **Full-featured**; click it to switch, or to come back here. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)**.
-
-Setup and each GAIA update download gaiacpp when it is the agent, so it is normally already here. If gaiacpp is the agent (chosen, or the default you never changed) and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
-
-When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings › Models › Agent**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
+If the agent is missing or **Out of date**, use **Download** or **Update** where available.
+If its file fails verification when starting a chat, **Download Fast and light again** fetches a fresh copy and retries.
 
 </Accordion>
 
@@ -214,7 +207,13 @@ Model server status, logs, the model server and llama.cpp backend, and custom mo
 
 <Accordion title="Developer">
 
-**Developer mode**, with an info bubble that says what it does: GAIA can investigate a bug or an improvement in its own code. It runs only when the chat model is DeepSeek on Fireworks with the Full-featured agent, and the pane says which of the two is holding it back. It applies from your next message. See [Improve GAIA while using it](/guides/harness-engineering). Dynamic tools and the state of your MCP servers are here too.
+**Developer mode** lets GAIA work on its own code in a separate worktree.
+It requires DeepSeek V4.1 Flash 1214 on Fireworks and the GAIA engineering service.
+The pane explains what is missing. Review the problem statement, coder and
+model before approving a fix. The coder runs with your permissions and can
+approve its own tool calls. Review the resulting branch before merging.
+See [Developer mode](/reference/harnesses#developer-mode) for setup and limitations.
+Dynamic tools and the state of your MCP servers are here too.
 
 **Fixes are done by** picks who does the work when you ask GAIA to fix something: GAIA itself, or Claude Code (`claude -p`) with its own sign-in and usage. Claude Code can be chosen only where its CLI is installed. With GAIA chosen, **Model GAIA fixes with** lists the models that passed GAIA's own fix tests.
 
@@ -325,8 +324,8 @@ with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it.
 
 *llama.cpp backend for chat models* offers only the backends GAIA has tested:
 **Vulkan** for the GPU. A chat model on a Ryzen AI NPU runs on FastFlowLM
-instead; choose one with **Change model**, or under **Backend** when you
-Customize setup. A different backend saved earlier still loads and shows here,
+instead. Choose one with **Change model**, or select **Ryzen AI NPU** under
+**Run on** in **Customize**. A different backend saved earlier still loads and shows here,
 so you can switch it to Vulkan. The choice applies the next time the chat model
 loads; **Reload chat model now** applies it at once. The embedding model keeps
 its own backend.
@@ -569,9 +568,15 @@ Two limits worth knowing before you set this:
 
 <Accordion title="First-run network egress to huggingface.co">
 
-The first time you index a document, Lemonade Server pulls the embedding
-model (`user.embeddinggemma-300m-GGUF`, ~334 MB) from `huggingface.co`,
-cached under `~/.cache/huggingface/hub/`. Subsequent runs are offline.
+Setup downloads the default document search model, **EmbeddingGemma 300M**
+(`user.embeddinggemma-300m-GGUF`, about 334 MB), from `huggingface.co`.
+Lemonade caches it under `~/.cache/huggingface/hub/`. Indexing a document
+doesn't download the model.
+
+If you skipped it, open **Settings › Models › Model provider › Manage
+downloads and disk space**, select **EmbeddingGemma 300M** and press
+**Apply**. In a terminal, the equivalent for the default model is
+`gaia init --download-model user.embeddinggemma-300m-GGUF`.
 
 If your environment blocks `huggingface.co`, pre-seed the cache on a
 machine with internet access and copy it to the target machine, or set

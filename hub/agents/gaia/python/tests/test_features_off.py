@@ -3,7 +3,7 @@
 """Settings › Abilities on the Python agent: parts that are off are not built or offered."""
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 from registry_isolation import isolated_registry
 
 import gaia.config as config_mod

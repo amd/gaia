@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Callable, List, Optional
 
 from gaia.env import child_env
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 from gaia.tool_cancellation import ToolCancelled, current_cancel_event
 from gaia.utils.archive import ArchiveError, safe_extract
@@ -39,7 +40,7 @@ log = get_logger(__name__)
 DOCS_URL = "https://amd-gaia.ai/docs/guides/transcription"
 
 #: Where the models live once fetched.
-MODEL_DIR = Path.home() / ".gaia" / "models" / "diarization"
+MODEL_DIR = gaia_home() / "models" / "diarization"
 
 _SEGMENTATION_ARCHIVE = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/"
@@ -149,8 +150,6 @@ def diarize(
         DiarizationError: components or a system library missing, or the audio
             is the wrong shape.
     """
-    import numpy as np
-
     sherpa_onnx = load_engine()
 
     path = Path(wav_path).expanduser()
@@ -164,6 +163,26 @@ def diarize(
             f"{REQUIRED_SAMPLE_RATE} Hz mono. Decode it with "
             "gaia.audio.media.to_wav16k_mono() first."
         )
+
+    return _cluster_samples(
+        sherpa_onnx, samples, num_speakers, cluster_threshold, progress
+    )
+
+
+def diarize_pcm(stream, num_speakers: Optional[int] = None) -> List[SpeakerSpan]:
+    """Identify voices across a complete seekable 16 kHz mono s16le recording."""
+    import numpy as np
+
+    stream.seek(0)
+    samples = np.fromfile(stream, dtype="<i2").astype(np.float32)
+    samples /= 32768.0
+    return _cluster_samples(
+        load_engine(), samples, num_speakers, DEFAULT_CLUSTER_THRESHOLD, None
+    )
+
+
+def _cluster_samples(sherpa_onnx, samples, num_speakers, cluster_threshold, progress):
+    import numpy as np
 
     clustering = (
         sherpa_onnx.FastClusteringConfig(num_clusters=int(num_speakers))
