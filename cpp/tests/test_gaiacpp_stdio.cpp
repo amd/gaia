@@ -4646,6 +4646,40 @@ INSTANTIATE_TEST_SUITE_P(Shells, GaiacppStdioYoloShell, ::testing::Values(YoloSh
                          [](const ::testing::TestParamInfo<YoloShell>&) { return std::string("Posix"); });
 #endif
 
+// "What's using the most space?" is one read-only call: one folder question, and an answer the first time.
+TEST_F(GaiacppStdioBinary, TheLargestFoldersOfAnOutsideFolderCostOneQuestion) {
+    const fs::path outside = dir_ / "outside";
+    fs::create_directories(outside / "videos");
+    std::ofstream(outside / "videos" / "HOLIDAY-7731.mp4", std::ios::binary) << std::string(2000000, 'x');
+    std::ofstream(outside / "note.txt") << "hi";
+    for (const std::string decision : {"allow", "deny"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCall("file_search", {{"pattern", "*"}, {"path", outside.string()}, {"largest", true}}));
+        mock.pushResponse(answer("done"));
+        auto child = spawn(mock.baseUrl());
+        child->send(json{{"gaia_query", "what is using the most space there?"}}.dump());
+        ASSERT_TRUE(child->out.waitForText("needs_confirmation")) << seen(*child);
+        json card;
+        for (const auto& e : parseEvents(child->out.lines())) {
+            if (e.is_object() && e.value("type", "") == "needs_confirmation") card = e;
+        }
+        EXPECT_EQ(card.value("action", ""), "allow_path_access") << card.dump();
+        child->send(json{{"gaia_control", "tool_decision"}, {"decision", decision},
+                         {"confirm_id", card.value("confirm_id", "")}}.dump());
+        ASSERT_TRUE(child->out.waitUntil([](const std::vector<std::string>& lines) {
+            const auto events = parseEvents(lines);
+            return std::any_of(events.begin(), events.end(), [](const json& e) { return e.is_object() && isTerminal(e); });
+        })) << seen(*child);
+        size_t cards = 0;
+        for (const auto& e : parseEvents(child->out.lines())) cards += e.value("type", "") == "needs_confirmation";
+        EXPECT_EQ(cards, 1u) << seen(*child);
+        ASSERT_GE(mock.receivedBodies().size(), 2u) << seen(*child);
+        const std::string told = json::parse(mock.receivedBodies().at(1))["messages"].back().dump();
+        EXPECT_EQ(told.find("largest_folders") != std::string::npos, decision == "allow") << told;
+        EXPECT_EQ(told.find("HOLIDAY-7731") != std::string::npos, decision == "allow") << told;
+    }
+}
+
 // --yolo with --stdio: no tool asks for approval, but the file tools stay in the folder. The only
 // question left is the folder one, and a "no" to it keeps the outside untouched and unread.
 TEST_F(GaiacppStdioBinary, YoloAsksNothingButKeepsTheToolsInTheFolder) {

@@ -2208,7 +2208,8 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
         "containing '/' is matched against the path relative to the search "
         "root, otherwise against the file name. Files excluded by .gitignore, "
         ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
-        "content_pattern (substring match within file contents).";
+        "content_pattern (substring match within file contents). With largest, "
+        "shows what uses the disk space instead.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
@@ -2221,6 +2222,9 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
          "Substring to search for within matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
+        {"largest", ToolParamType::BOOLEAN, /*required=*/false,
+         "List the biggest folders and files under path by size, in one call of at most 20 s "
+         "(pattern '*' for all files; path 'C:\\' or '/' for the whole PC)"},
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
@@ -2431,6 +2435,16 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         const fs::path root = fs::canonical(walkDir, rootEc);
         if (rootEc) {
             return json{{"error", "Cannot resolve search path " + searchPath + ": " + rootEc.message()}};
+        }
+        if (args.value("largest", false)) {
+            const std::string name = pattern.rfind("**/", 0) == 0 ? pattern.substr(3) : pattern;
+            if (name.find('/') != std::string::npos || !contentPattern.empty()) {
+                return json{{"error", "largest takes a file name pattern such as * or *.mp4, a folder in path, and no "
+                                      "content_pattern."}};
+            }
+            WorkingFolderHandoff::release();
+            return diskUsage(root, name == "**" || name == "*.*" ? "*" : name, (std::min)(timeLimit, kDiskUsageTimeLimit),
+                             static_cast<size_t>((std::min)(maxResults, 15)));
         }
         // By resolved path, not by is_symlink: a Windows junction is not a symlink.
         const auto resolvesInsideRoot = [&root](const fs::path& entry) {

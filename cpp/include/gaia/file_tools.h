@@ -262,11 +262,14 @@ public:
     /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
     /// matches found so far come back with "incomplete" and a note saying which ended it.
     /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
+    /// With "largest": true it adds up sizes instead, for at most kDiskUsageTimeLimit: {"folder", "size",
+    /// "files", "largest_folders"/"largest_files": [{"path", "size", "at_least"?}], "note", "incomplete"?}.
     /// On error: {"error": string}
     static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
 
     /// How long one file_search may walk before it returns what it found.
     static constexpr std::chrono::milliseconds kFileSearchTimeLimit{60000};
+    static constexpr std::chrono::milliseconds kDiskUsageTimeLimit{20000};
 
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";
@@ -309,6 +312,9 @@ private:
     static json doFileWrite(const json& args);
     static json doFileEdit(const json& args);
     static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
+    // file_search with "largest": the `rows` largest folders and files under `root` (links resolved), by space used.
+    static json diskUsage(const std::filesystem::path& root, const std::string& pattern,
+                          std::chrono::milliseconds limit, size_t rows);
 };
 
 } // namespace gaia

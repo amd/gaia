@@ -57,6 +57,10 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_search" && number("total")) {
         return "Found " + counted(r["total"].get<long long>(), "match", "matches");
     }
+    if (tool == "file_search" && r.contains("largest_folders")) {
+        return "Added up " + counted(r.value("files", 0LL), "file", "files") + ": " + r.value("size", "") +
+               (r.contains("incomplete") ? " so far" : "");
+    }
     if (tool == "bash_execute" && number("exit_code")) {
         if (r.value("timed_out", false)) return "Timed out";
         std::string said;
