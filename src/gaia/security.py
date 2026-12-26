@@ -771,10 +771,13 @@ def _make_private_dir(path: Path, marker: Optional[str] = None) -> None:
             return
         except (FileNotFoundError, FileExistsError):
             # A missing parent, or a file in its place, is not such a deletion.
-            file_in_its_place = os.path.lexists(path) and not path.is_dir()
+            try:
+                in_its_place = stat.S_IFMT(os.lstat(path).st_mode)
+            except FileNotFoundError:
+                in_its_place = None
             if (
                 attempt == _PRIVATE_DIR_TRIES
-                or file_in_its_place
+                or in_its_place not in (None, stat.S_IFDIR)
                 or not path.parent.is_dir()
             ):
                 raise
@@ -1804,7 +1807,7 @@ class PathValidator:
             return True
         return bool(self._interactive_check())
 
-    def set_scratch_dir(self, path: str) -> None:
+    def set_scratch_dir(self, path: str, must_exist: bool = True) -> None:
         """Grant the agent's own scratch directory, and only that directory.
 
         The system temp dir stays out of scope; denials for paths inside it
@@ -1812,12 +1815,16 @@ class PathValidator:
 
         Args:
             path: An existing directory the agent owns for throwaway files.
+            must_exist: False for one from :func:`acquire_scratch_dir`: another
+                GAIA process can delete it at any time, and
+                :func:`ensure_scratch_dir` makes it again before each use.
 
         Raises:
-            NotADirectoryError: If *path* is not an existing directory.
+            NotADirectoryError: If *path* is not a directory, or is missing
+                when it must exist.
         """
         resolved = Path(path).resolve()
-        if not resolved.is_dir():
+        if not resolved.is_dir() and (must_exist or resolved.exists()):
             raise NotADirectoryError(
                 f"Scratch directory '{resolved}' does not exist. Create it "
                 f"(e.g. tempfile.mkdtemp()) before handing it to PathValidator."
