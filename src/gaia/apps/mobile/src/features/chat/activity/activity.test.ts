@@ -36,6 +36,21 @@ describe('a turn with a tool call, a declined call and an error', () => {
     });
 });
 
+describe('a stage list', () => {
+    it("shows the agent's own ticks while the turn runs, whatever calls succeed", () => {
+        const stages = (current_step: number, stage_statuses: StreamEvent['stage_statuses']) =>
+            event({ type: 'plan', steps: ['Build the scene', 'Check it'], current_step, stage_statuses });
+        const marks = (events: StreamEvent[]) => consolidateSteps(stepsFromEvents(events, t), true)[0]!.planStatuses;
+        const events = [
+            stages(0, ['in_progress', 'pending']),
+            event({ type: 'tool_start', tool: 'load_skill', detail: 'name: web-page' }),
+            event({ type: 'tool_result', success: true, summary: 'Loaded' }),
+        ];
+        expect(marks(events)).toEqual(['running', 'pending']);
+        expect(marks([...events, stages(1, ['completed', 'in_progress'])])).toEqual(['done', 'running']);
+    });
+});
+
 describe('a status with no text', () => {
     it('is labeled in the chosen language', () => {
         const de = translator('de');
