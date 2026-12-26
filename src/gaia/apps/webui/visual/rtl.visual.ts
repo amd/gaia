@@ -1092,6 +1092,25 @@ const GAIACPP_MISSING_TURN = [
 ];
 
 for (const locale of ['en', 'ar']) {
+    test(`the sidebar waits for saved chats before declaring the list empty (${locale})`, async ({ page }) => {
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        try {
+            await open(page, '', locale, (p) => p.route((url) => url.pathname === '/api/sessions', async (route) => {
+                await held;
+                await route.fallback();
+            }));
+            const list = page.locator('.sb-list');
+            await expect(list).toBeVisible();
+            await expect(list).not.toContainText(translateBare(locale, 'sidebar.empty'));
+            await expect(list.getByRole('status')).toContainText(translateBare(locale, 'app.loading'));
+            await shot(page, `sidebar-loading-${locale}`);
+        } finally {
+            release();
+        }
+        await expect(page.locator('.sb-row').filter({ hasText: SESSIONS[0].title })).toBeVisible();
+    });
+
     test(`chat titles in the sidebar use the whole row (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });

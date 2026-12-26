@@ -29,6 +29,7 @@ export const enMessages = {
     'sidebar.matchCount.one': '{n} chat matches',
     'sidebar.matchCount.other': '{n} chats match',
     'sidebar.empty': 'No chats yet.',
+    'sidebar.retrying': 'Could not load chats. Trying again…',
     'sidebar.searchFailed': 'Could not search inside chats: {error}',
     'sidebar.markReadFailed': 'Could not mark the chat read: {error}',
     'sidebar.pinFailed': 'Could not pin the chat.',
