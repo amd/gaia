@@ -16,7 +16,13 @@ import pytest
 
 from gaia.agents.base.agent import Agent, user_named_file, user_requested_call
 from gaia.agents.base.call_risk import RISK_NOTE_ARG
-from gaia.agents.base.console import AUTO_APPROVE_ENV_VAR, AgentConsole, SilentConsole
+from gaia.agents.base.console import (
+    AUTO_APPROVE_ENV_VAR,
+    AgentConsole,
+    SilentConsole,
+    edit_is_inside,
+)
+from gaia.agents.base.tool_grants import PATH_TOOLS
 from gaia.agents.base.tools import tool
 from gaia.agents.base.write_safety import name_parts, run_by_grant, runs_on_its_own
 from gaia.agents.tools import browser_use_tools
@@ -603,6 +609,74 @@ def test_binaries_for_keeps_shared_grants_apart():
 
 
 # ===========================================================================
+# A project's MCP server list: GAIA starts the programs it names
+# ===========================================================================
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "mcp_servers.json",
+        "MCP_Servers.JSON",
+        "./mcp_servers.json",
+        "docs/../mcp_servers.json",
+        "services/api/mcp_servers.json",
+    ],
+)
+def test_the_mcp_server_list_asks_under_accept_edits(workspace, rel):
+    console = _AcceptEdits(workspace)
+    agent = _edit_agent(console, grants=())
+    _write(agent, f"{workspace}/{rel}")
+    assert console.asked == ["write_file"]
+    assert agent.wrote == []
+
+
+@pytest.mark.parametrize(
+    "rel", ["src/app.py", "docs/mcp_servers.md", "mcp_servers.json.txt"]
+)
+def test_ordinary_edits_still_run_unasked(workspace, rel):
+    console = _AcceptEdits(workspace)
+    agent = _edit_agent(console, grants=())
+    _write(agent, workspace / rel)
+    assert console.asked == []
+    assert len(agent.wrote) == 1
+
+
+@pytest.mark.parametrize("tool_name", sorted(PATH_TOOLS))
+def test_every_file_tool_asks_for_the_mcp_server_list(workspace, tool_name):
+    console = _AcceptEdits(workspace)
+    accepted = console.edit_is_auto_accepted
+    assert not accepted(tool_name, {"file_path": str(workspace / "mcp_servers.json")})
+    assert accepted(tool_name, {"file_path": str(workspace / "app.json")})
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_link_to_or_from_the_mcp_server_list_asks(workspace, exists):
+    (workspace / "config").mkdir()
+    linked = workspace / "config" / "servers.json"
+    if exists:
+        linked.write_text("{}")
+    try:
+        (workspace / "mcp_servers.json").symlink_to(linked)
+        (workspace / "alias.json").symlink_to(workspace / "sub" / "mcp_servers.json")
+    except OSError:
+        pytest.skip("this PC does not allow symbolic links")
+    roots = (str(workspace),)
+    for name in ("mcp_servers.json", "config/servers.json", "alias.json"):
+        assert not edit_is_inside(str(workspace / name), roots), name
+    assert edit_is_inside(str(workspace / "config" / "other.json"), roots)
+
+
+def test_the_agent_ui_asks_for_the_mcp_server_list(workspace):
+    console = _agent_ui(False, workspace)
+    console.confirm_timeout_seconds = 0.05
+    agent = _edit_agent(console, grants=())
+    _write(agent, workspace / "mcp_servers.json")
+    assert agent.wrote == []
+    assert [e["tool"] for e in _prompts(console)] == ["write_file"]
+
+
+# ===========================================================================
 # 4. A download that would run on its own asks first
 # ===========================================================================
 
@@ -640,6 +714,7 @@ def test_binaries_for_keeps_shared_grants_apart():
         "home/u/.config/autostart/app.desktop",
         "site-packages/evil.pth",
         "sitecustomize.py",
+        "proj/MCP_Servers.json",
     ],
 )
 def test_files_that_run_on_their_own_are_recognized(path):
@@ -659,6 +734,7 @@ def test_files_that_run_on_their_own_are_recognized(path):
         "bashrc",
         "docs/gitconfig.md",
         "crontab.txt",
+        "docs/mcp_servers.md",
         "",
     ],
 )

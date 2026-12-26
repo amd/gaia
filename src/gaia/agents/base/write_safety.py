@@ -51,15 +51,17 @@ def lands_where_code_runs(path: str) -> bool:
     """True when writing *path* can change what runs without an approval.
 
     Anything under ``.git`` (a hook or config runs on the next git command), a
-    file in a folder on ``PATH``, and on Windows a file cmd.exe would run in
-    place of a real program. Checks *path* as given; resolve it first to
-    check where a write really lands.
+    file in a folder on ``PATH``, a folder's own MCP server list, and on Windows
+    a file cmd.exe would run in place of a real program. Checks *path* as given;
+    resolve it first to check where a write really lands.
     """
     parts = {part.lower() for part in path.replace("\\", "/").split("/")}
     if ".git" in parts:
         return True
     parent = os.path.normcase(os.path.dirname(os.path.abspath(path)))
     if parent in path_folders():
+        return True
+    if lists_mcp_servers(path):
         return True
     return shadows_a_program(path)
 
@@ -86,6 +88,33 @@ def name_parts(path: str) -> List[str]:
     return parts
 
 
+#: A folder's own MCP server list: GAIA starts the programs it names.
+PROJECT_MCP_FILE = "mcp_servers.json"
+
+
+def lists_mcp_servers(path: str) -> bool:
+    """True when *path* is a folder's own MCP server list, or the file that the
+    list in a folder above it links to."""
+    if name_parts(path)[-1:] == [PROJECT_MCP_FILE]:
+        return True
+    real = os.path.realpath(path)
+    folder = os.path.dirname(real)
+    while True:
+        listed = os.path.join(folder, PROJECT_MCP_FILE)
+        try:
+            if os.path.samefile(listed, real):
+                return True
+        except OSError:
+            # A link may name a file that does not exist yet.
+            target = os.path.normcase(os.path.realpath(listed))
+            if os.path.islink(listed) and target == os.path.normcase(real):
+                return True
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return False
+        folder = parent
+
+
 #: Why the startup files that are not a shell's run, by name.
 _STARTUP_FILE_REASONS = {
     ".gitconfig": "git runs the programs it names",
@@ -109,6 +138,7 @@ def _run_by_name() -> Dict[str, str]:
         "sitecustomize.py": "Python runs it whenever it starts",
         "usercustomize.py": "Python runs it whenever it starts",
         ".envrc": "direnv runs it on entering the folder",
+        PROJECT_MCP_FILE: "GAIA starts the programs it names",
         **{
             name: _STARTUP_FILE_REASONS.get(name, "your shell runs it when it starts")
             for name in STARTUP_EXECUTION_FILE_NAMES

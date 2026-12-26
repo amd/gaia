@@ -9,6 +9,8 @@ rest of the session — that is what full access is for, and full access is
 explicit and indicated.
 """
 
+import os
+
 import pytest
 
 from gaia.agents.base.tool_grants import grant_scope
@@ -239,6 +241,35 @@ class TestPathGrants:
             },
         )
         assert scope.key == f"write_file:{path_dir.as_posix()}/notes.md"
+
+    def test_a_folder_grant_leaves_out_the_mcp_server_list(self, tmp_path):
+        def scope(name):
+            path = str(tmp_path / name)
+            return grant_scope(
+                "write_file", {"file_path": path, "_resolved_file_path": path}
+            )
+
+        folder = tmp_path.as_posix()
+        assert scope("app.json").key == f"file_change:{folder}/*"
+        listed = scope("mcp_servers.json")
+        assert listed.key == f"write_file:{folder}/mcp_servers.json"
+
+    def test_a_folder_grant_leaves_out_a_rename_to_that_list(self, tmp_path):
+        (tmp_path / "a.json").write_text("{}")
+        program = "move" if os.name == "nt" else "mv"
+
+        def key(name):
+            scope = grant_scope(
+                "run_shell_command",
+                {
+                    "command": f"{program} a.json {name}",
+                    "working_directory": str(tmp_path),
+                },
+            )
+            return scope.key if scope else ""
+
+        assert key("b.json").startswith("file_change:")
+        assert not key("mcp_servers.json").startswith("file_change:")
 
     def test_a_relative_path_uses_the_resolved_parent_for_the_same_folder_grant(self):
         one = grant_scope(
