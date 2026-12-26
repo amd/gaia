@@ -134,3 +134,34 @@ TEST(CpuMatricesArgs, CustomRangesAndOrderingAreLeftAlone) {
         EXPECT_EQ(withoutCpuMatrices(saved), saved);
     }
 }
+
+TEST_F(CpuMatrices, CachedRevisionsAreNeverCombined) {
+    const std::string cache = "models--Org--Repo-GGUF/";
+    const auto half = gguf({{"blk.0.helper.weight", {1024, 64}, kF16}});
+    write(cache + "snapshots/abc/Repo-Q4_K_M.gguf", half);
+    const auto active = write(cache + "snapshots/def/Repo-Q4_K_M.gguf", gguf({{"blk.0.helper.weight", {8192, 8192}, kQ4}}));
+    const auto lookup = [&] { return modelFiles("Org/Repo-GGUF:Q4_K_M", root_.u8string()); };
+    EXPECT_THROW(lookup(), std::runtime_error);
+    write(cache + "refs/main", "def\n");
+    EXPECT_EQ(lookup(), std::vector<fs::path>{active});
+    EXPECT_TRUE(cpuPlacements(lookup()).empty());
+}
+
+TEST_F(CpuMatrices, OnlyOneCompleteSetOfShardsMaySupplyPlacements) {
+    const std::string folder = "models--Org--Repo-GGUF/snapshots/abc/";
+    const auto half = gguf({{"blk.0.helper.weight", {1024, 64}, kF16}});
+    write(folder + "Repo-mmproj-Q4_K_M.gguf", "x");
+    write(folder + "imatrix-Q4_K_M.gguf", "x");
+    write(folder + "Repo-Q4_K_M-extra.gguf", "x");
+    const auto first = write(folder + "Repo-Q4_K_M-00001-of-00002.gguf", half);
+    const auto lookup = [&] { return modelFiles("Org/Repo-GGUF:Q4_K_M", root_.u8string()); };
+    EXPECT_THROW(lookup(), std::runtime_error);
+    const auto last = write(folder + "Repo-Q4_K_M-00002-of-00002.gguf", half);
+    EXPECT_EQ(lookup(), (std::vector<fs::path>{first, last}));
+    EXPECT_EQ(modelFiles(first.u8string(), ""), lookup());
+    EXPECT_THROW(cpuPlacements(lookup()), std::runtime_error);
+    EXPECT_TRUE(modelFiles("Org/Repo-GGUF:Q4", root_.u8string()).empty());
+    const auto whole = write(folder + "Other-Q4_K_M.gguf", half);
+    EXPECT_THROW(lookup(), std::runtime_error);
+    EXPECT_EQ(modelFiles("Org/Repo-GGUF:Other-Q4_K_M.gguf", root_.u8string()), std::vector<fs::path>{whole});
+}

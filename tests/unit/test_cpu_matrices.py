@@ -331,3 +331,51 @@ def test_custom_pattern_on_standard_chat_flags_is_preserved(custom):
     saved = f"{CHAT_LLAMACPP_ARGS} --override-tensor {custom}"
     assert without_cpu_matrices(saved) == saved
     assert users_llamacpp_args({"recipe_options": {"llamacpp_args": saved}}) == saved
+
+
+def test_cached_revisions_are_never_combined(hub):
+    cache = hub / "models--Org--Repo-GGUF"
+    other = cache / "snapshots" / "def" / "Repo-Q4_K_M.gguf"
+    other.parent.mkdir()
+    other.write_bytes(_gguf([("blk.0.helper.weight", (8192, 8192), Q4)]))
+    with pytest.raises(ValueError, match="ambiguous"):
+        model_files("Org/Repo-GGUF:Q4_K_M", str(hub))
+    (cache / "refs").mkdir()
+    (cache / "refs" / "main").write_text("def\n")
+    files = model_files("Org/Repo-GGUF:Q4_K_M", str(hub))
+    assert files == [other]
+    assert cpu_placements(files) == []
+
+
+def test_selects_one_complete_quantization_and_skips_extras(hub):
+    root = hub / "models--Org--Repo-GGUF" / "snapshots" / "abc"
+    for file in (
+        "Repo-Q4_K_M-extra.gguf",
+        "Repo-mmproj-Q4_K_M.gguf",
+        "imatrix-Q4_K_M.gguf",
+    ):
+        (root / file).touch()
+    expected = root / "Repo-Q4_K_M.gguf"
+    assert model_files("Org/Repo-GGUF:Q4_K_M", str(hub)) == [expected]
+    assert model_files("Org/Repo-GGUF:Q4", str(hub)) == []
+    (root / "Other-Q4_K_M.gguf").touch()
+    with pytest.raises(ValueError, match="ambiguous"):
+        model_files("Org/Repo-GGUF:Q4_K_M", str(hub))
+    assert model_files("Org/Repo-GGUF:Repo-Q4_K_M.gguf", str(hub)) == [expected]
+
+
+def test_shards_must_be_complete_and_have_distinct_tensors(hub):
+    root = hub / "models--Org--Repo-GGUF" / "snapshots" / "abc"
+    first = root / "Repo-Q5_K_M-00001-of-00002.gguf"
+    last = root / "Repo-Q5_K_M-00002-of-00002.gguf"
+    first.write_bytes(_gguf(HALF))
+    with pytest.raises(ValueError, match="incomplete"):
+        model_files("Org/Repo-GGUF:Q5_K_M", str(hub))
+    last.write_bytes(_gguf(HALF))
+    files = model_files("Org/Repo-GGUF:Q5_K_M", str(hub))
+    assert files == [first, last]
+    assert model_files(str(first), "") == files
+    with pytest.raises(ValueError, match="duplicate"):
+        cpu_placements(files)
+    last.write_bytes(_gguf([("blk.1.helper.weight", (1024, 64), F16)]))
+    assert cpu_placements(files) == ["^blk[.][0-9]+[.]helper[.]weight$=CPU"]

@@ -19,6 +19,7 @@ import struct
 from pathlib import Path
 from typing import BinaryIO, Dict, Iterable, List
 
+from gaia.llm.custom_models import quant_of
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -91,7 +92,12 @@ def tensor_sizes(path: Path) -> Dict[str, int]:
         found = {}
         for _ in range(tensors):
             name = _text(f)
-            shape = [_read(f, "Q") for _ in range(min(_read(f, "I"), 8))]
+            dimensions = _read(f, "I")
+            if dimensions > 8:
+                raise ValueError("too many dimensions in a tensor")
+            if name in found:
+                raise ValueError("duplicate tensor in the model file")
+            shape = [_read(f, "Q") for _ in range(dimensions)]
             kind = _read(f, "I")
             _read(f, "Q")
             half = kind in (_F16, _BF16) and len([n for n in shape if n > 1]) > 1
@@ -110,28 +116,69 @@ def _hub_folder(models_dir: str) -> Path:
     return Path.home() / ".cache" / "huggingface" / "hub"
 
 
+_SHARD = re.compile(r"-(\d{5})-of-(\d{5})$", re.ASCII | re.I)
+
+
+def _weight_set(path: Path) -> List[Path]:
+    """A named file or all of its shards, in order, never a partial model."""
+    shard = _SHARD.search(path.stem)
+    if not shard:
+        return [path]
+    prefix = path.stem[: shard.start()]
+    total = int(shard[2])
+    if not 1 <= int(shard[1]) <= total:
+        raise ValueError("invalid model shard number")
+    files = []
+    for i in range(1, total + 1):
+        name = f"{prefix}-{i:05}-of-{total:05}{path.suffix}"
+        part = path.with_name(name)
+        if not part.is_file():
+            raise ValueError("incomplete model shards")
+        files.append(part)
+    return files
+
+
 def model_files(checkpoint: str, models_dir: str) -> List[Path]:
-    """The weight files *checkpoint* names: ``org/repo:variant``, or a file's own path."""
+    """Use one unambiguous model revision and quantization, including its shards."""
     if checkpoint.lower().endswith(".gguf") and Path(checkpoint).is_file():
-        return [Path(checkpoint)]
+        return _weight_set(Path(checkpoint))
     repo, _, variant = checkpoint.partition(":")
-    snapshots = (
-        _hub_folder(models_dir) / f"models--{repo.replace('/', '--')}" / "snapshots"
-    )
+    cache = _hub_folder(models_dir) / f"models--{repo.replace('/', '--')}"
+    snapshots = cache / "snapshots"
+    ref = cache / "refs" / "main"
+    revision = ref.read_text(encoding="utf-8").strip() if ref.is_file() else None
     wanted = variant.lower()
-    return [
-        p
-        for p in sorted(snapshots.glob("*/**/*.gguf"))
-        if not p.name.lower().startswith("mmproj")
-        and wanted in p.relative_to(snapshots).as_posix().lower()
-    ]
+    selected: List[Path] = []
+    for path in snapshots.glob("*/**/*"):
+        if path.suffix.lower() != ".gguf" or not path.is_file():
+            continue
+        relative = path.relative_to(snapshots)
+        if revision is not None and relative.parts[0] != revision:
+            continue
+        inside = Path(*relative.parts[1:]).as_posix().lower()
+        if "mmproj" in path.name.lower() or "imatrix" in inside:
+            continue
+        if wanted and wanted not in (
+            inside,
+            path.name.lower(),
+            quant_of(inside).lower(),
+        ):
+            continue
+        if not selected:
+            selected = _weight_set(path)
+        elif path not in selected:
+            raise ValueError("ambiguous model files in the download cache")
+    return selected
 
 
 def cpu_placements(files: Iterable[Path]) -> List[str]:
     """``--override-tensor`` entries that keep the files' 16-bit matrices on the CPU."""
     sizes: Dict[str, int] = {}
     for path in files:
-        sizes.update(tensor_sizes(path))
+        tensors = tensor_sizes(path)
+        if any(name in sizes for name in tensors):
+            raise ValueError("duplicate tensor across model files")
+        sizes.update(tensors)
     total = sum(sizes.values())
     if total > MAX_CPU_MATRIX_BYTES:
         log.info(

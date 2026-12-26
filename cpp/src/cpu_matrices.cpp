@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <regex>
 #include <set>
@@ -84,6 +85,36 @@ std::string withoutLayer(const std::string& name) {
     return name.substr(end + 1);
 }
 
+// Mirrors _weight_set and custom_models.quant_of in the Python client.
+const std::regex kShard(R"(-([0-9]{5})-of-([0-9]{5})$)", std::regex::icase);
+
+std::vector<fs::path> weightSet(const fs::path& path) {
+    const std::string stem = path.stem().u8string();
+    std::smatch shard;
+    if (!std::regex_search(stem, shard, kShard)) return {path};
+    const int number = std::stoi(shard[1].str());
+    const int total = std::stoi(shard[2].str());
+    if (number < 1 || number > total) throw std::runtime_error("invalid model shard number");
+    std::vector<fs::path> files;
+    for (int i = 1; i <= total; ++i) {
+        std::ostringstream name;
+        name << shard.prefix().str() << '-' << std::setfill('0') << std::setw(5) << i << "-of-" << shard[2].str()
+             << path.extension().u8string();
+        const auto part = path.parent_path() / fs::u8path(name.str());
+        if (!fs::is_regular_file(part)) throw std::runtime_error("incomplete model shards");
+        files.push_back(part);
+    }
+    return files;
+}
+
+std::string quantOf(const fs::path& path) {
+    const auto stem = std::regex_replace(detail::lowerAscii(path.stem().u8string()), kShard, "");
+    static const std::regex quant(
+        R"((?:^|[-_.])((?:ud-)?(?:i?q[0-9]+(?:_[a-z0-9]+)*|bf16|f16|f32|mxfp4(?:_moe)?|tq[0-9]_[0-9]))$)");
+    std::smatch match;
+    return std::regex_search(stem, match, quant) ? match[1].str() : stem;
+}
+
 }  // namespace
 
 std::map<std::string, std::uint64_t> tensorSizes(const fs::path& gguf) {
@@ -104,12 +135,15 @@ std::map<std::string, std::uint64_t> tensorSizes(const fs::path& gguf) {
         int sides = 0;
         for (std::uint64_t d = 0; d < dims; ++d) {
             const std::uint64_t n = in.number(8);
-            bytes *= n;
+            // Saturate oversized matrix products before the byte count can wrap.
+            bytes = n && bytes > kMaxCpuMatrixBytes / n ? kMaxCpuMatrixBytes + 1 : bytes * n;
             sides += n > 1 ? 1 : 0;
         }
         const std::uint64_t kind = in.number(4);
         in.number(8);
-        found[name] = (kind == kF16 || kind == kBf16) && sides > 1 ? bytes : 0;
+        if (!found.emplace(name, (kind == kF16 || kind == kBf16) && sides > 1 ? bytes : 0).second) {
+            throw std::runtime_error("duplicate tensor in the model file");
+        }
     }
     return found;
 }
@@ -117,29 +151,47 @@ std::map<std::string, std::uint64_t> tensorSizes(const fs::path& gguf) {
 std::vector<fs::path> modelFiles(const std::string& checkpoint, const std::string& modelsDir) {
     std::error_code ec;
     if (detail::endsWith(detail::lowerAscii(checkpoint), ".gguf") && fs::is_regular_file(fs::u8path(checkpoint), ec)) {
-        return {fs::u8path(checkpoint)};
+        return weightSet(fs::u8path(checkpoint));
     }
     const size_t colon = checkpoint.find(':');
     std::string repo = checkpoint.substr(0, colon);
     const std::string wanted = colon == std::string::npos ? "" : detail::lowerAscii(checkpoint.substr(colon + 1));
     for (size_t at = 0; (at = repo.find('/', at)) != std::string::npos; at += 2) repo.replace(at, 1, "--");
     const fs::path snapshots = hubFolder(modelsDir) / fs::u8path("models--" + repo) / "snapshots";
+    const auto ref = snapshots.parent_path() / "refs" / "main";
+    const bool pinned = fs::is_regular_file(ref);
+    std::string revision;
+    if (pinned) {
+        std::ifstream in(ref);
+        if (!(in >> revision)) throw std::runtime_error("cannot read the model revision");
+    }
     std::vector<fs::path> files;
-    ec.clear();
-    for (fs::recursive_directory_iterator it(snapshots, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = detail::lowerAscii(it->path().filename().u8string());
-        const std::string inside = detail::lowerAscii(it->path().lexically_relative(snapshots).generic_u8string());
-        if (detail::endsWith(name, ".gguf") && name.rfind("mmproj", 0) != 0 && inside.find(wanted) != std::string::npos) {
-            files.push_back(it->path());
+    if (!fs::is_directory(snapshots)) return files;
+    for (const auto& item : fs::recursive_directory_iterator(snapshots)) {
+        const auto& path = item.path();
+        const auto name = detail::lowerAscii(path.filename().u8string());
+        if (!detail::endsWith(name, ".gguf") || !item.is_regular_file()) continue;
+        const auto relative = path.lexically_relative(snapshots);
+        const auto snapshot = *relative.begin();
+        if (relative == snapshot || (pinned && snapshot.u8string() != revision)) continue;
+        const auto inside = detail::lowerAscii(relative.lexically_relative(snapshot).generic_u8string());
+        if (name.find("mmproj") != std::string::npos || inside.find("imatrix") != std::string::npos) continue;
+        if (!wanted.empty() && wanted != inside && wanted != name && wanted != quantOf(path)) continue;
+        if (files.empty()) files = weightSet(path);
+        else if (!std::binary_search(files.begin(), files.end(), path)) {
+            throw std::runtime_error("ambiguous model files in the download cache");
         }
     }
-    std::sort(files.begin(), files.end());
     return files;
 }
 
 std::vector<std::string> cpuPlacements(const std::vector<fs::path>& files) {
     std::map<std::string, std::uint64_t> sizes;
-    for (const auto& file : files) sizes.merge(tensorSizes(file));
+    for (const auto& file : files) {
+        auto tensors = tensorSizes(file);
+        sizes.merge(tensors);
+        if (!tensors.empty()) throw std::runtime_error("duplicate tensor across model files");
+    }
     std::uint64_t total = 0;
     std::set<std::string> onGpu;
     for (const auto& [name, bytes] : sizes) {

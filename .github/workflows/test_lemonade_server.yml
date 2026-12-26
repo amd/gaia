@@ -195,7 +195,8 @@ jobs:
           # The tests run with a home folder of their own, and GAIA reads the model file.
           if (-not $env:HF_HUB_CACHE) { $env:HF_HUB_CACHE = "$env:USERPROFILE\.cache\huggingface\hub" }
           try {
-              .\installer\scripts\ensure-lemonade-running.ps1 -JobScoped -ModelName "Qwen3.5-4B-GGUF" -Port 13305 -CtxSize 65536 -InitWaitTime 10
+              # The regression test must make the first load with GAIA's placement flags.
+              .\installer\scripts\ensure-lemonade-running.ps1 -JobScoped -Port 13305 -NoModel
               if ($LASTEXITCODE -ne 0) { throw "Lemonade setup failed (exit $LASTEXITCODE)" }
               python -m pytest tests/hardware/test_short_prompt_sizes.py -v -rs | Tee-Object -Variable report
               if ($LASTEXITCODE -ne 0) { throw "The short-prompt test failed (exit $LASTEXITCODE)" }

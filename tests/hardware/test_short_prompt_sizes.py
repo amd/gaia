@@ -37,6 +37,9 @@ def _loaded(client: LemonadeClient, model: str) -> dict:
 def test_every_short_prompt_size_is_answered(require_lemonade):
     model = os.environ.get("GAIA_SIZES_MODEL") or SMALL_DEFAULT_MODEL_NAME
     client = LemonadeClient(model=model)
+    # Setup starts an empty server. Pull without loading so a warm model
+    # cannot hide the flags supplied by the first GAIA load.
+    client.pull_model(model, timeout=1200)
     client.load_model(model, ctx_size=65536, prompt=False)
     listed = client.list_models(show_all=True)["data"]
     checkpoint = next(m["checkpoint"] for m in listed if m["id"].endswith(model))
@@ -48,7 +51,10 @@ def test_every_short_prompt_size_is_answered(require_lemonade):
     loaded = _loaded(client, model)
     if sys.platform == "win32":
         flags = loaded["recipe_options"]["llamacpp_args"]
-        missing = [p for p in cpu_placements(files) if p not in flags]
+        expected = cpu_placements(files)
+        if model == SMALL_DEFAULT_MODEL_NAME:
+            assert expected, f"{model} has no CPU placements to verify"
+        missing = [p for p in expected if p not in flags]
         assert not missing, f"{model} was loaded without {missing}: {flags}"
     server = loaded["backend_url"].rstrip("/").removesuffix("/v1")
     # Token ids, so the size is exact; random, so no size is answered from the last one.
