@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import pytest
 
+from gaia.agents.base.tools import _TOOL_REGISTRY, tool_build
 from gaia.agents.tools.file_tools import FileSearchToolsMixin
 from gaia.agents.tools.filesystem_tools import FileSystemToolsMixin
 from gaia.security import PathValidator
@@ -21,18 +22,9 @@ class _Config:
 
 
 def _register(host, register):
-    registered = {}
-
-    def fake_tool(**_kwargs):
-        def decorate(fn):
-            registered[fn.__name__] = fn
-            return fn
-
-        return decorate
-
-    with patch("gaia.agents.base.tools.tool", fake_tool):
+    with patch.dict(_TOOL_REGISTRY, clear=True), tool_build():
         register(host)
-    return registered
+        return {name: entry["function"] for name, entry in _TOOL_REGISTRY.items()}
 
 
 def _junction(link: Path, target: Path) -> None:

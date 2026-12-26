@@ -898,7 +898,7 @@
     white-space: normal;
 }
 
-/* Inference stats footer — visible only on hover */
+/* A failed reply keeps its outcome visible even before hover. */
 .msg-stats {
     display: flex;
     flex-wrap: wrap;
@@ -915,6 +915,7 @@
     user-select: none;
 }
 .msg:hover .msg-stats,
+.msg-error .msg-stats,
 .msg-stats:focus-within {
     opacity: 1;
     pointer-events: auto;

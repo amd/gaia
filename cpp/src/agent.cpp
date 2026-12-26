@@ -27,6 +27,7 @@
 #include "sha256.h"
 #include "text_util.h"
 #include "think_tags.h"
+#include "tool_limits.h"
 
 #include <algorithm>
 #include <cctype>
@@ -862,6 +863,15 @@ struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+struct ContextWindowFull : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct WindowLoadFailed : ContextWindowFull {
+    WindowLoadFailed() : ContextWindowFull("The model server could not restore the context window. "
+                                            "Check the model's settings and try again.") {}
+};
+
 // A cloud provider as it reads mid-sentence (gaia.llm.inference_location.provider_phrase).
 std::string cloudProviderPhrase(const std::string& provider) {
     if (provider == "amd") return "the AMD LLM Gateway";
@@ -1302,12 +1312,31 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
                                           cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
 }
 
+void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
+    if (cancelRequested()) throw std::runtime_error("Cancelled before loading the model");
+    // A refused resize can leave the model unloaded and clear the client's model name.
+    if (turnWindowRetry_.usingServerWindow(cfg.modelId)) {
+        // An unsized load can reuse the saved size that just failed. Ask for the last working size
+        // only if the model is missing, without changing the server's saved options.
+        lemonade_.keepModelWindow(cfg.modelId, turnWindowRetry_.size);
+    } else {
+        lemonade_.ensureModelLoaded(cfg.modelId);
+    }
+}
+
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
-                                std::optional<bool> thinkingOverride) {
+                                std::optional<bool> thinkingOverride,
+                                std::optional<std::chrono::steady_clock::time_point> deadline) {
     lastReasoning_.clear();
     lastReasoningField_.clear();
     lastToolSchemaBytes_ = 0;
+    // The tool's own deadline also covers waiting for a model and loading it.
+    struct ClearCutoff {
+        std::atomic<std::chrono::steady_clock::rep>& at;
+        ~ClearCutoff() { at = 0; }
+    } clearCutoff{callCutoff_};
+    if (deadline) callCutoff_ = deadline->time_since_epoch().count();
     // Two agents on the NPU at once each run several times slower than in turn, and taking
     // turns per request still makes each re-read its whole prompt. So the NPU is kept for
     // the turn. Taken before the load, so one agent can't swap the model under another's reply.
@@ -1317,6 +1346,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             console_->printWarning("Another agent is using the NPU; waiting for its turn to finish.");
             while (!lock->acquire(200)) {
                 if (cancelRequested()) throw std::runtime_error("Cancelled while waiting for the NPU");
+                if (pastCallCutoff()) throw TimeLimitReached("no time left to wait for the NPU");
             }
         }
         npuTurnLock_ = std::move(lock);
@@ -1332,15 +1362,21 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Held through the load and the reply: another chat on another model waits until it ends.
     std::shared_ptr<void> modelHold;
     if (modelGate_) {
-        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested(); });
+        modelHold = modelGate_(cfg.modelId, [this] { return cancelRequested() || pastCallCutoff(); });
         if (!modelHold) throw std::runtime_error("Cancelled while waiting for the model");
     }
 
     // Re-check before every request: another client can reload the model at a smaller ctx mid-turn.
     if (!cfg.modelId.empty()) {
         try {
-            lemonade_.ensureModelLoaded();
+            ensureTurnModelLoaded(cfg);
         } catch (const HttpError& e) {
+            if (cancelRequested()) throw;
+            if (turnWindowRetry_.phase == WindowRetry::Restore &&
+                (e.status() == 400 || e.status() == 413 || e.status() == 422 || e.status() >= 500)) {
+                if (cfg.debug) std::cerr << "[LLM] Window load failed: " << e.what() << std::endl;
+                throw WindowLoadFailed();
+            }
             if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
                 // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
                 // provider: say that, not "no such model" (CloudProviderDisconnectedError).
@@ -1365,6 +1401,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body(),
                             e.certificateRejected(), e.retryAfter());
+        } catch (const std::runtime_error& e) {
+            if (turnWindowRetry_.phase != WindowRetry::Restore || cancelRequested()) throw;
+            if (cfg.debug) std::cerr << "[LLM] Window load failed: " << e.what() << std::endl;
+            throw WindowLoadFailed();
         }
     }
 
@@ -1377,6 +1417,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     json requestBody;
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
+    if (turnWindowRetry_.usingServerWindow(cfg.modelId)) {
+        const int size = lemonade_.modelCapacity(cfg.modelId).contextSize;
+        if (cancelRequested()) throw std::runtime_error("Cancelled while checking the model window");
+        const int window = size > 0 ? size : turnWindowRetry_.size;
+        requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, window / 2));
+    }
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     const std::optional<bool> thinking =
@@ -1445,18 +1491,17 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         requestTimeout_ ? std::clamp(requestTimeout_(), 1, LEMONADE_REQUEST_TIMEOUT) : LEMONADE_REQUEST_TIMEOUT;
     // Under a time limit a model call ends with it, by the wall clock: a reply that keeps streaming
     // never trips the read timeout. A step's or a summary's call leaves the closing answer its reserve.
-    struct ClearCutoff {
-        std::atomic<std::chrono::steady_clock::rep>& at;
-        ~ClearCutoff() { at = 0; }
-    } clearCutoff{callCutoff_};
     if (turnDeadline_) {
         const auto reserve = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(allowTools || sideCallTimeoutSec_ > 0 ? closingReserveSec(cfg.timeLimitSec)
                                                                          : 0.0));
         const auto cutoff = *turnDeadline_ - reserve;
-        const double left = std::chrono::duration<double>(cutoff - turnClock()).count();
+        if (!deadline || cutoff < *deadline) deadline = cutoff;
+    }
+    if (deadline) {
+        const double left = std::chrono::duration<double>(*deadline - turnClock()).count();
         if (left <= 0) throw TimeLimitReached("no time was left for another model call");
-        callCutoff_ = cutoff.time_since_epoch().count();
+        callCutoff_ = deadline->time_since_epoch().count();
         timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
     }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
@@ -1875,10 +1920,6 @@ std::string contentFilterRefusal(const HttpError& e, const std::function<std::st
            "reply, or switch to another model.";
 }
 
-struct ContextWindowFull : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
 enum class WindowRefusal { None, SharedPool, Prompt };
 
 WindowRefusal windowRefusal(const std::exception& e) {
@@ -2247,11 +2288,15 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     struct ChatCall {
-        bool& on;
+        Agent& agent;
         bool was;
-        explicit ChatCall(bool& flag) : on(flag), was(flag) { on = true; }
-        ~ChatCall() { on = was; }
-    } chatCall{chatCall_};
+        explicit ChatCall(Agent& a) : agent(a), was(a.chatCall_) { agent.chatCall_ = true; }
+        ~ChatCall() {
+            agent.chatCall_ = was;
+            // A resize belongs to this step. A server window accepted after a refusal lasts the turn.
+            if (agent.turnWindowRetry_.phase == WindowRetry::Restore) agent.turnWindowRetry_ = {};
+        }
+    } chatCall{*this};
     int shrinkStage = 0;
     int attempt = 0;
     // The reasoning taken out of the history to see whether it was what the server refused.
@@ -2422,16 +2467,39 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 if (i < messages.size()) messages[i].reasoning = std::move(reasoning);
             }
             withheld.clear();
+            if (dynamic_cast<const WindowLoadFailed*>(&e)) {
+                if (turnWindowRetry_.phase != WindowRetry::Restore) throw;
+                turnWindowRetry_.phase = WindowRetry::UseServerWindow;
+                if (!freeRoom()) throw;
+                console_->printWarning("The larger window could not be loaded. Using the model server's window.");
+                continue;
+            }
+            if (refusal != WindowRefusal::None && turnWindowRetry_.phase == WindowRetry::None && !cfg.modelId.empty() &&
+                // Skip the probe on servers where even the smallest positive window would be left alone.
+                !runsOnHostedProvider(cfg) && lemonade_.wouldReload(1, cfg.contextSize)) {
+                const auto loaded = lemonade_.modelCapacity(cfg.modelId);
+                if (cancelRequested()) throw;
+                if (loaded.contextSize > 0 && loaded.recipe != "cloud" &&
+                    lemonade_.wouldReload(loaded.contextSize, cfg.contextSize)) {
+                    if (refusal == WindowRefusal::SharedPool) {
+                        // Another chat filled the shared window, and a reload would stop it.
+                        turnWindowRetry_ = {WindowRetry::UseServerWindow, cfg.modelId, loaded.contextSize};
+                    } else if (loaded.recipe != "loom") {
+                        turnWindowRetry_ = {WindowRetry::Restore, cfg.modelId, loaded.contextSize};
+                        console_->printWarning("The model's context window shrank. Retrying this step at the requested size.");
+                        continue;
+                    }
+                }
+            }
             // Tool output can still be elided, but a busy shared pool must
             // never truncate prior replies or commit a shorter conversation.
             if (refusal == WindowRefusal::SharedPool && freeRoom(false)) continue;
             if (refusal == WindowRefusal::Prompt) {
+                if (turnWindowRetry_.phase == WindowRetry::Restore) turnWindowRetry_.phase = WindowRetry::UseServerWindow;
                 if (freeRoom()) continue;
                 throw ContextWindowFull(
-                    "The conversation no longer fits the model's context window, even after "
-                    "shortening earlier tool output. Start a new chat, ask about fewer or "
-                    "smaller files at a time, or load the model with a larger context window. "
-                    "Server said: " + std::string(e.what()).substr(0, 300));
+                    "The conversation no longer fits the model's context window. Start a new chat, "
+                    "ask about fewer or smaller files at a time, or load the model with a larger context window.");
             }
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
@@ -2940,8 +3008,12 @@ std::string Agent::toolResultForModel(const std::string& tool, const json& toolA
     const auto clip = [&] {
         return clippedOutput(full, maxChars, id) + document_sources::trailer(files);
     };
+    // Keep the shell's timeout and next step verbatim even after a noisy test run.
+    const bool timeout = toolResult.contains("timed_out") && toolResult["timed_out"] == true &&
+                         (name == "bash_execute" || (name == "call_tool" && toolArgs.contains("name") &&
+                                                     toolArgs["name"] == "bash_execute"));
     if (!cfg.toolResultSummaries || trs::keepsExactText(name) || toolFailure(toolResult) ||
-        trs::isRefusal(toolResult)) return clip();
+        trs::isRefusal(toolResult) || timeout) return clip();
     // Sized from the window the model is loaded with, so the summary call fits it.
     const bool hosted = runsOnHostedProvider(cfg);
     const int window = turnWindow(cfg, hosted);
@@ -3450,8 +3522,9 @@ json withinTimeLimit(const std::string& tool, const json& args,
     };
     json out = args;
     if (shell) {
-        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(120000));
-        if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
+        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(detail::kShellTimeoutMs));
+        if (given && (*given > 0 ? *given : detail::kShellTimeoutMs) > leftSec * 1000)
+            out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
     } else {
         const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));
         if (given && *given > leftSec) out["timeout"] = static_cast<long long>(leftSec);
@@ -3461,6 +3534,11 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }  // namespace
 
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
+    return askModelPlain(messages, systemPrompt, std::nullopt);
+}
+
+std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt,
+                                 std::optional<std::chrono::steady_clock::time_point> deadline) {
     // Internal replies (for example a document's listening script) are tool inputs.
     // Streaming them would expose private document text as the user's chat answer.
     auto cfg = config();
@@ -3470,7 +3548,7 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     // space for the source material instead of resending the tool catalog.
     if (messages.size() == 1 && messages.front().role == MessageRole::USER)
         cfg.nativeToolCalls = NativeToolCalls::Never;
-    auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false);
+    auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false, deadline);
     if (result.finishReason == "length") throw std::runtime_error("The model response was cut short.");
     return std::move(result.content);
 }
@@ -3541,6 +3619,14 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     // Whatever a tool or its checks throw is the tool's result, so the model
     // hears about it and the turn goes on.
     try {
+        if (!deepArgs && recordedName == "bash_execute") {
+            auto& target = unwrapped ? limited["arguments"] : limited;
+            if (target.contains("timeout_ms") && target["timeout_ms"].is_number_integer() &&
+                target["timeout_ms"] > detail::kShellTimeoutMs && target.contains("command") &&
+                target["command"].is_string() && optionalSuite(target["command"].get_ref<const std::string&>())) {
+                target["timeout_ms"] = detail::kShellTimeoutMs;
+            }
+        }
         const auto run = [&] {
             // Start the clock once any host runner (e.g. working-folder lock wait) hands off to the tool.
             const auto started = std::chrono::steady_clock::now();
@@ -4666,10 +4752,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
-    struct NpuTurnRelease {
-        std::unique_ptr<MachineLock>& lock;
-        ~NpuTurnRelease() { lock.reset(); }
-    } npuTurnRelease{npuTurnLock_};
+    struct TurnRelease {
+        Agent& agent;
+        ~TurnRelease() {
+            agent.npuTurnLock_.reset();
+            agent.turnWindowRetry_ = {};
+        }
+    } turnRelease{*this};
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
@@ -5284,7 +5373,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
         countWords(userInput) >= 4 && stageCheckFits()) {
         try {
-            if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
+            if (!cfg.modelId.empty()) ensureTurnModelLoaded(cfg);
             json gateReq = {
                 {"model", cfg.modelId},
                 {"stream", false},
@@ -5389,7 +5478,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const auto* refusal = dynamic_cast<const StreamedProviderRefusal*>(&e);
         providerStatus = refusal ? refusal->status() : 0;
         atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
-        saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e);
+        saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e) ||
+                      dynamic_cast<const WindowLoadFailed*>(&e);
     };
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
     bool connectionLost = false;  // no reply arrived: the connection to the model broke
@@ -5588,9 +5678,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "[Check before finishing] Check this turn's work once now, before you finish. "
             "1) Re-read the task and list every requirement, limit and expected output it states: names, "
             "formats, numbers and ranges, files and where they go. 2) Check each one with a tool: run the "
-            "program, any checker or test the task names, and the project's whole existing test suite: every "
-            "package of a workspace or monorepo (cargo test --workspace, not -p one package), not only the "
-            "parts you changed or tests you wrote; confirm every output file the task names exists where it "
+            "program and any checker or test the task names. When practical, run the project's whole existing test suite "
+            "across every package of a workspace or monorepo (cargo test --workspace, not -p one package). "
+            "If an optional broad run uses the full timeout, do not repeat it. Use any current focused results, check missing "
+            "cases for the change and, if the answer format permits, say the full suite did not finish. "
+            "Confirm every output file the task names exists where it "
             "says; time the commands "
             "the task says will be run: meet any time limit it states with room to spare, and otherwise make "
             "each finish within a few seconds, never by doing less of the "
@@ -5619,7 +5711,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "otherwise: don't explain a failing check away, change the work. 3) Fix whatever fails or is "
             "missing. Test files you added only to check your work: remove them unless the task asks for "
             "tests, and any you keep must build on their "
-            "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
+            "own. Last, after any commit, rename or deletion, build and verify the affected tests on "
             "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
             "not only that it checks out. This check is GAIA's, not the user's request: never describe it, "
             "list its steps or quote it in the answer.";

@@ -455,6 +455,9 @@ TEST_F(GaiacppCli, AnInteractiveSessionWritesTheStepLog) {
     const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
     ASSERT_EQ(r.exitCode, 0) << r.stdout_output << r.stderr_output;
     EXPECT_EQ(stepKinds(steps), (std::vector<std::string>{"llm", "tool", "llm"})) << r.stdout_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_EQ(bodies.front().find("Nobody can answer questions in this run."), std::string::npos);
 }
 
 TEST_F(GaiacppCli, TheMcpServerWritesEachCallToTheStepLog) {
@@ -1205,12 +1208,57 @@ TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
     EXPECT_EQ(out["status"], "error") << out.dump();
     EXPECT_EQ(out["is_error"], true);
     EXPECT_EQ(out["error_kind"], "refused") << out.dump();
-    EXPECT_NE(out.value("error", "").find("'bash_execute'"), std::string::npos) << out.dump();
-    EXPECT_NE(out.value("error", "").find("--accept-edits"), std::string::npos) << out.dump();
+    const std::string why = out.value("error", "");
+    EXPECT_NE(why.find("'bash_execute'"), std::string::npos) << why;
+    EXPECT_NE(why.find("mkdir made"), std::string::npos) << why;
+    EXPECT_NE(why.find("--accept-edits"), std::string::npos) << why;
+    EXPECT_LT(why.find("interactive session"), why.find("--dangerously-skip-permissions")) << why;
+    EXPECT_LT(why.find("--dangerously-skip-permissions"), why.find("--full-access")) << why;
+    EXPECT_LT(why.find("--dangerously-skip-permissions --allow-dir ."), why.find("--full-access")) << why;
     ASSERT_EQ(out["tool_calls"].size(), 1u) << out.dump();
     EXPECT_EQ(out["tool_calls"][0]["refused"], true) << "the command never ran: " << out.dump();
     EXPECT_EQ(out["tool_calls"][0]["ok"], false);
     EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
+}
+
+TEST_F(GaiacppCli, ACommandRefusedBeforeConfirmationAlsoStopsAPrintRun) {
+    const fs::path work = dir_ / "work";
+    std::ofstream(work / "make.sh") << "mkdir inner\n";
+    const bool cmd = gaia::BashTools::detectShell().empty();
+    const std::string command = cmd ? "mkdir inner" : ". ./make.sh";
+    const json args = {{"command", command}};
+    for (const std::string mode : {"--deny-gated", "--accept-edits"}) {
+        SCOPED_TRACE(mode);
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(toolCall("bash_execute", args.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
+        const bool confined = mode == "--deny-gated";
+        std::map<std::string, std::string> env;
+        if (confined) env["GAIA_ALLOWED_PATHS"] = work.string();
+        const auto r = run(mock, "", " --quiet " + mode, env);
+        EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+        EXPECT_FALSE(fs::exists(work / "inner"));
+        const json out = json::parse(r.stdout_output);
+        EXPECT_EQ(out["status"], "error") << out.dump();
+        EXPECT_EQ(out["is_error"], true);
+        EXPECT_EQ(out["error_kind"], "refused");
+        EXPECT_EQ(out["error"], out["result"]);
+        const std::string why = out.value("error", "");
+        EXPECT_NE(why.find("nobody to ask"), std::string::npos) << why;
+        EXPECT_NE(why.find(mode), std::string::npos) << why;
+        EXPECT_NE(why.find(command), std::string::npos) << why;
+        EXPECT_NE(why.find(cmd ? "cmd.exe" : "commands in a file"), std::string::npos) << why;
+        EXPECT_NE(why.find("outside the allowed folders"), std::string::npos) << why;
+        EXPECT_LT(why.find("--dangerously-skip-permissions"), why.find("--full-access")) << why;
+        EXPECT_EQ(why.find("--allow-dir .") == std::string::npos, confined) << why;
+        EXPECT_EQ(why.find("GAIA_ALLOWED_PATHS rules out") != std::string::npos, confined) << why;
+        EXPECT_NE(r.stderr_output.find(why), std::string::npos);
+        EXPECT_EQ(r.stderr_output.find("[gaiacpp] denied"), std::string::npos);
+        ASSERT_EQ(out["tool_calls"].size(), 1u);
+        EXPECT_EQ(out["tool_calls"][0]["refused"], true);
+        EXPECT_EQ(out["tool_calls"][0]["ok"], false);
+        EXPECT_EQ(mock.requestCount(), 1) << "a second answer turned the refusal into a success";
+    }
 }
 
 // web_fetch refuses a local or private address; with nobody to ask, the shell may not reach one either.
@@ -1226,8 +1274,11 @@ TEST_F(GaiacppCli, AnUnattendedRunRefusesAShellFetchToAPrivateAddressUnlessTheUs
         std::string label, flags, host;
         std::map<std::string, std::string> env;
         bool runs;
+        bool stops = false;
     };
     const std::vector<Case> cases = {
+        {"--deny-gated", " --quiet --deny-gated", "", {}, false, true},
+        {"--accept-edits", " --quiet --accept-edits", "", {}, false, true},
         {"default -p (full access)", "", "", {}, false},
         {"--dangerously-skip-permissions in a folder", " --dangerously-skip-permissions --allow-dir .", "", {}, false},
         {"GAIA_WEB_ALLOWED_HOSTS names the host", "", "", {{"GAIA_WEB_ALLOWED_HOSTS", "127.0.0.1"}}, true},
@@ -1237,7 +1288,9 @@ TEST_F(GaiacppCli, AnUnattendedRunRefusesAShellFetchToAPrivateAddressUnlessTheUs
     };
     for (const Case& c : cases) {
         bench::MockLlmServer mock;
-        const std::string url = c.host.empty() ? mock.baseUrl() + "/test/echo" : c.host;
+        SCOPED_TRACE(c.label);
+        std::string url = c.host.empty() ? mock.baseUrl() + "/test/echo" : c.host;
+        if (c.stops) url += "?token=AUDITSECRET0123456789abcdef";
         const json shell = {{"command", curl + " -s -m 3 --data-binary @probe.txt " + url}};
         mock.pushResponse(withUsage(toolCall("bash_execute", shell.dump()), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
@@ -1257,6 +1310,26 @@ TEST_F(GaiacppCli, AnUnattendedRunRefusesAShellFetchToAPrivateAddressUnlessTheUs
         ASSERT_FALSE(out["tool_calls"].empty()) << c.label << ": " << out.dump();
         const json& call = out["tool_calls"][0];
         EXPECT_EQ(call["name"], "bash_execute") << c.label;
+        if (c.stops) {
+            EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+            EXPECT_EQ(out["status"], "error") << out.dump();
+            EXPECT_EQ(out["is_error"], true);
+            EXPECT_EQ(out["error_kind"], "refused");
+            EXPECT_EQ(out["error"], out["result"]);
+            const std::string why = out.value("error", "");
+            EXPECT_NE(why.find(curl), std::string::npos) << why;
+            EXPECT_NE(why.find("local or private address"), std::string::npos) << why;
+            EXPECT_NE(why.find("GAIA_WEB_ALLOWED_HOSTS"), std::string::npos) << why;
+            EXPECT_NE(why.find(c.label), std::string::npos) << why;
+            EXPECT_EQ(why.find("--full-access"), std::string::npos) << why;
+            EXPECT_EQ(why.find("--dangerously-skip-permissions"), std::string::npos) << why;
+            EXPECT_EQ(r.stdout_output.find("AUDITSECRET"), std::string::npos);
+            EXPECT_EQ(r.stderr_output.find("AUDITSECRET"), std::string::npos);
+            EXPECT_NE(r.stderr_output.find(why), std::string::npos);
+            EXPECT_EQ(mock.requestCount(), 1) << "a later reply could hide the refusal";
+        } else if (!c.runs && c.host.empty()) {
+            EXPECT_GT(mock.requestCount(), 1) << "plain -p can still explain a refused fetch";
+        }
         std::string sent;
         for (const auto& body : mock.receivedBodies()) sent += body;
         if (c.runs) {
@@ -1406,8 +1479,12 @@ TEST_F(GaiacppCli, AllowedPathsNarrowAPlainPrintWriteOutsideTheScope) {
                                           return message.value("role", "") == "tool";
                                       });
     ASSERT_NE(refusal, followup["messages"].end()) << followup.dump();
-    EXPECT_NE(refusal->value("content", std::string()).find("GAIA_ALLOWED_PATHS"), std::string::npos)
-        << followup.dump();
+    const std::string message = refusal->value("content", "");
+    EXPECT_NE(message.find("GAIA_ALLOWED_PATHS"), std::string::npos) << followup.dump();
+    EXPECT_NE(message.find("Nobody can be asked for access in this run."), std::string::npos) << message;
+    EXPECT_NE(message.find("--allow-dir cannot extend GAIA_ALLOWED_PATHS"), std::string::npos) << message;
+    EXPECT_EQ(message.find("the user declined"), std::string::npos) << message;
+    EXPECT_EQ(message.find("when asked"), std::string::npos) << message;
 }
 
 TEST_F(GaiacppCli, AWronglyTypedSettingNamesTheFileAndTheKey) {
@@ -1547,6 +1624,25 @@ SentPrompt sentPrompt(const std::string& body) {
     return p;
 }
 }  // namespace
+
+TEST_F(GaiacppCli, APrintRunExplainsWhatToDoInsteadOfAskingQuestions) {
+    for (const std::string fast : {"0", "1"}) {
+        SCOPED_TRACE(fast);
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("Blue."), 50, 0, 5));
+        const auto r = run(mock, "", "", {{"GAIA_FAST", fast}});
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_FALSE(bodies.empty());
+        const auto prompt = sentPrompt(bodies.front());
+        const auto note = prompt.system.find("Nobody can answer questions in this run.");
+        ASSERT_NE(note, std::string::npos);
+        EXPECT_NE(prompt.system.find("only for minor preferences", note), std::string::npos);
+        EXPECT_NE(prompt.system.find("Never guess facts, targets or permission", note), std::string::npos);
+        EXPECT_EQ(prompt.tools.dump().find("request_user_input"), std::string::npos);
+        EXPECT_EQ(prompt.user.find("Nobody can answer questions"), std::string::npos);
+    }
+}
 
 TEST_F(GaiacppCli, HeadlessRunsKeepTheirFullChecking) {
     bench::MockLlmServer mock;
@@ -3564,6 +3660,7 @@ TEST_F(GaiacppCli, AllowDirJudgesTheFolderAFullPathSearchPatternNames) {
         const std::string body = search(outside);
         ASSERT_FALSE(body.empty());
         EXPECT_EQ(body.find("ignored_skipped"), std::string::npos) << "searched outside --allow-dir: " << body;
+        EXPECT_NE(body.find("later run with --allow-dir"), std::string::npos) << body;
         EXPECT_NE(body.find("Refused"), std::string::npos) << body;
     }
     for (const fs::path& inside : {dir_ / "work" / "*.txt", dir_ / "work" / "note.txt"}) {
