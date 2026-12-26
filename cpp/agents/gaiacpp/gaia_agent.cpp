@@ -11205,7 +11205,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
     const AgentConfig initialCfg = config();
     if (!initialCfg.modelId.empty() && !isCancelled()) {
         try {
-            lemonade().ensureModelLoaded();
+            ensureTurnModelLoaded(initialCfg);
         } catch (const std::exception& e) {
             return {
                 {"status", "error"},
@@ -11231,7 +11231,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 throw;
             }
             if (!cfg.modelId.empty()) {
-                lemonade().ensureModelLoaded();
+                ensureTurnModelLoaded(cfg);
             }
             return lemonade().chatCompletions(req, timeoutSec);
         }

@@ -552,6 +552,11 @@ and how much the new size holds:
   needs the room, so the panel says so and **Switch anyway** changes the size
   without hiding any.
 
+If a local model's window shrinks during a request on a server GAIA manages,
+the default agent tries once to restore the size and retry the same step.
+Completed tools don't run again. If the request still won't fit, GAIA tries
+to shorten earlier results to make room.
+
 A cloud model's window is its provider's, so the section shows no size to pick.
 
 </Accordion>

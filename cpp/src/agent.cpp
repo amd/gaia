@@ -862,6 +862,15 @@ struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+struct ContextWindowFull : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+struct WindowLoadFailed : ContextWindowFull {
+    WindowLoadFailed() : ContextWindowFull("The model server could not restore the context window. "
+                                            "Check the model's settings and try again.") {}
+};
+
 // A cloud provider as it reads mid-sentence (gaia.llm.inference_location.provider_phrase).
 std::string cloudProviderPhrase(const std::string& provider) {
     if (provider == "amd") return "the AMD LLM Gateway";
@@ -1302,6 +1311,18 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
                                           cfg.modelId, ContextCount::Provider, lastToolSchemaBytes_));
 }
 
+void Agent::ensureTurnModelLoaded(const AgentConfig& cfg) {
+    if (cancelRequested()) throw std::runtime_error("Cancelled before loading the model");
+    // A refused resize can leave the model unloaded and clear the client's model name.
+    if (turnWindowRetry_.usingServerWindow(cfg.modelId)) {
+        // An unsized load can reuse the saved size that just failed. Ask for the last working size
+        // only if the model is missing, without changing the server's saved options.
+        lemonade_.keepModelWindow(cfg.modelId, turnWindowRetry_.size);
+    } else {
+        lemonade_.ensureModelLoaded(cfg.modelId);
+    }
+}
+
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
                                 std::optional<bool> thinkingOverride) {
@@ -1339,8 +1360,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // Re-check before every request: another client can reload the model at a smaller ctx mid-turn.
     if (!cfg.modelId.empty()) {
         try {
-            lemonade_.ensureModelLoaded();
+            ensureTurnModelLoaded(cfg);
         } catch (const HttpError& e) {
+            if (cancelRequested()) throw;
+            if (turnWindowRetry_.phase == WindowRetry::Restore &&
+                (e.status() == 400 || e.status() == 413 || e.status() == 422 || e.status() >= 500)) {
+                if (cfg.debug) std::cerr << "[LLM] Window load failed: " << e.what() << std::endl;
+                throw WindowLoadFailed();
+            }
             if (e.status() == 404 && e.body().find("\"model_not_found\"") != std::string::npos) {
                 // A restarted Lemonade forgets cloud keys, so a cloud model vanishes with its
                 // provider: say that, not "no such model" (CloudProviderDisconnectedError).
@@ -1365,6 +1392,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             }
             throw HttpError("Could not load model " + cfg.modelId + ": " + e.what(), e.url(), e.status(), e.body(),
                             e.certificateRejected(), e.retryAfter());
+        } catch (const std::runtime_error& e) {
+            if (turnWindowRetry_.phase != WindowRetry::Restore || cancelRequested()) throw;
+            if (cfg.debug) std::cerr << "[LLM] Window load failed: " << e.what() << std::endl;
+            throw WindowLoadFailed();
         }
     }
 
@@ -1377,6 +1408,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     json requestBody;
     requestBody["model"] = cfg.modelId;
     requestBody["max_tokens"] = cfg.replyTokenLimit();
+    if (turnWindowRetry_.usingServerWindow(cfg.modelId)) {
+        const int size = lemonade_.modelCapacity(cfg.modelId).contextSize;
+        if (cancelRequested()) throw std::runtime_error("Cancelled while checking the model window");
+        const int window = size > 0 ? size : turnWindowRetry_.size;
+        requestBody["max_tokens"] = std::min(cfg.replyTokenLimit(), std::max(1, window / 2));
+    }
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
     const std::optional<bool> thinking =
@@ -1875,10 +1912,6 @@ std::string contentFilterRefusal(const HttpError& e, const std::function<std::st
            "reply, or switch to another model.";
 }
 
-struct ContextWindowFull : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
 enum class WindowRefusal { None, SharedPool, Prompt };
 
 WindowRefusal windowRefusal(const std::exception& e) {
@@ -2247,11 +2280,15 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          bool allowTools, std::optional<bool> thinkingOverride) {
     (void)resolveApiKey(cfg);  // throws the actionable message when the key's variable is unset
     struct ChatCall {
-        bool& on;
+        Agent& agent;
         bool was;
-        explicit ChatCall(bool& flag) : on(flag), was(flag) { on = true; }
-        ~ChatCall() { on = was; }
-    } chatCall{chatCall_};
+        explicit ChatCall(Agent& a) : agent(a), was(a.chatCall_) { agent.chatCall_ = true; }
+        ~ChatCall() {
+            agent.chatCall_ = was;
+            // A resize belongs to this step. A server window accepted after a refusal lasts the turn.
+            if (agent.turnWindowRetry_.phase == WindowRetry::Restore) agent.turnWindowRetry_ = {};
+        }
+    } chatCall{*this};
     int shrinkStage = 0;
     int attempt = 0;
     // The reasoning taken out of the history to see whether it was what the server refused.
@@ -2422,16 +2459,39 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 if (i < messages.size()) messages[i].reasoning = std::move(reasoning);
             }
             withheld.clear();
+            if (dynamic_cast<const WindowLoadFailed*>(&e)) {
+                if (turnWindowRetry_.phase != WindowRetry::Restore) throw;
+                turnWindowRetry_.phase = WindowRetry::UseServerWindow;
+                if (!freeRoom()) throw;
+                console_->printWarning("The larger window could not be loaded. Using the model server's window.");
+                continue;
+            }
+            if (refusal != WindowRefusal::None && turnWindowRetry_.phase == WindowRetry::None && !cfg.modelId.empty() &&
+                // Skip the probe on servers where even the smallest positive window would be left alone.
+                !runsOnHostedProvider(cfg) && lemonade_.wouldReload(1, cfg.contextSize)) {
+                const auto loaded = lemonade_.modelCapacity(cfg.modelId);
+                if (cancelRequested()) throw;
+                if (loaded.contextSize > 0 && loaded.recipe != "cloud" &&
+                    lemonade_.wouldReload(loaded.contextSize, cfg.contextSize)) {
+                    if (refusal == WindowRefusal::SharedPool) {
+                        // Another chat filled the shared window, and a reload would stop it.
+                        turnWindowRetry_ = {WindowRetry::UseServerWindow, cfg.modelId, loaded.contextSize};
+                    } else if (loaded.recipe != "loom") {
+                        turnWindowRetry_ = {WindowRetry::Restore, cfg.modelId, loaded.contextSize};
+                        console_->printWarning("The model's context window shrank. Retrying this step at the requested size.");
+                        continue;
+                    }
+                }
+            }
             // Tool output can still be elided, but a busy shared pool must
             // never truncate prior replies or commit a shorter conversation.
             if (refusal == WindowRefusal::SharedPool && freeRoom(false)) continue;
             if (refusal == WindowRefusal::Prompt) {
+                if (turnWindowRetry_.phase == WindowRetry::Restore) turnWindowRetry_.phase = WindowRetry::UseServerWindow;
                 if (freeRoom()) continue;
                 throw ContextWindowFull(
-                    "The conversation no longer fits the model's context window, even after "
-                    "shortening earlier tool output. Start a new chat, ask about fewer or "
-                    "smaller files at a time, or load the model with a larger context window. "
-                    "Server said: " + std::string(e.what()).substr(0, 300));
+                    "The conversation no longer fits the model's context window. Start a new chat, "
+                    "ask about fewer or smaller files at a time, or load the model with a larger context window.");
             }
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
@@ -4666,10 +4726,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
-    struct NpuTurnRelease {
-        std::unique_ptr<MachineLock>& lock;
-        ~NpuTurnRelease() { lock.reset(); }
-    } npuTurnRelease{npuTurnLock_};
+    struct TurnRelease {
+        Agent& agent;
+        ~TurnRelease() {
+            agent.npuTurnLock_.reset();
+            agent.turnWindowRetry_ = {};
+        }
+    } turnRelease{*this};
     // A cancel ends a shell command a tool is running, not only the next step.
     CommandCancelScope stopCommands([this] { return cancelRequested(); });
     turnToolCalls_.clear();
@@ -5284,7 +5347,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
         countWords(userInput) >= 4 && stageCheckFits()) {
         try {
-            if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
+            if (!cfg.modelId.empty()) ensureTurnModelLoaded(cfg);
             json gateReq = {
                 {"model", cfg.modelId},
                 {"stream", false},
@@ -5389,7 +5452,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const auto* refusal = dynamic_cast<const StreamedProviderRefusal*>(&e);
         providerStatus = refusal ? refusal->status() : 0;
         atReplyLimit = dynamic_cast<const ReplyLimitReached*>(&e) != nullptr;
-        saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e);
+        saidPlainly = dynamic_cast<const ModelNotListed*>(&e) || dynamic_cast<const ProviderRefusal*>(&e) ||
+                      dynamic_cast<const WindowLoadFailed*>(&e);
     };
     std::string droppedBy;  // providerDropCause of that failure, "" for any other
     bool connectionLost = false;  // no reply arrived: the connection to the model broke
