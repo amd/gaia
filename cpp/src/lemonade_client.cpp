@@ -192,6 +192,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     const std::string cleaned = collapseWhitespace(raw->get<std::string>());
     if (cleaned.empty()) return {};
 
+    static const std::string kOneSlotCompactArgs =
+        "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 -ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
     static const std::set<std::string> kGaiaSavedChatArgs = {
         LEMONADE_CHAT_LLAMACPP_ARGS,
         LEMONADE_COMPACT_LLAMACPP_ARGS,
@@ -202,6 +204,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
             "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16"),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
+        kOneSlotCompactArgs,
+        withGpuTokenEmbd(kOneSlotCompactArgs),
         "--parallel 1",
     };
     if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};

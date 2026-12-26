@@ -4,6 +4,19 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Follow-ups on Loom no longer re-read the whole chat.** `gaiacpp` now sends
+  each reply's reasoning back with it on a Loom model, on later turns too, since
+  Loom reuses a chat only when the next request continues it exactly. The
+  reasoning stays in memory and is not in `model_messages`.
+- **Side requests no longer push the chat out of memory in Light and Balanced.**
+  With `--no-full-model-server`, `gaiacpp` now loads llama.cpp with a second,
+  small slot for titles, summaries and permission checks. Before, each one made
+  the next message re-read the whole chat.
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
@@ -59,10 +72,6 @@ Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
   turn with `failure: "reply_cut"` and a sentence such as "Fireworks AI closed
   the connection before it finished. Try again." in place of a raw CURL error or
   advice about the local model server.
-- **Follow-ups on Loom no longer re-read the whole chat.** `gaiacpp` now sends
-  each reply's reasoning back with it on a Loom model, on later turns too, since
-  Loom reuses a chat only when the next request continues it exactly. The
-  reasoning stays in memory and is not in `model_messages`.
 - **The context meter works with online models on `gaiacpp`.** It now sends
   `context_usage` and `final.context` after each call to one, from the provider's
   own token count, with the new `measured.source: "provider"`.

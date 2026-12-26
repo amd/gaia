@@ -186,6 +186,10 @@ def test_the_user_prefix_matches_either_way_round(client):
             "llamacpp_args": "--parallel 2 --kv-unified --cache-ram 0 "
             "--slot-prompt-similarity 0.5"
         },
+        {  # what GAIA saved before the compact server had a side slot
+            "llamacpp_args": "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+            "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0"
+        },
         {  # what GAIA saved before the checkpoint limit
             "llamacpp_args": "--parallel 3 --kv-unified --cache-ram 0 "
             "--slot-prompt-similarity 0.5"

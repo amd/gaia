@@ -36,12 +36,13 @@ inline constexpr const char* LEMONADE_CHAT_LLAMACPP_ARGS =
     "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
     "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0";
 inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
-    "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+    "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+    "--ctx-checkpoints 2 "
     "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
 inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
     "--override-tensor token_embd=Vulkan0";
 
-/// Load chat models on the compact model server (one slot) for the rest of the
+/// Load chat models on the compact model server for the rest of the
 /// process, whatever the GAIA config says. gaiacpp --no-full-model-server does so.
 GAIA_API void setFullModelServerOff(bool off);
 

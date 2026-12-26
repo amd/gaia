@@ -7,7 +7,8 @@ gaiacpp, against a fake model server that remembers prompts the way each engine
 does. Everything GAIA sends around a message (the chat title, the check for a
 multi-stage task) reaches that server too, so a request that pushes the chat out
 of its memory, or a history the engine can't continue from, shows up as the next
-message reading the whole chat again.
+message reading the whole chat again. The same goes for Auto mode's check of an
+action, which comes between two model calls of one turn.
 """
 
 from __future__ import annotations
@@ -17,7 +18,12 @@ from typing import Any, Dict, List
 
 import pytest
 
-from tests.integration.harness_contract.surfaces import ask_ui, ui_session
+from gaia.ui.auto_mode import _FIRST_PASS, _RULES
+from tests.integration.harness_contract.surfaces import (
+    ask_ui,
+    shell_call,
+    ui_session,
+)
 from tests.integration.harness_contract.world import (
     _TITLE_PROMPT,
     EMBEDDER,
@@ -32,12 +38,13 @@ from tests.integration.test_harness_surface_contract import (
 
 pytestmark = pytest.mark.integration
 
-#: Model, and the llama.cpp slots its server has (0: another engine).
+#: Model, the llama.cpp slots its server has (0: as GAIA loads it), and GAIA's mode.
 ENGINES = {
-    "loom": ("Qwen4-35B-A3B-Loom", 0),
-    "npu": ("gemma4-it-e4b-FLM", 0),
-    "one-slot": ("Qwen3.5-4B-GGUF", 1),
-    "two-slots": ("Qwen3.5-4B-GGUF", 2),
+    "loom": ("Qwen4-35B-A3B-Loom", 0, "full"),
+    "npu": ("gemma4-it-e4b-FLM", 0, "full"),
+    "one-slot": ("Qwen3.5-4B-GGUF", 1, "full"),  # the user's own --parallel 1
+    "compact": ("Qwen3.5-4B-GGUF", 0, "balanced"),
+    "full": ("Qwen3.5-4B-GGUF", 0, "full"),
 }
 MESSAGES = [f"Reply with only the word {w}" for w in ("walrus", "otter", "lynx")]
 TITLE = "One Word Replies"
@@ -70,7 +77,7 @@ def world(request, tmp_path_factory):
             "no gaiacpp to test: build it (cmake --build cpp/build --target gaiacpp) "
             "or set GAIA_TEST_GAIACPP to one."
         )
-    model, slots = ENGINES[request.param]
+    model, slots, mode = ENGINES[request.param]
     made = World(
         _world_base(tmp_path_factory) / f"follow-up-{request.param}",
         src=SRC,
@@ -78,7 +85,12 @@ def world(request, tmp_path_factory):
     )
     made.harness = "gaiacpp"
     try:
-        made.configure(default_model=model, last_model=model, flagship_agent="gaiacpp")
+        made.configure(
+            default_model=model,
+            last_model=model,
+            flagship_agent="gaiacpp",
+            harness_mode=mode,
+        )
         made.mark_agent_installed()
         made.start_model_server(
             models=[model, EMBEDDER],
@@ -133,6 +145,46 @@ def test_a_follow_up_reads_only_the_new_text(world, title, request):
     named = world.api("GET", f"/api/sessions/{session}").json()["title"]
     if engine == "one-slot":
         assert titles == [0, 0, 0], "a title request would evict the chat"
-    elif title or engine != "two-slots":
+    elif title or engine not in ("compact", "full"):
         assert titles == [1, 0, 0], "one title request is enough"
     assert named == (title if title and engine != "one-slot" else MESSAGES[0])
+
+
+@pytest.mark.parametrize("world", ["loom", "compact", "full"], indirect=True)
+def test_a_permission_check_leaves_the_chat_in_memory(world):
+    """Auto mode asks the chat's own model about an action, mid-turn."""
+    asks = "Set up the three shelf files"
+    world.play(
+        [
+            {"when": _FIRST_PASS, "then": "ALLOW"},
+            {"when": _TITLE_PROMPT, "then": TITLE},
+            {
+                "when": asks,
+                "reasoning": "Three commands, then the answer.",
+                "tool_calls": [
+                    shell_call("gaiacpp", f"touch shelf{n}.txt") for n in range(3)
+                ],
+                "then": "walrus",
+            },
+        ]
+    )
+    session = world.api(
+        "POST", "/api/sessions", json={"folders": [str(world.work)]}
+    ).json()["id"]
+    mode = world.api("PUT", f"/api/chat/permissions/{session}", json={"mode": "auto"})
+    assert mode.status_code == 200, mode.text
+    _quiet(world)
+    since = len(world.requests())
+    for _ in range(2):
+        turn = ask_ui(world, asks, session=session)
+        assert turn.prompts == [], turn.prompts
+        _quiet(world)
+
+    asked = [r for r in world.requests()[since:] if "words_read" in r]
+    story = [(r["opening"][:30], r["words"], r["words_read"]) for r in asked]
+    checks = [r for r in asked if r["opening"].startswith(_RULES[:30])]
+    assert len(checks) >= 3, f"no action was checked, so this shows nothing: {story}"
+    chat = [r for r in asked if r["tools"]]
+    assert len(chat) == 3, story  # the calls, the answer, the next message
+    assert min(r["words"] for r in chat) > 10 * NEW_WORDS, story
+    assert max(r["words_read"] for r in chat[1:]) < NEW_WORDS, story

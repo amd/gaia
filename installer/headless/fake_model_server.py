@@ -86,7 +86,9 @@ labelled vision accepts an image. Environment:
                                    ``usage`` how many words of each chat request
                                    were cached and how many had to be read
     FAKE_LEMONADE_SLOTS           how many llama.cpp slots /health reports, and the
-                                   prompt cache keeps (default: none reported)
+                                   prompt cache keeps (default: with the prompt
+                                   cache on, the --parallel the model was loaded
+                                   with; else none reported)
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -597,7 +599,11 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     ]
     delay = float(rule.get("delay") or 0)
     if rule.get("tool_calls") and not results:
-        return {"tool_calls": rule["tool_calls"], "delay": delay}
+        return {
+            "tool_calls": rule["tool_calls"],
+            "delay": delay,
+            "reasoning": rule.get("reasoning", ""),
+        }
     answer = rule.get("then", ANSWER)
     if rule.get("echo_results"):
         # Plain words: an agent reads braces in an answer as a tool call.
@@ -720,8 +726,27 @@ class PromptCache:
 _prompt_caches: Dict[str, PromptCache] = {}
 
 
-def _slots() -> int:
-    return int(os.environ.get("FAKE_LEMONADE_SLOTS") or 0)
+#: The llama.cpp flags each model was last loaded with, prompt cache on.
+_loaded_args: Dict[str, str] = {}
+
+
+def _slot_args(model: str) -> str:
+    """The llama.cpp flags /health reports for *model*; "" for none."""
+    named = int(os.environ.get("FAKE_LEMONADE_SLOTS") or 0)
+    return f"--parallel {named}" if named else _loaded_args.get(_listed_id(model), "")
+
+
+def _slots(model: str) -> int:
+    found = re.search(r"--parallel (\d+)", _slot_args(model))
+    return int(found.group(1)) if found else 0
+
+
+def _loaded_with(model: str, args: str) -> None:
+    """A load starts the engine again: new flags, and nothing remembered."""
+    if os.environ.get("FAKE_LEMONADE_PROMPT_CACHE") == "1":
+        with _lock:
+            _loaded_args[_listed_id(model)] = args
+            _prompt_caches.pop(_listed_id(model), None)
 
 
 def _read_prompt(
@@ -732,7 +757,7 @@ def _read_prompt(
         return None
     with _lock:
         cache = _prompt_caches.setdefault(
-            _listed_id(model), PromptCache(_recipe(model), _slots())
+            _listed_id(model), PromptCache(_recipe(model), _slots(model))
         )
         return cache.read(body, reply)
 
@@ -908,8 +933,8 @@ class Handler(BaseHTTPRequestHandler):
                         "recipe_options": {
                             "ctx_size": _loaded[m],
                             **(
-                                {"llamacpp_args": f"--parallel {_slots()}"}
-                                if _slots() and _recipe(m) == "llamacpp"
+                                {"llamacpp_args": _slot_args(m)}
+                                if _slot_args(m) and _recipe(m) == "llamacpp"
                                 else {}
                             ),
                         },
@@ -1012,6 +1037,8 @@ class Handler(BaseHTTPRequestHandler):
                 200, {"status": "error", "message": f"Failed to load model {model}"}
             )
             return
+        if path == "/load":
+            _loaded_with(model, str(body.get("llamacpp_args") or ""))
         if path in ("/load", "/pull"):
             _remember(_catalog_id(model), body.get("ctx_size"))
             self._json(200, {"status": "success", "message": f"{path[1:]}ed {model}"})
@@ -1217,7 +1244,7 @@ class Handler(BaseHTTPRequestHandler):
                 prompt_tokens_details={"cached_tokens": cached},
             )
         if calls:
-            self._call_tools(body, model, calls, created, usage)
+            self._call_tools(body, model, calls, created, usage, thought)
             return
         if not body.get("stream"):
             self._json(
@@ -1304,6 +1331,7 @@ class Handler(BaseHTTPRequestHandler):
         calls: List[Dict[str, Any]],
         created: int,
         usage: Dict[str, int],
+        thought: Dict[str, str],
     ) -> None:
         """Reply with tool calls instead of text, in OpenAI's wire format."""
         streamed = bool(body.get("stream"))
@@ -1311,6 +1339,7 @@ class Handler(BaseHTTPRequestHandler):
             "role": "assistant",
             "content": None,
             "tool_calls": _tool_calls(calls, streamed),
+            **thought,
         }
         if not streamed:
             self._json(

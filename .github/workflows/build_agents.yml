@@ -39,6 +39,8 @@ on:
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
       - 'src/gaia/ui/_chat_helpers.py'
+      # ...and Auto mode's check prompt from here.
+      - 'src/gaia/ui/auto_mode.py'
       # The host restores the undo record gaiacpp writes.
       - 'src/gaia/agents/base/file_snapshots.py'
       - 'src/gaia/ui/routers/changes.py'
@@ -62,6 +64,8 @@ on:
       - 'tests/fixtures/gaia/mcp_stub/**'
       # The suite reads the Agent UI's title prompt from here.
       - 'src/gaia/ui/_chat_helpers.py'
+      # ...and Auto mode's check prompt from here.
+      - 'src/gaia/ui/auto_mode.py'
       # The host restores the undo record gaiacpp writes.
       - 'src/gaia/agents/base/file_snapshots.py'
       - 'src/gaia/ui/routers/changes.py'
