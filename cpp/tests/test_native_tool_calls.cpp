@@ -472,7 +472,7 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
 
 TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
     bench::MockLlmServer mock;
-    for (int i = 0; i < 8; ++i) mock.pushResponse(kPlainAnswer);
+    for (int i = 0; i < 10; ++i) mock.pushResponse(kPlainAnswer);
     ToolAgent agent(makeCfg(mock.baseUrl(), "user.Some-Hybrid-3B-GGUF"));
     agent.initForTest();
     const auto run = [&](const std::string& model, const std::string& thinking, const std::string& effort) {
@@ -493,6 +493,11 @@ TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
     EXPECT_EQ(run("user.Some-Hybrid-3B-GGUF", "on", "high").value("reasoning_effort", ""), "high");
     // This model thinks on a turn's first reply by default; the setting wins over that too.
     EXPECT_EQ(run("Qwen3.5-2B-GGUF", "off", "")["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    for (const char* effort : {"off", "none"}) {
+        const json first = run("Qwen3.5-2B-GGUF", "auto", effort);
+        EXPECT_EQ(first["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+        EXPECT_EQ(first.value("reasoning_effort", ""), effort);
+    }
 
     // A provider can refuse a field it doesn't know, so a hosted model keeps only its effort.
     for (const char* model : {"fireworks.some-model", "accounts/fireworks/models/example"}) {

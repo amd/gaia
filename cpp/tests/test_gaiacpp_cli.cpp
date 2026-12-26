@@ -3435,7 +3435,8 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
     std::mutex mu;
     std::vector<std::string> seen, keys, efforts;
     std::deque<std::string> replies = {withUsage(toolCall("file_read", json{{"path", "note.txt"}}.dump()), 100, 0, 5),
-                                       withUsage(finalAnswer("it says hello"), 100, 0, 5)};
+                                       withUsage(finalAnswer("it says hello"), 100, 0, 5),
+                                       withUsage(finalAnswer("blue"), 100, 0, 5)};
     // Every method on every path is logged, so a request to anything but chat completions shows.
     const auto handle = [&](const httplib::Request& req, httplib::Response& res) {
         std::lock_guard<std::mutex> lk(mu);
@@ -3466,21 +3467,27 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
     std::map<std::string, std::string> env = isolated();
     env["BENCH_KEY"] = "sk-test";
-    const std::string cmd = bin + " -p \"what does note.txt say\" -m some-org/some-model"
-                                  " --base-url http://127.0.0.1:" + std::to_string(port) + "/v1"
+    const std::string args = " --base-url http://127.0.0.1:" + std::to_string(port) + "/v1"
                                   " --api-key-env BENCH_KEY --effort high --ctx-size 131072 --max-tokens 8192"
                                   " --native-tools always --output-format json --max-steps 0 --no-final-check"
                                   " --yolo --bare";
-    const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    const auto run = [&](const std::string& task) {
+        return gaia::ProcessRunner::run(bin + " -p " + task + args, 60000, (dir_ / "work").string(), env);
+    };
+    const auto r = run("\"what does note.txt say\" -m some-org/some-model");
+    // A listed model also knows a thinking switch. Auto must not look it up on a plain endpoint.
+    const auto listed = run("\"what color is the sky\" -m Qwen4-35B-A3B-GGUF");
     server.stop();
     listener.join();
 
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output << r.stdout_output;
     EXPECT_EQ(json::parse(r.stdout_output)["status"], "success") << r.stdout_output;
+    ASSERT_EQ(listed.exitCode, 0) << listed.stderr_output << listed.stdout_output;
+    EXPECT_EQ(json::parse(listed.stdout_output)["status"], "success") << listed.stdout_output;
     std::set<std::string> distinct(seen.begin(), seen.end());
     EXPECT_EQ(distinct, std::set<std::string>{"POST /v1/chat/completions"})
         << "requests other than chat completions: " << json(seen).dump();
-    EXPECT_EQ(seen.size(), 2u) << json(seen).dump();
+    EXPECT_EQ(seen.size(), 3u) << json(seen).dump();
     EXPECT_EQ(keys, std::vector<std::string>(seen.size(), "Bearer sk-test"));
     EXPECT_EQ(efforts, std::vector<std::string>(seen.size(), "high"));
 }

@@ -1347,9 +1347,12 @@ Settings buildSettings(const Cli& cli) {
             return true;
         };
         if (provider == "fireworks") s.cfg.hostedTarget.emplace(s.cfg.baseUrl, s.cfg.modelId);
-        // Auto can also select a local template switch, e.g. --effort
-        // none on Qwen4. An alias with that name may be served remotely.
-        const bool hostedSwitch = s.cfg.requestedThinking().has_value() && hosted();
+        // Lemonade can serve a local-looking alias remotely. A plain /v1 endpoint
+        // needs no catalogue probe for auto unless a schema repair may follow.
+        const auto& url = catalogue.baseUrl();
+        const bool lemonade = url.size() >= 7 && url.compare(url.size() - 7, 7, "/api/v1") == 0;
+        const bool checkSwitch = s.cfg.thinking != "auto" || !cli.jsonSchema.empty() || lemonade;
+        const bool hostedSwitch = checkSwitch && s.cfg.requestedThinking().has_value() && hosted();
         if (hostedSwitch && s.cfg.thinking != "auto") {
             if (!cli.thinking.empty()) {
                 usageError("--thinking applies to local models, and " + s.cfg.modelId +

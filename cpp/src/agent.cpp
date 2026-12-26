@@ -5585,6 +5585,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const int rateLimitedBefore = turnRateLimited_;
         try {
             const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext && cfg.thinking == "auto" &&
+                                    cfg.reasoningEffort != "off" && cfg.reasoningEffort != "none" &&
                                     knownThinking(cfg.modelId) == std::optional<bool>(false) &&
                                     knownThinkFirstReply(cfg.modelId);
             firstReplyDone = true;
