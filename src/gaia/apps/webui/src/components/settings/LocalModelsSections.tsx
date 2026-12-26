@@ -16,8 +16,9 @@ import { formatSize } from '../setup/format';
 import { GpuMemoryPanel } from '../setup/GpuMemoryPanel';
 import { driveName, ModelChecklist, SelectionSummary, tooBigText } from '../setup/ModelChecklist';
 import {
-    catalogOf, chooseChat, initialSelection, isVision, pendingDownloads, shortfall, skipChanges, toggle, tooBig,
-    type Selection, onlyTight } from '../setup/selection';
+    cantRunHere, catalogOf, chooseChat, fitWarnings, initialSelection, isVision, onlyTight, pendingDownloads,
+    searchChange, shortfall, skipChanges, toggle, type Selection,
+} from '../setup/selection';
 import { ErrorNotice, isServerDown } from './ErrorNotice';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import '../setup/setup.css';
@@ -32,9 +33,9 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 
 type Sheet =
     | { kind: 'remove'; entry: SetupCatalogEntry }
-    | { kind: 'no_fit'; models: SetupCatalogEntry[] }
-    | { kind: 'low_disk'; message: string }
-    | { kind: 'server'; detail: { message: string } };
+    | { kind: 'no_fit'; models: SetupCatalogEntry[]; acknowledgeLowDisk: boolean; defaultChanged: boolean }
+    | { kind: 'low_disk'; message: string; acknowledgeNoFit: boolean }
+    | { kind: 'server'; detail: { message: string }; acknowledgeLowDisk: boolean };
 
 /**
  * Settings > Models > Model provider, for models on this PC: the setup checklist with live state
@@ -51,7 +52,6 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
     const [sheet, setSheet] = useState<Sheet | null>(null);
     const [busy, setBusy] = useState(false);
     const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
-    const [noFitAcked, setNoFitAcked] = useState(false);
     const [gpu, setGpu] = useState<GpuMemoryStatus | null>(null);
     const [gpuError, setGpuError] = useState<string | null>(null);
     const rawStatus = useSetupDownloads((s) => s.status);
@@ -113,38 +113,56 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
     const staged = !!plan && !!selection && !!baseline
         && (!sameSet(selection.ticked, baseline.ticked) || selection.defaultChat !== baseline.defaultChat || toDownload.length > 0);
 
-    const apply = useCallback(async (acknowledgeNoFit: boolean, acknowledgeLowDisk: boolean) => {
+    const apply = useCallback(async (acknowledgeNoFit: boolean, acknowledgeLowDisk: boolean, defaultChanged = false) => {
         if (!plan || !selection) return;
         setNotice(null);
-        if (!acknowledgeNoFit) {
-            const big = tooBig(catalog, selection).filter((e) => !e.downloaded || e.id === selection.defaultChat);
-            if (big.length > 0 && big.every((e) => e.need_gb != null)) {
-                setSheet({ kind: 'no_fit', models: big });
-                return;
+        const fitConfirmed = (current: SetupPlan) => {
+            const big = fitWarnings(current, selection);
+            const cantRun = big.find(cantRunHere);
+            if (cantRun) {
+                const key = cantRun.id === selection.defaultChat ? 'setup.models.cantRun.chat' : 'setup.models.cantRun.other';
+                setNotice({ ok: false, text: t(key, { name: cantRun.name, why: tooBigText(cantRun, t) }) });
+                return false;
             }
-        }
-        const short = shortfall(plan, selection);
-        if (short && !acknowledgeLowDisk) {
-            setSheet({
-                kind: 'low_disk',
-                message: short.drop
-                    ? t('setup.summary.shortDrop', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: driveName(plan.disk?.path ?? null) ?? t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb), name: short.drop.name, saves: formatSize(short.drop.size_gb ?? 0) })
-                    : t('setup.summary.short', { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive: driveName(plan.disk?.path ?? null) ?? t('setup.summary.theDrive'), freeUp: formatSize(short.freeUpGb) }),
-            });
-            return;
-        }
+            if (!acknowledgeNoFit && big.length > 0 && big.every((e) => e.need_gb != null)) {
+                setSheet({ kind: 'no_fit', models: big, acknowledgeLowDisk, defaultChanged });
+                return false;
+            }
+            return true;
+        };
         setBusy(true);
         try {
+            // Leave the chat provider unchanged when previewing document search in Settings.
+            const search = searchChange(plan, selection);
+            const preview = search ? await api.getSetupPlan(undefined, search.skipped) : plan;
+            if (!fitConfirmed(preview)) return;
+            const short = shortfall(preview, selection);
+            if (short && !acknowledgeLowDisk) {
+                const drive = driveName(preview.disk?.path ?? null) ?? t('setup.summary.theDrive');
+                const sizes = { need: formatSize(short.needGb), free: formatSize(short.freeGb), drive, freeUp: formatSize(short.freeUpGb) };
+                setSheet({
+                    kind: 'low_disk', acknowledgeNoFit,
+                    message: short.drop
+                        ? t('setup.summary.shortDrop', { ...sizes, name: short.drop.name, saves: formatSize(short.drop.size_gb ?? 0) })
+                        : t('setup.summary.short', sizes),
+                });
+                return;
+            }
+            // Keep each saved choice if a later change needs confirmation or fails.
             let latest = plan;
-            let defaultChanged = false;
+            if (search) {
+                latest = await api.skipSetupModel(search.id, search.skipped);
+                setPlan(latest);
+            }
             if (selection.defaultChat && selection.defaultChat !== latest.chat_model.id) {
-                defaultChanged = true;
                 try {
-                    latest = await api.chooseSetupChatModel(selection.defaultChat, acknowledgeNoFit || noFitAcked);
+                    latest = await api.chooseSetupChatModel(selection.defaultChat, acknowledgeNoFit);
+                    defaultChanged = true;
+                    setPlan(latest);
                 } catch (err) {
                     const detail = api.setupConfirmFrom(err);
                     if (detail) {
-                        setSheet({ kind: 'server', detail });
+                        setSheet({ kind: 'server', detail, acknowledgeLowDisk });
                         return;
                     }
                     throw err;
@@ -152,9 +170,10 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
             }
             for (const change of skipChanges(latest, selection)) {
                 latest = await api.skipSetupModel(change.id, change.skipped);
+                setPlan(latest);
             }
+            if (latest !== plan && !fitConfirmed(latest)) return;
             const ids = pendingDownloads(catalogOf(latest), selection).map((e) => e.id).filter((id) => progress[id]?.state !== 'downloading');
-            setPlan(latest);
             setSelection({ ...selection, defaultChat: latest.chat_model.id });
             // The last model picked outranks the default, so a new default that is
             // on this PC is picked too; otherwise "In use" would never change.
@@ -179,7 +198,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
         } finally {
             setBusy(false);
         }
-    }, [plan, selection, catalog, noFitAcked, progress, enqueue, t]);
+    }, [plan, selection, progress, enqueue, t]);
 
     const remove = useCallback(async (entry: SetupCatalogEntry) => {
         setSheet(null);
@@ -307,8 +326,8 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                 <ConfirmSheet
                     title={onlyTight(sheet.models) ? t('setup.confirm.tightOne', { name: sheet.models[0].name }) : sheet.models.length === 1 ? t('setup.confirm.noFitOne', { name: sheet.models[0].name }) : t('setup.confirm.noFitMany')}
                     confirmLabel={onlyTight(sheet.models) ? t('setup.confirm.useAnyway') : t('setup.confirm.downloadAnyway')}
-                    cancelLabel={t('setup.confirm.pickSmaller')}
-                    onConfirm={() => { setSheet(null); setNoFitAcked(true); void apply(true, false); }}
+                    cancelLabel={t(onlyTight(sheet.models) ? 'setup.confirm.changeModels' : 'setup.confirm.pickSmaller')}
+                    onConfirm={() => { setSheet(null); void apply(true, sheet.acknowledgeLowDisk, sheet.defaultChanged); }}
                     onCancel={() => setSheet(null)}
                 >
                     {sheet.models.map((e) => <p key={e.id}><bdi>{e.name}</bdi>: {tooBigText(e, t)}</p>)}
@@ -319,7 +338,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                     title={t('setup.confirm.lowDiskTitle')}
                     confirmLabel={t('setup.confirm.downloadAnyway')}
                     cancelLabel={t('setup.confirm.changeModels')}
-                    onConfirm={() => { setSheet(null); void apply(true, true); }}
+                    onConfirm={() => { setSheet(null); void apply(sheet.acknowledgeNoFit, true); }}
                     onCancel={() => setSheet(null)}
                 >
                     <p>{sheet.message}</p>
@@ -330,7 +349,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
                     title={t('setup.confirm.noFitServerTitle')}
                     confirmLabel={t('setup.confirm.useAnyway')}
                     cancelLabel={t('setup.confirm.changeModels')}
-                    onConfirm={() => { setSheet(null); setNoFitAcked(true); void apply(true, false); }}
+                    onConfirm={() => { setSheet(null); void apply(true, sheet.acknowledgeLowDisk); }}
                     onCancel={() => setSheet(null)}
                 >
                     <p>{sheet.detail.message}</p>

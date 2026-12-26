@@ -7,6 +7,7 @@
 
 #include "gaia/ignore.h"
 #include "gaia/process.h"
+#include "gaia/security.h"
 #include "tool_limits.h"
 #include "text_util.h"
 
@@ -540,7 +541,11 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
         const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
         if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
-            (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey))) {
+            (allowedStore_ && !grantKey.empty() &&
+             (allowedStore_->covers(grantKey) ||
+              // This very command, allowed before its programs had a name.
+              (isShellTool(tool->name) &&
+               allowedStore_->isAlwaysAllowed(tool->name + ":exact:" + detail::trim(effectiveArgs.value("command", ""))))))) {
             // proceed
         } else {
             // Fail-closed: no callback = deny

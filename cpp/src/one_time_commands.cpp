@@ -173,16 +173,6 @@ bool gitOnce(const Words& args) {
     });
 }
 
-// python -c, -Ic
-bool pythonOnce(const Words& args) {
-    for (size_t i = 0; i < args.size() && isFlag(args[i]); ++i) {
-        if (setsShort(args[i], 'c', "mWX")) return true;
-        if (setsShort(args[i], 'm', "WX")) return false;
-        if (args[i] == "-W" || args[i] == "-X") ++i;
-    }
-    return false;
-}
-
 // Inline PowerShell, which nothing here can read; a script file is named on the card.
 bool powershellOnce(const Words& args) {
     for (size_t i = 0; i < args.size(); ++i) {
@@ -218,11 +208,9 @@ std::string programOf(const std::string& word) {
     return detail::programName(word.rfind("$", 0) == 0 ? word.substr(1) : word);
 }
 
-bool isPython(const std::string& name) { return name.rfind("python", 0) == 0 || name == "py" || name == "pypy3"; }
-
 bool isJudged(const std::string& word) {
     const std::string name = programOf(word);
-    return name == "gh" || name == "git" || name == "powershell" || name == "pwsh" || isPython(name);
+    return name == "gh" || name == "git" || name == "powershell" || name == "pwsh";
 }
 
 bool onceAt(const Words& seg, size_t at) {
@@ -230,8 +218,7 @@ bool onceAt(const Words& seg, size_t at) {
     const Words args(seg.begin() + static_cast<std::ptrdiff_t>(at) + 1, seg.end());
     if (name == "gh") return ghOnce(args);
     if (name == "git") return gitOnce(args);
-    if (name == "powershell" || name == "pwsh") return powershellOnce(args);
-    return isPython(name) && pythonOnce(args);
+    return (name == "powershell" || name == "pwsh") && powershellOnce(args);
 }
 
 bool isAssignment(const std::string& w) {

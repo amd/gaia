@@ -273,12 +273,12 @@ export * from './connectorsApi';
 export const SESSION_PAGE_SIZE = 200;
 
 /** Every chat, newest first, fetched page by page so none past the first page go missing. */
-export async function listSessions(): Promise<{ sessions: Session[]; total: number }> {
+export async function listSessions(signal?: AbortSignal): Promise<{ sessions: Session[]; total: number }> {
     const byId = new Map<string, Session>();
     let total = 0;
     for (let offset = 0; ; offset += SESSION_PAGE_SIZE) {
         const page: { sessions: Session[]; total: number } = await apiFetch(
-            'GET', `/sessions?limit=${SESSION_PAGE_SIZE}&offset=${offset}`,
+            'GET', `/sessions?limit=${SESSION_PAGE_SIZE}&offset=${offset}`, undefined, undefined, signal,
         );
         total = page.total;
         // A chat updated between two page reads can shift into both; keep one.
