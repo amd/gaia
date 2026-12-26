@@ -29,15 +29,15 @@
 # action via the reusable workflow .github/workflows/claude-run.yml — which also adds a
 # retry for the upstream install-phase ENOENT crash and verifies output was produced.
 # auto-fix still calls the action inline. Every invocation pins the same
-# SHA; the version is in the `# v1.0.x` comment on each `uses:` line, and Dependabot bumps
-# them together. v1's API replaces `direct_prompt` / `custom_instructions` / `model` /
+# SHA; the version and its CLI are in the comment on each `uses:` line, and Dependabot
+# bumps them together (it won't update the CLI version in the comment; do that by hand). v1's API replaces `direct_prompt` / `custom_instructions` / `model` /
 # `max_turns` with `prompt` + `claude_args`.
 #
 # MODEL SUPPORT IS GATED BY THE ACTION VERSION — bumping a model string alone is not
-# enough. The action bundles the Claude Code CLI that resolves model names, so a model
-# released after the pinned build is unresolvable. When moving to a newer model, bump this
-# SHA in the SAME change and prove it first with
-# `gh workflow run claude-auth-canary.yml -f model=<new-id>` before trusting other jobs.
+# enough. The action bundles the Claude Code CLI, and a CLI older than the model still
+# runs it, with a 32K output cap and its own default effort. Nothing goes red. When moving
+# to a newer model, bump this SHA in the SAME change and prove it first with
+# `gh workflow run claude-auth-canary.yml -f model=<new-id>`, which fails on that cap.
 # claude-run.yml fails a run whose model-usage map lacks the requested model, so a CLI
 # that quietly substitutes another model shows up red instead of as a weaker review.
 #
@@ -49,6 +49,10 @@
 # consistent grep. To bump every model: `git grep -n 'claude-opus-' .github/workflows`
 # (the 6 `--model` lines here, AUDIT_MODEL, WALKTHROUGH_*_MODEL, the canary default,
 # claude-run.yml's evidence stage, and the other scheduled Claude jobs).
+# EFFORT is explicit on every job, next to `--model`: left out, the CLI picks it, and the
+# pick has changed between CLI versions. `medium` is Anthropic's documented starting point
+# for Opus 5.6. Raise a job only on a measured gain.
+#
 # The eval workflows' EVAL_MODEL is deliberately NOT in that list: it drives and judges
 # the scenario eval, so it is read from the flagship baseline's meta.json (eval_model)
 # and moves only when a baseline is captured under a new one. Moving it changes what a
@@ -477,7 +481,8 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
 
@@ -889,7 +894,8 @@ jobs:
         - ~150 words max. No Summary / Strengths scaffolding — this is a re-review, not a full review.
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
 
@@ -1012,7 +1018,8 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
         --permission-mode default
@@ -1324,7 +1331,8 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools Edit,Read,Write,Grep,Glob,Bash
         --disallowedTools Agent,Task
 
@@ -1470,7 +1478,8 @@ jobs:
 
       claude_args: |
         --max-turns 100
-        --model claude-opus-5-5
+        --model claude-opus-5-6
+        --effort medium
         --allowedTools "Read,Grep,Glob,Write,Bash(gh issue view:*),Bash(gh issue list:*),Bash(gh issue edit:*)"
         --disallowedTools Agent,Task
 
@@ -1672,7 +1681,7 @@ jobs:
       - name: Attempt auto-fix
         if: steps.existing.outputs.fix == ''
         id: claude   # referenced by the Notify step's execution_file check below
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           # Prefer subscription OAuth, fall back to API key — see "Authentication" in the file header.
           anthropic_api_key: ${{ steps.claude_account.outputs.account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -1989,7 +1998,8 @@ jobs:
 
           claude_args: |
             --max-turns 100
-            --model claude-opus-5-5
+            --model claude-opus-5-6
+            --effort medium
             --allowedTools Edit,Read,Write,Grep,Glob,Bash
             --disallowedTools Agent,Task
 

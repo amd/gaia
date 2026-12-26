@@ -1225,7 +1225,63 @@ def _call(url, body=None):
 
 @pytest.mark.allow_network  # loopback only: the server under test
 class TestFakeModelServer:
-    def test_health_reports_version_and_whatever_was_loaded(self, server):
+    def test_contract_options_are_opt_in_and_keep_false_distinct_from_missing(
+        self, server, tmp_path, monkeypatch
+    ):
+        log = tmp_path / "requests.jsonl"
+        monkeypatch.setattr(fake, "_log_path", log)
+        monkeypatch.delenv("FAKE_LEMONADE_LOG_OPTIONS", raising=False)
+        load = {
+            "model_name": "m",
+            "ctx_size": 65536,
+            "llamacpp_backend": "vulkan",
+            "llamacpp_args": "--parallel 3",
+        }
+        _call(f"{server}/api/v1/load", load)
+        monkeypatch.setenv("FAKE_LEMONADE_LOG_OPTIONS", "1")
+        _call(f"{server}/api/v1/load", load)
+        chat = {
+            "model": "m",
+            "reasoning_effort": None,
+            "chat_template_kwargs": {"enable_thinking": False, "private": "hidden"},
+            "messages": [{"role": "user", "content": "test input"}],
+        }
+        _call(f"{server}/api/v1/chat/completions", chat)
+        _call(f"{server}/api/v1/chat/completions", {"model": "m"})
+        off, loaded, sent, default = [
+            json.loads(line) for line in log.read_text("utf-8").splitlines()
+        ]
+        assert "options" not in off
+        assert loaded["options"] == load
+        assert sent["options"] == {
+            "model": "m",
+            "reasoning_effort": None,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        assert default["options"] == {"model": "m"}
+
+    def test_a_scripted_error_or_unpaired_chat_cannot_return_an_answer(
+        self, server, tmp_path, monkeypatch
+    ):
+        script = tmp_path / "rules.json"
+        monkeypatch.setattr(fake, "_script_path", script)
+        monkeypatch.setattr(fake, "_chat_pair", threading.Barrier(2, timeout=0.01))
+        for rule, reason in [
+            ({"error": "rejected"}, "rejected"),
+            ({"requires": "research"}, "missing required instructions"),
+            ({"pair": True}, "did not reach"),
+        ]:
+            script.write_text(json.dumps([{"when": "test", **rule}]), encoding="utf-8")
+            with pytest.raises(urllib.error.HTTPError) as err:
+                _call(
+                    f"{server}/api/v1/chat/completions",
+                    {"model": "m", "messages": [{"role": "user", "content": "test"}]},
+                )
+            assert err.value.code == 400
+            assert reason in json.load(err.value)["error"]["message"]
+
+    def test_health_reports_version_and_whatever_was_loaded(self, server, monkeypatch):
+        monkeypatch.setenv("FAKE_LEMONADE_PARALLEL", "2")
         _call(
             f"{server}/api/v1/load",
             {"model_name": "Some-Model-GGUF", "ctx_size": 32768},
@@ -1233,6 +1289,10 @@ class TestFakeModelServer:
         health = json.loads(_call(f"{server}/api/v1/health"))
         assert health["status"] == "ok" and health["version"] == "1.2.3"
         assert health["all_models_loaded"][0]["recipe_options"]["ctx_size"] == 32768
+        assert health["all_models_loaded"][0]["parallel"] == {
+            "requests": 2,
+            "kv": "per_request",
+        }
         models = json.loads(_call(f"{server}/v1/models"))["data"]
         assert [m["id"] for m in models] == ["Some-Model-GGUF"] and models[0][
             "downloaded"
