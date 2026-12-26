@@ -169,6 +169,16 @@ ENV_VARS: dict[str, EnvVar] = {
         "Daemon sidecar: how long an approval card waits before its call is refused. "
         "`--stdio` waits 15 minutes",
     ),
+    "GAIA_HOST_CUSTODY_URL": EnvVar(
+        "Set by the GAIA daemon",
+        "Address of the daemon's sign-in service. gaiacpp reads only its port, so no "
+        '"Always allow" covers a `curl` to it',
+    ),
+    "GAIA_MODEL_BROKER_URL": EnvVar(
+        "Set by the GAIA daemon",
+        "Address of the daemon's model loader. gaiacpp reads only its port, so no "
+        '"Always allow" covers a `curl` to it',
+    ),
     "GAIA_NOTIFY_TITLE": EnvVar(
         "-", "Title passed only to the approved desktop notification command"
     ),
