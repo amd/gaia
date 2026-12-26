@@ -16725,6 +16725,11 @@ Do NOT wrap conversational replies in JSON.
                             if self._retry_after_overflow_shrink(
                                 messages, e, steps_taken
                             ):
+                                if full_response:
+                                    self.console.print_streaming_text(
+                                        "", end_of_stream=True
+                                    )
+                                    self._restart_answer()
                                 continue
 
                         # A transient endpoint failure the client already

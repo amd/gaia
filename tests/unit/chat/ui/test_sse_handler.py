@@ -1300,6 +1300,12 @@ def _shown(events):
     return "".join(e["content"] for e in events if e and e["type"] == "chunk")
 
 
+def _streamed_text(events):
+    return "".join(
+        e["content"] for e in events if e and e["type"] in ("chunk", "answer")
+    )
+
+
 def _content(events):
     """What reaches the transcript; progress status events say only size and kind."""
     return [e for e in events if e is None or e["type"] != "status"]
@@ -1463,6 +1469,116 @@ class TestResponseEnvelopeNeverStreamsRaw:
             handler, ['{"thought": "t", "tool": "x", "tool_args": {}}', "\nAll done."]
         )
         assert _shown(events) == "All done."
+
+    @pytest.mark.parametrize(
+        "prefix", ['{"answer":"', '{"thought":"private","answer":"']
+    )
+    @pytest.mark.parametrize("size", [1, 5, 1000])
+    def test_prose_after_an_answer_survives_every_chunking(self, handler, prefix, size):
+        text = prefix + 'Done."}\nTrailing prose after.'
+        events = _stream(handler, _pieces(text, size))
+        assert _streamed_text(events) == "Done.Trailing prose after."
+
+    @pytest.mark.parametrize("size", [1, 7, 1000])
+    def test_only_prose_after_the_outer_answer_fence_is_shown(self, handler, size):
+        text = (
+            '```json\n{"thought":"private","answer":"Done.",'
+            '"meta":{"brace":"} \\"quoted\\"","more":{"x":"hidden"}}}\n```\n'
+            '{"thought":"secret","tool":"lookup","tool_args":{}}\nVisible.'
+        )
+        events = _stream(handler, _pieces(text, size))
+        assert _streamed_text(events) == "Done.Visible."
+
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            '<tool_call>{"name":"search","arguments":{"query":"private"}}</tool_call>',
+            "<think>private</think>",
+            '{"thought":"private","tool":"search","tool_args":{}}',
+        ],
+    )
+    def test_markup_after_answer_is_filtered_once_at_every_split(self, hidden):
+        text = '{"answer":"Done."}\n' + hidden + "\nVisible."
+        for cut in range(1, len(text)):
+            events = _stream(SSEOutputHandler(), [text[:cut], text[cut:]])
+            assert _streamed_text(events) == "Done.Visible.", cut
+
+    def test_new_line_after_a_streamed_answer_is_live(self, handler):
+        chunks = ['{"answer":"Do', 'ne."}', "\nStill going"]
+        assert _shown(_stream(handler, chunks, end=False)) == "Done.Still going"
+
+    @pytest.mark.parametrize(
+        "envelope", ['{"answer":"Done."}', '{"thought":"private","answer":"Done."}']
+    )
+    def test_stop_keeps_same_line_prose_after_a_streamed_answer(
+        self, handler, envelope
+    ):
+        handler.print_streaming_text(envelope + " More details.")
+        handler.signal_done()
+        assert _streamed_text(_drain(handler)) == "Done.More details."
+
+    @pytest.mark.parametrize("size", [1, 5, 1000])
+    def test_inline_second_answer_does_not_replace_the_first(self, handler, size):
+        text = '{"answer":"Done."} then {"answer":"duplicate"}'
+        assert _shown(_stream(handler, _pieces(text, size))) == "Done."
+
+    @pytest.mark.parametrize(
+        "following",
+        [
+            "Visible.",
+            "<think>private</think>\nVisible.",
+            '<tool_call>{"name":"lookup","arguments":{"q":"secret"}}</tool_call>\nVisible.',
+            '{"thought":"private","tool":"lookup","tool_args":{}}\nVisible.',
+        ],
+    )
+    @pytest.mark.parametrize(
+        "envelope",
+        [
+            '{"answer":"Done."}',
+            '{"thought":"private","answer":"Done."}',
+            '```json\n{"answer":"Done."}\n```',
+        ],
+    )
+    def test_only_the_inline_duplicate_line_is_hidden_at_every_split(
+        self, envelope, following
+    ):
+        text = envelope + ' then {"answer":"duplicate"}\n' + following
+        for cut in range(len(text) + 1):
+            events = _stream(SSEOutputHandler(), [text[:cut], text[cut:]])
+            assert _streamed_text(events) == "Done.Visible.", cut
+
+    def test_answer_followed_by_an_unfinished_field_leaks_nothing(self, handler):
+        chunks = ['{"answer":"Do', 'ne.","meta":{"brace":"}","secret":"do not show']
+        assert _shown(_stream(handler, chunks)) == "Done."
+
+    def test_restart_discards_partial_answer_without_an_end_marker(self, handler):
+        handler.print_streaming_text('{"thought":"t","answer":"old\\u00')
+        assert _shown(_drain(handler)) == "old"
+        handler.restart_answer("Trying again")
+        events = _stream(handler, ['{"answer":"fr', 'esh"}'])
+        assert _shown(events) == "fresh"
+        assert handler.delivered_answer == "fresh"
+
+    @pytest.mark.parametrize(
+        "interrupted",
+        [
+            "<think>old reasoning",
+            "old<tool_ca",
+            '<tool_call>{"name":"old"',
+            '{"thought":"private","answer":"old"} abandoned',
+        ],
+    )
+    def test_restart_discards_unfinished_markup(self, handler, interrupted):
+        handler.print_streaming_text(interrupted)
+        handler.restart_answer("Trying again")
+        _drain(handler)
+        events = _stream(
+            handler, ["<think>  new reasoning</think>", '{"answer":"fresh"}']
+        )
+        assert [e["content"] for e in events if e["type"] == "thinking"] == [
+            "new reasoning"
+        ]
+        assert _streamed_text(events) == "fresh"
 
     def test_unterminated_envelope_at_end_of_stream_is_dropped(self, handler):
         assert _stream(handler, ['{"thought": "cut off by max tok']) == []

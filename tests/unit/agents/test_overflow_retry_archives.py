@@ -13,6 +13,7 @@ shrink frees enough for the request to fit.
 
 import json
 import re
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -25,6 +26,7 @@ from gaia.agents.base.context_eviction import (
     overflow_numbers,
     shrink_for_overflow,
 )
+from gaia.ui.sse_handler import SSEOutputHandler
 
 _HANDLE = re.compile(r"artifact=(output_[0-9a-f]+)")
 _LLAMA_OVERFLOW = (
@@ -421,3 +423,31 @@ def test_after_an_overflow_the_model_can_still_read_the_first_document(agent):
     assert any("FACT-1: the code for document 1 is 7919." in t for t in readable)
     assert agent.error_history[-1]["type"] == "llm_context_overflow_trimmed"
     assert agent._tools_registry.get("read_tool_output") is not None
+
+
+@pytest.mark.parametrize("partial", ['{"answer":"old', "<think>private reasoning"])
+def test_context_trim_retries_a_streamed_answer_from_the_start(agent, partial):
+    agent.conversation_history = _research_turn()
+    agent.streaming = True
+    agent.console = SSEOutputHandler()
+
+    def _overflow():
+        yield SimpleNamespace(text=partial, is_complete=False)
+        raise RuntimeError(_LLAMA_OVERFLOW.format(requested=34000, available=32768))
+
+    def _retry():
+        yield SimpleNamespace(text='{"answer":"fresh"}', is_complete=False)
+        yield SimpleNamespace(text="", is_complete=True, stats={})
+
+    agent.chat = MagicMock()
+    agent.chat.send_messages_stream.side_effect = [_overflow(), _retry()]
+    result = agent.process_query("what code did document 1 state?", max_steps=3)
+
+    assert agent.error_history[-1]["type"] == "llm_context_overflow_trimmed"
+    assert "fresh" in result["result"]
+    events = list(agent.console.event_queue.queue)
+    [restart] = [i for i, e in enumerate(events) if e and e.get("retracts_answer")]
+    assert events[restart]["phase"] == "answer_restart"
+    retry = events[restart + 1 :]
+    assert not any(e and e["type"] == "thinking" for e in retry)
+    assert "".join(e["content"] for e in retry if e and e["type"] == "chunk") == "fresh"
