@@ -2,7 +2,7 @@
 name: browser-pane
 description: Screenshots, console and network logs, keys, page boxes, screen sizes, tabs, scripts and dev servers in the browser pane beside a GAIA desktop chat.
 license: MIT
-version: 1.0.0
+version: 1.0.1
 metadata:
   gaia:
     security_tier: community
@@ -166,8 +166,11 @@ addresses that are not this chat's dev servers or an "always" site, and
    the element refs the other tools take. Read again after anything that changes
    the page.
 2. **To see how it looks**, call `browser-pane/browser_screenshot`, then
-   `analyze_image` with the `image_path` it returns. Use
-   `browser-pane/browser_viewport` for phone, tablet or dark mode first.
+   `analyze_image` with the `image_path` it returns. Look once after opening the
+   page; look again only after you change something. Use
+   `browser-pane/browser_viewport` for phone, tablet or dark mode first. With no
+   screenshot tool, check the text with `browser_snapshot` and say you haven't
+   seen the page: never start Chrome, Edge or another browser to picture it.
 3. **To find out why it misbehaves**, call `browser-pane/browser_logs` with
    `kind` `console` or `network`, and `errors_only` true.
 4. **To act**, use `browser_click` and `browser_type`, plus

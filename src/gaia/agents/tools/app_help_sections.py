@@ -33,7 +33,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › Why people use it › It does the work",
-        "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before it changes anything.",
+        "GAIA reads your files, searches your PC, browses the web and writes documents, and asks before anything risky.",
     ),
     (
         "agent_ui",
@@ -63,7 +63,7 @@ SECTIONS = (
     (
         "agent_ui",
         "GAIA desktop app › What it's good for › Get work done in your folders",
-        "GAIA asks first, shows what it changed, and **Undo** puts the files it edited back.",
+        "GAIA asks before anything risky, shows what it changed, and **Undo** puts the files it edited back.",
     ),
     (
         "agent_ui",
@@ -398,7 +398,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Stay in control › It asks first",
-        "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
+        "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
     ),
     (
         "agent_ui",
@@ -498,7 +498,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › The message box › What each control in the message box does",
-        "- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a\n  new chat or **This chat's folders** in an open one, **Use a skill**,\n  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n  as a chip beside **+**; click the chip to turn it off. The folder GAIA works in\n  shows there too, and opens the chat's folders in the session panel. With the\n  internet off, an open chat says so in a line above the box, with **Turn on**.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box**, from the start: the permission mode, where chat runs and on\n  which model (**Local** or **Cloud**), **Customize** for the run modes, GAIA's\n  size, and, once the chat has answered, **Context**: how full the model's\n  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n  narrow window puts them on two lines. A new chat also says there whether it will\n  be remembered (**Remember across chats: on**); click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)\n  or **Full-featured** (`gaiapy`), and how much of it runs: Light, Balanced or\n  Full. Click it to switch agents, or for the way to **Settings › Abilities ›",
+        "- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a\n  new chat or **This chat's folders** in an open one, **Use a skill**,\n  **Research**, **Internet off for this chat** and **Private chat**. The arrow\n  keys move through it, Enter picks and Escape closes it. Whatever is on shows\n  as a chip beside **+**; click the chip to turn it off. The folder you gave the\n  chat shows there too (**+1** means there is one more), and opens the chat's\n  folders in the session panel. With the\n  internet off, an open chat says so in a line above the box, with **Turn on**.\n- **The one button** says what it will do: **Send**, **Queue** while GAIA is\n  answering, **Answer** when it asked you something, or **Stop** when the box is\n  empty. While you type during a reply, **Stop** stays beside **Queue**.\n- **Under the box**, from the start: the permission mode, where chat runs and on\n  which model (**Local** or **Cloud**), **Customize** for the run modes, GAIA's\n  size, and, once the chat has answered, **Context**: how full the model's\n  view of the chat is. A priced cloud model adds what the chat has cost beside it. A\n  narrow window puts them on two lines. A new chat also says there whether it will\n  be remembered (**Remember across chats: on**); click it to choose **Private\n  chat**, or, when memory is off, to open the setting.\n- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)\n  or **Full-featured** (`gaiapy`), and how much of it runs: Light, Balanced or\n  Full. Click it to switch agents, or for the way to **Settings › Abilities ›",
     ),
     (
         "agent_ui",
@@ -963,7 +963,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy",
-        "You choose which model answers, the app tells you where each chat goes, and GAIA asks before it changes anything.",
+        "You choose which model answers, the app tells you where each chat goes, and you decide how much GAIA asks before it acts.",
     ),
     (
         "agent_ui",
@@ -1138,7 +1138,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions",
-        "GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield under the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
+        "New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield under the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
     ),
     (
         "agent_ui",
@@ -1163,12 +1163,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Ask before acting, Full access and Settings → Safety and privacy → Permissions",
-        'Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, the default, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask. Opening a step that ran without asking shows a small shield note\ninside it ("Full access: ran without asking"), instead of adding a separate\nline under each step. Older chats that listed a "didn\'t ask first" line under\neach step show that note inside the step instead.',
+        'Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask. Opening a step that ran without asking shows a small shield note\ninside it ("Full access: ran without asking"), instead of adding a separate\nline under each step. Older chats that listed a "didn\'t ask first" line under\neach step show that note inside the step instead.',
     ),
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Auto mode",
-        "Pick **Auto** from the shield and GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
+        "In **Auto**, the mode new chats start in, GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
     ),
     (
         "agent_ui",
@@ -1208,7 +1208,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Settings and saved choices › Settings → Safety and privacy → Permissions in full",
-        "**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask (the default), Auto or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
+        "**Settings → Safety and privacy → Permissions** lists every chat in Auto, Workspace or Full access\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask, Auto (the default) or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
     ),
     (
         "agent_ui",

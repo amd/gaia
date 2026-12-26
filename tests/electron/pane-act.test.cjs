@@ -561,6 +561,7 @@ describe("pictures never show frames from sites that are not approved", () => {
     const image = { getSize: () => ({ width: 800, height: 600 }), toPNG: () => Buffer.from("png"), resize: () => image };
     nativeImage.createFromBuffer = jest.fn(() => image);
     cdp.screenshot.mockResolvedValue(Buffer.from("png"));
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ x: 0, y: 0, width: 800, height: 600 });
     return { host, wc, cdp };
   }
 
