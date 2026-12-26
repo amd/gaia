@@ -17093,6 +17093,15 @@ Do NOT wrap conversational replies in JSON.
             try:
                 with turn_metrics.span("parse_response"):
                     parsed = self._parse_llm_response(response)
+                # A streamed JSON answer may have visible text beside it. Use
+                # the console's filtered text before checks and history, only
+                # when the parser kept that answer or the whole prose reply.
+                if self.streaming and not any(parsed.get(k) for k in _ACTION_KEYS):
+                    rendered = getattr(self.console, "streamed_json_answer", None)
+                    if isinstance(rendered, tuple):
+                        body, visible = rendered
+                        if body and parsed.get("answer") in (body, response):
+                            parsed["answer"] = visible
                 # Budget is consecutive: a clean parse gives the retries back.
                 parse_failures = 0
                 markup_retries = 0

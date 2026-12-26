@@ -1477,7 +1477,7 @@ class TestResponseEnvelopeNeverStreamsRaw:
     def test_prose_after_an_answer_survives_every_chunking(self, handler, prefix, size):
         text = prefix + 'Done."}\nTrailing prose after.'
         events = _stream(handler, _pieces(text, size))
-        assert _streamed_text(events) == "Done.Trailing prose after."
+        assert _streamed_text(events) == "Done.\nTrailing prose after."
 
     @pytest.mark.parametrize("size", [1, 7, 1000])
     def test_only_prose_after_the_outer_answer_fence_is_shown(self, handler, size):
@@ -1487,7 +1487,7 @@ class TestResponseEnvelopeNeverStreamsRaw:
             '{"thought":"secret","tool":"lookup","tool_args":{}}\nVisible.'
         )
         events = _stream(handler, _pieces(text, size))
-        assert _streamed_text(events) == "Done.Visible."
+        assert _streamed_text(events) == "Done.\nVisible."
 
     @pytest.mark.parametrize(
         "hidden",
@@ -1501,11 +1501,11 @@ class TestResponseEnvelopeNeverStreamsRaw:
         text = '{"answer":"Done."}\n' + hidden + "\nVisible."
         for cut in range(1, len(text)):
             events = _stream(SSEOutputHandler(), [text[:cut], text[cut:]])
-            assert _streamed_text(events) == "Done.Visible.", cut
+            assert _streamed_text(events) == "Done.\nVisible.", cut
 
     def test_new_line_after_a_streamed_answer_is_live(self, handler):
         chunks = ['{"answer":"Do', 'ne."}', "\nStill going"]
-        assert _shown(_stream(handler, chunks, end=False)) == "Done.Still going"
+        assert _shown(_stream(handler, chunks, end=False)) == "Done.\nStill going"
 
     @pytest.mark.parametrize(
         "envelope", ['{"answer":"Done."}', '{"thought":"private","answer":"Done."}']
@@ -1515,7 +1515,7 @@ class TestResponseEnvelopeNeverStreamsRaw:
     ):
         handler.print_streaming_text(envelope + " More details.")
         handler.signal_done()
-        assert _streamed_text(_drain(handler)) == "Done.More details."
+        assert _streamed_text(_drain(handler)) == "Done. More details."
 
     @pytest.mark.parametrize("size", [1, 5, 1000])
     def test_inline_second_answer_does_not_replace_the_first(self, handler, size):
@@ -1545,7 +1545,87 @@ class TestResponseEnvelopeNeverStreamsRaw:
         text = envelope + ' then {"answer":"duplicate"}\n' + following
         for cut in range(len(text) + 1):
             events = _stream(SSEOutputHandler(), [text[:cut], text[cut:]])
-            assert _streamed_text(events) == "Done.Visible.", cut
+            assert _streamed_text(events) == "Done.\nVisible.", cut
+
+    @pytest.mark.parametrize(
+        "prefix, visible",
+        [("<think>hm</think>", ""), ("Intro.\n", "Intro.\n")],
+    )
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "if a < b",
+            "Run `ok`",
+            "Use <tool_call> in text",
+            "Example <|tool_calls_begin|>example<|tool_calls_end|>",
+        ],
+    )
+    def test_prologue_never_strands_answer_characters(self, prefix, visible, answer):
+        text = prefix + '{"answer":"' + answer + '"}'
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == visible + answer, cut
+            handler.print_final_answer(visible + answer)
+            _drain(handler)
+            handler.signal_done()
+            assert _drain(handler) == [None], cut
+
+    @pytest.mark.parametrize("gap", [" ", "\n", "\n\n  "])
+    def test_stop_preserves_the_answer_separator_at_every_split(self, gap):
+        text = '{"answer":"Done."}' + gap + "More details."
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            streamed = _stream(handler, [text[:cut], text[cut:]], end=False)
+            handler.signal_done()
+            assert _streamed_text(streamed + _drain(handler)) == (
+                "Done." + gap + "More details."
+            ), cut
+            assert handler.delivered_answer == "Done." + gap + "More details.", cut
+
+    @pytest.mark.parametrize(
+        "tail, expected",
+        [
+            ("<think>hidden</think>\n\nVisible.", "Done.\n\nVisible."),
+            ('\n{"answer":"duplicate"}\nVisible.', "Done.\nVisible."),
+            ("\n```", "Done."),
+            ("\n<think>hidden</think>", "Done."),
+        ],
+    )
+    def test_only_visible_text_can_follow_the_answer(self, tail, expected):
+        text = '{"answer":"Done."}' + tail
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == expected, cut
+            assert handler.delivered_answer == expected, cut
+
+    @pytest.mark.parametrize(
+        "example",
+        [
+            '{"answer":"example"}',
+            '{"thought":"sample","answer":"example"}',
+            '{"tool":"sample","tool_args":{}}',
+            '{"chunks":["sample"]}',
+        ],
+    )
+    def test_json_after_a_fenced_example_is_still_filtered(self, example):
+        intro = "Example:\n```json\n" + example + "\n```\n"
+        text = intro + '{"thought":"private"}\n{"answer":"Hi"}\nDone.'
+        expected = intro + "Hi\nDone."
+        for cut in range(len(text) + 1):
+            handler = SSEOutputHandler()
+            events = _stream(handler, [text[:cut], text[cut:]])
+            assert _streamed_text(events) == expected, cut
+            handler.print_final_answer(expected)
+            assert _drain(handler)[-1]["content"] == expected, cut
+            assert sse_module.clean_reply_text(expected) == expected
+
+    def test_leading_fenced_thought_stays_hidden_in_saved_text(self, handler):
+        text = '```json\n{"thought":"private"}\n```'
+        handler.print_final_answer(text)
+        assert "private" not in _drain(handler)[-1]["content"]
+        assert "private" not in sse_module.clean_reply_text(text)
 
     def test_answer_followed_by_an_unfinished_field_leaks_nothing(self, handler):
         chunks = ['{"answer":"Do', 'ne.","meta":{"brace":"}","secret":"do not show']
