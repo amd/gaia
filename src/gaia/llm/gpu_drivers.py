@@ -451,7 +451,8 @@ def apply_vulkan_coopmat() -> bool:
         "Restarting GAIA's Lemonade Server with Vulkan cooperative matrix %s",
         "off" if wanted else "on",
     )
-    embedded.stop()
+    # This restart hands the server straight back to the same daemon below.
+    embedded.stop(allow_live_owner=True)
     embedded.start(
         port=status.port,
         install_if_missing=False,

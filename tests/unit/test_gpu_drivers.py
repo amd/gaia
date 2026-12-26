@@ -238,6 +238,7 @@ class TestConfigKey:
 class _FakeEmbedded:
     def __init__(self, running=True, off=False):
         self.calls = []
+        self.start_options = None
         self._status = SimpleNamespace(
             running=running,
             coopmat_disabled=off,
@@ -249,10 +250,15 @@ class _FakeEmbedded:
     def status(self):
         return self._status
 
-    def stop(self):
+    def stop(self, allow_live_owner=False):
+        if self._status.owner_pid is not None and not allow_live_owner:
+            from gaia.llm.lemonade_embedded import EmbeddedLemonadeOwnedElsewhere
+
+            raise EmbeddedLemonadeOwnedElsewhere("owned by a live daemon")
         self.calls.append("stop")
 
     def start(self, **kwargs):
+        self.start_options = kwargs
         self.calls.append(("start", kwargs["port"]))
 
 
@@ -274,6 +280,28 @@ class TestApply:
         )
         assert gpu_drivers.apply_vulkan_coopmat() is True
         assert embedded.calls == ["stop", ("start", 1234)]
+
+    @pytest.mark.parametrize("was_off", [False, True])
+    def test_restart_hands_the_server_back_to_its_daemon(
+        self, embedded, monkeypatch, was_off
+    ):
+        monkeypatch.delenv(COOPMAT_ENV, raising=False)
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_embedded.vulkan_workarounds",
+            lambda: {} if was_off else {COOPMAT_ENV: "1"},
+        )
+        embedded._status.coopmat_disabled = was_off
+        embedded._status.owner_pid = 12345
+        embedded._status.owner_started = 1724000000.5
+
+        assert gpu_drivers.apply_vulkan_coopmat() is True
+        assert embedded.calls == ["stop", ("start", 1234)]
+        assert embedded.start_options == {
+            "port": 1234,
+            "install_if_missing": False,
+            "owner_pid": 12345,
+            "owner_started": 1724000000.5,
+        }
 
     def test_leaves_a_server_already_matching(self, embedded, monkeypatch):
         monkeypatch.setattr("gaia.llm.lemonade_embedded.vulkan_workarounds", dict)
