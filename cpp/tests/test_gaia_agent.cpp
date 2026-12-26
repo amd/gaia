@@ -3499,6 +3499,38 @@ TEST(GaiaAgentTest, AFolderWithNothingToListTakesBackTheListingTheChatLastStated
     EXPECT_EQ(lastAsked(2).find(holds), std::string::npos) << lastAsked(2);
 }
 
+TEST(GaiaAgentTest, AFolderListedByAnOlderGaiaIsTakenBackToo) {
+    Workdir w;
+    std::ofstream(w.path / "old.txt") << "x";
+    fs::create_directories(w.path / "empty");
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("one"));
+    mock.pushResponse(answer("two"));
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("first");
+        auto saved = agent.history();
+        const std::string holds = "In the working folder as this turn began: ";
+        size_t reworded = 0;
+        for (auto& m : saved) {
+            const size_t at = m.content.find(holds);
+            if (at == std::string::npos) continue;
+            m.content.replace(at, holds.size(), "In the working directory as this turn began: ");
+            ++reworded;
+        }
+        EXPECT_EQ(reworded, 1u);
+        agent.setHistory(std::move(saved));
+        fs::current_path(w.path / "empty");
+        agent.processQuery("second");
+    }
+    fs::current_path(before);
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const auto asked = json::parse(mock.receivedBodies()[1])["messages"].back()["content"].get<std::string>();
+    EXPECT_NE(asked.find("In the working folder as this turn began: nothing to list\n"), std::string::npos) << asked;
+}
+
 TEST(GaiaAgentTest, OnlyGaiasOwnFolderIsListedAsLeftoversOfOtherChats) {
     Workdir w;
     Workdir home;

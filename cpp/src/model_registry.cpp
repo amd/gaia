@@ -318,7 +318,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
     }
     std::string block;
     if (!missing.empty()) {
-        block = "You can't " + detail::join(missing, ", ") + ".";
+        block = "In this session you can't " + detail::join(missing, ", ") + ".";
     }
     if (compact && !imageModelSet) {
         block += std::string(block.empty() ? "" : " ") + "The model in use, " + modelId +
@@ -326,7 +326,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
                  "model list.";
     }
     if (block.empty()) return "";
-    return "\n\n## Only if asked for one of these\n" + block + " Say so in a sentence and stop: don't work around it with the shell, "
+    return "\n\n## Only if asked for one of these\n" + block + " If asked, say so in a sentence and stop: don't work around it with the shell, "
                    "scripts or connector setup, and never make up a result.";
 }
 

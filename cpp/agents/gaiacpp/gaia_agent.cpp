@@ -2799,6 +2799,8 @@ std::string userHomeFolder() {
 
 // A small model guesses at file names and concludes a file is missing; this line shows it what is there.
 constexpr const char* kFolderHolds = "In the working folder as this turn began: ";
+// What a chat saved by an older GAIA calls it.
+constexpr const char* kFolderHeld = "In the working directory as this turn began: ";
 constexpr const char* kNothingListed = "nothing to list";
 // An Agent UI chat with no folder of its own works where every such chat saves, so a greeting met their leftovers.
 constexpr const char* kLeftByChats =
@@ -2822,6 +2824,7 @@ std::string lastFolderNote(const std::vector<Message>& history) {
         std::string note;
         std::istringstream lines(text.substr(fence, text.find("[End GAIA Memory Context", fence) - fence));
         for (std::string line; std::getline(lines, line);) {
+            if (line.rfind(kFolderHeld, 0) == 0) line.replace(0, std::string(kFolderHeld).size(), kFolderHolds);
             if (line.rfind(kFolderHolds, 0) == 0 || line.rfind(kToRead, 0) == 0 || line.rfind(kAllowed, 0) == 0) {
                 note += line + "\n";
             }

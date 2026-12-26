@@ -462,7 +462,7 @@ std::string HelperAgent::getSystemPrompt() const {
         "and line, quoting the words that prove it. Say which files you read in full, and state "
         "plainly what you could not find or read: the agent that asked will rely on your answer "
         "and will not read the files again. Keep it short.\n\n"
-        "## Environment\n- Working directory: " +
+        "## Environment\n- Working folder: " +
         dir + "\n";
     if (workspace_ && !workspace_->roots().empty()) {
         prompt += "- Folders you may read:";

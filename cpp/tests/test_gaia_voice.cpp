@@ -175,7 +175,7 @@ TEST(GaiaVoiceTest, TheFlagshipPromptCarriesTheVoiceInEveryRequest) {
               std::string::npos);
     EXPECT_NE(sent.find("\"How can I assist you today?\""), std::string::npos);
     // The model repeats the words it is given: these are ones people know.
-    EXPECT_EQ(sent.find("orking directory"), std::string::npos);
+    EXPECT_EQ(bodies[0].find("orking directory"), std::string::npos) << "tool descriptions count too";
     EXPECT_NE(sent.find("Talk in the words they use; jargon only if they do"), std::string::npos);
 }
 
@@ -191,7 +191,7 @@ TEST(GaiaVoiceTest, FastModeNamesTheWorkingFolderInPlainWords) {
     ASSERT_EQ(bodies.size(), 1u);
     const std::string sent = systemMessage(bodies[0]);
     EXPECT_NE(sent.find("\nWorking folder: "), std::string::npos);
-    EXPECT_EQ(sent.find("orking directory"), std::string::npos);
+    EXPECT_EQ(bodies[0].find("orking directory"), std::string::npos) << "tool descriptions count too";
 }
 
 TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
