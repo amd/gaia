@@ -42,8 +42,25 @@ async function run() {
   }
 }
 
+let result;
+const ran = () => (result ||= run());
+
+test("a step the page got is reported as done, whatever the page does next", async () => {
+  const { acted, strangerPort, shopPort } = await ran();
+  for (const [name, { orders, said, url }] of Object.entries(acted)) {
+    assert.equal(orders, 1, `${name}: ordered ${orders} times. ${said}`);
+    // Late leaves only once GAIA has read the page, so there is nothing to tell.
+    if (name !== "Late") assert.match(said, /don't do it again/, name);
+    assert.doesNotMatch(said, /Tool execution failed|Nothing was done|secret/, name);
+    if (name === "Popup" || name === "Leave") {
+      assert.match(said, new RegExp(`127\\.0\\.0\\.1:${strangerPort}, which the user hasn't approved`), name);
+      assert.equal(url, `http://127.0.0.1:${shopPort}/?${name}`, "GAIA stays on its page");
+    }
+  }
+});
+
 test("GAIA never asks to open an address the pane refuses, and still asks for one it opens", async () => {
-  const got = await run();
+  const got = await ran();
   for (const [route, { asked, said }] of Object.entries(got.refused)) {
     assert.deepEqual(asked, [], `${route} asked for approval`);
     assert.match(said.join(), new RegExp(`port ${got.gaiaPort}\\. Use another port`), route);

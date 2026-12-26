@@ -11593,7 +11593,13 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                                   "from the current snapshot.");
                     recordFailureHint(ref);
                 } else {
-                    lastFeedback = std::string(verb) + ref;
+                    // A partial or unconfirmed step must not be prefixed with "Clicked" or "Typed".
+                    lastFeedback = res.value("message", "");
+                    if (!res.value("partial", false) && !res.value("uncertain", false)) {
+                        lastFeedback = std::string(verb) + ref + (lastFeedback.empty() ? "" : ". " + lastFeedback);
+                    }
+                    if (res.contains("blocked_url")) lastFeedback += " Blocked address: " + res["blocked_url"].get<std::string>();
+                    approvalNeeded = res.value("approval_needed", false);
                     actionSucceeded = true;
                 }
             } else {
@@ -11645,8 +11651,10 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const double pages =
                     cmd.contains("pages") && cmd["pages"].is_number() ? cmd["pages"].get<double>() : 0.8;
                 const std::string pill = shortCursorPill(thoughtLine, "Scrolling");
-                recordSnapshot(browserPane_->scroll(dir, pages, pill));
-                lastFeedback = "Scrolled " + dir;
+                const json res = browserPane_->scroll(dir, pages, pill);
+                recordSnapshot(res);
+                approvalNeeded = res.value("approval_needed", false);
+                lastFeedback = res.contains("message") ? res["message"].get<std::string>() : "Scrolled " + dir;
                 if (!lastUrl.empty() && lastUrl == lastScrollUrl) {
                     ++consecutiveScrollsOnPage;
                 } else {
@@ -11660,8 +11668,10 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 }
                 actionSucceeded = true;
             } else if (action == "back") {
-                recordSnapshot(browserPane_->back());
-                lastFeedback = "Navigated back to " + lastUrl;
+                const json res = browserPane_->back();
+                recordSnapshot(res);
+                approvalNeeded = res.value("approval_needed", false);
+                lastFeedback = res.contains("message") ? res["message"].get<std::string>() : "Navigated back to " + lastUrl;
                 actionSucceeded = true;
             } else if (action == "find") {
                 const json res = browserPane_->find(cmd.value("text", ""));

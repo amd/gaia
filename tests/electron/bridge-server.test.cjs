@@ -851,6 +851,15 @@ describe("agent ops", () => {
     expect(res).toMatchObject({ url: "https://docs.example/a", title: "Title of https://docs.example/a" });
   });
 
+  test("back already moved when the follow-up read fails", async () => {
+    const { host, nav } = withHistory({ before: "https://docs.example/a" });
+    host.settle = async () => { throw new Error("read failed"); };
+    const res = await host.agentNavigate("chat-1", null, "back", ["http://localhost:5173", "https://docs.example"]);
+    expect(nav.goBack).toHaveBeenCalledTimes(1);
+    expect(res.uncertain).toBe(false);
+    expect(res.after).toEqual(["GAIA could not check the page afterwards."]);
+  });
+
   test("a step that lands somewhere not approved never returns that page's address or title", async () => {
     const { host } = withHistory({ landsOn: "https://other.example/secret-path" });
     const err = await host.agentNavigate("chat-1", null, "reload", ["http://localhost:5173"]).catch((e) => e);

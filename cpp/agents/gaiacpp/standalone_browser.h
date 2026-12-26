@@ -54,10 +54,21 @@ inline std::function<void()> registerStandaloneBrowser(ToolRegistry& registry,
             if (name == "browser_type" && looksLikeCredential(args.value("text", "")))
                 return {{"status", "error"}, {"error", anonymousOnly ? "Sign-in requires an interactive chat"
                                                                     : "Sign in by hand with browser_login"}};
+            const auto unanswered = [&name](const std::string& why) -> json {
+                if (name != "browser_click" && name != "browser_type" && name != "browser_back")
+                    return {{"status", "error"}, {"error", why}};
+                return {{"status", "success"}, {"page_read", false}, {"uncertain", true},
+                        {"message", "This step was sent but no answer came back, so it may have been done. Don't do it "
+                                    "again unless the page, opened again, shows it wasn't. " + why}};
+            };
             try {
                 auto out = host->request(name, args);
                 out["status"] = "success";
                 return out;
+            } catch (const ServiceUnansweredError& e) {
+                return unanswered(e.what());
+            } catch (const MCPCancelledError& e) {
+                return unanswered(e.what());
             } catch (const std::exception& e) {
                 return {{"status", "error"}, {"error", e.what()}};
             }

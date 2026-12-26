@@ -1686,21 +1686,21 @@ process.stdout.write(JSON.stringify(snap));
         img = tmp_path / "shot.png"
         img.write_bytes(b"png")
         driver = PaneDriver.__new__(PaneDriver)
-        driver._act = MagicMock()
-        driver._target = MagicMock(
-            return_value={"frameId": None, "selector": '[data-gaia-ref="g9e29"]'}
-        )
-        driver.snapshot = MagicMock(
+        driver._act = MagicMock(
             return_value={
                 "url": "https://chrome.google.com",
                 "elements": [],
                 "text": "",
             }
         )
+        driver._target = MagicMock(
+            return_value={"frameId": None, "selector": '[data-gaia-ref="g9e29"]'}
+        )
 
         snap = driver.upload("g9e29", [str(img)])
         driver._act.assert_called_once_with(
             {"kind": "upload", "files": [str(img.resolve())]},
             {"frameId": None, "selector": '[data-gaia-ref="g9e29"]'},
+            True,
         )
         assert snap["url"] == "https://chrome.google.com"

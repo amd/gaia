@@ -1018,6 +1018,7 @@ def test_a_page_error_comes_back_as_text(agent, bridge):
     out = tool(agent, "browser_eval")(expression="cart.length")
     assert "The script failed: <page_data_" in out
     assert "ReferenceError: cart is not defined" in out
+    assert "Don't run it again unless" in out
 
 
 def test_eval_off_loopback_is_refused_and_never_asked_about(agent, bridge):

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from gaia.agents.tools.browser_use_tools import browser_allows_private
 from gaia.browser import session
 from gaia.browser.driver import PlaywrightDriver
+from gaia.browser.errors import StepDone
 from gaia.browser.snapshot import render
 from gaia.browser.untrusted import fence
 from gaia.native_service import run_service, serve_requests
@@ -52,6 +53,15 @@ def _sessions():
             }
         )
     return {"sessions": rows}
+
+
+def _step(driver, method, args):
+    if method == "browser_back":
+        return driver.back()
+    if method == "browser_click":
+        return driver.click(args["ref"])
+    enter = args.get("press_enter", False)
+    return driver.type_text(args["ref"], args["text"], press_enter=enter)
 
 
 class BrowserService:
@@ -119,16 +129,17 @@ class BrowserService:
                         "web page", "Page matches", "\n".join(result["matches"])
                     ),
                 }
-            elif method == "browser_back":
-                snap = driver.back()
-            elif method == "browser_click":
-                snap = driver.click(args["ref"])
-            elif method == "browser_type":
-                snap = driver.type_text(
-                    args["ref"],
-                    args["text"],
-                    press_enter=args.get("press_enter", False),
-                )
+            elif method in ("browser_back", "browser_click", "browser_type"):
+                try:
+                    snap = _step(driver, method, args)
+                except StepDone as e:
+                    return {"site": site, "page": str(e)}
+                try:
+                    return {"site": _validate(snap["url"]), "page": render(snap)}
+                except ValueError as e:
+                    # The page got the step, so where it ended up can't make this a failure.
+                    done = StepDone(f"The page it led to can't be shown: {e}")
+                    return {"site": site, "page": str(done)}
             else:
                 raise ValueError("Unknown standalone browser operation")
         return {"site": _validate(snap["url"]), "page": render(snap)}

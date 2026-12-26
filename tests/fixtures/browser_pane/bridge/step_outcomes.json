@@ -1,0 +1,22 @@
+[
+  { "step": "click", "breaks_at": "mouseMoved", "sent": "nothing" },
+  { "step": "click", "breaks_at": "mousePressed", "sent": "part", "did": "The mouse press was sent without a release, so the click may not have counted." },
+  { "step": "click", "breaks_at": "mouseReleased", "sent": "all" },
+  { "step": "click", "breaks_at": "settle", "sent": "all" },
+  { "step": "type", "breaks_at": "mouseMoved", "sent": "nothing" },
+  { "step": "type", "breaks_at": "mousePressed", "sent": "part", "did": "The mouse press was sent without a release, so the click may not have counted." },
+  { "step": "type", "breaks_at": "mouseReleased", "sent": "part", "did": "The field was clicked, but nothing was typed into it." },
+  { "step": "type", "breaks_at": "insertText", "sent": "all" },
+  { "step": "type", "breaks_at": "settle", "sent": "all" },
+  { "step": "type and press Enter", "breaks_at": "insertText", "sent": "part", "did": "The edit was sent, but Enter was not pressed." },
+  { "step": "type and press Enter", "breaks_at": "keyDown", "sent": "all" },
+  { "step": "type and press Enter", "breaks_at": "keyUp", "sent": "all" },
+  { "step": "choose an option", "breaks_at": "choosing", "sent": "all" },
+  { "step": "choose an option", "breaks_at": "settle", "sent": "all" },
+  { "step": "press a key", "breaks_at": "keyDown", "sent": "all" },
+  { "step": "press a key", "breaks_at": "keyUp", "sent": "all" },
+  { "step": "upload", "breaks_at": "mousePressed", "sent": "part", "did": "The mouse press was sent without a release, so the click may not have counted." },
+  { "step": "upload", "breaks_at": "file picker", "sent": "part", "did": "The upload button was clicked, but no file was attached." },
+  { "step": "upload", "breaks_at": "setFileInputFiles", "sent": "all" },
+  { "step": "scroll", "breaks_at": "settle", "sent": "all" }
+]
