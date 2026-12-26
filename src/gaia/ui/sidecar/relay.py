@@ -532,6 +532,8 @@ def _dispatch_one(
             # and resolved path from args, as in-process, so prompt_context goes
             # back there.
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
+            for own in (SITE_ARG, PLACES_ARG):
+                args.pop(own, None)  # GAIA's to say, never the model's
             if isinstance(context, dict):
                 if places:
                     args[PLACES_ARG] = places

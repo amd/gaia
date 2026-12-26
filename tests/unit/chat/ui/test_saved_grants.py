@@ -695,6 +695,19 @@ class TestConfirmEverywhereRelayed:
         assert answer.status_code == 200
         assert opened == (places if always else [])
 
+    def test_the_model_cannot_name_the_site_a_page_read_shows(self, relayed):
+        asked = {
+            "action": "browser_snapshot",
+            "args": {"_site": "http://localhost:1", "_places": ["/fake"]},
+            "always_scope": "",
+            "changes_scope": None,
+        }
+        card = self._files_card(relayed, prompt_context={}, **asked)
+        assert not {"_site", "_places"} & set(card.get("args", {}))
+        site = "https://example.com"
+        card = self._files_card(relayed, prompt_context={"site": site}, **asked)
+        assert card["args"]["_site"] == site
+
     def test_a_stale_relayed_click_saves_nothing(self, client, relayed):
         resp = client.post(
             "/api/chat/confirm-tool",

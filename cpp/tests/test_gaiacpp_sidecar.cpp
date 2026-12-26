@@ -8034,6 +8034,19 @@ TEST_F(GaiacppBrowserCards, AnItemInAnotherSitesFrameNamesThatSite) {
               "Click the button \"Pay\" in a frame from https://pay.example on http://127.0.0.1:58231");
 }
 
+TEST_F(GaiacppBrowserCards, AReadCardCarriesThePagesSite) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Next")})});
+    mock().pushResponse(toolReply("browser_snapshot", json::object()));
+    mock().pushResponse(answerReply("Read."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-read", "look at the page", {{"session_id", "chat-read"}}));
+    auto card = nextCard(t);
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_EQ((*card)["prompt_context"].value("site", ""), "http://127.0.0.1:58231") << card->dump();
+    decideFor("run-read", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+}
+
 TEST_F(GaiacppBrowserCards, AHiddenWindowStopsAfterOneClickAndOneCard) {
     FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "Open the gate")})});
     pane.windowHidden = true;
