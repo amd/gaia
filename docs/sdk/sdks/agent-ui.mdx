@@ -1936,14 +1936,19 @@ agent at once, so they take effect on its next step.
     later, since each turn sends it the chat's folders, and is a **400**
     otherwise. A chat that had a folder removed while its agent ran in process
     stops its turns once the agent is relayed, since the sidecar can't be kept
-    out of a removed folder; start a new chat. `internet_enforced` covers the
-    internet switch. It means GAIA applies its recognised-operation filter in
-    process or for a relayed GAIA agent; it is **not a firewall** and does not
-    stop skill tools, scripts or commands whose network destination GAIA cannot
-    inspect. For an agent older than contract 2.23, the Agent UI refuses an
-    internet-off turn with an update message instead of sending it. It is
-    false for an agent that keeps its own network rules, where the internet
-    endpoint refuses changes with **409**.
+    out of a removed folder; start a new chat.
+
+    `internet` is the saved switch position. A value of `false` requests
+    the filter for recognised online tools and commands. Scripts and
+    skills can still use the network. The switch leaves the model provider
+    unchanged.
+
+    `internet_enforced` tells you whether GAIA manages the filter for this
+    chat. It can be `true` with either switch position, both in process and
+    for a relayed GAIA agent. An agent that keeps its own network rules
+    reports `false` and changes to the switch return **409**. If a relayed
+    GAIA agent predates contract 2.23, the Agent UI refuses to send a turn
+    with Internet off and asks you to update.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/environment/folders">
@@ -1970,16 +1975,17 @@ agent at once, so they take effect on its next step.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/environment/internet">
-    **Request:** `{"on": false}`. With the internet off, the agent refuses
-    web tools, the in-app browser, connector (MCP) tools, and any call whose
-    arguments or shell command reach a host other than this PC (for example
-    `curl https://…`, `git push`, `pip install`, `npx`), before asking for
-    confirmation. This check lets through a web or browser call whose URL is
-    on this PC (the web tools still refuse private addresses on their own) and
-    a plain `curl`/`wget`/`Invoke-WebRequest` whose every destination
-    is: `localhost` exactly or a loopback IP (`127.0.0.0/8`, `::1`). Each
-    command in a chained shell line is checked on its own. The refusal tells the model the
-    internet is off for this chat.
+    Send `{"on": false}` to enable this chat's Internet filter. GAIA blocks
+    web searches, remote pages in the browser, downloads, mailbox and
+    connector (MCP) tools, and commands it recognises as going online.
+    The native agent also refuses CLI sign-in and Python skill tools.
+    It checks the filter before asking for approval and again after approval.
+    Local tools and commands remain subject to their own permissions.
+
+    The filter operates on tool calls. It does not disconnect the network
+    or change which model receives messages. Scripts and commands used by
+    skills can still go online if GAIA can't identify their destination.
+    Send `{"on": true}` to remove the filter.
 
     For a relayed GAIA chat with a turn running, the change is also sent to
     that turn's agent, which follows it from its next tool call. A change

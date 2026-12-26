@@ -10,6 +10,8 @@ Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Changed
 
+- **Internet setting.** The API reference now explains that `internet_off`
+  filters recognised online tool calls. Scripts can still use the network.
 - **One native engine.** Chat, terminal and Python sessions now run on
   `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
   Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python

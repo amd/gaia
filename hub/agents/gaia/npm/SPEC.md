@@ -359,7 +359,7 @@ use 1–128 characters from `A–Z a–z 0–9 _ . : -`. A UUID works for either
 | `working_directory` | An existing absolute directory for relative paths. Read access is configured separately. |
 | `allowed_paths` | The chat's file access scope, using absolute paths. |
 | `memory` | Use `on`, `off` or `private`. Apply the chat's preference each turn. |
-| `internet_off` | Use `true` for a chat with internet access disabled. Use the session route for a change during the turn. |
+| `internet_off` | Set `true` to filter recognised online tools and commands. Scripts can still use the network. Set `false` to remove the filter. A retained session keeps the last value if omitted. Use the session route for a change during the turn. |
 | `workspace_folders` | Requires a session and `capabilities.workspace_folders`. Existing absolute project folders enable scoped changes. Send `[]` to revoke or omit to preserve the current grant. |
 | `changes_turn_id` | Request undo snapshots for tracked edits in a session. Use a fresh ID of 14 digits, a hyphen and eight lowercase hex digits. |
 

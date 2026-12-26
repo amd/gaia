@@ -278,9 +278,11 @@ describe('a new chat', () => {
         expect(localStorage.getItem('gaia:draft:new-chat')).toBeNull();
     });
 
-    it('offers the Internet switch before the first message, and keeps that turn offline', async () => {
+    it('explains the Internet filter and applies it before the first message', async () => {
         render(<App />);
-        expect(await addMenuRow('Internet off for this chat')).toHaveAttribute('aria-pressed', 'false');
+        const item = await addMenuRow('Internet off for this chat');
+        expect(item).toHaveAttribute('aria-pressed', 'false');
+        expect(item).toHaveAccessibleDescription(/Blocks web tools.*Scripts can still go online/);
         expect(screen.queryByRole('button', { name: 'Internet for this chat' })).not.toBeInTheDocument();
         await pickFromAddMenu('Internet off for this chat');
         const chip = screen.getByRole('button', { name: 'Internet for this chat' });

@@ -12,7 +12,7 @@ const item = (t: Translate, off: boolean, disabled: boolean | undefined, onPick:
     key: 'internet', Icon: WifiOff, label: t('composer.internetOff'), note: t('env.blocked'), pressed: off, disabled, onPick,
 });
 
-/** The plus menu's internet switch for a new chat, so a task can be kept offline from its first turn. */
+/** Apply the new chat's Internet filter before its first turn. */
 export function useDraftInternetItem(disabled?: boolean): AddItem {
     const t = useT();
     const on = useChatStore((s) => s.draftInternet);
@@ -20,7 +20,7 @@ export function useDraftInternetItem(disabled?: boolean): AddItem {
     return item(t, !on, disabled, () => setOn(!on));
 }
 
-/** The same switch for an open chat; null when its internet can't be held off. */
+/** Offer the same switch in chats where GAIA manages the Internet filter. */
 export function useChatInternetItem(sessionId: string, onError: (err: unknown) => void): AddItem | null {
     const t = useT();
     const { env, change } = useSessionEnvironment(sessionId);

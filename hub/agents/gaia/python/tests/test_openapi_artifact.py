@@ -61,6 +61,16 @@ def test_query_request_optional_fields_are_documented(spec):
         assert props[field].get("description"), f"{field} has no description"
 
 
+def test_internet_filter_is_documented_for_turns_and_session_changes(spec):
+    schemas = spec["components"]["schemas"]
+    for name in ("QueryRequest", "InternetRequest", "InternetResponse"):
+        field = schemas[name]["properties"]["internet_off"]
+        assert "filter" in field["description"]
+        assert "network" in field["description"]
+    assert "internet_off" not in schemas["QueryRequest"]["required"]
+    assert schemas["InternetRequest"]["required"] == ["internet_off"]
+
+
 def test_query_request_forbids_unknown_fields(spec):
     # _Strict (extra="forbid") must surface as additionalProperties: false, or a
     # client reading only the schema would believe extra fields are tolerated.

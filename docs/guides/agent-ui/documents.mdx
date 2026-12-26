@@ -327,13 +327,8 @@ change applies from GAIA's next step, without a restart:
   **Settings → Safety and privacy → Permissions**. [Workspace](/guides/agent-ui/control#workspace)
   covers the folders listed above, and says here when commands still ask
   because this PC has no sandbox for them.
-- **Internet:** this is a filter, not a firewall. Turn it off and GAIA
-  refuses recognised web, browser, connector, mailbox, Agent Hub and
-  network-command tools (such as `git push`, `pip install` or `npx`).
-  Commands that talk only to this PC, such as `curl http://localhost:3000`,
-  still run. Skill tools, scripts and commands that hide their destination
-  may still reach the network because GAIA cannot inspect every operation.
-  The message box says the chat is offline, with a button to turn it back on.
+- **Internet** filters the tools this chat can use. Select the info button
+  next to the switch to see what stays connected.
 - **Phone access:** turns mobile access on or off, shows the QR code, and
   names the phone that connected. On the phone, **Add to Home Screen**
   (Safari's Share menu, or Chrome's menu) installs GAIA as an app that
@@ -341,16 +336,31 @@ change applies from GAIA's next step, without a restart:
   time you turn mobile access on, scan the new QR code, and if the
   home-screen app no longer connects, open the new link and add it again.
 
-A Hub-installed GAIA, which runs as its own process, is held to the
-internet setting. It can be given another folder, but a folder can't be
-taken away from it. Turning the internet off while it is working,
-or while your message is still starting, stops its next web search, not
-only the next message. If GAIA can't be reached to tell it, the panel or
-the chat says so and the Agent UI ends that turn; the setting still
-applies from your next message. It needs a GAIA agent at
-contract 2.23 or later: with the internet off, the Agent UI doesn't send
-your message to an older one and asks you to update GAIA instead, and
-turning the internet off while an older one is working ends that turn.
+When GAIA runs as a separate program, you can give it another folder,
+but you can't take a folder away from it.
+
+</Accordion>
+
+<Accordion title="What does Internet off for this chat block?">
+
+Choose **+ → Internet off for this chat** before your first message or turn
+off **Internet** under **Environment** at any time. This filter blocks
+GAIA's web searches, remote pages in its browser, file downloads, mailbox
+and connector tools, and commands GAIA recognises as going online. Local
+work still follows your [permission mode](/guides/agent-ui/control#permissions).
+
+The filter leaves your PC's network connection and firewall unchanged.
+Scripts and commands, including those a skill uses, can still reach the
+network when GAIA can't tell where they connect. If you use a cloud
+model, your messages still go to its provider.
+To keep model requests on this PC across all chats, turn on
+[**Local only**](/guides/agent-ui/control#privacy).
+
+The switch applies from the next tool call, even during a reply. If you
+turn **Internet** off and GAIA can't apply the filter right away, the
+app stops the reply and saves your choice for the next message. If the
+agent is too old to apply it, the app asks you to update before sending
+your message. Choose **Turn on** above the message box to remove the filter.
 
 </Accordion>
 
