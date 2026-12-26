@@ -1418,7 +1418,7 @@ private:
             verdict = reviewInAuto(s, *run, tool, args, personal || !riskNote.empty() || !unchecked.empty());
             if (run->cancelled) return ToolConfirmResult::UNATTENDED;
             // Put back in Ask while the check ran: the person decides.
-            if (!s.autoMode) verdict = {};
+            if (!s.autoMode && !s.bypass) verdict = {};
             if (verdict.allow) {
                 run->push({{"type", "status"}, {"level", "warning"},
                            {"message", "Auto mode is on, so GAIA didn't ask first."},

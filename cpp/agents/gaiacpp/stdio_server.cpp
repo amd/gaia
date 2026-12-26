@@ -817,7 +817,7 @@ AutoVerdict StdioServer::reviewInAuto(const std::string& tool, const json& args,
     const AutoVerdict verdict = reviewAutoCall(call, context);
     // Put back in Ask while the check ran: the person decides.
     std::lock_guard<std::mutex> lock(mutex_);
-    return auto_ ? verdict : AutoVerdict{};
+    return auto_ || fullAccess_ ? verdict : AutoVerdict{};
 }
 
 json StdioServer::switchableModels() { return switchableChatModels(agent_); }
