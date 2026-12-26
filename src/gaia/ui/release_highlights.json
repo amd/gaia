@@ -7,15 +7,15 @@
         "The desktop app is redesigned",
         "Settings has eight pages",
         "First-run setup shows one idea per screen",
-        "Undo and review file changes on Fast and light",
-        "Large tool results are summarized on Fast and light"
+        "New desktop chats start in Auto",
+        "Undo and review file changes on Fast and light"
       ],
       "fixed": [
         "An edited document is read again",
         "Printing a sign-in always asks",
         "The context cap holds during a long task on a cloud model"
       ],
-      "more": 27
+      "more": 30
     },
     {
       "version": "0.28.1",
