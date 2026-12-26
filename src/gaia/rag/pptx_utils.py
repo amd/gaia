@@ -153,6 +153,7 @@ def extract_notes_from_slide(slide) -> str:
         if not slide.has_notes_slide:
             return ""
         notes_slide = slide.notes_slide
+        _expose_equations(notes_slide)
         if notes_slide and notes_slide.notes_text_frame:
             text = notes_slide.notes_text_frame.text
             return text.strip() if text else ""
@@ -167,7 +168,7 @@ def extract_notes_from_slide(slide) -> str:
 
 
 def _expose_equations(slide) -> None:
-    """Rewrite the slide in memory so python-pptx sees its equations.
+    """Rewrite the slide, or its notes, in memory so python-pptx sees its equations.
 
     PowerPoint wraps the whole shape that holds an equation in
     ``mc:AlternateContent``, next to a picture for older versions. python-pptx
@@ -175,7 +176,8 @@ def _expose_equations(slide) -> None:
     """
     for wrapper in list(slide.element.iter(f"{_MC}AlternateContent")):
         choice = wrapper.find(f"{_MC}Choice")
-        if choice is not None:
+        # Leave ink, 3D models and so on hidden: python-pptx can't read them.
+        if choice is not None and next(choice.iter(f"{_A14}m"), None) is not None:
             for shape in list(choice):
                 wrapper.addprevious(shape)
             wrapper.getparent().remove(wrapper)

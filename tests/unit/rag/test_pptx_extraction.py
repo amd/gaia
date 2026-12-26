@@ -272,6 +272,43 @@ class TestPptxTextExtraction:
             "| Area | x^2 |"
         ) in text
 
+    def test_slide_with_ink_and_an_equation_is_read(self, rag, tmp_path):
+        """Ink has the same wrapper, but python-pptx can't read what is in it."""
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        body = slide.placeholders[1]
+        body.text = "It grows with "
+        _add_equation(body, body.text_frame.paragraphs[0])
+        mc = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+        p = "http://schemas.openxmlformats.org/presentationml/2006/main"
+        p14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
+        slide.shapes._spTree.append(
+            parse_xml(
+                f'<mc:AlternateContent xmlns:mc="{mc}" xmlns:p="{p}">'
+                f'<mc:Choice xmlns:p14="{p14}" Requires="p14"><p:contentPart/>'
+                "</mc:Choice><mc:Fallback/></mc:AlternateContent>"
+            )
+        )
+        pptx_path = tmp_path / "ink.pptx"
+        prs.save(str(pptx_path))
+
+        text, _, _ = rag._extract_text_from_pptx(str(pptx_path))
+
+        assert "It grows with x^2" in text
+
+    def test_notes_with_an_equation_are_read(self, rag, tmp_path):
+        prs = Presentation()
+        slide = prs.slides.add_slide(prs.slide_layouts[1])
+        notes = slide.notes_slide.notes_placeholder
+        notes.text = "Explain why it is "
+        _add_equation(notes, notes.text_frame.paragraphs[0])
+        pptx_path = tmp_path / "notes.pptx"
+        prs.save(str(pptx_path))
+
+        text, _, _ = rag._extract_text_from_pptx(str(pptx_path))
+
+        assert "Explain why it is x^2" in text
+
 
 # ---------------------------------------------------------------------------
 # Tests — Edge Cases
