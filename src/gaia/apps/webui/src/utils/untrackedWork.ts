@@ -49,7 +49,7 @@ function oneEntryPerCall(list: UntrackedWork[]): UntrackedWork[] {
 }
 
 function rowOf(u: UntrackedWork, id: number): ActivityRow {
-    const row = { id, type: 'tool' as const, label: '', active: false, success: true, timestamp: 0 };
+    const row = { id, type: 'tool' as const, label: '', active: false, success: true, timestamp: 0, uncertain: !!u.uncertain };
     if (u.kind !== 'mcp') return { ...row, tool: TOOL_OF_KIND[u.kind] ?? u.kind };
     const server = u.detail.split(': ')[0];
     return { ...row, tool: 'mcp_call', mcpServerLabel: server || undefined };
@@ -76,8 +76,7 @@ const WAYS_BACK = [
 export function groupUntracked(list: UntrackedWork[], t: Translate = tEn): UntrackedGroup[] {
     const groups = new Map<string, UntrackedWork[]>();
     for (const u of oneEntryPerCall(list)) {
-        const row = rowOf(u, 0);
-        const key = `${row.tool}:${row.mcpServerLabel ?? ''}`;
+        const key = summary([u], t);
         groups.set(key, [...(groups.get(key) ?? []), u]);
     }
     return [...groups.values()].map((works) => {

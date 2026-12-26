@@ -430,6 +430,37 @@ def test_sending_from_a_real_mailbox_needs_a_person(service, monkeypatch):
     assert len(sent) == 1
 
 
+def test_an_unknown_send_is_that_calls_alone(service, mailbox, monkeypatch):
+    from gaia.agents.tools._email.errors import MailboxError, MailboxOutcomeUnknown
+
+    def send(exc):
+        def raises(*_args, **_kwargs):
+            raise exc
+
+        monkeypatch.setattr(type(mailbox), "_write", raises)
+
+    send(MailboxOutcomeUnknown("no answer"))
+    _, lost = _call(service, "send-email/send_now", MAIL)
+    assert lost["status"] == "error" and lost["may_have_acted"] is True
+    asked_before = lost["uncertain"]
+    assert asked_before
+
+    send(MailboxError("the request never went out"))
+    _, unsent = _call(service, "send-email/send_now", MAIL, uncertain=asked_before)
+    assert unsent["status"] == "error" and "may_have_acted" not in unsent
+    assert unsent["uncertain"] == asked_before
+
+    _, refused = _call(
+        service, "send-email/send_now", {**MAIL, "to": "nobody"}, uncertain=asked_before
+    )
+    assert "may_have_acted" not in refused
+
+    # A draft or event whose save broke off is as unknown as a send.
+    send(MailboxOutcomeUnknown("no answer"))
+    _, draft = _call(service, "send-email/create_draft", MAIL)
+    assert draft["may_have_acted"] is True
+
+
 def test_a_bad_address_is_refused_before_anyone_is_asked(service, mailbox):
     checked, reply = _call(service, "send-email/send_now", {**MAIL, "to": "nobody"})
     assert "refused" in checked

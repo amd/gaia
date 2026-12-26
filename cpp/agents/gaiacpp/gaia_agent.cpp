@@ -10171,24 +10171,23 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     return false;
 }
 
-std::set<std::string> GaiaAgent::untrackedFileTools() const {
-    std::set<std::string> names;
+std::set<std::pair<std::string, bool>> GaiaAgent::untrackedFileTools() const {
+    std::set<std::pair<std::string, bool>> names;
     for (const auto& c : turnToolCalls()) {
-        if (!c.executed || !c.succeeded) continue;
+        if (c.outcome == CallOutcome::DidNothing) continue;
         const auto* info = tools().findTool(c.name);
         if (info && info->mcpServer) continue;
         if (!changesOutsideUndo(c.name, c.args)) continue;
-        if (changesOwnState(c.name) && !toldOfOwnChange(turnRequest(), {c.name, c.args, c.output, c.succeeded})) continue;
+        if (savedUnasked(c.name, turnRequest())) continue;
         // One tool adds and removes, and the apps word each by its own name.
         const bool removed = c.name == "bookmark" && c.args.is_object() && strArg(c.args, "action") == "remove";
-        names.insert(removed ? "remove_bookmark" : c.name);
+        names.insert({removed ? "remove_bookmark" : c.name, c.outcome == CallOutcome::MayHaveActed});
     }
     return names;
 }
 
-bool GaiaAgent::toldOfOwnChange(const std::string& request, const CallSeen& call) {
-    if (!memoryToolDid(call)) return false;
-    return call.name != "remember" || MemoryStore::asksToStore(request) || MemoryStore::asksToChangeMemory(request);
+bool GaiaAgent::savedUnasked(const std::string& tool, const std::string& request) {
+    return tool == "remember" && !MemoryStore::asksToStore(request) && !MemoryStore::asksToChangeMemory(request);
 }
 
 bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
@@ -11091,7 +11090,10 @@ ToolInfo GaiaAgent::browserBrowseTool() {
             return "";
         }
     };
-    info.callback = [this](const json& args) { return runBrowserBrowse(args); };
+    info.callback = [this](const json& args) {
+        if (!browserPane_) return runBrowserBrowse(args);
+        return browserPane_->runStep([&] { return runBrowserBrowse(args); });
+    };
     return info;
 }
 

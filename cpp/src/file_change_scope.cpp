@@ -20,8 +20,8 @@ FileChangeScope::~FileChangeScope() { t_recorder = previous_; }
 
 TurnRecorder* FileChangeScope::current() { return t_recorder; }
 
-void noteUntrackedWork(const std::string& kind, const std::string& detail) {
-    if (t_recorder) t_recorder->noteUntracked(kind, detail);
+void noteUntrackedWork(const std::string& kind, const std::string& detail, bool uncertain) {
+    if (t_recorder) t_recorder->noteUntracked(kind, detail, uncertain);
 }
 
 }  // namespace gaia

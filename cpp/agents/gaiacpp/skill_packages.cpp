@@ -4,6 +4,7 @@
 #include "skill_packages.h"
 #include "embedded_skills.h"
 #include "python_service.h"
+#include <gaia/agent.h>
 #include <gaia/file_changes.h>
 #include <gaia/security.h>
 #include "text_util.h"
@@ -122,21 +123,26 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
     tool.callback = [state](const json&) -> json {
         const auto call = state->checked.lock();
         if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
-        // The Python worker cannot record file snapshots in the desktop turn. A call
-        // that broke off may have changed something, so only a clean failure goes unnoted.
+        // The Python worker cannot record file snapshots in the desktop turn.
+        const auto note = [&call](Agent::CallOutcome outcome) {
+            if (!call->untracked.empty() && outcome != Agent::CallOutcome::DidNothing)
+                noteUntrackedWork(call->untracked, "", outcome == Agent::CallOutcome::MayHaveActed);
+        };
         json result;
         try {
             result = call->request("run_skill_tool", json::object());
         } catch (...) {
-            if (!call->untracked.empty()) noteUntrackedWork(call->untracked, "");
+            note(Agent::CallOutcome::MayHaveActed);
             throw;
         }
-        const bool failed = result.value("status", "") == "error" && result.value("uncertain", json::array()).empty();
-        if (!call->untracked.empty() && !failed) noteUntrackedWork(call->untracked, "");
+        // The service's "uncertain" lists the chat's unconfirmed emails; a result's own says it of this call.
         if (result.contains("uncertain")) {
             state->uncertain = result["uncertain"];
             result.erase("uncertain");
         }
+        if (result.value("may_have_acted", false)) result["uncertain"] = true;
+        result.erase("may_have_acted");
+        note(Agent::callOutcome(result));
         return result;
     };
     return tool;

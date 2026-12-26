@@ -265,6 +265,7 @@ class _SkillCall:
         self._call = None
         self._bound = None
         self._entry = None
+        self._changes = False
         self._imports = None
 
     def close(self):
@@ -362,15 +363,16 @@ class _SkillCall:
                     "Only the skills that ship with GAIA can do that here, so nothing ran."
                 )
         self._host.browser_call_failed = False
+        self._host.browser_call_refused = False
         result = self._call.wrap(self._entry["function"])(**self._kwargs)
         # Materialize before replying so invalid tool results become RPC errors.
         json.dumps(result, allow_nan=False)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
-        return self._reply(result, failed=failed)
+        return self._reply(result, failed=failed, ran=True)
 
-    def _reply(self, result, *, failed):
+    def _reply(self, result, *, failed, ran=False):
         parsed = tool_result_dict(result)
         result = result if parsed is None else parsed
         reply = {
@@ -380,6 +382,10 @@ class _SkillCall:
             "uncertain": sorted(self._host._email_uncertain_sends),
         }
         if failed:
+            # A change that failed may have gone through, unless the tool says it didn't.
+            if ran and self._changes and not self._host.browser_call_refused:
+                if parsed is None or parsed.get("sent") is not False:
+                    reply["may_have_acted"] = True
             fields = tool_result_error_fields(result)
             reply["error"] = str(
                 fields.get("error") or fields.get("message") or "Skill tool failed"

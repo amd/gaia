@@ -1970,6 +1970,10 @@ const UNDO_MISSES = {
     command: { untracked: [WINGET_RUNS[0]], said: 'Ran 1 command' },
     connector: { untracked: [{ kind: 'mcp', detail: 'Slack: send_message', paths: [] }], said: 'Used Slack' },
     both: { untracked: [DRAFT_SAVED, WINGET_RUNS[0]], said: 'Saved a draft in your mailbox, ran 1 command' },
+    unsure: {
+        untracked: [{ kind: 'browser_click', detail: '', paths: [] }, { kind: 'send-email/send_now', detail: '', paths: [], uncertain: true }],
+        said: 'Clicked on page, possibly sent an email',
+    },
     'memory-and-reminders': {
         untracked: ['browser_click', 'create_automation', 'forget_everything', 'pause_automation', 'remember'].map((kind) => ({ kind, detail: '', paths: [] })),
         said: 'Erased all memory, clicked on page, created automation and 2 more',

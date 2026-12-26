@@ -1000,6 +1000,7 @@ export const enMessages = {
     'activity.summaryFailed.one': '{n} failed',
     'activity.summaryFailed.other': '{n} failed',
     'activity.summaryTried': 'Tried {label}',
+    'activity.possibly': 'Possibly {label}',
     'activity.summaryUnworked.one': '{n} didn\'t work',
     'activity.summaryUnworked.other': '{n} didn\'t work',
     'activity.rowFailed': 'failed',

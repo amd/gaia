@@ -411,7 +411,14 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
     return schemas;
 }
 
+namespace {
+thread_local bool t_brokeOff = false;
+}
+
+bool ToolRegistry::lastCallBrokeOff() { return t_brokeOff; }
+
 json ToolRegistry::executeTool(const std::string& name, const json& args) {
+    t_brokeOff = false;
     // Before anything copies, prints or compares them: each recurses once per level.
     if (!jsonDepthWithin(args)) {
         return json{{"status", "error"},
@@ -602,6 +609,8 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
+        // Bad arguments are turned down before anything is done.
+        t_brokeOff = dynamic_cast<const std::invalid_argument*>(&e) == nullptr;
         return json{{"status", "error"}, {"error", std::string("Tool execution failed: ") + e.what()}};
     }
 }

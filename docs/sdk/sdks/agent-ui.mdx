@@ -1115,10 +1115,22 @@ Deleting a chat deletes its copies.
 
     `message_id` is the assistant message that answered the turn. `change` is
     `edited`, `created` or `deleted`. `incomplete` is true when the turn ran
-    something GAIA can't copy ahead of time — a shell command outside the
-    read-only tier, a Python snippet or script, or an MCP tool not marked
-    read-only — and `untracked` lists each one. Undo does not cover what those
-    changed. A Python snippet or script is left out only when a static check
+    something GAIA can't copy ahead of time, and `untracked` lists each one.
+    Undo does not cover what those changed. `kind` says what ran:
+
+    - `shell`: a command outside the read-only tier, with the command in `detail`.
+    - `run_python` or `execute_python_file`: a Python snippet or script.
+    - `mcp`: a connected tool not marked read-only, as `server: tool` in `detail`.
+    - `skill/tool`: a skill's own tool, such as `send-email/create_draft`.
+    - Any other value is the name of a GAIA tool that changed something other
+      than your files: a web page, GAIA's memory, or an automation. `detail` is
+      empty for these and for skills. A memory GAIA saved without being asked is
+      left out.
+
+    `uncertain` is true when the call broke off or got no answer, so it may or
+    may not have happened. A call that did nothing is not listed.
+
+    A Python snippet or script is left out only when a static check
     finds nothing in its code that could write (it fails closed: an unknown
     import or dynamic code counts as a write) and a scan of the folders it ran
     in finds no changed files and was not cut short; `detail` is its first

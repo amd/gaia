@@ -1570,6 +1570,68 @@ TEST(BrowserPaneWebToolsTest, WebFetchEmptyHtmlSuggestsGaiaBrowser) {
     EXPECT_NE(cachedRes.value("note", "").find("GAIA Browser"), std::string::npos);
 }
 
+// A step the page got is never reported as one that did nothing, whatever happened next.
+TEST(BrowserPanePhase3Test, AStepSaysWhetherThePageGotIt) {
+    httplib::Server bridge;
+    std::string actError;    // the app turns the step down with this code
+    int actStatus = 200;
+    bool readable = true;
+    const auto fail = [](httplib::Response& res, int status, const std::string& code) {
+        res.status = status;
+        res.set_content(gaia::json({{"error", {{"code", code}, {"message", "Not now"}}}}).dump(), "application/json");
+    };
+    bridge.Post("/v1/tabs", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"tabs":[{"id":"t1","url":"https://shop.example/","openedBy":"chat-got"}],"activeTabId":"t1"})", "application/json");
+    });
+    bridge.Post("/v1/origin", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"({"tabId":"t1","url":"https://shop.example/","origin":"https://shop.example"})", "application/json");
+    });
+    bridge.Post("/v1/act", [&](const httplib::Request&, httplib::Response& res) {
+        if (!actError.empty()) return fail(res, actStatus, actError);
+        readable = false;
+        res.set_content(R"({"tabId":"t1","url":"https://shop.example/"})", "application/json");
+    });
+    bridge.Post("/v1/evaluate", [&](const httplib::Request& req, httplib::Response& res) {
+        if (!readable) return fail(res, 409, "internal_page");
+        const int gen = gaia::json::parse(req.body)["args"].value("gen", 1);
+        const gaia::json val = {{"url", "https://shop.example/"}, {"title", "Shop"}, {"text", "Shop"},
+                                {"elements", gaia::json::array({{{"ref", "g" + std::to_string(gen) + "e1"}, {"role", "button"}, {"name", "Open"}}})}};
+        res.set_content(gaia::json({{"tabId", "t1"}, {"url", val["url"]},
+                                    {"frames", gaia::json::array({{{"frameId", nullptr}, {"ok", true}, {"value", val}}})}}).dump(),
+                        "application/json");
+    });
+    const int port = bridge.bind_to_any_port("127.0.0.1");
+    ASSERT_GT(port, 0);
+    std::thread th([&] { bridge.listen_after_bind(); });
+    struct StopGuard {
+        httplib::Server& s; std::thread& t;
+        ~StopGuard() { s.stop(); if (t.joinable()) t.join(); }
+    } stopper{bridge, th};
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-got-" + std::to_string(gaia_getpid()) + ".json");
+    std::ofstream(discFile) << gaia::json({{"port", port}, {"token", "got"}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    auto session = std::make_shared<gaia::BrowserPaneSession>("chat-got");
+    const auto click = [&](const std::string& ref) { return session->runStep([&] { return session->click(ref); }); };
+    const auto outcome = [](const gaia::json& result) { return gaia::Agent::callOutcome(result); };
+    using Outcome = gaia::Agent::CallOutcome;
+
+    session->snapshot();
+    actError = "forbidden";
+    actStatus = 403;
+    EXPECT_EQ(outcome(click("g1e1")), Outcome::DidNothing);
+    actError = "timeout";
+    actStatus = 504;
+    EXPECT_EQ(outcome(click("g1e1")), Outcome::MayHaveActed);
+    actError.clear();
+    const gaia::json done = click("g1e1");
+    EXPECT_EQ(done.value("status", ""), "error") << done.dump();
+    EXPECT_EQ(outcome(done), Outcome::Acted);
+
+    std::error_code ec;
+    fs::remove(discFile, ec);
+}
+
 TEST(BrowserPanePhase3Test, OuterClickGuardStopsRepeatedSameSlotToggleAcrossGenerations) {
     httplib::Server bridge;
     const std::string token = "outer-repeat-tok";

@@ -75,6 +75,8 @@ class UntrackedWork(WireModel):
     paths: List[str]
     #: Absent from turns recorded before it was kept.
     may_write: Optional[bool] = None
+    #: The call ended without saying whether it happened.
+    uncertain: Optional[bool] = None
 
     @model_validator(mode="after")
     def _name_the_connector(self):

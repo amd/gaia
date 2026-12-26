@@ -55,6 +55,27 @@ describe('what the undo line says', () => {
             .toBe("Undo doesn't cover this: Saved a draft in your mailbox, ran 2 commands");
     });
 
+    it('says possibly only for the call whose end nobody saw', () => {
+        const unsure = { ...work('send-email/send_now'), uncertain: true };
+        expect(untrackedChip([unsure])).toBe("Undo doesn't cover this: Possibly sent an email");
+        expect(describeUntracked([work('browser_click'), unsure, work('send-email/create_draft')]))
+            .toBe('Clicked on page, possibly sent an email, saved a draft in your mailbox');
+        expect(describeUntracked([work('send-email/send_now'), unsure])).toBe('Sent an email, possibly sent an email');
+        expect(groupUntracked([unsure])[0].title).toBe('Possibly sent an email');
+        expect(describeUntracked([unsure], plainTranslator('de'))).toBe('Möglicherweise: Nachricht per E-Mail gesendet');
+    });
+
+    it('says the same words once, whichever tools did it', () => {
+        for (const [a, b, said] of [
+            ['share_engineering_context', 'append_engineering_context', 'Shared details with your coding app 2 times'],
+            ['send-email/send_draft', 'send-email/send_now', 'Sent an email 2 times'],
+            ['slide-decks/build_deck', 'slide-decks/build_deck_from_markdown', 'Made a slide deck 2 times'],
+        ]) {
+            expect(describeUntracked([work(a), work(b)])).toBe(said);
+            expect(groupUntracked([work(a), work(b)])).toHaveLength(1);
+        }
+    });
+
     it('counts a skill call once in chats saved with two entries for it', () => {
         const old = [work('python', 'send-email/create_draft'), work('run_skill_tool', 'Changes made by run_skill_tool are outside file undo.')];
         expect(describeUntracked(old)).toBe('Saved a draft in your mailbox');

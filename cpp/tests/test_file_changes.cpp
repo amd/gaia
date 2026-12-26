@@ -914,6 +914,15 @@ TEST_F(FileChangesTest, TwoSkillCallsAreTwoEntriesButAPolledCommandIsOne) {
     EXPECT_EQ(finished()["untracked"].size(), 3u);
 }
 
+TEST_F(FileChangesTest, OnlyACallWithAnUnknownEndIsMarkedSo) {
+    turn_->noteUntracked("send-email/send_now", "", true);
+    turn_->noteUntracked("send-email/create_draft", "");
+    const json m = finished();
+    ASSERT_EQ(m["untracked"].size(), 2u);
+    EXPECT_EQ(m["untracked"][0]["uncertain"], true);
+    EXPECT_FALSE(m["untracked"][1].contains("uncertain"));
+}
+
 TEST_F(FileChangesTest, WhatACommandHidesIsNotedAndTheFilesItNamesAreStillCopied) {
     NEEDS_SHELL();
     put(work_ / "data" / "in.txt", "in");

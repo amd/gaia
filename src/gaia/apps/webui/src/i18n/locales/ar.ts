@@ -999,6 +999,7 @@ const messages: Messages = {
     'activity.summaryFailed.one': 'فشلت خطوة واحدة',
     'activity.summaryFailed.other': 'الخطوات الفاشلة: {n}',
     'activity.summaryTried': 'حاول {label}',
+    'activity.possibly': 'ربما {label}',
     'activity.summaryUnworked.one': 'خطوة واحدة لم تنجح',
     'activity.summaryUnworked.other': 'خطوات لم تنجح: {n}',
     'activity.rowFailed': 'فشل',

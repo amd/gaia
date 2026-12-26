@@ -5860,6 +5860,7 @@ const messages: Messages = {
     'activity.summaryFailed.one': '{n} fehlgeschlagen',
     'activity.summaryFailed.other': '{n} fehlgeschlagen',
     'activity.summaryTried': 'Versucht: {label}',
+    'activity.possibly': 'Möglicherweise: {label}',
     'activity.summaryUnworked.one': '{n} hat nicht funktioniert',
     'activity.summaryUnworked.other': '{n} haben nicht funktioniert',
     'activity.rowFailed': 'fehlgeschlagen',

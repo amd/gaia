@@ -59,7 +59,10 @@ inline std::function<void()> registerStandaloneBrowser(ToolRegistry& registry,
                 out["status"] = "success";
                 return out;
             } catch (const std::exception& e) {
-                return {{"status", "error"}, {"error", e.what()}};
+                json failed = {{"status", "error"}, {"error", e.what()}};
+                // The page may have got the step before what failed.
+                if (name == "browser_click" || name == "browser_type") failed["uncertain"] = true;
+                return failed;
             }
         };
         registry.registerTool(std::move(tool));

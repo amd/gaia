@@ -964,6 +964,7 @@ const messages: Messages = {
     'activity.summaryFailed.one': '{n} falhou',
     'activity.summaryFailed.other': '{n} falharam',
     'activity.summaryTried': 'Tentou {label}',
+    'activity.possibly': 'Possivelmente {label}',
     'activity.summaryUnworked.one': '{n} não funcionou',
     'activity.summaryUnworked.other': '{n} não funcionaram',
     'activity.rowFailed': 'falhou',

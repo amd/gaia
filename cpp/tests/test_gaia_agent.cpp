@@ -9454,23 +9454,12 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     EXPECT_FALSE(toolAccess("mcp_notes_delete")) << "a tool GAIA doesn't define is never assumed to read";
 }
 
+using Listed = std::set<std::pair<std::string, bool>>;
+
 TEST(GaiaAgentTest, UndoSaysWhatChangedInMemoryAndReminders) {
-    using Call = GaiaAgent::CallSeen;
-    const std::string ok = R"({"status":"success"})", wiped = R"({"status":"cleared"})",
-                      skipped = R"({"status":"skipped","stored":0})";
-    const auto told = [](const std::string& request, const char* tool, const std::string& output) {
-        return GaiaAgent::toldOfOwnChange(request, Call{tool, json::object(), output, true});
-    };
-    EXPECT_TRUE(told("Forget everything about me.", "forget_everything", wiped));
-    EXPECT_FALSE(told("Forget everything about me.", "forget_everything", skipped));
-    for (const char* tool : {"forget", "update_memory", "create_automation", "edit_automation", "pause_automation",
-                             "resume_automation", "remove_automation"}) {
-        EXPECT_TRUE(told("Please sort that out.", tool, ok)) << tool;
-        EXPECT_FALSE(told("Please sort that out.", tool, R"({"status":"error","error":"no such id"})")) << tool;
-    }
-    EXPECT_TRUE(told("Remember that my dog is called Pixel.", "remember", ok));
-    EXPECT_FALSE(told("Remember that my dog is called Pixel.", "remember", skipped));
-    EXPECT_FALSE(told("My dog Pixel needs a name tag, any ideas?", "remember", ok)) << "GAIA saved this on its own";
+    EXPECT_FALSE(GaiaAgent::savedUnasked("remember", "Remember that my dog is called Pixel."));
+    EXPECT_TRUE(GaiaAgent::savedUnasked("remember", "My dog Pixel needs a name tag, any ideas?"));
+    EXPECT_FALSE(GaiaAgent::savedUnasked("forget_everything", "My dog Pixel needs a name tag, any ideas?"));
 
     // Through a real turn, the wipe is on the record the apps read.
     Workdir w;
@@ -9481,9 +9470,40 @@ TEST(GaiaAgentTest, UndoSaysWhatChangedInMemoryAndReminders) {
     mock.pushResponse(answer("I have erased everything I remember about you."));
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     agent.processQuery("Remember that I live in Oslo.");
-    EXPECT_EQ(agent.untrackedFileTools(), (std::set<std::string>{"remember"}));
+    EXPECT_EQ(agent.untrackedFileTools(), (Listed{{"remember", false}}));
     agent.processQuery("Forget everything you remember about me.");
-    EXPECT_EQ(agent.untrackedFileTools(), (std::set<std::string>{"forget_everything"}));
+    EXPECT_EQ(agent.untrackedFileTools(), (Listed{{"forget_everything", false}}));
+}
+
+TEST(GaiaAgentTest, OneOutcomePerCallDecidesWhatTheUndoLineLists) {
+    using Outcome = Agent::CallOutcome;
+    const auto of = [](const char* result, bool brokeOff = false) { return Agent::callOutcome(json::parse(result), brokeOff); };
+    EXPECT_EQ(of(R"({"status":"success"})"), Outcome::Acted);
+    EXPECT_EQ(of(R"({"status":"cleared"})"), Outcome::Acted);
+    EXPECT_EQ(of(R"({"status":"skipped","stored":0})"), Outcome::DidNothing);
+    EXPECT_EQ(of(R"({"status":"denied"})"), Outcome::DidNothing);
+    EXPECT_EQ(of(R"({"status":"error","error":"no such id"})"), Outcome::DidNothing);
+    EXPECT_EQ(of(R"({"status":"error","error":"lost the connection"})", true), Outcome::MayHaveActed);
+    EXPECT_EQ(of(R"({"status":"error","error":"page unreadable","acted":true})"), Outcome::Acted);
+    EXPECT_EQ(of(R"({"status":"error","error":"no reply","uncertain":true})"), Outcome::MayHaveActed);
+    EXPECT_EQ(of(R"({"status":"ok","acted":true,"uncertain":true})"), Outcome::MayHaveActed);
+    EXPECT_EQ(of(R"({"status":"ok","acted":false,"page_changed":true})"), Outcome::DidNothing);
+
+    // The flag belongs to the call that broke off, not the one after it.
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallResponse("send_parcel", json::object()));
+    mock.pushResponse(toolCallResponse("no_such_tool", json::object()));
+    mock.pushResponse(answer("I could not confirm it."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    ToolInfo parcel;
+    parcel.name = "send_parcel";
+    parcel.description = "Sends a parcel.";
+    parcel.policy = ToolPolicy::ALLOW;
+    parcel.callback = [](const json&) -> json { throw std::runtime_error("no answer from the courier"); };
+    agent.toolRegistry().registerTool(std::move(parcel));
+    agent.processQuery("Send the parcel.");
+    EXPECT_EQ(agent.untrackedFileTools(), (Listed{{"send_parcel", true}}));
 }
 
 TEST(ToolAccess, ABookmarkCallIsAReadOnlyWhenItLists) {
