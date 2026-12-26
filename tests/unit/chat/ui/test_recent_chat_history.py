@@ -3,7 +3,6 @@
 
 """History reconstruction must read the end of the persisted transcript."""
 
-import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -135,28 +134,20 @@ async def test_background_tick_uses_latest_completed_exchanges(transcript):
     db, session = transcript
     captured = []
 
-    class Agent:
-        def _register_tools(self):
-            pass
-
-        def process_query(self, _message):
-            captured.extend(self.conversation_history)
-            return {"result": "latest history received"}
+    def dispatch(handler, request, **kwargs):
+        captured.extend(kwargs["history_pairs"])
+        handler._emit({"type": "answer", "content": "latest history received"})
 
     loop = AgentLoop()
     loop._db = db
     goal = SimpleNamespace(priority="high", title="t", description="")
-    module = SimpleNamespace(ChatAgent=Agent, ChatAgentConfig=object)
     with (
-        patch.dict(sys.modules, {"gaiapy.chat_agent": module}),
-        patch.object(helpers, "_get_cached_agent", return_value=Agent()),
+        patch.object(helpers, "_dispatch_sidecar_query", dispatch),
         patch.object(loop, "_get_actionable_goals", return_value=[]),
         patch.object(loop, "_settle_goal"),
     ):
         await loop._execute_tick(session["id"], session, [goal])
-    assert [entry["content"] for entry in captured] == [
-        content for i in range(12) for content in (f"USER_{i}", f"ASST_{i}")
-    ]
+    assert captured == [(f"USER_{i}", f"ASST_{i}") for i in range(12)]
 
 
 @pytest.mark.asyncio

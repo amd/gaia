@@ -14880,6 +14880,10 @@ Do NOT wrap conversational replies in JSON.
                     self._console_cancelled if stoppable else None,
                 ),
             ):
+                # A retained agent now has this turn's live output stream.
+                report_indexes = getattr(self, "_report_background_indexes", None)
+                if report_indexes is not None:
+                    report_indexes()
                 history = self._recording_history(user_input)
                 if history is not None:
                     history.prepare(

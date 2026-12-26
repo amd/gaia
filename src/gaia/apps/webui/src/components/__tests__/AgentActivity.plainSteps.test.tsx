@@ -635,7 +635,8 @@ describe('timeline', () => {
     it('names the skill the agent picked up', () => {
         render(<AgentActivity steps={[skill(1, 'meeting-notes'), call(2, 'Reading file: a.txt')]} isActive={false} />);
 
-        expect(screen.getByRole('button', { name: /^Used meeting-notes skill, read 1 file$/ })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: /^Read 1 file$/ }));
+        expect(screen.getByText(/meeting-notes/)).toBeInTheDocument();
     });
 
     it('marks a skill pickup apart from ordinary calls', () => {

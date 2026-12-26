@@ -447,8 +447,9 @@ The JUnit output maps:
 - Each scenario = one test case
 - PASS = test passed
 - FAIL = test failed (with failure message from root cause analysis)
-- BLOCKED_BY_ARCHITECTURE = test skipped
+- BLOCKED_BY_ARCHITECTURE = counted as a failure (failure element, grouped with FAIL)
 - Infrastructure statuses = test errored
+- Skipped = a missing corpus file, a missing model, or a scenario that did not run
 
 ---
 

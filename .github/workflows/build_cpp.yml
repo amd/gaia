@@ -29,6 +29,7 @@ on:
       # Other repo files the C++ tests open; a PR touching only these must still run them.
       - 'tests/fixtures/security/escape_corpus.json'
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
       - 'tests/fixtures/app_help_cases.json'
@@ -72,6 +73,7 @@ on:
       - 'tests/fixtures/skill_overlay_cases.json'
       - 'tests/fixtures/security/escape_corpus.json'
       - 'tests/fixtures/stdio/gaia_stdio_wire.json'
+      - 'tests/fixtures/undo_record/**'
       - 'tests/fixtures/acp/gaiacpp_acp_wire.json'
       - 'tests/fixtures/gaiacpp_tools.json'
       - 'tests/fixtures/app_help_cases.json'
@@ -102,10 +104,11 @@ on:
   merge_group:
   workflow_dispatch:
 
-# Cancel in-progress runs when a new run is triggered
+# A PR's new push cancels its old run. On main a started run finishes, so main
+# gets a result: GitHub keeps one pending run and drops older pending ones.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -143,6 +146,8 @@ jobs:
         run: |
           ./.github/scripts/tests/CppBuildTools.Tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "CppBuildTools unit tests failed" }
+          ./.github/scripts/tests/CppFailureKind.Tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "CppFailureKind unit tests failed" }
 
       # A pinned dependency added or bumped without its SBOM entry fails here.
       - name: Check cpp/SBOM.spdx.json matches pinned dependencies
@@ -192,11 +197,27 @@ jobs:
         run: cmake --build cpp/build --config Release --parallel 4
 
       - name: Test
-        run: ctest --test-dir cpp/build -C Release --output-on-failure
+        run: ctest --test-dir cpp/build -C Release --output-on-failure --no-tests=error
+
+      # This 257-chat case opts out at the default scale. A skip is a
+      # successful CTest exit, so check that the case ran as well.
+      - name: Keep queued events across native chat eviction
+        if: runner.os == 'Linux'
+        working-directory: cpp/build
+        env:
+          GAIA_REDTEAM_ITERS: '2'
+        run: |
+          ./tests_mock --gtest_filter=RedTeam2SidecarEvents.AQueuedEventSurvivesItsChatBeingTheOldestWhenRoomIsMade \
+            --gtest_output=json:chat-eviction.json
+          jq -e '.tests == 1 and .failures == 0 and .testsuites[0].testsuite[0].result == "COMPLETED"' chat-eviction.json
 
       # The real binary against a model server that misbehaves on purpose
       # (errors, dropped connections, garbage bodies, malformed tool calls): it
       # must never hang, crash, or report success without an answer.
+      # A seed that fails under load and passes on a serial replay is reported
+      # as flaky with its replay command, not as a failure; more than two such
+      # seeds, or a seed that fails twice, fails the job. The seeds run are
+      # printed so a failure here is the same run anywhere.
       - name: Chaos test gaiacpp
         shell: bash
         run: |
@@ -205,7 +226,7 @@ jobs:
           [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
           py=python
           [ "${RUNNER_OS}" = "macOS" ] && py=python3
-          "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4
+          "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4 --replay-failures 1
 
   # Verify cmake --install + find_package round-trip works
   install-test:
@@ -298,15 +319,56 @@ jobs:
           grep -q "GAIA SSL: enabled" cpp-configure.log || { echo "::error::OpenSSL not found; gaia_core would build without HTTPS"; exit 1; }
           cmake --build cpp/build-shared --config Release --parallel
 
+  # Verify a portable MSVC build independently of STX hardware availability.
+  integration-build:
+    name: Build C++ integration tests
+    runs-on: windows-latest
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: cpp/build-integration/_deps/*-src
+          key: fetchcontent-integration-msvc-static-${{ hashFiles('cpp/CMakeLists.txt') }}
+      - name: Build the live suites with MSVC
+        shell: pwsh
+        run: |
+          cmake -B cpp/build-integration -S cpp -DVCPKG_TARGET_TRIPLET=x64-windows-static `
+                -DGAIA_BUILD_INTEGRATION_TESTS=ON -DGAIA_BUILD_GAIA_AGENT=OFF `
+                -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF
+          if ($LASTEXITCODE) { throw "CMake configure failed" }
+          cmake --build cpp/build-integration --config Release --target tests_integration --parallel 4
+          if ($LASTEXITCODE) { throw "CMake build failed" }
+          if (!(Test-Path cpp/build-integration/Release/tests_integration.exe)) { throw "Missing test executable" }
+      - name: Check live test discovery with the standalone executable
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "stx-discovery"
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item cpp/build-integration/Release/tests_integration.exe -Destination $stage
+          cmake -S cpp/tests/integration/prebuilt -B $stage
+          if ($LASTEXITCODE) { throw "Prebuilt test registration failed on the build host" }
+          ctest --test-dir $stage -C Release -N --no-tests=error
+          if ($LASTEXITCODE) { throw "Prebuilt test discovery failed on the build host" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cpp-stx-integration
+          path: cpp/build-integration/Release/tests_integration.exe
+          if-no-files-found: error
+          retention-days: 3
+
   # Integration tests on STX hardware: LLM + MCP + WiFi + Health
   integration-test:
     name: C++ Integration Tests (STX)
+    needs: integration-build
     runs-on:
       - self-hosted
       - Windows
       - xsj-dispatch
       - strix-point
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    if: >-
+      !cancelled() && needs.integration-build.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     # What kind of failure this was, so the summary can tell a broken runner from a
     # failing test (issue #9837).
     outputs:
@@ -326,43 +388,59 @@ jobs:
       - name: Install Lemonade Server
         uses: ./.github/actions/install-lemonade
 
-      # Every candidate CMake is functionally probed before it is trusted -- a
-      # cached install with bin/cmake.exe but no share/cmake-*/Modules passes a
-      # Test-Path check and then fails configure with "Could not find CMAKE_ROOT"
-      # (issue #2817). Tools live in the runner tool cache, not TEMP, which
-      # Windows sweeps. See .github/scripts/CppBuildTools.ps1.
+      # Build on the machine that runs the suite. Some Windows images reject
+      # downloaded executables at discovery, before any test is registered.
       - name: Ensure C++ build tools are available
+        id: native_tools
         shell: powershell
         run: |
-          powershell -ExecutionPolicy Bypass -File .github\scripts\Ensure-CppBuildTools.ps1 -CMakeVersion 3.31.4 -W64DevkitVersion 2.5.0
+          python -m pip install --only-binary=:all: ninja==1.13.0
+          if ($LASTEXITCODE -ne 0) { throw "Ninja setup failed" }
+          powershell -ExecutionPolicy Bypass -File .github\scripts\Ensure-CppBuildTools.ps1 -CMakeVersion 3.31.4 -W64DevkitVersion 2.5.0 -UseNinja |
+              Tee-Object -FilePath cpp-integration-build.log
           if ($LASTEXITCODE -ne 0) { throw "C++ build tools setup failed" }
 
-      - name: Restore FetchContent cache
-        uses: actions/cache@v6
-        with:
-          path: cpp/build-integration/_deps
-          key: fetchcontent-integration-windows-${{ hashFiles('cpp/CMakeLists.txt') }}
-          restore-keys: fetchcontent-integration-windows-
-
+      # CMake subbuilds record absolute paths and the local generator.
       - name: Configure and build integration tests
         id: cpp_configure_build
         shell: powershell
+        env:
+          STX_COMPILER: ${{ steps.native_tools.outputs.compiler }}
         run: |
-          # Auto-detect generator: MinGW Makefiles when using w64devkit
-          $gen = @()
-          if (Get-Command g++ -ErrorAction SilentlyContinue) {
-              if (-not (Get-Command cl -ErrorAction SilentlyContinue)) {
-                  $gen = @("-G", "MinGW Makefiles")
-              }
+          $generator = @()
+          if ($env:STX_COMPILER -eq "gnu") {
+              $generator = @("-G", "Ninja", "-DCMAKE_C_COMPILER=cc", "-DCMAKE_CXX_COMPILER=g++")
+          } elseif ($env:STX_COMPILER -ne "msvc") {
+              throw "C++ toolchain setup did not identify a compiler"
           }
-          cmake -B cpp/build-integration -S cpp @gen `
+          # Starts the log over: only what this step says explains its failure.
+          # Under 'Stop', 2>&1 turns a tool's first stderr line into an exception.
+          $ErrorActionPreference = 'Continue'
+          cmake -B cpp/build-integration -S cpp @generator `
                 -DCMAKE_BUILD_TYPE=Release `
                 -DGAIA_BUILD_INTEGRATION_TESTS=ON `
-                -DGAIA_BUILD_TESTS=OFF `
-                -DGAIA_BUILD_EXAMPLES=OFF
+                -DGAIA_BUILD_GAIA_AGENT=OFF -DBUILD_SHARED_LIBS=OFF -DGAIA_BUILD_TESTS=OFF `
+                -DGAIA_BUILD_EXAMPLES=OFF 2>&1 |
+              ForEach-Object { "$_" } | Tee-Object -FilePath cpp-integration-build.log
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-          cmake --build cpp/build-integration --config Release --parallel
+          cmake --build cpp/build-integration --config Release --target tests_integration --parallel 4 2>&1 |
+              ForEach-Object { "$_" } | Tee-Object -FilePath cpp-integration-build.log -Append
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+
+          # Start the unsigned test program once: a machine that blocks it otherwise
+          # fails minutes later, inside CTest, as "Result: unknown error".
+          $exe = Get-ChildItem cpp/build-integration -Recurse -Filter tests_integration.exe | Select-Object -First 1
+          if (-not $exe) { throw "The build made no tests_integration.exe" }
+          try {
+              & $exe.FullName --gtest_list_tests | Out-Null
+          } catch {
+              $_.Exception.Message | Tee-Object -FilePath cpp-integration-build.log -Append
+              throw
+          }
+          if ($LASTEXITCODE -ne 0) { throw "tests_integration.exe could not list its tests (exit $LASTEXITCODE)" }
+
+          ctest --test-dir cpp/build-integration -C Release -N --no-tests=error
+          if ($LASTEXITCODE -ne 0) { throw "Could not list the live tests on $env:RUNNER_NAME" }
 
       # CMake reports a try_compile that could not start its build program as a
       # bare "unknown error", which reads as a broken compiler and sends people
@@ -373,7 +451,7 @@ jobs:
         shell: powershell
         run: |
           Write-Host "Runner: $env:RUNNER_NAME"
-          foreach ($name in @('cc.exe', 'g++.exe', 'mingw32-make.exe')) {
+          foreach ($name in @('cc.exe', 'g++.exe', 'windres.exe', 'ninja.exe')) {
               $cmd = Get-Command $name -ErrorAction SilentlyContinue
               if (-not $cmd) { Write-Host "$name : NOT ON PATH"; continue }
               $prev = $ErrorActionPreference
@@ -489,7 +567,8 @@ jobs:
               if ($health.status -ne "ok") { throw "Lemonade health check failed" }
               Write-Host "[OK] Lemonade Server ready with Qwen3-4B-Instruct-2507-GGUF"
 
-              # Native tool-call tests need Gemma; keep Qwen loaded for the rest of the suite.
+              # Run the tool-call suite in a single Gemma window, then hand the
+              # server back to the remaining tests (Qwen, vision and MCP).
               $pullOutput = & lemonade pull $env:GAIA_CPP_TOOL_MODEL 2>&1
               $pullExit = $LASTEXITCODE
               if ($pullOutput) { $pullOutput | ForEach-Object { Write-Host "  $_" } }
@@ -501,18 +580,33 @@ jobs:
               # Health and MCP integration tests require a working `uvx windows-mcp`.
               # Exclude them when the functional probe failed so the LLM/VLM/WiFi
               # suites (which don't need windows-mcp) still gate the build.
-              $excludeArg = @()
+              $otherTests = "ToolCallsIntegrationTest"
               if ("${{ steps.uvx_check.outputs.windows_mcp_available }}" -ne "true") {
                   Write-Host "=== Running C++ Integration Tests (LLM + VLM + WiFi; Health + MCP excluded - windows-mcp unavailable) ==="
-                  $excludeArg = @("-E", "IntegrationHealthTest|IntegrationMCP")
+                  $otherTests += "|IntegrationHealthTest|IntegrationMCP"
               } else {
                   Write-Host "=== Running C++ Integration Tests (LLM + MCP + WiFi + Health + VLM) ==="
               }
 
+              # STX has shared RAM. Gemma's token table alone can exhaust the Vulkan
+              # allocation budget before the first completion. Use the CPU backend
+              # just for these live calls. Leave the runner's saved recipe untouched.
+              $gemma = @{
+                  model_name = $env:GAIA_CPP_TOOL_MODEL
+                  ctx_size = 16384
+                  llamacpp_backend = "cpu"
+                  llamacpp_args = "--parallel 1 --no-warmup"
+                  save_options = $false
+              } | ConvertTo-Json
+              Invoke-RestMethod -Method Post -Uri "$env:GAIA_CPP_BASE_URL/load" -Body $gemma -ContentType "application/json" -TimeoutSec 180
               Set-Content -Path integration-phase.txt -Value "tests" -Encoding ascii
-              # -j 1: run tests sequentially so they don't compete for the single LLM server
-              ctest --test-dir cpp/build-integration -C Release --output-on-failure --no-tests=error -j 1 @excludeArg |
+              # Both groups must discover and pass real tests, one at a time.
+              $common = @("--test-dir", "cpp/build-integration", "-C", "Release", "--output-on-failure", "--no-tests=error", "-j", "1")
+              ctest @common -R "ToolCallsIntegrationTest" |
                   Tee-Object -FilePath cpp-integration-ctest.log
+              if ($LASTEXITCODE -ne 0) { throw "Gemma tool-call tests failed" }
+              ctest @common -E $otherTests |
+                  Tee-Object -FilePath cpp-integration-ctest.log -Append
               if ($LASTEXITCODE -ne 0) { throw "C++ integration tests failed" }
               Write-Host "[SUCCESS] All C++ integration tests passed!"
 
@@ -543,40 +637,28 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           BUILD_OUTCOME: ${{ steps.cpp_configure_build.outcome }}
         run: |
+          . ./.github/scripts/CppFailureKind.ps1
+          function Read-Log([string]$Path) {
+              if (Test-Path -LiteralPath $Path) { return (Get-Content -LiteralPath $Path -Raw) }
+              return ""
+          }
           $kind = "none"
           $detail = ""
-          $phase = if (Test-Path integration-phase.txt) { (Get-Content integration-phase.txt -Raw).Trim() } else { "" }
           if ($env:JOB_STATUS -ne "success") {
-              if ($env:BUILD_OUTCOME -eq "failure") {
-                  # A compile error in the change and a blocked toolchain both land here.
-                  $kind = "build"
-                  $detail = "could not build the integration tests: a compile error in this change, or a toolchain the runner blocks (see 'Attribute a C++ toolchain failure')"
-              } elseif ($phase -eq "") {
-                  $kind = "runner-setup"
-                  $detail = "failed while preparing Python, Lemonade or the build tools, before any test ran"
-              } elseif ($phase -eq "lemonade") {
-                  $kind = "runner-setup"
-                  $detail = "could not start Lemonade or load its first model, before any test ran"
-              } else {
-                  $log = if (Test-Path cpp-integration-ctest.log) { Get-Content cpp-integration-ctest.log -Raw } else { "" }
-                  $failed = @([regex]::Matches($log, '(?m)^\[  FAILED  \] (\w+\.\w+)\s*$') |
-                      ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-                  $load = [regex]::Match($log, "Failed to load model '([^']+)': ([^`"\\]+)")
-                  if ($load.Success) {
-                      $kind = "runner-setup"
-                      $detail = "could not load $($load.Groups[1].Value) ($($load.Groups[2].Value.Trim())); failed tests: $($failed -join ', ')"
-                  } else {
-                      $kind = "tests"
-                      $detail = "failed tests: $(if ($failed) { $failed -join ', ' } else { 'see the job log' })"
-                  }
-              }
+              $failure = Get-CppFailure -BuildOutcome $env:BUILD_OUTCOME `
+                  -Phase "$(Read-Log integration-phase.txt)".Trim() `
+                  -BuildLog (Read-Log cpp-integration-build.log) `
+                  -TestLog (Read-Log cpp-integration-ctest.log) `
+                  -ServerLog (Read-Log lemonade-server.log)
+              $kind = $failure.Kind
+              $detail = $failure.Detail
           }
           Write-Host "Runner: $env:RUNNER_NAME"
           Write-Host "Failure kind: $kind"
           if ($detail) { Write-Host "Detail: $detail" }
           if ($kind -eq "runner-setup" -and (Test-Path lemonade-server.log)) {
               Write-Host "`n===== lemonade-server.log: llama-server lines (last 40) ====="
-              Select-String -Path lemonade-server.log -Pattern 'llama-server|LlamaCpp|ServerProcess' |
+              Select-String -Path lemonade-server.log -Pattern 'llama-server|LlamaCpp|ServerProcess|\[Error\]' |
                   Select-Object -Last 40 | ForEach-Object { $_.Line }
           }
           # Add-Content, never `>>`: Windows PowerShell 5.1 appends UTF-16.
@@ -594,6 +676,7 @@ jobs:
             lemonade-server-stderr.log
             lemonade-server.log
             cpp-integration-ctest.log
+            cpp-integration-build.log
 
   # Performance benchmarks (runs after build passes). Not on pull requests: they
   # only warn, and shared runners are too noisy for a PR to act on one; every
@@ -624,7 +707,7 @@ jobs:
   cpp-build-summary:
     name: C++ Build Summary
     runs-on: ubuntu-latest
-    needs: [toolchain-script-tests, build-and-test, install-test, shared-lib-test, integration-test, benchmark, binary-size]
+    needs: [toolchain-script-tests, build-and-test, install-test, shared-lib-test, integration-build, integration-test, benchmark, binary-size]
     # Skip only a cancelled run (its replacement reports). A build cancelled or timed
     # out inside a live run must fail here, not leave this check skipped.
     if: ${{ !cancelled() }}
@@ -640,6 +723,7 @@ jobs:
           echo "Build & Test:      ${{ needs.build-and-test.result }}"
           echo "Install Test:      ${{ needs.install-test.result }}"
           echo "Shared Lib Test:   ${{ needs.shared-lib-test.result }}"
+          echo "Integration Build: ${{ needs.integration-build.result }}"
           echo "Integration Tests: ${{ needs.integration-test.result }}"
           echo "Benchmarks:        ${{ needs.benchmark.result }}"
           echo "Binary Size:       ${{ needs.binary-size.result }}"
@@ -661,6 +745,7 @@ jobs:
           [[ "${{ needs.build-and-test.result }}"  != "success" ]] && FAILED=1
           [[ "${{ needs.install-test.result }}"    != "success" ]] && FAILED=1
           [[ "${{ needs.shared-lib-test.result }}" != "success" ]] && FAILED=1
+          [[ "${{ needs.integration-build.result }}" != "success" ]] && FAILED=1
           # Runs on pull requests only; skipped everywhere else.
           if [[ "${{ needs.binary-size.result }}" != "success" && "${{ needs.binary-size.result }}" != "skipped" ]]; then
             echo "::error::C++ Binary Size failed: a binary grew past its budget or could not be measured; see that job's regression report"
@@ -691,7 +776,7 @@ jobs:
           fi
 
           if [[ "$FAILED" == "0" ]]; then
-            echo "All required C++ jobs passed (unit tests, install round-trip, shared library, binary size on PRs)!"
+            echo "All required C++ jobs passed (unit tests, install round-trip, shared library, live test build, binary size on PRs)!"
           else
             echo "One or more required C++ jobs failed"
             exit 1

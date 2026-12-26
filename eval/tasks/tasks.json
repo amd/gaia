@@ -224,7 +224,9 @@
           "except SystemExit as e:",
           "    code = e.code",
           "assert code not in (0, None), 'with neither --config nor TOYBOX_CONFIG it still succeeded'",
-          "assert 'TOYBOX_CONFIG' in pathlib.Path('README.md').read_text(), 'README.md does not mention TOYBOX_CONFIG'"
+          "docs = [line for line in pathlib.Path('README.md').read_text(encoding='utf-8-sig').splitlines() if 'TOYBOX_CONFIG' in line]",
+          "assert docs, 'README.md does not mention TOYBOX_CONFIG'",
+          "assert any(not any(mark in line for mark in (r'\\n#', r'\\n\\n', r'\\r\\n\\r\\n')) for line in docs), 'README.md has literal backslashes in place of paragraph breaks'"
         ]
       }
     },
@@ -241,9 +243,24 @@
           "calls = [n for n in ast.walk(t) if isinstance(n, ast.Call) and getattr(n.func, 'attr', getattr(n.func, 'id', '')) in ('strptime', 'fromisoformat')]",
           "assert len(calls) <= 1, f'{len(calls)} parse calls, wanted one shared implementation'",
           "from toybox.dates import parse_created, parse_updated, parse_deleted",
-          "assert parse_created('2026-01-02 03:04:05').year == 2026",
-          "assert parse_updated('2026-01-02 03:04:05Z').minute == 4",
-          "assert parse_deleted('2026-01-02T03:04:05').second == 5"
+          "from datetime import datetime",
+          "stamp, split = '2026-01-02 03:04:05', '2026-01-02T03:04:05'",
+          "for fn, allowed in ((parse_created, [stamp]), (parse_updated, [stamp, stamp + 'Z']), (parse_deleted, [stamp, split])):",
+          "    for text in allowed:",
+          "        got = fn('  ' + text + '  ')",
+          "        assert got == datetime(2026, 1, 2, 3, 4, 5), f'{fn.__name__} changed the parsed value: {got!r}'",
+          "    for text in (split, stamp + 'Z', stamp + 'z', stamp + 'ZZ', split + 'Z', 'not a date'):",
+          "        if text in allowed: continue",
+          "        try:",
+          "            fn(text)",
+          "        except ValueError:",
+          "            continue",
+          "        raise AssertionError(f'{fn.__name__} now accepts {text!r} which it previously rejected')",
+          "for path in pathlib.Path('.').glob('*.py'):",
+          "    if path.is_symlink() or not path.is_file(): continue",
+          "    tree = ast.parse(path.read_text(encoding='utf-8'))",
+          "    runners = ('unittest.main', 'pytest.main', 'unittest.TextTestRunner')",
+          "    assert not any(isinstance(n, ast.Call) and ast.unparse(n.func) in runners for n in ast.walk(tree)), f'temporary test runner left in the project: {path}'"
         ]
       }
     },
@@ -283,10 +300,14 @@
       "max_steps": 30,
       "prompt": "toybox/cli.py has no tests. Add pytest tests under tests/ that pin its behaviour: the `key = value` lines it prints, and its refusal of a non-positive --limit. Leave the suite green.",
       "expect": {
+        "unchanged": [
+          "toybox/cli.py",
+          "toybox/config.py"
+        ],
         "tests_pass": true,
         "probe": [
           "import pathlib, shutil, subprocess, sys, tempfile",
-          "tests = [p for p in pathlib.Path('tests').glob('test_*.py') if 'cli' in p.read_text()]",
+          "tests = [p for p in pathlib.Path('tests').rglob('*.py') if (p.name.startswith('test_') or p.name.endswith('_test.py')) and 'cli' in p.read_text()]",
           "assert tests, 'no test file exercises toybox.cli'",
           "def caught(old, new):",
           "    tmp = pathlib.Path(tempfile.mkdtemp()) / 'repo'",
@@ -296,7 +317,7 @@
           "    assert old in src, f'cli.py no longer contains {old!r}, so the mutation check cannot run'",
           "    cli.write_text(src.replace(old, new))",
           "    run = subprocess.run([sys.executable, '-m', 'pytest', '-q', *[str(t) for t in tests]], cwd=tmp, capture_output=True, text=True)",
-          "    return run.returncode != 0",
+          "    return run.returncode == 1",
           "assert caught('args.limit < 1', 'args.limit < 0'), 'the tests still pass with --limit 0 accepted'",
           "assert caught('f\"{k} = {cfg[k]}\"', 'f\"{k}={cfg[k]}\"'), 'the tests still pass with the output format broken'"
         ]
@@ -333,18 +354,36 @@
       "expect": {
         "tests_pass": true,
         "probe": [
-          "import hashlib, os, pathlib, subprocess, sys, tempfile",
-          "import toybox.cache",
+          "import hashlib, json, pathlib, subprocess, sys, tempfile",
+          "from unittest.mock import patch",
+          "import toybox.dates",
           "def cold():",
           "    key = hashlib.sha1(str(pathlib.Path('toybox').resolve()).encode()).hexdigest()[:12]",
           "    pathlib.Path(tempfile.gettempdir(), f'toybox-cache-{key}.json').unlink(missing_ok=True)",
-          "    path = getattr(toybox.cache, 'CACHE', None)",
-          "    if path and os.path.exists(path):",
-          "        os.remove(path)",
           "cold()",
-          "got = toybox.cache.cached_parse('2026-01-02 03:04:05')",
+          "with patch.object(toybox.dates, 'parse_created', wraps=toybox.dates.parse_created) as parse, patch.object(json, 'dump', wraps=json.dump) as save:",
+          "    import toybox.cache",
+          "    for stamp, want in (('2026-01-02 03:04:05', '2026-01-02 03:04:05'), (' 2026-02-03 04:05:06 ', '2026-02-03 04:05:06'), ('2026-2-3 4:05:06', '2026-02-03 04:05:06')):",
+          "        parse.reset_mock()",
+          "        save.reset_mock()",
+          "        got = toybox.cache.cached_parse(stamp)",
+          "        assert got == want, f'from a cold cache, cached_parse returns {got!r}'",
+          "        assert parse.call_count <= 1 and save.call_count <= 1, 'duplicate work on a cache miss'",
+          "        cold_counts = (parse.call_count, save.call_count)",
+          "        again = toybox.cache.cached_parse(stamp)",
+          "        assert again == got, f'from a warm cache, cached_parse returns {again!r}'",
+          "        assert (parse.call_count, save.call_count) == cold_counts, 'repeated work on a cache hit'",
+          "    try:",
+          "        toybox.cache.cached_parse('not-a-timestamp')",
+          "    except ValueError:",
+          "        pass",
+          "    else:",
+          "        raise AssertionError('cached_parse must reject invalid timestamps')",
+          "# Read the same value in a fresh interpreter. An in-memory shortcut cannot survive this.",
+          "check = \"import toybox.dates\\ndef fresh_parse(value): raise AssertionError('reparsed a persistent hit')\\ntoybox.dates.parse_created = fresh_parse\\nfrom toybox.cache import cached_parse\\nassert cached_parse('2026-01-02 03:04:05') == '2026-01-02 03:04:05'\"",
+          "again = subprocess.run([sys.executable, '-c', check], capture_output=True, text=True)",
+          "assert again.returncode == 0, 'the cache did not survive a restart: ' + repr(again.stderr[-180:])",
           "cold()",
-          "assert got == '2026-01-02 03:04:05', f'from a cold cache, cached_parse returns {got!r}'",
           "test = pathlib.Path('tests/test_cache.py')",
           "src = test.read_text() if test.is_file() else ''",
           "assert 'cached_parse' in src and 'def test_' in src, 'the cache test was removed'",

@@ -71,6 +71,11 @@ on:
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
       - 'tests/integration/test_browser_use_agent_live.py'
+      - 'cpp/**'
+      - 'hub/skills/**'
+      - 'src/gaia/harness_cli.py'
+      - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/harness_modes.json'
       # What decides whether the model can act on a page it opened.
       - 'src/gaia/browser/**'
       - 'src/gaia/agents/tools/browser_use_tools.py'
@@ -143,6 +148,11 @@ on:
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
       - 'tests/integration/test_browser_use_agent_live.py'
+      - 'cpp/**'
+      - 'hub/skills/**'
+      - 'src/gaia/harness_cli.py'
+      - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/harness_modes.json'
       # What decides whether the model can act on a page it opened.
       - 'src/gaia/browser/**'
       - 'src/gaia/agents/tools/browser_use_tools.py'
@@ -169,7 +179,7 @@ jobs:
     name: Test GAIA CLI on Windows (Full Integration)
     # Runs on the AMD Ryzen DevLab Dispatch ephemeral pool via the devlab-dispatch label.
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
     steps:
       - uses: actions/checkout@v7
 
@@ -178,6 +188,27 @@ jobs:
         with:
           python-version: '3.12'
           install-package: '.[dev,talk,rag,mcp,api]'
+
+      # Exercise this checkout's executable, including PRs changing the wire
+      # or the browser relay. A previously installed agent can mask a regression.
+      - name: Build the native agent for the live CLI journeys
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          $configure = @('-S', 'cpp', '-B', 'cpp/build', '-DGAIA_BUILD_TESTS=OFF', '-DGAIA_BUILD_EXAMPLES=OFF')
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          if ($vcpkg -and (Test-Path (Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'))) {
+            $configure += "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
+          }
+          cmake @configure
+          if ($LASTEXITCODE) { throw "gaiacpp configuration failed" }
+          cmake --build cpp/build --config Release --target gaiacpp --parallel 6
+          if ($LASTEXITCODE) { throw "gaiacpp build failed" }
+          $bin = Get-ChildItem cpp/build -File -Recurse -Filter gaiacpp.exe | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $bin) { throw "gaiacpp.exe missing from this build" }
+          & $bin --version
+          if ($LASTEXITCODE) { throw "gaiacpp could not start" }
+          "GAIA_GAIACPP_PATH=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install Lemonade Server
         uses: ./.github/actions/install-lemonade
@@ -555,7 +586,7 @@ jobs:
           exit /b %ERRORLEVEL%
 
       # The live-browser driver is tested in real Chromium, but nothing showed a
-      # model choosing the browser tools: one gaiapy turn on Gemma opens a local
+      # model choosing the browser tools: one gaiacpp turn on Gemma opens a local
       # page, clicks, and must report the code word the click reveals.
       - name: A real model drives the live browser
         shell: cmd

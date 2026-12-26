@@ -17,7 +17,7 @@ namespace gaia {
 /// Metadata for a saved session (returned by list()).
 struct GAIA_API SessionInfo {
     std::string id;           ///< Unique session identifier.
-    std::string timestamp;    ///< ISO 8601 creation time.
+    std::string timestamp;    ///< When it was last saved: ISO 8601, UTC, to the microsecond.
     std::string preview;      ///< First user message (truncated to ~100 chars).
     size_t messageCount = 0;  ///< Total messages in session.
     std::string problem;      ///< Why the file could not be read; empty for a readable session.
@@ -70,6 +70,11 @@ public:
     /// @throws std::runtime_error if the session file doesn't exist or is malformed.
     /// @throws std::invalid_argument if the session ID contains invalid characters.
     std::vector<Message> load(const std::string& id) const;
+
+    /// Read a session for continuation. For a legacy Python text chat, saveId
+    /// receives a fresh id so subsequent native saves leave the original intact.
+    /// Legacy documents, watched paths and permissions are never restored.
+    std::vector<Message> loadForResume(const std::string& id, std::string& saveId) const;
 
     /// Check whether a session exists.
     /// @param id Session identifier.

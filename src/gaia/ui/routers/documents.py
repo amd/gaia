@@ -54,6 +54,7 @@ from ..security import refuse_on_device_listener
 from ..session_environment import path_error_reason
 from ..utils import (
     ALLOWED_EXTENSIONS,
+    EMBEDDER_MISSING_HINT,
     FOLDER_INDEX_EXTENSIONS,
     LARGE_FILE_THRESHOLD,
     compute_file_hash,
@@ -816,13 +817,18 @@ async def reindex_document(
         )
     except Exception as exc:
         error_msg = _failure_text(exc)
+        error_kind = _failure_kind(exc)
         db.update_document_status(
             doc_id,
             "failed",
             last_error=error_msg,
-            error_kind=_failure_kind(exc),
+            error_kind=error_kind,
         )
         logger.error("Reindex failed for %s: %s", doc_id, exc, exc_info=True)
+        if error_kind == "embedder_missing":
+            raise HTTPException(
+                status_code=409, detail={"status": error_kind, "message": error_msg}
+            ) from exc
         raise HTTPException(
             status_code=500,
             detail="Reindex failed; see server logs for details",
@@ -905,6 +911,7 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
 
 
 _SERVER_OUT = {
+    "embedder_missing": EMBEDDER_MISSING_HINT,
     "model_server_down": "GAIA's model server isn't answering. GAIA adds this "
     "document once it is back.",
     "model_server_busy": "GAIA's model server was too busy to add this "
@@ -942,7 +949,7 @@ def _waiting_for_server(
     """Record a dropped file the model server couldn't index as a failed row.
 
     The app retries a ``model_server_down`` row by itself once the server is
-    back; a ``model_server_busy`` one waits on the row's Retry. The copy stays.
+    back. Other failures, including a missing model, wait on the row's Retry.
     """
     try:
         doc = db.add_document(

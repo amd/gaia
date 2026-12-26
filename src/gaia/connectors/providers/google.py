@@ -28,7 +28,7 @@ from typing import Sequence
 
 from gaia.connectors.errors import OAuthClientNotConfiguredError
 from gaia.connectors.providers.base import PkceRequests, client_id_hash
-from gaia.connectors.setup_routes import get_route, render_console_steps
+from gaia.connectors.setup_routes import ROUTES, render_console_steps
 
 # Plain-language descriptions for the AgentUI consent dialog (AC23). The
 # router and the CLI both surface this map; agents declare scope URLs in
@@ -105,29 +105,10 @@ class GoogleOAuthProvider(PkceRequests):
             else stored.get("client_id") or os.environ.get("GAIA_GOOGLE_CLIENT_ID", "")
         )
         if not resolved_id:
-            # Derived from setup_routes.GOOGLE_PERSONAL (#2594) — a single
-            # source of truth shared with the guided in-chat walkthrough,
-            # same pattern as microsoft.py. Five hand-copies of a walkthrough
-            # drifted apart once already (#2116); this is the second one.
-            route = get_route(self.provider_id)
-            console_steps = (
-                render_console_steps(route)
-                if route is not None
-                else (
-                    "  1. Create or pick a project at "
-                    "https://console.cloud.google.com\n"
-                    "  2. Enable the Gmail API (and any other Google API you "
-                    "need) for that project\n"
-                    "  3. Configure the OAuth consent screen (External; add "
-                    "yourself as a test user)\n"
-                    "  4. Create an OAuth client ID of type 'Desktop app' — "
-                    "this gives you a Client ID and Client Secret"
-                )
-            )
             raise OAuthClientNotConfiguredError(
                 "google",
                 provider_label="Google",
-                console_steps=console_steps,
+                console_steps=render_console_steps(ROUTES[self.provider_id]),
                 example=(
                     "  For mail and calendar in GAIA, copy-paste (bash) after creating the "
                     "client above:\n"

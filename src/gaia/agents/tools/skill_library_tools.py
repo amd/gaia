@@ -72,7 +72,6 @@ from typing import Any, Dict, List, Set
 from gaia.agents.base.model_features import FULL
 from gaia.agents.tools.search_scope import in_env_scope
 from gaia.logger import get_logger
-from gaia.rag.text_units import estimate_tokens
 
 logger = get_logger(__name__)
 
@@ -132,6 +131,8 @@ def uncaptured_skill_path(request: str, tools_called: Set[str]) -> str:
 
 def estimate_prompt_tokens(text: str) -> int:
     """Approximate prompt tokens for *text*, one per CJK character, else 4 chars."""
+    from gaia.rag.text_units import estimate_tokens
+
     return estimate_tokens(text)
 
 
@@ -437,7 +438,7 @@ class SkillLibraryToolsMixin:
             payload["warning"] = f"{payload.get('warning', '')} {notes}".strip()
         return payload
 
-    def register_skill_library_tools(self) -> None:
+    def register_skill_library_tools(self, *, registry=None) -> None:
         """Register the eight skill-library tools onto this agent.
 
         Call this **before** ``super()._register_tools()``: ChatAgent's
@@ -452,7 +453,7 @@ class SkillLibraryToolsMixin:
         # Discovery
         # ------------------------------------------------------------------
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_skills() -> dict:
             """List the skills installed on this machine, loaded or not.
 
@@ -528,7 +529,7 @@ class SkillLibraryToolsMixin:
                 )
             return payload
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def search_skill_hub(query: str = "") -> dict:
             """Search the GAIA Agent Hub for skills you could install.
 
@@ -594,7 +595,7 @@ class SkillLibraryToolsMixin:
         # Install / remove
         # ------------------------------------------------------------------
 
-        @tool
+        @tool(registry=registry)
         def install_skill(name: str, version: str = "*") -> dict:
             """Download a skill from the Agent Hub into ~/.gaia/skills.
 
@@ -699,7 +700,7 @@ class SkillLibraryToolsMixin:
                 )
             return payload
 
-        @tool
+        @tool(registry=registry)
         def capture_skill(source: str, name: str = "") -> dict:
             """Capture a skill from pasted SKILL.md text, a URL, or a local path into ~/.gaia/skills.
 
@@ -792,7 +793,7 @@ class SkillLibraryToolsMixin:
                 )
             return payload
 
-        @tool
+        @tool(registry=registry)
         def remove_skill(name: str) -> dict:
             """Delete an installed skill from ~/.gaia/skills.
 
@@ -837,7 +838,7 @@ class SkillLibraryToolsMixin:
 
         # A model not offered install_skill gets Agent._fit_load_skill_hint's
         # ``name`` wording instead.
-        @tool
+        @tool(registry=registry)
         def load_skill(name: str) -> dict:
             """Activate an installed skill and show its full instructions now.
 
@@ -857,7 +858,7 @@ class SkillLibraryToolsMixin:
             """
             return agent.activate_skill(name)
 
-        @tool
+        @tool(registry=registry)
         def unload_skill(name: str) -> dict:
             """Fully deregister a loaded skill — its tools and instructions.
 
@@ -895,7 +896,7 @@ class SkillLibraryToolsMixin:
                 ),
             }
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def skill_status() -> dict:
             """Report which skills are loaded right now and what they cost.
 
