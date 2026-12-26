@@ -6741,10 +6741,24 @@ ShellRun readShellRun(const std::string& output) {
     // A clipped run can explain a focused pass only if the full capture was checked before clipping.
     r.noHiddenFailure = output.find("\"pytest_failures_observed\":false") != std::string::npos;
     r.ran = r.exitCode.has_value() && output.find("\"executed\":false") == std::string::npos;
+    // Keep the first line of each stream at a line boundary. For example,
+    // pytest's collection count can be the very first text in stdout.
+    // Decode an escaped backslash only once so a literal \n cannot turn
+    // an embedded string into an apparent line of test results.
     for (size_t i = 0; i < output.size(); ++i) {
-        if (output[i] == '\\' && i + 1 < output.size() && output[i + 1] == 'n') {
+        if (output[i] == '"' && (output.compare(i, 10, "\"stdout\":\"") == 0 ||
+                                 output.compare(i, 10, "\"stderr\":\"") == 0)) {
             r.text += '\n';
-            ++i;
+            i += 9;
+        } else if (output[i] == '\\' && i + 1 < output.size()) {
+            const char next = output[++i];
+            if (next == 'n') r.text += '\n';
+            else if (next == 'r') r.text += '\r';
+            else if (next == '\\' || next == '"') r.text += next;
+            else {
+                r.text += '\\';
+                r.text += next;
+            }
         } else {
             r.text += output[i];
         }
@@ -8124,6 +8138,17 @@ bool hasOtherCheck(const std::string& command, const RunnerAt& first) {
     return false;
 }
 
+// A no-argument pytest run has no path for scopeCovers to compare.
+// A location check before the same runner does not select different
+// tests. Require an actual passing summary and matching folders at the
+// call site. Never strip a build, an environment change or another test.
+bool repeatsPytestAfterLocationCheck(const std::string& earlier, const std::string& later) {
+    if (later.size() > 4096 || earlier.size() > 4096 || checkTarget(earlier) != "pytest") return false;
+    static const std::regex location(R"(^\s*(?:cd\s+\.|pwd)\s*&&\s*)");
+    std::smatch match;
+    return std::regex_search(later, match, location) && checkTarget(match.suffix().str()) == "pytest";
+}
+
 // Whether a run of `wide` ran every test a run of `narrow` named: the whole suite, or a folder or
 // file each of its paths sits in. A run that named no test is answered only by its own rerun.
 bool scopeCovers(const RunScope& wide, const RunScope& narrow) {
@@ -8360,7 +8385,9 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::testRunGap(
         const auto verifies = [&run](const auto& e) {
             const Run& later = e.second;
             return later.passed && !later.ignored && later.at > run.at && later.cwd == run.cwd &&
-                   (e.first == run.standalone || scopeCovers(runScope(later.command), runScope(run.command)));
+                   (e.first == run.standalone || scopeCovers(runScope(later.command), runScope(run.command)) ||
+                    (run.timeoutOnly && later.ranTests && !run.cwd.empty() &&
+                     repeatsPytestAfterLocationCheck(run.command, later.command)));
         };
         const bool answered = !run.passed && !run.grouped && std::any_of(latest.begin(), latest.end(), verifies);
         if (!run.passed && current && !answered && !hiddenFailure && runCovers(run.cwd, changedPath)) {

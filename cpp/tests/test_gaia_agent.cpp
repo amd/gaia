@@ -4693,6 +4693,37 @@ TEST(GaiaAgentTest, AShortOptionalTimeoutAllowsANormalRetryAndAPassClearsTheWarn
     }
 }
 
+TEST(GaiaAgentTest, OnlyACompleteSameFolderRetryAfterALocationCheckSettlesTheTimeout) {
+    const auto timeout = timedOutIn("/work/proj", "pytest -q");
+    const auto gap = [&](const GaiaAgent::CallSeen& retry) {
+        return GaiaAgent::unsupportedTestClaim("All tests passed.", {timeout, retry}).has_value();
+    };
+    EXPECT_FALSE(gap(inProj("cd . && pytest -v", 0, kPytestOk)));
+    EXPECT_FALSE(gap(inProj("pwd && python -m pytest", 0, kPytestOk)));
+    EXPECT_TRUE(gap(inProj("pwd && pytest -k amount", 0, kPytestOk)));
+    EXPECT_TRUE(gap(inProj("cd . && pytest tests/unit", 0, kPytestOk)));
+    EXPECT_TRUE(gap(inProj("pwd && pytest", 0, "")));
+    EXPECT_TRUE(gap(inProj("pwd && pytest", 1, kPytestFail)));
+    EXPECT_TRUE(gap(shellRunIn("/work/other", "pwd && pytest", 0, kPytestOk)));
+}
+
+TEST(GaiaAgentTest, ClippedPytestCountsMustStartARealLine) {
+    auto call = timedOutIn("/work/proj", "pytest -vv");
+    const auto gap = [&](const std::string& prefix) {
+        json result = {{"exit_code", -1}, {"timed_out", true}, {"pytest_failures_observed", false},
+                       {"stdout", prefix + "collected 2 items\r\n\r\ntest_a.py::test_yes PASSED [ 50%]\r\n"
+                                           "omitted\ntest_b.py::test_wait "}};
+        call.output = result.dump();
+        call.output.replace(call.output.find("omitted"), 7, "\n[...]\n");
+        return GaiaAgent::unsupportedTestClaim(
+            "The run timed out. One of the two collected tests passed:\n* `test_a.py::test_yes`\n"
+            "I cannot confirm the result of `test_b.py::test_wait`.", {call}).has_value();
+    };
+    EXPECT_FALSE(gap(""));
+    EXPECT_TRUE(gap("example: "));
+    EXPECT_TRUE(gap("example: \\n"));
+}
+
 TEST(GaiaAgentTest, ATimeoutReviewRespectsTheAnswerFormatAndChecksTheUnclippedRun) {
     const auto run = [](const std::string& instruction, const std::string& reply, const std::string& middle = "") {
         Workdir w;
