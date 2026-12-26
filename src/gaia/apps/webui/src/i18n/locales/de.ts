@@ -519,6 +519,7 @@ const messages: Messages = {
     'live.reconnectingStream': 'Verbindung verloren. Neuer Verbindungsversuch ({attempt} von {max})…',
     'live.waitingStart': 'Warte darauf, dass GAIA mit dieser Antwort beginnt…',
     'live.serverRestarting': 'Der Modellserver wurde gestoppt. GAIA startet ihn neu…',
+    'live.modelReloading': 'Das Modell wurde unerwartet beendet und wird neu geladen. Danach wird die Anfrage noch einmal gesendet; das kann einige Minuten dauern.',
     'live.serverStarting': 'Modellserver wird gestartet…',
     'live.fullAccessAuto': 'Vollzugriff ist aktiv, daher hat GAIA nicht vorher gefragt. {action}',
     'live.acceptEditsAuto': '„Änderungen annehmen“ ist aktiv, daher hat GAIA nicht vorher gefragt. {action}',

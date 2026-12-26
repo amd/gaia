@@ -548,6 +548,7 @@ export const enMessages = {
     'live.reconnectingStream': 'Connection lost. Reconnecting (attempt {attempt} of {max})…',
     'live.waitingStart': 'Waiting for GAIA to start this answer…',
     'live.serverRestarting': 'The model server stopped. GAIA is restarting it…',
+    'live.modelReloading': 'The model stopped working and is being loaded again. The request is then sent once more; this can take a few minutes.',
     'live.serverStarting': 'Starting the model server…',
     'live.fullAccessAuto': 'Full access is on, so GAIA didn\'t ask first. {action}',
     'live.acceptEditsAuto': 'Accept edits is on, so GAIA didn\'t ask first. {action}',

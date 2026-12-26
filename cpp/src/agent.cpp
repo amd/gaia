@@ -2108,18 +2108,19 @@ bool filledTheWindow(const UsageStats& usage, const AgentConfig& cfg, long windo
            used >= window - window / 50;
 }
 
-// The same request, one token longer. A graphics driver can crash the model server on a prompt of one
-// exact length, so the same request sent again would crash it again.
+// The same request, a little longer. A graphics driver can crash the model server on a prompt of one
+// exact length, so the same request sent again would crash it again. The addition has a line of its own,
+// where the model can't take it for part of a name.
 std::vector<Message> lengthened(std::vector<Message> messages) {
-    constexpr const char* kOneToken = "\xE2\x80\x8B";  // zero-width space: chat templates trim a newline
+    constexpr const char* kExtra = "\n\xE2\x80\x8B";  // zero-width space: chat templates trim a bare newline
     if (messages.empty()) return messages;
     Message& last = messages.back();
     if (!last.parts) {
-        last.content += kOneToken;
+        last.content += kExtra;
     } else {
         for (auto part = last.parts->rbegin(); part != last.parts->rend(); ++part) {
             if (part->kind != ContentPart::Kind::TEXT) continue;
-            part->text += kOneToken;
+            part->text += kExtra;
             break;
         }
     }
@@ -2370,13 +2371,12 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
         if (paidBy_) paidBy_->addTokens(spent);
         discardedUsage_ += usage;
     };
-    std::vector<Message> longer;  // what the next request sends instead, never kept in the conversation
-    bool triedLonger = false;
+    bool sendLonger = false;  // a longer copy goes out from here on; the conversation keeps the original
+    bool reloaded = false;
     for (;;) {
         const auto attemptStarted = std::chrono::steady_clock::now();
-        const std::vector<Message> once = std::exchange(longer, {});
         try {
-            LlmResult r = callLlm(once.empty() ? messages : once, sysPrompt, plain ? *plain : cfg, allowTools,
+            LlmResult r = callLlm(sendLonger ? lengthened(messages) : messages, sysPrompt, plain ? *plain : cfg, allowTools,
                                   thinkingOverride);
             // Asking again with the history as it is would leave the reply no more room than this one had.
             // Text someone watched arrive stands; so does a call that came through whole.
@@ -2554,7 +2554,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
             // Only a model on this PC, before anything of the reply arrived.
             const bool died = refusal == WindowRefusal::None && !partial && !(cfg.streaming && firstPieceAt_) &&
-                              engineDied(e) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
+                              engineDied(e) && isLoopbackUrl(cfg.baseUrl) && !runsOnHostedProvider(cfg) && resolveCloudProvider(cfg).empty();
             const bool transient = refusal == WindowRefusal::SharedPool || died || isTransientLlmFailure(e) ||
                                    (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
@@ -2565,27 +2565,24 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // Lemonade loads a dead engine again before it answers; a dropped connection may need no reload.
             const bool reloads = died && !(http && http->transport() == TransportFailure::Dropped);
             // Each try at a cloud provider that keeps dropping is billed, so it gets three too.
-            // An engine that dies again at another length would only be reloaded to die once more.
-            const int allowed = reloads ? std::min(cfg.llmRetries, 1)
-                                : fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
+            const int allowed = fault && fault->retries >= 0 ? std::min(cfg.llmRetries, fault->retries)
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
-            if (attempt >= allowed) {
+            // An engine that dies again at another length would only be reloaded to die once more.
+            if (reloads ? reloaded || cfg.llmRetries < 1 : attempt >= allowed) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
-            ++attempt;
+            if (reloads) reloaded = true;
+            else ++attempt;
             ++turnLlmRetries_;
-            if (died && !triedLonger) {
-                triedLonger = true;
-                longer = lengthened(messages);
-            }
+            if (died) sendLonger = true;
             std::optional<int> retryAfter;
             if (http && (http->status() == 429 || http->status() == 503)) {
                 retryAfter = retry::retryAfterSeconds(http->retryAfter(), std::time(nullptr));
             }
-            int waitMs = retry::retryWaitMs(attempt, retryAfter, randomFraction());
+            int waitMs = retry::retryWaitMs(std::max(attempt, 1), retryAfter, randomFraction());
             // Under a time limit the wait is cut to a quarter of the time left, and with under 3 s
             // left no retry is made: the backoff alone (2, 4, 8, 16, 30 s) once ran a 45 s task to
             // 106 s while its closing answer kept failing. A step's time left is counted to its
@@ -6140,7 +6137,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cut && !closing) cutReply(e);
             console_->printError(cut && !closing ? finalAnswer : droppedBy.empty() ? "LLM error: " + llmError : llmFailure());
             if (closing) {
-                connectionLost = relayedFault(e) != nullptr;
+                connectionLost = relayedFault(e) != nullptr || engineDied(e);
                 stopReason = "error";
                 break;
             }
@@ -6785,7 +6782,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // After a reply that used the whole limit, a full-size second try costs minutes more.
                 AgentConfig closingCfg = shortNext ? shortCfg : cfg;
                 if (atReplyLimit) closingCfg.maxTokens = std::min(closingCfg.maxTokens, 4096);
-                if (!droppedBy.empty()) closingCfg.llmRetries = 0;  // the step used up the retries
+                if (!droppedBy.empty() || connectionLost) closingCfg.llmRetries = 0;  // the step used up the retries
                 // After thinks that ran on, the wrap-up is short and is not stopped part-way: it is all
                 // that is left of the turn.
                 if (endedBy == "budget" || endedBy == "limit") {
