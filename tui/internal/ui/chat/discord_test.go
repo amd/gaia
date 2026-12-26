@@ -173,10 +173,23 @@ func TestTheOfferAppearsOnceAndOnlyWhenAsked(t *testing.T) {
 		t.Error("no offer unless the CLI says so")
 	}
 	offer := discordStatusMsg{status: gaiadiscord.Status{ShouldOfferSetup: true}, offer: true}
+	for turn := 0; turn < 2; turn++ {
+		held, retry := m.handleDiscordStatus(offer)
+		if hasStatus(held.(ChatModel)) || retry == nil {
+			t.Fatalf("after %d questions the offer must wait, not show or be dropped", turn)
+		}
+		updated, _ = m.sendQuery("hi")
+		m = updated.(ChatModel)
+	}
+	m.streaming = false
 	updated, _ = m.handleDiscordStatus(offer)
 	after := updated.(ChatModel)
-	if !strings.Contains(lastStatus(t, after), "/discord setup") {
-		t.Error("the offer must name /discord setup")
+	text := lastStatus(t, after)
+	if !strings.Contains(text, "/discord setup") || !strings.Contains(text, "/discord never") {
+		t.Errorf("the offer must name how to set it up and how to stop it: %q", text)
+	}
+	if len([]rune(text)) > 78 || strings.Contains(text, "\n") {
+		t.Errorf("the offer must be one line: %q", text)
 	}
 	before := len(after.messages)
 	again, _ := after.handleDiscordStatus(offer)

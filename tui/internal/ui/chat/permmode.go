@@ -13,6 +13,7 @@ import (
 //
 //	ask → accept edits → workspace → full access → ask
 //
+// A new session starts in accept edits where preflight.ReadStartMode allows it.
 // "ask" prompts for every gated tool. "accept edits" lets file edits inside the
 // workspace run unasked; commands and code still ask. "workspace" adds shell
 // commands that start in the workspace, run inside an OS sandbox that can
@@ -204,3 +205,43 @@ func (m ChatModel) setAcceptEdits(enabled bool) (tea.Model, tea.Cmd) {
 	m.updateViewport()
 	return m, nil
 }
+
+// StartInAcceptEdits puts a new session in accept edits where the connection
+// can carry it. Said by the status bar, not the transcript.
+func (m ChatModel) StartInAcceptEdits() ChatModel {
+	if !m.CanStartInAcceptEdits() ||
+		m.client.(client.AcceptEditsSetter).SetAcceptEdits(true) != nil {
+		return m
+	}
+	m.acceptEdits = true
+	return m
+}
+
+// CanStartInAcceptEdits reports whether nothing else chose a mode for this
+// launch and the connection can carry accept edits.
+func (m ChatModel) CanStartInAcceptEdits() bool {
+	return m.permissionMode() == modeAsk && m.canAcceptEdits()
+}
+
+// WithModeOf carries the mode of the chat this one replaces, so restarting the
+// agent never changes it.
+func (m ChatModel) WithModeOf(old ChatModel) ChatModel {
+	m.fullAccessUnlocked = m.fullAccessUnlocked || old.fullAccessUnlocked
+	switch old.permissionMode() {
+	case modeAcceptEdits:
+		return m.StartInAcceptEdits()
+	case modeWorkspace:
+		if s, ok := m.client.(client.WorkspaceSetter); ok && !m.workspace && s.SetWorkspace(true) == nil {
+			m.workspace = true
+		}
+	case modeFullAccess:
+		if m.canFullAccess() && !m.fullAccess && m.client.(client.FullAccessSetter).SetFullAccess(true) == nil {
+			m.fullAccess = true
+		}
+	}
+	return m
+}
+
+// InFullAccess and InWorkspace report the mode a replacement agent starts in.
+func (m ChatModel) InFullAccess() bool { return m.fullAccess }
+func (m ChatModel) InWorkspace() bool  { return m.workspace }

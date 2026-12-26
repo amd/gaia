@@ -309,7 +309,7 @@ func (m ChatModel) handleDiscordStatus(msg discordStatusMsg) (tea.Model, tea.Cmd
 		if !msg.status.ShouldOfferSetup || m.discordOffered {
 			return m, nil
 		}
-		if m.streaming {
+		if m.streaming || m.turnsAsked < 2 {
 			return m, tea.Tick(slackOfferRetry, func(time.Time) tea.Msg { return msg })
 		}
 		m.discordOffered = true
@@ -362,16 +362,7 @@ func discordPairedText(s gaiadiscord.Status) string {
 }
 
 func discordOfferText() string {
-	return strings.Join([]string{
-		"Discord is installed on this PC — GAIA can answer you there too.",
-		"",
-		"DM GAIA from your phone and it answers from here, with access to your",
-		"files. Setup takes about two minutes.",
-		"",
-		"  /discord setup   connect it now",
-		"  /discord skip    not now",
-		"  /discord never   stop asking",
-	}, "\n")
+	return "GAIA answers on Discord too: /discord setup · /discord never hides this"
 }
 
 func discordHelpText() string {

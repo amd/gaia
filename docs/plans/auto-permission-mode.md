@@ -75,7 +75,7 @@ check couldn't run and why. Auto never turns a failed check into a yes.
   confirmation step; Full access keeps its own.
 - **Settings › Permissions**: the mode new chats start in can be Auto. It is saved as
   `auto_mode` in `~/.gaia/config.json`; `full_access` still wins, and the TUI, which
-  has no Auto yet, starts in Ask.
+  has no Auto yet, starts in accept edits, or in Ask with `ask_mode`.
 - **Activity**: a call Auto ran says "Auto mode is on, so GAIA didn't ask first", like
   the Full access and Accept edits lines.
 - **Prompt card**: a call Auto flagged says why, above the usual buttons.

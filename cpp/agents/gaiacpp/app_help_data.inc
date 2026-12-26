@@ -976,6 +976,9 @@ constexpr SectionEntry kSections[] = {
          "  to download a model never hides behind the line. If a local model spends a\n"
          "  whole reply thinking without answering, the line reads \"Trying again without\n"
          "  extended reasoning\" while GAIA asks it once more with thinking off.\n"
+         "- **Reading the prompt on the NPU** appears while a new chat on the NPU\n"
+         "  waits for the model's first words. Reading the instructions for a new chat\n"
+         "  can take longer than answering a follow-up.\n"
          "- **On a longer job** GAIA first lists the stages it will go through, two to\n"
          "  five short lines in its own words (\"Get the price\", \"Check market signals\",\n"
          "  \"Weigh the evidence\"), and ticks each one off as it finishes. The list stays\n"
@@ -986,15 +989,15 @@ constexpr SectionEntry kSections[] = {
          "- **Open a step** for what went in and what came out: the command or the file\n"
          "  name in one block and its output in another, with a note when GAIA ran it\n"
          "  without asking because Full access was on. A step that failed says\n"
-         "  \"failed\" at the end of its row and why when you open it. **Details** under\n"
-         "  the output shows the tool's name, its raw arguments and, for a command, the\n"
-         "  folder it ran in and its exit code.\n"
-         "- **Once the answer is in**, the whole turn folds into one muted line above it",
+         "  \"failed\" at the end of its row and why when you open it. **Details** under",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 The timeline, step by step",
-     "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
+     "  the output shows the tool's name, its raw arguments and, for a command, the\n"
+         "  folder it ran in and its exit code.\n"
+         "- **Once the answer is in**, the whole turn folds into one muted line above it\n"
+         "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
          "  card, with the notes and steps. The line says what GAIA did for you: picking up\n"
          "  a skill, looking up a tool, or a web page another one replaced shows only in\n"
          "  the card. A turn with stages opens to its stages, all\n"
@@ -1536,8 +1539,11 @@ constexpr SectionEntry kSections[] = {
          "for it on your disk.\n"
          "\n"
          "A document you ask the agent to index (\"add this file to my documents\") goes\n"
-         "into the library and is attached to the chat you asked in, the same as one you\n"
-         "add from the library. A file outside the folders the library reads from goes in\n"
+         "into the library and is attached to the chat you asked in. If GAIA says the file\n"
+         "is still indexing in the background, it appears in **Documents** with your\n"
+         "next message in that chat after indexing finishes.\n"
+         "\n"
+         "A file outside the folders the library reads from goes in\n"
          "as a copy, and the chat says so: edits to the original don't reach the copy.\n"
          "\n"
          "A document you attach in the message box (**+**, or dropped on it) goes into the\n"
@@ -2872,7 +2878,8 @@ constexpr SectionEntry kSections[] = {
          "Full access asks you to confirm a plain warning first; the others take\n"
          "one click. Full access sets the same `full_access` option as the TUI's\n"
          "`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\n"
-         "yet and starts in Ask. The next new chat follows the choice right away, unless\n"
+         "yet: it starts in accept edits, or in Ask when\n"
+         "`ask_mode` is set. The next new chat follows the choice right away, unless\n"
          "you already picked a mode on the message box's shield for that chat. Chats\n"
          "already open keep their mode. It can only be changed on the PC running GAIA,\n"
          "not from a phone over mobile access.",
@@ -5493,26 +5500,37 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "`Shift+Tab` cycles the mode, and the status bar always shows which one is on:\n"
+     "A new session starts in `accept edits`, so GAIA saves the files you ask for\n"
+         "without a question and still asks before commands and anything risky. It starts in\n"
+         "`ask` instead when:\n"
+         "\n"
+         "- the `ask_mode` setting is on (`gaia config set ask_mode true`)\n"
+         "- you started it in your home folder or a drive root\n"
+         "- the folder is a code project you haven't trusted. `gaia trust add` trusts it,\n"
+         "  which also lets GAIA read the project's own instructions\n"
+         "- GAIA runs through the background service, which has no `accept edits`\n"
+         "\n"
+         "`Shift+Tab` cycles the mode, and the status bar shows which one is on. The mode you\n"
+         "pick stays for the session, also when the agent restarts:\n"
          "\n"
          "| Mode | What asks first |\n"
          "|---|---|\n"
-         "| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
-         "| `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
+         "| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |\n"
+         "| `accept edits` (default) | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |\n"
          "| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See Workspace mode |\n"
-         "| `full access` | Nothing \342\200\224 see below. Deletes run only here: in the other modes they are refused, not asked |\n"
-         "\n"
-         "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
-         "reaches it in a session, GAIA explains what it does and stays in `ask`; type\n"
-         "`/full-access confirm` to turn it on. After that, or in a session launched with\n"
-         "`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches\n"
-         "straight to it. Turning it off is never gated. While it is on, a banner says so\n"
-         "on every frame.",
+         "| `full access` | Nothing \342\200\224 see below. Deletes run only here: in the other modes they are refused, not asked |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Permission modes",
-     "Commands that are asked about every time, such as\n"
+     "Full access is never switched on by a stray keypress. The first time `Shift+Tab`\n"
+         "reaches it in a session, GAIA explains what it does and stays in `ask`; type\n"
+         "`/full-access confirm` to turn it on. After that, or in a session launched with\n"
+         "`--full-access` or with `full_access` saved in your config, `Shift+Tab` switches\n"
+         "straight to it. Turning it off is never gated. While it is on, a banner says so\n"
+         "on every frame.\n"
+         "\n"
+         "Commands that are asked about every time, such as\n"
          "`gh auth token`, `git push` or a `git` option that hides a script, still ask in\n"
          "`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer\n"
          "covers them. An encoded PowerShell command, or\n"

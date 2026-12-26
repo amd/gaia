@@ -214,6 +214,29 @@ func TestTheModeHintNeverClipsTheWayOut(t *testing.T) {
 	}
 }
 
+// The rc1 bar at 110 columns: the agent's version and program took the room,
+// and the mode was what gave way, idle and mid-answer alike.
+func TestTheModeIsReadableInANormalWindow(t *testing.T) {
+	for _, width := range []int{80, 110} {
+		for _, accept := range []bool{false, true} {
+			for _, streaming := range []bool{false, true} {
+				if width == 80 && streaming {
+					continue // Esc and Ctrl+C come first there
+				}
+				m := NewChatModelForFlagship(&permissionClient{}, "gaia", "GAIA", true)
+				m = feed(t, m, versionedPing("0.28.3-rc.1", "0.28.3rc1"))
+				m.width, m.height = width, 32
+				m.acceptEdits, m.streaming = accept, streaming
+				m.resize()
+				lines := strings.Split(plainFrame(m), "\n")
+				if bar := lines[len(lines)-1]; !strings.Contains(bar, m.permissionModeStatus()) {
+					t.Errorf("width %d accept %t streaming %t: no mode on the bar: %q", width, accept, streaming, bar)
+				}
+			}
+		}
+	}
+}
+
 // fullAccessOnlyClient can toggle full access but has no accept-edits verb —
 // the HTTP transport's shape.
 type fullAccessOnlyClient struct {

@@ -1495,7 +1495,9 @@ gaia discord always-allowed
 <Note>
 Each chat completion starts a fresh `gaiacpp` process. Install a matching native
 engine with `gaia agent-program download` or set `GAIA_GAIACPP_PATH` to a build
-that supports `--stdio --api-request`.
+that supports `--stdio --api-request`. With a wheel or a GAIA installer,
+`gaia api start` checks for the engine before opening the port, even with
+`--no-lemonade-check`.
 </Note>
 
 ### Quick Start
@@ -2042,7 +2044,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `skipped_models` | _(empty)_ | Models you chose not to download; `gaia init` and first-run setup leave them out. Comma-separated with `gaia config set`; also set by `gaia init --skip-model` and the setup screens. See [Choosing models](#choosing-models) |
 | `full_access` | `false` | Launch `gaia-cli` with confirmation prompts off — see [Full access](#full-access) |
 | `device_pairing` | `false` | Let phones and tablets pair with this PC over the home network (in development). Read only from this file, never from an environment variable or `.env` — see [Phone App](/guides/mobile) and [Paired devices](/sdk/sdks/agent-ui#paired-devices) |
-| `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set; the terminal UI ignores it. See [Auto mode](/guides/agent-ui/control#auto-mode) |
+| `ask_mode` | `false` | Start new Agent UI chats in Ask, where every action that changes something asks. Off, they start in Auto, where GAIA asks only before actions that could do lasting harm. `full_access` wins when both are set. The terminal UI also starts in Ask when it is on, and otherwise in [accept edits](/guides/tui#permission-modes). See [Auto mode](/guides/agent-ui/control#auto-mode) |
 | `llamacpp_backend` | _(unset = auto)_ | llama.cpp backend GAIA asks Lemonade for when it loads a local chat model: `vulkan`, the one GAIA has tested, or `auto` to let Lemonade choose. Any other runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`) is accepted only with `experimental_backends` on; one saved earlier still loads. Applies on the next load; the embedding model keeps its own. See [Which server and which GPU backend](/guides/agent-ui/settings#which-server-and-which-gpu-backend) |
 | `experimental_backends` | `false` | Offer backends GAIA hasn't tested: llama.cpp on ROCm, Metal or the CPU, and models on Lemonade engines such as gufo and Loom (other than `Qwen4-35B-A3B-Loom`, which GAIA has tested), each tagged Untested backend. Off, a backend or model already chosen still loads. See [Try backends GAIA hasn't tested](/guides/install#try-backends-gaia-hasnt-tested) |
 | `hybrid_cheap_model` | `amd.DeepSeek-V4.1-Flash` | Model the `hybrid` model id runs routine turns on. `""` restores the default. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
@@ -2052,7 +2054,7 @@ gaia config set default_model Qwen4-35B-A3B-GGUF # persist a default model
 | `hybrid_policy` | `quality` | How readily `hybrid` uses the cheap model: `quality` or `balanced`, which also sends medium-difficulty code changes to the cheap model — cheaper, with a measurable quality cost on harder fixes. See [Hybrid model](/guides/llm-gateway#hybrid-model) |
 | `flagship_agent` | unset | GAIA runs `gaiacpp` on every platform. The legacy value `gaiapy` resolves to the same executable. An unavailable binary produces a launch error. |
 | `harness_mode` | unset | Which parts of the agent run: `light` (chat, files, code and the web), `balanced` (adds memory, document search and skills) or `full` (everything). Unset is Automatic: by installed RAM (16 GB or less Light, up to 32 GB Balanced, more Full), Light for Qwen3.5 2B on a PC with up to 32 GB, and never below Balanced when chat runs on a cloud model. `gaia config set harness_mode auto` (or `default`, or empty) goes back to Automatic. Shared by both apps: Settings › Abilities › Features in the Agent UI, `/features` in the terminal UI. See [Features](/guides/features) |
-| `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory": true}'`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
+| `harness_parts` | `{}` | Parts switched away from the mode in use, as JSON: `gaia config set harness_parts '{"memory":true}'`. Windows PowerShell 5.1 needs `'{\"memory\":true}'` and Command Prompt needs `"{\"memory\":true}"`. Parts: `memory`, `document_search`, `image_reading`, `web`, `skills`, `media`, `helpers`, `full_model_server` |
 | `features_notice_seen` | `false` | Suppresses the one-time notice after Automatic drops from a previous Full launch to Light or Balanced. Set when either app acknowledges the notice or changes Features, and on a first launch already below Full (which has no notice) |
 | `harness_last_mode` | unset | Effective Features mode recorded once per server launch. A previous `full` launch lets a later automatic drop to Light or Balanced trigger the notice when `features_notice_seen` is false |
 | `cloud_reasoning_effort` | `off` | `off` sends cloud models no `reasoning_effort`, leaving each in its provider's default mode. `low`, `medium` or `high` probes each cloud model once and sends that effort to the ones that reason, at the cost of more tokens and slower replies. See [Reasoning](/guides/llm-gateway#reasoning) |
@@ -2188,12 +2190,13 @@ to the chat, so one chat can't read another's documents or attachments that
 way.
 
 Full access is one of four permission modes. `Shift+Tab` in the TUI cycles
-them, and the status bar shows the one that is on:
+them, and the status bar shows the one that is on. A new session starts in `accept edits`,
+or in `ask` [in some folders](/guides/tui#permission-modes) and with `ask_mode` on:
 
 | Mode | What still asks |
 |---|---|
-| `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
-| `accept edits` | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
+| `ask` | Every shell command except plain reads inside the allowed folders, every Python run and file write |
+| `accept edits` (default) | Shell commands and Python. File edits inside the folder GAIA was started in run unasked, except hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on `PATH`, on Windows a file that shadows a program, and `.py` or pytest config files while a skill grants `python` or `pytest`. Never the home folder or a drive root |
 | `workspace` | Python, and shell commands that start outside that folder or name a path outside it, install into the system, push or reach the local network. Edits run unasked as under `accept edits`, and so do the other shell commands, inside an OS sandbox (bubblewrap, Linux) with no network that can write only the folder, and nothing in it that runs code on its own (hidden files and folders, git's hooks and config). A command that needs the internet (`pip install`, `git fetch`) asks. Without bubblewrap, and on Windows and macOS, commands ask. Deletes are refused. See [Workspace mode](/guides/tui#workspace-mode) |
 | `full access` | Nothing, except that with the Fast and light agent (`gaiacpp`) a shell command GAIA can't check (a script, an interpreter) still asks, because its tools stay in the folder. Deletes run only here: in the other modes a delete GAIA would ask about is refused, with no prompt |
 

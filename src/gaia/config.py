@@ -266,6 +266,19 @@ HYBRID_MODEL_KEYS = (
 )
 
 
+def _harness_parts_example() -> str:
+    """A ``harness_parts`` value quoted for the shells this OS has."""
+    plain = """'{"web":false}'"""
+    if sys.platform != "win32":
+        return plain
+    # Windows PowerShell 5.1 and cmd.exe drop inner quotes that aren't escaped.
+    return (
+        r"""'{\"web\":false}' in Windows PowerShell, """
+        r""""{\"web\":false}" in Command Prompt, """
+        f"or {plain} in PowerShell 7.3+ and Git Bash"
+    )
+
+
 @dataclass
 class GaiaConfig:
     """Persistent GAIA configuration.
@@ -298,7 +311,7 @@ class GaiaConfig:
             asks. Off by default, so new chats start in Auto, where GAIA
             decides which gated calls need asking (``gaia.ui.auto_mode``);
             ``full_access`` wins when both are set. The terminal UI has no
-            Auto yet and starts in ask either way.
+            Auto yet: it starts in accept edits, or in ask when this is on.
         last_provider: Provider of the model last chosen in the TUI
             (``local``, ``fireworks``, ``amd``, ``claude``, ...). Saved with
             ``last_model`` after every switch the agent confirms.
@@ -1340,7 +1353,7 @@ class GaiaConfig:
                 except json.JSONDecodeError as e:
                     raise GaiaConfigError(
                         "gaia config: harness_parts takes JSON, for example "
-                        "'{\"web\": false}'. Or choose parts in the Agent UI "
+                        f"{_harness_parts_example()}. Or choose parts in the Agent UI "
                         "under Settings › Abilities, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
