@@ -686,7 +686,7 @@ def _handle_list(args: argparse.Namespace) -> int:
                 f"{skill.security_tier:<13} {root:<14} {tools}"
             )
     if builtin is None:
-        print("\nGAIA's built-in skills are listed here once the agent has run.")
+        print("\nGAIA's built-in skills are listed here once gaiacpp has run.")
 
     for shadow in manager.shadowed():
         print(
@@ -784,7 +784,7 @@ def _handle_deltas(args: argparse.Namespace) -> int:
     """Inspect and control the learned overlay on a skill (#2674)."""
     from gaia.skills.deltas_cli import handle_deltas
 
-    return handle_deltas(args, _manager().load(args.name))
+    return handle_deltas(args, _manager_for(args).load(args.name))
 
 
 def _handle_create(args: argparse.Namespace) -> int:
@@ -935,7 +935,7 @@ def _handle_add(args: argparse.Namespace) -> int:
 
 
 def _handle_export(args: argparse.Namespace) -> int:
-    manager = _manager()
+    manager = _manager_for(args)
     skill = manager.load(args.name)
     source = skill.directory
     if source is None:  # pragma: no cover - discovery always sets a path

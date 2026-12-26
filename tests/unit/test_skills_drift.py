@@ -616,7 +616,19 @@ def test_skill_list_marks_the_built_in_skills_of_the_version_in_use(
     row = next(line for line in out.splitlines() if line.startswith("summarize-it"))
     assert "built-in" in row
     assert "retired-skill" not in out
-    assert "once the agent has run" not in out
+    assert "once gaiacpp has run" not in out
+
+
+def test_a_listed_built_in_skill_can_be_exported(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    _pack(tmp_path, "new", "summarize-it", age_s=0)
+    out = tmp_path / "out.zip"
+
+    code = skills_cli.handle(
+        argparse.Namespace(skill_action="export", name="summarize-it", output=str(out))
+    )
+
+    assert code == 0 and out.is_file()
 
 
 def test_skill_list_says_when_the_built_in_skills_are_not_known_yet(
