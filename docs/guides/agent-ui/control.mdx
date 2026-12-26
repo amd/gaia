@@ -5,7 +5,7 @@ description: "Choose the model, see where your chat goes, and decide what GAIA m
 icon: "shield-halved"
 ---
 
-You choose which model answers, the app tells you where each chat goes, and GAIA asks before it changes anything.
+You choose which model answers, the app tells you where each chat goes, and you decide how much GAIA asks before it acts.
 
 ## Choose where GAIA runs
 
@@ -81,7 +81,7 @@ The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or
 
 Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.
 
-Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Abilities → Skills**); see [Agent](/guides/agent-ui/settings).
+Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music or read your mail on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Abilities → Skills**); see [Agent](/guides/agent-ui/settings).
 
 ### The model in use
 
@@ -113,8 +113,10 @@ chat's session panel, where a smaller size checks the chat's history first; see
 off by default, so each model gets its full window where memory allows. A cap lowers
 a local model's **Automatic** size and the window a cloud chat's history and documents are fitted to,
 so it uses less memory and resends less with each message. A model that is already loaded with a larger
-window isn't reloaded, but chats on it keep to the cap from the next message. During a long task, older file contents
-and tool results are cleared to stay under the cap, and GAIA can read them again. It never takes a local
+window isn't reloaded, but chats on it keep to the cap from the next message. The cap holds between messages
+and during a long task on both agent programs: older file contents and tool results are cleared to stay under
+it, and GAIA can read them again. When clearing isn't enough the request is still sent; on gaiacpp, the default,
+the chat also shows a warning with its size. It never takes a local
 model below its smallest window: the card says so when your cap is below it, and the
 model keeps that smallest window. A **Context size** you pick for one model wins over
 the cap. `gaia config set max_context_tokens <tokens>` sets it too, and `0` removes it.
@@ -213,6 +215,9 @@ Add a provider's key in **Settings → Models → Model provider** and its model
   Each recommendation includes the benchmark result behind the pick.
 - The model you choose is remembered across restarts (shared with the TUI). If
   it can't be restored, a one-line notice says why and asks you to pick one.
+- When a provider is about to remove the model you saved, GAIA moves you and your
+  chats to its replacement. A one-line notice names both models and stays until you
+  close it; **Pick a model** there opens the model settings if you'd rather use another.
 - Switching from a local model to a cloud one shows the privacy note first.
 
 </Accordion>
@@ -465,7 +470,7 @@ answers already in your chats.
 
 ## Permissions
 
-GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield under the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.
+New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield under the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.
 
 <AccordionGroup>
 
@@ -566,7 +571,7 @@ Downloads themselves, and system folders, the card offers only this once and
 Pick **Full access** from the shield to stop these questions in a chat
 (you confirm once). It opens the shell too: `run_shell_command` runs any
 command, a delete or `git add` included, without asking, and Python code runs
-as written. With **Ask before acting**, the default, a delete is not asked about but refused (the
+as written. With **Ask before acting**, a delete is not asked about but refused (the
 agent tells you the command to run yourself), so to have GAIA delete something,
 switch the chat to Full access first. A calendar change and an outgoing email
 still ask. Opening a step that ran without asking shows a small shield note
@@ -580,7 +585,7 @@ each step show that note inside the step instead.
 
 ### Auto mode
 
-Pick **Auto** from the shield and GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.
+In **Auto**, the mode new chats start in, GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.
 
 <Accordion title="How Auto decides, and what it always asks about">
 
@@ -697,11 +702,11 @@ for every chat, with **Remove** and **Remove all**. A removal applies to the
 next question, in a reply already running too. They are saved in
 `~/.gaia/always_allow.json`.
 
-The same pane has **New chats start in**: Ask (the default), Auto or Full
+The same pane has **New chats start in**: Ask, Auto (the default) or Full
 access. Workspace isn't offered there, since it covers one chat's folders.
 Full access asks you to confirm a plain warning first; the others take
 one click. Full access sets the same `full_access` option as the TUI's
-`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto
+`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto
 yet and starts in Ask. The next new chat follows the choice right away, unless
 you already picked a mode on the message box's shield for that chat. Chats
 already open keep their mode. It can only be changed on the PC running GAIA,
@@ -784,7 +789,7 @@ Turn on **Settings → Safety and privacy → Privacy → Local only** and no ch
 - **Where your data is kept.** **Settings → Safety and privacy → Privacy** shows the folder, with **Open folder**. Chats, documents, memory and settings live under `~/.gaia` on this PC; see [Where things live](/guides/install#where-things-live).
 - **Private chats** aren't saved to memory; see [Private chat](/guides/agent-ui/chat#private-chat).
 - **Deleting chats.** **Settings → Safety and privacy → Privacy → Delete all chats** removes every chat; see [Delete a chat](/guides/agent-ui/documents#delete-a-chat) for what goes with them.
-- **Deleting old chats.** **Settings → Safety and privacy → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions and the messaging adapters' transcripts follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).
+- **Deleting old chats.** **Settings → Safety and privacy → Privacy → Delete chats older than** deletes chats with no activity in that many days (1–3650), now and every six hours after. It is off by default, so chats are kept until you delete them. Pinned chats and a chat with a turn running are kept; memory and undo copies go with each chat, as with **Delete**, and the TUI's sessions, the messaging adapters' transcripts and the sessions `gaiacpp` saves follow the same setting. Deleted text is overwritten on disk. The CLI equivalent is `gaia config set chat_retention_days 30` (`0` keeps everything).
 - **Undo history.** **Settings → Safety and privacy → Privacy → Undo history** sets how long the copies behind [Undo](/guides/agent-ui/documents#undo-a-turn) are kept.
 - **Logs you share.** Secrets are removed from saved logs, but a log can quote your chats; see [Logs](/guides/agent-ui/settings#logs).
 

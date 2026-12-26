@@ -321,6 +321,9 @@ func TestWriteClipboardImageToTempWritesARealFile(t *testing.T) {
 		t.Fatalf("writeClipboardImageToTemp: %v", err)
 	}
 	defer os.Remove(path)
+	if want := filepath.Join(os.Getenv("GAIA_HOME"), ".gaia", "paste"); filepath.Dir(path) != want {
+		t.Fatalf("the paste went to %s, want the test home %s", filepath.Dir(path), want)
+	}
 
 	got, err := os.ReadFile(path)
 	if err != nil {

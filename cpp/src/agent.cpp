@@ -4,6 +4,7 @@
 #include "gaia/agent.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
+#include "gaia/file_changes.h"
 #include "gaia/history_summary.h"
 #include "gaia/http_client.h"
 #include "gaia/ignore.h"
@@ -28,6 +29,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <ctime>
 #include <thread>
 #include <deque>
@@ -261,7 +263,7 @@ Agent::Agent(const AgentConfig& config)
     : config_(config),
       lemonade_(LemonadeClientConfig{config.baseUrl, config.modelId, config.contextSize, config.debug}) {
     RunBudget::validate(config.maxTurnTokens, config.maxTurnSeconds);
-    lemonade_.setUsersServer(config.usersServer);
+    lemonade_.setUsersServer(config.usersServer, config.reloadBelowWindow);
 
     // GAIA_BASE_URL / GAIA_CPP_BASE_URL (deprecated fallback)
     std::string envUrl = gaia::setting(gaia::Setting::BaseUrl);
@@ -408,7 +410,7 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     lemonade_.setBaseUrl(newConfig.baseUrl);
     lemonade_.setModel(newConfig.modelId);
     lemonade_.setContextSize(newConfig.contextSize);
-    lemonade_.setUsersServer(newConfig.usersServer);
+    lemonade_.setUsersServer(newConfig.usersServer, newConfig.reloadBelowWindow);
     lemonade_.setDebug(newConfig.debug);
 }
 
@@ -822,6 +824,20 @@ std::string reasoningTail(const std::string& text, size_t keep) {
     return text.substr(from);
 }
 
+/// Seconds a hosted model's stream may send nothing: GAIA_LLM_STREAM_IDLE_TIMEOUT, as the Python agent reads it.
+int hostedSilenceSec() {
+    constexpr double kDefault = 120;
+    const std::string raw = detail::trim(getEnvVar("GAIA_LLM_STREAM_IDLE_TIMEOUT"));
+    if (raw.empty()) return static_cast<int>(kDefault);
+    char* end = nullptr;
+    const double seconds = std::strtod(raw.c_str(), &end);
+    if (*end != '\0' || !std::isfinite(seconds) || seconds <= 0) {
+        throw std::runtime_error("GAIA_LLM_STREAM_IDLE_TIMEOUT must be a number of seconds greater than 0, got \"" + raw +
+                                 "\". Unset it to use the default (120).");
+    }
+    return static_cast<int>(std::ceil((std::min)(seconds, static_cast<double>(LEMONADE_REQUEST_TIMEOUT))));
+}
+
 /// The model server lists no model by this name, so no load or download can start.
 struct ModelNotListed : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -834,10 +850,61 @@ std::string cloudProviderPhrase(const std::string& provider) {
     return provider;
 }
 
-/// A cloud provider's refusal relayed inside the stream (HTTP 403 or 429), already worded for the user.
+/// A cloud provider's refusal (HTTP 401, 402, 403, 412 or 429), already worded for the user.
 struct ProviderRefusal : HttpError {
     using HttpError::HttpError;
 };
+
+std::string errorFieldsText(const std::string& raw);
+
+/// Throws what to do about a cloud key the provider rejected (HTTP 401), an account it won't serve until
+/// it is paid (402, or Fireworks' 412), or a provider the model server holds no key for; returns otherwise.
+/// The provider's own words are left out: they can quote the key.
+void throwCloudAccountRefusal(const std::exception& e, const std::string& provider, const AgentConfig& cfg) {
+    const std::string server = cloudServerName(cfg.baseUrl);  // the provider's own address, with no Lemonade between
+    if (provider.empty() && server.empty()) return;
+    const auto* http = dynamic_cast<const HttpError*>(&e);
+    std::string who = !server.empty()        ? (server == "Fireworks" ? cloudProviderPhrase("fireworks") : server)
+                      : provider == "cloud" ? "the cloud provider"
+                                            : cloudProviderPhrase(provider);
+    const std::string said = detail::lowerAscii(http ? errorFieldsText(http->body()) : e.what());
+    if (server.empty() && said.find("no api key for cloud provider") != std::string::npos) {
+        throw ModelNotListed("GAIA's AI engine lost its connection to " + who + " (it may have restarted), so `" +
+                             cfg.modelId + "` isn't available. Reconnect " + who +
+                             " in the TUI provider settings, then send your message again.");
+    }
+    if (!http) return;
+    const int status = http->status();
+    const std::string code = " (HTTP " + std::to_string(status) + "): ";
+    if (who.rfind("the ", 0) == 0) who[0] = 'T';
+    if (status == 401) {
+        // Lemonade's own key check answers with a bare string; a provider's refusal it forwards is an object.
+        const json body = json::parse(http->body(), nullptr, false);
+        if (server.empty() && body.is_object() && body.contains("error") && body["error"].is_string()) return;
+        // The hint is TUI_PROVIDER_AUTH_HINT, which the Agent UI and the CLI swap for their own (surface_hints.py).
+        throw ProviderRefusal(who + " rejected the API key" + code + "it may be wrong, expired or revoked. " +
+                                  (server.empty()
+                                       ? std::string("Run /provider in the TUI to reconnect the provider, and check your "
+                                                     "account's model access. If Lemonade itself requires authentication, "
+                                                     "verify LEMONADE_API_KEY.")
+                                       : "Check the key this run sends (" +
+                                             (cfg.apiKeyEnv.empty() ? std::string("GAIA_API_KEY") : cfg.apiKeyEnv) +
+                                             "), then try again."),
+                              http->url(), status);
+    }
+    if (status == 402 || status == 412) {
+        // The Python agent's words (_cloud_request_error), which the Agent UI also recognises.
+        const bool fireworks = provider == "fireworks" || server == "Fireworks";
+        throw ProviderRefusal(who + " refused the request" + code +
+                                  "the account may be suspended, out of credit, or over its spending limit. Retrying "
+                                  "will not help. Add funds or raise the limit " +
+                                  (fireworks ? "at https://fireworks.ai/account/billing"
+                                             : "in your provider's billing console") +
+                                  ", then send your message again, or switch to a local model in the TUI provider "
+                                  "settings to keep working now.",
+                              http->url(), status);
+    }
+}
 
 /// When the cloud provider behind `modelId` refused it inside the stream with a 404, 403 or 429, throws
 /// that in plain words for the user (ModelNotListed for the 404, else ProviderRefusal); returns otherwise.
@@ -983,7 +1050,11 @@ const RelayedFault* relayedFault(const std::exception& e) {
         {"problem with the local ssl certificate", kReplyProviderInsecure, 0},
         {"failed writing received data", kReplyCutOff, 0},  // our own side hung up
         {"", kReplyProviderFailed, -1}};
-    const std::string text = detail::lowerAscii(relayedText(e));
+    std::string text = detail::lowerAscii(relayedText(e));
+    // GAIA's own wait for the stream ran out: the same fault, seen from this side.
+    if (const auto* http = dynamic_cast<const HttpError*>(&e); http && http->transport() == TransportFailure::Timeout) {
+        text = kCurlMark + "timeout was reached";
+    }
     const size_t at = text.find(kCurlMark);
     if (at == std::string::npos) return nullptr;
     for (const auto& fault : kFaults) {
@@ -1146,7 +1217,7 @@ std::string errorKindOf(const std::exception& e) {
     if (const auto* http = dynamic_cast<const HttpError*>(&e)) {
         if (http->status() == 0) return "model_unreachable";
         if (http->status() == 401 || http->status() == 403) return "auth";
-        if (http->status() == 429) return "limit";
+        if (http->status() == 402 || http->status() == 412 || http->status() == 429) return "limit";
     }
     return "";
 }
@@ -1355,6 +1426,9 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         timeoutSec = std::clamp(static_cast<int>(left) + 1, 1, timeoutSec);
     }
     if (sideCallTimeoutSec_ > 0) timeoutSec = std::min(timeoutSec, sideCallTimeoutSec_);
+    // Silence from a hosted model means it is stuck; a local one can be reading a long prompt.
+    const bool hosted = runsOnHostedProvider(cfg) || !cloudServerName(cfg.baseUrl).empty() || !resolveCloudProvider(cfg).empty();
+    const int silenceSec = cfg.streaming && hosted ? hostedSilenceSec() : 0;
 
     // ---- Streaming path ----
     if (cfg.streaming) {
@@ -1466,7 +1540,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                     console_->printStreamToken(token);
                 },
                 streamedToolCalls,
-                timeoutSec
+                timeoutSec,
+                silenceSec
             );
         } catch (const std::exception& e) {
             if (pastCallCutoff() && !cancelRequested()) {
@@ -2332,6 +2407,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
             const bool transient = isTransientLlmFailure(e) || (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
+                throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
@@ -2340,6 +2416,7 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                 : !dropped.empty() || (http && http->status() == 0) ? std::min(cfg.llmRetries, 3)
                                                                                      : cfg.llmRetries;
             if (attempt >= allowed) {
+                throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
                 throw;
             }
@@ -2479,6 +2556,15 @@ bool noteHiddenTurns(std::vector<Message>& messages) {
         return true;
     }
     return false;
+}
+
+// The tokens a request may fill before the user is told it is over the window. Matches what history trimming
+// leaves on purpose: a quarter of the window for the reply, some of it lent to history when the instructions
+// are long. Older turns can still be trimmed, so a chat may use all but the smallest reply room.
+long overCapRoom(int window, int replyTokens, long overheadTokens, bool olderTurns) {
+    const long room = window - (std::min)(replyTokens, window / 4);
+    const long lent = (std::min)(static_cast<long>(window), overheadTokens + window / 8L);
+    return (std::max)({room, lent, olderTurns ? window - kMinReplyRoom : 0L});
 }
 
 // Index of the oldest turn start kept whole so the turns from it cost at most `goalBytes`;
@@ -3563,7 +3649,9 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
             // Capture server name and tool name; use callMcpTool for auto-reconnect
             std::string serverName = name;
             std::string originalToolName = mcpTool.name;
-            toolInfo.callback = [this, serverName, originalToolName](const json& args) -> json {
+            const bool mayWrite = mcpTool.requiresConfirmation();
+            toolInfo.callback = [this, serverName, originalToolName, mayWrite](const json& args) -> json {
+                if (mayWrite) noteUntrackedWork("mcp", serverName + ": " + originalToolName);
                 return callMcpTool(serverName, originalToolName, args);
             };
 
@@ -4377,11 +4465,13 @@ std::string Agent::providerDropCause(const std::exception& e, const AgentConfig&
     if (!who.empty()) {
         // The provider's own address: the connection that broke was the one to it.
         const auto* http = dynamic_cast<const HttpError*>(&e);
-        if (!http || (http->transport() != TransportFailure::Dropped &&
-                      http->transport() != TransportFailure::EndedEarly)) {
+        const TransportFailure failure = http ? http->transport() : TransportFailure::None;
+        if (failure != TransportFailure::Dropped && failure != TransportFailure::EndedEarly &&
+            failure != TransportFailure::Timeout) {
             return "";
         }
         if (who == "Fireworks") who = cloudProviderPhrase("fireworks");
+        if (failure == TransportFailure::Timeout) return who + kReplyProviderSlow;
     } else {
         const RelayedFault* fault = relayedFault(e);
         if (!fault) return "";
@@ -4596,8 +4686,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const LemonadeHealth h = lemonade_.healthCheck();
         const bool loaded = h.running && h.modelId == cfg.modelId;
         if (cfg.usersServer) {
-            // GAIA never reloads the user's model, so its window is the budget, larger or smaller.
-            cfg.loadedContextSize = loaded ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
+            // A model that stays loaded sets the budget, larger or smaller; one about to be reloaded gets contextSize.
+            const bool stays = loaded && !lemonade_.wouldReload(h.contextSize, cfg.contextSize);
+            cfg.loadedContextSize = stays ? cappedLoadedWindow(cfg, h.contextSize, console_.get()) : 0;
             std::lock_guard<std::mutex> lock(configMutex_);
             config_.loadedContextSize = cfg.loadedContextSize;  // helpers this turn starts size to it too
         } else if (loaded && h.contextSize > cfg.contextSize) {
@@ -4798,14 +4889,65 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
     };
     // The last request as counted plus what was added since, so new results count before they are sent.
-    const auto clearToFit = [&](const std::string& systemPrompt, int step) {
+    const auto requestEstimate = [&](const std::string& systemPrompt) {
         const double bytes = static_cast<double>(bytesToSend(systemPrompt));
         const long counted = llmCallLog.empty() ? 0L : llmCallLog.back().value("input_tokens", 0L);
-        const double tokens = counted > 0 && measuredBytes > 0
-                                  ? counted + (bytes - static_cast<double>(measuredBytes)) * kGuessedTokensPerByte
-                                  : bytes * (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte);
-        clearResults(evictor->selectToFit(messages, step, std::lround(tokens),
-                                          requestRoom(evictWindow, cfg.replyTokenLimit())));
+        return std::lround(counted > 0 && measuredBytes > 0
+                               ? counted + (bytes - static_cast<double>(measuredBytes)) * kGuessedTokensPerByte
+                               : bytes * (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte));
+    };
+    bool overCapWarned = false;
+    // What clearing and history trimming can't bring under the window is still sent, with a warning.
+    const auto warnIfOverCap = [&](int step, const std::string& systemPrompt) {
+        const size_t textBytes = historyBytes(messages);
+        const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
+        const long overhead = std::lround(static_cast<double>(bytesToSend(systemPrompt) - textBytes) *
+                                          (tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedOverheadPerByte));
+        const bool counted = measuredBytes > 0 && !llmCallLog.empty() && llmCallLog.back().value("input_tokens", 0L) > 0;
+        const long left = counted ? requestEstimate(systemPrompt)
+                                  : std::lround(static_cast<double>(textBytes) * perByte) + overhead;
+        const long older = std::lround(static_cast<double>(bytesBetween(messages, 0, turnStart)) * perByte);
+        int window = evictWindow;
+        long room = 0;
+        const auto isOver = [&] {
+            room = overCapRoom(window, cfg.replyTokenLimit(), overhead, false);
+            if (left - older > room) return true;
+            if (older > 0) room = overCapRoom(window, cfg.replyTokenLimit(), overhead, true);
+            return left > room;
+        };
+        if (!isOver()) return;
+        if (!hostedAtStart) {
+            // Another program may have loaded the model with a larger window than the configured one.
+            const LemonadeHealth h = lemonade_.healthCheck();
+            const int loaded = h.running && h.modelId == cfg.modelId ? cappedLoadedWindow(cfg, h.contextSize) : 0;
+            if (loaded > window) {
+                window = loaded;
+                if (!isOver()) return;
+            }
+        }
+        if (stepLogger_) {
+            stepLogger_({{"kind", "context_over_cap"},
+                         {"step", step},
+                         {"request_tokens_est", left},
+                         {"room", room},
+                         {"window", window}});
+        }
+        // Said once a turn; the step log has each one.
+        if (std::exchange(overCapWarned, true)) return;
+        console_->printKeyedWarning(
+            "This request is about " + std::to_string(left) + " tokens, more than the " + std::to_string(room) +
+                " a " + std::to_string(window) +
+                "-token context window leaves beside the reply, even after older tool results were "
+                "cleared. It is sent anyway, so the model may refuse it or miss part of it. Raise the context "
+                "cap in Settings › Models › Agent (max_context_tokens) if you set one, or start a new chat.",
+            "chat.contextOverCap",
+            {{"size", std::to_string(left)}, {"room", std::to_string(room)}, {"window", std::to_string(window)}});
+    };
+    const auto clearToFit = [&](const std::string& systemPrompt, int step) {
+        const long estimate = requestEstimate(systemPrompt);
+        const long room = requestRoom(evictWindow, cfg.replyTokenLimit());
+        clearResults(evictor->selectToFit(messages, step, estimate, room));
+        warnIfOverCap(step, systemPrompt);
     };
     std::string lastError;
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
@@ -5448,6 +5590,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // A server that reports no usage is measured from the text, leaning high.
             if (live <= 0) live = static_cast<long>((historyBytes(messages) + turnSystemPrompt.size()) / 3);
             clearResults(evictor->select(messages, stepsTaken, live, evictWindow));
+            warnIfOverCap(stepsTaken, turnSystemPrompt);
         } else if (evictsToFit) {
             clearToFit(turnSystemPrompt, stepsTaken);
         }
@@ -5640,7 +5783,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
         totalUsage += std::exchange(discardedUsage_, {});
-        if (evictsToFit) measuredBytes = bytesToSend(turnSystemPrompt);
+        if (evictor) measuredBytes = bytesToSend(turnSystemPrompt);
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);
         logLlmCall(stepsTaken, llmStarted, llmResult, turnLlmRetries_ - retriesBefore,
                    turnRateLimited_ - rateLimitedBefore);
@@ -6303,6 +6446,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 }
                 const std::string closingPrompt = composeSystemPromptFor(cfg);
                 if (evictsToFit) clearToFit(closingPrompt, stepsTaken + 1);
+                if (evictsEarly) warnIfOverCap(stepsTaken + 1, closingPrompt);
                 LlmResult closingResult =
                     callLlmResilient(messages, evictedOriginals, closingPrompt, closingCfg, false);
                 totalUsage += closingResult.usage;

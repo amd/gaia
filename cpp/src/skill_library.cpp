@@ -678,20 +678,24 @@ namespace {
 bool renamedHere(const std::string& tool) {
     static const std::set<std::string> kRenamed = {
         "read_file", "write_file", "edit_file", "find_files", "search_file_content", "run_shell_command",
-        "run_python", "search_web", "fetch_page", "search_code_index"};
+        "run_python", "execute_python_file", "search_web", "fetch_page", "search_code_index"};
     return kRenamed.count(tool) > 0;
 }
 }  // namespace
 
 std::string SkillLibrary::toolsNotice(const Skill& skill) const {
     std::string names;
+    std::set<std::string> builtIn;
     if (registry_) {
+        for (const auto& tool : skill.gaia.tools) {
+            if (registry_->hasTool(tool.name) && registry_->isEnabled(tool.name)) builtIn.insert(tool.name);
+        }
         for (const auto& tool : skill.gaia.toolsRequired) {
             if (renamedHere(tool) || registry_->hasTool(tool)) continue;
             names += (names.empty() ? "" : ", ") + tool;
         }
     }
-    std::string notice = skill.missingToolsNotice();
+    std::string notice = skill.missingToolsNotice(builtIn);
     if (names.empty()) return notice;
     if (!notice.empty()) notice += "\n\n";
     return notice + "IMPORTANT: these instructions name tools that do not exist in this agent: " + names +

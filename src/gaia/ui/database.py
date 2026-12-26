@@ -2993,6 +2993,13 @@ class ChatDatabase:
             ).fetchone()
             return row["value"] if row else default
 
+    def replace_session_model(self, old: str, new: str) -> None:
+        """Point every chat that runs on *old* at *new*."""
+        with self._transaction():
+            self._conn.execute(
+                "UPDATE sessions SET model = ? WHERE model = ?", (new, old)
+            )
+
     def set_setting(self, key: str, value: Optional[str]) -> None:
         """Set a setting value. Pass None to delete the key."""
         with self._transaction():
