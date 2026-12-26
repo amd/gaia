@@ -74,7 +74,7 @@ def relay():
         return _REAL_POPEN([_PYTHON, "-c", _DISPATCH, *argv[1:]], *args, **kwargs)
 
     # Python jobs start through Popen so a timeout can kill the whole tree.
-    with patch("gaiapy.python_jobs.subprocess.Popen", side_effect=spawn):
+    with patch("gaia_reference.python_jobs.subprocess.Popen", side_effect=spawn):
         yield seen
 
 

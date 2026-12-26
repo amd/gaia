@@ -76,6 +76,9 @@ def test_embedder_loads_with_the_ubatch_the_cap_is_derived_from(tmp_path):
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(RAGConfig(cache_dir=str(tmp_path)))
     client = Mock()
+    client.list_models.return_value = {
+        "data": [{"id": sdk.config.embedding_model, "downloaded": True}]
+    }
     with (
         patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
         patch("gaia.daemon.broker_client.model_lease"),

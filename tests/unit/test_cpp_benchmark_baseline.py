@@ -4,7 +4,8 @@
 """The C++ binary-size gate must always find main's last sizes.
 
 GitHub evicts caches once a repository passes 10 GB, so the baseline is a run
-artifact, and only one from a push to this repository's main.
+artifact from a push to this repository's main. With no retained artifact,
+the size job measures the PR's base commit in its own checkout.
 """
 
 from pathlib import Path
@@ -52,6 +53,28 @@ def test_the_baseline_read_is_the_artifact_main_uploads(steps):
     assert steps[upload]["if"] == "always()"
     assert steps[upload]["with"]["path"] == "cpp/benchmark-results.json"
     assert fetch < _index(steps, "Compare against baseline") < upload
+
+
+def test_only_an_empty_artifact_search_measures_the_exact_pr_base(steps):
+    fetch = _index(steps, "Fetch main's benchmark baseline")
+    checkout = _index(steps, "Check out the PR base for a cold size comparison")
+    measure = _index(steps, "Measure binary sizes at the PR base")
+    assert fetch < checkout < measure < _index(steps, "Compare against baseline")
+    search = steps[fetch]
+    assert search["id"] == "baseline"
+    assert search["run"].index("exit 0") < search["run"].index('echo "missing=true"')
+    for step in (steps[checkout], steps[measure]):
+        assert (
+            step["if"]
+            == "inputs.sizes_only && steps.baseline.outputs.missing == 'true'"
+        )
+    base = "${{ github.event.pull_request.base.sha }}"
+    assert steps[checkout]["with"]["ref"] == base
+    assert steps[checkout]["with"]["persist-credentials"] is False
+    assert steps[measure]["env"]["BASE_SHA"] == base
+    run = steps[measure]["run"]
+    assert 'test "$(git -C .benchmark-base rev-parse HEAD)" = "$BASE_SHA"' in run
+    assert "rebuild_size_baseline.sh .benchmark-base cpp/benchmark-baseline.json" in run
 
 
 def test_a_missing_baseline_is_reported_as_not_measured(steps):

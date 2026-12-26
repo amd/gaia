@@ -17,7 +17,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
 
@@ -34,8 +34,8 @@ def gaia_docs(tmp_path, monkeypatch):
 def _build(**overrides) -> ChatAgent:
     config = ChatAgentConfig(silent_mode=True, **overrides)
     with (
-        patch("gaiapy.chat_agent.RAGSDK"),
-        patch("gaiapy.chat_agent.RAGConfig"),
+        patch("gaia_reference.chat_agent.RAGSDK"),
+        patch("gaia_reference.chat_agent.RAGConfig"),
     ):
         return ChatAgent(config)
 
@@ -76,7 +76,7 @@ def test_saving_to_my_documents_names_the_users_folder_not_gaias(
 ):
     # "my Documents folder" sent new files into the hidden GAIA folder.
     documents = Path.home() / "OneDrive" / "Documents"
-    monkeypatch.setattr("gaiapy.chat_agent.documents_dir", lambda: documents)
+    monkeypatch.setattr("gaia_reference.chat_agent.documents_dir", lambda: documents)
     agent = _build(allowed_paths=[str(gaia_docs)])
     try:
         line = _folders_line(agent.get_session_folders_system_prompt())

@@ -22,6 +22,20 @@ def _report(loop, context):
     loop.call_exception_handler(context)
 
 
+def _handler_records(loop, caplog, context):
+    # The handler runs synchronously. Include asyncio's default handler so
+    # logging the same disconnect twice still fails. Ignore unrelated cleanup
+    # that can run during a garbage collection in the same pytest worker.
+    start = len(caplog.records)
+    with caplog.at_level(logging.DEBUG, logger="gaia.client_hangups"):
+        _report(loop, context)
+    return [
+        r
+        for r in caplog.records[start:]
+        if r.name in {"gaia.client_hangups", "asyncio"}
+    ]
+
+
 @pytest.fixture
 def loop():
     loop = asyncio.new_event_loop()
@@ -42,19 +56,20 @@ def loop():
 def test_a_client_hanging_up_is_logged_quietly(loop, caplog, error):
     quiet_client_hangups(loop)
 
-    with caplog.at_level(logging.DEBUG):
-        _report(
-            loop,
-            {
-                "message": "Exception in callback "
-                "_ProactorBasePipeTransport._call_connection_lost(None)",
-                "exception": error,
-            },
-        )
+    records = _handler_records(
+        loop,
+        caplog,
+        {
+            "message": "Exception in callback "
+            "_ProactorBasePipeTransport._call_connection_lost(None)",
+            "exception": error,
+        },
+    )
 
-    assert [r.levelno for r in caplog.records] == [logging.INFO]
-    assert "client closed its connection" in caplog.records[0].getMessage()
-    assert caplog.records[0].exc_info is None
+    assert [r.levelno for r in records] == [logging.INFO]
+    assert records[0].name == "gaia.client_hangups"
+    assert "client closed its connection" in records[0].getMessage()
+    assert records[0].exc_info is None
 
 
 @pytest.mark.parametrize(
@@ -79,11 +94,9 @@ def test_a_client_hanging_up_is_logged_quietly(loop, caplog, error):
 def test_anything_else_is_still_an_error(loop, caplog, context):
     quiet_client_hangups(loop)
 
-    with caplog.at_level(logging.DEBUG):
-        _report(loop, context)
-
-    assert [r.levelno for r in caplog.records] == [logging.ERROR]
-    assert caplog.records[0].name == "asyncio"
+    records = _handler_records(loop, caplog, context)
+    assert [r.levelno for r in records] == [logging.ERROR]
+    assert records[0].name == "asyncio"
 
 
 def test_a_handler_already_installed_still_gets_other_errors(loop):
@@ -107,11 +120,12 @@ def test_the_daemon_installs_it_when_it_starts(caplog):
 
     def started():
         running = asyncio.get_running_loop()
-        with caplog.at_level(logging.DEBUG):
-            running.call_exception_handler(
-                {"message": "m", "exception": ConnectionResetError(10054, "reset")}
-            )
-        seen["levels"] = [r.levelno for r in caplog.records]
+        records = _handler_records(
+            running,
+            caplog,
+            {"message": "m", "exception": ConnectionResetError(10054, "reset")},
+        )
+        seen["levels"] = [r.levelno for r in records]
 
     app = create_app(token="t", port=1, pid=1, started_at=0.0, on_startup=started)
     with TestClient(app):

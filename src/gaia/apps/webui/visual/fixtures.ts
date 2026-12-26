@@ -7,6 +7,7 @@
  */
 
 import type { Locator, Page, Route } from '@playwright/test';
+import { harnessParts } from '../src/test/harnessModes';
 
 /** Every snapshot sees the same afternoon, so "Today" and relative times hold. */
 export const NOW = new Date('2026-10-16T15:00:00Z');
@@ -245,21 +246,20 @@ export const SYSTEM_STATUS = {
     data_dir: 'C:\\Users\\you\\.gaia\\chat',
 };
 
-/** Settings on a PC where both agents are installed and the Python one runs. */
+/** Settings on a PC with the native agent installed. */
 export const SETTINGS = {
     custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven', dynamic_tools: false, dynamic_tools_locked: false,
     history_compaction: true, history_compaction_locked: false,
-    network_policy: 'cloud_allowed', flagship_agent: 'gaiapy', gaiacpp_available: true,
+    network_policy: 'cloud_allowed', flagship_agent: 'gaiacpp', gaiacpp_available: true,
     developer_mode: false, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
 };
 
 const IDLE_AGENT_DOWNLOAD = { state: 'idle', bytes_done: 0, bytes_total: null, error: null };
 
-/** Both agent programs on this PC, with their sizes; the Python one runs. */
+/** The desktop agent and its installed size. */
 export const AGENT_PROGRAMS = {
-    current: 'gaiapy',
+    current: 'gaiacpp',
     programs: [
-        { id: 'gaiapy', installed: true, size_bytes: 412_000_000, can_download: false, unavailable_reason: null },
         { id: 'gaiacpp', installed: true, size_bytes: 6_800_000, can_download: false, unavailable_reason: null },
     ],
     download: IDLE_AGENT_DOWNLOAD,
@@ -283,19 +283,18 @@ export interface AgentProgramsAnswers {
     current?: 'gaiapy' | 'gaiacpp';
     /** The program the GAIA agent runs on now, when it differs from the saved one. */
     running?: string | null;
-    /** gaiapy missing is a fresh PC, where setup's run installs it. */
-    gaiapy?: 'installed' | 'missing';
 }
 
 /** The agent programs as this PC would report them, and the gaiacpp download's answers. */
-export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy', running = null, gaiapy = 'installed' }: AgentProgramsAnswers = {}): Promise<void> {
-    const cpp = gaiacpp === 'installed' ? AGENT_PROGRAMS.programs[1]
-        : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[1], installed: false, can_download: true }
+export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiacpp', running = null }: AgentProgramsAnswers = {}): Promise<void> {
+    const cpp = gaiacpp === 'installed' ? AGENT_PROGRAMS.programs[0]
+        : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[0], installed: false, can_download: true }
             // A copy an older installer left on PATH, under a newer app.
-            : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
-            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Full-featured agent, or update GAIA.', unavailable_code: 'no_release' };
-    const py = gaiapy === 'installed' ? AGENT_PROGRAMS.programs[0] : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: 153_000_000 };
-    const listing = { ...AGENT_PROGRAMS, current, running, programs: [py, cpp], download };
+            : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[0], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
+            : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Update GAIA.', unavailable_code: 'no_release' };
+    // Older backends can list both names. The UI must still offer only the native program.
+    const programs = current === 'gaiapy' ? [cpp, { ...AGENT_PROGRAMS.programs[0], id: 'gaiapy' }] : [cpp];
+    const listing = { ...AGENT_PROGRAMS, current, running, programs, download };
     await page.route((url) => url.pathname.startsWith('/api/agent-programs'), async (route) => {
         const { pathname } = new URL(route.request().url());
         if (pathname === '/api/agent-programs') await route.fulfill({ json: listing });
@@ -311,14 +310,8 @@ export async function withoutGaiacpp(page: Page): Promise<void> {
 
 type HarnessMode = 'light' | 'balanced' | 'full';
 
-const HARNESS_MODES: Record<HarnessMode, Record<string, boolean>> = {
-    light: { memory: false, document_search: false, image_reading: false, web: true, skills: false, media: false, helpers: false, full_model_server: false },
-    balanced: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: false, helpers: false, full_model_server: false },
-    full: { memory: true, document_search: true, image_reading: true, web: true, skills: true, media: true, helpers: true, full_model_server: true },
-};
-
 /**
- * GET /api/harness: *mode* chosen by the user, with *overrides*, on the Full-featured
+ * GET /api/harness: *mode* chosen by the user, with *overrides*, on the native
  * agent and a 64 GB PC running Qwen3.5 4B (which has a text-only build) unless *over* says otherwise.
  * Pass `{ auto: true, auto_reason, recommended: mode }` for a mode GAIA picked.
  */
@@ -327,18 +320,9 @@ export function harness(mode: HarnessMode, overrides: Record<string, boolean> = 
     const textBuild = over.image_reading_available ?? true;
     const modeSaved = { light: textBuild ? 2930 : 1870, balanced: 1090, full: 0 };
     return {
-        mode, overrides,
+        ...harnessParts(mode, overrides),
         auto: false, auto_reason: null, recommended: 'full', recommended_reason: 'ram', ram_gb: 64,
-        chat_model: 'Qwen3.5 4B', image_reading_available: true, embedder_mb: 780,
-        parts: { ...HARNESS_MODES[mode], ...overrides },
-        part_ids: ['memory', 'document_search', 'image_reading', 'web', 'skills', 'media', 'helpers', 'full_model_server'],
-        modes: HARNESS_MODES,
-        applies_to: {
-            memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
-            web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
-            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
-        },
-        harness: 'gaiapy',
+        chat_model: 'Qwen3.5 4B', image_reading_available: true,
         saved_mb: modeSaved[mode],
         mode_saved_mb: modeSaved,
         busy: false,
@@ -715,8 +699,9 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
         'GET /settings': {
             custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven',
             dynamic_tools: false, dynamic_tools_locked: false,
+            history_compaction: true, history_compaction_locked: false,
             network_policy: options.networkPolicy ?? 'cloud_allowed', policy_warnings: [],
-            flagship_agent: 'gaiapy', gaiacpp_available: true,
+            flagship_agent: 'gaiacpp', gaiacpp_available: true,
             // On and held back by the chat model: the state with the most to read.
             developer_mode: true, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
             policy_notices: options.policyNotices ?? [],
@@ -758,7 +743,7 @@ export async function withSettingsPanes(page: Page, options: { networkPolicy?: '
             await route.fulfill({ json: {
                 custom_model: null, model_status: null, context_size: null, agent_mode: 'goal_driven',
                 dynamic_tools: false, dynamic_tools_locked: false, network_policy: 'local_ai_only',
-                flagship_agent: 'gaiapy', gaiacpp_available: true,
+                flagship_agent: 'gaiacpp', gaiacpp_available: true,
                 developer_mode: true, developer_mode_locked: false, developer_mode_blocked_by: 'model', developer_mode_chat_model: 'Gemma-4-E4B-it-GGUF', developer_mode_recommended_model: 'fireworks.deepseek-v4p1-flash-1214', developer_settings_error: '', feature_tier: '', feature_tier_locked: false, developer_coder: 'gaia', developer_coder_model: 'fireworks.deepseek-v4p1-flash-1214', developer_coder_models: ['fireworks.deepseek-v4p1-flash-1214'], developer_coder_claude_code_installed: true,
                 policy_warnings: [], policy_notices: options.policyNotices ?? [],
             } });
@@ -935,6 +920,7 @@ export async function withDesktopBridges(
                 tray: withStubs({ getConfig: async () => ({ tray, host }), setConfig: async () => ({ tray, host }) }),
                 backend: { getState: async () => running, restart: async () => running, onState: () => () => {} },
             }),
+            gaiaWindow: { titleBar: 'native', setColors: async () => true, quit: async () => {} },
             gaiaUpdater: {
                 getStatus: readError ? async () => { throw new Error(readError); } : same, check: same, onStatusChange: () => () => {}, listReleases: async () => [], installVersion: same,
                 resumeUpdates: same, setUpdateMode: same, skipUpdate: same, setIncludePrereleases: same, downloadUpdate: same, restart: same,
@@ -1045,18 +1031,17 @@ export interface MemoryState {
     failed?: boolean;
     /** More memories than the first page holds. */
     more?: boolean;
-    /** The chosen agent; both share one memory, and only Full-featured runs goals. */
-    agent?: 'gaiapy' | 'gaiacpp';
+    /** An older backend may report that goals aren't supported. */
+    goals?: boolean;
     /** The backend cannot say whose memory this is. */
     storeFailed?: boolean;
 }
 
 /** The Memory dashboard's endpoints: a few memories, goals and tools, or empty, off or failing. */
-export async function withMemory(page: Page, { enabled = true, empty = false, failed = false, more = false, agent = 'gaiapy', storeFailed = false }: MemoryState = {}): Promise<void> {
-    const native = agent === 'gaiacpp';
+export async function withMemory(page: Page, { enabled = true, empty = false, failed = false, more = false, goals = true, storeFailed = false }: MemoryState = {}): Promise<void> {
     const items = empty ? [] : MEMORY_ITEMS;
     const answers: Record<string, unknown> = {
-        'GET /memory/store': { agent, supports: { goals: !native } },
+        'GET /memory/store': { agent: 'gaiacpp', supports: { goals } },
         'GET /memory/settings': { memory_enabled: enabled, mcp_memory_enabled: false, system_discovery_consent: false },
         'GET /memory/stats': {
             knowledge: {
@@ -1103,9 +1088,9 @@ export async function withMemory(page: Page, { enabled = true, empty = false, fa
             await route.fulfill({ status: 503, json: { detail: 'gaiacpp is not running, so its memory cannot be read.' } });
         } else if (failed && key.startsWith('GET /memory/') && key !== 'GET /memory/settings' && key !== 'GET /memory/store') {
             await route.fulfill({ status: 500, json: { detail: 'Memory store is locked by another process' } });
-        } else if (native && ['GET /goals', 'GET /goals/stats'].includes(key)) {
-            // Goals run on Full-featured only; the page must not ask for them on gaiacpp.
-            await route.fulfill({ status: 409, json: { detail: 'Not available while gaiacpp is the agent.' } });
+        } else if (!goals && ['GET /goals', 'GET /goals/stats'].includes(key)) {
+            // The page must respect the reported capabilities.
+            await route.fulfill({ status: 409, json: { detail: 'Goals are not available on this backend.' } });
         } else if (key in answers) {
             await route.fulfill({ json: answers[key] });
         } else {

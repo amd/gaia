@@ -24,6 +24,8 @@ import pytest
 docx = pytest.importorskip("docx")
 
 from docx import Document  # noqa: E402
+from docx.opc.packuri import PackURI  # noqa: E402
+from docx.opc.part import Part  # noqa: E402
 from docx.oxml import parse_xml  # noqa: E402
 from docx.oxml.ns import nsdecls  # noqa: E402
 
@@ -173,6 +175,34 @@ def _run(text: str) -> str:
 
 def _arg(tag: str, text: str) -> str:
     return f"<m:{tag}>{_run(text)}</m:{tag}>"
+
+
+def _add_notes(doc, kind: str, *texts: str) -> None:
+    """Attach a footnotes or endnotes part, laid out the way Word writes it."""
+    notes = "".join(
+        f'<w:{kind} w:id="{i}"><w:p><w:r><w:{kind}Ref/></w:r>'
+        f"<w:r><w:t> {text}</w:t></w:r></w:p></w:{kind}>"
+        for i, text in enumerate(texts, 1)
+    )
+    xml = (
+        f"<w:{kind}s {nsdecls('w')}>"
+        f'<w:{kind} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p>'
+        f"</w:{kind}>{notes}</w:{kind}s>"
+    )
+    doc.part.relate_to(
+        Part(
+            PackURI(f"/word/{kind}s.xml"),
+            "application/vnd.openxmlformats-officedocument."
+            f"wordprocessingml.{kind}s+xml",
+            xml.encode(),
+            doc.part.package,
+        ),
+        f"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}s",
+    )
+
+
+def _note_ref(kind: str, note_id: int):
+    return parse_xml(f'<w:r {nsdecls("w")}><w:{kind}Reference w:id="{note_id}"/></w:r>')
 
 
 class TestDocxRichContent:
@@ -430,6 +460,70 @@ class TestDocxRichContent:
         doc.save(str(docx_path))
 
         assert rag._extract_text_from_docx(str(docx_path)) == "a=1\nb=2"
+
+    def test_notes_follow_their_paragraph(self, rag, tmp_path):
+        """Footnotes and endnotes are stored apart from the body, not dropped."""
+        doc = Document()
+        _add_notes(doc, "footnote", "Except in January.", "Paid monthly.")
+        _add_notes(doc, "endnote", "See the 2024 report.")
+        para = doc.add_paragraph("The fee is 5%")
+        para._p.append(_note_ref("footnote", 1))
+        para.add_run(" of sales.")
+        para._p.append(_note_ref("endnote", 1))
+        cell = doc.add_table(rows=1, cols=2).rows[0].cells
+        cell[0].text, cell[1].text = "Rent", "900"
+        cell[1].paragraphs[0]._p.append(_note_ref("footnote", 2))
+        docx_path = tmp_path / "notes.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == (
+            "The fee is 5% of sales.\n"
+            "Footnote: Except in January.\n"
+            "Endnote: See the 2024 report.\n"
+            "Rent | 900 Footnote: Paid monthly."
+        )
+
+    def test_note_with_two_paragraphs_stays_in_its_row(self, rag, tmp_path):
+        """A note is one line, so it can't be taken for body text or split a row."""
+        doc = Document()
+        second = "</w:t></w:r></w:p><w:p><w:r><w:t>Second."
+        _add_notes(doc, "footnote", f"First.{second}")
+        cells = doc.add_table(rows=1, cols=3).rows[0].cells
+        for cell, text in zip(cells, ("Rent", "900", "Due")):
+            cell.text = text
+        cells[1].paragraphs[0]._p.append(_note_ref("footnote", 1))
+        docx_path = tmp_path / "long_note.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == (
+            "Rent | 900 Footnote: First. Second. | Due"
+        )
+
+    def test_crafted_notes_are_read_once(self, rag, tmp_path):
+        """Notes that refer to notes, or are referred to often, stay bounded."""
+        doc = Document()
+        ref = '</w:t></w:r><w:r><w:footnoteReference w:id="{}"/></w:r><w:r><w:t>'
+        chain = [f"Note {i}.{ref.format(i + 1)}" for i in range(1, 2000)]
+        _add_notes(doc, "footnote", *chain, f"Last.{ref.format(1)}")
+        para = doc.add_paragraph("Body")
+        for _ in range(3):
+            para._p.append(_note_ref("footnote", 1))
+        docx_path = tmp_path / "crafted_notes.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == "Body\nFootnote: Note 1."
+
+    def test_deleted_note_is_not_read(self, rag, tmp_path):
+        """Track Changes keeps the reference of a deleted footnote."""
+        doc = Document()
+        _add_notes(doc, "footnote", "Old note.")
+        deleted = parse_xml(f'<w:del {nsdecls("w")} w:id="9" w:author="me"/>')
+        deleted.append(_note_ref("footnote", 1))
+        doc.add_paragraph("Kept.")._p.append(deleted)
+        docx_path = tmp_path / "deleted_note.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == "Kept."
 
     def test_sdt_wrapped_table_row_captured(self, rag, tmp_path):
         """A row wrapped in a repeating-section content control is not dropped."""

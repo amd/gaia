@@ -77,6 +77,110 @@ const fs::path kNorthwind =
 
 }  // namespace
 
+TEST(DocumentIndexTest, WatchedFolderTracksChangesAndEnforcesReadScope) {
+    TempDir d;
+    d.write("lease.txt", "twenty");
+    DocumentIndex idx;
+    const auto first = idx.watchDirectory(d.path.string(), [](const std::string& path) {
+        return path.find("private.txt") != std::string::npos ? "Not allowed" : "";
+    });
+    ASSERT_EQ(first.added.size(), 1u);
+    EXPECT_TRUE(idx.refreshWatched().empty());
+    d.write("private.txt", "secret");
+    d.write("news.txt", "update");
+    const auto lease = d.path / "lease.txt";
+    const auto oldTime = fs::last_write_time(lease);
+    d.write("lease.txt", "thirty");
+    fs::last_write_time(lease, oldTime + std::chrono::seconds(2));
+    const auto changed = idx.refreshWatched();
+    EXPECT_EQ(changed.updated.size(), 1u);
+    EXPECT_EQ(changed.added.size(), 1u);
+    EXPECT_EQ(changed.failed.size(), 1u);
+    EXPECT_TRUE(idx.query("secret").empty());
+    EXPECT_TRUE(idx.query("twenty").empty());
+    EXPECT_FALSE(idx.query("thirty").empty());
+    fs::remove(lease);
+    EXPECT_EQ(idx.refreshWatched().removed.size(), 1u);
+    EXPECT_TRUE(idx.query("thirty").empty());
+}
+
+TEST(DocumentIndexTest, WatchRechecksUnchangedFilesAfterRevocationAndRestoration) {
+    TempDir d;
+    const auto file = d.write("report.txt", "zebras");
+    bool grant = true;
+    DocumentIndex idx;
+    idx.watchDirectory(d.path.string(), [&](const std::string& name) {
+        return name == file && !grant ? "Revoked" : "";
+    }, true);
+    ASSERT_FALSE(idx.query("zebras").empty());
+    grant = false;
+    EXPECT_EQ(idx.refreshWatched().failed.size(), 1u);
+    EXPECT_TRUE(idx.query("zebras").empty());
+    grant = true;
+    EXPECT_EQ(idx.refreshWatched().added.size(), 1u);
+    EXPECT_FALSE(idx.query("zebras").empty());
+    idx.clearChatWatches();
+    EXPECT_TRUE(idx.watchedDirectories().empty());
+    EXPECT_TRUE(idx.query("zebras").empty());
+}
+
+TEST(DocumentIndexTest, StopWatchingFreezesExistingFilesAndDoesNotAddNewOnes) {
+    TempDir folder;
+    const auto pin = folder.write("pin.txt", "orchards");
+    DocumentIndex idx;
+    idx.watchDirectory(folder.path.string());
+    ASSERT_FALSE(idx.query("orchards").empty());
+    idx.stopWatching();
+    idx.stopWatching();
+    fs::remove(pin);
+    folder.write("other.txt", "meadows");
+    EXPECT_TRUE(idx.refreshWatched().empty());
+    EXPECT_TRUE(idx.watchedDirectories().empty());
+    EXPECT_FALSE(idx.query("orchards").empty());
+    EXPECT_TRUE(idx.query("meadows").empty());
+}
+
+#ifdef _WIN32
+TEST(DocumentIndexTest, ReplacingTheSameFileWithDifferentCaseDropsTheOldRevision) {
+    TempDir folder;
+    const auto file = folder.write("sales.txt", "orchards");
+    const auto alternate = (folder.path / "SALES.txt").u8string();
+    DocumentIndex idx;
+    idx.indexFile(file);
+    folder.write("sales.txt", "meadows");
+    idx.indexFile(alternate);
+    EXPECT_EQ(idx.files().size(), 1u);
+    EXPECT_TRUE(idx.query("orchards").empty());
+    EXPECT_FALSE(idx.query("meadows").empty());
+    EXPECT_EQ(idx.passages(file), idx.passages(alternate));
+    idx.removeFile(file);
+    EXPECT_TRUE(idx.files().empty());
+}
+#endif
+
+TEST(DocumentIndexTest, ClearingChatWatchesKeepsStartupWatchesAndExplicitFiles) {
+    TempDir launch, chat;
+    launch.write("reference.txt", "orchards");
+    const auto pinned = chat.write("attached.txt", "apricots");
+    chat.write("draft.txt", "pistachios");
+    DocumentIndex idx;
+    idx.watchDirectory(launch.path.string());
+    idx.indexFile(pinned);
+    idx.watchDirectory(chat.path.string(), {}, true);
+    idx.watchDirectory(chat.path.string(), {}, true);
+    EXPECT_EQ(idx.watchedDirectories().size(), 2u);
+    idx.clearChatWatches();
+    EXPECT_EQ(idx.watchedDirectories().size(), 1u);
+    EXPECT_TRUE(idx.query("pistachios").empty());
+    EXPECT_FALSE(idx.query("apricots").empty());
+    EXPECT_FALSE(idx.query("orchards").empty());
+    launch.write("new.txt", "meadows");
+    chat.write("ignored.txt", "mustard");
+    EXPECT_EQ(idx.refreshWatched().added.size(), 1u);
+    EXPECT_FALSE(idx.query("meadows").empty());
+    EXPECT_TRUE(idx.query("mustard").empty());
+}
+
 TEST(DocumentIndexTest, KeywordRetrievalFindsTheRightFile) {
     TempDir d;
     d.write("lease.txt", "The tenant pays rent of $2,400 per month. The lease term is 24 months.");
@@ -267,6 +371,121 @@ TEST(DocumentIndexTest, ABadEmbeddingLeavesThePreviousIndexIntact) {
     EXPECT_NE(hits[0].chunk.text.find("alpha"), std::string::npos);
 }
 
+TEST(DocumentIndexTest, EvaluationUsesOnlyReturnedPassagesAndCountsCharacters) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto shortFile = d.write("short.txt", u8"invoice 金額金額金額金額金額金額金額金額");
+    idx.indexFile(shortFile);
+    idx.indexFile(d.write("long.txt", "Invoice totals include all orders entered after the start of the current quarter."));
+    json args = {{"query", "invoice"}, {"literal", true}, {"exact_file", shortFile}};
+    EXPECT_FALSE(reg.executeTool("query_documents", args).contains("evaluation"));
+    args["evaluate"] = true;
+    auto result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["evaluation"]["keyword_overlap"], 1);
+    EXPECT_EQ(result["evaluation"]["sufficient"], false);
+    args.erase("exact_file");
+    args["literal"] = false;
+    args["query"] = "invoice missing";
+    result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["evaluation"]["keyword_overlap"], 0.5);
+    EXPECT_EQ(result["evaluation"]["confidence"], "medium");
+    EXPECT_EQ(result["evaluation"]["sufficient"], true);
+    args["literal"] = true;
+    result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["evaluation"]["keyword_overlap"], 0);
+    EXPECT_EQ(result["evaluation"]["confidence"], "low");
+}
+
+TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
+    TempDir d;
+    std::vector<std::string> embedded;
+    DocumentIndex idx([&](const std::vector<std::string>& inputs) {
+        embedded.insert(embedded.end(), inputs.begin(), inputs.end());
+        return letterEmbed(inputs);
+    }, "letters");
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const std::string original = u8"الكِتَابُ رقم ١٢٣٤ محفوظ. REF-४८७. 早⼄⼥綾⾹. ΟΣ Straße.";
+    const auto file = d.write("current.txt", original);
+    idx.indexFile(file);
+    idx.indexFile(d.write("archive.txt", "ref-487"));
+    ASSERT_EQ(embedded.size(), 2u);
+    EXPECT_EQ(embedded.front(), u8"الكتاب رقم 1234 محفوظ. REF-487. 早乙女綾香. ΟΣ Straße.");
+    json args = {{"literal", true}, {"top_k", 1}, {"query", "ref-487"}};
+    const auto both = reg.executeTool("query_documents", args);
+    ASSERT_EQ(both["count"], 2) << both;
+    ASSERT_EQ(both["results"].size(), 1u);
+    EXPECT_EQ(both["retrieval"], "literal");
+    args["exact_file"] = file;
+    for (const auto* text : {u8"ﻛﺘﺎب رقم 1234", u8"早乙女綾香", "ref-487", u8"ος", "STRASSE"}) {
+        args["query"] = text;
+        const auto result = reg.executeTool("query_documents", args);
+        ASSERT_EQ(result["count"], 1) << result;
+        EXPECT_EQ(result["results"][0]["file"], file);
+        EXPECT_EQ(result["results"][0]["text"], original);
+    }
+    args["query"] = "REF.487";
+    const auto noMatch = reg.executeTool("query_documents", args);
+    EXPECT_EQ(noMatch["count"], 0) << noMatch;
+    args["query"] = "   ";
+    const auto blank = reg.executeTool("query_documents", args);
+    EXPECT_EQ(blank["status"], "error");
+    EXPECT_EQ(embedded.size(), 2u);
+    idx.query(u8"١٢٣٤");
+    EXPECT_EQ(embedded.back(), "1234");
+    DocumentIndex keyword;
+    keyword.indexFile(file);
+    EXPECT_EQ(keyword.query("487").size(), 1u);
+}
+
+TEST(DocumentIndexTest, ExactFileCanRankBelowGlobalVectorCutoff) {
+    TempDir d;
+    DocumentIndex idx(letterEmbed, "letters");
+    const auto selected = d.write("selected.txt", "zzzz");
+    idx.indexFile(selected);
+    for (int i = 0; i < 70; ++i) idx.indexFile(d.write(std::to_string(i) + ".txt", "aaaa"));
+    const auto hits = idx.query("aa", 1, selected, true);
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits.front().chunk.file, selected);
+}
+
+TEST(DocumentIndexTest, FolderDepthAndExactPathConstrainSearch) {
+    TempDir d;
+    d.write("report.txt", "Quarterly revenue from books.");
+    fs::create_directories(d.path / "archive");
+    d.write("archive/report.txt", "Quarterly revenue from music.");
+    d.write("archive/report.txt.bak.txt", "Quarterly revenue from shows.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    json args = {{"path", d.path.string()}, {"recursive", false}};
+    const auto top = reg.executeTool("index_document", args);
+    ASSERT_EQ(top["indexed"].size(), 1u) << top;
+    EXPECT_EQ(top["indexed"][0]["file"], (d.path / "report.txt").string());
+    args.erase("recursive");
+    const auto all = reg.executeTool("index_document", args);
+    ASSERT_EQ(all["indexed"].size(), 3u) << all;
+
+    json query = {{"query", "revenue"}, {"file", "report.txt"}};
+    const auto partial = reg.executeTool("query_documents", query);
+    ASSERT_EQ(partial["results"].size(), 3u) << partial;
+    query["exact_file"] = (d.path / "archive" / "report.txt").string();
+    const auto ambiguous = reg.executeTool("query_documents", query);
+    EXPECT_EQ(ambiguous["status"], "error");
+    query.erase("file");
+    const auto one = reg.executeTool("query_documents", query);
+    ASSERT_EQ(one["results"].size(), 1u) << one;
+    EXPECT_EQ(one["results"][0]["file"], query["exact_file"]);
+    query["exact_file"] = "report.txt";
+    const auto missing = reg.executeTool("query_documents", query);
+    EXPECT_EQ(missing["results"], json::array()) << missing;
+    query["exact_file"] = "";
+    const auto empty = reg.executeTool("query_documents", query);
+    EXPECT_EQ(empty["status"], "error");
+}
+
 TEST(DocumentIndexTest, FolderToolSkipsDependencyAndIgnoredFolders) {
     TempDir d;
     d.write("policy.txt", "Remote work requires manager approval.");
@@ -319,6 +538,251 @@ TEST(DocumentIndexTest, FolderToolSaysWhatItSkippedAndFailsWhenThatIsEverything)
 
     json byPath = reg.executeTool("index_document", json{{"path", (d.path / "build" / "notes.txt").string()}});
     EXPECT_EQ(byPath["status"], "success") << byPath.dump();
+}
+
+TEST(DocumentIndexTest, EightShortReportsFitWithoutOverridingAnExplicitLimit) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    std::string text = "Revenue ";
+    for (int i = 0; i < 500; ++i) text += u8"金";
+    for (int i = 0; i < 8; ++i) idx.indexFile(d.write("region" + std::to_string(i) + ".txt", text));
+    idx.indexFile(d.write("unrelated.txt", "PISTACHIOS"));
+    json args = {{"query", "revenue"}};
+    auto result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["results"].size(), 8u);
+    EXPECT_EQ(result.dump().find("PISTACHIOS"), std::string::npos);
+    args["top_k"] = 3;
+    EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 3u);
+    args.erase("top_k");
+    args["literal"] = true;
+    EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 5u);
+}
+
+TEST(DocumentIndexTest, CapacityKeepsRecentlyReadFilesAndRevokesEvictedExports) {
+    TempDir d;
+    const auto first = d.write("first.txt", "quarterly revenue");
+    const auto second = d.write("second.txt", "quarterly margin");
+    const auto third = d.write("third.txt", "quarterly expenses");
+    for (bool literal : {false, true}) {
+        DocumentIndex idx({}, "", {}, true);
+        idx.setCapacity(2, 0);
+        ToolRegistry reg;
+        idx.registerTools(reg);
+        idx.indexFile(first);
+        idx.indexFile(second);
+        const auto token = idx.exportRevision(second);
+        const auto read = reg.executeTool("query_documents", {{"query", "revenue"}, {"literal", literal},
+                                                              {"exact_file", first}});
+        ASSERT_EQ(read["results"].size(), 1u);
+        const auto added = reg.executeTool("index_document", {{"path", third}});
+        EXPECT_EQ(added["evicted"], json::array({second}));
+        EXPECT_THROW(idx.exportText(second, token), std::invalid_argument);
+        EXPECT_EQ(idx.files().count(first), 1u);
+        EXPECT_EQ(idx.files().count(third), 1u);
+        idx.indexFile(first);
+        EXPECT_EQ(idx.files().size(), 2u);
+    }
+}
+
+TEST(DocumentIndexTest, ChunkCapacityRejectsOversizeReplacementAndDoesNotReloadUnchangedWatches) {
+    TempDir d;
+    DocumentIndex idx({}, "", ChunkingConfig{20, 0}, true);
+    idx.setCapacity(0, 2);
+    const auto first = d.write("a.txt", "original");
+    idx.indexFile(first);
+    const auto revision = idx.exportRevision(first);
+    // Long, indivisible lines stay whole. Three paragraphs exceed the passage budget.
+    const auto paragraph = std::string(100, 'a');
+    d.write("a.txt", paragraph + "\n\n" + paragraph + "\n\n" + paragraph);
+    EXPECT_THROW(idx.indexFile(first), std::runtime_error);
+    EXPECT_EQ(idx.exportText(first, revision), "original");
+    idx.clear();
+    d.write("a.txt", "one");
+    d.write("b.txt", "two");
+    d.write("c.txt", "three");
+    const auto change = idx.watchDirectory(d.path.string());
+    ASSERT_EQ(change.evicted.size(), 1u);
+    EXPECT_EQ(change.evicted.front(), first);
+    EXPECT_EQ(idx.files().size(), 2u);
+    EXPECT_TRUE(idx.refreshWatched().empty());
+    d.write("d.txt", "four");
+    EXPECT_EQ(idx.refreshWatched().evicted.size(), 1u);
+    EXPECT_EQ(idx.files().size(), 2u);
+}
+
+TEST(DocumentIndexTest, HostPassageLimitAppliesToAutomaticExplicitAndLiteralQueries) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg, {}, 2);
+    for (int i = 0; i < 4; ++i) idx.indexFile(d.write(std::to_string(i) + ".txt", "revenue"));
+    json args = {{"query", "revenue"}};
+    EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 2u);
+    for (bool literal : {false, true}) {
+        args["literal"] = literal;
+        args["top_k"] = 20;
+        const auto result = reg.executeTool("query_documents", args);
+        EXPECT_EQ(result["results"].size(), 2u);
+        if (literal) EXPECT_EQ(result["count"], 4);
+        args["top_k"] = 1;
+        EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 1u);
+    }
+}
+
+TEST(DocumentIndexTest, AutomaticBudgetGrowsWithTheSelectedFileAndExplicitLimitsStillWin) {
+    TempDir d;
+    DocumentIndex idx({}, "", ChunkingConfig{80, 0});
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto other = d.write("other.txt", "revenue");
+    idx.indexFile(other);
+    for (const auto& [sections, limit] : std::vector<std::pair<int, size_t>>{{2800, 20}, {4800, 25}}) {
+        std::string report;
+        for (int i = 0; i < sections; ++i) report += "Total quote price. ";
+        ASSERT_GT(report.size(), limit * 2000) << "exercise the ranked budget, not whole-index coverage";
+        const auto path = d.write("large.txt", report);
+        const auto count = idx.indexFile(path);
+        ASSERT_GT(count, limit == 20 ? 100u : 200u);
+        if (limit == 20) ASSERT_LE(count, 200u);
+        json args = {{"query", "quote"}, {"exact_file", path}};
+        const auto result = reg.executeTool("query_documents", args);
+        EXPECT_EQ(result["results"].size(), limit);
+        args["top_k"] = 50;
+        EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 20u);
+    }
+}
+
+TEST(DocumentIndexTest, ALongQuoteCannotCrowdOutTheOtherFiveFiles) {
+    TempDir d;
+    std::string quote;
+    for (int i = 0; i < 1400; ++i) quote += "Total quote price. ";
+    for (const bool hybrid : {false, true}) {
+        const auto embed = [](const std::vector<std::string>& inputs) {
+            std::vector<std::vector<float>> out;
+            for (const auto& text : inputs) {
+                if (text.find("due") != std::string::npos) out.push_back({0, 1});
+                else out.push_back({1, 0});
+            }
+            return out;
+        };
+        DocumentIndex idx(hybrid ? EmbedFunction(embed) : EmbedFunction{}, "quotes", ChunkingConfig{80, 0});
+        ToolRegistry reg;
+        idx.registerTools(reg);
+        const auto main = d.write("vendorA.txt", quote);
+        const auto large = idx.indexFile(main);
+        ASSERT_GT(large, 50u);
+        ASSERT_LE(large + 5, 100u);
+        for (int i = 1; i <= 5; ++i) {
+            const auto offer = hybrid ? "Amount due " : "Amount due for this quote ";
+            idx.indexFile(d.write("vendor" + std::to_string(i) + ".txt", offer + std::to_string(i * 100)));
+        }
+        idx.indexFile(d.write("excluded.txt", "Total quote price. PRIVATE"));
+        json args = {{"query", "total quote price"}, {"file", "vendor"}};
+        const auto balanced = reg.executeTool("query_documents", args);
+        const auto& hits = balanced.at("results");
+        ASSERT_EQ(hits.size(), 15u) << balanced.dump().substr(0, 300);
+        EXPECT_EQ(hits.dump().find("PRIVATE"), std::string::npos);
+        for (size_t j = 1; j < hits.size(); ++j)
+            EXPECT_LE(hits[j]["score"], hits[j - 1]["score"]);
+        for (int i = 1; i <= 5; ++i)
+            EXPECT_NE(hits.dump().find("vendor" + std::to_string(i) + ".txt"), std::string::npos);
+        args["top_k"] = 10;
+        const auto limited = reg.executeTool("query_documents", args);
+        ASSERT_EQ(limited["results"].size(), 10u);
+        for (size_t j = 0; j < 10; ++j) {
+            EXPECT_EQ(hits[j], limited["results"][j]);
+            EXPECT_EQ(hits[j]["file"], main);
+        }
+        args.erase("file");
+        args.erase("top_k");
+        args["exact_file"] = main;
+        EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 10u);
+    }
+}
+
+// Regression from test_query_keyword_fusion.py: weak overlap with a
+// running header must not displace the best semantic and keyword evidence.
+TEST(DocumentIndexTest, WeakHeaderCannotBuryTheStrongestHybridMatches) {
+    TempDir d;
+    DocumentIndex idx([](const std::vector<std::string>& texts) {
+        std::vector<std::vector<float>> out;
+        for (const auto& text : texts) {
+            if (text == "cost schedule") out.push_back({-1, 0});
+            else if (text.find("header") != std::string::npos) out.push_back({0.6f, 0.8f});
+            else out.push_back({1, 0});
+        }
+        return out;
+    }, "test");
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto keyword = d.write("schedule.txt", "cost schedule");
+    const auto semantic = d.write("quote.txt", "Annual price is $40.");
+    std::string header = "cost header";
+    for (int i = 0; i < 80; ++i) header += " appendix";
+    idx.indexFile(keyword);
+    idx.indexFile(semantic);
+    idx.indexFile(d.write("appendix.txt", header));
+
+    const auto result = reg.executeTool("query_documents", {{"query", "cost"}, {"top_k", 2}});
+    const auto& hits = result.at("results");
+    ASSERT_EQ(hits.size(), 2u);
+    EXPECT_EQ(hits[0]["file"], semantic);
+    EXPECT_EQ(hits[1]["file"], keyword);
+    EXPECT_EQ(hits[0]["score"], 0.5);
+    EXPECT_EQ(hits[1]["score"], 0.5);
+    const auto filtered = reg.executeTool("query_documents", {{"query", "cost"}, {"exact_file", keyword}});
+    EXPECT_EQ(filtered["results"][0]["score"], 1.0) << "nonpositive dense scores use rank alone";
+    EXPECT_LT(idx.query("cost", 1).front().score, 0.04) << "code search keeps its original scale";
+}
+
+TEST(DocumentIndexTest, DocumentQuestionsBatchVariantsAndGiveEachPassageOneDenseRank) {
+    TempDir d;
+    using Vectors = std::vector<std::vector<float>>;
+    std::vector<std::string> last;
+    bool incomplete = false;
+    DocumentIndex idx([&](const std::vector<std::string>& keys) {
+        last = keys;
+        Vectors out;
+        for (const auto& key : keys) {
+            if (key == "Glossary" || key == "GPU definition") out.push_back({1, 0});
+            else if (key == "Other") out.push_back({0, 1});
+            else out.push_back({-0.6f, 0.8f});
+        }
+        if (incomplete) out.pop_back();
+        return out;
+    }, "test");
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto other = d.write("other.txt", "Other");
+    idx.indexFile(other);
+    idx.indexFile(d.write("glossary.txt", "Glossary"));
+    json args = {{"query", "What is GPU?"}};
+    const auto result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(last, (std::vector<std::string>{"What is GPU?", "gpu", "GPU definition", "GPU explanation"}));
+    ASSERT_EQ(result["results"].size(), 2u) << result;
+    EXPECT_EQ(result["results"][0]["text"], "Glossary");
+    EXPECT_EQ(result["results"][0]["score"], 0.5);  // the semantic channel contributes once
+    args["exact_file"] = other;
+    const auto filtered = reg.executeTool("query_documents", args);
+    ASSERT_EQ(filtered["results"].size(), 1u) << filtered;
+    EXPECT_EQ(filtered["results"][0]["file"], other);
+    args["query"] = "How to index the folder?";
+    reg.executeTool("query_documents", args);
+    EXPECT_EQ(last, (std::vector<std::string>{"How to index the folder?", "index folder",
+                                              "index the folder steps", "index the folder guide"}));
+    args["query"] = "folder";
+    reg.executeTool("query_documents", args);
+    EXPECT_EQ(last, (std::vector<std::string>{"folder"}));
+    idx.query("What is GPU?");
+    EXPECT_EQ(last, (std::vector<std::string>{"What is GPU?"})) << "code search uses the original query";
+
+    incomplete = true;
+    args["query"] = "What is GPU?";
+    const auto failed = reg.executeTool("query_documents", args);
+    EXPECT_EQ(failed["status"], "error") << failed;
+    EXPECT_NE(failed["error"].get<std::string>().find("3 vectors for 4 search keys"), std::string::npos);
 }
 
 TEST(DocumentIndexTest, HybridUsesTheEmbedderForQueriesToo) {
@@ -423,6 +887,54 @@ TEST(DocumentIndexTest, AReaderThatExitsSilentlyCannotIndexPartialText) {
     const auto why = r.value("error", "");
     EXPECT_NE(why.find(code), std::string::npos) << why;
     EXPECT_NE(why.find("save a new copy"), std::string::npos) << why;
+}
+
+TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
+    // Pages 1 and 4 draw text; 2, 3 and 5 are what a scanner leaves: no text layer.
+    const std::string content = "BT /F1 12 Tf 72 700 Td (The deposit is forty dollars) Tj ET";
+    const std::string text = " /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R";
+    std::vector<std::string> objects = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /Count 5 >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "\nendstream"};
+    for (int page = 1; page <= 5; ++page) {
+        objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]" +
+                          (page == 1 || page == 4 ? text : std::string()) + " >>");
+    }
+    std::string pdf = "%PDF-1.4\n";
+    std::vector<size_t> offsets;
+    for (size_t i = 0; i < objects.size(); ++i) {
+        offsets.push_back(pdf.size());
+        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const size_t xref = pdf.size();
+    pdf += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t offset : offsets) {
+        const std::string digits = std::to_string(offset);
+        pdf += std::string(10 - digits.size(), '0') + digits + " 00000 n \n";
+    }
+    pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" +
+           std::to_string(xref) + "\n%%EOF\n";
+
+    TempDir d;
+    const std::string mixed = d.write("mixed.pdf", pdf);
+    DocumentIndex idx;
+    ToolRegistry registry;
+    idx.registerTools(registry);
+    const json indexed = registry.executeTool("index_document", {{"path", mixed}});
+    ASSERT_EQ(indexed.value("status", ""), "success") << indexed.dump();
+    EXPECT_EQ(indexed["indexed"][0].value("pages_without_text", ""), "2-3, 5") << indexed.dump();
+    EXPECT_NE(indexed.value("note", "").find("scanned"), std::string::npos) << indexed.dump();
+    const json found = registry.executeTool("query_documents", {{"query", "deposit"}});
+    ASSERT_EQ(found["pages_without_text"].size(), 1u) << found.dump();
+    EXPECT_EQ(found["pages_without_text"].begin().value(), "2-3, 5");
+    const json listed = registry.executeTool("list_indexed_documents", json::object());
+    EXPECT_EQ(listed["documents"][0].value("pages_without_text", ""), "2-3, 5") << listed.dump();
+    // Once the file has text throughout, nothing is left over from the earlier version.
+    d.write("mixed.pdf", "");
+    fs::copy_file(kNorthwind, fs::u8path(mixed), fs::copy_options::overwrite_existing);
+    EXPECT_FALSE(registry.executeTool("index_document", {{"path", mixed}}).contains("note"));
 }
 
 #ifndef _WIN32
@@ -955,6 +1467,174 @@ TEST(DocumentIndexTest, CorruptAndPasswordProtectedXlsxAndPptxFailLoudly) {
     }
 }
 
+TEST(DocumentIndexTest, FolderIndexReadsDataAndMdxButNeverEnvironmentFiles) {
+    TempDir d;
+    for (const auto& name : {"readme.mdx", "costs.csv", "table.TSV", "values.json", "build.bat", "view.tsx"})
+        d.write(name, "quarterly figures");
+    for (const auto& name : {".env", "private.env", "config.ENV", ".env.production.json", "credentials.json"})
+        d.write(name, "private settings");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg, nullptr);
+    const json res = reg.executeTool("index_document", json{{"path", d.path.string()}});
+    ASSERT_EQ(res["status"], "success") << res.dump();
+    std::vector<std::string> names;
+    for (const auto& file : res["indexed"]) {
+        names.push_back(fs::u8path(file.at("file").get<std::string>()).filename().u8string());
+    }
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, (std::vector<std::string>{"build.bat", "costs.csv", "readme.mdx", "table.TSV",
+                                               "values.json", "view.tsx"}));
+}
+
+TEST(DocumentIndexTest, WordIncludesAMovedRunOnlyAtItsDestination) {
+    TempDir d;
+    const auto file = writeBinary(d.path / "moved.docx", buildStoredZip({{"word/document.xml", R"xml(
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:other="urn:other">
+          <w:body><w:p><w:r><w:t>Old</w:t></w:r>
+            <w:moveFrom w:id="1"><w:r><w:t> 100</w:t></w:r></w:moveFrom></w:p>
+            <w:p><w:r><w:t>New</w:t></w:r>
+              <w:moveTo w:id="2"><w:r><w:t> 100</w:t></w:r></w:moveTo>
+              <other:moveFrom><w:r><w:t> due</w:t></w:r></other:moveFrom>
+            </w:p></w:body>
+        </w:document>)xml"}}));
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "Old\nNew 100 due");
+}
+
+TEST(DocumentIndexTest, WordPreservesCharacterElementsAndVisibleRunsInOrder) {
+    TempDir d;
+    const auto file = writeBinary(d.path / "run.docx", buildStoredZip({{"word/document.xml", R"xml(
+        <w:document><w:body>
+          <w:p><w:r><w:t>2019</w:t><w:noBreakHyphen/><w:t>2021</w:t>
+            <w:ptab w:alignment="left"/><w:t>Q4</w:t><w:br w:type="page"/><w:t>East</w:t><w:cr/>
+            <w:t/><w:t>25 &amp; </w:t><!-- <w:t>wrong</w:t> --><w:t><![CDATA[<50]]></w:t></w:r></w:p>
+          <w:p/><w:p><w:r><w:t>before</w:t><w:tab/></w:r>
+            <w:hyperlink><w:r><w:t>link</w:t></w:r></w:hyperlink>
+            <mc:AlternateContent><mc:Choice><w:p><w:r><w:t>!</w:t></w:r></w:p></mc:Choice>
+              <mc:Fallback><w:p><w:r><w:t>duplicate</w:t></w:r></w:p></mc:Fallback>
+            </mc:AlternateContent></w:p>
+        </w:body></w:document>)xml"}}));
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "2019-2021\tQ4\nEast\n25 & <50\nbefore\tlink!");
+}
+
+TEST(DocumentIndexTest, WordPreservesEmptyColumnsNestedTablesAndContentControls) {
+    TempDir d;
+    const auto file = writeBinary(d.path / "rows.docx", buildStoredZip({{"word/document.xml", R"xml(
+        <x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><x:body>
+          <x:tbl><x:sdt><x:sdtContent><x:tr>
+            <x:tc><x:p><x:r><x:t>North</x:t></x:r></x:p>
+              <x:tbl><x:tr><x:tc><x:p><x:r><x:t>net</x:t></x:r></x:p></x:tc>
+                <x:tc><x:p><x:r><x:t>5</x:t></x:r></x:p></x:tc></x:tr></x:tbl>
+            </x:tc><x:tc/><x:tc><x:p><x:r><x:t>EUR</x:t></x:r></x:p></x:tc>
+          </x:tr></x:sdtContent></x:sdt><x:tr><x:tc/><x:tc/></x:tr></x:tbl>
+          <x:p><x:r><x:t>End</x:t></x:r></x:p>
+        </x:body></x:document>)xml"}}));
+    const auto pages = DocumentIndex::extractPages(file);
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "North net | 5 |  | EUR\nEnd");
+}
+
+TEST(DocumentIndexTest, WordFollowsScopedNamespaceBindingsAndRequiresClosedContainers) {
+    TempDir d;
+    const std::string doc = R"xml(
+        <x:document xmlns:x="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+                    xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <x:body><w:p><w:r><w:t>INV</w:t><x:noBreakHyphen/>
+            <w:t xmlns:w="urn:example:other">not text</w:t><w:t>487</w:t></w:r></w:p>)xml";
+    const auto file = [&](const std::string& suffix) {
+        return writeBinary(d.path / "aliased.docx", buildStoredZip({{"word/document.xml", doc + suffix}}));
+    };
+    const auto pages = DocumentIndex::extractPages(file("</x:body></x:document>"));
+    ASSERT_EQ(pages.size(), 1u);
+    EXPECT_EQ(pages.front().second, "INV-487");
+    EXPECT_THROW(DocumentIndex::extractPages(file("")), std::runtime_error);
+    EXPECT_THROW(DocumentIndex::extractPages(file("</x:document>")), std::runtime_error);
+    EXPECT_THROW(DocumentIndex::extractPages(file("</x:body>")), std::runtime_error);
+}
+
+TEST(DocumentIndexTest, WordRejectsAnIncompleteRunOrExcessiveNesting) {
+    TempDir d;
+    std::string deep;
+    for (int i = 0; i < 140; ++i) deep += "<w:p>";
+    for (int i = 0; i < 140; ++i) deep += "</w:p>";
+    for (const auto& body : {deep, std::string("<w:p><w:t>truncated</w:p>")}) {
+        const auto file = writeBinary(d.path / "broken.docx", buildStoredZip({{"word/document.xml",
+            "<w:document><w:body>" + body + "</w:body></w:document>"}}));
+        EXPECT_THROW(DocumentIndex::extractPages(file), std::runtime_error);
+    }
+}
+
+TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
+    TempDir d;
+    const auto book = writeBinary(d.path / "novel.epub", buildStoredZip({
+        {"META-INF/container.xml", R"(<container><rootfiles><rootfile full-path="OPS/book.opf"/></rootfiles></container>)"},
+        {"OPS/book.opf", R"(<package><opf:manifest>
+            <opf:item id="later" href="second.html" media-type="text/html"/>
+            <opf:item id="cover" href="cover.jpg" media-type="image/jpeg"/>
+            <opf:item id="picture" href="cover.xhtml" media-type="application/xhtml+xml"/>
+            <opf:item id="first" href="../Text/first%20part.xhtml#start" media-type="application/xhtml+xml"/>
+            <opf:item id="toc" href="menu.xhtml" media-type="application/xhtml+xml"/>
+          </opf:manifest><opf:spine>
+            <opf:itemref idref="cover"/><opf:itemref idref="picture"/><opf:itemref idref="first"/>
+            <opf:itemref idref="first"/><opf:itemref idref="later"/>
+          </opf:spine></package>)"},
+        {"OPS/cover.xhtml", "\xEF\xBB\xBF<html><body><img src='cover.jpg'/><!-- Image > text --></body></html>"},
+        {"OPS/second.html", "<script>if (a < b) run()</script><p>Second page.</p>"},
+        {"OPS/menu.xhtml", "<p>Unlisted</p>"},
+        {"Text/first part.xhtml", "<!DOCTYPE html><html><head><title>Metadata</title></head><body>"
+                                  "<script src='a.js'/><script>ignored()</script><style>hidden</style>"
+                                  "<svg:svg/><style/><script/>"
+                                  "<h1>First &amp; only</h1><p>Chapter 617.</p></body></html>"},
+        {"META-INF/encryption.xml", R"(<enc:CipherReference URI="fonts/unused.ttf"/>)"},
+    }));
+    auto chapters = DocumentIndex::extractPages(book);
+    ASSERT_EQ(chapters.size(), 2u);
+    EXPECT_EQ(chapters[0].first, 1);
+    EXPECT_NE(chapters[0].second.find("First & only"), std::string::npos);
+    EXPECT_NE(chapters[0].second.find("Chapter 617."), std::string::npos);
+    for (const auto* hidden : {"Metadata", "ignored()", "hidden", "Unlisted", "<h1>"})
+        EXPECT_EQ(chapters[0].second.find(hidden), std::string::npos);
+    EXPECT_EQ(chapters[1].first, 2);
+    EXPECT_EQ(chapters[1].second, "Second page.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg, nullptr);
+    const auto result = reg.executeTool("index_document", json{{"path", d.path.string()}});
+    ASSERT_EQ(result["status"], "success") << result.dump();
+    EXPECT_EQ(result["indexed"].size(), 1u);
+}
+
+TEST(DocumentIndexTest, EpubRejectsMissingEncryptedAndUnreadableChapters) {
+    TempDir d;
+    auto check = [&](const std::string& href, const std::string& body, const std::string& encryption,
+                     const std::string& reason) {
+        const auto book = writeBinary(d.path / "bad.epub", buildStoredZip({
+            {"META-INF/container.xml", R"(<rootfile full-path="book.opf"/>)"},
+            {"book.opf", "<package><manifest><item id='a' href='" + href +
+                         "' media-type='application/xhtml+xml'/></manifest>"
+                         "<spine><itemref idref='a'/></spine></package>"},
+            {"chapter.xhtml", body}, {"META-INF/encryption.xml", encryption},
+        }));
+        try {
+            DocumentIndex::extractPages(book);
+            FAIL() << "unexpected success for " << reason;
+        } catch (const std::runtime_error& e) {
+            EXPECT_NE(std::string(e.what()).find(reason), std::string::npos) << e.what();
+        }
+    };
+    check("missing.xhtml", "body", "", "missing");
+    check("https://example.invalid/chapter", "body", "", "path");
+    check("../chapter.xhtml", "body", "", "path");
+    check("chapter.xhtml", "body", R"(<CipherReference URI="./chapter%2Exhtml"/>)", "encrypted");
+    check("chapter.xhtml", "<img src='picture.png'/>", "", "readable");
+    check("chapter.xhtml", std::string(400001, '<'), "", "tags");
+    check("chapter.xhtml", "<!DOCTYPE html [<!ENTITY test 'no'>]><p>&test;</p>", "", "valid");
+}
+
 TEST(DocumentIndexTest, FolderIndexIncludesXlsxAndPptx) {
     TempDir d;
     writeBinary(
@@ -1055,10 +1735,10 @@ TEST(DocumentIndexTest, UnsupportedOfficeFormatsReportPlainEnglishErrors) {
 }
 
 TEST(DocumentIndexTest, AReaderTheAppRegisteredForAnUnsupportedFormatStillRuns) {
-    // .epub is on the unsupported list and no other test registers it (the registry is process-global).
-    registerExtractor(".epub", [](const std::string&) { return std::string("Chapter one text 6621"); });
+    // .pages is on the unsupported list and no other test registers it (the registry is process-global).
+    registerExtractor(".pages", [](const std::string&) { return std::string("Chapter one text 6621"); });
     TempDir d;
-    const std::string book = d.write("novel.epub", "PK binary");
+    const std::string book = d.write("novel.pages", "PK binary");
     const auto pages = DocumentIndex::extractPages(book);
     ASSERT_EQ(pages.size(), 1u);
     EXPECT_EQ(pages[0].second, "Chapter one text 6621");
@@ -1191,6 +1871,14 @@ TEST(OfficeReaderHardeningTest, RelationshipsCannotReachOutsideThePackage) {
     EXPECT_FALSE(climbErr.empty());
     EXPECT_EQ(filesIn(d.path),
               (std::vector<std::string>{"climb.xlsx", "external.xlsx", "rels.xlsx", "secret.xml"}));
+}
+
+TEST(DocumentIndexTest, EpubMetadataHasASmallerLimitThanTheWholeArchive) {
+    TempDir d;
+    std::string zip = buildStoredZip({{"META-INF/container.xml", R"(<rootfile full-path="book.opf"/>)"}});
+    patchCentral32(zip, 0, 24, 1024u * 1024u + 1);
+    const auto err = extractError(writeBinary(d.path / "oversized.epub", zip));
+    EXPECT_NE(err.find("limit of 1048576 bytes"), std::string::npos) << err;
 }
 
 TEST(OfficeReaderHardeningTest, DeclaredDecompressedSizeOverTheCapIsRefusedBeforeExtraction) {
@@ -1380,30 +2068,34 @@ TEST(OfficeReaderHardeningTest, WordFilesGetTheSameChecks) {
     EXPECT_EQ(damagedErr.find(d.path.filename().string()), std::string::npos) << damagedErr;
 }
 
-std::string docxBodyText(const TempDir& d, const std::string& body) {
-    const std::string docx = writeBinary(
+std::string docxBodyFile(const TempDir& d, const std::string& body) {
+    return writeBinary(
         d.path / "body.docx",
         buildStoredZip({{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"}}));
+}
+
+// The shared extractor joins paragraphs like the Python reader, without a trailing separator.
+std::string docxBodyText(const TempDir& d, const std::string& body) {
     std::vector<std::pair<int, std::string>> pages;
-    EXPECT_EQ(extractError(docx, &pages), "");
+    EXPECT_EQ(extractError(docxBodyFile(d, body), &pages), "");
     return pages.empty() ? "" : pages[0].second;
 }
 
 TEST(DocxTextTest, CharactersStoredAsElementsAreKept) {
     TempDir d;
-    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>0199</w:t></w:r></w:p>"), "555-0199\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>0199</w:t></w:r></w:p>"), "555-0199");
     EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>2019</w:t><w:noBreakHyphen /><w:t>2021</w:t></w:r></w:p>"),
-              "2019-2021\n");
+              "2019-2021");
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Invoice</w:t><w:ptab w:relativeTo="margin" w:alignment="right" )"
                               R"(w:leader="none"/><w:t>42</w:t></w:r></w:p>)"),
-              "Invoice\t42\n");
+              "Invoice\t42");
 }
 
 TEST(DocxTextTest, TabStopDefinitionsAddNoText) {
     TempDir d;
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>)"
                               R"(<w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>)"),
-              "A\tB\n");
+              "A\tB");
 }
 
 TEST(DocxTextTest, TrackedMoveIsReadOnceAtItsNewPlace) {
@@ -1412,7 +2104,7 @@ TEST(DocxTextTest, TrackedMoveIsReadOnceAtItsNewPlace) {
                               R"(<w:t>Pay 100.</w:t><w:noBreakHyphen/></w:r></w:moveFrom></w:p>)"
                               R"(<w:p><w:r><w:t>B.</w:t></w:r><w:moveTo w:id="2" w:author="me"><w:r>)"
                               R"(<w:t>Pay 100.</w:t></w:r></w:moveTo></w:p>)"),
-              "A.\nB.Pay 100.\n");
+              "A.\nB.Pay 100.");
 }
 
 TEST(DocxTextTest, MoveMarkersWithoutContentSwallowNothing) {
@@ -1422,28 +2114,30 @@ TEST(DocxTextTest, MoveMarkersWithoutContentSwallowNothing) {
                               R"(<w:moveFrom w:id="2" w:author="me"/></w:rPr></w:pPr><w:r><w:t>Kept.</w:t></w:r>)"
                               R"(<w:moveFrom w:id="3"><w:r><w:t>Moved.</w:t></w:r></w:moveFrom>)"
                               R"(<w:moveFromRangeEnd w:id="1"/></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
-              "Kept.\nAfter.\n");
+              "Kept.\nAfter.");
 }
 
-TEST(DocxTextTest, UnclosedMoveKeepsTheRestOfTheDocument) {
+TEST(DocxTextTest, UnmatchedMoveMarkersRejectTheDocumentWithoutPartialText) {
     TempDir d;
-    EXPECT_EQ(docxBodyText(d, R"(</w:moveFrom><w:p><w:moveFrom w:id="1"><w:r><w:t>One.</w:t></w:r></w:p>)"
-                              R"(<w:p><w:r><w:t>Two.</w:t></w:r><w:moveFrom w:id="2"><w:r><w:t>Gone.</w:t></w:r>)"
-                              R"(</w:moveFrom></w:p><w:p><w:r><w:t>Three.</w:t></w:r></w:p>)"),
-              "One.\nTwo.\nThree.\n");
+    // A truncated revision must not silently expose deleted text or hide later paragraphs.
+    const auto broken = docxBodyFile(d, R"(</w:moveFrom><w:p><w:moveFrom w:id="1"><w:r><w:t>One.</w:t></w:r></w:p>)"
+                                       R"(<w:p><w:r><w:t>Two.</w:t></w:r><w:moveFrom w:id="2"><w:r><w:t>Gone.</w:t></w:r>)"
+                                       R"(</w:moveFrom></w:p><w:p><w:r><w:t>Three.</w:t></w:r></w:p>)");
+    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
     std::string many;
     for (int i = 0; i < 200000; ++i) many += "<w:moveFrom>";
     const auto start = std::chrono::steady_clock::now();
-    EXPECT_EQ(docxBodyText(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom"), "End.\n");
+    const auto deep = docxBodyFile(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom");
+    EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
 TEST(DocxTextTest, LineBreaksBecomeNewlines) {
     TempDir d;
-    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Total</w:t><w:br/><w:t>100</w:t></w:r></w:p>"), "Total\n100\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Total</w:t><w:br/><w:t>100</w:t></w:r></w:p>"), "Total\n100");
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Page one</w:t><w:br w:type="page"/><w:t>Page two</w:t>)"
                               R"(<w:cr/><w:t>End</w:t></w:r></w:p>)"),
-              "Page one\nPage two\nEnd\n");
+              "Page one\nPage two\nEnd");
 }
 
 TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
@@ -1454,9 +2148,9 @@ TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
                               R"(<w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></v:textbox>)"
                               R"(</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>)"
                               R"(<w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
-              "Before.Boxed.\n\nAfter.\n");
-    // An unclosed fallback keeps the rest of the document.
-    EXPECT_EQ(docxBodyText(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)"), "Kept.\n");
+              "Before.Boxed.\nAfter.");
+    const auto broken = docxBodyFile(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)");
+    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
 }
 
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {

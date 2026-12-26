@@ -25,11 +25,10 @@ import requests
 pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import session_registry as sr  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import session_registry as sr  # noqa: E402
 
-from gaia import print_mode  # noqa: E402
 from gaia.agents.base.agent import Agent  # noqa: E402
 from gaia.agents.base.console import (  # noqa: E402
     cli_refusal_message,
@@ -506,7 +505,7 @@ class _Streamed:
     [([_DENIED_SHELL, _CALC], False), ([_DENIED_SHELL], True)],
     ids=["recovered", "refused"],
 )
-def test_gaia_p_over_the_relay_judges_a_denial_as_in_process(
+def test_cli_relay_preserves_the_sidecars_denial_verdict(
     built, monkeypatch, tmp_path, script, is_error
 ):
     client, _ = built
@@ -524,21 +523,18 @@ def test_gaia_p_over_the_relay_judges_a_denial_as_in_process(
     monkeypatch.setattr(requests, "post", _post)
     monkeypatch.setattr(_ToolAgent, "script", script)
     monkeypatch.chdir(tmp_path)
-    record = print_mode._relay_turn(
+    record = agent_query.run_query(
+        "gaia",
         "What is 2**61 - 1?",
-        model=None,
-        verbose=False,
-        max_steps=None,
-        skip_permissions=False,
-        full_access=False,
-        base_url=None,
+        surface="cli",
+        can_answer_questions=False,
     )
     assert (sent[0]["surface"], sent[0]["can_answer_questions"]) == ("cli", False)
-    assert record["is_error"] is is_error
+    assert record.failed is is_error
     if is_error:
-        assert record["error"] == cli_refusal_message("run_shell_command")
+        assert record.final_answer == cli_refusal_message("run_shell_command")
     else:
-        assert record["result"] == (
+        assert record.final_answer == (
             f"{_ANSWER}\n\n{cli_skipped_step_note('run_shell_command')}"
         )
 
@@ -594,7 +590,7 @@ def test_an_unrestricted_run_offers_every_tool(built):
 
 
 def test_cli_denial_verdict_attaches_all_skipped_tools_on_recovery():
-    from gaiapy import server
+    from gaia_reference import server
 
     from gaia.agents.base.console import SilentConsole
 
