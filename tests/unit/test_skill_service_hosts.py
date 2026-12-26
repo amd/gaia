@@ -8,6 +8,7 @@ A tool that can't find its mailbox, calendar or browser pane answers in words, s
 
 import base64
 import json
+import sys
 from pathlib import Path
 
 import httpx
@@ -213,6 +214,7 @@ def service(tmp_path, monkeypatch):
     bridge.write_discovery(discovery)
     monkeypatch.setenv(DISCOVERY_ENV, str(discovery))
     saved = dict(tools_mod._TOOL_REGISTRY)
+    saved_path = list(sys.path)
     made = SkillService()
     made.work = work
     yield made
@@ -220,6 +222,11 @@ def service(tmp_path, monkeypatch):
     bridge.close()
     tools_mod._TOOL_REGISTRY.clear()
     tools_mod._TOOL_REGISTRY.update(saved)
+    # The app gives each call its own process; here a skill's modules would outlive its temp copy.
+    sys.path[:] = saved_path
+    for name, module in list(sys.modules.items()):
+        if "gaia-skill-call-" in (getattr(module, "__file__", None) or ""):
+            del sys.modules[name]
 
 
 @pytest.fixture
