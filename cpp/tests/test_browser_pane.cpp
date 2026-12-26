@@ -3750,6 +3750,10 @@ TEST(BrowserPanePageFileTest, TellsPageFilesFromWebAddresses) {
                             "localhost/a.html", "http://localhost:5173", "example.com", "ftp://x/a.html", ""}) {
         EXPECT_EQ(file(url), "") << url;
     }
+    const std::string endless(200000, 'a');
+    for (const std::string& url : {"localhost/" + endless + ".html", "file:///a.html?" + endless, endless + ".html"}) {
+        EXPECT_EQ(file(url), "") << url.substr(0, 20);
+    }
     for (const char* url : {"index.html", "site/index.html", "./a.b/index.html", "~/x.html"}) {
         EXPECT_NE(file(url), "") << url;
     }

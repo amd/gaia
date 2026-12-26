@@ -27,7 +27,7 @@ function registerPageScheme() {
   protocol.registerSchemesAsPrivileged([{ scheme: PAGE_PROTOCOL.slice(0, -1), privileges }]);
 }
 
-/** A page loads its own files and common libraries. Requests to any other site are blocked, so it can't send files out that way. */
+/** A page loads its own files and common libraries. Requests to any other site are blocked. */
 function headersFor(folder) {
   return {
     "Content-Security-Policy":
