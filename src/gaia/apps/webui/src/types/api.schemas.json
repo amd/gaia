@@ -1900,6 +1900,11 @@
           }
         ],
         "title": "Origin"
+      },
+      "wanted": {
+        "default": false,
+        "title": "Wanted",
+        "type": "boolean"
       }
     },
     "required": [

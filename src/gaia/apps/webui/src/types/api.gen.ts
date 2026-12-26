@@ -898,6 +898,7 @@ export interface AwayRouteStatus {
   kind: "tailnet";
   on: boolean;
   origin?: string | null;
+  wanted?: boolean;
 }
 /**
  * A llama.cpp backend this machine can run, with Lemonade's state for it.

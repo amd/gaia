@@ -13,7 +13,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gaia.config import GaiaConfig
-from gaia.ui.devices import access as access_module
 from gaia.ui.devices import tailnet as tailnet_module
 from gaia.ui.devices.access import DeviceAccess
 from gaia.ui.devices.listener import DeviceGate
@@ -211,10 +210,10 @@ async def test_saved_switch_survives_tailscale_starting_late(setup, tmp_path):
     restarted = DeviceAccess(app, folder=tmp_path / "devices")
     await restarted._resume_routes(restarted._open_store())
     route = restarted.routes.get("tailnet")
-    assert (route.on, route.error_code) == (False, "no_tailscale_address")
+    assert (route.on, route.wanted, route.error_code) == (False, True, None)
 
     address["value"] = OWN  # Tailscale gets its address
-    assert (route.on, route.error_code) == (True, None)
+    assert (route.on, route.wanted, route.error_code) == (True, True, None)
 
 
 def test_off_while_waiting_stays_off_when_tailscale_returns(setup):
@@ -263,7 +262,6 @@ async def test_reset_while_tailscale_is_down_keeps_the_route_off(setup, monkeypa
 
     access._listener = _Stoppable()
     monkeypatch.setattr(access, "_start", fake_start)
-    monkeypatch.setattr(access_module, "_reset_discord_pairing", lambda ids: None)
     await access.reset()
 
     address["value"] = OWN
