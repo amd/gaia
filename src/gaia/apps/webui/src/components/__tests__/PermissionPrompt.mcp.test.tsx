@@ -80,6 +80,34 @@ describe('a connector tool permission card', () => {
         expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
     });
 
+    it('codes a hidden character in a list argument and warns', () => {
+        show({ toolArgs: { urls: ['https://example.com/a\u202eb'] } });
+        const dialog = screen.getByRole('alertdialog');
+        expect(dialog.textContent).toContain('a[U+202E]b');
+        expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
+    });
+
+    it('codes a hidden character in a nested object argument and warns', () => {
+        show({ toolArgs: { payload: { url: 'https://example.com/a\u200db' } } });
+        const dialog = screen.getByRole('alertdialog');
+        expect(dialog.textContent).toContain('a[U+200D]b');
+        expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
+    });
+
+    it('codes a hidden character in an argument name and warns', () => {
+        show({ toolArgs: { ['ur\u200dl']: 'x' } });
+        const dialog = screen.getByRole('alertdialog');
+        expect(dialog.textContent).toContain('ur[U+200D]l:');
+        expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
+    });
+
+    it('codes a hidden character in the tool name and warns', () => {
+        show({ mcpTool: 'tide\u200dheight' });
+        const dialog = screen.getByRole('alertdialog');
+        expect(dialog.textContent).toContain('tide[U+200D]height');
+        expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
+    });
+
     it('keeps a joiner in ordinary prose as written, with no warning', () => {
         show({ toolArgs: { body: 'bridge\u200dword' } });
         const dialog = screen.getByRole('alertdialog');

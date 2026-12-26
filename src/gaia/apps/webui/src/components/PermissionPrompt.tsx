@@ -34,7 +34,6 @@ import {
     isChatOnlyGrant,
     offeredScope,
     shortScope,
-    inlineArg,
     mcpCallParts,
     splitCommandSummary,
     summarize,
@@ -139,25 +138,89 @@ function argsText(args: Record<string, unknown>): string {
 }
 
 /**
+ * One line of JSON for a nested connector argument, each string marked by its nearest
+ * key's rule (list items keep their list's key, as in `argsText`), and each object
+ * key marked strict, so a hidden character nested inside cannot reorder the reading
+ * of the call unmarked. Built with a stack, not recursion, like `argsText`.
+ */
+function inlineMarked(value: unknown, key: string): { shown: string; coded: boolean } {
+    type Step = { text: string } | { value: unknown; key: string; depth: number };
+    const out: string[] = [];
+    let coded = false;
+    const steps: Step[] = [{ value, key, depth: 0 }];
+    while (steps.length) {
+        const step = steps.pop()!;
+        if ('text' in step) {
+            out.push(step.text);
+            continue;
+        }
+        const { value: v, key: k, depth } = step;
+        if (typeof v === 'string') {
+            if (nameLikeArg(k)) {
+                const ruled = shownField(k, v);
+                coded = coded || ruled.coded;
+                out.push(JSON.stringify(ruled.shown));
+            } else {
+                coded = coded || unseen(v);
+                out.push(JSON.stringify(visibleText(v, true)));
+            }
+            continue;
+        }
+        if (v === null || typeof v !== 'object') {
+            out.push(JSON.stringify(v) ?? String(v));
+            continue;
+        }
+        if (depth >= ARGS_INDENT_DEPTH) {
+            out.push(Array.isArray(v) ? '[…]' : '{…}');
+            continue;
+        }
+        const list = Array.isArray(v);
+        const entries: Array<[string, unknown]> = list
+            ? (v as unknown[]).map((item) => [k, item])
+            : Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined && typeof x !== 'function');
+        const next: Step[] = [{ text: list ? '[' : '{' }];
+        entries.forEach(([entryKey, x], i) => {
+            let keyText = '';
+            if (!list) {
+                coded = coded || unseenStrict(entryKey);
+                keyText = `${JSON.stringify(visibleStrict(entryKey))}:`;
+            }
+            next.push({ text: `${i ? ',' : ''}${keyText}` });
+            next.push({ value: x, key: entryKey, depth: depth + 1 });
+        });
+        next.push({ text: list ? ']' : '}' });
+        for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
+    }
+    return { shown: out.join(''), coded };
+}
+
+/**
  * A connector call's line, each argument marked by its own key's rule: a name-like
  * key (a URL, a path, a command) takes the strict rule `shownField` applies on main,
  * so a hidden joiner in a web address shows as its code and warns; ordinary prose
- * keeps its line breaks as written, unflagged.
+ * keeps its line breaks as written, unflagged. Argument names and the tool name are
+ * marked strict too.
  */
 function mcpShownDetail(notification: GaiaNotification): { shown: string; coded: boolean } {
     const parts = mcpCallParts(notification);
-    let coded = false;
+    let coded = unseenStrict(parts.head);
     const segments = parts.args.map(({ key, value }) => {
-        if (typeof value !== 'string') return `${key}: ${inlineArg(value)}`;
+        coded = coded || unseenStrict(key);
+        const shownKey = visibleStrict(key);
+        if (typeof value !== 'string') {
+            const marked = inlineMarked(value, key);
+            coded = coded || marked.coded;
+            return `${shownKey}: ${marked.shown}`;
+        }
         if (nameLikeArg(key)) {
             const ruled = shownField(key, value);
             coded = coded || ruled.coded;
-            return `${key}: ${ruled.shown}`;
+            return `${shownKey}: ${ruled.shown}`;
         }
         coded = coded || unseen(value);
-        return `${key}: ${visibleText(value, true)}`;
+        return `${shownKey}: ${visibleText(value, true)}`;
     });
-    return { shown: [parts.head, ...segments].filter(Boolean).join(' · '), coded };
+    return { shown: [visibleStrict(parts.head), ...segments].filter(Boolean).join(' · '), coded };
 }
 
 /** Automation write tools whose cadence, days, and action must stay visible instead of collapsing to `args.name`. */

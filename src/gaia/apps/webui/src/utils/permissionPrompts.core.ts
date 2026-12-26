@@ -366,7 +366,7 @@ const MAX_ARG_DEPTH = 64;
  * *value* as one line of JSON, built with a stack and a depth cap, never recursion:
  * an argument nested deeply enough to overflow `JSON.stringify` still renders.
  */
-export function inlineArg(value: unknown): string {
+function inlineArg(value: unknown): string {
   type Step = { text: string } | { value: unknown; depth: number };
   const out: string[] = [];
   const steps: Step[] = [{ value, depth: 0 }];
