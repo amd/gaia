@@ -906,6 +906,15 @@ void GaiaAgent::registerTools() {
                 return json{{"status", "error"}, {"error", why}, {"executed", false}};
             }
         }
+        if (browserPane_ && (tool.name == "browser_open" || tool.name == "browser_browse" ||
+                             tool.name == "browser_wait_for_login" || tool.name == "browser_click")) {
+            const std::string url = detail::trimAllSpace(
+                tool.name == "browser_click" ? browserPane_->linkTarget(detail::trimAllSpace(args.value("ref", "")))
+                                             : args.value(tool.name == "browser_browse" ? "start_url" : "url", ""));
+            if (const std::string why = url.empty() ? "" : browserPane_->openRefusal(url); !why.empty()) {
+                return json{{"status", "error"}, {"error", why}, {"executed", false}};
+            }
+        }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
             // A card from an earlier ask is not this ask's card.

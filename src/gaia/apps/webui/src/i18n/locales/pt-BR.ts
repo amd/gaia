@@ -658,7 +658,7 @@ const messages: Messages = {
     'untracked.warningChat.one': 'Nesta conversa, o GAIA executou {work}. Desfazer tudo só restaura arquivos que o próprio GAIA editou, então o que isso alterou ou instalou permanece.',
     'untracked.warningChat.other': 'Nesta conversa, o GAIA executou {work}. Desfazer tudo só restaura arquivos que o próprio GAIA editou, então o que eles alteraram ou instalaram permanece.',
     'untracked.work': 'trabalho',
-    'untracked.chip': '{work} fora do Desfazer',
+    'untracked.chip': 'Desfazer não inclui {work}',
     'untracked.and': '{list} e {last}',
     'untracked.sep': ', ',
     'untracked.noDescription': 'Sem descrição',
