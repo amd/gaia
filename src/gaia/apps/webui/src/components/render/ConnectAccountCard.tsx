@@ -11,6 +11,7 @@ import { log } from '../../utils/logger';
 import type { ConnectorAccount, ConnectorListEntry, Message } from '../../types';
 import { accountRef, accountsOf, addedBesideDefault, middleCut, reconnectOffer, signInFixed, type ConnectOffer } from '../../utils/connectorAccounts';
 import { openAuthUrl } from '../../utils/openAuthUrl';
+import { MAIL_PROVIDER_NAMES } from '../../utils/connectorRetry.core';
 import { useConnectorPoll } from '../../hooks/useConnectorPoll';
 import { ltrIn } from '../setup/format';
 import {
@@ -62,8 +63,7 @@ export function grantIdsFor(
 
 // Brand names, the same in every language.
 const PROVIDER_NAMES: Record<string, string> = {
-    google: 'Google',
-    microsoft: 'Microsoft',
+    ...MAIL_PROVIDER_NAMES,
     microsoft_work: 'Microsoft 365',
 };
 
@@ -333,6 +333,9 @@ export function ConnectAccountCard({ data }: { data: unknown }) {
                     />
                 ))}
             </div>
+            {data.providers.includes('microsoft') && !data.providers.includes('microsoft_work') && (
+                <span>{t('connectCard.microsoftWork')}</span>
+            )}
             <button
                 type="button"
                 className="render-connect__settings"

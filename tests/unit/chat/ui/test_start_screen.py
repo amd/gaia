@@ -271,6 +271,18 @@ def test_mail_counts_as_connected_when_any_account_is(monkeypatch, mock_home):
     assert ss._mail_connected() is False
 
 
+def test_work_account_alone_does_not_offer_inbox_triage(monkeypatch, mock_home):
+    import gaia.connectors.accounts as store
+
+    monkeypatch.setattr(
+        store,
+        "peek_connection",
+        lambda ref, **_kw: {"x": 1} if ref == "microsoft_work" else None,
+    )
+    screen = ss.start_screen(_Db([]), [{"name": "inbox-triage"}], choosable=True)
+    assert "inbox-triage" not in _skills(screen["cards"])
+
+
 def test_a_second_account_counts_once_the_first_is_removed(monkeypatch, mock_home):
     import gaia.connectors.accounts as accounts
     import gaia.connectors.catalog  # noqa: F401  # pylint: disable=unused-import

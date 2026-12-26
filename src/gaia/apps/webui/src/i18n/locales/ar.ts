@@ -608,6 +608,7 @@ const messages: Messages = {
     'connectCard.reconnect': 'إعادة ربط {name}',
     'connectCard.connected': 'تم ربط {name}',
     'connectCard.settings': 'فتح «الموصلات» في الإعدادات',
+    'connectCard.microsoftWork': 'يمكنك إدارة حسابات Microsoft للعمل أو المؤسسة التعليمية من «الموصلات» في الإعدادات. لا يمكن للدردشة الوصول إلى بريد هذه الحسابات أو تقاويمها.',
     'connectCard.needsSetup': 'يحتاج {name} إلى إعداد لمرة واحدة قبل أن يتمكن GAIA من الاتصال به. الخطوات في الإعدادات.',
     'connectCard.setUp': 'إعداد {name}',
     'connectCard.cancelled': 'أُلغي تسجيل الدخول. اضغط «ربط» للمحاولة مرة أخرى.',

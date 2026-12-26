@@ -57,7 +57,7 @@ describe('EmailConnectCta connect request', () => {
     it('grants no one when GAIA is not in the agent list', async () => {
         render(<EmailConnectCta content="NOT_CONNECTED: microsoft is not currently connected." />);
 
-        fireEvent.click(await enabled('Connect Microsoft'));
+        fireEvent.click(await enabled('Connect Microsoft Personal'));
 
         await waitFor(() => expect(mocked.authorizeConnector).toHaveBeenCalledWith('microsoft', [], []));
     });
@@ -72,10 +72,22 @@ describe('EmailConnectCta connect request', () => {
         expect(screen.getByRole('button', { name: 'Connect Google' })).toBeTruthy();
     });
 
-    it('offers Google and Microsoft only', async () => {
+    it('opens work account settings without starting personal sign-in for a work connector error', async () => {
+        render(<EmailConnectCta content="NOT_CONNECTED: microsoft_work is not currently connected." />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Open Connectors in Settings' }));
+        expect(useChatStore.getState().settingsConnector).toBe('microsoft_work');
+        expect(mocked.listConnectors).not.toHaveBeenCalled();
+        expect(mocked.authorizeConnector).not.toHaveBeenCalled();
+        expect(window.open).not.toHaveBeenCalled();
+        act(() => useChatStore.getState().closeSettings());
+    });
+
+    it('offers Google and Microsoft Personal only', async () => {
         render(<EmailConnectCta content="AUTH_REQUIRED: connect an email account to continue." />);
 
         await enabled('Connect Google');
-        expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Connect Google', 'Connect Microsoft']);
+        expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Connect Google', 'Connect Microsoft Personal']);
+        expect(screen.getByText(/work or school accounts in Settings/)).toBeInTheDocument();
     });
 });
