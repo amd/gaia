@@ -7267,6 +7267,11 @@ for (const locale of ['ar', 'en']) {
             await tile.locator('.connector-tile-header').click();
             await tile.locator('.configure-actions .btn-secondary').click();
             const ask = page.getByRole('alertdialog');
+            await expect(ask).toContainText('Google');
+            await shot(page, `connectors-${locale}-disconnect-ask`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.confirm-sheet', 'bdi')).toEqual([]);
+            await ask.locator('.btn-danger').click();
             await expect(ask.locator('.confirm-accounts li')).toHaveCount(2);
             await shot(page, `connectors-${locale}-disconnect-all`);
             expect(await audit(page)).toEqual([]);
