@@ -357,7 +357,7 @@ _FLAG_LOOK_BACK = 4096
 _FLAG_ROWS = 100
 #: Between a flag and its value: spaces, a comma, or a line that goes on.
 _FLAG_GAP = re.compile(r"[ \t]*(,?)[ \t]*(?:\\(?:\r\n|\n|\r)[ \t]*)?")
-_FLAG_WORD = re.compile(r"(?:[^ \t\"']|[\"'](?![ \t,;\])}]|$))*")
+_FLAG_WORD = re.compile(r"(?:[^ \t\"'`]|[\"'`](?![ \t,;\])}]|$))*")
 _FLOW_WORD = re.compile(r"[^ \t,\]]*")
 _LIST_ITEM_END = re.compile(r"(?:^|[ \t#;!])-[ \t]+[\"']?$")
 _ITEM_MARK = re.compile(r"[ \t]*([#;!]*)[ \t]*(-[ \t]+)?")
@@ -800,9 +800,12 @@ def _comment_rows(lines: List[Tuple[str, str]], at: int) -> List[Tuple[str, str]
 
 
 def _explains(rows: List[Tuple[str, str]], at: int, count: int) -> bool:
-    """True when the rows below a commented-out name are sentences, not values."""
-    below = [row[0].strip(" \t") for row in rows[at + 1 : at + count]]
-    return all(" " in text.lstrip("- \t") for text in below if text)
+    """True when a sentence, not a value, starts below a commented-out name."""
+    for row in range(at + 1, at + count):
+        text = rows[row][0].strip(" \t")
+        if text:
+            return " " in text.lstrip("- \t")
+    return True
 
 
 def _next_item(text: str, at: int) -> Tuple[int, bool]:

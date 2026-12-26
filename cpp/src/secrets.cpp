@@ -1525,13 +1525,13 @@ std::string commentText(View input, size_t pos) {
     return out;
 }
 
-// True when the lines below a commented-out name are sentences, not values.
+// True when a sentence, not a value, starts below a commented-out name.
 bool explains(View input, size_t pos, size_t end) {
     while (pos < end) {
         const auto row = settingLine(input, pos);
         const View body = trimSetting(row.text, " \t");
         const auto word = body.find_first_not_of("- \t");
-        if (!body.empty() && (word == View::npos || body.find(' ', word) == View::npos)) return false;
+        if (!body.empty()) return word != View::npos && body.find(' ', word) != View::npos;
         pos = row.next;
     }
     return true;
@@ -1623,7 +1623,7 @@ std::pair<size_t, size_t> flagValue(View text, size_t flag, size_t nameEnd, size
     }
     for (; end < rowEnd && !settingSpace(row[end]); ++end) {
         if (inList ? row[end] == ',' || row[end] == ']'
-                   : settingQuote(row[end]) &&
+                   : (settingQuote(row[end]) || row[end] == '`') &&
                          (end + 1 == rowEnd || View(" \t,;])}").find(row[end + 1]) != View::npos)) break;
     }
     return {pos, end};
