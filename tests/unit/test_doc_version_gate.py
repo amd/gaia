@@ -42,6 +42,7 @@ try:
         SCAN_PATHS,
         build_bare_pin_pattern,
         build_lemonade_patterns,
+        should_exclude,
     )
 finally:
     sys.stdout = _stdout
@@ -161,6 +162,11 @@ def test_the_files_that_hid_stale_pins_are_reachable(path):
     in a ``.go`` file — green, and measuring nothing.
     """
     assert (REPO_ROOT / path).resolve() in _scanned_files(), f"{path} is not scanned"
+
+
+def test_native_install_builds_do_not_reintroduce_historical_release_pins():
+    assert should_exclude(REPO_ROOT / "cpp/build/clean/tree/docs/releases/v0.15.3.mdx")
+    assert not should_exclude(REPO_ROOT / "cpp/README.md")
 
 
 def test_source_comments_are_left_out_on_purpose():

@@ -1,10 +1,10 @@
 ---
 title: "Agent Memory"
-description: "Give your agent a persistent second brain that remembers everything across sessions"
+description: "Give your agent a persistent second brain that carries facts and preferences across sessions"
 icon: "brain"
 ---
 
-GAIA Agent Memory is a persistent knowledge system that gives your agent a **second brain**. It remembers facts, preferences, errors, and workflows across sessions -- so every conversation picks up where the last one left off. All data stays local on your machine in a single SQLite file.
+GAIA saves memories across sessions in a local SQLite file. In chat, `gaiacpp` recalls facts by keyword. The Memory page can also search by meaning when the embedding model is available.
 
 <Info>
   **First time here?** Complete the [Quickstart (For Developers)](/quickstart#for-developers)
@@ -68,7 +68,7 @@ curl -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" http://localhost:4
 # → {"memory_enabled": false, ...}
 ```
 
-While memory is off, none of the behaviors on this page (cross-session recall, automatic extraction, the Memory page) are active -- sessions run in "incognito" mode, nothing is written to `~/.gaia/memory.db`, and the agent says memory is turned off when asked to remember something.
+While memory is off, none of the behaviors on this page (saving and recalling across sessions, the Memory page) are active -- sessions run in "incognito" mode, nothing is written to `~/.gaia/memory.db`, and the agent says memory is turned off when asked to remember something.
 
 <Note>
   While memory is on, conversations are summarized into `~/.gaia/memory.db` -- a **plaintext SQLite file** (not encrypted). The [Sensitive Data](#sensitive-data) section below explains the `sensitive` flag for controlling what the session context shows; do not store passwords or tokens in agent memory.
@@ -101,12 +101,7 @@ The agent remembered across sessions -- no copy-paste, no notes app. Run `gaia c
 
 ## How It Works
 
-Agent memory operates on four principles:
-
-1. **Store automatically once enabled** -- conversations, tool calls, errors, and preferences are captured without manual effort
-2. **Recall naturally** -- each turn, the few stored memories most relevant to your message are added to the agent's context automatically, each with the date it was learned, along with what you asked it to remember earlier in the same chat (the latest eight). For anything more, the LLM searches with its own tools: hybrid semantic+keyword search finds memories by meaning, not just exact words.
-3. **Learn continuously** -- LLM extraction from every conversation, not just regex patterns. The agent sees what it already knows and decides what's new, what's changed, and what's contradicted -- like intelligent memory management.
-4. **Be temporally aware** -- the agent knows the current time, what is coming up, what is overdue, and proactively surfaces time-sensitive items
+The native agent can save facts and preferences, look up earlier conversations and use stored context in later chats. Ask GAIA to remember a fact, then ask about it in a new chat. `recall` searches by keyword. Use `search_past_conversations` to look up earlier turns by keyword or date.
 
 Everything is stored in a single file at `~/.gaia/memory.db` (SQLite with WAL mode for concurrent reads). Storage is local: no cloud services, no external dependencies. When you chat with a cloud model, recalled memories travel with the conversation — see [Privacy](#privacy).
 
@@ -197,7 +192,7 @@ repeats what is saved, is left alone.
 
 ### recall
 
-Searches memory for relevant knowledge using **hybrid semantic+keyword search** -- it finds concepts, not just exact keywords. If you say "frontend framework," it matches memories about React, Vue, and Angular, even if those exact words aren't in your query.
+In the native agent, `recall` searches saved memories by keyword. Include a distinctive term from the saved fact, such as the project name or the framework you use. Chat recall works even when the embedding model is unavailable.
 
 The current chat comes first: when the conversation already holds the answer, GAIA answers from it and does not search memory or report what is or isn't stored.
 
@@ -206,10 +201,10 @@ You: "What do you know about my deployment process?"
 Agent: [recalls skill entries about deployment workflow]
 
 You: "What do you know about Sarah?"
-Agent: [recalls all entries linked to entity person:sarah_chen]
+Agent: [searches stored memories for Sarah]
 ```
 
-Recall also supports **temporal filtering** with `time_from` and `time_to`. The agent converts natural language dates ("last week", "in March") to concrete time ranges using the current date it always knows:
+For a date range, `search_past_conversations` accepts `time_from` and `time_to`. Ask for the topic and the period you want to search.
 
 ```
 You: "What did we discuss about deployment last week?"
@@ -273,11 +268,11 @@ Agent: "Found 3 conversations mentioning database migration:
 
 ## Your Second Brain
 
-Memory turns GAIA into a personal knowledge system that grows smarter with every conversation. Common uses:
+Memory turns GAIA into a personal knowledge system that carries what you tell it into later chats. Common uses:
 
 - **Daily journal** -- log your work; recall it weeks later by date ("what did I work on the first week of April?").
-- **Meeting notes** -- paste standup notes; the agent extracts per-person facts and deadlines automatically.
-- **Research notes** -- save article summaries and find them later by concept, not just keywords.
+- **Meeting notes** -- paste standup notes and ask the agent to remember the per-person facts and deadlines.
+- **Research notes** — save article summaries and find them later by topic keywords.
 - **Personal reminders** -- set due dates (including recurring ones); the agent surfaces them proactively.
 - **Contact profiles** -- knowledge about people accumulates across conversations, linked to entities.
 - **Error learning** -- when a tool fails, the agent remembers the pattern and avoids it next time.
@@ -340,7 +335,7 @@ Different areas of your life produce different knowledge. Without scoping, the a
 | `personal` | Personal assistant mode | Appointments, health goals, personal contacts |
 | Custom (e.g., `project-x`) | User-defined per project | Project-specific facts, skills, errors |
 
-In a default session the active context is `global`, and the session context at the start of the first user message includes memories from every context except another workspace's. A fact, note, skill or error GAIA picks up from a conversation on its own (not one you asked it to remember) is filed under the project the chat works in, so it shows up only in chats on that project (outside a project it stays `global`); one about you, a preference or a reminder stays `global`. What a file holds is never kept: files change, so GAIA reads them again. An agent that sets a specific context sees that context plus `global`, and new memories are stored under the active context:
+In a default session the active context is `global`, and the session context at the start of the first user message includes memories from every context except another workspace's. What `gaiacpp` saves in a chat is `global`. A Python agent built with `MemoryMixin` files what it picks up on its own under the project it works in. What a file holds is never kept: files change, so GAIA reads them again. An agent that sets a specific context sees that context plus `global`, and new memories are stored under the active context:
 
 ```python
 agent.set_memory_context("personal")   # or init_memory(context="personal")
@@ -377,7 +372,7 @@ Agent: "Saved -- I've marked Sarah's email as private and linked it to her profi
 
   GAIA refuses to remember anything shaped like a credential: API keys, passwords, PINs and passcodes, card security codes, card numbers and SSNs. The same shapes are replaced with `[secret removed]` before a turn is saved to the conversation log, so past-conversation search can't read them back. Detection is by shape, so a secret with no recognizable form can still slip through. If the agent then tells you it saved the secret anyway, GAIA sends the answer back once, and if it still says so, adds a line saying nothing was saved. When you ask it to remember something and it never saves it, GAIA asks the model once more with `remember` as its only tool; the line is added only if nothing is saved even then.
 
-  To keep one detail out, say so in the same message: "my phone is 555-1234, leave it out" or "… don't save that". GAIA refuses to save that detail, both when the agent tries and in the background memory pass, and the reply says it was left out. The rest of the message is still saved. A decline run straight on after a word ("my name is Sam leave it out") is left to the model, so add a comma before it.
+  To keep one detail out, say so in the same message: "my phone is 555-1234, leave it out" or "… don't save that". GAIA refuses to save that detail, and the reply says it was left out. The rest of the message is still saved. A decline run straight on after a word ("my name is Sam leave it out") is left to the model, so add a comma before it.
 </Warning>
 
 ---
@@ -422,21 +417,13 @@ The same mechanism powers **accountability** -- commit to something ("I'll exerc
 
 ---
 
-## Intelligent Extraction
+## What GAIA Saves
 
-After each conversation turn (with memory enabled), the agent automatically decides what's worth remembering -- without you saying "remember." This isn't pattern matching; the LLM sees your existing memory and the new conversation, and decides whether to **ADD** new knowledge, **UPDATE** a changed fact (old version preserved with lineage), or **DELETE** something you've contradicted.
+GAIA saves something to memory when it calls `remember` during a chat. Asking is the sure way: "remember that my standup is at 10am". It can also save a fact, preference or note you state without being asked, but it doesn't look back over a finished chat for things it missed. To be certain a detail is kept, ask, or add it on the [Memory page](#memory-page).
 
-This happens *after* your answer is on screen, in the background, so it never adds to how long you wait for a reply. A fact you state may take a few more seconds to appear on the Memory page than the answer itself did.
+Every finished turn is kept too, so GAIA can look up earlier chats with `search_past_conversations`.
 
-It extracts information useful in future conversations -- facts, preferences, project details, people, deadlines -- and skips greetings, confirmations, ephemeral details, and narration of the current session (where you're working, what was just changed). For example, "we standardized on Python 3.12 and I'm using a Ryzen 9 9950X" stores two facts but ignores subjective asides like "it's much faster."
-
-Only what you said about yourself is stored. What GAIA read during the turn is not: summarizing a PDF, looking up the weather, or reading a note doesn't turn the document's contents into facts about you. A claim that appears only in the agent's own answer is not stored either, because the answer can be wrong, and a permission refusal is not, because permissions change. The agent's own `remember` and `update_memory` calls follow the same rule: text from a file, web page or tool result is saved only when your message asks to keep something, so a line planted in a document can't make itself one of your saved details.
-
-A new message stops an extraction that is still running, so your reply never waits behind it; the extraction runs again once you pause.
-
-<Tip>
-  Intelligent extraction kicks in for messages of 5+ words. Short messages like "yes" or "thanks" are skipped. The LLM's explicit memory tools (`remember`, `update_memory`, `forget`) still handle anything the auto-extraction misses.
-</Tip>
+What GAIA read during a turn isn't saved as a fact about you: text from a file, web page or tool result is stored only when your message asks to keep something, so a line planted in a document can't make itself one of your saved details.
 
 ---
 
@@ -448,9 +435,10 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Models › Agent**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
-
-**Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
+The desktop app, terminal UI and CLI all use the same local memory store.
+Reminders, due dates and source details remain available after upgrading from
+the previous Python agent. The **Goals** tab works with `gaiacpp` through
+background goal runs.
 
 ### About you
 
@@ -459,6 +447,7 @@ The page opens on **What GAIA knows about you**: the facts, preferences, reminde
 - **Edit** an item in place when it's wrong.
 - **Forget** an item in one click. Every copy of that fact goes with it, the page says how many entries went, and GAIA won't learn it again from old chats. A memory that only mentions the fact alongside something else stays. **Undo** restores all of them, except for a sensitive memory, which is gone for good.
 - **Add** something GAIA should know, like "I prefer short answers".
+- Items are newest change first. One added or changed today shows its time.
 - The page lists the 200 newest items first. With more, it says how many there are, and **Show more** lists the next 200.
 
 ### Advanced
@@ -473,13 +462,13 @@ The **Advanced** tab keeps the full view for troubleshooting:
 - **Superseded items** -- toggle to see fact history and how knowledge evolved over time
 - **Settings** -- turn memory on or off, and clear or re-initialize it
 
-From the knowledge browser you can **create** entries (stored with high confidence and embedded right away, so recall by meaning finds them at once), **edit** any field, **delete** entries, **toggle sensitive** to hide or show private data, **search** with hybrid semantic+keyword search, and **filter** by category, context, or entity.
+From the knowledge browser you can **create** entries (stored with high confidence and embedded right away, so recall by meaning finds them at once), **edit** any field, **delete** entries (**Undo** puts one back for a few seconds), **toggle sensitive** to hide or show private data, **search** with hybrid semantic+keyword search, and **filter** by category, context, or entity.
 
 ### Maintenance actions
 
 The Advanced tab also provides maintenance tools for keeping your memory healthy:
 
-- **Consolidate** -- distill old conversation sessions into durable knowledge notes
+- **Consolidate** -- distill old conversation sessions into durable knowledge notes. It needs a running Python agent built with `MemoryMixin`; with only the built-in chat it says no agent session is active
 - **Rebuild Embeddings** -- embed the knowledge items that have no search vector yet (the ones `gaia memory status` lists as **Without vector**)
 - **Reconcile** -- scan for contradictory facts across sessions and resolve them automatically
 
@@ -489,12 +478,7 @@ The Advanced tab also provides maintenance tools for keeping your memory healthy
 
 ### Memories saved without a search vector
 
-If the embedding model is unreachable when a memory is written, the memory is still saved, but recall by meaning cannot find it until it is re-embedded (keyword recall still can). The agent logs one warning per session naming the first affected memory and how to repair it, and `gaia memory status` shows the running total as **Without vector**.
-
-To repair, either:
-
-- Start any memory-enabled agent with the embedding model loaded -- it re-embeds up to 100 missing vectors on every start.
-- Click **Rebuild Embeddings** on the Memory page's **Advanced** tab (`gaia chat --ui`) to embed up to 500 at a time.
+A memory without a search vector is still available to native chat by keyword. `gaia memory status` lists these entries as **Without vector**. To make them searchable by meaning on the Memory page, open **Advanced** and choose **Rebuild Embeddings** once the embedding model is available.
 
 ### Terminal UI: `/memory`
 
@@ -505,19 +489,24 @@ actual rows instead of asking the agent to summarize its own memory (which can
 omit or misremember what it stored). It only reads; editing, deleting, and
 adding are still Agent UI features.
 
-`/memory` works the same way regardless of how the flagship agent got onto your
-machine -- installed standalone, or hub-installed via `gaia init` and run as a
-daemon-supervised sidecar. The one thing that can still block it is an
-out-of-date sidecar: a peer built before this contract has no memory route at
-all, and `/memory` says so and names the command that updates the agent rather
-than failing silently.
+`/memory` works with the native agent both as a terminal child process
+and as a daemon-managed sidecar. If the installed engine predates the
+memory route, `/memory` shows the command to update it.
 
 ---
 
 ## How Memory Improves Over Time
 
-These mechanisms run automatically -- you don't need to manage them.
+In GAIA's own chat, `gaiacpp` keeps memory current in two ways:
 
+- **Recall** -- each time a memory is recalled its confidence goes up a little (+0.02).
+- **Corrections** -- when you correct a saved fact, the old version is kept with a `superseded_by` link and left out of later chats. The dashboard's superseded view shows it.
+
+### Python agents with `MemoryMixin`
+
+An agent you build in Python with [`MemoryMixin`](/sdk/sdks/memory) also maintains its memory automatically. Beyond the two points above, GAIA's own chat does none of this:
+
+- **Automatic extraction** -- after a turn of five or more words, the model decides in the background what to add, update or delete, using only what the user said. A new message stops it, and it runs again after a pause.
 - **Confidence scoring** -- every entry has a 0.0--1.0 confidence. Newly created entries start lower for auto-captured items (LLM-extracted and discovery at **0.4**; tool-stored, error, and consolidation at **0.5**) and higher for user-created dashboard entries (**0.8**). Each recall adds +0.02, so frequently-used memories rank higher in the session context at the start of the first user message.
 - **Confidence decay** -- entries not accessed for 30+ days are multiplied by 0.9 at most once a month (checked at session start, and never within a month of you confirming one), so stale knowledge fades in favor of what you actively use.
 - **Fact lineage** -- when a fact changes, the old version is kept with a `superseded_by` link and its original timestamp, so you can answer "what framework were we using in March?" The dashboard's superseded view shows the full chain.
@@ -528,7 +517,7 @@ These mechanisms run automatically -- you don't need to manage them.
 
 ### Procedural memory (skills)
 
-Beyond remembering *facts*, the agent learns *procedures* -- the multi-step tool recipes it has already run successfully. When the same kind of goal succeeds several times with the same shape of work, GAIA distils that successful tool sequence into a reusable skill and stores it as a procedure. The next time a similar goal comes up, the agent recalls the proven recipe and reuses it instead of re-planning from scratch.
+This also applies only to Python agents with `MemoryMixin`. Beyond remembering *facts*, such an agent learns *procedures* -- the multi-step tool recipes it has already run successfully. When the same kind of goal succeeds several times with the same shape of work, GAIA distils that successful tool sequence into a reusable skill and stores it as a procedure. The next time a similar goal comes up, the agent recalls the proven recipe and reuses it instead of re-planning from scratch.
 
 This is automatic: there is no command to run and no skill to install. Synthesis runs during the startup maintenance pass, and a matching skill is injected silently into the agent's planning context.
 
@@ -539,6 +528,10 @@ A procedure is only synthesized when **all** of these hold:
 - each successful run was a real multi-step sequence of at least **3 tool calls**.
 
 These thresholds live in `~/.gaia/memory_settings.json` under a `skill_synthesis` section, so you can tighten or relax them per machine.
+
+When a Python agent learns a procedure, it saves search vectors for the original requests alongside the procedure's description. Repeating a detailed request can then find the procedure even if the description left out file names or steps. Older procedures without request vectors still match by description.
+
+A similar request can match even when a file path or an instruction has changed. GAIA asks the model to compare the suggested steps against your current request and skip any that conflict. Recalling a procedure grants no permissions.
 
 Synthesized skills follow the same lineage rules as facts: a better recipe **supersedes** an older one rather than overwriting it, and nothing is deleted automatically.
 
@@ -566,7 +559,7 @@ Run `gaia memory status` to see how many procedures have been synthesized.
   </Card>
 
   <Card title="Bootstrap Consent" icon="check-circle">
-    System discovery scans are opt-in. The agent shows you what it found and asks for approval before storing anything.
+    System discovery scans are opt-in. The agent shows you what it found and asks for approval before storing anything. In the app's **Profile Setup** tab, findings marked sensitive start unticked.
   </Card>
 
   <Card title="Sensitive Flagging" icon="eye-slash">

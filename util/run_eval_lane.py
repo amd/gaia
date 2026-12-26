@@ -3,8 +3,8 @@
 """Run an eval_flagship.yml lane on this machine, set up the way CI sets it up.
 
     python util/run_eval_lane.py --harness-binary <gaiacpp> --lane gaia-signal
-    python util/run_eval_lane.py --harness gaiapy --category gaia_memory --category gaia_honesty
-    python util/run_eval_lane.py --harness gaiapy --category gaia_skills_tasks --scenario task_rss_digest
+    python util/run_eval_lane.py --harness-binary <gaiacpp> --category gaia_memory --category gaia_honesty
+    python util/run_eval_lane.py --harness-binary <gaiacpp> --category gaia_skills_tasks --scenario task_rss_digest
 
 A hand-rolled local run drifts from CI in ways that change scores or do harm:
 the backend started from the checkout instead of the staged fixtures, the real
@@ -401,7 +401,7 @@ def main() -> int:
         "--harness",
         default="gaiacpp",
         help="Program that answers as GAIA (written as flagship_agent in each "
-        "category's GAIA home): gaiacpp (the default, as in CI), gaiapy, "
+        "category's GAIA home): gaiacpp (default, also accepts the legacy gaiapy name), "
         "or a harness this version doesn't offer yet, which also sets "
         "GAIA_UNPROVEN_HARNESS.",
     )
@@ -421,6 +421,10 @@ def main() -> int:
     args = parser.parse_args()
     args.judge_model = args.judge_model or baseline_eval_model()
     harness_env = harness_setup(args.harness, args.harness_binary)
+    if args.harness:
+        from gaia.harnesses import canonical_harness
+
+        args.harness = canonical_harness(args.harness)
 
     categories = lane_categories(args.lane) if args.lane else args.category
     args.scenarios_by_category = scenarios_by_category(categories, args.scenario)
@@ -543,8 +547,14 @@ def harness_setup(name: str | None, binary: Path | None) -> dict[str, str]:
             raise SystemExit("--harness-binary needs --harness naming its harness.")
         return {}
     sys.path.insert(0, str(REPO_ROOT / "src"))
-    from gaia.harnesses import HARNESSES, UNPROVEN_HARNESS_ENV, harness
+    from gaia.harnesses import (
+        HARNESSES,
+        UNPROVEN_HARNESS_ENV,
+        canonical_harness,
+        harness,
+    )
 
+    name = canonical_harness(name)
     known = harness(name)
     if known is None:
         raise SystemExit(

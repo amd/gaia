@@ -1068,7 +1068,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 
 // View renders the text area in its current state.
 func (m Model) View() string {
-	if m.Value() == "" && m.row == 0 && m.col == 0 && m.Placeholder != "" {
+	// GAIA patch: don't materialize a long paste to decide whether to show the placeholder.
+	if m.row == 0 && m.col == 0 && m.Placeholder != "" && m.Value() == "" {
 		return m.placeholderView()
 	}
 	m.Cursor.TextStyle = m.style.computedCursorLine()
@@ -1382,10 +1383,6 @@ func Paste() tea.Msg {
 		return pasteErrMsg{err}
 	}
 	return pasteMsg(str)
-}
-
-func repeatSpaces(n int) []rune {
-	return []rune(strings.Repeat(string(' '), n))
 }
 
 func clamp(v, low, high int) int {

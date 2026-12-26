@@ -308,6 +308,22 @@ def test_flagship_default_lock_is_its_own(tmp_path, monkeypatch):
     from gaia.daemon.sidecars import platform as plat
 
     monkeypatch.delenv("ASSETS_BASE_URL", raising=False)
+    # The next release has no published hashes yet. Check the actual
+    # flagship lock and fill a private copy the way the release build does.
+    path = plat.default_lock_path("gaia")
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    sidecar = raw["components"]["sidecar"]
+    assert "/agents/gaia/" in sidecar["baseUrl"]
+    assert sidecar["platforms"]["linux-x64"]["executable"] == "gaia-agent"
+    sidecar["platforms"]["linux-x64"]["sha256"] = REAL_SHA
+    published = tmp_path / path.name
+    published.write_text(json.dumps(raw), encoding="utf-8")
+
+    def default_path(agent_id):
+        assert agent_id == "gaia"
+        return published
+
+    monkeypatch.setattr(plat, "default_lock_path", default_path)
     lock = plat.load_lock(agent_id="gaia")
     expected = lock.binaries["linux-x64"]
     sess = _FakeSession(b"not-the-flagship-binary")

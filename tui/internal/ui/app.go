@@ -69,10 +69,18 @@ type AgentChoice struct {
 	Pin     string
 }
 
+// Only an explicit launch request may search for a build in the working tree.
+func (choice AgentChoice) lookup() string {
+	if choice.Pin == "" && choice.Program == catalog.NativeAgentBinary {
+		return ""
+	}
+	return choice.Program
+}
+
 // started is process start, captured by the CLI entry point: the first
 // chat's ready line counts the gate and agent spawn from it.
 func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *control.Options, fullAccess, fullAccessSaved bool, useClaude bool, claudeModel string, trace *event.TraceWriter, resume Resume, started time.Time) error {
-	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.Program, catalog.FlagshipID)
+	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.lookup(), catalog.FlagshipID)
 	if why, detail, ok := savedNativeBroken(agentChoice, err); ok {
 		cat, agentNotice, err = recoverSavedAgent(why, detail, err, dev, ctrl)
 		if errors.Is(err, errLeftRecovery) {
@@ -86,9 +94,6 @@ func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *cont
 	if agent == nil {
 		return fmt.Errorf("the catalog has no %q entry, so there is nothing to launch. "+
 			"Report this with GAIA diagnostics", catalog.FlagshipID)
-	}
-	if err := checkClaudeSupported(*agent, useClaude); err != nil {
-		return err
 	}
 	fullAccess, notice, err := launchFullAccess(*agent, fullAccess, fullAccessSaved)
 	if err != nil {
@@ -161,19 +166,6 @@ func joinNotices(notices ...string) string {
 		}
 	}
 	return strings.Join(out, "\n")
-}
-
-// checkClaudeSupported refuses --use-claude for the native agent before any
-// screen opens: it would exit on the flag, and nothing else may be run in its
-// place without the user asking.
-func checkClaudeSupported(agent catalog.Agent, useClaude bool) error {
-	if !useClaude || !agent.Native {
-		return nil
-	}
-	return fmt.Errorf("--use-claude cannot be used here. %s Or run %s (the Python agent), which has a "+
-		"Claude provider, by setting %s=%s. See %s",
-		client.NativeClaudeUnavailable, catalog.HarnessLabel(catalog.PythonAgentChoice),
-		catalog.AgentEnv, catalog.PythonAgentBinary, catalog.AgentChoiceDocsURL)
 }
 
 // RunChat launches the chat TUI directly with a subprocess agent (standalone mode).
@@ -402,7 +394,7 @@ func beforeExit(m tea.Model) {
 // started is process start, for the interactive path's ready-time clock.
 // Returns the process exit code.
 func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctrl *control.Options, fullAccess bool, useClaude bool, claudeModel, mockAgent string, agentChoice AgentChoice, trace *event.TraceWriter, started time.Time) (int, error) {
-	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.Program, agentID)
+	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.lookup(), agentID)
 	if err != nil {
 		return 1, err
 	}
@@ -415,9 +407,6 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 	model = explicitModel(model, useClaude)
 
 	if err := client.CheckFullAccessSupported(*agent, fullAccess); err != nil {
-		return 1, err
-	}
-	if err := checkClaudeSupported(*agent, useClaude); err != nil {
 		return 1, err
 	}
 
@@ -715,9 +704,13 @@ func resumeTarget(agent catalog.Agent, resume Resume) (*resumedSession, error) {
 			"this install runs %q over the %s transport, which keeps no sessions to reopen", agent.ID, agent.Transport)
 	}
 	if agent.Native {
-		return nil, fmt.Errorf("--resume needs %s (the Python agent): gaiacpp, the %s agent this launch would run, "+
-			"doesn't keep sessions yet. Start with GAIA_TUI_AGENT=gaia-agent (or --agent-program gaia-agent) to reopen one",
-			catalog.HarnessLabel(catalog.PythonAgentChoice), catalog.HarnessLabel(catalog.NativeAgentBinary))
+		keeps, err := client.GaiacppKeepsSessions(agent)
+		if err != nil {
+			return nil, fmt.Errorf("--resume could not check the agent: %w", err)
+		}
+		if !keeps {
+			return nil, errors.New("--resume cannot reopen a session: " + client.NativeSessionsUnavailable)
+		}
 	}
 	if pinned := os.Getenv(client.HistoryFileEnv); pinned != "" {
 		return nil, fmt.Errorf("--resume cannot be used while %s=%s pins every launch to that "+

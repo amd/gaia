@@ -14,16 +14,10 @@ function documentsRow(): HTMLElement {
 }
 
 describe('ReadySummary documents row', () => {
-    it('names the search model the Full-featured agent uses', () => {
-        render(<ReadySummary plan={ready} chatModel={QWEN.id} gpu={null} agent="gaiapy" />);
-        expect(documentsRow()).toHaveTextContent(/^Documents and memoryembeddinggemma-300m$/);
-    });
-
-    // #10946: Ready promised the search model while Settings said Fast and light searches by words.
-    it('says Fast and light chats search by words, as Settings does, and what the model serves', () => {
-        render(<ReadySummary plan={ready} chatModel={QWEN.id} gpu={null} agent="gaiacpp" />);
+    it('explains when chat search can use the local model', () => {
+        render(<ReadySummary plan={ready} chatModel={QWEN.id} gpu={null} />);
         expect(documentsRow()).toHaveTextContent(
-            'embeddinggemma-300m · Fast and light chats search by words; this model serves Full-featured and the document library.',
+            'embeddinggemma-300m · Chats search by words and, when this model is available locally, by meaning.',
         );
         expect(screen.getByText('embeddinggemma-300m').tagName).toBe('BDI');
     });

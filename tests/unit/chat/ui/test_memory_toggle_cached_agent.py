@@ -9,9 +9,7 @@ and scheduled runs follow the same rule. The embedder is mocked throughout.
 """
 
 import asyncio
-import sys
 import threading
-import types
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -189,12 +187,13 @@ def test_marking_a_used_chat_private_applies_to_the_next_turn(chat, stream):
 
 @pytest.fixture
 def tick(chat, monkeypatch):
-    # The tick imports the agent package before it checks the cache.
-    fake_pkg = types.ModuleType("gaiapy")
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = fake_mod.GaiaAgentConfig = object
-    monkeypatch.setitem(sys.modules, "gaiapy", fake_pkg)
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
+    modes = []
+
+    def relay(handler, prompt, **kwargs):
+        modes.append(kwargs["memory"])
+        return "done"
+
+    monkeypatch.setattr(helpers, "relay_one_prompt", relay)
     monkeypatch.setattr(AgentLoop, "_get_actionable_goals", lambda self: [])
     monkeypatch.setattr(AgentLoop, "_settle_goal", staticmethod(lambda *a: None))
 
@@ -205,6 +204,7 @@ def tick(chat, monkeypatch):
     def run():
         session = chat.db.get_session(chat.sid)
         asyncio.run(loop._execute_tick(chat.sid, session, [goal]))
+        return modes[-1]
 
     return run
 
@@ -214,47 +214,29 @@ def test_background_tick_in_a_private_chat_writes_no_memory(chat, tick):
     knowledge, turns = _knowledge(chat.agent), _turns(chat.agent)
 
     _toggle_private(chat)
-    tick()
-
-    assert chat.agent.turn_result["status"] == "skipped"
-    assert "private chat" in chat.agent.turn_result["message"]
+    assert tick() == "private"
     assert (_knowledge(chat.agent), _turns(chat.agent)) == (knowledge, turns)
 
 
 def test_background_tick_follows_the_memory_setting(chat, tick):
     _set_memory(chat, False)
-    tick()
-    assert chat.agent.turn_result["status"] == "skipped"
-    assert "turned off in Settings" in chat.agent.turn_result["message"]
-
+    assert tick() == "off"
     _set_memory(chat, True)
-    tick()
-    assert chat.agent.turn_result["status"] == "stored"
+    assert tick() == "on"
 
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["memory_off", "memory_on"])
 def test_scheduled_run_follows_the_memory_setting(monkeypatch, enabled):
     from gaia.ui.server import _run_scheduled_prompt
 
-    built = {}
+    modes = []
 
-    class _Agent:
-        def __init__(self, config):
-            built["config"] = config
-            self._incognito = config.memory_incognito
+    def relay(handler, prompt, **kwargs):
+        modes.append(kwargs["memory"])
+        return "done"
 
-        def process_query(self, _prompt):
-            return {"result": "done"}
-
-        def close(self):
-            pass
-
-    fake_mod = types.ModuleType("gaiapy.agent")
-    fake_mod.GaiaAgent = _Agent
-    fake_mod.GaiaAgentConfig = SimpleNamespace
-    monkeypatch.setitem(sys.modules, "gaiapy", types.ModuleType("gaiapy"))
-    monkeypatch.setitem(sys.modules, "gaiapy.agent", fake_mod)
-    # A wheel install: the flagship runs in process.
+    monkeypatch.setattr(helpers, "relay_one_prompt", relay)
+    # Wheel registrations also relay.
     monkeypatch.setattr(
         helpers,
         "_agent_registry",
@@ -268,5 +250,5 @@ def test_scheduled_run_follows_the_memory_setting(monkeypatch, enabled):
     db.set_setting("memory_enabled", "true" if enabled else "false")
 
     assert _run_scheduled_prompt(db, "check the news") == "done"
-    assert built["config"].memory_incognito is (not enabled)
+    assert modes == ["on" if enabled else "off"]
     db.close()

@@ -207,7 +207,7 @@ def test_a_shell_command_cannot_clear_the_marker():
 
 def test_a_python_tool_child_and_its_children_carry_the_marker(tmp_path):
     pytest.importorskip("gaiapy")
-    from gaiapy.python_jobs import run_python_job
+    from gaia_reference.python_jobs import run_python_job
 
     grandchild = (
         "import os, subprocess, sys\n"

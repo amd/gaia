@@ -280,13 +280,13 @@ def test_an_unreadable_log_fails_instead_of_passing(file, name, tmp_path):
     assert "Could not read Claude's tool calls" in proc.stdout
 
 
-def test_the_issue_triage_comment_is_posted_after_the_check():
-    """Outside reporters reach this job: its reply must wait for the injection check."""
-    job = _job("claude.yml", "issue-triage")
-    assert job["with"]["comment_file"] == "/tmp/triage.md"
-    prompt = job["with"]["prompt"]
-    assert "do NOT run `gh issue comment`" in prompt
-    assert "--body-file" not in prompt
+def test_only_issue_handler_can_publish_the_opening_reply():
+    triage = _job("claude.yml", "issue-triage")["with"]
+    assert "comment_file" not in triage
+    assert "Never comment" in triage["prompt"]
+    assert (
+        _job("claude.yml", "issue-handler")["with"]["comment_file"] == "/tmp/reply.md"
+    )
 
 
 def test_the_issue_triage_shell_is_limited_to_the_gh_issue_commands_it_uses():
@@ -295,7 +295,6 @@ def test_the_issue_triage_shell_is_limited_to_the_gh_issue_commands_it_uses():
     shell = [t for t in allowed.split(",") if t.startswith("Bash")]
     assert shell == [
         "Bash(gh issue view:*)",
-        "Bash(gh issue list:*)",
         "Bash(gh issue edit:*)",
     ]
 
@@ -315,7 +314,7 @@ def test_every_claude_run_caller_open_to_outsiders_posts_through_the_check():
     missing = sorted(
         n for n, j in open_jobs.items() if not j["with"].get("comment_file")
     )
-    assert missing == []
+    assert missing == ["issue-triage"]  # Labels only, no reply to publish.
 
 
 # --- the bots are told to look for it ----------------------------------------
