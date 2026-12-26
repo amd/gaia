@@ -948,8 +948,8 @@ constexpr SectionEntry kSections[] = {
          "  be remembered (**Remember across chats: on**); click it to choose **Private\n"
          "  chat**, or, when memory is off, to open the setting.\n"
          "- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)\n"
-         "  or **Full-featured** (`gaiapy`), and how much of it runs: Light, Balanced or\n"
-         "  Full. Click it to switch agents, or for the way to **Settings \342\200\272 Abilities \342\200\272",
+         "  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:\n"
+         "  Balanced**. Click it to switch agents, or for the way to **Settings \342\200\272 Abilities \342\200\272",
      "",
      "settings.features"},
     {"agent_ui",
@@ -3301,7 +3301,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "While GAIA reads a page, a strip above it says **GAIA is reading this page**.\n"
          "While it clicks and types, the strip says **GAIA is using this tab** and you see\n"
-         "each step happen.\n"
+         "each step happen. The strip goes when GAIA finishes its answer.\n"
          "\n"
          "- **You can take over at any time.** Press **Pause** on the strip, or just\n"
          "  click or type in the page while GAIA is using it. GAIA stops there, says\n"
@@ -3317,9 +3317,12 @@ constexpr SectionEntry kSections[] = {
          "  size or in dark mode to check how it looks, but if you picked a size, it\n"
          "  stays, and GAIA tells you so.\n"
          "- **GAIA never signs in or types a password.** It asks you to sign in\n"
-         "  yourself in the pane, and the pane keeps that sign-in.\n"
-         "\n"
-         "Only the chat open in the window uses the pane. A chat in the terminal, on your\n"
+         "  yourself in the pane, and the pane keeps that sign-in.",
+     "",
+     ""},
+    {"agent_ui",
+     "The desktop app \342\200\272 Browser pane \342\200\272 GAIA uses the pane \342\200\272 What GAIA opens, and how you stay in control",
+     "Only the chat open in the window uses the pane. A chat in the terminal, on your\n"
          "phone, or in another window keeps using GAIA's own headless browser, and each\n"
          "browser tool result says which browser answered.",
      "",

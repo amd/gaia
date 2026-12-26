@@ -12846,14 +12846,14 @@ test('a document that is gone says so and offers the folder', async ({ page }) =
 });
 
 /** The desktop app's browser pane, open beside ANSWER_SESSION on *tabs* example tabs, at *width* when given. */
-async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<void> {
-    await page.addInitScript(([chat, count, wide]) => {
+async function withBrowserPane(page: Page, tabs = 1, width?: number, acting = false): Promise<void> {
+    await page.addInitScript(([chat, count, wide, agentActing]) => {
         localStorage.setItem('gaia.browserPane.openChats', JSON.stringify([chat]));
         if (wide) localStorage.setItem('gaia.browserPane.width', String(wide));
         const list = Array.from({ length: count as number }, (_, i) => ({
             id: `tab-${i + 1}`, url: 'https://example.com/', title: `Example Domain ${i + 1}`, loading: false,
             canGoBack: true, canGoForward: false, devToolsOpen: false, notice: null, openedBy: null,
-            agentBusy: false, agentActing: false, control: 'shared', pauseReason: null, viewport: null, dialog: null,
+            agentBusy: false, agentActing, control: 'shared', pauseReason: null, viewport: null, dialog: null,
         }));
         const state = { chat, visible: true, occluded: false, tabs: list, activeTabId: 'tab-1', recent: [], picking: false, devServers: [] };
         const done = () => Promise.resolve();
@@ -12868,7 +12868,7 @@ async function withBrowserPane(page: Page, tabs = 1, width?: number): Promise<vo
                 togglePicking: done, stopDevServer: done,
             },
         });
-    }, [ANSWER_SESSION, tabs, width ?? 0] as const);
+    }, [ANSWER_SESSION, tabs, width ?? 0, acting] as const);
 }
 
 for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the browser pane keeps its address field wide and its buttons clear of the window controls (${tabs} tab${tabs > 1 ? 's' : ''})`, async ({ page }) => {
@@ -12896,6 +12896,31 @@ for (const [tabs, width] of [[1, undefined], [6, 360]] as const) test(`the brows
     expect((await address.boundingBox())?.width ?? 0).toBeGreaterThan(width ? 50 : 200);
     await page.locator('.bp-toolbar').screenshot({ path: test.info().outputPath(`browser-pane-toolbar-${tabs}-tabs-en.png`) });
 });
+
+// The desktop shell keeps `agentActing` up for ten seconds, to cover the model's thinking between two steps.
+for (const theme of ['light', 'dark']) {
+    test(`the browser pane stops saying GAIA is using it when the answer is done (${theme})`, async ({ page }, info) => {
+        let running = true;
+        let finish = () => {};
+        const over = new Promise<void>((done) => { finish = done; });
+        await open(page, `#${ANSWER_SESSION}`, 'en', async (p) => {
+            await p.route('**/api/chat/active', (route) => route.fulfill({ json: { session_ids: running ? [ANSWER_SESSION] : [], queued: [], awaiting_user: {} } }));
+            // The answer's stream stays open for as long as GAIA works.
+            await p.route('**/api/chat/attach**', async (route) => {
+                await over;
+                await route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' });
+            });
+            await withBrowserPane(p, 1, undefined, true);
+        }, theme);
+        const strip = page.locator('.bp-agent-strip');
+        await expect(strip).toContainText('GAIA is using this tab');
+        await page.locator('.browser-pane').screenshot({ path: info.outputPath(`browser-pane-working-${theme}.png`) });
+        running = false;
+        finish();
+        await expect(strip).toHaveCount(0, { timeout: 15_000 });
+        await page.locator('.browser-pane').screenshot({ path: info.outputPath(`browser-pane-finished-${theme}.png`) });
+    });
+}
 
 const SHELL_ANSWER = {
     messages: [MESSAGES.messages[0], {
@@ -14296,6 +14321,36 @@ test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) =
     await expect.poll(() => eyesOnScreen(page)).toEqual(['wait']);
     await shot(page, 'eyes-waiting');
 });
+
+// "Local / Qwen4 35B / A3B" once took three lines, beside a chip that read "Fast and light Full".
+for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440], ['en', 'light', 390], ['de', 'light', 1440], ['ar', 'light', 1440]] as const) {
+    test(`the default model's name takes one line and the agent chip says what Full means (${locale}, ${theme}, ${width}px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        // At 260px the name wrapped only at a fractional display scale; 240px wraps it at any.
+        await page.addInitScript(() => localStorage.setItem('gaia-chat-sidebar-width', '240'));
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
+                provider: 'local', model: 'Qwen4-35B-A3B-GGUF', display_name: 'Qwen4 35B A3B', label: 'Qwen4 35B A3B · local', remote: false, is_default: true, restore: { status: 'none', message: null },
+            } }));
+            await withAgentPrograms(p, { current: 'gaiacpp' });
+        }, theme);
+        const detail = page.locator('main .composer-chip-agent .composer-chip-detail');
+        await expect(detail).toContainText({ en: 'Features: Full', de: 'Funktionen: ', ar: 'الميزات: ' }[locale]);
+        expect(await detail.evaluate(uncut), 'how much runs is cut').toBe(true);
+        expect(await composerOverlaps(page)).toEqual([]);
+        await shot(page, `agent-chip-features-${locale}-${theme}-${width}`);
+        if (width < 500) await page.getByRole('button', { name: 'Open sidebar' }).click();
+        const name = page.locator('.sb-location-name');
+        await expect(name).toHaveText('Qwen4 35B A3B');
+        expect(await name.evaluate((el) => {
+            const text = document.createRange();
+            text.selectNodeContents(el);
+            return new Set([...text.getClientRects()].map((r) => Math.round(r.top))).size;
+        }), 'lines the model name takes').toBe(1);
+        await page.locator('.sb-bottom').screenshot({ path: test.info().outputPath(`footer-${locale}-${theme}-${width}.png`) });
+        expect((await audit(page)).filter((p) => width > 500 || /sb-/.test(p))).toEqual([]);
+    });
+}
 
 // The footer once cut a gateway model to "DeepSeek-V4.1-Fla…" (#10188).
 for (const locale of ['en', 'ar']) {
