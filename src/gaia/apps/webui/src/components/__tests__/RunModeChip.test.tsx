@@ -5,11 +5,12 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RunModeChip } from '../RunModeChip';
+import { MessageBubble } from '../MessageBubble';
 import { useModelStore } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
-import type { ActiveModel, ProviderInfo, ProviderModel, Session } from '../../types';
+import type { ActiveModel, Message, ProviderInfo, ProviderModel, Session } from '../../types';
 
 import { openModeMenu, runModesView } from '../../test/runModes';
 import { ApiError } from '../../services/apiErrors';
@@ -61,6 +62,37 @@ beforeEach(() => {
     mockedApi.selectModel.mockResolvedValue(CLOUD_ACTIVE);
     mockedApi.listSessions.mockResolvedValue({ sessions: [SESSION], total: 1 });
     mockedApi.getRunModes.mockResolvedValue(runModesView('local'));
+});
+
+it.each([true, false])('uses current provider availability after opening an old failed chat (missing: %s)', async (missing) => {
+    const modelId = 'fireworks.accounts/fireworks/models/kimi-k2';
+    const failure: Message = {
+        id: 10, role: 'assistant', session_id: SESSION.id, created_at: '', rag_sources: null,
+        failed: true, failure: 'provider_model_missing',
+        content: "Fireworks AI doesn't offer accounts/fireworks/models/kimi-k2 any more.",
+        stats: { model: modelId, input_tokens: 0, output_tokens: 0, time_to_first_token: 0 },
+    };
+    // A different chat may have received a successful answer before the app restarted.
+    mockedApi.listProviderModels.mockImplementation(async (id) => ({
+        provider: id,
+        models: id === 'local' ? [model('Gemma-4-E4B-it-GGUF')] : [
+            model(modelId, { rank: 1, provider_missing: missing }),
+            model('fireworks.accounts/fireworks/models/kimi-other'),
+        ],
+    }));
+    const { setMessages } = useChatStore.getState();
+    setMessages([failure]);
+    onTestFinished(() => setMessages([]));
+    render(<><MessageBubble message={failure} /><RunModeChip /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
+    fireEvent.change(await within(dialog).findByRole('searchbox'), { target: { value: 'kimi' } });
+    const item = await within(dialog).findByRole('option', { name: /kimi-k2/ });
+    expect(item).toBeEnabled();
+    if (missing) expect(item).toHaveTextContent('Unavailable');
+    else expect(item).not.toHaveTextContent('Unavailable');
+    expect(within(dialog).getByRole('option', { name: /kimi-other/ })).not.toHaveTextContent('Unavailable');
+    expect(useChatStore.getState().settingsSection).toBeNull();
 });
 
 async function openPicker() {

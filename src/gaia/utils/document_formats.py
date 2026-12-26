@@ -68,6 +68,11 @@ CODE_EXTENSIONS = frozenset(
     }
 )
 
+#: ``name = value`` settings files, which often hold passwords and keys.
+SETTINGS_EXTENSIONS = frozenset(
+    {".conf", ".properties", ".ini", ".cfg", ".env", ".toml", ".yaml", ".yml"}
+)
+
 #: Formats with a dedicated extractor (PDF, Office, CSV/TSV, JSON, EPUB).
 STRUCTURED_DOCUMENT_EXTENSIONS = frozenset(
     {".pdf", ".pptx", ".docx", ".xlsx", ".csv", ".tsv", ".json", ".epub"}

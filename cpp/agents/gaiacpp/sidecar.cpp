@@ -2812,6 +2812,8 @@ private:
                         if (!down.empty()) {
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
+                        } else if (r.contains("provider_error") && !cut.is_object()) {
+                            terminal["provider_error"] = r["provider_error"];
                         }
                         // The apps show `answer` in place of the streamed text, so it carries that text too.
                         if (cut.is_object()) {

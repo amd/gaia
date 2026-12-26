@@ -148,6 +148,7 @@ function doneTitle(message: MessageRef): MessageRef {
 const EXACT: Record<string, Parameters<Translate>[0]> = {
     'Thinking...': 'msg.thinking',
     'Reading your request': 'live.readingRequest',
+    'Reading the prompt on the NPU': 'live.readingPromptNpu',
     'Going over what it found': 'live.readingResults',
     'Reading the tool results': 'live.readingResults',
     'Thinking it through': 'live.reasoning',
