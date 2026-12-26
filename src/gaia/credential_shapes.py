@@ -353,6 +353,11 @@ _INLINE_SETTING = re.compile(
     r"[{,;\"'][ \t]*[\"']?([\w.\-\[\]/]+)[\"']?[ \t]*[:=][ \t]*"
 )
 _INLINE_VALUE = re.compile(r"\"[^\"]*\"|'[^']*'|[^,;}\"']*")
+_LINE_END = re.compile(r"[ \t]*$")
+_INLINE_WORD = re.compile(r"[\"']?([\w.\-]+)")
+
+#: A TOML or INI section heading.
+_CONFIG_SECTION = re.compile(r"[ \t]*\[+([\w.\-]+)\]+[ \t]*$")
 
 _SECRET_NAME = re.compile(
     r"(?:password|passwd|passphrase|pwd|secret|token|credential|requirepass|masterauth"
@@ -372,6 +377,19 @@ _MAX_VALUE_LINES = 200
 
 def _secret_name(name: str) -> bool:
     return bool(_SECRET_NAME.search(name)) or name.endswith("Pass")
+
+
+def _secret_group(name: str) -> bool:
+    """True for a plural such as ``api_keys``: each setting below it is a secret.
+
+    ``credentials`` isn't one: it also holds user names and addresses.
+    """
+    lower = name.lower()
+    return (
+        _secret_name(name)
+        and lower.endswith("s")
+        and not lower.endswith(("credentials", "pass"))
+    )
 
 
 def _secret_value(name: str, value: str) -> bool:
@@ -428,15 +446,20 @@ def _value_line_count(
             if depth <= 0:
                 return count
         return 1
-    # A value goes on over the lines indented below its name.
+    # A value goes on over the lines indented below its name, and YAML lets a
+    # list start level with it.
     indent = len(line) - len(line.lstrip(" \t"))
+    level_list = value[:2] in ("", "# ") and line[indent : indent + 1] != "-"
     count = 1
     for offset in range(at + 1, len(lines)):
         text = lines[offset][0]
         body = text.lstrip(" \t")
         if not body:
             continue
-        if len(text) - len(body) <= indent:
+        below = len(text) - len(body)
+        if below < indent or (
+            below == indent and not (level_list and body[:2] in ("-", "- "))
+        ):
             break
         if count == 1 and not value.strip(" \t\"'"):
             if re.match(
@@ -447,15 +470,34 @@ def _value_line_count(
     return count
 
 
-def _mask_inline_settings(line: str) -> str:
+def _opens_map(line: str, at: int) -> bool:
+    """True when the "{" at *at* starts settings, here or on the next lines."""
+    return line[at : at + 1] == "{" and bool(
+        _INLINE_SETTING.match(line, at) or _LINE_END.match(line, at + 1)
+    )
+
+
+def _mask_inline_settings(line: str, group: str = "") -> str:
+    """Mask the settings inside *line*; in a *group* of secrets, every one."""
     out, copied, at = [], 0, 0
+    names_next_value = False  # after "name: DB_PASSWORD" comes "value: ..."
     while match := _INLINE_SETTING.search(line, at):
+        if "}" in line[at : match.start() + 1]:
+            group, names_next_value = "", False
         at = match.end()
+        name = match.group(1)
+        if _opens_map(line, at):
+            group = name if _secret_group(name) else group
+            continue
         # Only a secret's value is read: other values can hold settings of their own.
-        if not _secret_name(match.group(1)):
+        named = names_next_value and name.lower() == "value"
+        if not (group or named or _secret_name(name)):
+            if name.lower() in ("name", "key"):
+                word = _INLINE_WORD.match(line, at)
+                names_next_value = bool(word) and _secret_name(word.group(1))
             continue
         value = _INLINE_VALUE.match(line, at)
-        if _secret_value(match.group(1), value.group()):
+        if _secret_value(group or name, value.group()):
             out += [line[copied:at], REDACTED]
             copied = at = value.end()
     return "".join(out) + line[copied:]
@@ -473,23 +515,55 @@ def redact_config_secrets(text: str) -> str:
     out = []
     at = 0
     names_next_value = False  # after "- name: DB_PASSWORD" comes "value: ..."
+    group, group_indent, child_indent = "", 0, None  # the "api_keys:" it is below
     while at < len(lines):
         line, end = lines[at]
         found = _config_setting(line)
         name, start, commented = found or ("", len(line), False)
         value = line[start:]
-        secret = _secret_name(name) or (names_next_value and name.lower() == "value")
+        body = line.lstrip(" \t")
+        indent = len(line) - len(body)
+        if body and not commented:
+            section = _CONFIG_SECTION.match(line)
+            if section:
+                name = section.group(1)
+                group, group_indent = name if _secret_group(name) else "", -1
+                child_indent = None
+                out.append(line + end)
+                at += 1
+                continue
+            if indent <= group_indent:
+                group = ""
+            elif child_indent is None:
+                child_indent = indent
+        in_group = bool(
+            group and found and indent == child_indent and body[0] != "-"
+        ) and not (commented and " " in value.strip())
+        label = group if in_group else name
+        secret = (
+            in_group
+            or _secret_name(name)
+            or (names_next_value and name.lower() == "value")
+        )
+        if _secret_group(name) and not commented and value.strip(" \t") in ("", "{"):
+            group, child_indent = name, None
+            group_indent = len(line) - len(line.lstrip(" \t-"))
         if line.strip(" \t"):
             names_next_value = name.lower() in ("name", "key") and _secret_name(
                 value.strip(" \t\"',")
             )
-        plain = value.strip(" \t\"';,") != "" and not _secret_value(name, value)
-        if not secret or plain or value.strip(" \t") == "{":
+        plain = value.strip(" \t\"';,") != "" and not _secret_value(label, value)
+        if secret and _opens_map(value, 0):
+            inside = _mask_inline_settings(value, name if _secret_group(name) else "")
+            out.append(line[:start] + inside + end)
+            at += 1
+            continue
+        if not secret or plain:
             out.append(_mask_inline_settings(line) + end)
             at += 1
             continue
         count = 1 if commented else _value_line_count(lines, opened, at, start)
-        if count == 1 and not _secret_value(name, value):
+        if count == 1 and not _secret_value(label, value):
             out.append(line + end)
         else:
             out.append(line[:start] + REDACTED + lines[at + count - 1][1])
