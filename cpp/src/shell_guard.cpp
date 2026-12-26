@@ -275,6 +275,8 @@ private:
         }
         if (i >= s_.size()) return false;
         ++i;
+        // The shell ends the text at a NUL, or drops it.
+        if (out.find('\0') != std::string::npos) uncertain = true;
         w.lit(out, true);
         return true;
     }
@@ -283,6 +285,8 @@ private:
         const size_t n = s_.size();
         const char next = i + 1 < n ? s_[i + 1] : '\0';
         if (s_.compare(i + 1, 2, "\\\n") == 0) uncertain = true;
+        // $[...] is old arithmetic in bash and plain text in other shells.
+        if (next == '[') uncertain = true;
         if (next == '(' && i + 2 < n && s_[i + 2] == '(') {
             const size_t end = closing(i + 3, '(', ')');
             if (end == std::string::npos || end + 1 >= n) return false;
@@ -2711,6 +2715,8 @@ private:
                     if (t[i].text != "\n") out_.compound = true;
                 }
                 before = t[i].text;
+                // A pipe met here follows a subshell; what it feeds is not told apart from the rest of the line.
+                if (before == "|" || before == "|&") groupPiped_ = true;
                 if (before != "&&") {
                     st.folders = merged(std::move(st.folders), fallback);
                     fallback.clear();
@@ -2822,14 +2828,15 @@ private:
             }
             words.push_back(w);
         }
-        record(assigns, words, redirs, targets);
+        record(assigns, words, redirs, targets, pipedIn);
         simple(assigns, words, redirs, targets, st, pipedIn);
     }
 
     // Add this command to what the line runs.
     void record(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
-                const std::vector<const Token*>& redirs, const std::vector<Word>& targets) {
+                const std::vector<const Token*>& redirs, const std::vector<Word>& targets, bool pipedIn) {
         ShellPart part;
+        part.fed = pipedIn || groupPiped_;
         const auto text = [&](const Word& w) {
             std::string out;
             for (const Part& p : w.parts) {
@@ -2856,6 +2863,7 @@ private:
             if (redirs[r]->bodyExpands && (body.find('`') != std::string::npos || body.find("$(") != std::string::npos)) out_.unlisted = true;
             const bool stream = redirs[r]->text == ">&" && to.find_first_not_of("0123456789-") == std::string::npos;
             part.redirects = part.redirects || (!redirs[r]->hasBody && to != "/dev/null" && !stream);
+            part.fed = part.fed || redirs[r]->text[0] == '<';
         }
         out_.commands.push_back(std::move(part));
     }
@@ -2946,7 +2954,9 @@ private:
                     // The shell runs every $( ) in the body before the command reads it.
                     Word body;
                     Lexer lexer(redirs[r]->heredoc);
-                    if (!lexer.quotedText(body)) {
+                    const bool closed = lexer.quotedText(body);
+                    if (lexer.uncertain) out_.uncertain = out_.unlisted = true;
+                    if (!closed) {
                         hide("a heredoc's quoting can't be read");
                     } else {
                         const std::vector<Field> text = expand(body, st, subs);
@@ -3044,6 +3054,7 @@ private:
     size_t entriesSeen_ = 0;
     bool multi_ = false;
     bool leadingCd_ = false;  // a leading cd into an allowed folder, set aside for one && command
+    bool groupPiped_ = false;  // a subshell's output was piped on, so any later command may read it
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
