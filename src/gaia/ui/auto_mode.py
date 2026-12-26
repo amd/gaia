@@ -10,8 +10,7 @@ A gated call in Auto takes one of three routes, after Claude Code's auto mode:
    memory. Auto never answers these.
 2. **Runs unchecked**: a file edit inside the chat's folders, by the same rule
    as the terminal UI's "accept edits" (never ``.git``, hidden files or a
-   folder on ``PATH``); a command that only waits; a look at a page on
-   localhost.
+   folder on ``PATH``); a command that only waits.
 3. **Checked**: everything else. The chat's own model reads the user's
    messages in this chat and the pending call (never tool output, never the
    agent's own prose, so a planted instruction cannot argue for itself), first
@@ -41,7 +40,6 @@ from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
     PATH_TOOLS,
     PROJECT_TRUST_PROMPT_TOOL,
-    SITE_ARG,
 )
 from gaia.llm.reasoning import strip_reasoning
 from gaia.logger import get_logger
@@ -71,14 +69,6 @@ _ALWAYS_ASKED = "Auto mode always asks before this."
 _CHECK_FAILED = "Auto mode couldn't check this action, so it's asking you."
 
 _ONLY_WAITS = re.compile(r"\s*sleep\s+[0-9]+(\.[0-9]+)?[smh]?\s*", re.ASCII)
-
-#: This PC, spelled so no two URL parsers can disagree on the host.
-_LOCAL_SITE = r"https?://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?"
-_LOCAL_SITE_RE = re.compile(rf"{_LOCAL_SITE}/?", re.IGNORECASE)
-#: A page there, never an address that could be an action (`/api/stop`, `?run=1`).
-_LOCAL_PAGE_RE = re.compile(
-    rf"{_LOCAL_SITE}(/([\w.~%-]+/)*([\w.~%-]+\.html?)?)?", re.IGNORECASE | re.ASCII
-)
 
 #: How many of the user's latest messages the check reads, and how much of each.
 _USER_MESSAGES = 8
@@ -309,7 +299,7 @@ class AutoReviewer:
             if isinstance(files, list) and files:
                 if all(self._edits_inside(f) for f in files):
                     return Verdict(True)
-        if not truncated and self._only_looks(tool, args):
+        if not truncated and self._only_waits(tool, args):
             return Verdict(True)
         if truncated or len(_args_text(args)) > _ACTION_CHARS:
             # Whatever the check can't see could be the dangerous part.
@@ -356,14 +346,13 @@ class AutoReviewer:
         return verdict
 
     @staticmethod
-    def _only_looks(tool: str, args: Dict[str, Any]) -> bool:
-        """A command that only waits, or a look at a page this PC serves."""
-        rule, value = {
-            "run_shell_command": (_ONLY_WAITS, args.get("command")),
-            "browser_open": (_LOCAL_PAGE_RE, args.get("url")),
-            "browser_snapshot": (_LOCAL_SITE_RE, args.get(SITE_ARG)),
-        }.get(tool, (None, None))
-        return bool(rule and isinstance(value, str) and rule.fullmatch(value))
+    def _only_waits(tool: str, args: Dict[str, Any]) -> bool:
+        command = args.get("command")
+        return (
+            tool == "run_shell_command"
+            and isinstance(command, str)
+            and bool(_ONLY_WAITS.fullmatch(command))
+        )
 
     def _edits_inside(self, args: Any) -> bool:
         # The agent may run in another process, so a relative path names no place here.
