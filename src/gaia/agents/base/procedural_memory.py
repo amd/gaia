@@ -110,6 +110,9 @@ class ProceduralMemoryMixin:
             self._proc_vector_id_map = []
             return
 
+        # An erase from another chat also removes the source request vectors.
+        # Sample before the scan so a concurrent erase invalidates this index.
+        erase_count = store.erase_count()
         procedures = chain(
             store.iter_skills_with_embeddings(), store.iter_procedure_goals()
         )
@@ -161,6 +164,7 @@ class ProceduralMemoryMixin:
         with _PROC_INDEX_LOCK:
             self._proc_vector_index = index
             self._proc_vector_id_map = id_map
+            self._proc_index_erase_count = erase_count
         logger.info(
             "[MemoryMixin] procedures vector index rebuilt: %d vectors", index.ntotal
         )
@@ -319,6 +323,9 @@ class ProceduralMemoryMixin:
             return []
         if not goal or not goal.strip():
             return []
+        indexed_at = getattr(self, "_proc_index_erase_count", None)
+        if indexed_at is not None and store.erased_since(indexed_at):
+            self._rebuild_proc_vector_index()
         index = getattr(self, "_proc_vector_index", None)
         if index is None or index.ntotal == 0:
             # Distinct from a below-tau miss: there is nothing to even rank.

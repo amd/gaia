@@ -1261,12 +1261,12 @@ CREATE INDEX IF NOT EXISTS idx_proc_enabled ON procedures(enabled)
 CREATE INDEX IF NOT EXISTS idx_proc_superseded ON procedures(superseded_by)
     WHERE superseded_by IS NOT NULL;
 
--- Source request vectors are for recall only. Reconciliation uses the trigger.
+-- Source request vectors are for recall only. Keep rowids for gaia repair memory.
 CREATE TABLE IF NOT EXISTS procedure_goals (
     procedure_id TEXT NOT NULL,
     embedding    BLOB NOT NULL,
     PRIMARY KEY (procedure_id, embedding)
-) WITHOUT ROWID;
+);
 
 -- Learned overlay on an AUTHORED skill (v4 — adaptive skills, #2674).
 -- A sibling of `procedures`, not a subtype: a procedure is standalone and
@@ -6423,6 +6423,9 @@ class MemoryStore:
                 self._conn.execute(
                     "UPDATE synthesis_marks SET goal = NULL, detail = NULL"
                 )
+                # Also erase the vectors derived from those messages. Learned
+                # procedures remain searchable by their descriptions.
+                self._conn.execute("DELETE FROM procedure_goals")
                 # Work begun before this must not refill memory.
                 self._conn.execute(
                     "INSERT INTO meta (key, value) VALUES (?, ?) "

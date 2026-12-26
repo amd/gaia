@@ -423,7 +423,7 @@ Two consequences make a shared table actively harmful:
    *fact-content* embeddings. Mixing both in one FAISS index
    ([`memory.py:687`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/memory.py))
    pollutes both result sets — procedures need their **own** index over
-   `procedures.embedding`, exactly what the tool-loader spec promised
+   procedure descriptions and source requests, separate from the tool index
    ([`tool-loader.mdx:358`](https://github.com/amd/gaia/blob/main/docs/plans/tool-loader.mdx)).
 2. **`category='skill'` is already taken for something else.**
    `VALID_CATEGORIES` already contains `"skill"`
@@ -550,8 +550,9 @@ with an eval run before merge (per [`CLAUDE.md`](https://github.com/amd/gaia/blo
 
 ### Phase 0 — `procedures` schema + additive migration (SHIPPED)
 
-Add the `procedures` table and a separate FAISS index over `procedures.embedding`;
-extend `MemoryStore` with `put_skill` / `search_skills` / `supersede_skill` /
+Add the `procedures` table and a separate vector index for procedures. The
+index now includes source requests stored in `procedure_goals`. The original
+schema change extended `MemoryStore` with `put_skill` / `search_skills` / `supersede_skill` /
 `iter_sessions`. Migration is additive only — a v2→v3 migration
 mirroring the v1→v2 `ADD COLUMN` pattern
 ([`memory_store.py:364`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/memory_store.py)).
@@ -586,8 +587,9 @@ Reuses the 768-dim memory embedder ([`memory.py:148`](https://github.com/amd/gai
 
 ### Phase 2 — `recall_skill` + planner injection + disabled-flag (SHIPPED)
 
-`recall_skill(goal, top_k=2)` as an internal method (vector search over
-`procedures.embedding`); inject the matched body into the system context via
+The internal `recall_skill(goal, top_k=2)` searches descriptions and the requests
+that taught each procedure. The best match for each procedure counts once.
+Inject the matched body into the system context via
 `_compose_system_prompt` ([`agent.py:591`](https://github.com/amd/gaia/blob/main/src/gaia/agents/base/agent.py));
 honour `enabled = 0` in the recall path; emit `tools_required` for the tool-loader
 Part 3 union.

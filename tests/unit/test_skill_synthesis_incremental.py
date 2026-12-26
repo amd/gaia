@@ -266,6 +266,26 @@ def test_superseding_a_procedure_keeps_its_requests_until_embedder_change(store)
     assert host.recall_skill("First request") == []
 
 
+def test_clear_all_erases_request_matches_but_keeps_the_learned_skill(store):
+    request = _direction(1)
+    trigger = _direction(0)
+    skill = store.put_skill(
+        "example",
+        "Trigger",
+        "Steps",
+        embedding=trigger.tobytes(),
+        goal_embeddings=[request.tobytes()],
+    )
+    host = _RecallHost(store, {"Request": request, "Trigger": trigger}.__getitem__)
+    assert host.recall_skill("Request")[0].skill_id == skill
+
+    store.clear_all()
+
+    assert not store._conn.execute("SELECT 1 FROM procedure_goals").fetchone()
+    assert host.recall_skill("Request") == []
+    assert host.recall_skill("Trigger")[0].skill_id == skill
+
+
 def test_metadata_edits_keep_source_vectors_until_the_trigger_changes(store):
     trigger = _direction(0).tobytes()
     request = _direction(1).tobytes()
