@@ -5323,38 +5323,43 @@ constexpr SectionEntry kSections[] = {
      "settings.privacy"},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "Local models see a limited window, so the status bar shows how full it is after\n"
-         "each answer: `ctx 41%`. The figure counts what the model sees before older turns\n"
-         "leave its view, so 100% is the point where they start to drop. Past 80% it reads\n"
-         "`ctx 86% nearly full` and stays visible ahead of the scroll hints; on a narrow\n"
-         "terminal it is the first thing to give way. `/context` prints the breakdown.\n"
-         "The meter needs an agent the TUI launches itself, such as the flagship; an agent\n"
-         "reached through the daemon doesn't report it to the TUI yet, so there the meter\n"
-         "stays hidden.\n"
+     "When the agent reports context use, the status bar shows how full the model's\n"
+         "context window is, for example `ctx 41%`. At 80% or more, the meter adds\n"
+         "`nearly full` and takes priority over scroll hints. `/context` shows the\n"
+         "breakdown.\n"
          "\n"
-         "Once the history is three quarters of the way there, one line under the answer\n"
-         "says which turns the next messages will push out of the model's view, oldest\n"
-         "first. It is said again only when that list grows:\n"
+         "By default, GAIA summarizes the oldest turns as the space for chat history\n"
+         "fills up. This can happen before the meter reaches 100% because GAIA also\n"
+         "needs room for the reply. A notice such as \342\200\234Summarized 6 earlier turns\342\200\235\n"
+         "means the model now reads a short summary alongside recent messages.\n"
+         "The original messages stay in the transcript.\n"
+         "\n"
+         "To turn summaries off, run `gaia config set history_compaction false` in\n"
+         "your shell. Use `true` to turn them back on. The environment variable\n"
+         "`GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides this setting.\n"
+         "\n"
+         "If summaries are off, the window is too small or a summary fails, older\n"
+         "turns can leave the model's view without a summary. Repeat any details\n"
+         "the model still needs.\n"
+         "\n"
+         "If the agent reports which turns are at risk, a warning like this appears\n"
+         "under the answer. It repeats only when the list grows.\n"
          "\n"
          "```\n"
          "  [!] Context is nearly full: the next messages push the oldest 2 turns, from \"Review the 8\n"
          "  contracts in ./contracts and build\342\200\246\" out of the model's view. It stays saved, and GAIA can\n"
          "  recall it if you ask.\n"
-         "```\n"
-         "\n"
-         "Nothing is summarised or compacted. Turns that leave the view stay in the\n"
-         "session's saved history, and GAIA's memory and document search are how it finds\n"
-         "them again.\n"
-         "\n"
-         "Commands the current agent can't run drop out of `/help` and the `/` palette on\n"
-         "their own \342\200\224 `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`\n"
-         "needs a peer new enough to serve it (see the memory guide).\n"
-         "`/agents` is always available.",
+         "```",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "Native sessions support `/sessions`, `--resume` and `/skills`.\n"
+     "Commands the current agent can't run drop out of `/help` and the `/` palette on\n"
+         "their own \342\200\224 `/mode`, `/model`, `/skills`, `/research`, `/setup`, `/models`, `/gpu`, `/provider` and `/agent` are flagship-only (`/gpu` only on an integrated-GPU PC), and `/memory`\n"
+         "needs a peer new enough to serve it (see the memory guide).\n"
+         "`/agents` is always available.\n"
+         "\n"
+         "Native sessions support `/sessions`, `--resume` and `/skills`.\n"
          "On `gaiacpp`, `/context` and the status-bar meter show only what was counted:\n"
          "by the provider for an online model, by Lemonade for a local one. They fill\n"
          "after the first counted model call, and stay empty on another local model server.\n"
@@ -5371,16 +5376,16 @@ constexpr SectionEntry kSections[] = {
          "readiness gate for it; the transcript stays on screen with a divider noting the\n"
          "switch, but the new agent never sees the conversation above that line. Backing\n"
          "out of the picker (`Esc`) returns to the chat you were already in \342\200\224 it does not\n"
-         "quit the TUI.\n"
-         "\n"
-         "Typing `/` as the first character of an empty composer opens a palette listing every\n"
-         "command above with a one-line description, so there's no need to already know them or\n"
-         "open `/help` first:",
+         "quit the TUI.",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "```\n"
+     "Typing `/` as the first character of an empty composer opens a palette listing every\n"
+         "command above with a one-line description, so there's no need to already know them or\n"
+         "open `/help` first:\n"
+         "\n"
+         "```\n"
          "         \342\225\255\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\225\256\n"
          "         \342\224\202  Slash Commands                                            \342\224\202\n"
          "         \342\224\202  \342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200  \342\224\202\n"
@@ -5400,18 +5405,18 @@ constexpr SectionEntry kSections[] = {
          "Keep typing to narrow the list (`/mo` above narrows to `/model`), `\342\206\221`/`\342\206\223` to move the\n"
          "selection, `Enter` to run it, `Esc` to close the palette without touching the composer\n"
          "or cancelling a running turn. A `/` typed mid-sentence is just a slash \342\200\224 the palette\n"
-         "only opens on an otherwise-empty line.\n"
-         "\n"
-         "The mouse works the same list: hovering a row moves the selection there, and\n"
-         "clicking the row that is already selected runs it \342\200\224 the common case, since hovering\n"
-         "already selects before you click. Clicking outside the box closes the palette, same\n"
-         "as `Esc`. None of this needs a mouse: every path above is reachable from the keyboard\n"
-         "alone.",
+         "only opens on an otherwise-empty line.",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 How full the context is",
-     "When an agent asks a follow-up question mid-turn \342\200\224 \"Gmail or Outlook\?\", say \342\200\224 its\n"
+     "The mouse works the same list: hovering a row moves the selection there, and\n"
+         "clicking the row that is already selected runs it \342\200\224 the common case, since hovering\n"
+         "already selects before you click. Clicking outside the box closes the palette, same\n"
+         "as `Esc`. None of this needs a mouse: every path above is reachable from the keyboard\n"
+         "alone.\n"
+         "\n"
+         "When an agent asks a follow-up question mid-turn \342\200\224 \"Gmail or Outlook\?\", say \342\200\224 its\n"
          "options are the same: `\342\206\221`/`\342\206\223` (or `Tab`) to move between them, a number key to pick\n"
          "one directly, `Enter` to answer, and the mouse works identically to the palette above.\n"
          "`Esc` cancels the turn rather than the question, since abandoning it is the only way\n"
