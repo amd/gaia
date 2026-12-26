@@ -14326,6 +14326,8 @@ test("GAIA's eyes turn amber while GAIA waits for an answer", async ({ page }) =
 for (const [locale, theme, width] of [['en', 'light', 1440], ['en', 'dark', 1440], ['en', 'light', 390], ['de', 'light', 1440], ['ar', 'light', 1440]] as const) {
     test(`the default model's name takes one line and the agent chip says what Full means (${locale}, ${theme}, ${width}px)`, async ({ page }) => {
         await page.setViewportSize({ width, height: 844 });
+        // At 260px the name wrapped only at a fractional display scale; 240px wraps it at any.
+        await page.addInitScript(() => localStorage.setItem('gaia-chat-sidebar-width', '240'));
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await p.route((url) => url.pathname === '/api/providers/active', (route) => route.fulfill({ json: {
                 provider: 'local', model: 'Qwen4-35B-A3B-GGUF', display_name: 'Qwen4 35B A3B', label: 'Qwen4 35B A3B · local', remote: false, is_default: true, restore: { status: 'none', message: null },
