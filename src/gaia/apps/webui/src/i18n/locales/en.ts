@@ -686,7 +686,7 @@ export const enMessages = {
     'untracked.warningChat.one': 'In this chat, GAIA ran {work}. Undo all only restores files GAIA edited itself, so anything it changed or installed stays.',
     'untracked.warningChat.other': 'In this chat, GAIA ran {work}. Undo all only restores files GAIA edited itself, so anything they changed or installed stays.',
     'untracked.work': 'work',
-    'untracked.chip': '{work} outside Undo',
+    'untracked.chip': 'Undo doesn\'t cover {work}',
     'untracked.and': '{list} and {last}',
     'untracked.sep': ', ',
     'untracked.noDescription': 'No description',

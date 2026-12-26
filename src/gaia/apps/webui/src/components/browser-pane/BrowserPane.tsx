@@ -84,6 +84,8 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
     const width = useBrowserPaneStore((s) => s.width);
     const setWidth = useBrowserPaneStore((s) => s.setWidth);
     const setOpen = useBrowserPaneStore((s) => s.setOpen);
+    const turnRunning = useChatStore((s) => pane.chat !== null
+        && (s.runningSessionIds.includes(pane.chat) || (s.isStreaming && s.currentSessionId === pane.chat)));
     const overlayOpen = useAppOverlayOpen();
     const viewportRef = useRef<HTMLDivElement>(null);
     const addressRef = useRef<HTMLInputElement>(null);
@@ -217,7 +219,7 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                 onOpenChromeImport={chromeImportSupported ? () => openChromeImport(false) : undefined}
                 importSupported={chromeImportSupported}
             />
-            {pane.picking ? <PickStrip api={api} /> : <AgentStrip tab={active} api={api} />}
+            {pane.picking ? <PickStrip api={api} /> : <AgentStrip tab={active} api={api} turnRunning={turnRunning} />}
             {active.dialog && <PageDialogBar tab={active} api={api} />}
             {active.notice && (
                 <NoticeBar
