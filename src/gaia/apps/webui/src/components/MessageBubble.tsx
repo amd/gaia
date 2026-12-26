@@ -42,7 +42,7 @@ import { SERVER_CANCELLED_TEXT, splitCutOff, turnEnding } from '../utils/turnEnd
 export { SERVER_CANCELLED_TEXT };
 
 export { dropErrorsEchoedInAnswer, isErrorContent, isModelFailure, namesAgentLog, splitCutOff, turnEnding };
-import { displayModelName, useInferencePlace, useModelNames } from '../stores/modelStore';
+import { displayModelName, syncModelAfterSettingChange, useInferencePlace, useModelNames, useModelStore } from '../stores/modelStore';
 import { MODEL_WAIT_HINT_S, isModelWaitLabel } from '../utils/modelWait';
 import { localizeLiveStatus } from '../utils/liveStatus';
 import { eyesPhase, finalGlyph, replyMood, type EyesGlyph } from '../utils/gaiaEyes';
@@ -116,6 +116,8 @@ interface MessageBubbleProps {
     onContinue?: () => void;
     /** The chat's latest answer, whose actions stay in view. */
     latest?: boolean;
+    /** Only the last failed reply in an idle, writable chat can change the saved override. */
+    canClearCustomModel?: boolean;
     /** Total wall-clock latency in ms (time from user message to response completion). */
     latencyMs?: number;
     /** A fix under the bubble explains the failure, so it drops its own banner. */
@@ -326,7 +328,7 @@ function formatCutOffTools(
     return Array.from(new Set(labels)).join(', ');
 }
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, canClearCustomModel = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
     const echo = useMemo(() => {
@@ -727,11 +729,14 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('appHelp.open.memory')}
                         </button>
                     )}
-                    {refusal && (
+                    {(refusal || failedTurn?.kind === 'modelUnavailable') && (
                         <button type="button" className="msg-try-again" onClick={() => window.dispatchEvent(new CustomEvent('gaia:open-model-menu'))}>
                             <RefreshCw size={12} aria-hidden="true" />
-                            {t('setup.test.chooseAnother')}
+                            {t(refusal ? 'setup.test.chooseAnother' : 'newChat.setupFailed.choose')}
                         </button>
+                    )}
+                    {canClearCustomModel && failedTurn?.kind === 'modelUnavailable' && message.stats?.model && (
+                        <ClearCustomModel key={message.stats.model} model={message.stats.model} />
                     )}
                     {failedTurn?.sections.filter((section) => !refusal || section !== 'model').map((section) => (
                         <button
@@ -801,6 +806,52 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                 </div>
             </div>
         </div>
+    );
+}
+
+function ClearCustomModel({ model }: { model: string }) {
+    const t = useT();
+    const matches = useModelStore(s => s.active?.is_custom && s.active.model === model && !s.queued);
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [cleared, setCleared] = useState(false);
+    const pending = useRef(false);
+
+    async function clear() {
+        if (pending.current) return;
+        pending.current = true;
+        setSaving(true);
+        setError(null);
+        try {
+            await api.updateSettings({ custom_model: '', expected_custom_model: model });
+            setCleared(true);
+            await syncModelAfterSettingChange(model);
+        } catch (err) {
+            if (err instanceof api.ApiError && err.reason === 'custom_model_changed') {
+                setError(t('failedTurn.customModelChanged'));
+                await syncModelAfterSettingChange(model);
+            } else if (err instanceof api.ApiError && err.reason === 'custom_model_needs_pick') {
+                setError(t('failedTurn.customModelNeedsPick'));
+            } else {
+                setError(t('appHelp.memory.saveFailed', { reason: err instanceof Error ? err.message : String(err) }));
+            }
+        } finally {
+            pending.current = false;
+            setSaving(false);
+        }
+    }
+
+    return (
+        <>
+            {matches && !cleared && (
+                <button type="button" className="msg-try-again" disabled={saving} aria-busy={saving} onClick={clear}>
+                    <Trash2 size={12} aria-hidden="true" />
+                    {t('failedTurn.clearCustomModel')}
+                </button>
+            )}
+            {cleared && <p role="status" className="msg-report-hint">{t('failedTurn.customModelCleared')}</p>}
+            {error && <p role="alert" className="msg-report-error">{error}</p>}
+        </>
     );
 }
 

@@ -55,7 +55,7 @@ const RAW_MAX_CHARS = 1500;
 // A remedy written for a terminal never reads as the answer in the app.
 const COMMAND_RE = /\brun:\s|re-run your|`gaia [a-z]/i;
 
-const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b|doesn't offer [^\n]{0,80} any more/i;
+const MODEL_UNAVAILABLE_RE = /no model called|doesn't list (?:it|this model)|must include the .?user.? namespace|isn't installed on the local LLM server|\bmodel\b[^\n]{0,80}\bwas not found\b|isn't available on [^\n]{0,60}\(HTTP 404\)|doesn't offer [^\n]{0,80} any more|no longer offers [^\n]{1,256}\. Pick another model\./i;
 // Anchored on the model: "GAIA's assistant failed to load" is a setup fault, not a model one.
 const MODEL_LOAD_RE = /\bmodel\b[^\n]{0,40}\b(?:couldn't|didn't|failed to) (?:pre)?load|failed to (?:pre)?load (?:lemonade )?model/i;
 const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available context|maximum context|too many tokens/i;
@@ -88,11 +88,11 @@ function kindOf(text: string): FailedTurnKind {
 export function describeFailedTurn(content: string, failure?: string): FailedTurn {
     const text = failedTurnDetails(content);
     // The provider knows which request failed, even if the saved work quotes an unrelated error.
-    const kind = failure === 'provider_model_missing' ? 'modelUnavailable'
+    const kind = failure === 'provider_model_missing' || failure === 'model_unavailable' ? 'modelUnavailable'
         : failure && PROVIDER_FAILURES.includes(failure) ? 'unknown' : kindOf(text);
     // Length-capped: a long answer that only mentions a command is not an error dump.
     const raw = kind === 'memoryDamaged' || RAW_RE.test(text) || (text.length < RAW_MAX_CHARS && COMMAND_RE.test(text));
-    const sections: SettingsSection[] = kind === 'modelUnavailable' || kind === 'modelLoad' ? ['model'] : [];
+    const sections: SettingsSection[] = kind === 'modelLoad' ? ['model'] : [];
     for (const match of text.matchAll(SECTION_RE)) {
         const named = SECTION_LABELS[match[1].toLowerCase()];
         // Both settings are in their page's second half.

@@ -889,6 +889,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
     | Field | Type | Required | Description |
     |-------|------|----------|-------------|
     | `custom_model` | string or null | No | Model ID to use instead of the default. An empty string clears the override; `null` leaves it unchanged. |
+    | `expected_custom_model` | string or null | No | With `custom_model: ""`, clear only this exact override. A different ID or no override returns `409` with `detail.status` set to `custom_model_changed`. If clearing would keep the failed model, `409` with `custom_model_needs_pick` asks for a different pick first. Omitting the clear or changing any other setting in the same request returns `422`. |
     | `flagship_agent` | string or null | No | The flagship is `gaiacpp`. A legacy `gaiapy` value resolves to `gaiacpp`. The setting in `~/.gaia/config.json` also applies to the terminal UI. A change can return `422` if the native agent is missing, `409` while setup or a chat is busy, or `403` for a remote caller. `GET /api/settings` includes `flagship_agent` and `gaiacpp_available`. |
 
     **Response:** Same shape as `GET /api/settings`.
@@ -3850,7 +3851,8 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
 
   <Accordion title="GET /api/providers/active">
     The model new turns run — the one a new chat starts on: the picked model,
-    else `default_model` from `~/.gaia/config.json`, else Gemma. Carries
+    else `default_model` from `~/.gaia/config.json`, else Gemma. `is_custom` is true
+    only while a typed Custom model ID overrides the picker. Carries
     `display_name`, `remote` and `provider_name` (who answers a cloud model,
     including a provider GAIA only learned from Lemonade's model list, whose
     `provider` stays `local`), `downloaded` for a local model (`null` for a cloud
