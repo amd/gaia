@@ -427,7 +427,7 @@ def real_agent_turn(monkeypatch):
 @pytest.fixture
 def installed_agent():
     with patch(
-        "gaia.hub.installer.read_sentinel", return_value=MagicMock()
+        "gaia.daemon.sidecars.fetch.verified_native_flagship", return_value=MagicMock()
     ) as sentinel:
         yield sentinel
 
@@ -451,7 +451,7 @@ def test_the_agent_turn_goes_through_the_installed_binary_not_gaia_p():
 @pytest.mark.usefixtures("real_agent_turn")
 def test_no_installed_binary_says_the_assistant_is_missing():
     with (
-        patch("gaia.hub.installer.read_sentinel", return_value=None),
+        patch("gaia.daemon.sidecars.fetch.verified_native_flagship", return_value=None),
         patch("gaia.ui._chat_helpers.relay_one_prompt") as relay,
     ):
         assert (
@@ -674,7 +674,7 @@ def test_the_checks_start_the_server_and_fetch_nothing_else():
         patch.object(cmd, "_ensure_lemonade_ready", return_value=True),
         patch.object(cmd, "_download_models") as models,
         patch.object(cmd, "_install_pip_extras") as packages,
-        patch.object(cmd, "_ensure_hub_agent_installed") as agent,
+        patch.object(cmd, "_ensure_profile_agent") as agent,
         patch.object(cmd, "_ensure_llamacpp_backend") as backend,
     ):
         assert cmd.run() == 0
@@ -712,7 +712,7 @@ def _run_with_failing(step, monkeypatch, tmp_path, skip_chat_model):
             cmd, "_download_models", return_value=step != "_download_models"
         ) as models,
         patch.object(cmd, "_install_pip_extras", return_value=True),
-        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_ensure_profile_agent"),
         patch.object(cmd, "_agent_component_state", return_value="done"),
         patch.object(cmd, "_print_completion", return_value=True),
         patch.object(cmd, "_test_model_inference") as inference,
@@ -746,7 +746,7 @@ def test_a_setup_with_no_local_chat_goes_on_without_the_local_pieces(
 def _completion_lines(monkeypatch, tmp_path, local_models_off):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     cmd = InitCommand(profile="gaia", yes=True, skip_chat_model=True)
-    cmd._is_hub_agent_available = lambda _id: True
+    monkeypatch.setattr(init_command, "_native_agent_ready", lambda: True)
     cmd._local_models_off = local_models_off
     printed = []
     cmd._print = lambda msg, end="\n": printed.append(str(msg))
@@ -795,7 +795,7 @@ def test_a_refused_force_models_is_not_called_a_missing_embedder(
         patch.object(cmd, "_ensure_llamacpp_backend", return_value=True),
         patch.object(cmd, "_uses_saved_server", return_value=True),
         patch.object(cmd, "_install_pip_extras") as extras,
-        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_ensure_profile_agent"),
         patch.object(cmd, "_print_completion") as completion,
     ):
         code = cmd.run()
@@ -863,7 +863,7 @@ def _run_with_embedder_skipped(monkeypatch, tmp_path, skip_chat_model, skipped):
         patch.object(cmd, "_ensure_llamacpp_backend", return_value=True) as backend,
         patch.object(cmd, "_download_models", return_value=True) as models,
         patch.object(cmd, "_install_pip_extras", return_value=True),
-        patch.object(cmd, "_ensure_hub_agent_installed"),
+        patch.object(cmd, "_ensure_profile_agent"),
         patch.object(cmd, "_agent_component_state", return_value="done"),
         patch.object(cmd, "_print_completion", return_value=True),
         patch.object(cmd, "_verify_setup", return_value=True),
@@ -919,7 +919,7 @@ def test_the_backend_is_still_fetched_when_something_local_runs(
 def test_a_cloud_setup_with_the_memory_model_off_says_so_last(monkeypatch, tmp_path):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     cmd = InitCommand(profile="gaia", yes=True, skip_chat_model=True)
-    cmd._is_hub_agent_available = lambda _id: True
+    monkeypatch.setattr(init_command, "_native_agent_ready", lambda: True)
     cmd._local_models_skipped = True
     printed = []
     cmd._print = lambda msg, end="\n": printed.append(str(msg))
@@ -937,14 +937,14 @@ def test_a_server_that_will_not_start_fetches_no_agent_either():
     with (
         patch.object(cmd, "_choose_lemonade", return_value=True),
         patch.object(cmd, "_ensure_lemonade_ready", return_value=False),
-        patch.object(cmd, "_ensure_hub_agent_installed") as agent,
+        patch.object(cmd, "_ensure_profile_agent") as agent,
     ):
         assert cmd.run() == 1
     agent.assert_not_called()
 
 
 def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_path):
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import gaiacpp_fetch
 
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
 
@@ -977,13 +977,12 @@ def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_pa
     }
     client = MagicMock()
     client.health_check.return_value = {"version": "2026.44.1"}
-    agent = MagicMock(version="0.3.3")
-    monkeypatch.setattr(hub_installer, "read_sentinel", lambda *_a: agent)
+    monkeypatch.setattr(gaiacpp_fetch, "ready_version", lambda: "0.28.2")
 
     found = setup_plan._system_summary(info, client)
 
     assert found["lemonade_version"] == "2026.44.1"
-    assert found["agent_version"] == "0.3.3"
+    assert found["agent_version"] == "0.28.2"
     assert found["os"].startswith("Windows 11")
     assert [d["kind"] for d in found["devices"]] == ["cpu", "amd_gpu", "amd_npu"]
     assert found["devices"][1]["family"] == "gfx1151"
@@ -992,9 +991,9 @@ def test_the_summary_names_what_setup_found_across_the_stack(monkeypatch, tmp_pa
 
 
 def test_the_summary_says_nothing_it_could_not_find(monkeypatch):
-    from gaia.hub import installer as hub_installer
+    from gaia.daemon.sidecars import gaiacpp_fetch
 
-    monkeypatch.setattr(hub_installer, "read_sentinel", lambda *_a: None)
+    monkeypatch.setattr(gaiacpp_fetch, "ready_version", lambda: None)
     found = setup_plan._system_summary(None, None)
     assert found["lemonade_version"] is None
     assert found["agent_version"] is None

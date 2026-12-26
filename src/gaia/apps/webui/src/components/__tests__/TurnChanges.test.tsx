@@ -80,10 +80,35 @@ describe('TurnChanges', () => {
         fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
         expect(undo).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-        await waitFor(() => expect(undo).toHaveBeenCalledWith('s1', 't1', false));
+        await waitFor(() => expect(undo).toHaveBeenCalledWith('s1', 't1', false, []));
         expect(await screen.findByRole('status')).toHaveTextContent('restored 1 file, removed 1 new file');
         expect(await screen.findByText('Changed 2 files · undone')).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Undo this turn/ })).not.toBeInTheDocument();
+    });
+
+    it('keeps re-read versions by default and retries only the selected originals after a conflict', async () => {
+        vi.spyOn(api, 'listTurnChanges').mockResolvedValue({ turns: [turn({ files: [
+            { path: 'a.txt', change: 'edited', tool: 'file_edit', turn_start: 'restore' },
+            { path: 'b.txt', change: 'edited', tool: 'file_edit', turn_start: 'remove' },
+        ] })] });
+        const undo = vi.spyOn(api, 'undoTurn')
+            .mockRejectedValueOnce(new api.ApiError('x', 409, 'Later edit', 'conflict'))
+            .mockResolvedValueOnce({
+                turn_id: 't1', restored: ['a.txt'], removed: ['b.txt'], kept_folders: [],
+                kept_copies: ['/home/me/.gaia/snapshots/s1/t1/kept/b.txt'], untracked: [], incomplete: false,
+            });
+        render(<TurnChanges sessionId="s1" messageId={7} />);
+        fireEvent.click(await screen.findByRole('button', { name: /Undo this turn/ }));
+        const remove = screen.getByRole('checkbox', { name: /Remove this new file.*b.txt/ });
+        expect(remove).not.toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /Restore the original file.*a.txt/ })).not.toBeChecked();
+        fireEvent.click(remove);
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+        expect(undo).toHaveBeenCalledWith('s1', 't1', false, ['b.txt']);
+        fireEvent.click(await screen.findByRole('button', { name: /Undo anyway/ }));
+        expect(undo).toHaveBeenLastCalledWith('s1', 't1', true, ['b.txt']);
+        expect(await screen.findByRole('status')).toHaveTextContent('restored 1 file');
+        expect(screen.getByRole('status')).toHaveTextContent('saved in /home/me/.gaia/snapshots/s1/t1/kept for as long as');
     });
 
     it('on a conflict names the problem and offers to undo anyway', async () => {
@@ -102,7 +127,7 @@ describe('TurnChanges', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('Nothing was restored');
         fireEvent.click(screen.getByRole('button', { name: /Undo anyway/ }));
-        await waitFor(() => expect(undo).toHaveBeenLastCalledWith('s1', 't1', true));
+        await waitFor(() => expect(undo).toHaveBeenLastCalledWith('s1', 't1', true, []));
     });
 
     it('says when undo may be incomplete as a quiet chip, with the full why one click away', async () => {
@@ -111,7 +136,7 @@ describe('TurnChanges', () => {
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
         const full = "GAIA also ran 1 command. Undo only restores files GAIA edited itself, so anything it changed or installed stays.";
-        const chip = await screen.findByRole('button', { name: '1 command outside Undo' });
+        const chip = await screen.findByRole('button', { name: "Undo doesn't cover 1 command" });
         // Collapsed by default: the sentence is on hover, not printed under every turn.
         expect(chip).toHaveAttribute('aria-expanded', 'false');
         expect(chip).toHaveAttribute('title', full);
@@ -130,7 +155,7 @@ describe('TurnChanges', () => {
             turns: [turn({ incomplete: true, untracked: Array(107).fill({ kind: 'shell', detail: 'ls', paths: [] }) })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        const chip = await screen.findByRole('button', { name: '107 commands outside Undo' });
+        const chip = await screen.findByRole('button', { name: "Undo doesn't cover 107 commands" });
         expect(chip.closest('.turn-changes-row')).toBe(screen.getByRole('button', { name: /Undo this turn/ }).closest('.turn-changes-row'));
     });
 
@@ -140,7 +165,7 @@ describe('TurnChanges', () => {
             turns: [turn({ files: [], incomplete: true, untracked: Array(7).fill(snippet) })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        const chip = await screen.findByRole('button', { name: '7 Python snippets outside Undo' });
+        const chip = await screen.findByRole('button', { name: "Undo doesn't cover 7 Python snippets" });
         fireEvent.click(chip);
         expect(screen.getByRole('note')).toHaveTextContent(
             "GAIA ran 7 Python snippets. Undo only restores files GAIA edited itself, so anything they changed or installed stays.",
@@ -163,7 +188,7 @@ describe('TurnChanges', () => {
             })],
         });
         render(<TurnChanges sessionId="s1" messageId={7} />);
-        fireEvent.click(await screen.findByRole('button', { name: '3 Python snippets outside Undo' }));
+        fireEvent.click(await screen.findByRole('button', { name: "Undo doesn't cover 3 Python snippets" }));
         const summary = screen.getByText('Python snippets ×3');
         expect(summary.tagName).toBe('SUMMARY');
         expect(screen.getByText('save totals to totals.csv')).toBeInTheDocument();

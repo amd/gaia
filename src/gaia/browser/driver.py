@@ -443,7 +443,16 @@ class PlaywrightDriver:
             target = loc.first
             prev_url = self._page.url
             pages_before = self._open_pages()
-            tag = (target.evaluate("(el) => el.tagName.toLowerCase()") or "").strip()
+            tag = target.evaluate(r"""el => {
+                  const hints = (el.autocomplete || '').toLowerCase().split(/\s+/);
+                  if (el.type === 'password' || hints.some(h =>
+                      ['one-time-code', 'current-password', 'new-password'].includes(h))) return 'secret';
+                  return el.tagName.toLowerCase();
+                }""")
+            if tag == "secret":
+                raise InteractionFailed(
+                    ref, "type into", "Use browser_login to sign in by hand."
+                )
             try:
                 if tag == "select":
                     target.select_option(label=text)

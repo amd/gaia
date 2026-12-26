@@ -188,7 +188,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.test-rag-unit.result == 'success' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))
+      (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))))
 
     steps:
     - uses: actions/checkout@v7

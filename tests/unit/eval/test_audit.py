@@ -9,6 +9,8 @@ Tests the deterministic architecture audit helpers that inspect
 
 import textwrap
 
+import pytest
+
 from gaia.eval.audit import (
     audit_agent_persistence,
     audit_chat_helpers,
@@ -51,10 +53,18 @@ class TestAuditChatHelpers:
         assert result["_MAX_MSG_CHARS"] == 2000
         assert "_OTHER" not in result
 
-    def test_returns_empty_on_missing_file(self, tmp_path, monkeypatch):
+    def test_raises_on_missing_file(self, tmp_path, monkeypatch):
         monkeypatch.setattr("gaia.eval.audit.GAIA_ROOT", tmp_path)
-        result = audit_chat_helpers()
-        assert result == {}
+        with pytest.raises(FileNotFoundError, match="source checkout"):
+            audit_chat_helpers()
+
+    def test_raises_on_unparsable_source(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("gaia.eval.audit.GAIA_ROOT", tmp_path)
+        target = tmp_path / "src" / "gaia" / "ui"
+        target.mkdir(parents=True)
+        (target / "_chat_helpers.py").write_text("def (", encoding="utf-8")
+        with pytest.raises(SyntaxError):
+            audit_chat_helpers()
 
 
 # ---------------------------------------------------------------------------
@@ -71,8 +81,9 @@ class TestAuditAgentPersistence:
         p = _write_helpers(tmp_path, "x = 1\n")
         assert audit_agent_persistence(p) == "unknown"
 
-    def test_unknown_on_missing_file(self, tmp_path):
-        assert audit_agent_persistence(tmp_path / "nonexistent.py") == "unknown"
+    def test_raises_on_missing_file(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match="nonexistent.py"):
+            audit_agent_persistence(tmp_path / "nonexistent.py")
 
 
 # ---------------------------------------------------------------------------
@@ -94,8 +105,9 @@ class TestAuditToolResultsInHistory:
         p = _write_helpers(tmp_path, src)
         assert audit_tool_results_in_history(p) is False
 
-    def test_false_on_missing_file(self, tmp_path):
-        assert audit_tool_results_in_history(tmp_path / "nope.py") is False
+    def test_raises_on_missing_file(self, tmp_path):
+        with pytest.raises(FileNotFoundError, match="nope.py"):
+            audit_tool_results_in_history(tmp_path / "nope.py")
 
 
 # ---------------------------------------------------------------------------
@@ -104,6 +116,11 @@ class TestAuditToolResultsInHistory:
 
 
 class TestRunAudit:
+    def test_missing_source_is_an_error_not_a_finding(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("gaia.eval.audit.GAIA_ROOT", tmp_path)
+        with pytest.raises(FileNotFoundError, match="source checkout"):
+            run_audit()
+
     def test_returns_audit_key(self, tmp_path, monkeypatch):
         # Create a minimal _chat_helpers.py that satisfies all checks
         target = tmp_path / "src" / "gaia" / "ui"
