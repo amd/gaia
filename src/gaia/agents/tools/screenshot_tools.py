@@ -63,7 +63,7 @@ class ScreenshotToolsMixin:
 
             Args:
                 output_path: File path to save the screenshot (PNG).
-                             If empty, saves to ~/.gaia/screenshots/screenshot_<timestamp>.png
+                             If empty, saves to screenshots/ in the GAIA folder
 
             Returns:
                 Dictionary with status, file_path, width, height

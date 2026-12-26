@@ -4029,12 +4029,12 @@ afterwards (or `swebench <run_dir>` does, later).
     # Agent export command
     agent_export_parser = agent_subparsers.add_parser(
         "export",
-        help="Export custom agents from ~/.gaia/agents/ into a .zip bundle",
+        help="Export custom agents from the GAIA folder into a .zip bundle",
     )
     agent_export_parser.add_argument(
         "--output",
         default=None,
-        help="Destination path for the .zip bundle (default: ~/.gaia/export.zip)",
+        help="Destination path for the .zip bundle (default: export.zip in the GAIA folder)",
     )
 
     # Agent import command
@@ -9284,7 +9284,7 @@ def _diag_log_files(gaia_dir):
     ``GAIA_DAEMON_HOME`` are honoured. Rotated files are added by the caller.
     """
     from gaia.daemon import paths as daemon_paths
-    from gaia.home import gaia_home
+    from gaia.home import default_gaia_home, gaia_home
     from gaia.llm.lemonade_embedded import gaia_home as lemonade_home
     from gaia.log_sources import gaia_log_path
 
@@ -9297,7 +9297,9 @@ def _diag_log_files(gaia_dir):
         )
     ]
     files.append((gaia_log_path(), ""))
-    files += [(p, "logs/") for p in sorted((gaia_home() / "logs").glob("*.log"))]
+    # The terminal UI logs to ~/.gaia/logs whatever GAIA_HOME says.
+    for home in dict.fromkeys((gaia_home(), default_gaia_home())):
+        files += [(p, "logs/") for p in sorted((home / "logs").glob("*.log"))]
     files.append((daemon_paths.log_path(), "host/"))
     files.append((lemonade_home() / "lemonade" / "lemond.log", "lemonade/"))
     files.append((gaia_home() / "discord" / "bridge.log", "discord/"))
