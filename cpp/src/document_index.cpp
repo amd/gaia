@@ -2989,9 +2989,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 continue;
             }
             try {
+                // Use the same absolute path as the index. The UI server can
+                // have a different working directory from this agent.
+                const auto file = fs::absolute(fs::u8path(t)).lexically_normal().u8string();
                 const size_t n = indexFile(t, evicted);
                 total += n;
-                json entry = {{"file", t}, {"chunks", n}};
+                json entry = {{"file", file}, {"chunks", n}};
                 if (const auto blank = pagesWithoutText(t); !blank.empty()) {
                     entry["pages_without_text"] = pageRanges(blank);
                     pagesMissed = true;

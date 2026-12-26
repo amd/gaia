@@ -257,13 +257,15 @@ public:
     /// file_search: Search for files by glob pattern and/or content pattern.
     /// Args: {"pattern": string, "path"?: string, "content_pattern"?: string, "max_results"?: int}
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
-    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
-    ///           "incomplete"?: true, "note"?: string}
-    /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
-    /// counted in ignored_skipped, so a thin result set is explained rather
-    /// than mysterious.
+    ///           "searched": string, "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
+    ///           "incomplete"?: true, "unreadable_folders"?: int, "unreadable_files"?: int,
+    ///           "metadata_unavailable"?: int, "note"?: string}
+    /// ignored_skipped counts entries excluded by ignore rules. The walk also skips .git itself.
     /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
     /// matches found so far come back with "incomplete" and a note saying which ended it.
+    /// "searched" names the file or folder targeted, including on a miss or partial result.
+    /// Listing, metadata and content read failures also mark the result incomplete.
+    /// When the folder contains the user's home, its branch is searched first.
     /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
     /// On error: {"error": string}
     static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
