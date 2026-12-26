@@ -308,6 +308,7 @@ add_library(gaia_core
     src/history_summary.cpp
     src/tool_result_summary.cpp
     src/agent_events.cpp
+    src/agent_mcp.cpp
     src/run_budget.cpp
     src/secure_random.cpp
     src/mcp_client.cpp
