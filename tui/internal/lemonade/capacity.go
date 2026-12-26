@@ -43,7 +43,7 @@ var usableBackendStates = map[string]bool{"installed": true, "installable": true
 func (c Capacity) RunsEngine(recipe string) bool { return c.engines[strings.ToLower(recipe)] }
 
 // engineAvailability also identifies recipes Lemonade 2026.52 hides until
-// GAIA installs a backend. Older servers omit the tier and may lack the model.
+// GAIA installs a backend. Catalog checks the server version as well.
 func engineAvailability(info systemInfo) (map[string]bool, map[string]bool) {
 	usable, hidden := map[string]bool{}, map[string]bool{}
 	for name, recipe := range info.Recipes {

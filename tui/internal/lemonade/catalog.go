@@ -202,7 +202,11 @@ func (c *Client) Catalog(ctx context.Context, provider string, capacity Capacity
 	// this model. Only check the version when the download relies on it.
 	hidden := func(e Entry) bool { return e.needsEngine }
 	if slices.ContainsFunc(entries, hidden) {
-		if RefuseRequest(http.MethodPost, "/install") != nil {
+		_, external, err := SavedExternal()
+		if err != nil {
+			return nil, err
+		}
+		if external {
 			return slices.DeleteFunc(entries, hidden), nil
 		}
 		var health healthReply
@@ -411,7 +415,9 @@ func (c *Client) Pull(ctx context.Context, e Entry, progress func(PullProgress))
 			return fmt.Errorf("could not install Lemonade's NPU backend for %s: %w", e.Model.ID, err)
 		}
 	}
-	if engine := e.engine(); preinstalledEngines[engine] {
+	// On a user's server a listed built-in can be pulled by name without
+	// changing the server's setup. The server owns its backend lifecycle.
+	if engine := e.engine(); preinstalledEngines[engine] && !ExternalModeActive() {
 		installer := &Client{BaseURL: base, HTTP: &http.Client{CheckRedirect: c.HTTP.CheckRedirect}}
 		if err := installer.installEngineBackend(ctx, engine); err != nil {
 			return fmt.Errorf("%s runs on Lemonade's %s engine, and nothing was downloaded: %w", e.Model.ID, engine, err)

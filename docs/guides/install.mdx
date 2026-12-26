@@ -151,8 +151,11 @@ The app then opens on its setup screen, which asks where chat should run:
   runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
   Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
   is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
-  Setup installs Loom's engine before that download; if Lemonade can't install it (GitHub can
-  refuse a busy shared network), setup says so and downloads nothing. The screen says how much
+  On GAIA's server, setup installs Loom before downloading that model. If the
+  installation fails, setup explains why and downloads nothing. On your own
+  Lemonade 2026.52 or newer, install Loom on the server before choosing the
+  model. If `lemonade backends` lists `loom:hrx` as compatible, run
+  `lemonade backends install loom:hrx` there and reopen setup. The screen says how much
   memory the pick leaves for other apps. When a larger model is passed over, the screen says
   why, for example how much memory it needs and how much is free. You can pick
   another model that fits. If the download won't fit the disk, the screen says
@@ -264,9 +267,9 @@ step.
 
 GAIA offers only the backends it has tested: llama.cpp on Vulkan for the GPU, and
 FastFlowLM for a Ryzen AI NPU. If you test GAIA on your own Lemonade, you can opt in to
-the rest: Lemonade engines such as gufo and Loom (Qwen4-35B-A3B-Loom, the one Loom model GAIA
-has tested, is offered without it, tagged **Experimental**), and llama.cpp on ROCm, Metal or the
-CPU. Turn on **Experimental backends** in **Settings → Advanced → Model server**, or
+additional engines such as gufo and Loom, and llama.cpp on ROCm, Metal or the CPU.
+Qwen4-35B-A3B-Loom needs no opt-in and is tagged **Experimental**. The requirement
+to install Loom on your own server still applies. Turn on **Experimental backends** in **Settings → Advanced → Model server**, or
 under **Run on** when you Customize setup, or from a terminal:
 
 ```bash

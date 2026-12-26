@@ -149,6 +149,30 @@ func TestLocalOnlyRefusesCloudSetupButNotRemoval(t *testing.T) {
 	}
 }
 
+func TestLocalOnlyAllowsOnlyKnownLocalInstallerBodies(t *testing.T) {
+	useConfig(t, nil)
+	setPolicy(t, `{"network_policy":"local_ai_only"}`)
+	for _, body := range []any{
+		map[string]any{"backend": "cloud", "provider": "example"},
+		map[string]any{"recipe": "loom", "backend": "hrx", "provider": "example"},
+		localBackendInstall{Recipe: "loom", Backend: "cloud"},
+		localBackendInstall{Recipe: "unknown", Backend: "anything"},
+	} {
+		if err := refuseRequestWithBody("POST", "/install", body); err == nil {
+			t.Fatalf("unexpected install permission for %v", body)
+		}
+	}
+	for _, body := range []localBackendInstall{{Recipe: "loom", Backend: "hrx"}, {Recipe: "flm", Backend: "npu"}} {
+		if err := refuseRequestWithBody("POST", "/install", body); err != nil {
+			t.Fatalf("local install refused: %v", err)
+		}
+	}
+	useConfig(t, external("http://localhost:13305", false))
+	if err := refuseRequestWithBody("POST", "/install", localBackendInstall{Recipe: "loom", Backend: "hrx"}); err == nil {
+		t.Fatal("local backend install allowed on the user's own server")
+	}
+}
+
 func TestConfigureSendsNothingUnderLocalOnly(t *testing.T) {
 	setPolicy(t, `{"network_policy":"local_ai_only"}`)
 	var hits atomic.Int32

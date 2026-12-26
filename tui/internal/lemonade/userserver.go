@@ -65,6 +65,18 @@ func RefuseSetupChange(what string) error {
 		base, what, SwitchBackHint)
 }
 
+// The same route installs local backends and registers cloud providers.
+// Only a typed local install can skip the cloud policy check. Server
+// ownership still applies, including when Local only is on.
+func refuseRequestWithBody(method, path string, data any) error {
+	if body, ok := data.(localBackendInstall); ok && method == http.MethodPost && path == "/install" &&
+		body.Backend != "" && !strings.EqualFold(body.Backend, "cloud") &&
+		(preinstalledEngines[body.Recipe] || (body.Recipe == "flm" && body.Backend == "npu")) {
+		return RefuseSetupChange("install a local model backend")
+	}
+	return RefuseRequest(method, path)
+}
+
 // RefuseRequest is RefuseSetupChange for one HTTP request, plus the Local only
 // refusal of cloud keys and providers; nil for requests that only use the
 // server. path is relative to the API base.

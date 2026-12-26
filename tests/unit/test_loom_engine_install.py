@@ -116,6 +116,14 @@ def test_a_loom_pull_installs_the_engine_first_with_a_valid_request():
     assert verbs.index("install") < verbs.index("pull")
 
 
+def test_listing_on_own_server_allows_a_pull_without_an_install(monkeypatch):
+    """A user's 2026.51 server still lists and accepts the built-in."""
+    client = _Lemonade()
+    monkeypatch.setattr(client, "is_users_server", lambda: True)
+    client.pull_model(LOOM_DEFAULT_MODEL_NAME)
+    assert client.verbs() == ["pull"]
+
+
 def test_an_installed_engine_is_not_installed_again():
     client = _Lemonade(state="installed")
     client.pull_model(LOOM_DEFAULT_MODEL_NAME)

@@ -140,12 +140,36 @@ func TestLoomCatalogConfirmsHiddenModelSupport(t *testing.T) {
 			} else {
 				useConfig(t, nil)
 			}
+			setPolicy(t, `{"network_policy":"local_ai_only"}`)
 			info := strings.Replace(halo128("installable"), `"state":`, `"tier":"experimental","state":`, 1)
 			rows, err := New(s.URL).Catalog(context.Background(), "local", capacityOf(t, info), nil, NPUVerdict{})
 			if err != nil || (loomRow(rows) != nil) != tc.want {
 				t.Fatalf("version %q, row %+v, err %v", tc.version, loomRow(rows), err)
 			}
 		})
+	}
+}
+
+func TestLoomPullRespectsLocalOnlyAndServerOwnership(t *testing.T) {
+	for _, own := range []bool{false, true} {
+		s, calls, _ := loomServer(t, "installable", http.StatusOK)
+		if own {
+			useConfig(t, external(s.URL, false))
+		} else {
+			useConfig(t, nil)
+		}
+		setPolicy(t, `{"network_policy":"local_ai_only"}`)
+		entry := loomEntry()
+		entry.Listed = own
+		err := New(s.URL).Pull(context.Background(), entry, nil)
+		s.Close()
+		want := "system-info,install,system-info,pull"
+		if own {
+			want = "pull"
+		}
+		if err != nil || strings.Join(*calls, ",") != want {
+			t.Fatalf("own=%t: calls %v, err %v", own, *calls, err)
+		}
 	}
 }
 

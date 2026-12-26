@@ -10581,7 +10581,9 @@ class LemonadeClient:
         no backend for the engine ends up installed.
         """
         recipe = preinstalled_engine_recipe(model_name)
-        if recipe:
+        # A user's own server may list the model before installing the
+        # engine. Leave the setup to that server and only request a pull.
+        if recipe and not self.is_users_server():
             self.ensure_recipe_backend(model_name, recipe)
 
     def ensure_recipe_backend(self, model_name: str, recipe: str) -> None:

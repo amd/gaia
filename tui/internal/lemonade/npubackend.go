@@ -40,11 +40,17 @@ func (c *Client) npuBackend(ctx context.Context) (npuBackendStatus, error) {
 	return info.Recipes.FLM.Backends.NPU, nil
 }
 
+type localBackendInstall struct {
+	Recipe  string `json:"recipe"`
+	Backend string `json:"backend"`
+	Force   bool   `json:"force,omitempty"`
+}
+
 // installNPUBackend installs or updates Lemonade's FLM backend. Lemonade can
 // report success yet keep an older FLM, which lists no FLM model, so one
 // still short of installed is installed once more with force.
 func (c *Client) installNPUBackend(ctx context.Context) error {
-	body := map[string]any{"recipe": "flm", "backend": "npu"}
+	body := localBackendInstall{Recipe: "flm", Backend: "npu"}
 	if err := c.request(ctx, "POST", "/install", body, nil); err != nil {
 		return err
 	}
@@ -53,7 +59,7 @@ func (c *Client) installNPUBackend(ctx context.Context) error {
 		return err
 	}
 	if backendFixable[status.State] {
-		body["force"] = true
+		body.Force = true
 		if err := c.request(ctx, "POST", "/install", body, nil); err != nil {
 			return err
 		}
@@ -130,10 +136,10 @@ func (c *Client) installEngineBackend(ctx context.Context, recipe string) error 
 	if name == "" {
 		return fmt.Errorf("this Lemonade reports no %s backend it can install on this PC. Update Lemonade, or choose another model", recipe)
 	}
-	body := map[string]any{"recipe": recipe, "backend": name}
+	body := localBackendInstall{Recipe: recipe, Backend: name}
 	for _, force := range []bool{false, true} {
 		if force {
-			body["force"] = true
+			body.Force = true
 		}
 		if err := c.request(ctx, "POST", "/install", body, nil); err != nil {
 			return fmt.Errorf("Lemonade couldn't install it (%s:%s): %w. %s", recipe, name, err, engineDownloadHint(recipe))

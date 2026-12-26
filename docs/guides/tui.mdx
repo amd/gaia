@@ -305,10 +305,12 @@ Lemonade stores models on is underneath.
 
 **Verified** models passed GAIA's evaluations. **Untested** ones are used at your
 own risk: they may run, but tools, documents or images might not work well.
-**Experimental** marks Qwen4-35B-A3B-Loom, offered where Lemonade runs Loom but never
-picked for you, because it may crash mid-chat. Choose it and setup warns: switch to
-Qwen4 35B A3B if chat stops. The model picker (`/model`) tags it the same way and lists
-it under **All models**, not **Recommended**.
+**Experimental** marks Qwen4-35B-A3B-Loom. Setup never picks it for you because
+it may crash mid-chat. If chat stops, switch to Qwen4 35B A3B. The model picker
+(`/model`) lists the Loom build under **All models** on compatible machines.
+If you chose **Use mine** with Lemonade 2026.52 or newer, install Loom on your
+server first. Check `lemonade backends` for a compatible backend, run
+`lemonade backends install loom:hrx` if it lists that backend, then reopen `/model`.
 
 Picking a chat model updates the rest:
 
@@ -1327,8 +1329,8 @@ the GPU (`gaia config set llamacpp_backend vulkan`, or Settings → Advanced →
 Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI
 NPU, chosen by picking that model. It applies the next time the chat model
 loads. With `gaia config set experimental_backends true`, the model pickers also
-list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is
-listed without it where Loom runs, tagged **Experimental**) and Qwen4 35B A3B NPU, tagged
+list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom
+(Qwen4-35B-A3B-Loom needs no opt-in and is tagged **Experimental**) and Qwen4 35B A3B NPU, tagged
 **Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).
 
 ## Asking GAIA about the terminal app
