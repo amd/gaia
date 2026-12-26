@@ -74,14 +74,8 @@ RULES = {
 
 #: ``{file: {rule: (count, issue)}}`` for text that breaks a rule today.
 KNOWN: dict[str, dict[str, tuple[int, str]]] = {
-    "hub/agents/gaia/python/gaiapy/chat_agent.py": {
-        "pip": (1, "amd/gaia#7338"),
-    },
     "hub/agents/gaia/python/gaiapy/entry.py": {
-        "pip": (3, "amd/gaia#7338"),
-        "terminal command": (1, "amd/gaia#7338"),
-    },
-    "hub/agents/gaia/python/gaiapy/stdio.py": {
+        "pip": (2, "amd/gaia#7338"),
         "terminal command": (1, "amd/gaia#7338"),
     },
     "hub/agents/gaia/python/gaiapy/tool_bundles.py": {
@@ -127,18 +121,6 @@ KNOWN: dict[str, dict[str, tuple[int, str]]] = {
 
 #: Matches that are not text for a user, each with why. Counted like KNOWN.
 NOT_USER_TEXT: dict[str, dict[str, tuple[int, str]]] = {
-    "hub/agents/gaia/python/gaiapy/server.py": {
-        "removed feature": (1, "API schema text for developers"),
-        "terminal command": (
-            6,
-            "API schema text for developers: the gaia -p flag each field mirrors",
-        ),
-        "pip": (
-            1,
-            "stderr of a pip-installed agent on an older amd-gaia; the app's "
-            "bundled agent always has the daemon watch",
-        ),
-    },
     "src/gaia/agents/base/console.py": {
         "pip": (1, "printed by a pip install that lacks rich, never by an app"),
     },

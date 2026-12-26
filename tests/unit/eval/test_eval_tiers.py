@@ -237,11 +237,11 @@ def test_the_halo_default_is_qwen_with_its_own_baseline(ctx):
     doc, _, _ = ctx
     assert tiers.resolve_model(doc, "") == (
         QWEN,
-        "tests/fixtures/eval_baselines/gaia-flagship-qwen",
+        "tests/fixtures/eval_baselines/gaia-flagship-qwen-gaiacpp",
     )
     assert tiers.resolve_model(doc, GEMMA) == (
         GEMMA,
-        "tests/fixtures/eval_baselines/gaia-flagship",
+        "tests/fixtures/eval_baselines/gaia-flagship-gaiacpp",
     )
     with pytest.raises(tiers.TierError, match="has no baseline directory"):
         tiers.resolve_model(doc, "Llama-9B")
@@ -274,7 +274,8 @@ def test_a_targeted_gemma_rerun_keeps_the_gemma_baseline(ctx):
     }
     out = tiers.build(env, doc, lanes_doc, index, SCENARIOS)
     assert out["agent_model"] == GEMMA
-    assert out["baseline_dir"] == "tests/fixtures/eval_baselines/gaia-flagship"
+    assert out["harness"] == "gaiacpp"
+    assert out["baseline_dir"] == "tests/fixtures/eval_baselines/gaia-flagship-gaiacpp"
     assert out["targeted"] and not out["outcomes"]
     assert {e["lane"] for e in out["include"]} == {"conversation", "gaia-signal"}
 

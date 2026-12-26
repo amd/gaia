@@ -730,9 +730,7 @@ std::string Skill::missingToolsNotice(const std::set<std::string>& builtIn) cons
            "program on this computer to stand in for one. Use the rest of the "
            "instructions with the tools you do have, and give the user whatever part you can without "
            "the missing ones, such as the answer in plain text instead of a card. If the request "
-           "itself needs them, stop there and say in a sentence or two what you can't do here, and "
-           "that GAIA's Full-featured agent can: they can switch to it from the agent menu under "
-           "the message box in the app, or with /agent in the terminal app.";
+           "itself needs them, stop there and say which tools are unavailable.";
 }
 
 std::string Skill::namespacedToolName(const std::string& toolName) const {

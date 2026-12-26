@@ -667,7 +667,7 @@ class EmailToolsMixin:
             )
         return states
 
-    def register_email_tools(self) -> None:
+    def register_email_tools(self, *, registry=None) -> None:
         """Register read-only email tools."""
         from gaia.agents.base.tools import tool
 
@@ -702,7 +702,7 @@ class EmailToolsMixin:
         def _clamp(limit: int) -> int:
             return max(1, min(int(limit), _MAX_LIMIT))
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def check_mailbox_access() -> str:
             """Check whether a mailbox is connected and readable.
 
@@ -738,7 +738,7 @@ class EmailToolsMixin:
             except Exception as exc:  # surfaced, not swallowed
                 return _fail(exc, "check_mailbox_access")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_inbox(limit: int = 25, unread_only: bool = False) -> str:
             """List recent email in the inbox, newest first.
 
@@ -771,7 +771,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "list_inbox")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def search_email(query: str, limit: int = 25) -> str:
             """Find a sender, receipt, or thread the user half-remembers, in any
             folder. Relevance order, NOT newest-first.
@@ -930,7 +930,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "search_email")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def read_email(message_id: str) -> str:
             """Read one message in full, including its body.
 
@@ -979,7 +979,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "read_email")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_mail_folders() -> str:
             """List mail folders with their unread and total message counts.
 
@@ -995,7 +995,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "list_mail_folders")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def get_thread(thread_id: str) -> str:
             """Read a whole conversation: every message, oldest first, with bodies.
 
@@ -1091,7 +1091,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "get_thread")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_connected_mailboxes() -> str:
             """Report which mailboxes are connected, and which one mail tools use.
 
@@ -1133,7 +1133,7 @@ class EmailToolsMixin:
             except Exception as exc:
                 return _fail(exc, "list_connected_mailboxes")
 
-        @tool(atomic=True)
+        @tool(atomic=True, registry=registry)
         def list_waiting_on_you(max_inbox: int = 0, min_age_hours: int = 0) -> str:
             """Find inbox threads where the user owes a reply, most overdue first.
 

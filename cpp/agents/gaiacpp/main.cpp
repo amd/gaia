@@ -36,6 +36,8 @@
 #include <gaia/json_utils.h>
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
+#include <gaia/claude_compat.h>
+#include <gaia/local_only.h>
 #include <gaia/console.h>
 #include <gaia/history_summary.h>
 #include <gaia/http_client.h>
@@ -56,11 +58,13 @@
 #include "gaia/shell_audit.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
+#include "context7.h"
 #include "gaia_setup.h"
 #include "learning.h"
 #include "piped_input.h"
 #include "result_schema.h"
 #include "sidecar.h"
+#include "skill_suggester.h"
 #include "stdio_server.h"
 #include "stoppable_stdin.h"
 #include "text_util.h"
@@ -144,6 +148,8 @@ struct Cli {
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
     std::string appendSystemPromptFile;              // --append-system-prompt-file
+    std::string historyFile;                         // --history-file PATH (stdio)
+    std::string sessionKind;                         // --session-kind KIND (stdio)
     std::string resume;                              // --resume ID
     bool resumeGiven = false;                        // --resume was passed, even empty
     bool continueLast = false;                       // --continue
@@ -154,12 +160,20 @@ struct Cli {
     std::string model;
     std::string baseUrl;
     std::string provider;
+    bool useClaude = false;
+    std::string claudeModel;
     std::string apiKeyEnv;
     std::optional<std::string> apiKeyHeader;  // "" resets a settings-file apiKeyHeader to Bearer
     std::string nativeTools;
     std::string featureTier;
     std::string cwd;
     std::string mcpConfig;
+    size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
+    size_t chunkSize = 500;
+    std::optional<size_t> chunkOverlap;
+    size_t maxIndexedFiles = 0;
+    size_t maxTotalChunks = 0;
+    size_t maxChunks = 0;  // No additional ceiling on document retrieval.
     std::string embeddingModel;
     std::string visionModel;
     std::string transcribeModel;
@@ -178,6 +192,7 @@ struct Cli {
     int timeLimit = -1;        // -1 = not given
     bool noFinalCheck = false;
     bool noResendReasoning = false;
+    bool resendAcrossRequests = false;
     int maxHelpers = -1;  // -1 = not given
     std::optional<double> temperature;
     bool skipPermissions = false;
@@ -191,17 +206,40 @@ struct Cli {
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
+    bool noBrowser = false;
+    gaia::WebRequestLimits webLimits;
+    bool noFileTools = false;
+    bool noScratchpad = false;
+    std::string filesystemIndexPath;
+    std::string scratchpadDbPath;
+    bool noStepList = false;
+    bool noImageGeneration = false;
+    bool enableImageEditing = false;
+    bool enable3dTools = false;
+    bool noAudioGeneration = false;
+    bool noMedia = false;
     bool noFullModelServer = false;
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool workspace = false;
+    bool denyGated = false;
+    bool verbose = false;
+    std::vector<std::string> indexPaths;
+    std::vector<std::string> libraryDocuments;
+    std::vector<std::string> watchDirs;
     std::vector<std::string> allowDirs;
     std::vector<std::string> disallowedTools;
     std::vector<std::string> allowedTools;
     std::optional<double> maxTurnSeconds;
     std::optional<long long> maxTurnTokens;
     std::string skillManifest, skillSet;
+    bool showPrompts = false;
+    bool stats = false;
+    bool trace = false;
     bool debug = false;
+    bool apiRequest = false;
+    bool questions = false;
     bool dev = false;
     bool exposeToolRoutes = false;
 };
@@ -232,6 +270,8 @@ void printUsage() {
         "                            Fireworks with the key saved in GAIA)\n"
         "  --base-url URL            OpenAI-compatible endpoint (env GAIA_BASE_URL,\n"
         "                            LEMONADE_BASE_URL; default GAIA's own model server)\n"
+        "  --use-claude              Send chat directly to Anthropic using ANTHROPIC_API_KEY\n"
+        "  --claude-model ID         Claude model for --use-claude (default claude-sonnet-5)\n"
         "  --provider NAME           lemonade (default) or fireworks (key from\n"
         "                            FIREWORKS_API_KEY, else the one saved in GAIA)\n"
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
@@ -261,6 +301,10 @@ void printUsage() {
         "  --no-resend-reasoning     Don't send a reply's reasoning back with it for the rest\n"
         "                            of the turn (sent only when the server returned it; env\n"
         "                            GAIA_RESEND_REASONING=0)\n"
+        "  --resend-reasoning-across-requests\n"
+        "                            With --stdio, also send reasoning on following turns\n"
+        "                            to the same model. Kept in memory until a chat reset or\n"
+        "                            model switch. Requires memory and within-turn reasoning.\n"
         "  --effort LEVEL            Reasoning effort sent with every agent request as\n"
         "                            reasoning_effort: a word the model takes, such as\n"
         "                            low or high; the levels differ by model, and one\n"
@@ -281,6 +325,11 @@ void printUsage() {
         "                            \"appendSystemPrompt\"; -p only)\n"
         "  --append-system-prompt-file FILE\n"
         "                            The same, read from FILE\n"
+        "  --history-file PATH       Keep this --stdio session's conversation in PATH and\n"
+        "                            carry on from what is already there (GAIA_HISTORY_FILE)\n"
+        "  --session-kind KIND       Also keep a listing beside --history-file, so a host can\n"
+        "                            show and reopen the session: chat, or another word a\n"
+        "                            host hides by default (GAIA_SESSION_KIND)\n"
         "  --resume ID               Carry on the saved session ID: its conversation comes\n"
         "                            first. Every -p run saves one; --output-format json\n"
         "                            reports it as session_id\n"
@@ -289,6 +338,7 @@ void printUsage() {
         "                            file, or the schema itself): returned as\n"
         "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
+        "  --verbose                 Include conversation in JSON or stream-json result\n"
         "  --output-format FMT       text (default), json, or stream-json (one JSON\n"
         "                            line per step, then the final record)\n"
         "  --quiet                   With -p: no step trace on stderr, only the answer/record\n"
@@ -306,6 +356,7 @@ void printUsage() {
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
         "                            (env GAIA_MAX_HELPERS)\n"
+        "  --mcp-tool-limit N        Disable MCP servers together if they exceed N tools\n"
         "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json) instead\n"
         "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
@@ -332,6 +383,21 @@ void printUsage() {
         "                            (env GAIA_MEMORY_DISABLED=1)\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
+        "  --no-browser              Omit interactive browser tools. Use --no-web to block web access.\n"
+        "  --browser-timeout SECONDS  Deadline for a direct fetch or download, including redirects (1-30)\n"
+        "  --browser-max-download-size BYTES  Limit a saved download to 1-104857600 bytes\n"
+        "  --browser-rate-limit-ms MS  Minimum interval per host for fetch and download (1-30000, default 1000)\n"
+        "  --no-file-tools           Omit file read, edit, write, search, listing and bookmark tools.\n"
+        "                            Shell, document and data tools still follow workspace permissions.\n"
+        "  --no-scratchpad           Omit the scratchpad table tools\n"
+        "  --filesystem-index-path FILE  Bookmark database for an interactive or --stdio chat\n"
+        "  --scratchpad-db-path FILE     Saved table database for an interactive or --stdio chat\n"
+        "  --no-step-list            Omit the task plan tool in stdio and desktop sessions\n"
+        "  --enable-sd-edit-tools    Allow local image edits and upscaling with installed image models\n"
+        "  --enable-3d-tools         Allow local image-to-GLB with installed TRELLIS and image tools\n"
+        "  --no-image-generation     Disable image generation and its model and history tools\n"
+        "  --no-audio-generation     Disable audio generation while keeping transcription available\n"
+        "  --no-media                Disable image generation, audio generation and transcription\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
         "  --no-full-model-server    Load the chat model with one slot instead of three, which\n"
@@ -345,6 +411,14 @@ void printUsage() {
         "                            server or skill adds later, is withheld; a tool both lists\n"
         "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
         "                            the settings file, it narrows that list\n"
+        "  --chunk-overlap N         Shared tokens between passages (default 20% of chunk size)\n"
+        "  --chunk-size N            Target estimated tokens per document passage (default 500)\n"
+        "  --max-indexed-files N     Retain up to N documents (least recently used evicted first)\n"
+        "  --max-total-chunks N      Retain up to N passages across all indexed documents\n"
+        "  --max-chunks N            Cap returned document passages per query (default automatic)\n"
+        "  --index PATH              Index a document or folder before chatting (repeatable)\n"
+        "  --library-document FILE   List an available file without indexing it (repeatable)\n"
+        "  --watch DIR               Refresh this folder before each turn (repeatable)\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory. A -p run\n"
         "                            is confined only once this names a folder\n"
@@ -358,7 +432,8 @@ void printUsage() {
         "                            GAIA can't check. --mcp denies gated tools without it;\n"
         "                            serve runs them either way. Both need --full-access\n"
         "                            for those commands.\n"
-        "  --accept-edits            With --stdio: file edits inside the working directory\n"
+        "  --deny-gated              With -p: refuse tools that require approval, including edits\n"
+        "  --accept-edits            With --stdio or acp: file edits inside the working directory\n"
         "                            run without asking and every other gated tool still\n"
         "                            asks. With -p: only those edits run and every other\n"
         "                            gated tool is refused\n"
@@ -383,8 +458,14 @@ void printUsage() {
         "  --full-access             With --stdio: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
         "                            shell command GAIA can't check still asks\n"
+        "  --workspace               Allow ordinary edits and supported sandboxed commands in the start folder.\n"
+        "  --api-request             With --stdio, read one structured API request on stdin\n"
+        "  --stdio-questions         Let a live stdio host answer clarification questions\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"
+        "  --show-prompts            Display model messages (can contain private data)\n"
+        "  --stats, --show-stats     Show elapsed time and token counts per model call\n"
+        "  --trace                   Save step timings to GAIA_HOME/traces or use GAIA_STEP_LOG\n"
         "  --debug, -v/--version, -h/--help\n\n"
         "Environment: GAIA_BASE_URL, GAIA_MODEL_ID, GAIA_API_KEY, LEMONADE_BASE_URL,\n"
         "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks),\n"
@@ -548,6 +629,18 @@ Cli parseArgs(int argc, char** argv) {
         if (i + 1 >= argc) usageError(flag + " needs a value");
         return argv[++i];
     };
+    auto databasePath = [](const std::string& raw, const std::string& flag) {
+        const auto file = fs::path(raw);
+        const auto ext = gaia::detail::lowerAscii(file.extension().u8string());
+        const bool network = raw.size() >= 2 && raw.find_first_not_of("/\\") >= 2;
+        if (!file.is_absolute() || network ||
+            file.relative_path().u8string().find_first_of("\r\n:") != std::string::npos ||
+            std::find(file.begin(), file.end(), fs::path("..")) != file.end() ||
+            (ext != ".db" && ext != ".sqlite" && ext != ".sqlite3")) {
+            usageError(flag + " needs an absolute local .db, .sqlite or .sqlite3 file");
+        }
+        return file.lexically_normal().u8string();
+    };
     std::string modeFlag;
     auto setMode = [&](Cli::Mode mode, const std::string& flag) {
         if (cli.mode != Cli::Mode::Interactive && cli.mode != mode) {
@@ -578,13 +671,15 @@ Cli parseArgs(int argc, char** argv) {
         }
         else if (a == "--mcp") setMode(Cli::Mode::Mcp, a);
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
+        else if (a == "--verbose") cli.verbose = true;
+        else if (a == "--deny-gated") cli.denyGated = true;
         else if (a == "--accept-edits") cli.acceptEdits = true;
+        else if (a == "--workspace") cli.workspace = true;
+        else if (a == "--api-request") cli.apiRequest = true;
+        else if (a == "--stdio-questions") cli.questions = true;
         else if (a == "--dev") cli.dev = true;
-        else if (a == "--use-claude" || a == "--claude-model") {
-            usageError(a + " isn't supported: gaiacpp has no Claude provider and runs models through "
-                           "Lemonade only. Drop the flag and pick a model with --model, or use the "
-                           "Python agent (gaia-agent) for Claude.");
-        }
+        else if (a == "--use-claude") cli.useClaude = true;
+        else if (a == "--claude-model") cli.claudeModel = need(i, a);
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
         else if (a == "--append-system-prompt") {
             if (cli.appendSystemPrompt) usageError("--append-system-prompt is given twice; pass it once");
@@ -595,6 +690,8 @@ Cli parseArgs(int argc, char** argv) {
             }
             cli.appendSystemPromptFile = need(i, a);
         }
+        else if (a == "--history-file") cli.historyFile = need(i, a);
+        else if (a == "--session-kind") cli.sessionKind = need(i, a);
         else if (a == "--resume") {
             cli.resume = need(i, a);
             cli.resumeGiven = true;
@@ -615,6 +712,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--temperature") cli.temperature = toTemperature(a, need(i, a));
         else if (a == "--no-final-check") cli.noFinalCheck = true;
         else if (a == "--no-resend-reasoning") cli.noResendReasoning = true;
+        else if (a == "--resend-reasoning-across-requests") cli.resendAcrossRequests = true;
         else if (a == "--time-limit") {
             const std::string v = need(i, a);
             cli.timeLimit = toInt(a, v);
@@ -641,6 +739,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-steps") cli.maxSteps = toStepLimit(a, need(i, a));
         else if (a == "--max-helpers") cli.maxHelpers = toHelperCount(a, need(i, a));
         else if (a == "--cwd") cli.cwd = need(i, a);
+        else if (a == "--mcp-tool-limit") cli.mcpToolLimit = toPositiveInt(a, need(i, a));
         else if (a == "--mcp-config") cli.mcpConfig = need(i, a);
         else if (a == "--embedding-model") cli.embeddingModel = need(i, a);
         else if (a == "--vision-model") cli.visionModel = need(i, a);
@@ -655,6 +754,30 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--learning") cli.learning = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
+        else if (a == "--no-browser") cli.noBrowser = true;
+        else if (a == "--browser-timeout") {
+            const int seconds = toPositiveInt(a, need(i, a));
+            if (seconds > gaia::WebRequestLimits::kMaxTimeoutSec) usageError(a + " cannot exceed 30 seconds");
+            cli.webLimits.timeout = std::chrono::seconds(seconds);
+        } else if (a == "--browser-max-download-size") {
+            const auto bytes = static_cast<size_t>(toPositiveInt(a, need(i, a)));
+            if (bytes > gaia::WebRequestLimits::kMaxDownloadBytes) usageError(a + " cannot exceed 100 MiB");
+            cli.webLimits.maxDownloadBytes = bytes;
+        } else if (a == "--browser-rate-limit-ms") {
+            const int ms = toPositiveInt(a, need(i, a));
+            if (ms > gaia::WebRequestLimits::kMaxIntervalMs) usageError(a + " cannot exceed 30000 milliseconds");
+            cli.webLimits.interval = std::chrono::milliseconds(ms);
+        }
+        else if (a == "--no-file-tools") cli.noFileTools = true;
+        else if (a == "--no-scratchpad") cli.noScratchpad = true;
+        else if (a == "--filesystem-index-path") cli.filesystemIndexPath = databasePath(need(i, a), a);
+        else if (a == "--scratchpad-db-path") cli.scratchpadDbPath = databasePath(need(i, a), a);
+        else if (a == "--no-step-list") cli.noStepList = true;
+        else if (a == "--enable-sd-edit-tools") cli.enableImageEditing = true;
+        else if (a == "--enable-3d-tools") cli.enable3dTools = true;
+        else if (a == "--no-image-generation") cli.noImageGeneration = true;
+        else if (a == "--no-audio-generation") cli.noAudioGeneration = true;
+        else if (a == "--no-media") cli.noMedia = true;
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--no-full-model-server") cli.noFullModelServer = true;
         else if (a == "--screenshots") cli.screenshots = true;
@@ -662,6 +785,18 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
         else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
+        else if (a == "--chunk-overlap") {
+            const int n = toInt(a, need(i, a));
+            if (n < 0) usageError("--chunk-overlap must be nonnegative");
+            cli.chunkOverlap = static_cast<size_t>(n);
+        }
+        else if (a == "--chunk-size") cli.chunkSize = toPositiveInt(a, need(i, a));
+        else if (a == "--max-indexed-files") cli.maxIndexedFiles = toPositiveInt(a, need(i, a));
+        else if (a == "--max-total-chunks") cli.maxTotalChunks = toPositiveInt(a, need(i, a));
+        else if (a == "--max-chunks") cli.maxChunks = toPositiveInt(a, need(i, a));
+        else if (a == "--index") cli.indexPaths.push_back(need(i, a));
+        else if (a == "--library-document") cli.libraryDocuments.push_back(need(i, a));
+        else if (a == "--watch") cli.watchDirs.push_back(need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
@@ -677,6 +812,9 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--server-key-env") cli.serveKeyEnv = need(i, a);
         else if (a == "--allow-origin") cli.allowedOrigins.push_back(need(i, a));
         else if (a == "--expose-tool-routes") cli.exposeToolRoutes = true;
+        else if (a == "--show-prompts") cli.showPrompts = true;
+        else if (a == "--stats" || a == "--show-stats") cli.stats = true;
+        else if (a == "--trace") cli.trace = true;
         else if (a == "--debug") cli.debug = true;
         else usageError("unknown argument '" + a + "'");
     }
@@ -700,15 +838,66 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.resumeGiven && cli.continueLast) {
         usageError("pass --resume ID or --continue, not both");
     }
-    if (cli.mode != Cli::Mode::Print && (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence)) {
-        usageError("--resume, --continue and --no-session-persistence go with -p");
+    if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive &&
+        (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence)) {
+        usageError("--resume, --continue and --no-session-persistence need an interactive run or -p");
+    }
+    if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive && cli.mode != Cli::Mode::Stdio &&
+        (!cli.indexPaths.empty() || !cli.watchDirs.empty() || !cli.libraryDocuments.empty() ||
+         cli.maxIndexedFiles || cli.maxTotalChunks)) {
+        usageError("--index, --watch, --library-document, --max-indexed-files and --max-total-chunks "
+                   "need an interactive run, --stdio or -p");
+    }
+    if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive &&
+        (cli.stats || cli.trace || cli.showPrompts)) {
+        usageError("--stats, --trace and --show-prompts need an interactive run or -p");
     }
     if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
+    if (!cli.filesystemIndexPath.empty() || !cli.scratchpadDbPath.empty()) {
+        if (cli.apiRequest || (cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Interactive))
+            usageError("--filesystem-index-path and --scratchpad-db-path need an interactive run or --stdio");
+        const auto home = fs::u8path(gaia::gaiaHome());
+        auto storeKey = [&](const std::string& choice, const char* fallback) {
+            auto key = (choice.empty() ? home / fallback : fs::u8path(choice)).lexically_normal().generic_u8string();
+#ifdef _WIN32
+            key = gaia::detail::lowerAscii(std::move(key));
+#endif
+            return key;
+        };
+        if (storeKey(cli.filesystemIndexPath, "file_index.db") == storeKey(cli.scratchpadDbPath, "scratchpad.db"))
+            usageError("--filesystem-index-path and --scratchpad-db-path must be different files");
+    }
+    if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
+        usageError("--history-file and --session-kind go with --stdio");
+    }
+    if (cli.mode == Cli::Mode::Stdio) {
+        // The terminal app may set these for every launch instead of passing the flags.
+        if (cli.historyFile.empty()) cli.historyFile = gaia::getEnvVar("GAIA_HISTORY_FILE");
+        if (cli.sessionKind.empty()) cli.sessionKind = gaia::getEnvVar("GAIA_SESSION_KIND");
+        if (!cli.sessionKind.empty() && cli.historyFile.empty()) {
+            usageError("--session-kind needs --history-file: the listing is kept beside the session's transcript");
+        }
+    }
     for (const char c : cli.resume) {
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
             usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
                        cli.resume + "'");
         }
+    }
+    if (!cli.claudeModel.empty() && !cli.useClaude) usageError("--claude-model requires --use-claude");
+    if (cli.useClaude) {
+        if (cli.mode == Cli::Mode::Mcp || cli.mode == Cli::Mode::Serve)
+            usageError("--use-claude requires interactive chat, --stdio or -p");
+        if (!cli.baseUrl.empty() || !cli.provider.empty() || cli.apiKeyHeader || !cli.apiKeyEnv.empty())
+            usageError("--use-claude fixes the server and key. Drop --base-url, --provider and API key overrides.");
+        if (cli.claudeModel.empty()) cli.claudeModel = gaia::kDefaultClaudeModel;
+        if (!gaia::isClaudeModelId(cli.claudeModel))
+            usageError("--claude-model needs a Claude model id such as claude-sonnet-5");
+        if (cli.temperature || !cli.effort.empty() || cli.reasoningBudget >= 0)
+            usageError("--use-claude does not support sampling or reasoning overrides");
+        if (!cli.imageModel.empty() || !cli.transcribeModel.empty() || !cli.embeddingModel.empty())
+            usageError("--use-claude cannot run Lemonade media or embedding models");
+        cli.noMedia = true;
     }
     if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
         usageError("--api-key-header must be an HTTP header name such as api-key");
@@ -716,13 +905,28 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.outputFormat != "text" && cli.outputFormat != "json" && cli.outputFormat != "stream-json") {
         usageError("--output-format must be text, json or stream-json");
     }
+    if (cli.verbose && (cli.mode != Cli::Mode::Print || cli.outputFormat == "text")) {
+        usageError("--verbose requires -p --output-format json or stream-json");
+    }
+    if (cli.denyGated && cli.mode != Cli::Mode::Print) usageError("--deny-gated goes with -p");
     if (cli.quiet && cli.mode != Cli::Mode::Print) {
         usageError("--quiet goes with -p");
     }
     if (cli.acceptEdits && !cli.appChild() && cli.mode != Cli::Mode::Print) {
         usageError("--accept-edits goes with --stdio, acp or -p");
     }
+    if (cli.workspace && cli.mode != Cli::Mode::Stdio) usageError("--workspace goes with --stdio");
+    if (cli.apiRequest && (cli.mode != Cli::Mode::Stdio || !cli.historyFile.empty() ||
+                           cli.fullAccess || cli.acceptEdits || cli.workspace || cli.skipPermissions)) {
+        usageError("--api-request needs --stdio without a history file or permission overrides");
+    }
+    if (cli.resendAcrossRequests && (cli.mode != Cli::Mode::Stdio || cli.apiRequest))
+        usageError("--resend-reasoning-across-requests needs a single --stdio conversation");
+    if (cli.questions && (cli.mode != Cli::Mode::Stdio || cli.apiRequest))
+        usageError("--stdio-questions needs an interactive --stdio host");
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
+    if (cli.chunkOverlap && *cli.chunkOverlap >= cli.chunkSize)
+        usageError("--chunk-overlap must be smaller than --chunk-size");
     return cli;
 }
 
@@ -1042,7 +1246,7 @@ Settings buildSettings(const Cli& cli) {
     // Unattended, each step sees the reasoning that led to the last ones (a step that
     // couldn't see why it had chosen something chose again). A file, the environment or the flag
     // still sets it.
-    if (cli.mode == Cli::Mode::Print) merged["resendReasoning"] = true;
+    if (cli.mode == Cli::Mode::Print || cli.resendAcrossRequests) merged["resendReasoning"] = true;
     std::string mcpConfig;
     std::string provider;  // "" when nothing names one
     std::string settingsFrom = "The settings";
@@ -1152,10 +1356,28 @@ Settings buildSettings(const Cli& cli) {
     if (!cli.transcribeModel.empty()) merged["transcribeModel"] = cli.transcribeModel;
     if (!cli.imageModel.empty()) merged["imageModel"] = cli.imageModel;
 
+    if (cli.useClaude) {
+        if (gaia::localOnly()) throw std::runtime_error("--use-claude is unavailable in local-only mode");
+        // Select endpoint, credential and model together, after settings and
+        // environment resolution. Never reuse a local server's key or URL.
+        provider = "claude";
+        server = {gaia::ServerSource::Provider, "--use-claude"};
+        merged["baseUrl"] = gaia::kClaudeEndpoint;
+        merged["modelId"] = cli.claudeModel;
+        merged.erase("apiKey");
+        merged["apiKeyEnv"] = "ANTHROPIC_API_KEY";
+        merged["apiKeyHeader"] = "";
+        merged["nativeToolCalls"] = cli.nativeTools.empty() ? "always" : cli.nativeTools;
+        merged.erase("embeddingModel");
+        merged.erase("audioBaseUrl");
+        if (cli.ctxSize <= 0) merged["contextSize"] = 200000;
+        if (cli.maxTokens <= 0) merged["maxTokens"] = 8192;
+    }
+
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
-    const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
+    const bool windowGiven = cli.useClaude || fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
     const bool appChild = cli.appChild();
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
@@ -1268,6 +1490,7 @@ Settings buildSettings(const Cli& cli) {
         s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
     }
     s.cfg.debug = cli.debug;
+    if (cli.showPrompts) s.cfg.showPrompts = true;
     // GAIA never reloads a model on the user's own server; the window it is loaded with is the budget.
     if (reachesModel) {
         try {
@@ -1459,9 +1682,10 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
 }
 
 // An explicit MCP config replaces the servers the user set up in GAIA, as an explicit file does for the Python agent.
-void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
+void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings, bool noWeb) {
     if (!settings.mcpConfig.empty()) {
         connectMcp(agent, settings.mcpConfig);
+        if (!noWeb) gaia::context7::registerSearch(agent.toolRegistry(), agent.fastMode());
         return;
     }
     agent.connectUserMcpServers();
@@ -1492,10 +1716,26 @@ std::string readAll(std::istream& in) {
 // The working directory first (relative paths resolve there), then --allow-dir.
 gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
     gaia::GaiaAgent::Options o;
+    o.mcpToolLimit = cli.mcpToolLimit;
+    o.chunkSize = cli.chunkSize;
+    o.chunkOverlap = cli.chunkOverlap;
+    o.maxIndexedFiles = cli.maxIndexedFiles;
+    o.maxTotalChunks = cli.maxTotalChunks;
+    o.maxChunks = cli.maxChunks;
     o.embeddingModel = settings.embeddingModel;
-    o.transcribeModel = settings.transcribeModel;
+    o.browser = !cli.noBrowser && !cli.noWeb;
+    o.webLimits = cli.webLimits;
+    o.fileTools = !cli.noFileTools;
+    o.scratchpad = !cli.noScratchpad;
+    o.filesystemIndexPath = cli.filesystemIndexPath;
+    o.scratchpadDbPath = cli.scratchpadDbPath;
+    o.imageTools = !cli.noMedia && !cli.noImageGeneration;
+    o.enable3dTools = o.imageTools && cli.enable3dTools;
+    o.enableImageEditing = o.imageTools && cli.enableImageEditing;
+    o.audioGeneration = !cli.noMedia && !cli.noAudioGeneration;
+    if (!cli.noMedia) o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
-    o.imageModel = settings.imageModel;
+    if (o.imageTools) o.imageModel = settings.imageModel;
     o.visionModel = cli.visionModel;
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
@@ -1507,6 +1747,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.vision = !cli.noVision;
     o.visionOff = cli.noVision;
     o.screenshots = cli.screenshots;
+    o.desktop = !cli.apiRequest && (cli.mode == Cli::Mode::Stdio || cli.mode == Cli::Mode::Interactive);
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;
     std::error_code ec;
@@ -1540,6 +1781,7 @@ std::atomic<int> g_signals{0};
 
 // The server answers and the model is on disk, before a person waits on a load.
 void checkModelOnDisk(const Cli& cli, const Settings& settings) {
+    if (cli.useClaude) return;  // Direct chat has no local model to provision.
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
     client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     client.setAbortCheck([] { return g_signals.load() > 0; });  // the first Ctrl+C ends a download
@@ -1578,7 +1820,7 @@ extern "C" void onSignal(int) {
 extern "C" void onStopGraceOver(int) { std::_Exit(143); }
 #endif
 
-void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log);
+void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false);
 
 // Tools only: the calling program brings its own model, so none is contacted.
 int runMcp(const Cli& cli) {
@@ -1593,7 +1835,6 @@ int runMcp(const Cli& cli) {
     // Many MCP clients give up on a call after 60 seconds.
     options.searchPatience = std::chrono::seconds(45);
     options.searchPatiencePerCall = true;
-    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     agent.setToolConfirmCallback([skip = cli.skipPermissions](const std::string& tool, const gaia::json&) {
@@ -1609,7 +1850,7 @@ int runMcp(const Cli& cli) {
     if (cli.preApproveTools && !cli.skipPermissions) agent.setPreApproval([] { return true; });
     if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
     applyLaunchConfig(agent, cli, settings);
-    writeStepLog(agent, stepLog);
+    writeStepLog(agent, cli);
     gaia::StoppableStdin input(stopAsked, std::chrono::seconds(kStopGraceSeconds));
     std::istream in(&input);
     gaia::McpStdioServer server(agent, "gaiacpp", GAIACPP_VERSION, in, transport);
@@ -1640,24 +1881,91 @@ bool stdoutHasReader() {
 #endif
 }
 
-// GAIA_STEP_LOG: one flushed line per model or tool call, so a turn that is killed still leaves a
-// record. Opened before the first turn, so a bad path fails at launch. `log` must outlive the agent's runs.
-void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
-    const std::string& path = startupEnv()[gaia::Setting::StepLog];
-    if (path.empty()) return;
-    log.open(fs::u8path(path), std::ios::app);
-    if (!log) {
-        throw std::runtime_error("Cannot write the step log at " + path +
-                                 ". Point GAIA_STEP_LOG at a writable file, or unset it.");
+// A new -p session id. The random tail keeps two runs started in the same second apart.
+std::string newPrintSessionId() {
+    std::random_device rd;
+    char tail[9];
+    std::snprintf(tail, sizeof tail, "%08x", static_cast<unsigned>(rd()));
+    return gaia::SessionStore::generateId() + "-" + tail;
+}
+
+// Keep explicit GAIA_STEP_LOG records intact. An automatically named trace
+// includes timings and counts only: tool arguments and errors can contain user data.
+void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui) {
+    std::string path = startupEnv()[gaia::Setting::StepLog];
+    // Capture stdout before print mode redirects progress to stderr.
+    std::streambuf* wire = cli.outputFormat == "stream-json" ? std::cout.rdbuf() : nullptr;
+    if (path.empty() && !cli.trace && !cli.stats && !wire) return;
+    const bool automatic = cli.trace && path.empty();
+    if (automatic) {
+        const auto home = gaia::gaiaHome();
+        if (home.empty()) throw std::runtime_error("--trace needs a home folder or GAIA_STEP_LOG");
+        const auto dir = fs::u8path(home) / "traces";
+        gaia::makePrivateDir(dir.u8string());
+        path = (dir / (newPrintSessionId() + "-gaiacpp.jsonl")).u8string();
+        gaia::makePrivateFile(path);
     }
-    agent.setStepLogger([&log](const gaia::json& step) {
-        gaia::json line = step;
+    // Helpers may finish concurrently and outlive the main turn.
+    struct Writer {
+        std::mutex mutex;
+        std::ofstream log;
+    };
+    auto writer = std::make_shared<Writer>();
+    if (!path.empty()) {
+        writer->log.open(fs::u8path(path), std::ios::app);
+        if (!writer->log) {
+            throw std::runtime_error("Cannot write the step log at " + path +
+                                     ". Point GAIA_STEP_LOG at a writable file, or unset it.");
+        }
+        if (cli.trace) std::cerr << "gaiacpp trace: " << path << '\n';
+    }
+    agent.setStepLogger([writer, automatic, stats = cli.stats, tui, &agent, wire](const gaia::json& step) {
+        std::lock_guard<std::mutex> lock(writer->mutex);
+        if (stats && step.value("kind", "") == "llm") {
+            std::ostringstream line;
+            line << "[stats] " << step.value("wall_s", 0.0) << "s, "
+                 << step.value("input_tokens", 0) << " input tokens, "
+                 << step.value("output_tokens", 0) << " output tokens";
+            if (tui) agent.console().printInfo(line.str());
+            else std::cerr << line.str() << '\n';
+        }
+        if (wire) {
+            gaia::json event = step;
+            event["schema"] = "gaiacpp.step/1";
+            std::ostream out(wire);
+            out << event.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        }
+        if (!writer->log.is_open()) return;
+        gaia::json line;
+        if (automatic) {
+            for (const auto* key : {"kind", "step", "name", "ok", "wall_s", "ttft_s", "input_tokens",
+                                    "output_tokens", "cached_tokens", "llm_retries", "rate_limited",
+                                    "native_tool_calls", "reply_chars", "result_chars"}) {
+                if (step.contains(key)) line[key] = step[key];
+            }
+        } else {
+            line = step;
+        }
         line["schema"] = "gaiacpp.step/1";
-        log << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        writer->log << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        if (!writer->log) {
+            writer->log.close();
+            std::cerr << "gaiacpp: step log write failed. Check available disk space.\n";
+        }
     });
 }
 
-// The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
+void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
+    if (!cli.libraryDocuments.empty()) {
+        std::vector<std::string> paths;
+        for (const auto& path : cli.libraryDocuments) paths.push_back(fs::path(path).u8string());
+        agent.setDocumentLibrary(paths);
+    }
+    for (const auto& path : cli.indexPaths) agent.indexForUser(fs::path(path).u8string(), false);
+    for (const auto& path : cli.watchDirs) agent.indexForUser(fs::path(path).u8string(), true);
+}
+
+// Queries and controls on stdin, events on stdout.
 int runStdio(const Cli& cli) {
 #ifdef _WIN32
     // A text-mode stdin ends at a 0x1A byte, which a line may carry. Each line's CR is still trimmed.
@@ -1667,8 +1975,18 @@ int runStdio(const Cli& cli) {
     std::ostream wire(std::cout.rdbuf());
     std::cout.rdbuf(std::cerr.rdbuf());
     try {
+        const std::string surface = gaia::StdioServer::surfaceFromEnv();
         const Settings settings = buildSettings(cli);
         gaia::AgentConfig cfg = settings.cfg;
+        if (cli.resendAcrossRequests) {
+            if (cli.noMemory || surface == "messaging")
+                usageError("--resend-reasoning-across-requests is unavailable for private or messaging sessions");
+            if (gaia::fastModeEnabled())
+                usageError("--resend-reasoning-across-requests requires a full session. Set GAIA_FAST=0.");
+            if (!cfg.resendReasoning)
+                usageError("--resend-reasoning-across-requests requires within-turn reasoning (GAIA_RESEND_REASONING=1)");
+            cfg.resendReasoningAcrossRequests = true;
+        }
         cfg.silentMode = true;
         cfg.debug = cli.debug || cli.dev;
         const gaia::NativeToolCalls launchMode = cfg.nativeToolCalls;
@@ -1676,19 +1994,27 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent::Options options = agentOptions(cli, settings);
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
-        options.stepList = true;
-        std::ofstream stepLog;  // before the agent: a helper still ending may write to it
+        if (surface == "messaging") options.desktop = false;
+        options.stepList = !cli.noStepList;
         gaia::GaiaAgent agent(cfg, options);
-        agent.setAppSurface("tui");  // --stdio is the terminal app's child
+        agent.setAppSurface(surface);
         pinConfig(agent, cfg);
-        connectMcpServers(agent, settings);
+        connectMcpServers(agent, settings, cli.noWeb);
         applyLaunchConfig(agent, cli, settings);
-        writeStepLog(agent, stepLog);
+        indexNamedDocuments(agent, cli);
+        writeStepLog(agent, cli);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
+        if (cli.workspace && (cli.fullAccess || cli.skipPermissions))
+            usageError("--workspace conflicts with full access or automatic approval of all tools");
+        so.workspace = cli.workspace;
         so.acceptEdits = cli.acceptEdits;
         so.preApproveTools = cli.preApproveTools;
+        so.apiRequest = cli.apiRequest;
+        if (cli.questions && surface == "messaging")
+            usageError("--stdio-questions is unavailable for messaging");
+        so.questions = cli.questions;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;
         // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.
@@ -1699,6 +2025,8 @@ int runStdio(const Cli& cli) {
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
+        so.historyFile = cli.historyFile;
+        so.sessionKind = cli.sessionKind;
         gaia::StdioServer server(agent, std::cin, wire, so);
         g_agent = &agent;
         const int code = server.run();
@@ -1753,7 +2081,7 @@ int runAcp(const Cli& cli) {
         options.fullAccess = false;
         auto agent = std::make_unique<gaia::GaiaAgent>(cfg, options);
         pinConfig(*agent, cfg);
-        connectMcpServers(*agent, settings);
+        connectMcpServers(*agent, settings, cli.noWeb);
         // The servers the client handed this session, such as the chat's own tools.
         for (auto server = request.mcpServers.begin(); server != request.mcpServers.end(); ++server) {
             std::string why;
@@ -1767,6 +2095,7 @@ int runAcp(const Cli& cli) {
             }
         }
         applyLaunchConfig(*agent, cli, settings);
+        writeStepLog(*agent, cli);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -1804,14 +2133,6 @@ int runAcp(const Cli& cli) {
     return code;
 }
 
-// A new -p session id. The random tail keeps two runs started in the same second apart.
-std::string newPrintSessionId() {
-    std::random_device rd;
-    char tail[9];
-    std::snprintf(tail, sizeof tail, "%08x", static_cast<unsigned>(rd()));
-    return gaia::SessionStore::generateId() + "-" + tail;
-}
-
 struct PrintSession {
     std::string id;
     std::vector<gaia::Message> history;  // empty for a new session
@@ -1842,15 +2163,18 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
                                      ". Pass a session_id an earlier --output-format json run reported, or "
                                      "drop --resume to start a new session.");
         }
-        return {cli.resume, store.load(cli.resume)};
+        PrintSession resumed;
+        resumed.history = store.loadForResume(cli.resume, resumed.id);
+        if (resumed.id != cli.resume && !cli.quiet && (cli.mode == Cli::Mode::Print || cli.noSessionPersistence)) {
+            std::cerr << "Imported legacy chat text. The original is unchanged. Reattach documents as needed.\n";
+        }
+        return resumed;
     }
     if (!cli.continueLast) return {newPrintSessionId(), {}};
-    // The newest file that is this folder's, or that can't be read and so might be.
+    // The time saved in the session decides, which list() sorts by: file times can be whole seconds, and
+    // copying or syncing the folder changes them. Only a file that can't be read has nothing else to go by.
     const std::vector<gaia::SessionInfo> saved = store.list();
-    const gaia::SessionInfo* latest = nullptr;
-    fs::file_time_type latestTime{};
-    for (const auto& info : saved) {
-        if (info.problem.empty() && !sameFolder(info.workingDirectory, folder)) continue;
+    const auto writtenAt = [](const gaia::SessionInfo& info) {
         std::error_code ec;
         const auto written = fs::last_write_time(fs::u8path(info.file), ec);
         if (ec) {
@@ -1858,9 +2182,14 @@ PrintSession openPrintSession(const Cli& cli, const gaia::SessionStore& store, c
                                      "), so --continue can't tell which session is the latest. Pass --resume ID "
                                      "instead.");
         }
-        if (!latest || written > latestTime) {
+        return written;
+    };
+    const gaia::SessionInfo* latest = nullptr;
+    for (const auto& info : saved) {
+        // Unreadable files come last, and one of them might be this folder's newest.
+        if (info.problem.empty() ? !latest && sameFolder(info.workingDirectory, folder)
+                                 : !latest || writtenAt(info) >= writtenAt(*latest)) {
             latest = &info;
-            latestTime = written;
         }
     }
     if (!latest) {
@@ -1983,11 +2312,12 @@ std::vector<std::string> schemaProblems(const std::string& answer, const gaia::j
 }
 
 // Worded as the Python agent's -p words it, so a script reads one message from either.
-std::string unattendedRefusal(const std::string& tool) {
+std::string unattendedRefusal(const std::string& tool, bool denyGated) {
     const std::string remedy =
         tool == "allow_path_access"
             ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
               "turns the shell guardrails off)."
+            : denyGated ? "Re-run with --dangerously-skip-permissions only if you trust the task."
             : "Re-run without --accept-edits to let this run use gated tools "
               "without asking, or with --full-access to also turn the shell guardrails off.";
     return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
@@ -2104,8 +2434,11 @@ int runPrint(const Cli& cli) {
     // streams goes to stderr with the rest of the run's progress.
     cfg.streaming = true;
     cfg.headless = true;  // nobody to send it again: cut-offs asked again up to ten times, dropped streams retried
-    // Whoever starts a -p run has said yes to its tools; --accept-edits narrows that to edits.
-    const bool approved = cli.skipPermissions || !cli.acceptEdits;
+    // Check after settings have been applied so even a saved yolo cannot override --deny-gated.
+    if (cli.denyGated && (cli.skipPermissions || cli.fullAccess || cli.acceptEdits)) {
+        usageError("--deny-gated conflicts with automatic approvals or full access");
+    }
+    const bool approved = !cli.denyGated && (cli.skipPermissions || !cli.acceptEdits);
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.operatorApproved = approved;
     // Nothing narrowed the folders (--allow-dir, GAIA_ALLOWED_PATHS), so the run has full access.
@@ -2118,24 +2451,30 @@ int runPrint(const Cli& cli) {
     agent.setOutputHandler(std::make_unique<HeadlessConsole>());
     // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
     std::string refusedTool;
-    agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, folder,
+    // Capture the real directory once, just as stdio does. A Windows short
+    // name is not the canonical grant, and resolving it again at approval
+    // time could follow a replaced directory to a different target.
+    const auto editRoot = cli.acceptEdits ? gaia::workspaceGrantRoot(folder) : std::string();
+    agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, editRoot,
                                   &refusedTool](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
-        if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
+        if (!editRoot.empty() && gaia::acceptsEdit(tool, args, {editRoot})) return gaia::ToolConfirmResult::ALLOW_ONCE;
         std::cerr << "[gaiacpp] denied " << tool
-                  << " (headless run started with --accept-edits)\n";
+                  << " (headless run started with " << (acceptEdits ? "--accept-edits" : "--deny-gated") << ")\n";
         if (refusedTool.empty()) refusedTool = tool;
         return gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });
-    agent.setUnattendedRemedy("Run gaiacpp again without --accept-edits to allow it.");
-    if (cli.preApproveTools && !approved) agent.setPreApproval([] { return true; });
+    agent.setUnattendedRemedy(cli.denyGated ? "This run denies gated tools (--deny-gated)."
+                                           : "Run gaiacpp again without --accept-edits to allow it.");
+    if (cli.preApproveTools && !approved && !cli.denyGated) agent.setPreApproval([] { return true; });
     {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
-        try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
+        try { connectMcpServers(agent, settings, cli.noWeb); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
@@ -2146,24 +2485,7 @@ int runPrint(const Cli& cli) {
                                      ". Point GAIA_TURN_LOG at a writable file, or unset it.");
         }
     }
-    std::ofstream stepLog;
-    writeStepLog(agent, stepLog);
-    // stream-json: the step lines go to stdout, one per step as it happens, then
-    // the final record. Set before the trace redirect below, so the logger would
-    // write through std::cout, which the redirect puts on stderr: keep a handle
-    // on the real stdout buffer and write there. The GAIA_STEP_LOG file, when
-    // one is set, gets the same lines: one slot, two sinks, composed here.
-    std::streambuf* wireBuf = std::cout.rdbuf();
-    if (streamJson) {
-        agent.setStepLogger([wireBuf, &stepLog](const gaia::json& step) {
-            gaia::json line = step;
-            line["schema"] = "gaiacpp.step/1";
-            const std::string text = line.dump(-1, ' ', false, gaia::json::error_handler_t::replace);
-            std::ostream wire(wireBuf);
-            wire << text << std::endl;
-            if (stepLog.is_open()) stepLog << text << std::endl;
-        });
-    }
+    writeStepLog(agent, cli);
 
     // Last, so start-up uses up the wait for a pipe that stays silent.
     if (pipedInput) agent.setTurnMaterial(readPipedInput(*pipedInput));
@@ -2209,7 +2531,7 @@ int runPrint(const Cli& cli) {
         }
     }
 
-    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool);
+    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool, cli.denyGated);
     // A finished answer must meet --json-schema: one repair request, then a failed run, never free text instead.
     std::optional<gaia::json> structured;
     std::vector<std::string> schemaErrors;
@@ -2277,6 +2599,7 @@ int runPrint(const Cli& cli) {
     if (!cli.noSessionPersistence) {
         if (sessionSaveError.empty()) {
             out["session_id"] = session.id;
+            if (cli.resumeGiven && session.id != cli.resume) out["resumed_from"] = cli.resume;
         } else {
             out["session_saved"] = false;
             out["session_error"] = sessionSaveError;
@@ -2295,6 +2618,11 @@ int runPrint(const Cli& cli) {
         line["llm_calls"] = result["telemetry"]["llm_calls"];
         line["tool_calls"] = result["telemetry"]["tool_calls"];
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    }
+    // History may contain sensitive tool inputs and outputs. Keep it out of telemetry.
+    if (cli.verbose) {
+        out["conversation"] = gaia::json::array();
+        for (const auto& message : agent.history()) out["conversation"].push_back(message.toJson());
     }
     if (!refusal.empty()) {
         // Quiet drops the trace, never the failure: a script must still get the reason.
@@ -2339,10 +2667,9 @@ int runServe(const Cli& cli) {
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
-    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
     pinConfig(agent, cfg);
-    writeStepLog(agent, stepLog);
+    writeStepLog(agent, cli);
     agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
     // No person at the keyboard: the client that started the server owns safety.
     agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
@@ -2401,10 +2728,8 @@ int runInteractive(const Cli& cli) {
     checkModelOnDisk(cli, settings);
     gaia::GaiaAgent::Options options = cli.skipPermissions ? unattended(agentOptions(cli, settings)) : agentOptions(cli, settings);
     options.operatorApproved = cli.skipPermissions;
-    std::ofstream stepLog;  // before the agent, which writes to it
     gaia::GaiaAgent agent(settings.cfg, options);
     pinConfig(agent, settings.cfg);
-    writeStepLog(agent, stepLog);
     if (cli.skipPermissions) {
         agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
             return gaia::ToolConfirmResult::ALLOW_ONCE;
@@ -2412,10 +2737,27 @@ int runInteractive(const Cli& cli) {
     } else if (cli.preApproveTools) {
         agent.setPreApproval([] { return true; });
     }
-    connectMcpServers(agent, settings);
+    connectMcpServers(agent, settings, cli.noWeb);
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
     gaia::ReplRunner repl(agent);
-    repl.setSessionStore(std::make_shared<gaia::SessionStore>());
+    writeStepLog(agent, cli, repl.willUseTui());
+    repl.addCommand("/clear", "Clear conversation history and temporary tables",
+                    [&agent](const std::string&, gaia::Agent&) {
+                        agent.clearSessionHistory();
+                        std::cout << "Conversation history cleared.\n";
+                    });
+    if (!cli.noSessionPersistence || cli.resumeGiven || cli.continueLast) {
+        auto store = std::make_shared<gaia::SessionStore>();
+        if (cli.resumeGiven || cli.continueLast) {
+            auto session = openPrintSession(cli, *store, gaia::workingFolderUtf8());
+            if (cli.noSessionPersistence) agent.setHistory(std::move(session.history));
+            // The REPL loads the original before choosing its next save ID.
+            // A freshly imported legacy chat has not been saved under that ID yet.
+            else repl.setResumeId(cli.resumeGiven ? cli.resume : session.id);
+        }
+        if (!cli.noSessionPersistence) repl.setSessionStore(store);
+    }
     repl.addCommand("/model", "Show or change the active model", [&](const std::string& args, gaia::Agent& a) {
         const std::string model = gaia::detail::trim(args);
         if (model.empty()) return repl.emit("Current model: " + a.config().modelId);
@@ -2611,6 +2953,10 @@ int main(int argc, char** argv) {
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!startupEnv()[gaia::Setting::SidecarTokenFile].empty() || !gaia::setting(gaia::Setting::SidecarToken).empty())) {
+            if (cli.useClaude) usageError("--use-claude is not a daemon setting");
+            if (cli.stats || cli.trace || cli.showPrompts || cli.maxIndexedFiles || cli.maxTotalChunks) {
+                usageError("Terminal diagnostics and document capacity limits do not apply to the daemon.");
+            }
             if (!cli.disallowedTools.empty()) {
                 usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
                            "in its settings file, or send disallowed_tools with each /query instead");
@@ -2679,8 +3025,27 @@ int main(int argc, char** argv) {
             if (const std::string idle = gaia::detail::trim(startupEnv()[gaia::Setting::McpIdleSeconds]); !idle.empty()) {
                 so.mcpIdleSeconds = toPositiveInt("GAIA_MCP_IDLE_SECONDS", idle);
             }
+            so.mcpToolLimit = cli.mcpToolLimit;
+            so.chunkSize = cli.chunkSize;
+            so.chunkOverlap = cli.chunkOverlap;
+            so.maxChunks = cli.maxChunks;
             so.noDocuments = cli.noDocuments;
+            if (!cli.noDocuments) so.embeddingModel = cli.embeddingModel;
             so.noVision = cli.noVision;
+            so.noBrowser = cli.noBrowser;
+            so.webLimits = cli.webLimits;
+            so.noFileTools = cli.noFileTools;
+            so.noScratchpad = cli.noScratchpad;
+            so.noStepList = cli.noStepList;
+            so.noImageGeneration = cli.noImageGeneration;
+            so.enable3dTools = cli.enable3dTools;
+            so.enableImageEditing = cli.enableImageEditing;
+            so.noAudioGeneration = cli.noAudioGeneration;
+            so.noMedia = cli.noMedia;
+            if (!cli.noMedia) {
+                so.transcribeModel = cli.transcribeModel;
+                so.imageModel = cli.imageModel;
+            }
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
             applyRole(so, cli);
             if (const std::string& ms = startupEnv()[gaia::Setting::ConfirmTimeoutMs]; !ms.empty()) {

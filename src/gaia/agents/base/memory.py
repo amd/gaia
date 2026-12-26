@@ -59,6 +59,7 @@ from typing import (
     ClassVar,
     Deque,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -84,9 +85,11 @@ from gaia.agents.base.memory_privacy import (  # noqa: F401  # pylint: disable=u
 from gaia.agents.base.memory_store import (
     CONSOLIDATION_MIN_TURNS,
     EXTRACTABLE_CATEGORIES,
+    INTERCHANGEABLE_CATEGORIES,
     LESSON_SOURCE,
     MAX_CONTENT_LENGTH,
     MAX_EXTRACTION_TURN_LENGTH,
+    RECONCILE_LABELS,
     TURN_COVERED,
     VALID_CATEGORIES,
     MemoryContentError,
@@ -1657,8 +1660,86 @@ RECONCILIATION_SYSTEM_PROMPT = (
 #: Most recently updated memories a reconciliation run compares.
 RECONCILE_CANDIDATE_LIMIT = 200
 
-#: Nearest neighbours searched per memory when looking for similar pairs.
+#: Keep the usual five neighbours for general similarity. A changed value
+#: can drop well below them, even for otherwise identical facts.
 RECONCILE_NEIGHBORS = 5
+RECONCILE_UPDATE_THRESHOLD = 0.70
+RECONCILE_CONTENT_LIMIT = 500
+RECONCILE_REVISION_LIMIT = 20
+RECONCILE_TOPIC_LIMIT = 8
+_RECONCILE_LABEL = re.compile(rf"^\s*(?:{'|'.join(RECONCILE_LABELS)})\s*:\s*", re.I)
+_RECONCILE_VALUE = re.compile(
+    r"(?<!\S)(\d{1,2}:\d{2}\s*[ap]\.?m|[+-]?\w+(?:[.:\-/]\w+)*[+#]*)[.!?]*\s*$",
+    re.I,
+)
+
+
+def _reconcile_value(item: Dict) -> Optional[Tuple[tuple, str]]:
+    """Split a scoped fact at its final value, keeping times and IDs intact."""
+    if (
+        item.get("category") not in INTERCHANGEABLE_CATEGORIES
+        or item.get("sensitive")
+        or len(item["content"]) > RECONCILE_CONTENT_LIMIT
+    ):
+        return None
+    text = _RECONCILE_LABEL.sub("", item["content"])
+    value = _RECONCILE_VALUE.search(text)
+    if not value:
+        return None
+    words = tuple(w for w in fact_words(text[: value.start()]) if w != "now")
+    if not content_stems(" ".join(words)):
+        return None
+    return (item.get("context"), item.get("entity"), words), value[1].casefold()
+
+
+def _older_revisions(store: Any) -> Iterator[Dict]:
+    """A labelled correction and its original may both predate the recent window."""
+    searched = set()
+    for revision in store.get_reconciliation_matches(limit=RECONCILE_REVISION_LIMIT):
+        if not _RECONCILE_LABEL.match(revision["content"]):
+            continue
+        change = _reconcile_value(revision)
+        if not change or change[0] in searched:
+            continue
+        topic, value = change
+        searched.add(topic)
+        for row in store.get_reconciliation_matches(
+            topic[2], limit=RECONCILE_TOPIC_LIMIT
+        ):
+            match = _reconcile_value(row)
+            if match and match[0] == topic and match[1] != value:
+                yield revision
+                yield row
+
+
+def _reconcile_candidates(
+    items: List[Dict], mat: np.ndarray, recent: int
+) -> Iterator[Tuple[int, int, Optional[tuple], float]]:
+    """Yield possible value changes first, then ordinary nearest neighbours."""
+    topics: Dict[tuple, List[Tuple[int, str]]] = {}
+    for i, item in enumerate(items):
+        change = _reconcile_value(item)
+        if not change:
+            continue
+        topic, value = change
+        previous = topics.setdefault(topic, [])
+        for j, old_value in previous:
+            if old_value != value:
+                sim = float(mat[i] @ mat[j])
+                if sim >= RECONCILE_UPDATE_THRESHOLD:
+                    yield j, i, topic, sim
+        previous.append((i, value))
+
+    # Historical matches may only participate in a scoped value change.
+    if recent < 2:
+        return
+    index = FlatIndex(mat.shape[1], METRIC_INNER_PRODUCT)
+    index.add(mat[:recent])
+    scores, indices = index.search(mat[:recent], min(RECONCILE_NEIGHBORS, recent))
+    for i, neighbors in enumerate(indices):
+        for score, j in zip(scores[i], neighbors):
+            if j not in (i, -1) and score >= RECONCILE_SIMILARITY_THRESHOLD:
+                yield i, int(j), None, float(score)
 
 
 def reconciliation_max_tokens(model_id: Optional[str]) -> int:
@@ -1731,8 +1812,8 @@ def reconcile_memories(
 ) -> Dict[str, int]:
     """Classify near-duplicate memories in pairs and apply each verdict.
 
-    Pairs are memories with cosine similarity of at least
-    ``RECONCILE_SIMILARITY_THRESHOLD``. Each new pair goes to *classify*,
+    Similar neighbours and possible changes to the same fact are candidates.
+    Each topic gets one priority pair but still requires a verdict from *classify*,
     which takes a ``_RECONCILIATION_PROMPT`` and returns the model's raw reply:
 
     - ``reinforce``: both gain 0.05 confidence.
@@ -1764,6 +1845,12 @@ def reconcile_memories(
     result = empty_reconcile_result()
 
     items = store.get_items_for_reconciliation(limit=RECONCILE_CANDIDATE_LIMIT)
+    recent_ids = {item["id"] for item in items}
+    if len(items) == RECONCILE_CANDIDATE_LIMIT:
+        older = {
+            r["id"]: r for r in _older_revisions(store) if r["id"] not in recent_ids
+        }
+        items.extend(older.values())
     if len(items) < 2:
         return result
 
@@ -1805,10 +1892,6 @@ def reconcile_memories(
         return result
 
     mat = np.stack(vectors).astype(np.float32)
-    index = FlatIndex(expected_dim, METRIC_INNER_PRODUCT)
-    index.add(mat)
-    n_neighbors = min(RECONCILE_NEIGHBORS, len(vectors))
-    scores_all, indices_all = index.search(mat, n_neighbors)
 
     # One metadata dict per id for the whole run: a memory in several pairs
     # must keep every marker, not just the last pair's.
@@ -1819,32 +1902,37 @@ def reconcile_memories(
             metas[knowledge_id] = _reconcile_metadata(item_map[knowledge_id])
         return metas[knowledge_id]
 
-    pairs: List[Tuple[str, str, float]] = []
+    pairs: List[Tuple[str, str, Optional[tuple], float]] = []
     seen: Set[Tuple[str, str]] = set()
-    for i in range(len(vectors)):
-        for j_pos in range(n_neighbors):
-            j = int(indices_all[i][j_pos])
-            if j in (i, -1):
-                continue
-            sim = float(scores_all[i][j_pos])
-            if sim < RECONCILE_SIMILARITY_THRESHOLD:
-                continue
-            key = (min(ids[i], ids[j]), max(ids[i], ids[j]))
-            if key in seen:
-                continue
-            seen.add(key)
-            # Drop settled pairs before the cap, or they fill it every run.
-            if ids[j] in _meta(ids[i])["reconciled_with"]:
-                continue
-            if ids[i] in _meta(ids[j])["reconciled_with"]:
-                continue
-            pairs.append((ids[i], ids[j], sim))
+    recent = sum(k in recent_ids for k in ids)
+    for i, j, topic, sim in _reconcile_candidates(
+        [item_map[k] for k in ids], mat, recent
+    ):
+        key = (min(ids[i], ids[j]), max(ids[i], ids[j]))
+        if key in seen:
+            continue
+        seen.add(key)
+        # Drop settled pairs before the cap, or they fill it every run.
+        if ids[j] in _meta(ids[i])["reconciled_with"]:
+            continue
+        if ids[i] in _meta(ids[j])["reconciled_with"]:
+            continue
+        pairs.append((ids[i], ids[j], topic, sim))
 
-    pairs.sort(key=lambda p: p[2], reverse=True)
-    pairs = pairs[:max_pairs]
+    # Give each topic one priority slot involving its latest statement.
+    # Marking a pair changes updated_at, so use the same date as the verdict.
+    first: Dict[tuple, Tuple[str, float, str, str]] = {}
+    for id_a, id_b, topic, sim in pairs:
+        if topic is None:
+            continue
+        newest = max(str(item_map[k].get("created_at") or "") for k in (id_a, id_b))
+        if topic not in first or (newest, sim) > first[topic][:2]:
+            first[topic] = (newest, sim, id_a, id_b)
+    priority = {(a, b) for _, _, a, b in first.values()}
+    pairs.sort(key=lambda p: (p[:2] in priority, p[3]), reverse=True)
 
     superseded: Set[str] = set()
-    for id_a, id_b, _sim in pairs:
+    for id_a, id_b, _topic, _sim in pairs[:max_pairs]:
         if id_a in superseded or id_b in superseded:
             # Retired earlier in this run; it leaves the candidates next run.
             continue
@@ -1852,9 +1940,9 @@ def reconcile_memories(
         item_b = item_map[id_b]
         prompt = _RECONCILIATION_PROMPT.format(
             date_a=str(item_a.get("created_at") or "unknown")[:10],
-            content_a=str(item_a.get("content", ""))[:500],
+            content_a=str(item_a.get("content", ""))[:RECONCILE_CONTENT_LIMIT],
             date_b=str(item_b.get("created_at") or "unknown")[:10],
-            content_b=str(item_b.get("content", ""))[:500],
+            content_b=str(item_b.get("content", ""))[:RECONCILE_CONTENT_LIMIT],
         )
         relationship = _parse_relationship(classify(prompt))
         if relationship is None:

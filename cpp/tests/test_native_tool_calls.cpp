@@ -470,6 +470,26 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
     EXPECT_DOUBLE_EQ((*qwen4On)["presence_penalty"].get<double>(), 0.0);
 }
 
+TEST(NativeToolCallsTest, AChosenTopPSurvivesAnExplicitThinkingSwitch) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "Qwen4-35B-A3B-GGUF");
+    cfg.cardSampling = true;
+    cfg.topP = 0.62;
+    cfg.thinking = "off";
+    cfg.reasoningEffort = "high";
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("hello", 1);
+    const auto sent = mock.receivedBodies();
+    ASSERT_EQ(sent.size(), 1u);
+    const auto body = json::parse(sent.front());
+    EXPECT_DOUBLE_EQ(body.at("top_p").get<double>(), 0.62);
+    EXPECT_DOUBLE_EQ(body.at("temperature").get<double>(), 0.7);
+    EXPECT_EQ(body.at("chat_template_kwargs"), (json{{"enable_thinking", false}}));
+    EXPECT_FALSE(body.contains("reasoning_effort"));
+}
+
 TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
     bench::MockLlmServer mock;
     for (int i = 0; i < 10; ++i) mock.pushResponse(kPlainAnswer);
@@ -741,7 +761,7 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
     EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
 }
 
-TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
+TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanAndLeavesTheTicksToTheModel) {
     bench::MockLlmServer mock;
     mock.passStageGateToQueue(true);
     // 1) Stage gate reply -> 3 stages
@@ -799,15 +819,13 @@ TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
     }
     EXPECT_TRUE(seededPlanInHistory);
 
-    // Three checklist emissions: initial (stage 0 in_progress), after tool (stage 1 in_progress), final (all completed).
-    ASSERT_EQ(planHistory.size(), 3u);
+    // The start and the finish. A tool that ran says nothing about which stage it finished, so only the model ticks one.
+    ASSERT_EQ(planHistory.size(), 2u);
     EXPECT_EQ(planHistory[0]["items"][0]["status"], "in_progress");
     EXPECT_EQ(planHistory[0]["items"][1]["status"], "pending");
     EXPECT_EQ(planHistory[1]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[1]["items"][1]["status"], "in_progress");
-    EXPECT_EQ(planHistory[2]["items"][0]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][1]["status"], "completed");
-    EXPECT_EQ(planHistory[2]["items"][2]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][1]["status"], "completed");
+    EXPECT_EQ(planHistory[1]["items"][2]["status"], "completed");
 }
 
 TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstReplyThinking) {

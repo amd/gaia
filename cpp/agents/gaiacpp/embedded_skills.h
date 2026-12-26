@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,11 +44,18 @@ std::string unpackSkillFiles(const EmbeddedSkillFile* files, std::size_t count,
 /// their folder, or "" when this binary carries none.
 std::string materializeEmbeddedSkills(const std::string& cacheRoot);
 
+/// Verify a loaded object and every file next to it against the compiled
+/// pack. A sibling skills/ directory and a .complete stamp are not proof.
+bool matchesSkillPack(const Skill& skill, const std::string& packPath,
+                      const EmbeddedSkillFile* files, std::size_t count);
+bool isEmbeddedSkill(const Skill& skill);
+
 /// The skill roots gaiacpp reads: SkillLibrary's defaults, with the built-in
 /// pack among the agent-bundled roots. Throws std::runtime_error naming how to
 /// run without skills when the pack can't be unpacked. `configuredSetOnly` is
 /// for a run with skills already off that loads a configured skill set: the
 /// error then says how to start without that set.
-std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly = false);
+std::vector<SkillRoot> gaiacppSkillRoots(bool configuredSetOnly = false,
+                                        std::optional<std::string> project = std::nullopt);
 
 }  // namespace gaia

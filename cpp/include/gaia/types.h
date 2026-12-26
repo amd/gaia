@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -109,7 +110,7 @@ private:
 };
 
 /// RFC 4648 standard-alphabet base64 encoder (with '=' padding).
-std::string base64Encode(const std::uint8_t* data, std::size_t size);
+GAIA_API std::string base64Encode(const std::uint8_t* data, std::size_t size);
 inline std::string base64Encode(const std::vector<std::uint8_t>& v) {
     return base64Encode(v.data(), v.size());
 }
@@ -299,6 +300,18 @@ inline bool isShellTool(const std::string& name) { return name == "bash_execute"
 using ToolConfirmCallback = std::function<ToolConfirmResult(const std::string& toolName, const json& args)>;
 
 
+/// What a tool found when it checked a call before anyone was asked about it.
+struct ToolPreview {
+    /// Set: the call can't run. Returned to the model, and no card is shown.
+    std::optional<json> refused;
+    /// False: this call runs without a card, as a read does.
+    bool asks = true;
+    /// Merged into the arguments the card gets. The tool runs with its own arguments.
+    json shown = json::object();
+    /// Kept until the call has run or was refused; dropping it forgets what was prepared.
+    std::shared_ptr<void> held;
+};
+
 struct ToolInfo {
     std::string name;
     std::string description;
@@ -334,6 +347,10 @@ struct ToolInfo {
     /// For a CONFIRM tool: false lets this one call run without asking (a
     /// read-only shell command). Unset = every call asks.
     std::function<bool(const json& args)> needsConfirm;
+
+    /// For a CONFIRM tool: checks the call before the card. Decides whether to ask, like
+    /// needsConfirm, and what the card shows. A throw refuses the call.
+    std::function<ToolPreview(const json& args)> preview;
 
     /// True when one result may take a quarter of the context window instead of the usual cap:
     /// for a tool whose result is already the short form of a lot of reading.
@@ -545,6 +562,7 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    std::optional<double> topP;  // explicit nucleus sampling override, after model-card defaults
     /// Stop a streamed reply whose reasoning passes about this many tokens before any answer
     /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
     /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.
@@ -558,10 +576,13 @@ struct AgentConfig {
     /// be checked against every requirement the task states before it stands.
     bool finalCheck = true;
     /// Send an assistant message's reasoning back with it for the rest of the turn, when the server
-    /// returned one (never otherwise). Dropped at the end of the turn, and oldest first when the
+    /// returned one (never otherwise). Dropped by default after the turn, and oldest first when the
     /// context is full. Off by default: it costs prompt tokens on every later step and some servers
     /// refuse the field. gaiacpp -p turns it on.
     bool resendReasoning = false;
+    /// Launch-only opt-in for an embedded conversation. Keep these fields in process memory
+    /// for the same model on following turns. Never inherited from saved agent settings.
+    bool resendReasoningAcrossRequests = false;
 
     /// A run nobody watches (gaiacpp -p): a reply that thought to a limit with no answer is asked
     /// again up to ten times instead of once, a streamed one included, and a stream that drops

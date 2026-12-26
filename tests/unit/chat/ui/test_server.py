@@ -1533,7 +1533,7 @@ class TestDeveloperModeSetting:
         data = client.put("/api/settings", json={"developer_mode": True}).json()
         assert data["developer_mode_blocked_by"] == ""
 
-    def test_the_native_agent_is_what_stops_it(self, client, stopped):
+    def test_the_native_agent_supports_the_developer_model(self, client, stopped):
         from gaia.config import GaiaConfig
 
         GaiaConfig.save_keys(
@@ -1544,7 +1544,7 @@ class TestDeveloperModeSetting:
             }
         )
         data = client.get("/api/settings").json()
-        assert data["developer_mode_blocked_by"] == "harness"
+        assert data["developer_mode_blocked_by"] == ""
 
     def test_the_environment_locks_the_switch(self, client, stopped, monkeypatch):
         monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
