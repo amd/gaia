@@ -47,6 +47,7 @@ const SECTION_EXTRA: Partial<Record<SettingsSection, Pick<SearchEntry, 'also' | 
     skills: { also: ['settings.skills.lede'], words: 'settings.search.words.skills' },
     connectors: { words: 'settings.search.words.connectors' },
     messaging: { also: ['settings.messaging.pitch'], words: 'settings.search.words.messaging' },
+    devices: { also: ['settings.devices.lede'], words: 'settings.search.words.devices' },
     automations: { also: ['settings.automations.lede'], words: 'settings.search.words.automations' },
     memory: { also: ['settings.memory.lede'], words: 'settings.search.words.memory' },
     notifications: { also: ['settings.alerts.ledeAutomations'], words: 'settings.search.words.alerts' },
@@ -98,6 +99,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.skills.link.title', section: 'skills', words: 'settings.search.words.skills' },
 
     { label: 'settings.messaging.discord', section: 'messaging', also: ['settings.messaging.tokenLabel'], words: 'settings.search.words.messaging' },
+    { label: 'settings.devices.enable', section: 'devices', target: '#devices-enable-title', also: ['settings.devices.enableHint'], words: 'settings.search.words.devices', shown: devicesAvailable },
 
     { label: 'settings.memory.remember', section: 'memory', words: 'settings.search.words.memory' },
     { label: 'settings.memory.dashboard', section: 'memory', also: ['settings.memory.dashboardHint'] },

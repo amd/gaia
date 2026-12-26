@@ -453,7 +453,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Connect and extend › On your phone",
-        "The GAIA phone app pairs with your PC on your home network: chat, approve what GAIA asks, and check on tasks. Or scan a QR code to open your PC's GAIA in the phone's browser.\n\n**Good for:** checking on a long task from another room. · Phone App · Mobile access",
+        "The GAIA phone app pairs with your PC on your home network: chat, approve what GAIA asks, and check on tasks. Turn it on in **Settings › Connectors › Phones and tablets**. Or scan a QR code to open your PC's GAIA in the phone's browser.\n\n**Good for:** checking on a long task from another room. · Phone App · Mobile access",
     ),
     (
         "agent_ui",
@@ -1603,7 +1603,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings",
-        "| Group | Section | What's there | Where it's explained |\n|---|---|---|---|\n| **General** | **General** | Language, appearance, colors, chat icons, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |\n| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n|  | **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n|  | **Messaging** | Discord | Discord |\n|  | **Phones and tablets** | Phones paired with the GAIA phone app; shown only when phone pairing is on | Phone App |",
+        "| Group | Section | What's there | Where it's explained |\n|---|---|---|---|\n| **General** | **General** | Language, appearance, colors, chat icons, resource stats, shortcuts; in the desktop app the tray switches and updates | The tray, updates |\n|  | **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |\n| **Models** | **Agent** | The agent program, the model in use, context size and thinking level | The model in use |\n|  | **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | Choose where GAIA runs, Choose a model |\n|  | **Image creation** | The model, size and steps GAIA uses to make pictures | Below |\n|  | **Read aloud** | The voice, the speed, and whether every reply is read | Read aloud |\n|  | **Setup** | What setup chose, and **Run setup again** | Setup in detail |\n| **Abilities** | **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | Features |\n|  | **Skills** | What GAIA can load and where each skill came from | Skills |\n|  | **Automations** | Reminders, summaries, alerts and triggers | Automations |\n|  | **Browser** | Logins and history imported from your browser, and **Clear browsing data** | Browser pane |\n| **Connectors** | **Connectors** | Your accounts and services | Connectors |\n|  | **Messaging** | Discord | Discord |\n|  | **Phones and tablets** | Turn on the GAIA phone app, then pair, allow and remove phones; shown only on the PC | Phone App |",
     ),
     (
         "agent_ui",
@@ -1668,7 +1668,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Settings and troubleshooting › Settings › Phones and tablets",
-        "The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. See the Phone App guide.",
+        "Use the GAIA phone app with this PC. The tab shows only on the PC, never to a phone or over mobile access. While **Use the GAIA app on phones and tablets** is off, it shows only that switch; turning it on shows the rest, with nothing able to connect yet. Turning it off asks first when phones are paired, and they stay paired for when it's back on. Phones can connect only while **Allow paired devices to connect** is on; if you left it on, paired phones reconnect as soon as the switch is back on. **Pair a phone or tablet** turns that switch on for you if it is off, and says so. See the Phone App guide.",
     ),
     (
         "agent_ui",

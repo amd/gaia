@@ -78,7 +78,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const open = useChatStore((s) => s.openSettings);
     const close = useChatStore((s) => s.closeSettings);
     const jump = useChatStore((s) => s.settingsJump);
-    // Paired devices stay out of sight unless device_pairing is on and this is the PC.
+    // Phones and tablets show on the PC, on or off, and never to anyone else.
     const devicesAvailable = useDeviceStore((s) => s.available === true);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const showList = useChatStore((s) => s.showSettingsList);

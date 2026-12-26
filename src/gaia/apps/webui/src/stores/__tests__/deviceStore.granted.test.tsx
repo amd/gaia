@@ -30,6 +30,7 @@ beforeEach(() => {
     devicesReply = { status: 200, body: { devices: [PHONE] } };
     vi.stubGlobal('fetch', vi.fn(async (input: string) => {
         const path = new URL(input, 'http://localhost').pathname;
+        if (path === '/api/devices/feature') return Response.json({ enabled: true });
         if (path === '/api/devices/status') return Response.json(STATUS);
         if (path === '/api/devices') return new Response(JSON.stringify(devicesReply.body), { status: devicesReply.status, headers: { 'content-type': 'application/json' } });
         throw new Error(`no route for ${path}`);

@@ -29,19 +29,18 @@ from . import (
     DEVICE_LISTENER_HOST,
     DEVICE_LISTENER_PORT,
     DEVICE_PORT_ENV,
+    HOME_ROUTE,
     HOUSEKEEPING_SECONDS,
-    OFFERED_NETWORKS,
+    LISTENER_HOME_RETRY_SECONDS,
     PAIRING_OFFER_VERSION,
     PC_NAME_MAX,
     PENDING_DEVICE_SECONDS,
 )
-from .listener import (
-    DeviceListener,
-    ListenerError,
-    OpenRequests,
-    local_ipv4_addresses,
-)
+from .changes import retire_devices
+from .home import NoHomeNetwork, home_network
+from .listener import DeviceListener, ListenerError, OpenRequests
 from .pairing import PairingWindow, sanitize_device_name
+from .routes import AwayRoute, AwayRoutes
 from .storage import (
     TABLE_NAME,
     DeviceCertificateError,
@@ -52,10 +51,21 @@ from .storage import (
     server_context,
 )
 from .store import Device, DeviceStore, read_pc_id
+from .tailnet import TailnetRoute
 
 logger = get_logger(__name__)
 
 _LISTENER_SETTING = "listener"
+_ROUTE_SETTING = "route.{}"
+
+
+class AwayRouteRefused(RuntimeError):
+    """An away route didn't turn on; *code* is for the PC to translate."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
 
 
 def iso(when: Optional[float]) -> Optional[str]:
@@ -96,16 +106,16 @@ def configured_port() -> int:
 
 
 def home_network_origins(host: str, port: int) -> List[str]:
-    """``https://address:port`` for each home-network address this PC has."""
+    """``https://address:port`` for each of this PC's addresses on the home network.
+
+    Raises:
+        NoHomeNetwork: The listener binds every address and the PC has no
+            home network.
+    """
     bound = ipaddress.ip_address(host)
     if not bound.is_unspecified:
         return [f"https://{bound}:{port}"]
-    offered = [ipaddress.ip_network(n) for n in OFFERED_NETWORKS]
-    return [
-        f"https://{address}:{port}"
-        for address in map(ipaddress.ip_address, local_ipv4_addresses())
-        if any(address in net for net in offered)
-    ]
+    return [f"https://{address}:{port}" for address in home_network().offered()]
 
 
 class PairingUnavailable(RuntimeError):
@@ -135,11 +145,14 @@ class DeviceAccess:
         self._clock = clock
         self.pairing = PairingWindow(clock=clock)
         self.requests = OpenRequests()
+        self.routes = AwayRoutes()
+        self.routes.register(TailnetRoute(port=self._listening_port))
         self._store: Optional[DeviceStore] = None
         self._listener: Optional[DeviceListener] = None
         self._pin: Optional[str] = None
         self._error: Optional[Tuple[str, str]] = None
         self._housekeeping: Optional[asyncio.Task] = None
+        self._waiting: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
 
     @property
@@ -153,6 +166,11 @@ class DeviceAccess:
     @property
     def requests_served(self) -> int:
         return self._listener.requests_served if self._listener else 0
+
+    @property
+    def waiting(self) -> bool:
+        """Left on, but not started yet because the PC has no home network."""
+        return self._waiting is not None and not self._waiting.done()
 
     def _open_store(self) -> DeviceStore:
         """The table.
@@ -199,8 +217,9 @@ class DeviceAccess:
         if not enabled:
             raise ListenerError(
                 "start_failed",
-                'Device pairing is off. Set "device_pairing": true in '
-                "~/.gaia/config.json to try it.",
+                'Phones and tablets are off (device_pairing). Turn on "Use the '
+                'GAIA app on phones and tablets" in Settings › Connectors › '
+                "Phones and tablets on the PC.",
             )
         async with self._lock:
             await self._start()
@@ -214,12 +233,16 @@ class DeviceAccess:
             store = self._open_store()
             context = server_context(identity)
             port = self._port if self._port is not None else configured_port()
+            if ipaddress.ip_address(self._host).is_unspecified:
+                home_network()
             listener = DeviceListener(self._app, self, self._host, port)
             await listener.start(context)
         except UnsafeDeviceFolderError as e:
             raise self._failed(ListenerError("unsafe_folder", str(e))) from e
         except DeviceCertificateError as e:
             raise self._failed(ListenerError("certificate", str(e))) from e
+        except NoHomeNetwork as e:
+            raise self._failed(ListenerError("no_home_network", e.detail)) from e
         except ListenerError as e:
             raise self._failed(e) from e
         try:
@@ -228,7 +251,55 @@ class DeviceAccess:
             await listener.stop()
             raise self._failed(self.unreadable(e)) from e
         self._listener, self._pin = listener, identity.pin
+        waiting, self._waiting = self._waiting, None
+        if waiting is not None and waiting is not asyncio.current_task():
+            waiting.cancel()
         self._housekeeping = asyncio.create_task(self._housekeep())
+        await self._resume_routes(store)
+
+    async def _resume_routes(self, store: DeviceStore) -> None:
+        for route in self.routes.all():
+            if store.setting(_ROUTE_SETTING.format(route.kind)) != "on":
+                continue
+            try:
+                await route.resume()
+            except RuntimeError as e:
+                logger.error("Away route %s not resumed: %s", route.kind, e)
+
+    def _listening_port(self) -> Optional[int]:
+        return self._listener.port if self.listening and self._listener else None
+
+    async def set_route(self, kind: str, on: bool) -> None:
+        """Turn an away route on or off from the PC, and keep that across
+        restarts. Only while the listener is on, since it carries every route.
+
+        Raises:
+            KeyError: No route of *kind*.
+            AwayRouteRefused: The listener is off, or the route can't start.
+        """
+        route: Optional[AwayRoute] = self.routes.get(kind)
+        if route is None:
+            raise KeyError(kind)
+        async with self._lock:
+            store = self._store
+            if not on:
+                await route.stop()
+                if store is not None:
+                    store.set_setting(_ROUTE_SETTING.format(kind), "off")
+                return
+            if not self.listening or store is None:
+                raise AwayRouteRefused(
+                    "listener_off",
+                    "Turn on access from the home network first; away routes "
+                    "reach this PC through it.",
+                )
+            try:
+                await route.start()
+            except RuntimeError as e:
+                raise AwayRouteRefused(
+                    route.error_code or "start_failed", str(e)
+                ) from e
+            store.set_setting(_ROUTE_SETTING.format(kind), "on")
 
     def _failed(self, error: ListenerError) -> ListenerError:
         self._error = (error.code, error.detail)
@@ -241,15 +312,51 @@ class DeviceAccess:
             await self._stop(remember=remember)
 
     async def _stop(self, *, remember: bool) -> None:
+        waiting, self._waiting = self._waiting, None
+        if waiting is not None and not waiting.done():
+            waiting.cancel()
+            self._error = None
+            logger.info("Stopped waiting for a home network")
         housekeeping, self._housekeeping = self._housekeeping, None
         if housekeeping is not None and housekeeping is not asyncio.current_task():
             housekeeping.cancel()
         self.pairing.close()
+        await self.routes.stop_all()
         if self._listener is not None:
             await self._listener.stop()
             self._listener = None
         if remember and self._store is not None:
             self._store.set_setting(_LISTENER_SETTING, "off")
+
+    async def disable(self) -> List[str]:
+        """``device_pairing`` turned off: stop serving devices now.
+
+        The listener and away routes stop, the pairing code stops working,
+        every open device request ends, and each device still waiting for the
+        PC's OK is denied; their ids are returned. Allowed devices, their
+        change log, and the connect and away-route choices are kept, so
+        turning the feature back on restores them.
+
+        Raises:
+            ListenerError: The device table can't be read; the listener is
+                already off.
+            sqlite3.Error: Denying a waiting device failed.
+        """
+        async with self._lock:
+            await self._stop(remember=False)
+            self.requests.end_all()
+            store = self._existing_store()
+            if store is None:
+                return []
+            denied = [d.id for d in store.devices() if not d.allowed]
+            for device_id in denied:
+                store.revoke(device_id)
+            if denied:
+                self._retire(denied)
+                logger.info(
+                    "Denied %d waiting device(s): pairing turned off", len(denied)
+                )
+        return denied
 
     async def resume(self) -> None:
         """At startup: turn the listener back on if the PC left it on."""
@@ -275,7 +382,49 @@ class DeviceAccess:
         try:
             await self.start()
         except ListenerError as e:
+            if e.code == "no_home_network":
+                self._wait_for_home()
+                return
             logger.error("Device listener not resumed (%s): %s", e.code, e.detail)
+
+    def _wait_for_home(self) -> None:
+        """Start the listener once the PC has a home network; status shows the wait."""
+        if self.waiting:
+            return
+        logger.warning(
+            "Device listener waiting for a home network; trying every %d s",
+            LISTENER_HOME_RETRY_SECONDS,
+        )
+        self._waiting = asyncio.create_task(self._retry_until_home())
+
+    async def _retry_until_home(self) -> None:
+        while True:
+            await asyncio.sleep(LISTENER_HOME_RETRY_SECONDS)
+            try:
+                enabled = GaiaConfig.load().device_pairing
+            except GaiaConfigError as e:
+                self._failed(ListenerError("start_failed", str(e)))
+                return
+            if not enabled:
+                logger.warning("device_pairing is off; stopped waiting for a network")
+                self._error = None
+                return
+            try:
+                home_network()
+            except NoHomeNetwork as e:
+                self._error = ("no_home_network", e.detail)
+                continue
+            async with self._lock:
+                if self.listening:
+                    return
+                try:
+                    await self._start()
+                except ListenerError as e:
+                    if e.code == "no_home_network":
+                        continue
+                    return
+                logger.info("Home network found; device listener started")
+                return
 
     async def shutdown(self) -> None:
         """When the backend stops: stop serving, keep the PC's choice."""
@@ -301,6 +450,7 @@ class DeviceAccess:
                 continue
             try:
                 expired = await asyncio.to_thread(store.expire)
+                await asyncio.to_thread(self._retire, expired)
             except sqlite3.Error as e:
                 logger.error("Expiring idle devices failed (%s); trying again later", e)
                 continue
@@ -321,6 +471,7 @@ class DeviceAccess:
         expires = self.pairing.expires_at()
         return {
             "listening": self.listening,
+            "waiting_for_home": self.waiting,
             "port": port,
             "error_code": code,
             "error_detail": detail,
@@ -329,11 +480,33 @@ class DeviceAccess:
             "idle_expiry_days": DEVICE_IDLE_DAYS,
             "pending_expiry_minutes": PENDING_DEVICE_SECONDS // 60,
             "failed_redemptions": self.pairing.failures(),
+            "routes": self.routes.status(),
         }
+
+    def route_origins(self) -> List[dict]:
+        """Every origin a device may reach this PC at now: home, then away."""
+        port = self._listening_port()
+        try:
+            home = home_network_origins(self._host, port) if port else []
+        except NoHomeNetwork as e:
+            logger.warning("No home origins to offer: %s", e.detail)
+            home = []
+        return [
+            {"kind": HOME_ROUTE, "origin": origin} for origin in home
+        ] + self.routes.origins()
 
     def devices(self) -> List[Device]:
         """The paired devices; none, with the reason in the status, while the
         listener is off and the table can't be read."""
+        return self._read_devices() or []
+
+    def paired_ids(self) -> Optional[List[str]]:
+        """The paired devices' ids; None when the table can't be read, which is
+        not the same as nothing being paired."""
+        devices = self._read_devices()
+        return None if devices is None else [d.id for d in devices]
+
+    def _read_devices(self) -> Optional[List[Device]]:
         try:
             store = self._existing_store()
             return store.devices() if store else []
@@ -341,7 +514,7 @@ class DeviceAccess:
             if self.listening:
                 raise
             self._failed(e if isinstance(e, ListenerError) else self.unreadable(e))
-            return []
+            return None
 
     def now(self) -> float:
         return self._clock()
@@ -377,13 +550,16 @@ class DeviceAccess:
                 "listener_off",
                 "Turn on access from the home network before pairing a device.",
             )
-        origins = home_network_origins(self._host, self._listener.port or 0)
+        try:
+            origins = home_network_origins(self._host, self._listener.port or 0)
+        except NoHomeNetwork as e:
+            raise PairingUnavailable("no_home_network", e.detail) from e
         if not origins:
             raise PairingUnavailable(
                 "no_home_network",
-                "This PC has no home-network address (10.x, 172.16-31.x or "
-                "192.168.x) for a device to reach. Connect it to your home "
-                "network, then try again.",
+                "This PC's home network gave it only a link-local address "
+                "(169.254.x), which a device can't be sent to. Check that your "
+                "router hands out addresses, then try again.",
             )
         invitation, expires_at = self.pairing.open()
         return {
@@ -437,6 +613,10 @@ class DeviceAccess:
             logger.info("Device %s allowed", device_id)
         return device
 
+    def _retire(self, device_ids: Optional[List[str]]) -> None:
+        """Start the retention clock on unpaired devices' changes (None: all)."""
+        retire_devices(self._app.state.db, device_ids, self._clock())
+
     def revoke(self, device_id: str, *, end_requests: bool = True) -> bool:
         """Unpair a device; its open requests end too unless *end_requests* is
         False, for a device unpairing itself, whose own request must finish."""
@@ -444,6 +624,7 @@ class DeviceAccess:
         gone = bool(store and store.revoke(device_id))
         if gone:
             logger.info("Device %s unpaired", device_id)
+            self._retire([device_id])
             if end_requests:
                 self.requests.end(device_id)
         return gone
@@ -459,6 +640,7 @@ class DeviceAccess:
         """
         async with self._lock:
             was_listening = self.listening
+            was_waiting = self.waiting
             await self._stop(remember=False)
             pc_id = read_pc_id(self.folder / TABLE_NAME)
             if self._store is not None:
@@ -469,10 +651,19 @@ class DeviceAccess:
             if not os.path.lexists(self.folder):
                 return
             reset_folder(self.folder)
+            self._retire(None)
             store = self._open_store()
             if pc_id:
                 store.adopt_pc_id(pc_id)
-            store.set_setting(_LISTENER_SETTING, "on" if was_listening else "off")
+            store.set_setting(
+                _LISTENER_SETTING, "on" if was_listening or was_waiting else "off"
+            )
             logger.info("Pairing reset: new key, every device unpaired")
-            if was_listening:
+            if not (was_listening or was_waiting):
+                return
+            try:
                 await self._start()
+            except ListenerError as e:
+                if not was_waiting or e.code != "no_home_network":
+                    raise
+                self._wait_for_home()

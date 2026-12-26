@@ -14,10 +14,12 @@ from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
 from gaia.version import __version__ as _gaia_version
 
 from .devices import (
+    AwayRouteKind,
     DevicePlatform,
     DeviceStatus,
     ListenerErrorCode,
     PairFailureReason,
+    RouteKind,
 )
 
 
@@ -1369,12 +1371,36 @@ class PairedDevice(BaseModel):
     last_seen_at: Optional[str] = None
     # Set while pending: when it stops working unless allowed.
     expires_at: Optional[str] = None
+    # How many changes it made on this PC that are still on record.
+    changes_count: int = 0
 
 
 class PairedDeviceList(BaseModel):
     """Every paired device."""
 
     devices: List[PairedDevice]
+
+
+class DeviceRemoved(BaseModel):
+    """A device the PC unpaired: how many of its changes stay on the PC."""
+
+    changes_count: int
+
+
+class DeviceChange(BaseModel):
+    """One change a paired device made on the PC; ``params`` never hold a secret."""
+
+    id: str
+    kind: str
+    params: Dict[str, Union[str, int, float, bool, None]]
+    at: str
+
+
+class DeviceChangeList(BaseModel):
+    """A device's changes, newest first, and how many it has on record."""
+
+    changes: List[DeviceChange]
+    total: int
 
 
 class FailedRedemption(BaseModel):
@@ -1385,10 +1411,21 @@ class FailedRedemption(BaseModel):
     reason: PairFailureReason
 
 
+class AwayRouteStatus(BaseModel):
+    """An away route as the PC sees it: on or off, and why it failed."""
+
+    kind: AwayRouteKind
+    on: bool
+    origin: Optional[str] = None
+    error_code: Optional[str] = None
+
+
 class DeviceAccessStatus(BaseModel):
     """What the PC shows about access from the home network. Carries no secret."""
 
     listening: bool
+    #: Left on, but waiting for a home network to start; ``error_detail`` says why.
+    waiting_for_home: bool = False
     port: int
     error_code: Optional[ListenerErrorCode] = None
     error_detail: Optional[str] = None
@@ -1397,3 +1434,23 @@ class DeviceAccessStatus(BaseModel):
     idle_expiry_days: int
     pending_expiry_minutes: int
     failed_redemptions: List[FailedRedemption] = Field(default_factory=list)
+    routes: List[AwayRouteStatus] = Field(default_factory=list)
+
+
+class DeviceFeature(BaseModel):
+    """Whether phones and tablets may be used with this PC (``device_pairing``)."""
+
+    enabled: bool
+
+
+class DeviceOrigin(BaseModel):
+    """One origin a paired device may reach this PC at."""
+
+    kind: RouteKind
+    origin: str
+
+
+class DeviceRoutes(BaseModel):
+    """Every origin a paired device may reach this PC at now."""
+
+    origins: List[DeviceOrigin]

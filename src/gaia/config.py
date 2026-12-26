@@ -414,6 +414,14 @@ class GaiaConfig:
             form, and add the few each request needs, so the first reply reads
             less. ``GAIA_TOOL_LIST=jump`` instead moves to every tool at most
             once. Applies to new sessions. ``GAIA_DYNAMIC_TOOLS`` overrides it.
+        device_pairing: Use the GAIA app on phones and tablets: a phone or
+            tablet pairs by QR code and reaches GAIA over pinned TLS on the
+            home network. Off by default; the PC turns it on in Settings ›
+            Connectors › Phones and tablets, which writes it here. Like
+            ``full_access``, honored only from this file: no environment
+            variable or ``.env`` turns it on, because it lets the PC open a
+            listener on the network. It only shows the feature; the listener
+            starts when the PC allows paired devices to connect.
         history_compaction: Summarize a chat's older turns into one note once
             they outgrow the model's context window, instead of dropping them
             from its view, in every harness mode. ``GAIA_HISTORY_COMPACTION``
@@ -431,13 +439,6 @@ class GaiaConfig:
             ``GAIA_FEATURE_TIER`` overrides it.
         developer_coder_model: The model GAIA fixes on when it is the coder;
             one of ``developer_mode.CODER_MODELS``. Unset, the recommended one.
-        device_pairing: Show device pairing, still in development: a phone or
-            tablet pairs by QR code and reaches GAIA over pinned TLS on the
-            home network. Off by default and, like ``full_access``, honored
-            only from this file: no environment variable or ``.env`` turns it
-            on, because it lets the PC open a listener on the network. It
-            only shows the feature; the listener starts when the PC turns it
-            on.
         hybrid_cheap_model: Model the ``hybrid`` model id runs a turn on when
             the classifier judges it routine. ``None`` uses
             ``amd.DeepSeek-V4.1-Flash``. See :mod:`gaia.llm.hybrid`.

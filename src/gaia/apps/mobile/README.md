@@ -43,9 +43,9 @@ A development build with `EXPO_PUBLIC_GAIA_URL` set is already connected over pl
 skips the pairing screens. Native production builds ignore the variable; a web export reads it.
 
 **Paired with a real PC.** Leave `EXPO_PUBLIC_GAIA_URL` unset so the app shows the pairing screens
-and uses the pinned transport. On the PC, turn on phone access as the guide describes (the
-`device_pairing` setting in `~/.gaia/config.json`, then Settings › Connectors › Phones and tablets › Allow
-paired devices to connect). A simulator has no usable camera: choose **Pair a phone or tablet** on
+and uses the pinned transport. On the PC, turn on phone access as the guide describes: in the
+desktop app, Settings › Connectors › Phones and tablets, turn on **Use the GAIA app on phones and
+tablets**, then **Allow paired devices to connect**. A simulator has no usable camera: choose **Pair a phone or tablet** on
 the PC, use **Copy pairing link**, paste it into the app's paste field, and choose **Allow** on the
 PC. The simulator must reach the PC's home-network address, so run both on the same network.
 
