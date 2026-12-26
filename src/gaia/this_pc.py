@@ -10,28 +10,29 @@ of these; other addresses keep following the proxy settings.
 Standard library only, so any module can import it.
 """
 
-import ipaddress
+import functools
 import urllib.request
 from typing import Any, Dict, Optional, Union
 from urllib.parse import urlsplit
 
+#: The names of this PC, besides ``*.localhost``. One list, so every library agrees.
+_HOSTS = ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+
 #: ``requests``' ``proxies=`` for an address always on this PC. ``no_proxy`` also
 #: holds for ``ALL_PROXY`` and after a redirect, which a None per scheme does not.
-DIRECT = {"no_proxy": "localhost,127.0.0.0/8,0.0.0.0,::1"}
+DIRECT = {"no_proxy": ",".join(_HOSTS)}
 
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+@functools.lru_cache(maxsize=1)
+def _opener() -> urllib.request.OpenerDirector:
+    # Built on first use: it loads the CA certificates.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def is_this_pc(url: str) -> bool:
     """Whether *url* names a server on this PC."""
-    host = (urlsplit(url).hostname or "").rstrip(".").lower()
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback or address.is_unspecified
+    host = (urlsplit(url).hostname or "").lower()
+    return host in _HOSTS or host.endswith(".localhost")
 
 
 def proxies_for(url: str) -> Optional[Dict[str, str]]:
@@ -46,13 +47,13 @@ def follows_proxy(url: str) -> bool:
 
 def direct_mounts() -> Dict[str, Any]:
     """``mounts=`` for an ``httpx`` client, whichever addresses it will call."""
-    hosts = ("localhost", "*.localhost", "127.0.0.1", "0.0.0.0", "[::1]")
-    return {f"all://{host}": None for host in hosts}
+    hosts = [f"[{host}]" if ":" in host else host for host in _HOSTS]
+    return {f"all://{host}": None for host in [*hosts, "*.localhost"]}
 
 
 def urlopen(request: Union[str, urllib.request.Request], **kwargs: Any) -> Any:
     """``urllib.request.urlopen``, direct for a server on this PC."""
     url = request if isinstance(request, str) else request.full_url
     if is_this_pc(url):
-        return _OPENER.open(request, **kwargs)
+        return _opener().open(request, **kwargs)
     return urllib.request.urlopen(request, **kwargs)

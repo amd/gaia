@@ -291,7 +291,7 @@ def test_the_proxy_asks_the_flagships_skills_route():
     class _Session:
         headers: dict = {}
 
-        def get(self, url, params=None, timeout=None):
+        def get(self, url, params=None, timeout=None, proxies=None):
             seen["url"] = url
             return _Resp()
 

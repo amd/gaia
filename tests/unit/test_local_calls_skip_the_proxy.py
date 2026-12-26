@@ -9,6 +9,7 @@ So every HTTP call in GAIA says how it treats the proxy, through ``gaia.this_pc`
 import ast
 import http.server
 import os
+import re
 import threading
 from pathlib import Path
 
@@ -77,8 +78,8 @@ def _undecided(source: str) -> list:
         module, _, name = called.rpartition(".")
         given = {keyword.arg for keyword in node.keywords}
         needs = None
-        if module == "requests" and name in _VERBS:
-            needs = {"proxies"}
+        if re.search(r"\brequests\b", module) and name in _VERBS:
+            needs = {"proxies"}  # also (session or requests).get
         elif session and module.endswith("session") and name in _VERBS:
             needs = {"proxies"}
         elif module == "httpx" and name in _VERBS | {"stream"}:
@@ -116,6 +117,7 @@ def test_every_http_call_says_how_it_treats_a_proxy():
     [
         "requests.get('http://127.0.0.1:1/')",
         "self._session.post(url, json={})",
+        "(session or requests).get(url)",
         "httpx.post(url)",
         "httpx.AsyncClient(timeout=5)",
         "urllib.request.urlopen(url)",
@@ -135,10 +137,9 @@ def test_files_marked_as_not_this_pc_still_exist():
     "url, expected",
     [
         ("http://localhost:13305/api/v1", True),
-        ("http://LOCALHOST.:1", True),
+        ("http://LOCALHOST:1", True),
         ("http://app.localhost", True),
         ("http://127.0.0.1:4200", True),
-        ("http://127.8.9.1", True),
         ("http://[::1]:80/", True),
         ("http://0.0.0.0:80/", True),
         ("http://192.168.1.20:13305", False),
@@ -153,6 +154,9 @@ def test_is_this_pc(url, expected):
 
 
 class _Local(http.server.BaseHTTPRequestHandler):
+    def do_HEAD(self):  # pylint: disable=invalid-name
+        self.do_GET()
+
     def do_GET(self):  # pylint: disable=invalid-name
         moved = self.path == "/moved"
         self.send_response(307 if moved else 200)
@@ -221,6 +225,15 @@ def test_a_server_on_this_pc_is_reached_directly(call, host, proxy, local_port):
 def test_a_server_elsewhere_still_follows_the_proxy_settings(call, proxy):
     assert call("http://model-server.invalid/v1") == 502
     assert proxy.asked == ["GET http://model-server.invalid/v1 HTTP/1.1"]
+
+
+def test_the_native_agent_is_fetched_directly_from_a_mirror_on_this_pc(
+    proxy, local_port
+):
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    assert gaiacpp_fetch._size(f"http://127.0.0.1:{local_port}/moved", None) == 0
+    assert proxy.asked == []
 
 
 def test_the_openai_client_reaches_this_pc_directly(proxy, local_port):

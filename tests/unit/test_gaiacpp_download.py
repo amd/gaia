@@ -217,7 +217,7 @@ class _Answers:
         self.text = ""
         self._raises = raises
 
-    def get(self, url, timeout=None):
+    def get(self, url, timeout=None, proxies=None):
         if self._raises:
             raise self._raises
         return self
