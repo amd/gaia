@@ -66,6 +66,16 @@ def test_every_listed_model_names_a_real_tier():
     assert not bad
 
 
+def test_computer_use_is_a_full_tier_feature_with_every_computer_tool():
+    from gaia.computer.names import ALL_TOOLS
+
+    assert FULL.computer_use and not COMPACT.computer_use
+    assert "controlling desktop apps" in withheld_features_prompt(COMPACT)
+    assert FEATURE_TOOLS["computer_use"] == frozenset(ALL_TOOLS)
+    assert frozenset(ALL_TOOLS) <= withheld_tools(COMPACT)
+    assert not frozenset(ALL_TOOLS) & withheld_tools(FULL)
+
+
 def test_every_feature_names_its_tools():
     assert set(FEATURE_TOOLS) == {f.name for f in fields(ModelFeatures)}
 

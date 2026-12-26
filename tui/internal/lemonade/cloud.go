@@ -360,6 +360,40 @@ func (c *Client) Models(ctx context.Context, provider string) ([]Model, error) {
 	}
 	return out, nil
 }
+
+// LoopbackChatModel checks an already configured compatible provider. Lemonade
+// lists llama.cpp endpoints under the cloud recipe even when both servers are
+// local. A dotted model name alone says nothing about where it runs.
+func (c *Client) LoopbackChatModel(ctx context.Context, id string) (bool, error) {
+	provider, name, ok := strings.Cut(id, ".")
+	// A remote Lemonade endpoint cannot qualify as a local model. This is
+	// a classification result, independent of errors fetching the catalog.
+	localEndpoint := validateURL(c.BaseURL, true) == nil
+	if !ok || name == "" || provider == "" || IsCloudID(id) || !localEndpoint {
+		return false, nil
+	}
+	models, err := c.Models(ctx, provider)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range models {
+		if m.ID != id || m.Provider != provider {
+			continue
+		}
+		providers, err := c.Providers(ctx)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range providers {
+			if p.Name == provider {
+				return validateURL(p.BaseURL, true) == nil, nil
+			}
+		}
+		break
+	}
+	return false, nil
+}
+
 func (c *Client) Configure(ctx context.Context, p Provider, key string) error {
 	if p.Name != "fireworks" && p.Name != "amd" {
 		return fmt.Errorf("Unknown provider")

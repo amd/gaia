@@ -77,6 +77,11 @@ func (p *Program) restoreInput() error {
 // initCancelReader (re)commences reading inputs.
 func (p *Program) initCancelReader(cancel bool) error {
 	if cancel && p.cancelReader != nil {
+		// GAIA patch: a second Windows reader can interleave keys with
+		// the first one when mouse capture changes mid-paste.
+		if reader, ok := p.cancelReader.(interface{ setMouseMode(bool) error }); ok {
+			return reader.setMouseMode(p.mouseMode)
+		}
 		p.cancelReader.Cancel()
 		p.waitForReadLoop()
 	}

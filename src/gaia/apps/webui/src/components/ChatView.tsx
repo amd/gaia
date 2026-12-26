@@ -16,7 +16,7 @@ import { endingMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
-import { readsAloudWhenDone } from '../utils/autoReadAloud';
+import { automaticSpeech, readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
 import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
@@ -38,9 +38,11 @@ import { ConnectorRetryBanner } from './ConnectorRetryBanner';
 import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
+import { DesktopDock } from './DesktopDock';
 import './ChatView.css';
 import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
+import { ComposerVoice } from './ComposerVoice';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
@@ -123,6 +125,7 @@ interface ChatViewProps {
 }
 
 interface SendOptions {
+    voice?: boolean;
     /** Re-subscribe to a run already in flight server-side. */
     attach?: boolean;
     /** Ask a question again: this shown message and all after it give way to the new turn, and return if it gets no answer. */
@@ -750,7 +753,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
         // Build message text with attachment references
         let messageText = text;
         let optimisticUser: Message | null = null;
-        const page_elements = reattach || fromQueue ? undefined : attach.takeElements();
+        // Picks belong to this draft or the one handed over by NewChat.
+        // Resuming a paused desktop task must leave the next draft intact.
+        const page_elements = fromComposer || options?.opening ? attach.takeElements() : undefined;
         if (!reattach) {
             if (fromComposer) sentFromRef.current = inputRef.current?.getBoundingClientRect() ?? null;
             messageText = takeDraft();
@@ -1269,8 +1274,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     }
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
-                    if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
-                        void readAloud.read(`${sessionId}:${assistantMsg.id}`, cleanToolCallContent(content));
+                    if ((options?.voice || readAloud.settings?.auto) && readAloud.settings?.available !== false && readsAloudWhenDone(assistantMsg)) {
+                        const speech = automaticSpeech(cleanToolCallContent(content), stepsSnapshot, text);
+                        void readAloud.read(`${sessionId}:${assistantMsg.id}`, speech);
                     }
                 }
 
@@ -1385,7 +1391,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     const reattach = () => {
                         reconnectTimerRef.current = null;
                         if (!mountedRef.current || isStale() || stopRequestedRef.current) return;
-                        sendMessageRef.current(undefined, { attach: true, reconnect: attempt });
+                        // Keep the request for speech formatting. attach never sends another user turn.
+                        sendMessageRef.current(text, { attach: true, reconnect: attempt, voice: options?.voice });
                     };
                     if (delay > 0) reconnectTimerRef.current = setTimeout(reattach, delay);
                     else reattach();
@@ -1435,10 +1442,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     return;
                 }
                 // Plain cause + next step; the raw text stays in the log above.
-                const { kind, text } = classifyChatError(err);
+                const { kind, text: explanation } = classifyChatError(err);
                 const errorContent = kind === 'stream'
-                    ? text
-                    : text + '\n\n---\n*Unexpected error?* '
+                    ? explanation
+                    : explanation + '\n\n---\n*Unexpected error?* '
                         + `[Report it on GitHub](${bugReportUrl((err.message || '').slice(0, 80))})`;
                 const errMsg: Message = {
                     id: Date.now() + 2,
@@ -1831,6 +1838,12 @@ export function ChatView({ sessionId }: ChatViewProps) {
         }
     }, [handleResendMessage]);
 
+    // The desktop harness recognizes this command and requires fresh
+    // observations. Never retry the original turn or discard the draft.
+    const handleResumeDesktop = useCallback(() => {
+        void sendMessageRef.current('Resume');
+    }, []);
+
     // Continue a stopped reply: the partial answer stays in the chat history the model reads.
     const handleContinue = useCallback(() => {
         void sendMessageRef.current(t('msg.continuePrompt'));
@@ -1975,6 +1988,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
+            <DesktopDock running={isStreaming} steps={agentSteps} stopping={stopping}
+                waiting={awaitingUser || hasLiveQuestion || hasOpenPrompt} stop={handleStop} />
             <header ref={header} className="task-header">
                 <div className="task-header-left">
                     {editingTitle ? (
@@ -2109,6 +2124,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 onRetryWith={handleRetryWith}
                                 onTryAgain={handleTryAgain}
                                 onContinue={handleContinue}
+                                onResumeDesktop={handleResumeDesktop}
                                 onKeepAnswer={handleKeepAnswer}
                                 onCloseComparison={handleCloseComparison}
                             />
@@ -2240,6 +2256,10 @@ export function ChatView({ sessionId }: ChatViewProps) {
                         addSwitches={retiredAgent ? undefined : [researchItem, internetItem, privateItem].filter((item) => item !== null)}
                         chips={chips}
                         status={status}
+                        voice={!busy && !composerBlocked && !answeringId && !retiredAgent &&
+                            <ComposerVoice key={sessionId} inputRef={inputRef} setInput={setInput}
+                                canSend={!input && !researchMode && !attach.attachments.length && !queue.length}
+                                send={(text) => sendMessageRef.current(text, { voice: true })} isStale={isStale} />}
                     />
                 </div>
             </div>

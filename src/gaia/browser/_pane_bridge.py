@@ -223,6 +223,7 @@ ERROR_CODES = frozenset(
         "element_not_found",
         "not_in_desktop",
         "no_such_run",
+        "person_only",
         "secret_prompt",
         "terminal_busy",
         "terminal_off",

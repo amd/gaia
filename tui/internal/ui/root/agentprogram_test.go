@@ -423,7 +423,7 @@ func TestAgentProgramListingNamesBothMarksCurrentAndUnavailable(t *testing.T) {
 		t.Errorf("the native row is wrong: %q", cpp)
 	}
 	for _, want := range []string{
-		"Full-featured", "Every tool and feature.", "Heavier",
+		"Full-featured", "Includes developer mode.", "/computer-use", "uses more memory",
 		"Fast and light", "Starts quickly", "Fewer tools",
 		"Not on this PC yet: /agent gaiacpp offers to download it.",
 		"No saved choice yet: GAIA runs the default, " + catalog.DefaultFlagshipChoice(), "/agent gaiapy", "/agent gaiacpp",

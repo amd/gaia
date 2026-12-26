@@ -105,6 +105,7 @@ class ScheduleConfig:
     raw_input: str = ""
     # IANA zone the wall-clock fields above are in; None means this machine's.
     timezone: Optional[str] = None
+    allow_desktop: bool = False
 
     def to_json(self) -> str:
         """Serialize to JSON string."""
@@ -924,6 +925,7 @@ class ScheduledTask:
             "error_count": self.error_count,
             "session_id": self.session_id,
             "schedule_config": self.schedule_config,
+            "allow_desktop": self._describe_config().allow_desktop is True,
             "description": self.describe(),
             "description_parts": describe_parts(self._describe_config()),
             "last_error": self.last_error,
@@ -1037,6 +1039,7 @@ class Scheduler:
         interval: str,
         prompt: str,
         tz: Optional[str] = None,
+        allow_desktop: bool = False,
     ) -> Dict[str, Any]:
         """Create a new scheduled task.
 
@@ -1068,6 +1071,7 @@ class Scheduler:
             raise ValueError(config.description)
         config.timezone = resolve_zone(tz).key
         interval_seconds = config.interval_seconds
+        config.allow_desktop = allow_desktop is True
         schedule_config_json = config.to_json()
 
         async with self._lock:
@@ -1227,6 +1231,7 @@ class Scheduler:
         interval: str,
         prompt: str,
         tz: Optional[str] = None,
+        allow_desktop: bool = False,
     ) -> Dict[str, Any]:
         """Change when a task runs and what it asks, keeping its name, chat and history.
 
@@ -1246,6 +1251,7 @@ class Scheduler:
         if config.interval_seconds <= 0:
             raise ValueError(config.description)
         config.timezone = resolve_zone(tz).key
+        config.allow_desktop = allow_desktop is True
 
         async with self._lock:
             task = self._tasks.get(name)
@@ -1731,7 +1737,11 @@ class Scheduler:
         error = None
         try:
             async with self._run_semaphore:
-                result = await self._executor(task.prompt)
+                config = self._config(task)
+                if config and config.allow_desktop is True:
+                    result = await self._executor(task.prompt, allow_desktop=True)
+                else:
+                    result = await self._executor(task.prompt)
         except asyncio.CancelledError:
             # A shutdown leaves the turn open: the next start says it was cut off.
             if task._stopped_notice and task.session_id and has_sessions:

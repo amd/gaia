@@ -40,6 +40,7 @@ import { SetupHead, type HeadEyes } from './setup/SetupHead';
 import { SetupRail, type RailStep } from './setup/SetupRail';
 import { TestStep, testHeading } from './setup/TestStep';
 import { useCloseNote } from './setup/closeNote';
+import { ComputerUseStep } from './setup/ComputerUseStep';
 import { CheckRow } from './setup/JobModels';
 import {
     canCreateImages, cantRunHere, catalogOf, extraModels, initialSelection, isEmbedding, isNpu, isOptional, overallFromPlan,
@@ -1885,6 +1886,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     </p>
                                 )}
                             </div>
+                            <ComputerUseStep />
                         </>
                     )}
 

@@ -77,6 +77,11 @@ func categoryOf(tool string) string {
 
 // callInfo is what one tool call says about itself, parsed once when it arrives.
 type callInfo struct {
+	// Only for matching steps. Never display the raw desktop app identifier.
+	desktopTarget string
+	desktopStep   string
+	desktopTab    string
+
 	Category    string
 	Description string
 	Command     string
@@ -100,8 +105,271 @@ type fileChange struct {
 	Shared int
 }
 
+// Never echo arbitrary window text or control references in activity.
+func notepadMenuName(label string) string {
+	switch strings.ToLower(label) {
+	case "file":
+		return "File"
+	case "edit":
+		return "Edit"
+	case "view":
+		return "View"
+	}
+	return ""
+}
+
+var desktopVisual = regexp.MustCompile(`(?i)^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)`)
+var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
+var desktopRoute = regexp.MustCompile(`^(Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))( > (Slack (Home|Files|Activity|DMs)|Claude (Chats|Code))){1,3}$`)
+var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z][a-z]{2} [0-9]{1,2} to [A-Z][a-z]{2} [0-9]{1,2}$`)
+
+// Desktop labels come from known app IDs and a fixed vocabulary. Control
+// references, window titles, text being entered and raw tool payloads stay out.
+func desktopCall(args json.RawMessage) callInfo {
+	target := strings.TrimPrefix(strings.ToLower(argValue(args, "app")), "app:")
+	app := computerApp(target)
+	op := argValue(args, "operation")
+	info := callInfo{Category: "desktop", desktopTarget: target, desktopStep: op}
+	if op == "find" || op == "open" {
+		info.desktopTarget = strings.TrimPrefix(strings.ToLower(argValue(args, "query")), "app:")
+	}
+	switch op {
+	case "compose_slide":
+		info.Derived = "Create and verify a slide in Impress"
+	case "settings_search":
+		info.Derived = "Search Windows Settings"
+	case "navigate":
+		info.Derived = "Check app tabs"
+		if route := argValue(args, "query"); desktopRoute.MatchString(route) {
+			info.Derived = "Check " + strings.ReplaceAll(route, " > ", " → ")
+		}
+	case "find":
+		info.Category = "desktop-read"
+		info.Derived = "Check installed apps"
+		if argValue(args, "query") == "desktop layout" {
+			info.Derived = "Check open windows"
+		} else if argValue(args, "query") == "running" {
+			info.Derived = "Check running apps"
+		}
+	case "controls":
+		info.Category = "desktop-read"
+		if app == "" {
+			app = "the app"
+			info.Category = "desktop"
+		}
+		info.Derived = "Read " + app
+		if app == "LibreOffice Impress" {
+			switch argValue(args, "query") {
+			case "Slide", "slide":
+				info.Derived = "Find the Slide menu in Impress"
+			case "New Slide", "new slide":
+				info.Derived = "Find New Slide in Impress"
+			case "slide position", "slide count", "current slide":
+				info.Derived = "Check the slide number in Impress"
+			case "slide title":
+				info.Derived = "Find the slide title in Impress"
+			case "slide body":
+				info.Derived = "Find the text placeholder in Impress"
+			case "Select a Template":
+				info.Derived = "Find the Impress template picker"
+			}
+		}
+		if target == "primary display" || desktopVisual.MatchString(strings.TrimSpace(argValue(args, "query"))) {
+			info.desktopStep = "image"
+			info.Derived = "Check the screen"
+			if target == "primary display" {
+				info.Derived = "Read the primary screen locally"
+			} else if app != "the app" {
+				info.Derived = "Check the window image in " + app
+			}
+		}
+		if app == "Notepad" {
+			query := strings.ToLower(strings.TrimSpace(argValue(args, "query")))
+			switch query {
+			case "word wrap":
+				info.Derived = "Check Word wrap in Notepad"
+			case "status bar":
+				info.Derived = "Check the status bar in Notepad"
+			default:
+				label := strings.TrimPrefix(query, "visual menu ")
+				if menu := notepadMenuName(strings.TrimSuffix(label, " menu")); menu != "" {
+					info.Derived = "Check the " + menu + " menu in Notepad"
+				}
+			}
+		}
+		if target == "managedchrome" || target == "managed chrome" {
+			switch argValue(args, "query") {
+			case "Date grid", "Scroll", "Scroll right", "Scroll left", "Scroll up", "Scroll down":
+				info.Derived = "Check the date grid"
+			case "Cancel", "Close":
+				info.Derived = "Find the grid exit"
+			case "arrow", "arrows":
+				info.Derived = "Find date arrows"
+			case "flight_search":
+				info.Derived = "Check flight results"
+			}
+		}
+	case "refresh":
+		info.Derived = "Refresh Google Flights"
+	case "calculate":
+		info.Derived = "Click Calculator buttons and check the display"
+	case "open", "launch":
+		info.Derived = "Open desktop app"
+		if name := computerApp(argValue(args, "query")); name != "" {
+			info.Derived = "Open " + name
+		} else if argValue(args, "query") == "Google Flights" {
+			info.Derived = "Open Google Flights"
+		}
+	case "type":
+		info.Derived = "Enter text"
+		if app == "LibreOffice Impress" {
+			info.Derived = "Enter text in Impress"
+			control := argValue(args, "control")
+			if control == "" {
+				switch argValue(args, "query") {
+				case "slide title":
+					info.Derived = "Set the slide title in Impress"
+				case "slide body":
+					info.Derived = "Add body text in Impress"
+				}
+			} else if desktopRef.MatchString(control) {
+				switch strings.ToLower(desktopRef.ReplaceAllString(control, "")) {
+				case "click to add title":
+					info.Derived = "Set the slide title in Impress"
+				case "click to add text":
+					info.Derived = "Add body text in Impress"
+				}
+			}
+		}
+		if app == "Settings" && strings.EqualFold(desktopRef.ReplaceAllString(argValue(args, "control"), ""), "Volume") {
+			info.Derived = "Adjust volume in Settings"
+		}
+	case "scroll":
+		info.Derived = "Scroll"
+		if direction := argValue(args, "value"); direction == "up" || direction == "down" {
+			info.Derived += " " + direction
+		}
+		if app != "" {
+			info.Derived += " in " + app
+		}
+	case "reorder":
+		info.Derived = "Arrange tabs"
+		if app != "" {
+			info.Derived += " in " + app
+		}
+	case "drag":
+		info.Derived = "Drag"
+		if app == "Paint" {
+			info.Derived = "Draw a shape in Paint"
+		}
+	case "dismiss":
+		control := argValue(args, "control")
+		if app == "LibreOffice Impress" && desktopRef.MatchString(control) &&
+			desktopRef.ReplaceAllString(control, "") == "Select a Template" {
+			info.Derived = "Close the Impress template picker"
+			break
+		}
+		info.Derived = "Dismiss dropdown"
+		if app != "" {
+			info.Derived += " in " + app
+		}
+	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
+		if control := argValue(args, "control"); app == "LibreOffice Impress" && op == "press" && desktopRef.MatchString(control) {
+			switch desktopRef.ReplaceAllString(control, "") {
+			case "New Slide", "New Slide Ctrl+M":
+				info.Derived = "Add a slide in Impress"
+				return info
+			}
+		}
+		if control := argValue(args, "control"); app == "LibreOffice Impress" && op == "expand" &&
+			desktopRef.MatchString(control) && desktopRef.ReplaceAllString(control, "") == "Slide" {
+			info.Derived = "Open the Slide menu in Impress"
+			return info
+		}
+		if control := argValue(args, "control"); app == "Notepad" && desktopRef.MatchString(control) {
+			verb := map[string]string{"click": "Click", "expand": "Open", "collapse": "Close"}[op]
+			if menu := notepadMenuName(desktopRef.ReplaceAllString(control, "")); menu != "" && verb != "" {
+				info.Derived = verb + " the " + menu + " menu in Notepad"
+				return info
+			}
+		}
+		targetKind := " control"
+		if op == "expand" || op == "collapse" {
+			targetKind = " section"
+		}
+		info.Derived = strings.ToUpper(op[:1]) + op[1:] + targetKind
+		if app != "" {
+			info.Derived += " in " + app
+		}
+		if op == "click" && app != "" && app != "Chrome" {
+			label := desktopRef.ReplaceAllString(argValue(args, "control"), "")
+			if strings.EqualFold(label, "Search") || strings.EqualFold(label, "Find") {
+				info.desktopStep = "submit-search"
+				info.Derived = "Click " + label + " in " + app
+			}
+		}
+		if op == "click" && argValue(args, "control") == "" && argValue(args, "query") != "" {
+			info.desktopStep = "aim"
+			info.Derived = "Check the target and click if needed"
+			if app != "" {
+				info.Derived = "Check " + app + " and click if needed"
+				// Only fixed navigation labels can appear in the summary.
+				if app == "Clock" {
+					switch tab := argValue(args, "query"); tab {
+					case "Stopwatch", "Timer", "Alarm", "World clock", "Navigation menu":
+						info.desktopTab = tab
+						info.Derived = "Check Clock · " + tab
+					}
+				}
+			}
+		}
+		if op == "click" && (target == "managedchrome" || target == "managed chrome") {
+			label := desktopRef.ReplaceAllString(argValue(args, "control"), "")
+			switch label {
+			case "Date grid":
+				info.Derived = "Open the date grid"
+			case "Scroll right":
+				info.Derived = "Check later departures"
+			case "Scroll left":
+				info.Derived = "Check earlier departures"
+			case "Scroll down":
+				info.Derived = "Check later returns"
+			case "Scroll up":
+				info.Derived = "Check earlier returns"
+			case "Departure next day arrow":
+				info.Derived = "Move departure one day later"
+			case "Departure previous day arrow":
+				info.Derived = "Move departure one day earlier"
+			case "Return next day arrow":
+				info.Derived = "Move return one day later"
+			case "Return previous day arrow":
+				info.Derived = "Move return one day earlier"
+			case "Close dialog":
+				info.Derived = "Dismiss the pop-up"
+			case "Cancel":
+				info.Derived = "Close the date grid"
+			case "OK", "Reload":
+				info.Derived = "Click " + label + " in Chrome"
+			default:
+				if desktopFare.MatchString(label) {
+					info.Derived = "Preview dates"
+				}
+			}
+		}
+	default:
+		info.Derived = "Use desktop apps"
+	}
+	return info
+}
+
 // describeCall parses a tool call into the words the work log shows.
 func describeCall(tool string, args json.RawMessage, narration string) callInfo {
+	if verb := computerVerb(tool); verb != "" {
+		return callInfo{Category: "desktop", Derived: computerLabel(verb, args)}
+	}
+	if tool == "pc_app" {
+		return desktopCall(args)
+	}
 	obj := decodeObject(args)
 	info := callInfo{Category: categoryOf(tool)}
 	info.Description = cleanDescription(firstStringOf(obj, "description", "purpose"))

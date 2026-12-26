@@ -56,6 +56,7 @@ interface ComposerProps {
     chips?: ReactNode;
     /** How GAIA answers, under the box: permission, model, size, context, cost. */
     status?: ReactNode;
+    voice?: ReactNode;
     /** A box in the middle of the page: `around` holds what moves with it as it grows. */
     centredIn?: RefObject<HTMLElement | null>;
     /** Up-arrow in an empty box: open the last sent message for editing. */
@@ -77,7 +78,7 @@ export { MAX_MESSAGE_CHARS };
 
 export function Composer({
     value, onChange, onSubmit, onStop, streaming = false, stopping = false, queueWhileStreaming = false, answering = false, disabledReason, starting = false, attachments,
-    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, centredIn, onEditLast,
+    placeholder, autoFocus, inputRef, preparing = false, addItems, addSwitches, chips, status, voice, centredIn, onEditLast,
 }: ComposerProps) {
     const t = useT();
     const ownRef = useRef<HTMLTextAreaElement | null>(null);
@@ -378,6 +379,7 @@ export function Composer({
                     {chips}
                 </div>
                 <div className="composer-row-right">
+                    {voice}
                     {queues && (
                         <button
                             type="button"

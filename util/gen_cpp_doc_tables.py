@@ -158,6 +158,24 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",
         "GAIA's `config.json`, read for the model picked in GAIA",
     ),
+    "GAIA_AGENT_SHELL": EnvVar(
+        "-",
+        "Not read by gaiacpp: set to `1` in every command and MCP server it starts, "
+        "so a program can tell an agent started it",
+    ),
+    "GAIA_COMPUTER_BACKEND": EnvVar(
+        "platform default",
+        "Set to `sim` for tests with a simulated desktop. Leave unset for real apps",
+    ),
+    "GAIA_COMPUTER_MCP": EnvVar(
+        "-",
+        "Not read by gaiacpp: `--computer-use` sets it to `1` for the computer-use "
+        "server it starts, which will not serve without it",
+    ),
+    "GAIA_COMPUTER_USE_CLI": EnvVar(
+        "the `gaia` beside gaiacpp, else on `PATH`",
+        "The `gaia` program `--computer-use` starts as `gaia mcp computer`",
+    ),
     "GAIA_CONFIRM_TIMEOUT_MS": EnvVar(
         "`600000` (10 minutes)",
         "Daemon sidecar: how long an approval card waits before its call is refused. "
@@ -185,6 +203,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_HOME/host`",
         "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
         "model server",
+    ),
+    "GAIA_DYNAMIC_TOOLS": EnvVar(
+        "`dynamic_tools` setting (on by default)",
+        "Select native tools per turn. Set to `0` to disable selection or `1` to enable it",
     ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(

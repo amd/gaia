@@ -197,6 +197,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIACPP_CONFIG` | library, gaiacpp | `%APPDATA%\gaiacpp\config.json`, else `~/.config/gaiacpp/config.json` | gaiacpp's settings file. The file tools refuse to write it |
 | `GAIA_AGENT_CHILD` | library | - | Not read. gaiacpp sets it to `1` for every process a tool starts, except with full access, and `gaia skill`, `gaia trust` and `gaia project` refuse to run under it |
 | `GAIA_AGENT_MAX_STEPS` | gaiacpp | - | Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set |
+| `GAIA_AGENT_SHELL` | library | - | Not read by gaiacpp: set to `1` in every command and MCP server it starts, so a program can tell an agent started it |
 | `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. When it leaves a chat no folder, every shell command is refused and the reply says why. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
 | `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, except installs, learned-skill changes and folders outside the allowed ones. A person in the Agent UI or terminal UI is no longer asked about shell commands, including ones GAIA can't check; `--mcp` still refuses those without `--full-access` |
@@ -204,6 +205,9 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
 | `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl` |
+| `GAIA_COMPUTER_BACKEND` | gaiacpp | platform default | Set to `sim` for tests with a simulated desktop. Leave unset for real apps |
+| `GAIA_COMPUTER_MCP` | gaiacpp | - | Not read by gaiacpp: `--computer-use` sets it to `1` for the computer-use server it starts, which will not serve without it |
+| `GAIA_COMPUTER_USE_CLI` | gaiacpp | the `gaia` beside gaiacpp, else on `PATH` | The `gaia` program `--computer-use` starts as `gaia mcp computer` |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
 | `GAIA_CONFIG_FILE` | library | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
@@ -214,6 +218,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CTX_SIZE` | gaiacpp | - | Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` sets one, as the Python agent reads it. Wins over the size saved in Settings |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
+| `GAIA_DYNAMIC_TOOLS` | gaiacpp | `dynamic_tools` setting (on by default) | Select native tools per turn. Set to `0` to disable selection or `1` to enable it |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
@@ -524,6 +529,8 @@ agent.connectMcpServer("my_server", {
 All tools exposed by the MCP server are automatically registered under the naming convention `mcp_<server_name>_<tool_name>`.
 
 Each discovered tool is registered with `ToolPolicy::CONFIRM` — the user is asked before it runs — **unless the server proves it read-only** (`annotations.readOnlyHint == true` *and* no state-changing verb in the tool name). MCP tool names are chosen by the server, so a static allowlist can never gate them; this classifier is what stops injected content from driving an `mcp_*_delete_file` call. A headless agent (`silentMode = true`) has no confirmation callback and is therefore denied every gated MCP tool; see the [Security Guide](../docs/cpp/security.mdx) for how to opt in deliberately, including a server entry's `"alwaysAllow"` globs, which pre-approve that server's own tools by name (C++ only; the Python agent ignores the key and keeps asking).
+
+A stdio server may also ask the user a yes-or-no question during a call (MCP elicitation, form mode). The client offers that capability only once `Agent::setMcpQuestionPrompt()` (or `MCPClient::setElicitationHost()`) names who answers; the `gaiacpp` agent shows it as an approval card that only a person can answer and declines when nobody can be asked. A form that needs more than a yes or a no is declined, and HTTP servers are not offered the capability. See the [Security Guide](../docs/cpp/security.mdx).
 
 ---
 

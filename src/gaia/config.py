@@ -457,6 +457,8 @@ class GaiaConfig:
             Agent UI and the TUI share it.
         harness_parts: Parts switched away from that mode's value (part ->
             on/off). Empty runs the mode as shipped.
+        harness_switches: Opt-in features no mode sets (switch -> on/off),
+            such as ``computer_use``. Empty leaves them all off.
     """
 
     profile: str = "chat"
@@ -512,6 +514,7 @@ class GaiaConfig:
     reduced_motion: bool = False
     harness_mode: Optional[str] = None
     harness_parts: Dict[str, bool] = field(default_factory=dict)
+    harness_switches: Dict[str, bool] = field(default_factory=dict)
     #: The user has been told once that GAIA picked a mode below Full.
     features_notice_seen: bool = False
     #: The mode the last launch ran, automatic or chosen. ``None`` until the
@@ -1099,7 +1102,21 @@ class GaiaConfig:
                     f"GAIA config at {config_file}",
                 )
             )
+        if "harness_switches" in kwargs:
+            kwargs["harness_switches"] = cls._check_harness_switches(
+                kwargs["harness_switches"], f"GAIA config at {config_file}"
+            )
         return cls(**kwargs)._snapshot()
+
+    @staticmethod
+    def _check_harness_switches(switches: Any, where: str) -> Dict[str, bool]:
+        """Valid ``harness_switches``, or a GaiaConfigError."""
+        from gaia import harness_modes
+
+        try:
+            return harness_modes.validate_switches(switches)
+        except ValueError as e:
+            raise GaiaConfigError(f"{where}: {e}") from e
 
     @staticmethod
     def _check_harness(mode: Any, parts: Any, where: str) -> dict:
@@ -1344,6 +1361,18 @@ class GaiaConfig:
                         "under Settings › Abilities, or with /features in the TUI."
                     ) from e
             setattr(self, key, self._check_harness(None, raw, "gaia config")[key])
+            return
+        if key == "harness_switches":
+            raw = value
+            if isinstance(value, str):
+                try:
+                    raw = json.loads(value) if value.strip() else {}
+                except json.JSONDecodeError as e:
+                    raise GaiaConfigError(
+                        "gaia config: harness_switches takes JSON, for example "
+                        "'{\"computer_use\": true}'."
+                    ) from e
+            setattr(self, key, self._check_harness_switches(raw, "gaia config"))
             return
         if key == "chat_retention_days":
             days = self._whole_number(key, value)

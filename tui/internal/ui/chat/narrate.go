@@ -73,6 +73,8 @@ type toolPhrase struct {
 // is a table that silently rots, so this one only has to be better than the
 // derivation for the tools people see most.
 var toolPhrases = map[string]toolPhrase{
+	"connector_question": {Without: "Connector approval"},
+
 	// Skill library (the flagship agent's own tools)
 	"list_skills":      {Without: "Checking your installed skills"},
 	"skill_status":     {Without: "Checking which skills are active"},
@@ -218,6 +220,12 @@ func toolNarration(tool string, args json.RawMessage, narration string) string {
 }
 
 func narrationFor(tool string, args json.RawMessage, narration string) string {
+	if verb := computerVerb(tool); verb != "" {
+		return computerLabel(verb, args)
+	}
+	if tool == "pc_app" {
+		return desktopCall(args).Derived
+	}
 	if n := clean(narration); n != "" {
 		return truncateRunes(unclipArg(n, args), narrationMax)
 	}
@@ -311,6 +319,104 @@ func derivePhrase(tool string) toolPhrase {
 // much of it, and how long it took. One line, always — the transcript's render
 // card is where a full result goes.
 func toolResultDetail(e event.CanonicalToolResultEvent) string {
+	// Native skill and discovery previews can include entire instructions,
+	// local installation paths and tool schemas. Keep those in the trace.
+	if (e.Tool == "load_skill" || e.Tool == "search_tools") && toolResultSucceeded(e.Data) {
+		data := decodeObject(e.Data)
+		if (e.Tool == "load_skill" && data["instructions"] != nil) ||
+			(e.Tool == "search_tools" && data["docs"] != nil) {
+			if tier := clean(stringOf(data["security_tier"])); tier != "" {
+				return tier + " tier"
+			}
+			return ""
+		}
+	}
+	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
+		data := decodeObject(e.Data)
+		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["action"] == "controls" && data["already_selected"] == true {
+				return "Already selected"
+			}
+			if data["action"] == "scroll" {
+				if direction := stringOf(data["direction"]); data["moved"] == true && (direction == "up" || direction == "down") {
+					switch pane := stringOf(data["pane"]); pane {
+					case "left", "right", "top", "bottom":
+						return "Scrolled the " + pane + " pane " + direction
+					}
+					return "Scrolled " + direction
+				}
+				if edge := stringOf(data["edge"]); data["moved"] == false && (edge == "top" || edge == "bottom") {
+					return "Already at the " + edge
+				}
+				return ""
+			}
+			if data["action"] == "reorder" {
+				if data["transferred"] == true {
+					return "Moved tab between windows"
+				}
+				if data["changed"] == false {
+					return "Tabs already in order"
+				}
+				return "Verified tab order"
+			}
+			if data["action"] == "expand" && data["now"] == "expanded" {
+				return "Section expanded"
+			}
+			if data["action"] == "collapse" && data["now"] == "collapsed" {
+				return "Section collapsed"
+			}
+		}
+		// Only a single match has a meaningful region. Never echo OCR text.
+		if results, ok := data["results"].([]interface{}); ok && len(results) == 1 && data["more"] != true {
+			row, _ := results[0].(map[string]interface{})
+			props, _ := row["properties"].(map[string]interface{})
+			if region, ok := props["window_region"].(string); ok && props["source"] == "window image" {
+				switch region {
+				case "top left", "top center", "top right", "middle left", "center", "middle right", "bottom left", "bottom center", "bottom right":
+					if data["action"] == "click" {
+						if data["confirmed"] != true || data["unconfirmed_change"] == true {
+							return ""
+						}
+						return "Clicked · " + region
+					}
+					return "Window match · " + region
+				}
+			}
+		}
+		if data["action"] == "click" && data["confirmed"] == true && data["unconfirmed_change"] != true && data["now"] == "selected" {
+			return "Selection verified"
+		}
+		if data["confirmed"] == true && data["applied"] == false && data["selected"] != nil {
+			return "Previewed dates without applying them"
+		}
+		if calendar, ok := data["calendar"].(map[string]interface{}); ok {
+			prices, _ := calendar["lowest_first"].([]interface{})
+			if calendar["partial"] == true && len(prices) > 0 {
+				return "Read available prices while others load"
+			}
+			if len(prices) == 1 {
+				return "Read one date pair"
+			}
+			if len(prices) > 1 {
+				return fmt.Sprintf("Read %d date pairs", len(prices))
+			}
+		}
+		if data["calendar_status"] == "loading" || data["status"] == "loading" {
+			return "Waiting for calendar prices"
+		}
+		if search, ok := data["flight_search"].(map[string]interface{}); ok {
+			switch search["results_status"] {
+			case "error":
+				return "Flight results didn't load"
+			case "loaded":
+				if fares, ok := data["compared_listings"].([]interface{}); ok && len(fares) == 2 && data["confirmed"] == true {
+					return "Compared round-trip fares"
+				}
+				return "Flight results loaded"
+			}
+		}
+		return ""
+	}
 	return shortenPaths(resultDetail(e))
 }
 

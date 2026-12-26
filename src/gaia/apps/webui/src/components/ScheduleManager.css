@@ -108,6 +108,22 @@
     color: var(--text-secondary);
 }
 
+.schedule-desktop-grant {
+    display: flex;
+    gap: 9px;
+    align-items: flex-start;
+    font-size: 13px;
+    cursor: pointer;
+}
+.schedule-desktop-grant input { accent-color: var(--accent); margin: 3px 0; }
+.schedule-desktop-grant small {
+    display: block;
+    color: var(--text-secondary);
+    font-size: 12px;
+    margin-top: 3px;
+}
+.schedule-desktop-badge { color: var(--accent); font-size: 12px; }
+
 .schedule-prompt-input {
     width: 100%;
     padding: 8px 12px;

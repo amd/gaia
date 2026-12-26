@@ -148,9 +148,9 @@ interface ScheduleState {
     loadSchedules: () => Promise<void>;
     /** Reload the automations; the Scheduled dialog polls it while open. */
     loadAutomations: () => Promise<void>;
-    createSchedule: (name: string, interval: string, prompt: string) => Promise<void>;
+    createSchedule: (name: string, interval: string, prompt: string, allowDesktop?: boolean) => Promise<void>;
     /** Change when a schedule runs and what it asks; throws so the form can show why. */
-    editSchedule: (name: string, interval: string, prompt: string) => Promise<void>;
+    editSchedule: (name: string, interval: string, prompt: string, allowDesktop?: boolean) => Promise<void>;
     updateScheduleStatus: (name: string, status: string) => Promise<void>;
     runScheduleNow: (name: string) => Promise<void>;
     deleteSchedule: (name: string) => Promise<void>;
@@ -211,9 +211,9 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
         }
     },
 
-    createSchedule: async (name, interval, prompt) => {
+    createSchedule: async (name, interval, prompt, allowDesktop = false) => {
         try {
-            const schedule = await api.createSchedule(name, interval, prompt);
+            const schedule = await api.createSchedule(name, interval, prompt, allowDesktop);
             set((state) => ({ schedules: [...state.schedules, schedule], actionError: null }));
         } catch (err) {
             // The create form shows this error itself, so don't repeat it above the list.
@@ -222,9 +222,9 @@ export const useScheduleStore = create<ScheduleState>((set, get) => ({
         }
     },
 
-    editSchedule: async (name, interval, prompt) => {
+    editSchedule: async (name, interval, prompt, allowDesktop = false) => {
         try {
-            const updated = await api.editSchedule(name, interval, prompt);
+            const updated = await api.editSchedule(name, interval, prompt, allowDesktop);
             set((state) => ({
                 schedules: state.schedules.map((s) => (s.name === name ? updated : s)),
                 actionError: null,

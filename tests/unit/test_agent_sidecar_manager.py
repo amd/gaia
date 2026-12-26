@@ -1179,6 +1179,8 @@ def _native_manager(monkeypatch, tmp_path):
     monkeypatch.setattr(fetch, "verified_native_flagship", lambda: binary)
     monkeypatch.setattr(fetch, "native_flagship_version", lambda b: "0.1.0")
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    # Exercise key forwarding independently of the launcher's installation path.
+    monkeypatch.setattr(mgr, "_own_gaia_cli", lambda: None)
     for var in ("LEMONADE_API_KEY", "LEMONADE_BASE_URL", "GAIA_LEMONADE_EMBEDDED"):
         monkeypatch.delenv(var, raising=False)
     return mgr.AgentSidecarManager(

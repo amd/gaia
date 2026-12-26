@@ -764,6 +764,35 @@
     margin-block-end: 12px;
 }
 
+/* An optional step on the last screen: closed until the person opens it. */
+.setup-optional {
+    margin-block-start: 14px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+}
+.setup-optional > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: var(--fw-text);
+    list-style: none;
+    cursor: pointer;
+}
+.setup-optional > summary::-webkit-details-marker { display: none; }
+.setup-optional-chevron { flex-shrink: 0; color: var(--text-secondary); transform: rotate(-90deg); }
+.setup-optional[open] .setup-optional-chevron { transform: none; }
+:root[dir='rtl'] .setup-optional:not([open]) .setup-optional-chevron { transform: rotate(90deg); }
+.setup-optional-state {
+    margin-inline-start: auto;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 400;
+}
+.setup-optional[open] > summary { margin-block-end: 8px; }
+.setup-optional > .setup-hint { margin-block: 0 10px; }
+
 /* ── Setup's own look; Settings keeps its boxes ────────────────── */
 .setup .mc { gap: 26px; }
 .setup .mc-list {

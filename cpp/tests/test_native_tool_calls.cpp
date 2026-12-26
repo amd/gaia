@@ -188,6 +188,87 @@ TEST(ServerCatalogTest, ALabelledModelGetsNativeTools) {
     EXPECT_EQ(second["messages"].back()["tool_call_id"], "c1");
 }
 
+TEST(NativeToolCallsTest, SummarizingAnObservationKeepsSchemasAndRestoresChoiceNextTurn) {
+    class SummaryAgent : public ToolAgent {
+    public:
+        using ToolAgent::ToolAgent;
+        bool readyToSummarize() const override { return true; }
+    };
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"test-model","labels":["chat","tool-calling"]}]})");
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"p1","type":"function","function":{"name":"ping","arguments":"{}"}}])"));
+    mock.pushResponse(kPlainAnswer);
+    mock.pushResponse(kPlainAnswer);
+    SummaryAgent agent(makeCfg(mock.baseUrl(), "test-model"));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("ping once").at("result"), "All done.");
+    EXPECT_EQ(agent.processQuery("new question").at("result"), "All done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto first = json::parse(bodies[0]);
+    const auto summary = json::parse(bodies[1]);
+    EXPECT_EQ(first.at("tool_choice"), "auto");
+    EXPECT_EQ(summary.at("tools"), first.at("tools"));
+    EXPECT_EQ(summary.at("tool_choice"), "none");
+    const auto next = json::parse(bodies[2]);
+    EXPECT_EQ(next.at("tool_choice"), "auto");
+}
+
+TEST(NativeToolCallsTest, SummaryRejectsTextAndNativeActionReplays) {
+    class SummaryAgent : public ToolAgent {
+    public:
+        using ToolAgent::ToolAgent;
+        bool readyToSummarize() const override { return true; }
+    };
+    const auto ping = toolCallsResponse(
+        R"([{"id":"p1","type":"function","function":{"name":"ping","arguments":"{}"}}])");
+    const std::string text =
+        R"({"choices":[{"message":{"role":"assistant","content":"<tool_call>\n<function=echo>\n<parameter=message>\nagain\n</parameter>\n</function>\n</tool_call>"}}]})";
+    for (const auto& replay : {text, ping}) {
+        bench::MockLlmServer mock;
+        mock.setModelsList(R"({"data":[{"id":"test-model","labels":["chat","tool-calling"]}]})");
+        mock.pushResponse(ping);
+        mock.pushResponse(replay);
+        mock.pushResponse(kPlainAnswer);
+        SummaryAgent agent(makeCfg(mock.baseUrl(), "test-model"));
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("ping once").at("result"), "All done.");
+        EXPECT_EQ(agent.executed, (std::vector<std::string>{"ping"}));
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        const auto retry = json::parse(bodies.back());
+        EXPECT_EQ(retry.at("tool_choice"), "none");
+        EXPECT_EQ(retry.at("messages").back().at("role"), "user");
+    }
+}
+
+TEST(NativeToolCallsTest, CompletedObservationSavesTheAnswerAndStopsCallsForThisTurnOnly) {
+    class OneCallAgent : public ToolAgent {
+    public:
+        using ToolAgent::ToolAgent;
+        std::string completedToolAnswer() const override { return "Ping confirmed."; }
+    };
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"test-model","labels":["chat","tool-calling"]}]})");
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"p1","type":"function","function":{"name":"ping","arguments":"{}"}}])"));
+    mock.pushResponse(kPlainAnswer);
+    OneCallAgent agent(makeCfg(mock.baseUrl(), "test-model"));
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("ping once").at("result"), "Ping confirmed.");
+    const auto saved = agent.history();
+    ASSERT_FALSE(saved.empty());
+    EXPECT_EQ(saved.back().role, MessageRole::ASSISTANT);
+    EXPECT_EQ(saved.back().content, "Ping confirmed.");
+    EXPECT_EQ(agent.processQuery("new question").at("result"), "All done.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto second = json::parse(bodies[1]);
+    EXPECT_EQ(second.at("tools"), json::parse(bodies[0]).at("tools"));
+    EXPECT_EQ(second.at("tool_choice"), "auto");
+}
+
 TEST(ServerCatalogTest, AModelWithoutTheLabelKeepsTheTextProtocol) {
     bench::MockLlmServer mock;
     mock.setModelsList(R"({"data":[{"id":"plain-chat-model","labels":["chat"]}]})");
@@ -1236,6 +1317,29 @@ private:
 };
 
 }  // namespace
+
+TEST(NativeToolCallsTest, GluedProgressStaysOnTheCallAndOutOfTheFinalReply) {
+    const std::string progress = "The date grid is open, but the fares are still loading. I will wait a moment and check again.";
+    const std::string answer = "The date grid is open, but the calendar prices haven't loaded yet.";
+    for (const auto& text : {progress + answer, progress, progress + "\n\n" + answer,
+                             progress + "Another observation.", answer}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallsResponse(
+            R"([{"id":"call_1","type":"function","function":{"name":"ping","arguments":"{}"}}])",
+            json(progress).dump()));
+        mock.pushResponse(json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", text}}}}})}}.dump());
+        ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+        agent.initForTest();
+        const auto result = agent.processQuery("check", 4);
+        const auto expected = text == progress + answer ? answer : text;
+        EXPECT_EQ(result.at("result"), expected);
+        const auto history = agent.history();
+        ASSERT_GE(history.size(), 3u);
+        EXPECT_EQ(history.back().content, expected);
+        EXPECT_EQ(history[history.size() - 3].content, progress);
+        EXPECT_EQ(agent.executed, std::vector<std::string>{"ping"});
+    }
+}
 
 TEST(NativeToolCallsTest, CallMarkupBesideANativeCallIsNotShownAsANote) {
     bench::MockLlmServer mock;

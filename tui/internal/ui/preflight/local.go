@@ -936,6 +936,14 @@ func (l localRunner) verifyNativeModel(ctx context.Context) (Row, string, string
 		model, picked = nativeStartModel(), false
 	}
 	row = checkLocalModelDownloaded(ctx, "", model, row)
+	if row.State == StateFailed && strings.Contains(model, ".") {
+		served, err := lemonade.New("").LoopbackChatModel(ctx, model)
+		if err != nil {
+			row.Raw = "could not check a local model endpoint: " + err.Error()
+		} else if served {
+			return Row{Key: KeyModel, State: StateOK, Line: "chat uses " + model}, model + " (local endpoint)", ""
+		}
+	}
 	switch {
 	case row.State == StateOK:
 		return row, model + " (on this machine)", model

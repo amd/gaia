@@ -22,6 +22,7 @@ from typing import (
     Sequence,
     Tuple,
 )
+from urllib.parse import urlsplit
 
 import requests
 
@@ -318,6 +319,43 @@ class LemonadeTTSClient(LemonadeAudioService):
     @property
     def speech_url(self) -> str:
         return f"{self.base_url}/audio/speech"
+
+    def prepare_installed_voice(self) -> bool:
+        """Load an installed local voice in an empty, dedicated TTS slot."""
+        if urlsplit(self.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            return False
+        refuse_unless_speech_offered()
+        health = self._get_json(f"{self.base_url}/health", what="speech slots")
+        limits = health.get("max_models")
+        loaded = health.get("all_models_loaded")
+        if (
+            not isinstance(limits, dict)
+            or not isinstance(limits.get("tts"), int)
+            or isinstance(limits.get("tts"), bool)
+            or limits["tts"] < 1
+            or not isinstance(loaded, list)
+            or any(
+                not isinstance(item, dict) or item.get("type") in (None, "tts")
+                for item in loaded
+            )
+        ):
+            return False
+        entry = next((m for m in self.catalog() if m.get("id") == self.model), None)
+        if (
+            not entry
+            or entry.get("downloaded") is not True
+            or entry.get("recipe") != "kokoro"
+            or "tts" not in (entry.get("labels") or [])
+        ):
+            return False
+        self._refuse_unless_local()
+        self._post_json(
+            f"{self.base_url}/load",
+            {"model_name": self.model},
+            what="voice preparation",
+            timeout=self.timeout,
+        )
+        return True
 
     def ensure_model(self, say: Optional[Callable[[str], None]] = None) -> None:
         """Pull the speech model now rather than inside the first reply.

@@ -31,6 +31,7 @@ describe('AgentChip', () => {
         getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
         render(<AgentChip />);
         const chip = await screen.findByRole('button', { name: 'Fast and light' });
+        expect(getAgentPrograms).toHaveBeenCalledWith('current');
         expect(chip).toHaveClass('composer-chip');
         expect(chip).not.toHaveClass('is-on');
 
@@ -38,6 +39,7 @@ describe('AgentChip', () => {
         expect(useChatStore.getState().settingsSection).toBeNull();
         const menu = screen.getByRole('radiogroup', { name: 'Choose an agent' });
         expect(within(menu).getByRole('radio', { name: /Fast and light/ })).toBeChecked();
+        expect(within(menu).getByText(/Windows desktop control/)).toBeVisible();
         expect(within(menu).getByRole('radio', { name: /Full-featured/ })).not.toBeChecked();
     });
 

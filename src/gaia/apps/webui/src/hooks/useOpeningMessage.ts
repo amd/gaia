@@ -27,7 +27,7 @@ interface OpeningOptions {
     isLoadingMessages: boolean;
     initializing: boolean;
     mountedRef: MutableRefObject<boolean>;
-    send: MutableRefObject<(text: string, options: { opening: true }) => Promise<boolean>>;
+    send: MutableRefObject<(text: string, options: { opening: true; voice?: boolean }) => Promise<boolean>>;
     /** Puts a first message the chat didn't send back in its box. */
     keep: (text: string) => void;
     /** A private chat's box is never saved, so a message refused after it closed can't wait there. */
@@ -96,7 +96,7 @@ export function useOpeningMessage({
                     log.chat.error(`The first message of chat ${handed.sessionId} was not sent and could not be saved as its draft`);
                 }
             };
-            void send.current(pending, { opening: true })
+            void send.current(pending, handed.voice ? { opening: true, voice: true } : { opening: true })
                 .then((sent) => { if (!sent) unsent(); }, (err) => {
                     log.chat.error(`The first message of chat ${handed.sessionId} could not be sent`, err);
                     unsent();

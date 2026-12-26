@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createSchedule, parseScheduleInput } from '../scheduleApi';
+import { createSchedule, editSchedule, parseScheduleInput } from '../scheduleApi';
 import { formatNextRun } from '../../components/ScheduleManager';
 
 function bodyOf(call: unknown[]): Record<string, unknown> {
@@ -36,6 +36,17 @@ describe('schedule requests carry the browser time zone', () => {
         expect(bodyOf(call)).toMatchObject({
             interval: 'every day at 9am',
             timezone: 'America/Los_Angeles',
+        });
+    });
+
+    it.each([true, false])('sends an explicit desktop choice of %s on edit', async (allowDesktop) => {
+        await editSchedule('Flights', 'every day at 9am', 'Check fares', allowDesktop);
+        const call = vi.mocked(fetch).mock.calls[0];
+        expect(bodyOf(call)).toEqual({
+            interval: 'every day at 9am',
+            prompt: 'Check fares',
+            timezone: 'America/Los_Angeles',
+            allow_desktop: allowDesktop,
         });
     });
 

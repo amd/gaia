@@ -20,7 +20,6 @@ from __future__ import annotations
 import re
 
 import pytest
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -39,6 +38,7 @@ from gaia.ui.security import (
     ListenerScopeMiddleware,
 )
 from gaia.ui.server import create_app
+from tests.unit.chat.ui.test_ui_request_guard import _expanded_routes
 
 pytestmark = pytest.mark.allow_network  # TestClient only; nothing leaves the machine
 
@@ -59,6 +59,8 @@ PC_ONLY = {
     "PATCH /api/schedules/{name:path}",
     "POST /api/agent-programs/{program_id}/download",
     "POST /api/agents/install",
+    "POST /api/computer-use/lower",
+    "POST /api/computer-use/sync",
     "POST /api/auth/launch-code",
     "POST /api/automations/deliveries/{delivery_id}/{mark}",
     "POST /api/automations/{ref}/{action}",
@@ -203,6 +205,7 @@ UNLISTED = {
     "GET /api/chat/performance/{session_id}",
     "GET /api/chat/permissions",
     "GET /api/chat/permissions/{session_id}",
+    "GET /api/computer-use",
     "GET /api/connectors",
     "GET /api/connectors/",
     "GET /api/connectors/agent-mcps",
@@ -346,6 +349,7 @@ UNLISTED = {
     "POST /api/setup/vision-model",
     "POST /api/skills/link/preview",
     "POST /api/speech",
+    "POST /api/speech/dictate",
     "POST /api/system/download-model",
     "POST /api/system/download-progress/dismiss",
     "POST /api/system/load-model",
@@ -414,25 +418,12 @@ def _routes(app):
     found = {}
 
     def visit(routes):
-        for route in routes:
-            materialised = False
-            for name in ("effective_candidates", "effective_low_priority_routes"):
-                method = getattr(route, name, None)
-                if callable(method):
-                    visit(method())
-                    materialised = True
-            if materialised:
-                continue
-            # FastAPI 0.168.5 lists a bare wrapper until the route is first served.
-            if not hasattr(route, "methods"):
-                route = getattr(route, "original_route", route)
-            if isinstance(route, Mount):
+        for route in _expanded_routes(routes):
+            original = getattr(route, "original_route", route)
+            if isinstance(original, Mount):
                 found[f"MOUNT {route.path}"] = route
-            elif isinstance(route, APIRoute) or hasattr(route, "original_route"):
-                for method in route.methods:
-                    found[f"{method} {route.path}"] = route
-            elif hasattr(route, "routes"):
-                visit(route.routes)
+            elif hasattr(original, "routes"):
+                visit(original.routes)
             else:
                 for method in getattr(route, "methods", None) or ():
                     found[f"{method} {route.path}"] = route

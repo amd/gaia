@@ -70,6 +70,9 @@ func (m FlagshipModel) ControlSnapshot() control.Snapshot {
 	if m.providerPanel != nil {
 		snap.Overlay = "provider"
 	}
+	if m.computerUse != nil {
+		snap.Overlay = m.computerUse.Screen()
+	}
 	return snap
 }
 

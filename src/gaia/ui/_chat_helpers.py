@@ -3498,6 +3498,7 @@ def relay_one_prompt(
     memory: str,
     max_steps: int | None,
     stats: dict | None = None,
+    scheduled_desktop: bool = False,
     allowed_paths: list | None = None,
     folders: list | None = None,
     withheld: list | None = None,
@@ -3520,6 +3521,7 @@ def relay_one_prompt(
         handler,
         ChatRequest(session_id="", message=prompt, agent_type=agent_type),
         history_pairs=[],
+        scheduled_desktop=scheduled_desktop,
         model_id=model_id,
         agent_type=agent_type,
         allowed_paths=allowed_paths,
@@ -3638,6 +3640,7 @@ def _dispatch_sidecar_query(
     recording: TurnRecording | None = None,
     max_steps: int | None = None,
     turns: list | None = None,
+    scheduled_desktop: bool = False,
 ) -> None:
     """Relay one chat turn to *agent_type*'s daemon sidecar (#2109, #4161).
 
@@ -4094,6 +4097,7 @@ def _dispatch_sidecar_query(
         relay_query(
             sse_handler,
             proxy,
+            scheduled_desktop=scheduled_desktop,
             query=query,
             run_id=run_id,
             context=context,
@@ -4194,6 +4198,82 @@ def _skipped(event: dict) -> bool:
     """Whether a ``tool_result`` reports a call that refused to act ("skipped"); a relayed one nests it in ``data``."""
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     return event.get("status", data.get("status")) == "skipped"
+
+
+def _desktop_step_context(event: dict) -> dict:
+    """Save only timing, reuse and a coarse region, never window text or handles."""
+    if event.get("tool") != "pc_app":
+        return {}
+    context = {}
+    wait = event.get("permission_wait_ms")
+    if type(wait) in (float, int) and 0 < wait < float("inf"):
+        context["permissionWaitMs"] = wait
+    data = event.get("data")
+    if (
+        event.get("success") is not False
+        and isinstance(data, dict)
+        and data.get("unconfirmed_change") is not True
+    ):
+        if all(data.get(key) is True for key in ("reused", "running", "confirmed")):
+            context["reusedWindow"] = True
+        rows = data.get("results")
+        if isinstance(rows, list) and len(rows) == 1 and not data.get("more"):
+            props = rows[0].get("properties") if isinstance(rows[0], dict) else None
+            if isinstance(props, dict) and props.get("source") == "window image":
+                # Row-major 3x3 grid, matching the live tool event.
+                regions = (
+                    "top left",
+                    "top center",
+                    "top right",
+                    "middle left",
+                    "center",
+                    "middle right",
+                    "bottom left",
+                    "bottom center",
+                    "bottom right",
+                )
+                region = props.get("window_region")
+                if region in regions:
+                    context["windowRegion"] = regions.index(region)
+    return context
+
+
+def _desktop_observation(event: dict) -> Optional[str]:
+    """Persist the same progress label as toolResultUpdates, without page data."""
+    data = event.get("data")
+    if event.get("tool") != "pc_app" or not isinstance(data, dict):
+        return None
+    if data.get("unconfirmed_change") is True:
+        return "unconfirmed"
+    if event.get("success") is False:
+        return None
+    if data.get("confirmed") is True:
+        if (
+            data.get("action") == "click"
+            and data.get("now") == "selected"
+            and data.get("already_selected", False) is False
+        ):
+            return "clicked_tab"
+        if data.get("action") == "reorder" and data.get("transferred") is True:
+            return "transferred"
+        menu_click = data.get("action") == "click" and data.get("menu_click") is True
+        if (menu_click or data.get("action") == "expand") and data.get(
+            "now"
+        ) == "expanded":
+            return "expanded"
+        if (menu_click or data.get("action") == "collapse") and data.get(
+            "now"
+        ) == "collapsed":
+            return "collapsed"
+    if data.get("calendar"):
+        return "prices"
+    if data.get("calendar_status") == "loading" or (
+        data.get("status") == "loading" and data.get("app") == "app:managedchrome"
+    ):
+        return "pending"
+    if data.get("flight_search"):
+        return "search"
+    return None
 
 
 def _needed_model(event: dict) -> Optional[str]:
@@ -6766,6 +6846,11 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         # Kept so a reopened chat still offers the download.
                         if _needed_model(event):
                             tool_step["needsModel"] = _needed_model(event)
+                        tool_step.update(_desktop_step_context(event))
+                        if observation := _desktop_observation(event):
+                            tool_step["desktopObservation"] = observation
+                            if observation == "unconfirmed":
+                                tool_step["success"] = False
                         # Persist the call's time, measured by the handler
                         # when it sent one, else from the step's own stamps so
                         # a reopened chat shows it instead of nothing.

@@ -360,6 +360,20 @@ export async function withHarness(page: Page, view: Record<string, unknown>, put
         route.request().method() === 'PUT' ? route.fulfill(put) : route.fulfill({ json: view }));
 }
 
+/** GET /api/computer-use: *level* saved on a Windows PC that can turn it on. */
+export function computerUse(level: 'off' | 'system' | 'apps' = 'off', over: Record<string, unknown> = {}): Record<string, unknown> {
+    return { level, in_chat: level !== 'off', unavailable: null, chat_model: 'Qwen3.6 35B A3B (Multimodal)', busy: false, restart_pending: false, ...over };
+}
+
+/**
+ * Settings > Permissions > Computer use answering *view*. `desktop` adds the app's own
+ * bridge, whose dialog stays open: without it the page is a browser tab, which cannot turn it on.
+ */
+export async function withComputerUse(page: Page, view: Record<string, unknown>, desktop = true): Promise<void> {
+    await page.route((url) => url.pathname === '/api/computer-use', (route) => route.fulfill({ json: view }));
+    if (desktop) await withDesktopBridges(page);
+}
+
 export const MODEL_CONTEXT = {
     model: 'Gemma-4-E4B-it-GGUF', display_name: 'Gemma 4 E4B (Multimodal)', chosen: null, automatic: 131072, min: 32768,
     max_fit: 131072, options: [32768, 65536, 131072], loaded_ctx: 131072, memory_source: 'AMD iGPU', note: null,
@@ -474,6 +488,8 @@ const ROUTES: Record<string, unknown> = {
     'GET /memory/settings': { memory_enabled: true },
     // Nobody has chosen, as on a fresh install.
     'GET /harness': harness('full', {}, { auto: true, auto_reason: 'ram' }),
+    // Off, as on a fresh install.
+    'GET /computer-use': computerUse(),
     // No update since the last start, so no What's new list.
     'GET /whats-new': { due: false, version: '0.28.0', releases: null, earlier: 0, releases_url: 'https://amd-gaia.ai/docs/releases' },
     'GET /memory/embedder': {
@@ -932,6 +948,7 @@ export async function withDesktopBridges(
         const withStubs = (real: object) => new Proxy(real, { get: (t, key) => (key in t ? t[key as keyof typeof t] : stub) });
         Object.assign(window, {
             gaiaAPI: withStubs({
+                computerUse: { raise: () => new Promise(() => {}) },
                 tray: withStubs({ getConfig: async () => ({ tray, host }), setConfig: async () => ({ tray, host }) }),
                 backend: { getState: async () => running, restart: async () => running, onState: () => () => {} },
             }),

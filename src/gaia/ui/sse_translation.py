@@ -143,6 +143,7 @@ SUMMARY_VIEW_KEYS = (
     "summary_truncated",
     "command_output",
     "latency_ms",
+    "permission_wait_ms",
     "mcp_output",
     # What the tool wrote (``RESULT_PATH_KEYS`` in ``gaia.ui.sse_handler``).
     "file_path",
