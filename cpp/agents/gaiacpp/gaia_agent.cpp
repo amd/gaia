@@ -770,7 +770,7 @@ void GaiaAgent::registerTools() {
                                               });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
-        sh.callback = [ws, shell, runShell](const json& args) -> json {
+        sh.callback = [this, ws, shell, runShell](const json& args) -> json {
             if (const std::string why = ws->noFolderRefusal(); !why.empty()) return json{{"error", why}, {"executed", false}};
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             returnShellInside(*ws, session);
