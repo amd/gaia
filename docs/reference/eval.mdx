@@ -324,7 +324,8 @@ last final release's, on the same runner, for each model on the default ladder
 prompt cache, then write a longer reply. The job fails when this build's first-turn
 prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
 decoding more than 10% slower than the release's on any model. Both run in the same hour
-on the same machine, so no stored timings go stale. The job summary has the table.
+on the same machine, so no stored timings go stale. The job summary has the table. A model
+that could not be measured also fails the job, as not measured rather than as a regression.
 
 Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
 in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
@@ -712,7 +713,7 @@ The answer keys were researched by hand from primary sources (official sites, jo
 The suite reads the live web, so search results, pages and rate limits change between runs. Run it on demand, compare models within one session, and read the per-task `why` before trusting a difference:
 
 ```bash
-gaia eval tasks run --suite research --model fireworks.deepseek-v4p1-flash --out runs/research-deepseek
+gaia eval tasks run --suite research --model fireworks.deepseek-v4p1-flash-1214 --out runs/research-deepseek
 gaia eval tasks run --suite research --model Qwen4-35B-A3B-GGUF --out runs/research-qwen
 gaia eval tasks run --suite research --model Gemma-4-E4B-it-GGUF --out runs/research-gemma
 gaia eval tasks run --suite research --model Gemma-4-E4B-it-GGUF --research-command --out runs/research-gemma-cmd
@@ -858,6 +859,8 @@ the fix added or changed.
   the fix, answered `import gaia` and its tracebacks led the agent to the fix.
 - Work the agent committed counts: the diff is taken against the parent commit.
 - A run that changed nothing fails without running anything.
+- A task whose tests were all skipped, for example because a package they need is
+  missing, shows as `NOT MEASURED` with the reason, never as a pass or a fail.
 - A task fails as contaminated when a tool call named a path inside a GAIA
   checkout that already holds the fix: the one the harness runs from, or the
   local folder given as `--gaia-url`. Those hold the answer and the answer's
@@ -877,9 +880,9 @@ every task both ways before it is trusted: its tests fail on the parent and
 pass with the real fix applied.
 
 ```bash
-gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/fixes-gaia-deepseek
+gaia eval tasks run --suite gaia-fixes --model fireworks.deepseek-v4p1-flash-1214 --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/fixes-gaia-deepseek
 gaia eval tasks run --suite gaia-fixes --harness claude-code --model claude-opus-5-5 --repeats 3 --out runs/fixes-cc-opus
-gaia eval tasks run --suite gaia-fixes --harness gaiacpp --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --out runs/fixes-gaiacpp-deepseek
+gaia eval tasks run --suite gaia-fixes --harness gaiacpp --model fireworks.deepseek-v4p1-flash-1214 --gaia-url /path/to/a/gaia/clone --out runs/fixes-gaiacpp-deepseek
 ```
 
 `gaia-features` asks the same of features rather than fixes. Its tasks are
@@ -892,7 +895,7 @@ subsystem piece, such as an MCP server or workspace lessons in memory). Prove
 them with `--suite gaia-features`.
 
 ```bash
-gaia eval tasks run --suite gaia-features --model fireworks.deepseek-v4p1-flash --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/features-gaia-deepseek
+gaia eval tasks run --suite gaia-features --model fireworks.deepseek-v4p1-flash-1214 --gaia-url /path/to/a/gaia/clone --repeats 3 --out runs/features-gaia-deepseek
 python util/validate_gaia_fix_tasks.py --suite gaia-features --gaia-url /path/to/a/gaia/clone
 ```
 
@@ -951,7 +954,7 @@ subsets listed, with the reason for each instance, in
 on every measured run; it runs on pull requests that touch the agent loop, its
 tools or the coding skill. `hard` is ten tasks strong Claude agents rarely solve
 on the leaderboard; it runs on manual dispatch (its nightly schedule is off
-while Fireworks does not serve the model). The model is DeepSeek V4.1 Flash on
+while Fireworks does not serve the model). The model is DeepSeek V4.1 Flash 1214 on
 Fireworks through GAIA's embedded Lemonade, so the runner needs no GPU and needs
 the `FIREWORKS_API_KEY` repository secret. One request checks the model answers
 before any task starts, so a missing key or an unavailable model fails in

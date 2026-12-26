@@ -558,7 +558,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the judge)
         uses: ./.github/actions/install-claude-cli
@@ -870,7 +870,8 @@ jobs:
           . "$HOME\.gaia\lemonade\env.ps1"
           New-Item -ItemType Directory -Force -Path $env:COMPARE_OUT | Out-Null
           & $env:VENV_PY util/compare_gaiacpp_release.py --new $env:NEW_GAIACPP --old $env:OLD_GAIACPP --models ($env:COMPARE_MODELS -split ' ') --out "$env:COMPARE_OUT\compare.json"
-          if ($LASTEXITCODE -ne 0) { throw "gaiacpp regressed against the last release; each failing model is printed above and in the job summary." }
+          if ($LASTEXITCODE -eq 3) { throw "gaiacpp regressed against the last release; each failing model is printed above and in the job summary." }
+          if ($LASTEXITCODE -ne 0) { throw "Not measured: gaiacpp could not be compared with the last release on every model, and no regression was found. The error is above." }
 
       - name: Stop the embedded Lemonade
         if: always()
@@ -1159,7 +1160,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code CLI (the eval's scenario driver)
         uses: ./.github/actions/install-claude-cli

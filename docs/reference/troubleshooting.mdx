@@ -442,7 +442,9 @@ icon: "bug"
     See [Adding New Agents](/reference/api-spec#adding-new-agents).
   </Accordion>
 
-  <Accordion title="Agent processing failed" icon="triangle-exclamation">
+  <Accordion title="HTTP 500 server_error" icon="triangle-exclamation">
+    The agent failed before it replied; the terminal running `gaia api` shows the cause.
+
     Confirm the model server is up — the daemon starts it and reports it here:
     ```bash
     gaia daemon status
@@ -902,10 +904,12 @@ error. To run the chat model in the cloud instead, see
     the banner reports the restart and GAIA starts a replacement without closing
     the desktop app.
 
-    To report it, choose **Save diagnostics** and attach the bundle. It holds
-    these files from `~/.gaia/`:
+    To report it, choose **Save diagnostics** and attach the bundle, saved in
+    `~/.gaia/`. API keys and tokens in the logs are masked first. If GAIA finds no
+    log to save, it says so instead. The bundle holds GAIA's logs, including:
 
     - `electron-main.log`: the exit or health failure and the assistant's last output.
+    - `gaia.log`: the assistant's own log.
     - `logs/backend-faults.log`: the stack of every thread, when the assistant
       died in a hard crash that skipped normal logging.
   </Accordion>

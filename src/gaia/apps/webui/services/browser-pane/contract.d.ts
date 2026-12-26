@@ -376,6 +376,8 @@ export interface TabsReply {
   tabs: TabSummary[];
   /** null while the user looks at a private tab, or the chat has no tabs. */
   activeTabId: TabId | null;
+  /** Set after a page missed a click because the app window was hidden: clicks and typing fail until the user opens it. */
+  windowNeeded?: true;
 }
 
 /** The only keys the agent may press; anything else is refused before it reaches the page. */
@@ -465,7 +467,8 @@ export interface BridgeOps {
   };
   screenshot: {
     req: { sessionId: string; tabId: TabRef; clip: { frameId: string | null; selector: string } | null; maxWidth: number; allowedOrigins: AllowedOrigins };
-    res: { png: string; width: number; height: number; url: string };
+    /** cut: the element was larger than one picture shows, so its far end is missing. */
+    res: { png: string; width: number; height: number; url: string; cut: boolean };
   };
   logs: {
     req: {
@@ -594,6 +597,7 @@ export type BridgeErrorCode =
   | "user_active"
   | "private_tab"
   | "not_actionable"
+  | "window_hidden"
   | "dialog_open"
   | "dev_server_failed"
   | "port_in_use"

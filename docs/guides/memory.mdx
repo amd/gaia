@@ -43,7 +43,7 @@ Before using Agent Memory, make sure you have the following in place:
 
 ## Turn Memory On or Off
 
-Memory is on by default, in the terminal UI and the Agent UI alike. Turning it off stops all memory writes on this machine until you turn it back on; a private chat pauses it for that chat only. To keep even a chat's first message out of memory, open the **Remember across chats: on** chip next to the message box and choose **Private chat** before you send it (while memory is turned off the chip reads **Remember across chats: off** and can't be opened); an open chat can be made private with the eye button in its header, which stays filled while the chat is private. Either switch takes effect on the next message, in open chats as well as new ones; the Agent UI's background goal runs and scheduled tasks follow it too.
+Memory is on by default, in the terminal UI and the Agent UI alike. Turning it off stops all memory writes on this machine until you turn it back on; a private chat pauses it for that chat only. To keep even a chat's first message out of memory, choose **Private chat** in the message box's **+** menu before you send it (while memory is turned off it can't be chosen, and says so); an open chat can be made private with the eye button in its header, which stays filled while the chat is private. Either switch takes effect on the next message, in open chats as well as new ones; the Agent UI's background goal runs and scheduled tasks follow it too.
 
 ### Via the Agent UI (recommended)
 
@@ -199,6 +199,8 @@ repeats what is saved, is left alone.
 
 Searches memory for relevant knowledge using **hybrid semantic+keyword search** -- it finds concepts, not just exact keywords. If you say "frontend framework," it matches memories about React, Vue, and Angular, even if those exact words aren't in your query.
 
+The current chat comes first: when the conversation already holds the answer, GAIA answers from it and does not search memory or report what is or isn't stored.
+
 ```
 You: "What do you know about my deployment process?"
 Agent: [recalls skill entries about deployment workflow]
@@ -258,7 +260,7 @@ Agent: [asks to erase all of memory, then erases it]
 
 ### search_past_conversations
 
-Searches across all past conversation sessions by keyword (`query`), time range (`days` or `time_from`/`time_to`), or both.
+Searches across all past conversation sessions by keyword (`query`), time range (`days` or `time_from`/`time_to`), or both. The current conversation is preferred over a search; this is for what it does not hold.
 
 ```
 You: "What did we discuss about database migration?"
@@ -544,7 +546,7 @@ A learned procedure keeps a track record after it is first used. When GAIA recal
 
 **Off switches:**
 
-- `GAIA_MEMORY_DISABLED=1` turns off both synthesis and recall.
+- `GAIA_MEMORY_DISABLED=1` turns off all of memory, synthesis and recall included, for either agent program. `gaiacpp` also takes `--no-memory`.
 - `"skill_synthesis": { "enabled": false }` in `memory_settings.json` skips synthesis while leaving the rest of memory active.
 - A procedure you disable (`enabled = 0`) or that has been superseded is never recalled.
 
@@ -595,7 +597,7 @@ rm ~/.gaia/memory.db
 | `gaia memory bootstrap` | Run full onboarding (conversation + discovery) |
 | `gaia memory bootstrap --chat-only` | Conversational onboarding only |
 | `gaia memory bootstrap --discover` | System discovery scan only |
-| `gaia memory bootstrap --infer` | LLM-assisted profile inference from browser history and installed apps |
+| `gaia memory bootstrap --infer` | LLM-assisted profile inference from browser history (it asks first), installed apps and projects. Needs a downloaded local model |
 | `gaia memory bootstrap --reset` | Delete discovery items (with confirmation) |
 | `gaia memory bootstrap --system` | Re-scan and refresh system context (OS, hardware, apps, versions) |
 | `gaia memory bootstrap --reset-system` | Clear system context entries and optionally disable auto-collection |

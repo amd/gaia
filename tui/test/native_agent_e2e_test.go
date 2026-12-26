@@ -245,9 +245,9 @@ func writeGaiaRecord(t *testing.T, s *ownServer) {
 // The real gaiacpp as the terminal UI's agent on an installed GAIA: no address
 // or key in the environment, the model server known only from GAIA's own
 // record. It answers from that server with its key, on the model setup chose,
-// and a write outside the folder raises the folder prompt before anything is
-// written (#8826, #8858).
-func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
+// and a write outside the chat's folders asks once, naming the file, before
+// anything is written (#8826, #8858, #11307).
+func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(t *testing.T) {
 	native := realNativeAgent(t)
 	suffix := ""
 	if runtime.GOOS == "windows" {
@@ -334,21 +334,20 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 	}
 	straysMu.Unlock()
 
-	// 2. A write outside the folder asks for the folder first; nothing is
-	// written until both the folder and the write are allowed.
+	// 2. A write outside the chat's folders is one prompt that says so;
+	// nothing is written until it is allowed.
 	// The turn's closing line, so the next message is typed into an idle chat.
 	tui.waitFor(map[string]any{"contains": "tokens"})
 	tui.say("write-outside please")
-	tui.waitFor(map[string]any{"contains": "Allow access to this location?"})
-	if _, err := os.Stat(outside); err == nil {
-		t.Fatalf("%s was written before the folder prompt was answered", outside)
-	}
-	tui.keys("y")
 	tui.waitFor(map[string]any{"contains": "Write this file?"})
+	tui.waitFor(map[string]any{"contains": "outside this chat's folders"})
+	if _, err := os.Stat(outside); err == nil {
+		t.Fatalf("%s was written before the prompt was answered", outside)
+	}
 	tui.keys("y")
 	tui.waitFor(map[string]any{"contains": "The write was tried."})
 	written, err := os.ReadFile(outside)
 	if err != nil || string(written) != "from gaiacpp" {
-		t.Fatalf("after both prompts were allowed, %s holds %q (%v)", outside, written, err)
+		t.Fatalf("after the prompt was allowed, %s holds %q (%v)", outside, written, err)
 	}
 }

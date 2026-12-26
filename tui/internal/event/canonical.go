@@ -126,8 +126,9 @@ type SkillCommand struct {
 	Description string `json:"description"`
 }
 
-// ContextMeasured is the model server's own count of the latest request:
-// its prompt, what it wrote back, and the window one request gets there.
+// ContextMeasured is the exact count of the latest request: its prompt, what
+// it wrote back, and the window one request gets there. Source is who counted
+// it: "lemonade", or "provider" for an online model.
 type ContextMeasured struct {
 	Source           string `json:"source"`
 	Model            string `json:"model,omitempty"`

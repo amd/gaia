@@ -13,7 +13,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
@@ -21,13 +21,13 @@
             "where": [
               "Settings › Models › Model provider"
             ],
-            "text_bytes": 757
+            "text_bytes": 752
           },
           {
             "app": "GAIA desktop app",
-            "title": "Models, control and privacy › Choose where GAIA runs › What each mode moves",
+            "title": "Models, control and privacy › Permissions › Auto mode",
             "where": [],
-            "text_bytes": 876
+            "text_bytes": 262
           }
         ],
         "app_card": {
@@ -87,7 +87,7 @@
             "where": [
               "Settings › Models › Model provider"
             ],
-            "text_bytes": 757
+            "text_bytes": 752
           },
           {
             "app": "GAIA terminal app",
@@ -119,7 +119,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -191,7 +191,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 237
+            "text_bytes": 375
           },
           {
             "app": "GAIA desktop app",
@@ -362,15 +362,15 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything",
-            "where": [],
-            "text_bytes": 1522
-          },
-          {
-            "app": "GAIA terminal app",
             "title": "Terminal UI › The boot sequence › 2. The readiness gate › Keys",
             "where": [],
             "text_bytes": 807
+          },
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Testing everything",
+            "where": [],
+            "text_bytes": 1522
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -533,7 +533,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Your chats › The sidebar",
             "where": [],
-            "text_bytes": 1385
+            "text_bytes": 1578
           },
           {
             "app": "GAIA desktop app",
@@ -583,15 +583,15 @@
         "sections": [
           {
             "app": "GAIA desktop app",
-            "title": "Documents, files and history › Your chats › The sidebar",
-            "where": [],
-            "text_bytes": 1385
-          },
-          {
-            "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Updates on your terms",
             "where": [],
             "text_bytes": 136
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "Documents, files and history › Your chats › The sidebar",
+            "where": [],
+            "text_bytes": 1578
           },
           {
             "app": "GAIA desktop app",
@@ -615,7 +615,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 757
+            "text_bytes": 744
           },
           {
             "app": "GAIA desktop app",
@@ -623,7 +623,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1074
+            "text_bytes": 1072
           },
           {
             "app": "GAIA desktop app",
@@ -661,7 +661,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › When GAIA asks permission",
             "where": [],
-            "text_bytes": 1497
+            "text_bytes": 1505
           },
           {
             "app": "GAIA terminal app",
@@ -685,7 +685,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 757
+            "text_bytes": 744
           },
           {
             "app": "GAIA desktop app",
@@ -693,7 +693,7 @@
             "where": [
               "Settings › Safety and privacy › Permissions"
             ],
-            "text_bytes": 1074
+            "text_bytes": 1072
           },
           {
             "app": "GAIA desktop app",
@@ -717,7 +717,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › The document pane › Writing, editing and reopening a document",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1413
           },
           {
             "app": "GAIA desktop app",
@@ -783,7 +783,7 @@
             "app": "GAIA desktop app",
             "title": "Documents, files and history › The document pane › Writing, editing and reopening a document",
             "where": [],
-            "text_bytes": 1386
+            "text_bytes": 1413
           },
           {
             "app": "GAIA terminal app",
@@ -809,19 +809,19 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 751
+            "text_bytes": 858
           },
           {
             "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Make it yours",
             "where": [],
-            "text_bytes": 250
+            "text_bytes": 335
           }
         ],
         "app_card": {
@@ -845,7 +845,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › Installing",
             "where": [],
-            "text_bytes": 1274
+            "text_bytes": 1484
           },
           {
             "app": "GAIA terminal app",
@@ -875,19 +875,19 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
             "title": "Documents, files and history › Shortcuts",
             "where": [],
-            "text_bytes": 751
+            "text_bytes": 858
           },
           {
             "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Make it yours",
             "where": [],
-            "text_bytes": 250
+            "text_bytes": 335
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -905,19 +905,19 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
             "title": "Settings and troubleshooting › Settings",
             "where": [],
-            "text_bytes": 1546
+            "text_bytes": 1558
           },
           {
             "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Make it yours",
             "where": [],
-            "text_bytes": 250
+            "text_bytes": 335
           }
         ],
         "app_card": {
@@ -971,19 +971,19 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
             "title": "What you can do › The app itself › Make it yours",
             "where": [],
-            "text_bytes": 250
+            "text_bytes": 335
           },
           {
             "app": "GAIA desktop app",
             "title": "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
             "where": [],
-            "text_bytes": 373
+            "text_bytes": 554
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -1149,7 +1149,7 @@
             "app": "GAIA terminal app",
             "title": "Terminal UI › When GAIA asks permission",
             "where": [],
-            "text_bytes": 1497
+            "text_bytes": 1505
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -1195,7 +1195,7 @@
             "where": [
               "Settings › General"
             ],
-            "text_bytes": 1407
+            "text_bytes": 1465
           },
           {
             "app": "GAIA desktop app",
@@ -1276,6 +1276,90 @@
             "title": "Models, control and privacy › See your usage over time › What Usage counts, and clearing it",
             "where": [],
             "text_bytes": 383
+          }
+        ],
+        "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
+      }
+    },
+    {
+      "topic": "make the text bigger",
+      "surface": "agent_ui",
+      "result": {
+        "status": "success",
+        "sections": [
+          {
+            "app": "GAIA desktop app",
+            "title": "The desktop app › Text size and zoom",
+            "where": [],
+            "text_bytes": 302
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "What you can do › The app itself › Make it yours",
+            "where": [],
+            "text_bytes": 335
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
+            "where": [],
+            "text_bytes": 614
+          }
+        ],
+        "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. The user is in the desktop app and may have no terminal: give the way inside the app, never a command to type."
+      }
+    },
+    {
+      "topic": "make the text bigger",
+      "surface": "tui",
+      "result": {
+        "status": "success",
+        "sections": [
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › Choose your models",
+            "where": [],
+            "text_bytes": 914
+          },
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › The boot sequence › When the agent asks first",
+            "where": [],
+            "text_bytes": 1562
+          },
+          {
+            "app": "GAIA terminal app",
+            "title": "Terminal UI › Installing › Building from source",
+            "where": [],
+            "text_bytes": 326
+          }
+        ],
+        "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
+      }
+    },
+    {
+      "topic": "make the text bigger",
+      "surface": "cli",
+      "result": {
+        "status": "success",
+        "sections": [
+          {
+            "app": "GAIA desktop app",
+            "title": "The desktop app › Text size and zoom",
+            "where": [],
+            "text_bytes": 302
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "What you can do › The app itself › Make it yours",
+            "where": [],
+            "text_bytes": 335
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "The desktop app › Text size and zoom › How far it zooms, and what it leaves alone",
+            "where": [],
+            "text_bytes": 614
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

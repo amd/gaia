@@ -23,13 +23,15 @@ export interface AssetClass {
   product: Product;
 }
 
-const META_PATTERNS: RegExp[] = [
+export const META_PATTERNS: RegExp[] = [
   /^latest(-[a-z]+)?\.yml$/i, // electron-updater feed, polled on every app start
   /\.blockmap$/i, // differential-update data
   /\.sigstore\.json$/i,
   /sha256sums/i,
   /^gaia-agent-release\.json$/i,
   /^gaia-agent\.yaml$/i,
+  /^agent_versions\.gaia\.json$/i,
+  /^gaiacpp-mcp-server\.json$/i,
 ];
 
 function productOf(name: string): Product {
@@ -55,7 +57,7 @@ function osOf(name: string): Os {
   if (/\.(deb|appimage|rpm)$/i.test(name) || /linux/i.test(name)) return "Linux";
   // electron-builder ships the Agent UI's .zip for macOS only (the updater's download there).
   if (/^gaia-agent-ui-.*\.zip$/i.test(name)) return "macOS";
-  if (/\.(whl|tar\.gz)$/i.test(name)) return "Cross-platform";
+  if (/\.(whl|tar\.gz|mcpb)$/i.test(name)) return "Cross-platform";
   return "Unclassified";
 }
 

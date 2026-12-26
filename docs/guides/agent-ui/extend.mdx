@@ -4,7 +4,7 @@ description: "Skills, connectors, memory, scheduled tasks, automations, Discord 
 icon: "plug"
 ---
 
-Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you on Discord.
+Connectors give GAIA access to your accounts, and skills teach it new jobs. Scheduled tasks run a prompt on a timer and answer inside the app; automations run on their own and message you in the app, and on Discord once it is connected.
 
 ## Skills
 
@@ -54,7 +54,7 @@ Misconfigured MCP servers can cause slow responses. If you experience timeouts, 
 
 ## Memory
 
-GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. See the [Agent Memory guide](/guides/memory).
+GAIA remembers facts, preferences and decisions across chats. It is on by default (beta). Open **Memory** in the sidebar to search, edit or forget what it remembers, and turn it off in **Settings → Memory**. When stored memories can't be read, the **Advanced** tab says so and offers **Retry**, so a failed read never looks like an empty memory. See the [Agent Memory guide](/guides/memory).
 
 <Accordion title="The embedding model and its device">
 
@@ -129,7 +129,9 @@ The REST API lives at `/api/schedules` (create/list/get), `/api/schedules/{name}
 
 ## Automations
 
-Automations are reminders, summaries, alerts and triggers that GAIA runs on its own and sends to your Discord DM. Ask GAIA in chat to add one or change it, and manage them in **Settings → Abilities → Automations**. They need [Discord](#discord) connected first. See [Automations](/guides/automations).
+Automations are reminders, summaries, alerts and triggers that GAIA runs on its own. Ask GAIA in chat to add one or change it ("remind me at 5pm to call Sam"), and manage them in **Settings → Abilities → Automations**. See [Automations](/guides/automations).
+
+Each one arrives as a card in the chat where you asked for it, with the time it was due, or in **Notifications** if that chat is gone. One that came due while the app was closed shows when you open it, marked **Late**. Once [Discord](#discord) is connected you get it there too.
 
 ## Discord
 

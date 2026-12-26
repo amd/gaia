@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** A Settings > Setup row lands on the setting it names, with a way back (#7403). */
+/** A Settings > Models > Setup row lands on the setting it names, with a way back (#7403). */
 
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect, useState } from 'react';

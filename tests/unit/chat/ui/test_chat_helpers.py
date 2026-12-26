@@ -644,6 +644,13 @@ class TestTurnRetryable:
             CLOUD_404,
             UNKNOWN_MODEL,
             "Model 'nope' was not found.",
+            # gaiacpp's words for a provider's streamed 404 and 403 (#11354).
+            "Fireworks AI doesn't offer gpt-oss-120b any more. Pick another model "
+            "with /model in the TUI.",
+            "Fireworks AI refused this request for flux-pro: your account may not "
+            "have access to it, or its content filter blocked the message. "
+            "Resending it is refused again; reword the message if it may have been "
+            "filtered. Pick another model with /model in the TUI.",
         ],
     )
     def test_a_model_that_is_not_there_is_not_retryable(self, text):
@@ -672,6 +679,9 @@ class TestTurnRetryable:
             # send again.
             "The local model server isn't answering. Start the model server, "
             "then send the message again.",
+            # Wait out the provider's rate limit, then send again.
+            "Fireworks AI is over its rate limit for gpt-oss-120b, so try again "
+            "shortly. Pick another model with /model in the TUI.",
         ],
     )
     def test_a_fixable_failure_stays_retryable(self, text):
@@ -1416,7 +1426,9 @@ class TestMaybeUpdateSessionTitleHonorsPin:
     def test_placeholder_session_is_retitled(self):
         db, gen = self._run({"id": "auto-1", "title": "New Task", "title_is_custom": 0})
         gen.assert_awaited_once()
-        db.replace_auto_title.assert_called_once_with("auto-1", "New Task", "LLM Title")
+        db.replace_auto_title.assert_called_once_with(
+            "auto-1", "New Task", "LLM Title", None
+        )
 
     def test_stopped_first_turn_still_names_the_chat(self):
         """A first turn stopped before any reply still supplies the title."""
@@ -1827,7 +1839,7 @@ class TestSessionTitleRequest:
         """Gemma 4 reasoned through all 24 tokens on "hi" (measured)."""
         sent = self._sent_kwargs("Gemma-4-E4B-it-GGUF")
         assert sent["chat_template_kwargs"] == {"enable_thinking": False}
-        assert sent["max_tokens"] == 24
+        assert sent["max_tokens"] == 32
 
     def test_a_model_off_llama_cpp_gets_no_template_switch(self):
         sent = self._sent_kwargs("gemma4-it-e2b-FLM", recipe="flm")
@@ -1850,7 +1862,7 @@ class TestSessionTitleRequest:
 
         sent = self._sent_kwargs(GPT_OSS_20B_MODEL_NAME)
         assert sent["chat_template_kwargs"] == {"reasoning_effort": "low"}
-        assert sent["max_tokens"] > 24
+        assert sent["max_tokens"] > 32
 
     def test_a_model_that_grades_reasoning_its_own_way_gets_room_too(self):
         """Muse Glimmer still reasons at its lowest strength, so a 24-token
@@ -1979,7 +1991,7 @@ class TestGuardModelTitles:
                 )
             )
         db.replace_auto_title.assert_called_once_with(
-            sid, "New Chat", "Router Password Reset"
+            sid, "New Chat", "Router Password Reset", None
         )
         return gen.await_args.kwargs["model_id"]
 
@@ -2347,7 +2359,7 @@ class TestTitlesHideSecrets:
     ORDINARY = [
         "Plan a 3-day trip to Kyoto in May 2025",
         "Upgrade from v0.27.1 to 0.27.2",
-        "password reset steps for Gmail",
+        "Password reset steps for Gmail",
         "Fix the code in main.py",
         "What does HTTP 404 mean",
         "What does error code 404 mean",

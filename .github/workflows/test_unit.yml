@@ -43,8 +43,11 @@ on:
       # run their checks over every workflow and action.
       - '.github/workflows/**'
       - '.github/actions/**'
-      # test_check_dependabot.py checks the real config against the tracked lockfiles.
+      # test_check_dependabot.py checks the real config against the tracked lockfiles and Dockerfiles.
       - '.github/dependabot.yml'
+      - 'docs/Dockerfile'
+      - 'workers/agent-hub/Dockerfile'
+      - '.devcontainer/Dockerfile'
       # C++ files the gaiacpp release, model-table, hidden-text and CI-coverage tests read.
       - 'cpp/CMakeLists.txt'
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'
@@ -157,8 +160,11 @@ on:
       # run their checks over every workflow and action.
       - '.github/workflows/**'
       - '.github/actions/**'
-      # test_check_dependabot.py checks the real config against the tracked lockfiles.
+      # test_check_dependabot.py checks the real config against the tracked lockfiles and Dockerfiles.
       - '.github/dependabot.yml'
+      - 'docs/Dockerfile'
+      - 'workers/agent-hub/Dockerfile'
+      - '.devcontainer/Dockerfile'
       # C++ files the gaiacpp release, model-table, hidden-text and CI-coverage tests read.
       - 'cpp/CMakeLists.txt'
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'

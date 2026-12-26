@@ -99,7 +99,7 @@ def test_a_saved_level_the_model_no_longer_takes_is_named_not_dropped():
     config_mod.GAIA_CONFIG_FILE.write_text(
         json.dumps({"thinking_levels": {GRADED: "medium"}}), encoding="utf-8"
     )
-    with pytest.raises(ThinkingChoiceError, match="Settings › Agent"):
+    with pytest.raises(ThinkingChoiceError, match="Settings › Models"):
         saved_thinking_level(GRADED)
 
 
@@ -113,7 +113,7 @@ def test_malformed_levels_in_the_config_are_refused_at_load():
 
 def test_config_set_points_at_settings_instead_of_taking_a_level():
     cfg = config_mod.GaiaConfig.load()
-    with pytest.raises(config_mod.GaiaConfigError, match="Settings › Agent"):
+    with pytest.raises(config_mod.GaiaConfigError, match="Settings › Models"):
         cfg.set("thinking_levels", "low")
 
 

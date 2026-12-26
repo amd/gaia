@@ -19,6 +19,7 @@ edit for its own.
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ from gaia.agents.tools.text_files import text_encoding
 from gaia.logger import get_logger
 from gaia.security import protected_directory_of, read_block
 from gaia.utils.file_lock import write_bytes_atomic
+from gaia.utils.text_decoding import detect_encoding
 
 from . import session_environment, session_outputs
 from .database import ChatDatabase
@@ -44,6 +46,10 @@ TEXT_SUFFIXES = frozenset({".txt"})
 
 #: Past this a document is opened in its own app, not held in the page.
 MAX_BYTES = 1_000_000
+
+#: How much of each file a preview reads, and how many files one request names.
+PREVIEW_BYTES = 2_048
+MAX_PREVIEWS = 50
 
 #: Saving re-encodes the whole file, so only encodings that hold any text.
 _EDITABLE_ENCODINGS = frozenset({"utf-8", "utf-8-sig", "ascii", "us-ascii"})
@@ -246,8 +252,8 @@ def _gone(resolved: Path) -> ArtifactError:
     return ArtifactError(404, "gone", f"{resolved.name} is no longer on disk.")
 
 
-def _read_bytes(resolved: Path) -> Tuple[bytes, os.stat_result]:
-    """The file's bytes and the stat of the very file they were read from."""
+def _open_fd(resolved: Path) -> int:
+    """The file opened for reading, never through a link swapped in for it."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(resolved, flags)
@@ -263,6 +269,12 @@ def _read_bytes(resolved: Path) -> Tuple[bytes, os.stat_result]:
         raise ArtifactError(
             400, "symlink", f"{resolved.name} can't be opened here: {e.strerror}."
         ) from e
+    return fd
+
+
+def _read_bytes(resolved: Path) -> Tuple[bytes, os.stat_result]:
+    """The file's bytes and the stat of the very file they were read from."""
+    fd = _open_fd(resolved)
     with os.fdopen(fd, "rb") as stream:
         st = os.fstat(stream.fileno())
         if not stat.S_ISREG(st.st_mode):
@@ -323,6 +335,61 @@ def read_artifact(db: ChatDatabase, session_id: str, path: str) -> Dict[str, Any
         "modified": st.st_mtime,
         "read_only_reason": _read_only_reason(encoding, st),
     }
+
+
+def _read_head(resolved: Path) -> str:
+    """The start of the file as text, reading no more than ``PREVIEW_BYTES``."""
+    with os.fdopen(_open_fd(resolved), "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise _gone(resolved)
+        data = stream.read(PREVIEW_BYTES)
+    cut = len(data) == PREVIEW_BYTES
+    try:
+        encoding = detect_encoding(data, truncated=cut)
+        # The cut can fall inside a character, so its last bytes may be incomplete.
+        text = codecs.getincrementaldecoder(encoding)().decode(data, final=not cut)
+    except UnicodeDecodeError as e:
+        raise ArtifactError(
+            415, "not_text", f"{resolved.name} is not text GAIA can read ({e.reason})."
+        ) from e
+    if "\x00" in text:
+        raise ArtifactError(415, "not_text", f"{resolved.name} is not a text file.")
+    return text.replace("\r\n", "\n")
+
+
+def preview_artifacts(
+    db: ChatDatabase, session_id: str, paths: List[str]
+) -> List[Dict[str, Any]]:
+    """The first lines of each of *paths*, or why there are none.
+
+    One file that can't be shown never fails the others: its ``status`` is the
+    code :func:`read_artifact` would refuse it with.
+    """
+    if len(paths) > MAX_PREVIEWS:
+        raise ArtifactError(
+            400, "bad_path", f"Ask for at most {MAX_PREVIEWS} documents at a time."
+        )
+    known = {_key(a["path"]): a["path"] for a in _recorded_documents(db, session_id)}
+    written = _written_keys(db, session_id)
+    folders = _granted_folders(db, session_id)
+    items = []
+    for path in paths:
+        status, text = "ok", ""
+        try:
+            if not path or "\x00" in path:
+                raise ArtifactError(400, "bad_path", "A document path is required.")
+            recorded = known.get(_key(path))
+            if recorded is not None:
+                text = _read_head(_checked(Path(recorded), folders))
+            elif _key(path) in written and not os.path.lexists(path):
+                status = "gone"
+            else:
+                status = "not_in_chat"
+        except ArtifactError as e:
+            logger.debug("No preview of %s: %s", path, e)
+            status = e.code
+        items.append({"path": path, "status": status, "text": text})
+    return items
 
 
 def write_artifact(

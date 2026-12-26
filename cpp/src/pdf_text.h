@@ -25,6 +25,10 @@ struct GAIA_API PdfTextTooLong : std::runtime_error {
 /// Throws PdfTextTooLong once the text passes @p maxBytes.
 GAIA_API std::string pdfText(const std::string& bytes, size_t maxBytes);
 
+/// What every PDF reader says when the file needs a password: ask the user, never guess.
+/// It follows a file name, as in "Can't read PDF <path>: it is password-protected. ...".
+GAIA_API const char* pdfPasswordProtectedMessage();
+
 /// Decompresses a zlib (or raw deflate) stream. Throws std::runtime_error on corrupt data, or
 /// when the output would pass @p maxBytes.
 GAIA_API std::string inflate(const std::string& data, size_t maxBytes);

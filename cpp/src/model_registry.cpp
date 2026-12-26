@@ -306,14 +306,14 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
 }
 
 std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, bool imageModelSet,
-                                      bool canTranscribe, bool hasMailTools) {
+                                      bool canTranscribe, bool hasMailTools, bool hasBrowserPane) {
     std::vector<std::string> missing;
     if (!hasMailTools) missing.push_back("read or send email");
     if (!canTranscribe) missing.push_back("transcribe audio or video");
-    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects",
-                          "open pages in the browser pane"}) {
+    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects"}) {
         missing.push_back(f);
     }
+    if (!hasBrowserPane) missing.push_back("open pages in the browser pane");
     std::string list;
     for (size_t i = 0; i < missing.size(); ++i) {
         list += (i == 0 ? "" : i + 1 == missing.size() ? ", or " : ", ") + missing[i];
@@ -322,7 +322,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
                         ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it from the "
                         "agent menu under the message box in the app, or with /agent in the terminal app. "
                         "You can't search for or install new skills from the skill library either: the user "
-                        "adds them in Settings > Skills > Add skills.";
+                        "adds them in Settings > Abilities > Skills > Add skills.";
     if (compact && !imageModelSet) {
         block += " The model in use, " + modelId +
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "

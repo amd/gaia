@@ -21,6 +21,10 @@ using json = nlohmann::json;
 /// The action name of a prompt to let a path in: its card has no `risk` and no "always".
 constexpr const char* kPathAccessPrompt = "allow_path_access";
 
+/// The action name of one prompt for several new files in one folder: `{"folder", "files": [{"path",
+/// "content", "append"?, "new_line"?}]}`. Its own name, so a client that can't list them shows them raw.
+constexpr const char* kWriteFilesPrompt = "write_files";
+
 /// The body of an approval card: what the call will do, with no tool name or JSON,
 /// and `shellNote` (see JsonEventOptions::shellNote) under a command.
 GAIA_API std::string approvalSummary(const std::string& tool, const json& args,

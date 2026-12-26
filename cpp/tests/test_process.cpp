@@ -1693,6 +1693,8 @@ TEST(RewriteCmdNullRedirectsTest, LeavesEverythingElseAlone) {
              std::string("echo '2>nul'"),
              std::string("echo \\>nul"),
              std::string("echo hi >nul.txt"),
+             std::string("echo hi >nul'x'.txt"),
+             std::string("echo hi >nul\"x\""),
              std::string("ls 2>&1 >out.log"),
              std::string("cat <<<nul"),
              std::string("echo nul"),
@@ -1727,3 +1729,16 @@ TEST(ShellSessionNulTest, GitBashLeavesNoFileNamedNul) {
     fs::remove_all(dir, ec);
 }
 #endif
+
+TEST(AppleToolStubTest, OnlyAppleSPlaceholdersCountAndOnlyWithoutTheTools) {
+    EXPECT_TRUE(isAppleToolStub("/usr/bin/python3", false));
+    EXPECT_TRUE(isAppleToolStub("/usr/bin/git", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/python3", true)) << "with the tools, /usr/bin/python3 is real";
+    EXPECT_FALSE(isAppleToolStub("/opt/homebrew/bin/git", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/curl", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/", false));
+    EXPECT_FALSE(isAppleToolStub("/usr/bin/sub/git", false));
+#ifndef __APPLE__
+    EXPECT_FALSE(appleToolStub("/usr/bin/git")) << "only a Mac has the placeholders";
+#endif
+}

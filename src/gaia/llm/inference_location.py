@@ -49,9 +49,9 @@ def display_name(provider: str) -> str:
     """The provider's name as people know it, including one the user added."""
     if provider in _DISPLAY_NAMES:
         return _DISPLAY_NAMES[provider]
-    from gaia.llm.cloud_providers import name_of
+    from gaia.llm.cloud_providers import label
 
-    return name_of(provider) or provider
+    return label(provider)
 
 
 def _via_lemonade(provider: str) -> bool:

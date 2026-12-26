@@ -88,6 +88,22 @@ TEST(ContextLoad, NoLemonadeCountMeansNoReport) {
     EXPECT_EQ(zero.serverWindow, 0);
 }
 
+TEST(ContextLoad, AnOnlineProvidersCountIsNamedAsItsOwn) {
+    UsageStats online;
+    online.promptTokens = 32;
+    online.completionTokens = 26;
+    const json usage = measuredContextUsage(online, chat(), "You are GAIA.", 200000, 4096, "venice.deep",
+                                            ContextCount::Provider);
+    EXPECT_EQ(usage["used"], 58);
+    EXPECT_EQ(usage["window"], 200000);
+    EXPECT_EQ(usage["measured"]["source"], "provider");
+    EXPECT_EQ(usage["measured"]["prompt_tokens"], 32);
+    EXPECT_FALSE(usage["measured"].contains("window"));
+    EXPECT_EQ(parts(usage), 58);
+    EXPECT_TRUE(measuredContextUsage(UsageStats{}, chat(), "", 200000, 4096, "venice.deep", ContextCount::Provider)
+                    .is_null());
+}
+
 TEST(ContextLoad, ATurnKeepsTheLatestCallsCount) {
     UsageStats turn;
     turn += counted(1000, 10, 8192);
@@ -109,4 +125,40 @@ TEST(ContextLoad, ThePanelsRowsAddUpToTheTotal) {
     }
     EXPECT_EQ(sum, 411000);
     EXPECT_TRUE(other);
+}
+
+TEST(ContextLoad, ToolSchemasAreCountedAsDefinitionsNotLeftOver) {
+    const auto usageWith = [](size_t schemaBytes) {
+        return measuredContextUsage(counted(20000, 100, 65536), chat(), "You are GAIA.", 32768, 4096, "Qwen",
+                                    ContextCount::Lemonade, schemaBytes);
+    };
+    const json none = usageWith(0);
+    const json sent = usageWith(22000);
+    EXPECT_EQ(none["tool_definitions"], 0);
+    EXPECT_EQ(sent["tool_definitions"], 5500);
+    // Moved out of `other`, with the tool results still beside them in `tools`.
+    EXPECT_EQ(sent["tools"].get<int>(), none["tools"].get<int>() + 5500);
+    EXPECT_EQ(sent["other"].get<int>(), none["other"].get<int>() - 5500);
+    EXPECT_EQ(sent["system"], none["system"]);
+    EXPECT_EQ(sent["history"], none["history"]);
+    EXPECT_EQ(parts(sent), 20100);
+
+    long long sum = 0;
+    for (const auto& row : contextCategories(sent)) {
+        sum += row["tokens"].get<long long>();
+        if (row["key"] == "tools") EXPECT_EQ(row["tokens"], 5500);
+        if (row["key"] == "messages") EXPECT_EQ(row["tokens"], none["tools"].get<int>() + none["history"].get<int>());
+    }
+    EXPECT_EQ(sum, 20100);
+}
+
+TEST(ContextLoad, ToolSchemasAreFittedWithTheOtherParts) {
+    const json usage = measuredContextUsage(counted(3000, 20, 0), chat(), "You are GAIA.", 32768, 4096, "Qwen",
+                                            ContextCount::Lemonade, 40000);
+    EXPECT_GT(usage["tool_definitions"].get<int>(), 0);
+    EXPECT_LT(usage["tool_definitions"].get<int>(), 3020);
+    EXPECT_LE(usage["tool_definitions"].get<int>(), usage["tools"].get<int>());
+    EXPECT_GE(usage["other"].get<int>(), 0);
+    EXPECT_EQ(parts(usage), 3020);
+    for (const auto& row : contextCategories(usage)) EXPECT_GE(row["tokens"].get<int>(), 0) << row;
 }

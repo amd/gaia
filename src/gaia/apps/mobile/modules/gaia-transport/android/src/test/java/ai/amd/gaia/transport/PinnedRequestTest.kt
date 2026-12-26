@@ -12,8 +12,10 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -80,6 +82,16 @@ class PinnedRequestTest {
     assertEquals(200, ok.value.status)
     assertEquals("yes", ok.value.headers["x-gaia"])
     assertEquals("hello pc", String(readAll(request), Charsets.UTF_8))
+  }
+
+  @Test
+  fun thePinnedClientSpeaksHttp1EvenWhenTheServerOffersHttp2() {
+    server.enqueue(MockResponse().setBody("hello pc"))
+    val client = pinnedClient(sha256(leaf.certificate), 5, 5, EventListener.NONE) {}
+    client.newCall(Request.Builder().url(server.url("/api/health")).build()).execute().use {
+      assertEquals(Protocol.HTTP_1_1, it.protocol)
+      assertEquals("hello pc", it.body!!.string())
+    }
   }
 
   @Test
@@ -239,7 +251,9 @@ class PinnedRequestTest {
       done.countDown()
     }
     assertTrue("body not read within 10 s", done.await(10, TimeUnit.SECONDS))
-    return (body as Outcome.Ok).value
+    val result = body
+    if (result is Outcome.Failed) fail("body read failed: ${result.error.code}: ${result.error.message}")
+    return (result as Outcome.Ok).value
   }
 
   private fun assertRejected(trust: PinTrustManager, chain: Array<X509Certificate>) {

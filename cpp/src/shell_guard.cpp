@@ -930,6 +930,8 @@ public:
 #endif
     }
 
+    bool branches() const { return control_; }
+
     void script(const std::string& text, State& st, int depth) {
         if (depth > kMaxDepth) {
             hide("it nests commands too deep to read");
@@ -953,6 +955,7 @@ private:
     // --- findings ---------------------------------------------------------
 
     void opaque(const std::string& why) {
+        out_.writes.complete = false;
         if (!out_.opaque.empty()) return;
         out_.opaque = why;
         out_.opaqueAt = current_;
@@ -1318,8 +1321,70 @@ private:
         out_.refusal = ws_->sharedFileRefusal(word);
     }
 
+    // Every place `field` names, for ShellWrites. A wildcard is what it matches now.
+    std::vector<std::string> placesOf(const Field& field, const State& st) {
+        std::vector<std::string> places;
+        const std::string text = field.unknown ? "" : field.text();
+        if (field.unknown || (st.folderUnknown && !isAbsolute(text)) || (!text.empty() && text[0] == '~')) {
+            out_.writes.complete = false;
+            return places;
+        }
+        for (const auto& base : st.folders) {
+            if (!field.wildcard) places.push_back(joined(base, text));
+            else if (!glob(base, field.pattern, places)) out_.writes.complete = false;
+        }
+        for (auto& place : places) {
+            while (place.size() > 1 && place.back() == '/' && place[place.size() - 2] != ':') place.pop_back();
+        }
+        return places;
+    }
+
+    // Whether path() will see everything this program changes, and where cp and mv put things.
+    void noteWrites(const std::string& name, const std::vector<Field>& fields, size_t from, const State& st) {
+        // Programs whose every change is a file they name, with the options that keep it so.
+        static const std::map<std::string, std::string> letters = {
+            {"rm", "rRfivdI"}, {"unlink", ""}, {"rmdir", "pv"}, {"mv", "finuv"},    {"cp", "rRafinupvPdL"},
+            {"touch", "acm"},  {"mkdir", "pv"}, {"tee", "ai"},  {"echo", "*"},      {"printf", "*"},
+            {"cat", "*"},      {"ls", "*"},     {"pwd", "*"},   {"cd", "*"},        {"true", "*"},
+            {"false", "*"},    {"test", "*"},   {"[", "*"},     {"head", "*"},      {"tail", "*"},
+            {"wc", "*"},       {"grep", "*"},   {"stat", "*"},  {"basename", "*"},  {"dirname", "*"},
+            {"sleep", "*"},    {"sed", "*"}};
+        static const Names words = {"--recursive", "--force", "--verbose", "--append", "--no-clobber"};
+        const auto known = letters.find(name);
+        if (known == letters.end()) {
+            out_.writes.complete = false;
+            return;
+        }
+        std::vector<Field> operands;
+        bool only = false;
+        for (size_t i = from + 1; i < fields.size(); ++i) {
+            if (only || !isOption(fields[i])) {
+                operands.push_back(fields[i]);
+                continue;
+            }
+            const std::string t = fields[i].text();
+            if (t == "--") only = true;
+            else if (known->second == "*" || words.count(t) || (name == "mkdir" && t == "--parents")) continue;
+            else if (t[1] == '-' || t.find_first_not_of(known->second, 1) != std::string::npos) out_.writes.complete = false;
+        }
+        if ((name != "cp" && name != "mv") || operands.size() < 2) return;
+        std::vector<std::string> names;
+        for (size_t i = 0; i + 1 < operands.size(); ++i) {
+            // `cp -r src/. dst` puts the contents, not the folder, in dst.
+            const std::string text = operands[i].unknown ? "" : operands[i].text();
+            const std::string last = text.substr(text.find_last_of('/') == std::string::npos ? 0 : text.find_last_of('/') + 1);
+            if (last == "." || last == "..") names.push_back("");
+            for (const auto& source : placesOf(operands[i], st)) names.push_back(fs::u8path(source).filename().u8string());
+        }
+        for (const auto& dest : placesOf(operands.back(), st)) out_.writes.into.emplace_back(dest, names);
+    }
+
     // A word a program treats as a file or folder.
     void path(const Field& field, const State& st, bool write = false) {
+        if (write || alters_) {
+            auto& list = makes_ ? out_.writes.made : out_.writes.paths;
+            for (auto& place : placesOf(field, st)) list.push_back(std::move(place));
+        }
         if (write && !field.unknown && !field.wildcard && out_.written.size() < 64) {
             for (const auto& base : st.folders) out_.written.push_back(joined(base, field.text()));
         }
@@ -1563,7 +1628,10 @@ private:
         for (size_t start = code.find_first_not_of(kBreaks); start != std::string::npos && checked < 256;) {
             const size_t end = code.find_first_of(kBreaks, start);
             const std::string token = code.substr(start, end == std::string::npos ? end : end - start);
+            const char before = start > 0 ? code[start - 1] : '\0';
             start = end == std::string::npos ? end : code.find_first_not_of(kBreaks, end);
+            // (a+b)/n or xs[i]/n divides, so a lone word after ) or ] names no place.
+            if ((before == ')' || before == ']') && token.find('/', 1) == std::string::npos) continue;
             // `..` alone is a range in several languages, so only a path that climbs counts.
             const bool climbs = token.rfind("../", 0) == 0 || token.find("/../") != std::string::npos ||
                                 (token.size() > 3 && token.compare(token.size() - 3, 3, "/..") == 0);
@@ -1640,6 +1708,7 @@ private:
         name = gaia::detail::lowerAscii(name.substr(name.find_last_of('/') == std::string::npos ? 0 : name.find_last_of('/') + 1));
         if (name.size() > 4 && name.compare(name.size() - 4, 4, ".exe") == 0) name.resize(name.size() - 4);
 
+        noteWrites(name, fields, from, st);
         // A program this one runs (find -exec, a wrapper) is judged as itself, then this one again.
         struct KeepReader {
             bool& reader;
@@ -2033,6 +2102,7 @@ private:
                      const std::string& name, const std::string& language) {
         opaque(name + " runs code, which can read and write anywhere you can");
         bool codeGiven = false, fileGiven = false;
+        bool moduleGiven = false;  // python -m: what follows is the module's to read, not a script to run
         for (size_t i = from + 1; i < fields.size(); ++i) {
             if (fields[i].unknown) continue;
             const std::string t = fields[i].text();
@@ -2058,7 +2128,16 @@ private:
                     // Standard modules that are a network client when run as a program.
                     static const Names clients = {"webbrowser", "urllib.request", "http.client", "ftplib", "telnetlib",
                                                   "smtplib", "poplib", "imaplib", "nntplib", "xmlrpc.client"};
-                    if (!fields[i + 1].unknown && clients.count(fields[i + 1].text())) network("python -m " + fields[i + 1].text());
+                    // Modules that test, compile or check the files named after them; any other may run one.
+                    static const Names checkers = {"pytest", "unittest", "py_compile", "compileall", "mypy", "pyright",
+                                                   "pylint", "flake8", "pyflakes", "pycodestyle", "ruff", "black",
+                                                   "isort", "autopep8", "yapf", "bandit", "ast", "tokenize",
+                                                   "tabnanny", "dis"};
+                    if (!moduleGiven && !fields[i + 1].unknown) {
+                        const std::string module = fields[i + 1].text();
+                        if (clients.count(module)) network("python -m " + module);
+                        moduleGiven = checkers.count(module) > 0;
+                    }
                     ++i;
                 } else if (t == "-m" || t == "-W" || t == "-X" || t == "-I" || t == "-l" || t == "-s") {
                     ++i;
@@ -2071,7 +2150,7 @@ private:
             if (!codeGiven && !fileGiven && t != "-" && language != "powershell") {
                 fileGiven = true;
                 path(fields[i], st);
-                noteScript(language, fields[i], st);
+                if (!moduleGiven) noteScript(language, fields[i], st);
                 continue;
             }
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);
@@ -2273,6 +2352,7 @@ private:
         const auto text = [&](size_t i) { return fields[i].unknown ? std::string() : fields[i].text(); };
         changing_ = changingPrograms().count(name) > 0;
         alters_ = alteringPrograms().count(name) > 0;
+        makes_ = name == "mkdir" || name == "touch";
         std::string shortFlags;
         bool dereference = false, expression = false, scriptFile = false, recursive = false, keepsLinks = false, symbolic = false;
         // Harmless options that are the start of one in the list below, by the programs that have them.
@@ -2345,6 +2425,8 @@ private:
                 const size_t at = letters ? t.find_first_of("efil", 1) : t.find('=');
                 const std::string value = at == std::string::npos ? "" : t.substr(at + 1);
                 const char letter = letters && at != std::string::npos ? t[at] : 0;
+                // -i.bak keeps the old file under another name.
+                if ((letter == 'i' || longIs(t, "--in-place")) && !value.empty()) out_.writes.complete = false;
                 if (letter == 'e' || longIs(t, "--expression")) {
                     if (!value.empty()) scripts.push_back(value);
                     else if (i + 1 < fields.size()) scripts.push_back(text(++i));
@@ -2757,7 +2839,7 @@ private:
         const bool afterLeadingCd = leadingCd_;
         leadingCd_ = false;
         if (++commands_ > 1 && !afterLeadingCd) out_.compound = true;
-        changing_ = alters_ = false;
+        changing_ = alters_ = makes_ = false;
         // This command, for a refusal to quote; a substitution judged inside it restores it.
         std::string mine;
         for (const auto& [name, word] : assigns) mine += (mine.empty() ? "" : " ") + name + "=" + written(word);
@@ -2900,6 +2982,7 @@ private:
     bool control_ = false;  // an if, a loop or a group was seen: a command may be skipped or repeated
     bool changing_ = false;  // the program being judged makes or changes the files it names
     bool alters_ = false;    // ...and every file it names is made, moved or deleted
+    bool makes_ = false;     // ...or only made: mkdir, touch
     bool reader_ = true;     // the program being judged only reads (pureReaders()), so may read a read-only folder
     std::vector<std::string> searchPath_;
     std::vector<std::string> endings_{""};  // what the shell may add to a program's name
@@ -2958,7 +3041,13 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         (void)value;
     }
     Judge judge(ws, env, out);
+#ifdef _WIN32
+    judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
+#else
     judge.script(command, st, 0);
+#endif
+    // Which branch runs, and what each round of a loop names, is not known here.
+    if (judge.branches()) out.writes.complete = false;
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
     if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
         out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"

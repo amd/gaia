@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/tool_registry.h"
+#include "gaia/file_changes.h"
 #include "gaia/json_utils.h"
 
 #include "gaia/ignore.h"
@@ -511,12 +512,16 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             const bool preApproved = preApproval_ && preApproval_(*tool, effectiveArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
+            const auto put = [&](const json& shown) {
+                return confirmRoute_ ? confirmRoute_(*tool, shown, confirmCallback_)
+                                     : confirmCallback_(resolvedName, shown);
+            };
             if (!preApproved && riskNote.empty()) {
-                decision = confirmCallback_(resolvedName, effectiveArgs);
+                decision = put(effectiveArgs);
             } else if (!preApproved) {
                 json shown = effectiveArgs.is_object() ? effectiveArgs : json{{"args", effectiveArgs}};
                 shown["_risk_note"] = riskNote;
-                decision = confirmCallback_(resolvedName, shown);
+                decision = put(shown);
                 // A grant can't cover what a later call will carry.
                 if (decision == ToolConfirmResult::ALWAYS_ALLOW) decision = ToolConfirmResult::ALLOW_ONCE;
             }
@@ -548,6 +553,7 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     // 4. Execute
     try {
         const ChildEnvScope marked(toolChildEnv_);
+        const FileChangeScope recorded(changeRecorder_);
         if (runObserver_) runObserver_(*tool, effectiveArgs);
         return tool->callback(effectiveArgs);
     } catch (const std::exception& e) {
@@ -1172,13 +1178,49 @@ void ToolRegistry::setAllowedToolsStore(std::shared_ptr<AllowedToolsStore> store
 
 std::string ToolRegistry::toLower(const std::string& s) { return detail::lowerAscii(s); }
 
+namespace {
+bool allowsNull(const json& schema) {
+    if (!schema.is_object()) return false;
+    const auto type = schema.find("type");
+    if (type != schema.end()) {
+        return type->is_array() ? std::find(type->begin(), type->end(), "null") != type->end() : *type == "null";
+    }
+    for (const char* key : {"anyOf", "oneOf"}) {
+        const auto branches = schema.find(key);
+        if (branches != schema.end() && branches->is_array() &&
+            std::any_of(branches->begin(), branches->end(), allowsNull)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An optional argument a model sent only to say "nothing". Text is taken as written, since '' can
+// mean an empty file or "clear it".
+bool leftBlank(const ToolParameter& param, const json& value) {
+    if (param.required || param.type == ToolParamType::UNKNOWN) return false;
+    if (value.is_null()) return !allowsNull(param.schema);
+    if (!value.is_string() || (param.type != ToolParamType::INTEGER && param.type != ToolParamType::NUMBER &&
+                               param.type != ToolParamType::BOOLEAN)) {
+        return false;
+    }
+    const std::string text = detail::lowerAscii(detail::trim(value.get<std::string>()));
+    return text.empty() || text == "none" || text == "null";
+}
+}  // namespace
+
 json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
                                       const json& args) {
     if (!args.is_object()) return args;
     json out = args;
     for (const auto& param : params) {
         auto it = out.find(param.name);
-        if (it == out.end() || !it->is_string()) continue;
+        if (it == out.end()) continue;
+        if (leftBlank(param, *it)) {
+            out.erase(it);
+            continue;
+        }
+        if (!it->is_string()) continue;
         const std::string s = it->get<std::string>();
         if (s.empty()) continue;
         try {
@@ -1206,24 +1248,6 @@ json ToolRegistry::coerceArgsToSchema(const std::vector<ToolParameter>& params,
     }
     return out;
 }
-
-namespace {
-bool allowsNull(const json& schema) {
-    if (!schema.is_object()) return false;
-    const auto type = schema.find("type");
-    if (type != schema.end()) {
-        return type->is_array() ? std::find(type->begin(), type->end(), "null") != type->end() : *type == "null";
-    }
-    for (const char* key : {"anyOf", "oneOf"}) {
-        const auto branches = schema.find(key);
-        if (branches != schema.end() && branches->is_array() &&
-            std::any_of(branches->begin(), branches->end(), allowsNull)) {
-            return true;
-        }
-    }
-    return false;
-}
-}  // namespace
 
 std::string ToolRegistry::validateArgsAgainstSchema(
     const std::vector<ToolParameter>& params, const json& args) {

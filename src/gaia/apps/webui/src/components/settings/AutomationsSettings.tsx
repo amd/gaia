@@ -34,7 +34,7 @@ export function everyPhrase(seconds: number, t: Translate): string | null {
     return t.compose((say) => say('schedules.desc.every', { span: say(key as MessageKey, { n }) }));
 }
 
-function formatWhen(epochSeconds: number, t: Translate): string {
+export function formatWhen(epochSeconds: number, t: Translate): string {
     return new Intl.DateTimeFormat(dateLocale(t), {
         weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
     }).format(new Date(epochSeconds * 1000));
@@ -66,7 +66,8 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
     onRemove: () => void;
 }) {
     const t = useT();
-    const when = <bdi>{formatWhen(item.next_at, t)}</bdi>;
+    // 0 is a time GAIA couldn't read, not 1 January 1970.
+    const when = item.next_at > 0 ? <bdi>{formatWhen(item.next_at, t)}</bdi> : null;
     const withDays = item.every_seconds > 0 && item.days ? automationRepeatPhrase(item, t) : null;
     const repeat = withDays ?? (item.every_seconds > 0 ? everyPhrase(item.every_seconds, t) : null);
     const detail = item.say || item.prompt;
@@ -81,10 +82,10 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
                 {item.every_seconds > 0 ? (
                     <>
                         {repeat && <span>{repeat}</span>}
-                        {!item.paused && <span>{t('settings.automations.next')} {when}</span>}
+                        {!item.paused && when && <span>{t('settings.automations.next')} {when}</span>}
                     </>
                 ) : (
-                    <span>{t('settings.automations.once')} {when}</span>
+                    when && <span>{t('settings.automations.once')} {when}</span>
                 )}
                 {item.quiet && <span>{t('settings.automations.quiet')} <bdi dir="ltr">{item.quiet}</bdi></span>}
                 {item.days && !withDays && <span>{t('settings.automations.days')} {daysPhrase(item.days, t)}</span>}
@@ -113,7 +114,7 @@ function AutomationCard({ item, busy, onToggle, onRemove }: {
     );
 }
 
-/** Settings > Automations: see, pause, resume and remove what GAIA runs on its own. */
+/** Settings > Abilities > Automations: see, pause, resume and remove what GAIA runs on its own. */
 export function AutomationsSettings() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);
@@ -190,7 +191,12 @@ export function AutomationsSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.automations')}</h2>
-            <p className="settings-pane-lede">{t('settings.automations.lede')}</p>
+            <p className="settings-pane-lede">
+                {t('settings.automations.lede')}{' '}
+                <button type="button" className="link-btn" onClick={() => openSettings('messaging')}>
+                    {t('settings.automations.openMessaging')}
+                </button>
+            </p>
             {loadError && (
                 <>
                     <p className="settings-error" role="alert">{t('settings.automations.loadFailed', { error: loadError })}</p>
@@ -199,17 +205,6 @@ export function AutomationsSettings() {
             )}
             {!list && !loadError && (
                 <p className="settings-hint"><Loader2 size={13} className="spin" /> {t('settings.loading')}</p>
-            )}
-            {list && list.delivers === null && list.automations.length > 0 && (
-                <p className="settings-hint automation-unchecked">{t('settings.automations.deliveryUnknown')}</p>
-            )}
-            {list && list.delivers === false && list.automations.length > 0 && (
-                <div className="settings-warning">
-                    <p>{t('settings.automations.noDelivery')}</p>
-                    <button type="button" className="btn-secondary automation-messaging" onClick={() => openSettings('messaging')}>
-                        {t('settings.automations.openMessaging')}
-                    </button>
-                </div>
             )}
             {actionError && <p className="settings-error" role="alert">{actionError}</p>}
             {pendingDelete && (

@@ -113,6 +113,17 @@ const PLAN_NPU_NOT_READY = {
     },
 };
 const PLAN_NO_VISION = { ...PLAN, chat_model: { id: MINE.id, user_set: true, size_gb: 0, downloaded: true }, recommended_model: null };
+// A chat model that reads no images, beside four downloaded ones that do.
+const TEXT_ONLY = entry({ id: 'gpt-oss-20b-mxfp4-GGUF', name: 'gpt-oss 20B', downloaded: true, size_gb: 0, planned: true, selected: true });
+const PLAN_VISION_CHOICES = {
+    ...PLAN,
+    chat_model: { id: TEXT_ONLY.id, user_set: true, size_gb: 0, downloaded: true },
+    catalog: [
+        TEXT_ONLY,
+        ...[{ ...QWEN, roles: ['chat'] }, GEMMA, QWEN_4B, QWEN_2B].map((e) => ({ ...e, fits: true, setup_offer: true, reads_images: true, downloaded: true, size_gb: 0 })),
+        EMBED,
+    ],
+};
 const PLAN_TOO_BIG = {
     ...PLAN,
     chat_model: { id: QWEN_ID, user_set: true, size_gb: 23.3, downloaded: false },
@@ -368,7 +379,7 @@ const CLOUD_MODELS = {
     provider: 'fireworks',
     models: [
         { id: 'accounts/fireworks/models/qwen3p6-35b-a3b', context_length: 262144, downloaded: true, labels: [], rank: 1, note: null, evidence: null },
-        { id: 'accounts/fireworks/models/deepseek-v4p1-flash', context_length: 131072, downloaded: true, labels: [], rank: 2, note: null, evidence: null },
+        { id: 'accounts/fireworks/models/deepseek-v4p1-flash-1214', context_length: 131072, downloaded: true, labels: [], rank: 2, note: null, evidence: null },
     ],
 };
 const CONNECT_REFUSED = 'Fireworks AI did not accept this key (401 Unauthorized). Check the key and try again.';
@@ -583,9 +594,7 @@ export const SETUP_SCENES: SetupScene[] = [
             const title = page.locator('#setup-title');
             await expect(title).toBeFocused();
             expect(await title.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
-            // Its focus mark spans the words, not the whole column.
-            const [titleWidth, columnWidth] = await title.evaluate((el) => [el.getBoundingClientRect().width, el.parentElement!.getBoundingClientRect().width]);
-            expect(titleWidth).toBeLessThan(columnWidth / 2);
+            expect(await title.evaluate((el) => getComputedStyle(el).boxShadow)).toBe('none');
         },
     },
     {
@@ -746,6 +755,19 @@ export const SETUP_SCENES: SetupScene[] = [
             await page.keyboard.press('Enter');
             await expect(more).toHaveAttribute('open');
             await expect(more.locator('.mc-chip.is-untested')).toBeVisible();
+        },
+    },
+    {
+        // Several downloaded models read images; only the one GAIA would pick says Recommended.
+        name: 'models-vision-choices',
+        answers: { plan: PLAN_VISION_CHOICES },
+        reach: async (page) => {
+            await toModels(page);
+            const images = page.locator('.mc-job').nth(1);
+            await expect(images.getByRole('radio')).toHaveCount(5);
+            await expect(images.locator('.mc-pill')).toHaveCount(1);
+            await expect(images.locator('li', { has: page.locator('.mc-pill') }).getByRole('radio')).toBeChecked();
+            await images.scrollIntoViewIfNeeded();
         },
     },
     {

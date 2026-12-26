@@ -100,8 +100,17 @@ function waitForDomQuietScript(quietMs, maxWaitMs) {
 const LOAD_TIMEOUT_MS = 30000;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
+const SHOT_TIMEOUT_MS = 20000;
+// A page on screen answers a capture in well under this; one that isn't drawing never does.
+const SHOT_TRY_MS = 3000;
+const SHOT_HIDDEN_MS = 10000;
+const SHOT_NUDGE_MS = 100;
+/** The most of a page one picture shows, in CSS pixels a side: a taller page is cut off below this. */
+const MAX_SHOT_SIDE = 4096;
 // After the user clicks or types in a tab, the agent yields this long so user input can finish.
 const USER_PAUSE_MS = 1500;
+/** Actions that press the mouse on the page. */
+const POINTER_ACTIONS = new Set(["click", "fill", "upload"]);
 const USER_YIELD_MAX_MS = 6000;
 // "GAIA is using this tab" stays up this long after an action, covering the model's think time between steps.
 const ACT_LINGER_MS = 10000;
@@ -230,6 +239,22 @@ function withTimeout(promise, ms, what) {
   });
   return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
 }
+
+/** What `promise` gives, or null if it takes longer than `ms`. */
+function within(promise, ms) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  promise.catch(() => {});
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
+const shotHiddenError = () =>
+  new BridgeError(
+    "window_hidden",
+    "No picture was taken: the GAIA window is hidden or in the tray, so the page isn't drawn. Ask the user to open the GAIA window, then take the picture. browser_snapshot can still read the page's text."
+  );
 
 function isShortcut(input, key) {
   return (
@@ -543,6 +568,13 @@ class PaneHost {
     /** @type {Map<string, string>} */
     this.knownProfileNames = new Map();
     this.disposed = false;
+    /** A page missed a click while the window was hidden, and the window has not been opened since. */
+    this.missedWhileHidden = false;
+    this._onWindowOpened = () => {
+      this.missedWhileHidden = false;
+    };
+    this.window.on("show", this._onWindowOpened);
+    this.window.on("restore", this._onWindowOpened);
     /** Chats the user deleted, shared by every window this app run; their ids never come back. */
     /** @type {Set<string>} */
     this.gone = deps.goneChats;
@@ -1231,6 +1263,7 @@ class PaneHost {
         loginReason: state.loginReason,
       })),
       activeTabId: visible.some(({ state }) => state.id === active) ? active : null,
+      ...(this.missedWhileHidden ? { windowNeeded: true } : {}),
     };
   }
 
@@ -1253,6 +1286,22 @@ class PaneHost {
     // Another chat's tab and a private tab are invisible to the agent, so naming one gets the same answer as a closed tab.
     if (!tab || tab.chat !== sessionId || tab.state.control === "private") throw new BridgeError("no_such_tab", `No browser pane tab "${id}"; it may have been closed.`);
     return tab;
+  }
+
+  windowHidden() {
+    return !this.window.isVisible() || this.window.isMinimized();
+  }
+
+  /**
+   * Keep a tab's page drawing while the agent works in it, even with the pane
+   * out of sight. Chromium stops drawing a page in a covered window, and a page
+   * that has never been drawn silently loses every click sent to it.
+   */
+  setAwake(tab, awake) {
+    if (!awake && !tab.awake) return;
+    tab.awake = awake;
+    const wc = tab.view && tab.view.webContents;
+    if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(!awake);
   }
 
   /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
@@ -1330,6 +1379,7 @@ class PaneHost {
   async withAgent(tab, allowedOrigins, fn, { acting = false } = {}) {
     tab.busy = (tab.busy || 0) + 1;
     clearTimeout(tab.busyTimer);
+    this.setAwake(tab, !this.windowHidden());
     tab.state.agentBusy = true;
     if (acting) {
       clearTimeout(tab.actTimer);
@@ -1347,6 +1397,7 @@ class PaneHost {
       if (tab.busy === 0) {
         tab.busyTimer = setTimeout(() => {
           if (tab.busy !== 0 || !this.tabs.has(tab.state.id)) return;
+          this.setAwake(tab, false);
           tab.state.agentBusy = false;
           if (!tab.state.agentActing && tab.cursor) tab.cursor.hide().catch(() => {});
           this.publish();
@@ -1424,6 +1475,7 @@ class PaneHost {
     clearTimeout(tab.actTimer);
     tab.busyTimer = null;
     tab.actTimer = null;
+    this.setAwake(tab, false);
     tab.state.agentBusy = false;
     tab.state.agentActing = false;
     tab.state.control = "user";
@@ -1647,44 +1699,122 @@ class PaneHost {
 
   async agentScreenshot(sessionId, id, clip, maxWidth, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
-    const wc = this.requirePage(tab, allowedOrigins);
-    this.requireNoDialog(tab);
-    return this.withAgent(tab, allowedOrigins, async () => {
-      const ctx = input.context(tab.cdp);
-      let rect = null;
-      if (clip) {
-        const frame = input.frameFor(wc, clip.frameId);
-        if (frame !== wc.mainFrame && unapprovedTopFrames(wc, allowedOrigins).some((f) => f === frame || isInside(frame, f))) {
-          const origin = frameOriginOf(frame) || frame.url;
-          throw new BridgeError("off_scope", `That element is in a frame from ${origin}, which this call was not approved to show.`, { origin });
-        }
-        const box = await input.elementBox(ctx, frame, clip.selector);
-        // The clip is in page coordinates: the box is in the viewport, so add how far the page scrolled.
-        const scrolled = await ctx.exec(wc.mainFrame, "({ x: scrollX, y: scrollY })");
-        rect = { ...box, x: box.x + scrolled.x, y: box.y + scrolled.y };
-      }
-      // A picture shows every frame on screen, so none may be from a site the user hasn't approved,
-      // before the capture or after it (a frame can appear while it is taken).
-      const frameGen = tab.frameGen;
-      await this.requireNoShownFrames(tab, allowedOrigins);
-      let image;
-      try {
-        const capture = () => withTimeout(tab.cdp.screenshot(rect), EVAL_TIMEOUT_MS, "Taking the picture");
-        const png = tab.cursor ? await tab.cursor.withHidden(capture) : await capture();
-        image = nativeImage.createFromBuffer(png);
-      } catch (err) {
-        if (err instanceof BridgeError) throw err;
-        throw new BridgeError("internal", `Could not take a picture of the page: ${err.message}`);
-      }
-      await this.requireNoShownFrames(tab, allowedOrigins);
-      if (tab.frameGen !== frameGen) {
-        throw new BridgeError("off_scope", "No picture was taken: the page's frames changed while it was being taken. Try again.");
-      }
-      if (image.getSize().width > maxWidth) image = image.resize({ width: maxWidth });
-      const size = image.getSize();
-      this.requirePage(tab, allowedOrigins);
-      return { png: image.toPNG().toString("base64"), width: size.width, height: size.height, url: wc.getURL() };
+    // One at a time per tab: overlapping captures of a page can leave it at the wrong size.
+    const before = tab.shooting;
+    let done;
+    tab.shooting = new Promise((resolve) => {
+      done = resolve;
     });
+    try {
+      await before;
+      const wc = this.requirePage(tab, allowedOrigins);
+      this.requireNoDialog(tab);
+      // In the tray nothing is drawn, so a capture would only ever time out.
+      if (!this.window.isVisible() && !this.window.isMinimized()) throw shotHiddenError();
+      return await this.withAgent(tab, allowedOrigins, async () => {
+        const shot = await this.raceDialog(tab, this.whilePageLives(tab, wc, this.takePicture(tab, wc, clip, maxWidth, allowedOrigins)));
+        if (shot.dialog) throw this.dialogError(shot.dialog);
+        return shot.value;
+      });
+    } finally {
+      done();
+    }
+  }
+
+  /** `work`, or a clear error once the page crashes or takes too long: a dead page never answers DevTools. */
+  async whilePageLives(tab, wc, work) {
+    const crashed = () => new BridgeError("no_page", "No picture was taken: the page stopped working. Open it again with browser_open(url).");
+    let onGone;
+    const gone = new Promise((_, reject) => {
+      onGone = () => reject(crashed());
+      wc.once("render-process-gone", onGone);
+      if (wc.isCrashed()) onGone();
+    });
+    try {
+      return await withTimeout(Promise.race([work, gone]), SHOT_TIMEOUT_MS, "No picture was taken: the page may be stuck, so open it again with browser_open(url). It");
+    } catch (err) {
+      work.catch(() => {});
+      throw err;
+    } finally {
+      wc.removeListener("render-process-gone", onGone);
+    }
+  }
+
+  /**
+   * One capture, also of a page nobody can see: Chromium draws no new frame for
+   * it, and a capture waits for one. Electron's own capture marks the page as
+   * watched, and a clipped capture with repaints makes the frame arrive.
+   */
+  async capture(tab, wc, rect) {
+    const onScreen = this.isShown() && this.activeTabId === tab.state.id && !this.windowHidden();
+    let shot = null;
+    if (onScreen) {
+      shot = tab.cdp.screenshot(rect);
+      const png = await within(shot, SHOT_TRY_MS);
+      if (png) return png;
+    }
+    let clip = rect;
+    if (!clip) {
+      shot = null;
+      const at = await input.context(tab.cdp).exec(wc.mainFrame, "({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight })");
+      clip = { ...at, width: Math.max(1, at.width), height: Math.max(1, at.height) };
+    }
+    // One request, however long it takes: overlapping clipped captures leave the page stuck at the clip's size.
+    shot = shot || tab.cdp.screenshot(clip);
+    const nudge = setInterval(() => {
+      if (wc.isDestroyed()) return;
+      wc.capturePage(undefined, { stayHidden: false, stayAwake: true }).catch(() => {});
+      wc.invalidate();
+    }, SHOT_NUDGE_MS);
+    try {
+      const png = await within(shot, SHOT_HIDDEN_MS);
+      if (png) return png;
+    } finally {
+      clearInterval(nudge);
+    }
+    throw this.windowHidden() ? shotHiddenError() : new BridgeError("timeout", "No picture was taken: the page is not drawing. Wait for it to settle, or open it again.");
+  }
+
+  async takePicture(tab, wc, clip, maxWidth, allowedOrigins) {
+    const ctx = input.context(tab.cdp);
+    let rect = null;
+    let cut = false;
+    if (clip) {
+      const frame = input.frameFor(wc, clip.frameId);
+      if (frame !== wc.mainFrame && unapprovedTopFrames(wc, allowedOrigins).some((f) => f === frame || isInside(frame, f))) {
+        const origin = frameOriginOf(frame) || frame.url;
+        throw new BridgeError("off_scope", `That element is in a frame from ${origin}, which this call was not approved to show.`, { origin });
+      }
+      const box = await input.elementBox(ctx, frame, clip.selector);
+      // The clip is in page coordinates: the box is in the viewport, so add how far the page scrolled.
+      const scrolled = await ctx.exec(wc.mainFrame, "({ x: scrollX, y: scrollY })");
+      rect = { ...box, x: box.x + scrolled.x, y: box.y + scrolled.y, width: Math.min(box.width, MAX_SHOT_SIDE), height: Math.min(box.height, MAX_SHOT_SIDE) };
+      cut = box.width > MAX_SHOT_SIDE || box.height > MAX_SHOT_SIDE;
+    }
+    // A picture shows every frame on screen, so none may be from a site the user hasn't approved,
+    // before the capture or after it (a frame can appear while it is taken).
+    const frameGen = tab.frameGen;
+    await this.requireNoShownFrames(tab, allowedOrigins);
+    let image;
+    try {
+      const capture = () => this.capture(tab, wc, rect);
+      const png = tab.cursor ? await tab.cursor.withHidden(capture) : await capture();
+      image = nativeImage.createFromBuffer(png);
+      if (!image.getSize().width) throw new Error("the page has nothing to show at this size");
+    } catch (err) {
+      if (err instanceof BridgeError) throw err;
+      throw new BridgeError("internal", `Could not take a picture of the page: ${err.message}`);
+    }
+    await this.requireNoShownFrames(tab, allowedOrigins);
+    if (tab.frameGen !== frameGen) {
+      throw new BridgeError("off_scope", "No picture was taken: the page's frames changed while it was being taken. Try again.");
+    }
+    const full = image.getSize();
+    const scale = Math.min(1, maxWidth / full.width, MAX_SHOT_SIDE / full.height);
+    if (scale < 1) image = image.resize({ width: Math.max(1, Math.round(full.width * scale)) });
+    const size = image.getSize();
+    this.requirePage(tab, allowedOrigins);
+    return { png: image.toPNG().toString("base64"), width: size.width, height: size.height, url: wc.getURL(), cut };
   }
 
   /** Refuse a picture while the page shows a frame from a site this call wasn't approved for. */
@@ -1726,6 +1856,7 @@ class PaneHost {
   async agentAct(sessionId, id, action, target, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (this.missedWhileHidden && POINTER_ACTIONS.has(action.kind)) throw input.windowHiddenError();
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
     }
@@ -1769,6 +1900,7 @@ class PaneHost {
             focusedFrame: () => wc.focusedFrame || wc.mainFrame,
             allowed: allowedOrigins,
             mainFrame: wc.mainFrame,
+            windowHidden: () => this.windowHidden(),
             cursor: tab.cursor
               ? {
                   moveTo: (x, y, opts) => tab.cursor.moveTo(x, y, opts),
@@ -1790,7 +1922,10 @@ class PaneHost {
             }
           }
         } catch (err) {
-          if (err instanceof BridgeError) throw err;
+          if (err instanceof BridgeError) {
+            if (err.code === "window_hidden") this.missedWhileHidden = true;
+            throw err;
+          }
           throw new BridgeError("internal", `Could not act on the page: ${err.message}`);
         } finally {
           tab.dispatching = false;
@@ -2133,6 +2268,8 @@ class PaneHost {
   dispose() {
     this.stopPicking();
     this.disposed = true;
+    this.window.removeListener("show", this._onWindowOpened);
+    this.window.removeListener("restore", this._onWindowOpened);
     clearTimeout(this._cookieDebounceTimer);
     this._cookieDebounceTimer = null;
     const cookiesApi = this.deps.session && this.deps.session.cookies;
@@ -2330,6 +2467,12 @@ class PaneHost {
     tab.cdp = (this.deps.createCdp || ((wc, opts) => new TabCdp(wc, console, opts)))(view.webContents, { suspendedForAuth });
     tab.cursor = (this.deps.createCursor || ((cdp) => new AgentCursor(cdp)))(tab.cdp);
     this.watch(tab);
+    // Each navigation can swap the page's renderer, and the new one starts asleep.
+    const stayAwake = () => {
+      if (tab.awake && tab.view === view) this.setAwake(tab, true);
+    };
+    view.webContents.on("did-navigate", stayAwake);
+    stayAwake();
     this.window.contentView.addChildView(view);
     this.trimViews(tab.chat);
     this.syncViews();

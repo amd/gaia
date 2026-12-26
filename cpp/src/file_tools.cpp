@@ -28,10 +28,12 @@
 #include <string>
 #include <vector>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
+#include "user_folders.h"
 #include "utf8_encode.h"
 
 namespace fs = std::filesystem;
@@ -1719,8 +1721,16 @@ fs::path homeFolder() {
     return home.empty() ? fs::path() : fs::u8path(home);
 }
 
+// GAIA's documents folder is where chats save by default, and sits in the hidden ~/.gaia: judged from there down.
 bool hiddenPart(const fs::path& p) {
-    for (const auto& part : p) {
+    fs::path judged = p;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome()}) {
+        bool same = false;
+        const std::string below =
+            home.empty() ? "" : partBelow(foldedKey(p), foldedKey(fs::u8path(home) / "documents"), same);
+        if (!below.empty()) judged = fs::u8path(below);
+    }
+    for (const auto& part : judged) {
         const std::string name = part.u8string();
         if (name.size() > 1 && name[0] == '.' && name != "..") return true;
     }
@@ -1734,7 +1744,38 @@ bool programFile(const fs::path& target) {
     return ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd";
 }
 #endif
+
+// Whether the file itself needs its own question, whatever folder it is in.
+bool asksAlone(const fs::path& p) {
+#ifdef _WIN32
+    if (programFile(p)) return true;
+#endif
+    return hiddenPart(p) || landsWhereCodeRuns(p);
+}
 }  // namespace
+
+bool FileIOTools::sharesCard(const std::string& path) {
+    if (path.empty() || !protectedWriteReason(path).empty() || !credentialFileReason(path).empty()) return false;
+    std::error_code ec;
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    if (ec || !target.has_filename() || fs::is_symlink(fs::symlink_status(target, ec))) return false;
+    const fs::path real = fs::weakly_canonical(target, ec);
+    return !ec && !asksAlone(target) && !asksAlone(real);
+}
+
+std::string FileIOTools::offerableFolder(const std::string& path) {
+    const std::string scope = changeScope(path);
+    if (scope.empty()) return "";
+    std::error_code ec;
+    const fs::path folder = fs::weakly_canonical(fs::u8path(scope.substr(0, scope.size() - 2)), ec);
+    if (ec) return "";
+    const std::string named = folder.u8string();
+    if (detail::isBroadFolder(folder) || !protectedFolderOf(named).empty() || !credentialFolderOf(named).empty() ||
+        !credentialFileReason(path).empty()) {
+        return "";
+    }
+    return folder.generic_u8string() + "/*";
+}
 
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
@@ -1755,10 +1796,7 @@ std::string FileIOTools::changeScope(const std::string& path) {
         if (!home.empty() && pathKey(folder) == pathKey(home)) return "";
     }
     for (const fs::path& p : {target, realTarget}) {
-        if (hiddenPart(p) || landsWhereCodeRuns(p)) return "";
-#ifdef _WIN32
-        if (programFile(p)) return "";
-#endif
+        if (asksAlone(p)) return "";
     }
     // Writes go into the file in place, so another name for it would change too.
     std::error_code linkEc;
@@ -1932,6 +1970,7 @@ json FileIOTools::doFileWrite(const json& args) {
             tracker.forget(path);
         }
 
+        beforeFileChange(path, "file_write");
         // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
         if (filePath.has_parent_path()) {
@@ -2137,6 +2176,7 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        beforeFileChange(path, "file_edit");
         const std::string writeError = replaceFileContents(path, content);
         if (!writeError.empty()) return json{{"error", writeError}};
 
@@ -2277,6 +2317,20 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
+        // Whether file_read refuses `file`. A walk visits a folder's files together, so its folder is checked once.
+        fs::path checkedFolder;
+        bool folderHoldsCredentials = false;
+        const auto holdsCredentials = [&](const fs::path& file, const std::string& filename) {
+            if (isCredentialFileName(filename)) return true;
+            std::error_code linkEc;
+            if (fs::is_symlink(file, linkEc) || linkEc) return !credentialFileReason(file.u8string()).empty();
+            if (file.parent_path() != checkedFolder) {
+                checkedFolder = file.parent_path();
+                folderHoldsCredentials = !credentialFolderOf(checkedFolder.u8string()).empty();
+            }
+            return folderHoldsCredentials;
+        };
+
         // Records a file whose name matched: as one hit, or as its lines holding content_pattern.
         const auto consider = [&](const fs::path& file, const std::string& filename, const std::string& shown) {
             if (contentPattern.empty()) {
@@ -2285,7 +2339,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 return;
             }
             // A match line would hand over what file_read refuses to show.
-            if (isCredentialFileName(filename)) {
+            if (holdsCredentials(file, filename)) {
                 ++credentialSkipped;
                 return;
             }
@@ -2368,6 +2422,9 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // Rules governing the root are resolved up front; each subdirectory's
         // own .gitignore is folded in as the walk reaches it. Rules are scoped
         // to their own directory, so a nested file cannot affect a sibling.
+        if (isUndoStore(walkDir.u8string())) {
+            return json{{"error", walkDir.u8string() + " holds GAIA's own copies for undo, which are never searched."}};
+        }
         GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
 
         std::error_code rootEc;
@@ -2417,7 +2474,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 // .git is never interesting and is huge; it is pruned always
                 // and is not counted as an ignore-rule skip, or the counter
                 // would be non-zero on every repository and say nothing.
-                if (filename == ".git") {
+                if (filename == ".git" || (filename == "snapshots" && isUndoStore(entryPath.u8string()))) {
                     it.disable_recursion_pending();
                     continue;
                 }

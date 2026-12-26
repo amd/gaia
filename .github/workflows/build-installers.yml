@@ -293,7 +293,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
           # Release builds restore no cache: any job that writes main's cache could poison them.
           cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'npm' || '' }}
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
@@ -320,7 +320,6 @@ jobs:
       - name: Install npm dependencies
         working-directory: src/gaia/apps/webui
         shell: bash
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
         # Install scripts stay on: electron and node-pty need them for the packaged app.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
@@ -637,8 +636,8 @@ jobs:
     needs: build
     if: always() && needs.build.result == 'success'
     runs-on: ubuntu-latest
-    # Two download attempts at 10 minutes each, plus validation (#8408).
-    timeout-minutes: 25
+    # Two download attempts at 60 minutes each, plus validation (#8408).
+    timeout-minutes: 130
     permissions:
       contents: read
     steps:
@@ -647,20 +646,20 @@ jobs:
       # one retry, so a slow artifact service cannot eat the test time.
       - name: Download all installer artifacts
         id: download
-        timeout-minutes: 10
+        timeout-minutes: 60
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/artifacts
-          pattern: ${{ inputs.artifact_prefix != '' && format('{0}*', inputs.artifact_prefix) || '' }}
+          pattern: ${{ inputs.artifact_prefix }}{windows-installer,macos-installer,linux-installer,gaia-wheel}
 
       - name: Retry the artifact download
         if: steps.download.outcome == 'failure'
-        timeout-minutes: 10
+        timeout-minutes: 60
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/artifacts
-          pattern: ${{ inputs.artifact_prefix != '' && format('{0}*', inputs.artifact_prefix) || '' }}
+          pattern: ${{ inputs.artifact_prefix }}{windows-installer,macos-installer,linux-installer,gaia-wheel}
 
       - name: Validate artifact structure and sizes
         shell: bash
@@ -837,8 +836,8 @@ jobs:
     needs: build
     if: always() && needs.build.result == 'success'
     runs-on: ubuntu-24.04
-    # Two download attempts at 10 minutes each, plus the structural checks.
-    timeout-minutes: 25
+    # Two download attempts at 25 minutes each, plus the structural checks.
+    timeout-minutes: 55
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -847,7 +846,7 @@ jobs:
       # Cap the download separately and retry it once.
       - name: Download Linux installer artifact
         id: download
-        timeout-minutes: 10
+        timeout-minutes: 25
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -856,7 +855,7 @@ jobs:
 
       - name: Retry the Linux installer download
         if: steps.download.outcome == 'failure'
-        timeout-minutes: 10
+        timeout-minutes: 25
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix }}linux-installer
@@ -889,8 +888,8 @@ jobs:
     needs: build
     if: always() && needs.build.result == 'success'
     runs-on: macos-latest  # Apple Silicon (arm64) — matches build matrix
-    # Two download attempts at 10 minutes each, plus the structural checks.
-    timeout-minutes: 25
+    # Two download attempts at 25 minutes each, plus the structural checks.
+    timeout-minutes: 55
     permissions:
       contents: read
     steps:
@@ -901,7 +900,7 @@ jobs:
       # stalled fetch fails the job just as silently (#8408).
       - name: Download macOS installer artifact
         id: download
-        timeout-minutes: 10
+        timeout-minutes: 25
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -910,7 +909,7 @@ jobs:
 
       - name: Retry the macOS installer download
         if: steps.download.outcome == 'failure'
-        timeout-minutes: 10
+        timeout-minutes: 25
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix }}macos-installer  # ${{ matrix.platform }}-installer with platform=macos
@@ -935,15 +934,15 @@ jobs:
     needs: build
     if: always() && needs.build.result == 'success'
     runs-on: ubuntu-24.04
-    # Two download attempts at 10 minutes each, plus the distro checks.
-    timeout-minutes: 40
+    # Two download attempts at 25 minutes each, plus the distro checks.
+    timeout-minutes: 70
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Download Linux installer artifact
         id: download
-        timeout-minutes: 10
+        timeout-minutes: 25
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -952,7 +951,7 @@ jobs:
 
       - name: Retry the Linux installer download
         if: steps.download.outcome == 'failure'
-        timeout-minutes: 10
+        timeout-minutes: 25
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix }}linux-installer
@@ -1208,15 +1207,15 @@ jobs:
     if: always() && needs.build.result == 'success'
     runs-on: ubuntu-24.04
     # apt-get can stall fetching xvfb; without this the job inherits the 6h default.
-    # Two download attempts at 10 minutes each, plus the launch checks.
-    timeout-minutes: 40
+    # Two download attempts at 25 minutes each, plus the launch checks.
+    timeout-minutes: 70
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Download Linux installer artifact
         id: download
-        timeout-minutes: 10
+        timeout-minutes: 25
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -1225,7 +1224,7 @@ jobs:
 
       - name: Retry the Linux installer download
         if: steps.download.outcome == 'failure'
-        timeout-minutes: 10
+        timeout-minutes: 25
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix }}linux-installer
@@ -1402,8 +1401,8 @@ jobs:
       inputs.publish_to_release == true &&
       inputs.tag != ''
     runs-on: ubuntu-latest
-    # Two download attempts at 10 minutes each, plus the draft upload.
-    timeout-minutes: 30
+    # Two download attempts at 25 minutes each, plus the draft upload.
+    timeout-minutes: 60
     permissions:
       contents: write
     strategy:
@@ -1413,7 +1412,7 @@ jobs:
     steps:
       - name: Download installer artifact
         id: download
-        timeout-minutes: 10
+        timeout-minutes: 25
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
@@ -1421,7 +1420,7 @@ jobs:
           path: release-assets
       - name: Retry the installer download
         if: steps.download.outcome == 'failure'
-        timeout-minutes: 10
+        timeout-minutes: 25
         uses: actions/download-artifact@v8
         with:
           name: ${{ inputs.artifact_prefix }}${{ matrix.platform }}-installer

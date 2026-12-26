@@ -315,10 +315,14 @@ add_library(gaia_core
     src/security.cpp
     src/shell_private_fetch.cpp
     src/gh_policy.cpp
+    src/one_time_commands.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
+    src/null_redirects.cpp
     src/process.cpp
     src/child_env.cpp
+    src/file_change_scope.cpp
+    src/file_changes.cpp
     src/file_tools.cpp
     src/ignore.cpp
     src/git_tools.cpp
@@ -346,6 +350,7 @@ add_library(gaia_core
     src/memory_store.cpp
     src/automation_store.cpp
     src/replace_file.cpp
+    src/user_folders.cpp
     src/media_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
@@ -360,6 +365,11 @@ add_library(gaia_core
 target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3> $<TARGET_OBJECTS:gaia_stb>)
 target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR} ${GAIA_STB_INCLUDE_DIR})
 target_compile_definitions(gaia_core PRIVATE ${GAIA_SQLITE_DEFINITIONS})
+
+# GCC on MinGW runs thread_local destructors on freed memory; see the file.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_sources(gaia_core PRIVATE src/mingw_thread_exit.cpp)
+endif()
 
 # TUI sources (conditional on FTXUI availability)
 if(GAIA_BUILD_TUI)
@@ -555,6 +565,7 @@ if(GAIA_BUILD_GAIA_AGENT)
     add_executable(gaiacpp
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
@@ -688,6 +699,7 @@ if(GAIA_BUILD_TESTS)
     enable_testing()
 
     add_executable(tests_mock
+        tests/support/private_temp.cpp
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
@@ -742,6 +754,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_settings.cpp
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
+        agents/gaiacpp/file_answers.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
@@ -766,10 +779,13 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_null_redirect_checks.cpp
         tests/test_gh_policy.cpp
+        tests/test_one_time_commands.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_process_posix.cpp
+        tests/test_file_changes.cpp
         tests/test_file_tools.cpp
         tests/test_ignore.cpp
         tests/test_git_tools.cpp
@@ -791,6 +807,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_redteam4.cpp
         tests/test_web_fetch_limits.cpp
         tests/test_parity_guards.cpp
+        tests/test_thread_exit.cpp
     )
 
     if(NOT TARGET gaia_testing)

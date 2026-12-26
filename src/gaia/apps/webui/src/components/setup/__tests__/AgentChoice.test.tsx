@@ -81,10 +81,9 @@ describe('AgentChoice', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Compare the two' }));
         const differences = within(screen.getByRole('list')).getAllByRole('listitem').map((li) => stripIsolates(li.textContent ?? ''));
         expect(differences).toEqual([
-            "File changes it makes can't be undone from the chat.",
             'Document search matches words, not meaning.',
-            "It can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane.",
-            'The context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
+            "It can't transcribe audio, turn a document into speech, make music or read your mail.",
+            'With a local model, the context meter shows how full the conversation is only on a Lemonade Server that counts each request.',
         ]);
         expect(screen.queryByText(/fewer tools and features/)).not.toBeInTheDocument();
     });

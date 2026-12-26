@@ -289,8 +289,7 @@ def compact_chat(db, session_id: str, ctx_size: int) -> Dict[str, Any]:
         raise ContextFitError(
             503,
             f"Couldn't summarize this chat's older turns: {e}. The context size "
-            f"was not changed. Check that {model} runs in Settings > Agent & "
-            "model, then try again; gaia.log has the details.",
+            f"was not changed. Check that {model} runs in Settings > Models, then try again; gaia.log has the details.",
         ) from e
     except (BrokerUnavailableError, RuntimeError, *_sizing_errors()) as e:
         logger.error("Loading %s to summarize chat %s failed: %s", model, session_id, e)

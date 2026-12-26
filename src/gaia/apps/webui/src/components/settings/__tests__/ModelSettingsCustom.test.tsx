@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Settings › Model: adding a local model from a Hugging Face link, and
+ * Settings › Models › Model provider: adding a local model from a Hugging Face link, and
  * removing one the user added.
  */
 

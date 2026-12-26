@@ -154,8 +154,8 @@ describe('identical calls', () => {
         const summary = screen.getByRole('button', { name: /^Tried reading web page 2 times$/ });
 
         // No check claims it went fine.
-        expect(summary.querySelector('.lucide-circle-check')).toBeNull();
-        expect(summary.querySelector('.is-error')).not.toBeNull();
+        expect(summary.querySelector('.status-ring.is-ready')).toBeNull();
+        expect(summary.querySelector('.status-ring.is-failed')).not.toBeNull();
     });
 
     it('keeps the done check on a group where a call worked', () => {
@@ -163,7 +163,7 @@ describe('identical calls', () => {
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
         const summary = container.querySelector('.flow-steps-summary')!;
 
-        expect(summary.querySelector('.is-error')).toBeNull();
+        expect(summary.querySelector('.status-ring.is-failed')).toBeNull();
     });
 
     it('keeps calls with different arguments apart', () => {
@@ -301,7 +301,7 @@ describe('plain step lines', () => {
 
         const summary = container.querySelector('.flow-steps-summary')!;
         expect(summary.querySelector('.final-glyph')!.getAttribute('data-glyph')).toBe('question');
-        expect(summary.querySelector('.lucide-circle-check')).toBeNull();
+        expect(summary.querySelector('.status-ring.is-ready')).toBeNull();
         expect(timelineShowsFinalGlyph(steps)).toBe(true);
     });
 
@@ -312,7 +312,7 @@ describe('plain step lines', () => {
         ];
         const { container } = render(<AgentActivity steps={steps} isActive={false} />);
         expect(container.querySelector('.flow-steps-summary .step-glyph')).toBeNull();
-        expect(container.querySelector('.flow-steps-summary .lucide-circle-check')).not.toBeNull();
+        expect(container.querySelector('.flow-steps-summary .status-ring.is-ready')).not.toBeNull();
         expect(container.querySelector('.flow-steps-summary .final-glyph')).toBeNull();
     });
 
@@ -584,7 +584,7 @@ describe('timeline', () => {
         fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(container.querySelectorAll('.flow-card.lone')).toHaveLength(1);
         expect(container.querySelector('.flow-card.lone')).toHaveTextContent('Read file: a.txt');
-        expect(activityCss).toMatch(/\.flow-card\.lone \{\s*border-color: transparent;/);
+        expect(activityCss).toMatch(/\n\.flow-card \{(?![^}]*border)[^}]*\}/);
     });
 
     it('says git\'s looks once, in plain words', () => {

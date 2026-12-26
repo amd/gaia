@@ -7,7 +7,7 @@
  */
 
 import {
-    CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, pastChecks, stepTitle, test,
+    CHAT_MODEL, EMBEDDER, GAIACPP, UNTESTED_CHAT_MODEL, downloadToReady, expect, expectTestsPassed, oneOf, pastChecks, stepTitle, test,
     testToReady, type Say,
 } from './harness';
 import type { Page } from '@playwright/test';
@@ -39,9 +39,8 @@ test('checks stop on what they found, then download reaches Test and Ready, and 
     });
     await open();
     // Checking, or already checked: a fast PC can finish before the first look.
-    const checkHeadings = [say('setup.check.heading'), say('setup.check.headingDone')];
-    const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    await expect(stepTitle(page)).toHaveText(new RegExp(`^(${checkHeadings.map(literal).join('|')})$`), { timeout: 2 * 60_000 });
+    const checkHeadings = [say('setup.check.heading'), say('setup.check.headingDone'), say('setup.check.headingGood')];
+    await expect(stepTitle(page)).toHaveText(oneOf(checkHeadings), { timeout: 2 * 60_000 });
     await shot('checks');
 
     await pastChecks(page, say);
@@ -168,7 +167,8 @@ test('a model server that will not start recovers with Try again', async ({ page
     await open();
     const alert = page.locator('.setup-error[role="alert"]');
     await expect(alert).toBeVisible({ timeout: 3 * 60_000 });
-    await expect(stepTitle(page)).toHaveText(say('setup.check.heading'));
+    // The title says what is wrong, not that checking goes on.
+    await expect(stepTitle(page)).toHaveText(say('setup.check.headingNoAnswer'));
     await shot('server-down');
 
     await journey.startFake({ port });
@@ -400,7 +400,8 @@ test('a Lemonade on another port with an admin key: setup connects, asks for tha
 
     await pastChecks(page, say);
     await page.getByRole('button', { name: say('setup.plan.startNoDownload') }).click();
-    await expect(stepTitle(page)).toHaveText(say('setup.test.title'), { timeout: 5 * 60_000 });
+    // The server can refuse the key before the title is read; then it says so.
+    await expect(stepTitle(page)).toHaveText(oneOf([say('setup.test.title'), say('setup.test.titleFailed')]), { timeout: 5 * 60_000 });
     const adminKey = page.locator('.setup-failure input[type=password]');
     await expect(adminKey).toBeVisible({ timeout: 5 * 60_000 });
     await expect(page.getByText(/corrupted/i)).toHaveCount(0);

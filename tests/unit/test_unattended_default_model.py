@@ -16,7 +16,7 @@ from gaia.mcp.mcp_bridge import GAIAMCPBridge
 from gaia.schedule import runner
 from gaia.schedule.store import Schedule
 
-CONFIGURED = "fireworks.deepseek-v4p1-flash"
+CONFIGURED = "fireworks.deepseek-v4p1-flash-1214"
 
 
 @pytest.fixture

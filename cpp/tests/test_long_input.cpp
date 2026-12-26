@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <httplib.h>
 
@@ -401,8 +403,8 @@ TEST_F(LongInputCli, ACommandWithAVeryLongWordRuns) {
 TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
     bench::MockLlmServer mock;
     mock.pushResponse(finalAnswer("big-ok"));
-    const fs::path out = dir_ / "serve.stdout", err = dir_ / "serve.stderr";
-    testsupport::EnvOverrides env = {{"SERVE_KEY", std::string("test-key")}};
+    const fs::path out = dir_ / "serve.stdout", err = dir_ / "serve.stderr", steps = dir_ / "steps.jsonl";
+    testsupport::EnvOverrides env = {{"SERVE_KEY", std::string("test-key")}, {"GAIA_STEP_LOG", steps.string()}};
     for (const auto& [k, v] : isolated()) env[k] = v;
     testsupport::ChildProcess serve({GAIACPP_BIN, "serve", "--port", "0", "--server-key-env", "SERVE_KEY", "-m",
                                      "mock-model", "--base-url", mock.baseUrl(), "--no-memory", "--no-skills"},
@@ -447,6 +449,13 @@ TEST_F(LongInputCli, ServeStaysResponsiveAndStopsOnSigterm) {
 
     ASSERT_TRUE(serve.terminate());
     EXPECT_TRUE(serve.waitExit(5000)) << "serve ignored SIGTERM";
+    std::ifstream log(steps);
+    std::vector<std::string> kinds;
+    for (std::string line; std::getline(log, line);) kinds.push_back(json::parse(line).value("kind", ""));
+    // 200 KB of text is far past the mock's 16K window, so the log says so before the call.
+    ASSERT_FALSE(kinds.empty()) << "serve wrote no step log";
+    EXPECT_EQ(kinds.front(), "context_over_cap");
+    EXPECT_NE(std::find(kinds.begin(), kinds.end(), "llm"), kinds.end());
 }
 #endif
 
