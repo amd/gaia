@@ -69,7 +69,8 @@ ALWAYS_ASKED_TOOLS = frozenset(
 _ALWAYS_ASKED = "Auto mode always asks before this."
 _CHECK_FAILED = "Auto mode couldn't check this action, so it's asking you."
 
-_ONLY_WAITS = re.compile(r"[ \t]*sleep[ \t]+([0-9]+(?:\.[0-9]+)?)([smh]?)[ \t\r\n]*")
+# Spaces and tabs only: a line break would start a second command.
+_ONLY_WAITS = re.compile(r"[ \t]*sleep[ \t]+([0-9]+(?:\.[0-9]+)?)([smh]?)[ \t]*")
 
 #: How many of the user's latest messages the check reads, and how much of each.
 _USER_MESSAGES = 8

@@ -4538,7 +4538,7 @@ TEST_F(GaiacppStdioBinary, AShellReadOfACredentialFileByAPatternIsRefused) {
 }
 
 #ifdef _WIN32
-// Git Bash drops every carriage return, so the checks, the events and the run all have the line without them.
+// Git Bash drops every carriage return, so the checks, the card and the run all have the line without them.
 TEST_F(GaiacppStdioBinary, ACommandWithWindowsLineEndingsIsReadAsTheShellReadsIt) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "no POSIX shell on this machine";
     std::ofstream(dir_ / "work" / "notes.txt", std::ios::binary) << "plain text\n";
@@ -4547,10 +4547,14 @@ TEST_F(GaiacppStdioBinary, ACommandWithWindowsLineEndingsIsReadAsTheShellReadsIt
     mock.pushResponse(answer("done"));
     auto child = spawn(mock.baseUrl());
     child->send(json{{"gaia_query", "look"}}.dump());
-    const json result = waitEvent(child->out, [](const json& e) {
-        return e.is_object() && (e.value("type", "") == "needs_confirmation" || e.value("type", "") == "tool_result");
-    });
-    EXPECT_EQ(result["type"], "tool_result") << seen(*child);
+    const auto typed = [](const char* type) {
+        return [type](const json& e) { return e.is_object() && e.value("type", "") == type; };
+    };
+    const json card = waitEvent(child->out, typed("needs_confirmation"));
+    ASSERT_TRUE(card.is_object()) << seen(*child);
+    EXPECT_EQ(card["summary"], "cat notes.txt\n");
+    child->send(json{{"gaia_control", "tool_decision"}, {"decision", "allow"}, {"confirm_id", card["confirm_id"]}}.dump());
+    const json result = waitEvent(child->out, typed("tool_result"));
     EXPECT_NE(result.dump().find("plain text"), std::string::npos) << seen(*child);
     ASSERT_TRUE(waitEvent(child->out, isTerminal).is_object()) << seen(*child);
     child->closeStdin();

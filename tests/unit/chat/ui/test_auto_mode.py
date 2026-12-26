@@ -133,7 +133,7 @@ class TestFixedRoutes:
             ("run_shell_command", {"command": "sleep 45"}, True),
             ("run_shell_command", {"command": " sleep 1.5m "}, True),
             ("run_shell_command", {"command": "sleep 5m"}, True),
-            ("run_shell_command", {"command": "sleep 5\r\n"}, True),
+            ("run_shell_command", {"command": "sleep 5\r\n"}, False),
             ("run_shell_command", {"command": "sleep\n5"}, False),
             ("run_shell_command", {"command": "sleep\r5"}, False),
             ("run_shell_command", {"command": "sleep\f5"}, False),
@@ -143,6 +143,7 @@ class TestFixedRoutes:
             ("run_shell_command", {"command": "sleep " + "9" * 400}, False),
             ("run_shell_command", {"command": "sleep 5; rm -rf x"}, False),
             ("run_shell_command", {"command": "sleep 5\nrm x"}, False),
+            ("run_shell_command", {"command": "sleep 5\n"}, False),
             ("run_shell_command", {"command": "sleep $(rm x)"}, False),
             ("run_shell_command", {"command": "sleep 5 > notes.md"}, False),
             # Any program on this PC can listen there: which one is the check's to weigh.
@@ -164,6 +165,10 @@ class TestFixedRoutes:
             ("sleep.exe", False),
             ("sleep.com", False),
             ("Sleep.BAT", False),
+            # Windows saves each of these as sleep.bat.
+            ("sleep.bat.", False),
+            ("sleep.bat ", False),
+            ("sleep.bat::$DATA", False),
             ("sleep.py", True),
             ("sleepy.bat", True),
         ],
