@@ -3728,6 +3728,20 @@ TEST_F(GaiacppCli, AHeadlessAnswerAfterWorkIsCheckedOnceUnlessTurnedOff) {
     EXPECT_EQ(calls("", {}, "file_read"), std::make_pair(2, std::string("all done")));
 }
 
+TEST_F(GaiacppCli, ATruncatedFinalCheckCannotReplaceTheCompleteHeadlessAnswer) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"app.py","content":"value = 3"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("The value is 3."), 100, 0, 5));
+    auto cut = json::parse(withUsage(finalAnswer("The value is inc"), 100, 0, 5));
+    cut["choices"][0]["finish_reason"] = "length";
+    mock.pushResponse(cut.dump());
+    const auto r = run(mock, "");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_TRUE(fs::is_regular_file(dir_ / "work" / "app.py"));
+    EXPECT_EQ(mock.requestCount(), 3);
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "The value is 3.") << r.stdout_output;
+}
+
 // ---- The settings file's role: a skill set loaded at start-up, and withheld tools ----
 
 namespace {
