@@ -57,6 +57,7 @@ export function permissionRequestNotification(
             ? undefined
             : event.always_label,
         changesScope: !rerunQuestion && typeof event.changes_scope === 'string' && event.changes_scope ? event.changes_scope : undefined,
+        noAlways: typeof event.no_always === 'string' ? event.no_always : undefined,
         toolLabel: event.tool_label || undefined,
         risk: typeof event.risk === 'string' ? event.risk : undefined,
         rerunQuestion,

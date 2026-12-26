@@ -61,7 +61,10 @@ GAIA_API std::string standingGrantKey(const ToolInfo& tool, const json& args);
 inline bool offersAlways(const ToolInfo& tool, const json& args) { return !standingGrantKey(tool, args).empty(); }
 
 /// The grant a card's "always" records, or "" when it offers none.
-GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote);
+/// `why` is set to the reason there is none: "warned" (by the risk note), "one_time", "delete" or
+/// "unnamed" (a part of the line has no name).
+GAIA_API std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote,
+                                 std::string* why = nullptr);
 
 class TurnRecorder;
 

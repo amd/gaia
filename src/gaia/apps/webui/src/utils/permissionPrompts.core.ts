@@ -134,7 +134,7 @@ const READING_SCOPE = 'reading files in ';
 const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
 const BASH_CMD_SCOPE = 'bash_execute:cmd:';
-/** Programs that run any code they are given, allowed for this chat only. */
+/** Programs allowed for this chat only: any code of a language, or a port on this PC. */
 const CHAT_COMMAND_SCOPE = /^(?:bash_execute|wait_for_condition):chat:/;
 const CODE_LANGUAGES: Record<string, string> = {
   python: 'Python', node: 'JavaScript', perl: 'Perl', ruby: 'Ruby', php: 'PHP', rscript: 'R',
@@ -143,6 +143,24 @@ const CODE_LANGUAGES: Record<string, string> = {
 /** A shell grant that ends with the chat. */
 export function chatOnlyCommand(scope: string | undefined): boolean {
   return !!scope && CHAT_COMMAND_SCOPE.test(scope);
+}
+
+const NO_ALWAYS: Record<string, MessageKey> = {
+  warned: 'prompt.noAlways.warned',
+  one_time: 'prompt.noAlways.oneTime',
+  delete: 'prompt.noAlways.delete',
+  unnamed: 'prompt.noAlways.unnamed',
+};
+/** A language's program, but not the one that only serves a folder to this PC. */
+const RUNS_ANY_CODE = /^(?:python|node|perl|ruby|php|rscript)(?: |$)(?!-m http\.server on 127\.0\.0\.1$)/;
+
+/** The line under a command: how far its "always allow" reaches, or why it has none. */
+export function alwaysNoteKey(n: Pick<GaiaNotification, 'tool' | 'alwaysScope' | 'noAlways'>): MessageKey | null {
+  const scope = offeredScope(n);
+  if (!scope) return (n.noAlways && NO_ALWAYS[n.noAlways]) || null;
+  if (!chatOnlyCommand(scope)) return null;
+  const programs = scope.replace(CHAT_COMMAND_SCOPE, '').split(', ');
+  return programs.some((program) => RUNS_ANY_CODE.test(program)) ? 'prompt.always.codeReach' : null;
 }
 
 /**

@@ -10328,10 +10328,35 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light'],
         await expect(always).not.toContainText('import csv');
         await expect(page.locator('.perm-card-command')).toContainText('import csv');
         await expect(page.getByTestId('perm-everywhere')).toHaveCount(0);
-        await expect(page.getByTestId('perm-code-reach')).toBeVisible();
+        await expect(page.getByTestId('perm-always-note')).toBeVisible();
         await expect(page.locator('.perm-card-timer')).toBeVisible();
         expect(await audit(page)).toEqual([]);
         await shot(page, `permission-inline-code-${theme}-${locale}`);
+    });
+}
+
+// Showing a page on this PC: one useful "for this chat", or one plain line saying why there is none.
+const SERVE = '(nohup python -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &) && sleep 1 && curl -s http://127.0.0.1:8123/index.html';
+const SERVE_CARDS = {
+    offered: { args: { command: SERVE }, always_scope: 'bash_execute:chat:python -m http.server on 127.0.0.1, curl localhost:8123' },
+    none: { args: { command: `${SERVE} && rm -rf old` }, no_always: 'delete' },
+};
+
+for (const [locale, theme, card] of [['en', 'light', 'offered'], ['en', 'dark', 'none'], ['de', 'light', 'none'], ['ar', 'light', 'none']] as const) {
+    test(`a permission card for a local server, always ${card} (${theme}, ${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'run_shell_command', tool_label: 'Running a shell command', confirm_id: 'c-serve',
+            timeout_seconds: 600, ...SERVE_CARDS[card],
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        await page.locator('textarea').first().fill('show me the page');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.perm-card-timer')).toBeVisible();
+        await expect(page.getByTestId('perm-always')).toHaveCount(card === 'offered' ? 1 : 0);
+        await expect(page.getByTestId('perm-always-note')).toHaveCount(card === 'offered' ? 0 : 1);
+        await expect(page.getByTestId('perm-everywhere')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-local-server-${card}-${theme}-${locale}`);
     });
 }
 

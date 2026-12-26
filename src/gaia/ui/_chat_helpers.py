@@ -3664,6 +3664,18 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
     return resolve_ctx_size(model_id)
 
 
+def _relayed_app_ports(proxy, agent_type: str) -> list[int] | None:
+    """The app's own ports, for a gaiacpp that keeps shell requests to them asking."""
+    from gaia.daemon.sidecars import fetch
+    from gaia.ports import AGENT_UI_PORT, app_ports
+
+    # gaiacpp knows the default port by itself.
+    own = [port for port in app_ports() if port != AGENT_UI_PORT]
+    if not own or _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
+        return None
+    return own if proxy.capabilities().get("app_ports") is True else None
+
+
 def _dispatch_sidecar_query(
     sse_handler,
     request: ChatRequest,
@@ -4134,6 +4146,12 @@ def _dispatch_sidecar_query(
         )
         return
 
+    try:
+        own_ports = _relayed_app_ports(proxy, agent_type)
+    except SidecarError as exc:
+        sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
+        return
+
     from gaia.ui.sidecar.profiles import workspace_supported
 
     # A native peer advertises just this feature without claiming every
@@ -4245,6 +4263,7 @@ def _dispatch_sidecar_query(
             vision_unavailable=vision_unavailable,
             reasoning_effort=thinking_level,
             ctx_size=ctx_size,
+            app_ports=own_ports,
             max_steps=max_steps,
             turns=relayed_turns,
             turns_complete=turns_complete,

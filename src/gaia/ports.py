@@ -39,6 +39,20 @@ AGENT_MCP_SERVER_PORT = 8080
 
 log = get_logger(__name__)
 
+_app_ports: set[int] = set()
+
+
+def note_app_port(port: int) -> None:
+    """Record a port this process serves the Agent UI on."""
+    if port:  # 0 asks for any free port, and names none
+        _app_ports.add(port)
+
+
+def app_ports() -> List[int]:
+    """The ports this process serves the Agent UI on."""
+    return sorted(_app_ports)
+
+
 # Names that positively identify a Lemonade Server process.
 LEMONADE_PROCESS_NAMES = (
     "lemonade",

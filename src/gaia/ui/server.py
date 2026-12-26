@@ -42,7 +42,7 @@ from gaia.client_hangups import quiet_client_hangups
 from gaia.config import GaiaConfigError, UnsafeGaiaHomeError
 from gaia.disk_full import DISK_FULL, disk_full_message, full_drive, is_disk_full
 from gaia.listener_guard import keep_listening_after_client_resets
-from gaia.ports import AGENT_UI_PORT
+from gaia.ports import AGENT_UI_PORT, note_app_port
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
 
 from . import api_token, app_watch
@@ -740,6 +740,7 @@ def create_app(
     app.state.index_jobs = index_jobs
     app.state.max_indexed_files = int(os.environ.get("GAIA_MAX_INDEXED_FILES", "0"))
 
+    note_app_port(port)
     # Initialize tunnel manager for mobile access
     tunnel = TunnelManager(port=port)
     app.state.tunnel = tunnel

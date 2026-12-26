@@ -245,7 +245,9 @@ public:
 
     /// What the approval card for a shell command must say besides the command: that GAIA can't
     /// check where it reads or writes, and why. "" when the command was checked.
-    std::string shellApprovalNote(const std::string& command) const;
+    /// `reason` names it as a fixed word: "inline_code" (Python on the line, and nothing else),
+    /// "unchecked", "local_address" or "forwards_address".
+    std::string shellApprovalNote(const std::string& command, std::string* reason = nullptr) const;
 
     /// The approval line for an automation call, naming the automation an id points to; "" for any other tool.
     std::string automationConfirmSummary(const std::string& tool, const json& args) const;
@@ -892,6 +894,9 @@ private:
         bool gaiasOnly = false;  // the answer is about a new file, or one GAIA made and nobody changed since
         bool reads = false;
     };
+    std::set<std::string> servedPorts_;              // where a command of this chat served its folder to this PC only
+    std::map<std::string, bool> addOnPorts_;         // GAIA's add-on ports this chat named -> in use before it did
+    bool addOnHolds(const std::string& port) const;
     std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
     std::set<std::string> changeable_;               // files "changes to files in" was answered on
     std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them

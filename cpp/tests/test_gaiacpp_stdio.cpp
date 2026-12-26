@@ -1697,6 +1697,7 @@ TEST_F(GaiacppStdio, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
     const json chain = waitFor("needs_confirmation", 2);
     ASSERT_TRUE(chain.is_object()) << "a delete ran on Python's grant";
     EXPECT_FALSE(chain.contains("always_scope")) << chain.dump();
+    EXPECT_EQ(chain.value("no_always", ""), "delete") << chain.dump();
     decide("deny", chain["confirm_id"]);
     ASSERT_TRUE(waitTerminal(3).is_object());
 }

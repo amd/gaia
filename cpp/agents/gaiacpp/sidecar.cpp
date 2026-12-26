@@ -746,6 +746,7 @@ public:
         }
         std::cerr << "gaiacpp " GAIACPP_VERSION " sidecar (api " << kApiVersion << ") on http://" << opts_.host
                   << ":" << port << std::endl;
+        noteOwnPort(port);
         DaemonWatch daemon(daemonPid, [this, daemonPid] { exitWithoutDaemon(daemonPid); });
         if (opts_.learning) learnerThread_ = std::thread([this] { learnLoop(); });
         mcpIdleThread_ = std::thread([this] { mcpIdleLoop(); });
@@ -1362,7 +1363,8 @@ private:
         }
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
-        const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
+        std::string riskReason;
+        const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", ""), &riskReason) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
         if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !personal) {
             return ToolConfirmResult::ALLOW_ONCE;
@@ -1385,9 +1387,10 @@ private:
         const bool pathAccess = tool == kPathAccessPrompt;
         // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
+        std::string noAlways;
         const std::string key = pathAccess                              ? readGrant
                                 : !card.grant.empty() || card.outside ? card.grant
-                                                                      : alwaysOffer(info, args, riskNote);
+                                                                      : alwaysOffer(info, args, riskNote, &noAlways);
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
@@ -1476,6 +1479,7 @@ private:
             ev["always_scope"] = folder.empty() && !ofFiles && !isDesktopTool(tool) ? key : grantLabel(key);
             ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
+        if (!noAlways.empty()) ev["no_always"] = noAlways;
         if (!card.changes.empty()) ev["changes_scope"] = grantLabel(card.changes);
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
@@ -1484,8 +1488,13 @@ private:
         if (tool == "web_fetch" || tool == "download_file") {
             const std::string note = forwardingNote(args.value("url", ""));
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+            if (!note.empty()) riskReason = "forwards_address";
         }
-        if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
+        if (!riskNote.empty()) {
+            ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
+            riskReason = "gate";
+        }
+        if (!riskReason.empty()) ev["prompt_context"]["risk_reason"] = riskReason;
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();
@@ -2006,7 +2015,7 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
-                                         {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"reasoning_effort", true}, {"ctx_size", true}, {"app_ports", true},
                                          {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
@@ -2303,6 +2312,14 @@ private:
                 throw BadRequest(422, "ctx_size must be a whole number of tokens, 1024 or more");
             }
             ctxSize = c.get<int>();
+        }
+        // Where the caller's own services answer: a shell request there always asks.
+        if (body.contains("app_ports") && !body["app_ports"].is_null()) {
+            const json& ports = body["app_ports"];
+            if (!ports.is_array() || !std::all_of(ports.begin(), ports.end(), [](const json& p) { return p.is_number_integer() && p > 0 && p < 65536; })) {
+                throw BadRequest(422, "app_ports must be a list of port numbers");
+            }
+            for (const json& p : ports) noteOwnPort(p.get<int>());
         }
         int maxSteps = 0;
         if (body.contains("max_steps") && !body["max_steps"].is_null()) {

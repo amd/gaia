@@ -124,7 +124,7 @@ describe('PermissionPrompt: always allow code', () => {
 
         useNotificationStore.getState().addNotification({ ...code(`${tool}:chat:python`), tool });
         render(<PermissionPrompt sessionId="chat-1" />);
-        expect(screen.getByTestId('perm-code-reach')).toHaveTextContent('This lets GAIA read and change any file you can, start other programs and use the internet.');
+        expect(screen.getByTestId('perm-always-note')).toHaveTextContent('This lets GAIA read and change any file you can, start other programs and use the internet.');
         expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Always allow running Python code in this chat' }));
         await waitFor(() => expect(respond).toHaveBeenCalledExactlyOnceWith('perm-1', 'always'));
@@ -134,13 +134,37 @@ describe('PermissionPrompt: always allow code', () => {
         useNotificationStore.getState().addNotification(code('bash_execute:chat:mkdir, python'));
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(screen.getByTestId('perm-always')).toHaveTextContent('Always allow running mkdir, python commands in this chat');
-        expect(screen.getByTestId('perm-code-reach')).toBeInTheDocument();
+        expect(screen.getByTestId('perm-always-note')).toBeInTheDocument();
+    });
+
+    it('allows a server and a port on this PC for this chat, without claiming it reaches every file', () => {
+        useNotificationStore.getState().addNotification(code('bash_execute:chat:python -m http.server on 127.0.0.1, curl localhost:8123'));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-always')).toHaveTextContent('Always allow running python -m http.server on 127.0.0.1, curl localhost:8123 commands in this chat');
+        expect(screen.queryByTestId('perm-always-note')).not.toBeInTheDocument();
+        expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
+    it('still says it for a server anyone can reach', () => {
+        useNotificationStore.getState().addNotification(code('bash_execute:chat:curl localhost:8123, python -m http.server'));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.getByTestId('perm-always-note')).toHaveTextContent('read and change any file you can');
+    });
+
+    it.each([
+        ['warned', 'because of the note above'], ['one_time', 'approved one at a time'],
+        ['delete', 'can delete files'], ['unnamed', "can't name everything"],
+    ])('says why there is no always allow (%s)', (noAlways, words) => {
+        useNotificationStore.getState().addNotification(request({ alwaysScope: undefined, noAlways }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-always')).not.toBeInTheDocument();
+        expect(screen.getByTestId('perm-always-note')).toHaveTextContent(words);
     });
 
     it('says nothing about reach for an ordinary command', () => {
         useNotificationStore.getState().addNotification(code('bash_execute:cmd:mkdir'));
         render(<PermissionPrompt sessionId="chat-1" />);
-        expect(screen.queryByTestId('perm-code-reach')).not.toBeInTheDocument();
+        expect(screen.queryByTestId('perm-always-note')).not.toBeInTheDocument();
         expect(box()).toBeInTheDocument();
     });
 });

@@ -219,6 +219,27 @@ func TestProjectTrustPromptAsksInWords(t *testing.T) {
 	}
 }
 
+func TestPromptSaysWhyThereIsNoAlways(t *testing.T) {
+	for code, want := range map[string]string{
+		"delete": "no always: part of this can delete files", "warned": "no always: GAIA asks about this each time",
+		"one_time": "no always: sign-ins, passwords", "unnamed": "no always: GAIA can't name",
+		"": "", "from_a_newer_agent": "",
+	} {
+		m := NewConfirmationModel("run-1", "bash_execute", "Run: x", "").WithLiveChannel("cid-1", "").WithNoAlways(code)
+		view := strings.Join(strings.Fields(stripANSI(m.View())), " ")
+		if want == "" && strings.Contains(view, "no always") {
+			t.Errorf("%q: the prompt gives a reason nobody sent:\n%s", code, view)
+		}
+		if !strings.Contains(view, want) {
+			t.Errorf("%q: want %q in:\n%s", code, want, view)
+		}
+	}
+	offered := NewConfirmationModel("run-1", "bash_execute", "Run: x", "").WithLiveChannel("cid-1", "Run x").WithNoAlways("delete")
+	if strings.Contains(stripANSI(offered.View()), "no always") {
+		t.Error("a prompt that offers always must not say it doesn't")
+	}
+}
+
 // The yes is kept for the folder, so the key must not promise "once".
 func TestProjectTrustPromptNamesWhatYesKeeps(t *testing.T) {
 	m := NewConfirmationModel("run-1", "trust_project_folder", "Trust this folder?", "").
