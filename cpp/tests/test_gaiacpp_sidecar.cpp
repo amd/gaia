@@ -5447,6 +5447,27 @@ TEST_F(GaiacppSidecar, AReplyThatEndsUnfinishedIsTaggedAsCutNotAsAnswered) {
                                         "What was already written is kept above. Send your message again.");
 }
 
+TEST_F(GaiacppSidecar, AListedModelRefusedInsideTheStreamKeepsTheMessageAndIdentifiesTheModel) {
+    bench::MockLlmServer server;
+    server.enableSseStreaming(true);
+    writeGaiaServer(server.port(), "k");
+    server.setModelsList(R"({"data":[{"id":"fireworks.gpt-oss-120b","recipe":"cloud","cloud_provider":"fireworks"}]})");
+    server.pushSseStream("data: {\"error\":{\"message\":\"cloud (fireworks) request failed\",\"status_code\":404,"
+                         "\"type\":\"backend_error\"}}\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar(daemonEnv()));
+
+    Turn t(port_, queryBody("run-provider", "Reply with only: pear",
+                            {{"session_id", "chat-provider"}, {"surface", "agent_ui"}, {"model", "fireworks.gpt-oss-120b"}}));
+    ASSERT_TRUE(t.waitDone(seconds(120))) << t.describe();
+    const json last = t.events().back();
+    ASSERT_EQ(last.value("type", ""), "final") << t.describe();
+    ASSERT_TRUE(last.value("failed", false)) << last.dump();
+    EXPECT_NE(last.value("answer", "").find("Fireworks AI doesn't offer gpt-oss-120b any more."), std::string::npos);
+    EXPECT_EQ(last.at("failure"), last.at("answer"));
+    const json refusal = {{"status_code", 404}, {"model", "fireworks.gpt-oss-120b"}};
+    EXPECT_EQ(last.at("provider_error"), refusal);
+}
+
 TEST_F(GaiacppSidecar, ACloudProviderThatDropsTheConnectionIsNamedAndTheSocketErrorIsForTheLog) {
     const std::string text = "data: " + json{{"choices", json::array({{{"delta", {{"content", "Once upon a time"}}}}})}}.dump() + "\n\n";
     const auto broke = [](const char* why) {

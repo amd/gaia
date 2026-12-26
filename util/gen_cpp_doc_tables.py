@@ -119,7 +119,8 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_BROWSER_TRACE_LOG": EnvVar(
         "-",
-        "Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl`",
+        "Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. "
+        "Set to `off` or `0` to disable logging.",
     ),
     "GAIA_AGENT_SURFACE": EnvVar(
         "`tui`",

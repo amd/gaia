@@ -161,6 +161,12 @@ Only these event types are written, one JSON object per line:
 
 **Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; native runs include `status` and, when available, `stop_reason`. Older engines omit both.
 
+A provider refusal during streaming ends in a `final` with `failed: true`. On
+both stdio and HTTP, `provider_error.model` names the exact model including its
+provider, and `provider_error.status_code` is 404 (model unavailable), 403
+(access denied or message filtered) or 429 (rate limit). Show the explanation in
+`answer` even when a client doesn't recognize the optional object.
+
 ### The approval round trip
 
 1. gaiacpp writes `needs_confirmation` and waits, up to 15 minutes. The wait also ends, refusing the call, when the turn stops: a `cancel`, or the run budget (`maxTurnSeconds`, `maxTurnTokens`).
@@ -281,7 +287,7 @@ hash before restoring, including after a restart.
 | `needs_input` | `request_id`, `question`, `options`, `allow_free_text`, `sensitive` and `timeout_seconds`. Answer through `/respond`. A question cannot grant approval. |
 | `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `no_always` (why there is no `always_scope`: `warned`, `one_time`, `delete` or `unnamed`), `changes_scope`, `prompt_context`. In `prompt_context`, `risk_reason` (that note as a fixed word: `inline_code`, `unchecked`, `local_address`, `forwards_address` or `gate`; only `inline_code` means Python written on the line is the one reason, and an unknown word means ask) goes with `risk_note`. For `write_files`, `args` is `{"folder", "files": [{"path", "content"}]}`; an `allow_path_access` for several files lists them in `args.paths`. `changes_scope` (`changes to files in <folder>`) is a second standing answer, given with the decision `always_changes`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
-| `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way and something still answers there, even with an error: `answer` is then the text already written plus a plain sentence, or only the sentence when a cloud provider dropped the connection, timed out or couldn't be reached before any text, naming the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
+| `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `provider_error`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way and something still answers there, even with an error: `answer` is then the text already written plus a plain sentence, or only the sentence when a cloud provider dropped the connection, timed out or couldn't be reached before any text, naming the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |
 
 When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.

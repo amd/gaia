@@ -7,11 +7,16 @@ Each artifact appears once with the turn that made it, survives a reload
 Undo restores its turn.
 """
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
 from gaia.agents.base import file_snapshots as fs
+from gaia.ui._chat_helpers import _resolve_rag_paths, _turn_summary
 from gaia.ui.server import create_app
+from gaia.ui.sidecar.relay import _dispatch_one
+from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.turn_summary import TurnLedger
 
 
@@ -168,6 +173,41 @@ def test_undone_turn_shows_its_files_as_undone(client, session_id, tmp_path):
     assert item["openable"] is False and item["revealable"] is False
 
 
+def test_undo_keeps_the_latest_live_file_and_its_actions(client, session_id, tmp_path):
+    db = client.app.state.db
+    file = tmp_path / "notes.md"
+    turns = []
+    for text in ("first", "second"):
+        with fs.recording_turn(session_id) as rec:
+            fs.before_change(file, "edit_file" if file.exists() else "write_file")
+            file.write_text(text, encoding="utf-8")
+        mid = _answer(db, session_id, _summary(files=[file]))
+        rec.link_message(mid)
+        turns.append((rec.turn_id, mid))
+
+    url = f"/api/sessions/{session_id}"
+    first, second = turns
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["message_id"], item["change"]) == (second[1], "edited")
+    (change,) = client.get(f"{url}/changes/total").json()["files"]
+    assert change["change"] == "created"
+
+    assert client.post(f"{url}/changes/{second[0]}/undo", json={}).status_code == 200
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["message_id"], item["state"], item["change"]) == (
+        first[1],
+        "present",
+        "created",
+    )
+    assert item["openable"] and item["revealable"]
+    assert file.read_text(encoding="utf-8") == "first"
+
+    assert client.post(f"{url}/changes/{first[0]}/undo", json={}).status_code == 200
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["message_id"], item["state"]) == (second[1], "undone")
+    assert not item["openable"] and not item["revealable"]
+
+
 def test_a_deleted_file_is_listed_from_the_snapshots(client, session_id, tmp_path):
     db = client.app.state.db
     target = tmp_path / "old.txt"
@@ -204,6 +244,152 @@ def test_documents_attached_to_the_chat_are_not_outputs(client, session_id, tmp_
     assert db.attach_document(session_id, record["id"])
     assert db.get_session_documents(session_id)
     assert client.get(f"/api/sessions/{session_id}/outputs").json()["items"] == []
+
+
+@pytest.mark.parametrize("native", [True, False])
+def test_reindexing_an_input_is_not_an_output(client, session_id, tmp_path, native):
+    db = client.app.state.db
+    attached = tmp_path / "manual.pdf"
+    other = tmp_path / "other" / "manual.pdf"
+    other.parent.mkdir()
+    attached.write_bytes(b"input")
+    other.write_bytes(b"other")
+    doc = db.add_document(attached.name, str(attached), "hash1", 5, 1)
+    assert db.attach_document(session_id, doc["id"])
+    paths, _ = _resolve_rag_paths(db, db.get_session(session_id)["document_ids"])
+    handler = SSEOutputHandler()
+    for path in (attached, other, other):
+        args = {"path" if native else "file_path": path.name}
+        _dispatch_one(
+            handler, {"type": "tool_call", "tool": "index_document", "args": args}
+        )
+        indexed = (
+            {"indexed": [{"file": str(path), "chunks": 3}]}
+            if native
+            else {"file_path": str(path), "num_chunks": 3}
+        )
+        _dispatch_one(
+            handler,
+            {
+                "type": "tool_result",
+                "tool": "index_document",
+                "data": {"status": "success", **indexed},
+            },
+        )
+
+    summary = _turn_summary(
+        handler, None, "index these", None, attached_documents=paths
+    )
+    assert handler.turn_ledger.indexed_documents() == [
+        (str(attached), 3),
+        (str(other), 3),
+    ]
+    assert summary["outputs"] == [
+        {"kind": "document", "path": str(other), "name": other.name}
+    ]
+    mid = _answer(db, session_id, summary)
+    (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
+    assert (item["path"], item["message_id"]) == (str(other), mid)
+
+
+@pytest.mark.parametrize(
+    "names, expected",
+    [
+        (["attached.pdf", "new.pdf"], ["new.pdf"]),
+        (["new.pdf", "another.pdf"], ["new.pdf", "another.pdf"]),
+    ],
+)
+def test_native_folder_index_lists_every_new_document(tmp_path, names, expected):
+    ledger = _ledger(
+        (
+            "index_document",
+            {"file_path": str(tmp_path)},
+            {
+                "status": "success",
+                "indexed": [
+                    {"file": str(tmp_path / name), "chunks": 2} for name in names
+                ],
+            },
+            True,
+        )
+    )
+    summary = ledger.summary(
+        location=None, attached_documents=[str(tmp_path / "attached.pdf")]
+    )
+    assert [item["path"] for item in summary["outputs"]] == [
+        str(tmp_path / name) for name in expected
+    ]
+
+
+def test_a_large_folder_does_not_hide_later_outputs(tmp_path):
+    files = [{"file": str(tmp_path / f"{n}.md"), "chunks": 1} for n in range(40)]
+    ledger = _ledger(
+        (
+            "index_document",
+            {"path": "."},
+            {"status": "success", "indexed": files},
+            True,
+        ),
+        (
+            "remember",
+            {"fact": "Uses metric units"},
+            {"status": "stored", "knowledge_id": "k1"},
+            True,
+        ),
+        (
+            "generate_image",
+            {"prompt": "a tree"},
+            {"status": "success", "image_path": str(tmp_path / "tree.png")},
+            True,
+        ),
+    )
+    outputs = ledger.summary(location=None)["outputs"]
+    assert [item["kind"] for item in outputs] == ["document"] * 30 + ["memory", "image"]
+    assert outputs[-1]["name"] == "tree.png"
+
+
+@pytest.mark.parametrize("twice", [False, True])
+def test_linked_folder_matches_the_real_undo_record(
+    client, session_id, tmp_path, monkeypatch, twice
+):
+    db = client.app.state.db
+    file = tmp_path / "notes.md"
+    alias = tmp_path / "linked" / file.name
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(file, "write_file")
+        file.write_text("new", encoding="utf-8")
+    mid = _answer(db, session_id, _summary(files=[alias, file] if twice else [alias]))
+    rec.link_message(mid)
+
+    # Exercise the same path mapping on Windows without symlink privileges.
+    resolve = os.path.realpath
+
+    def linked(path, *args, **kwargs):
+        return resolve(file if str(path) == str(alias) else path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", linked)
+    url = f"/api/sessions/{session_id}"
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["path"], item["change"], item["state"]) == (
+        str(file),
+        "created",
+        "present",
+    )
+    assert client.post(f"{url}/changes/{rec.turn_id}/undo", json={}).status_code == 200
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["message_id"], item["state"]) == (mid, "undone")
+
+
+def test_indexing_a_written_file_keeps_its_actions(client, session_id, tmp_path):
+    db = client.app.state.db
+    file = tmp_path / "report.md"
+    file.write_text("report", encoding="utf-8")
+    made = _answer(db, session_id, _summary(files=[file]))
+    indexed = {"kind": "document", "name": file.name, "path": str(file)}
+    _answer(db, session_id, _summary(outputs=[indexed]))
+
+    (item,) = client.get(f"/api/sessions/{session_id}/outputs").json()["items"]
+    assert (item["kind"], item["message_id"], item["openable"]) == ("file", made, True)
 
 
 def test_survives_a_reload(home, tmp_path):

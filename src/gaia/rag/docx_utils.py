@@ -127,7 +127,7 @@ def extract_docx_text(docx_path: str) -> str:
 
     w_p, w_tbl, w_sdt = qn("w:p"), qn("w:tbl"), qn("w:sdt")
     w_sdt_content = qn("w:sdtContent")
-    w_tr, w_tc = qn("w:tr"), qn("w:tc")
+    w_tr, w_tc, w_tr_pr = qn("w:tr"), qn("w:tc"), qn("w:trPr")
     w_t, w_tab = qn("w:t"), qn("w:tab")
     w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
     w_br, w_cr = qn("w:br"), qn("w:cr")
@@ -206,6 +206,8 @@ def extract_docx_text(docx_path: str) -> str:
                 _emit_note(ref, parts)
         elif elem.tag == w_tbl:
             for row in _iter_children(elem, w_tr):
+                if row.find(f"{w_tr_pr}/{w_del}") is not None:
+                    continue
                 cells = []
                 for cell in _iter_children(row, w_tc):
                     cell_parts = []

@@ -717,7 +717,14 @@ export const SETUP_SCENES: SetupScene[] = [
             await toModels(page);
             // A model too big for this PC is not offered; untested ones wait behind a closed disclosure.
             await expect(page.locator('.mc-job .mc-name', { hasText: 'Qwen3.6' })).toHaveCount(0);
-            await expect(page.locator('.mc-job details.mc-more')).not.toHaveAttribute('open');
+            const chat = page.locator('.mc-job').first();
+            await expect(chat.locator('.mc-pill')).toHaveCount(1);
+            await expect(page.locator('.mc-row:has(.mc-pill) .is-verified')).toHaveCount(0);
+            await expect(chat.locator('details.mc-more')).not.toHaveAttribute('open');
+            await expect(chat.locator('.mc-more + .experimental-backends')).toBeVisible();
+            const chatBox = await chat.boundingBox();
+            const deviceBox = await page.locator('.setup-backend').boundingBox();
+            expect(deviceBox!.y).toBeGreaterThanOrEqual(chatBox!.y + chatBox!.height);
             await expect(page.locator('.mc-chip.is-untested')).toBeHidden();
             await expect(page.locator('.mc-row.is-off')).toBeVisible();
             await expect(page.getByRole('checkbox', { name: /Keep trying if the connection drops|واصل المحاولة/ })).toBeChecked();

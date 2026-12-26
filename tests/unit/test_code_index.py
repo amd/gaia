@@ -7,6 +7,8 @@ Unit tests for gaia.code_index config and response models.
 
 import pytest
 
+from gaia.home import gaia_home
+
 try:
     from gaia.code_index.sdk import (
         CodeChunk,
@@ -37,7 +39,7 @@ class TestCodeIndexConfig:
         assert config.max_file_size_mb == 1
         assert config.chunk_overlap == 50
         assert config.embedding_model == "user.embeddinggemma-300m-GGUF"
-        assert config.cache_dir == "~/.gaia/code_index"
+        assert config.cache_dir == str(gaia_home() / "code_index")
 
     def test_custom_values(self):
         skip_if_unavailable()

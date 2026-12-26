@@ -301,18 +301,26 @@ type CanonicalInputOption struct {
 	Description string `json:"description,omitempty"`
 }
 
-// CanonicalFinalEvent — terminal success. Usage is an optional
+// ProviderError identifies the model refused inside a provider's stream.
+type ProviderError struct {
+	StatusCode int    `json:"status_code"`
+	Model      string `json:"model"`
+}
+
+// CanonicalFinalEvent — terminal answer. Usage is an optional
 // {steps?, tools_used?, elapsed?, tokens?, ttft?} object.
 //
 // Context is the HTTP sidecar's context measurement: it sends no
 // context_usage event to a caller that pushes no turns. ContextError is why
 // it has none.
 type CanonicalFinalEvent struct {
-	Type         string          `json:"type"`
-	Answer       string          `json:"answer"`
-	Usage        json.RawMessage `json:"usage,omitempty"`
-	Context      json.RawMessage `json:"context,omitempty"`
-	ContextError string          `json:"context_error,omitempty"`
+	Type          string          `json:"type"`
+	Answer        string          `json:"answer"`
+	Failed        bool            `json:"failed,omitempty"`
+	ProviderError *ProviderError  `json:"provider_error,omitempty"`
+	Usage         json.RawMessage `json:"usage,omitempty"`
+	Context       json.RawMessage `json:"context,omitempty"`
+	ContextError  string          `json:"context_error,omitempty"`
 }
 
 // ContextUsage is the measurement a final carries, when it has one.
