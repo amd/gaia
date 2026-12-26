@@ -2180,6 +2180,21 @@
         "title": "Truncated",
         "type": "boolean"
       },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
+      },
       "unified": {
         "title": "Unified",
         "type": "string"
@@ -15212,7 +15227,7 @@
             "type": "null"
           }
         ],
-        "description": "Developer mode: GAIA can work on its own source through its engineering skill and tools. Runs only when the chat model is a DeepSeek model served by Fireworks and the agent is gaiapy. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
+        "description": "Developer mode lets GAIA work on its own source through its engineering skill and tools. It requires the native GAIA agent, its Python engineering service and a DeepSeek chat model served by Fireworks. Applies from the next message. GAIA_DEVELOPER_MODE overrides the saved value. Omit the field to leave it unchanged.",
         "title": "Developer Mode"
       },
       "dynamic_tools": {
@@ -15257,7 +15272,7 @@
             "type": "null"
           }
         ],
-        "description": "Which program is the GAIA agent: gaiacpp (the native C++ agent, the default) or gaiapy (the full-featured Python agent). Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
+        "description": "The native GAIA agent (gaiacpp). The legacy gaiapy name is accepted as an alias. Applies from the next message. Choosing gaiacpp where it is not installed is refused. Omit the field to leave the choice unchanged.",
         "title": "Flagship Agent"
       },
       "history_compaction": {
@@ -19829,6 +19844,21 @@
           }
         ],
         "title": "Tool"
+      },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
       }
     },
     "required": [
@@ -20167,6 +20197,13 @@
         "title": "Incomplete",
         "type": "boolean"
       },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
+      },
       "kept_folders": {
         "items": {
           "type": "string"
@@ -20208,6 +20245,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],
@@ -20218,9 +20256,17 @@
     "properties": {
       "force": {
         "default": false,
-        "description": "Undo even files changed after the turn, losing those changes.",
+        "description": "Undo even files changed after the turn. Those versions are saved.",
         "title": "Force",
         "type": "boolean"
+      },
+      "original_paths": {
+        "description": "For these recorded files only, restore the version from before the turn, or the chat, instead of the re-read one.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Original Paths",
+        "type": "array"
       }
     },
     "title": "UndoRequest",
@@ -20233,6 +20279,13 @@
       "incomplete": {
         "title": "Incomplete",
         "type": "boolean"
+      },
+      "kept_copies": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Kept Copies",
+        "type": "array"
       },
       "kept_folders": {
         "items": {
@@ -20272,6 +20325,7 @@
       "restored",
       "removed",
       "kept_folders",
+      "kept_copies",
       "untracked",
       "incomplete"
     ],
@@ -21050,7 +21104,7 @@
     "type": "object"
   },
   "WarmUpStatus": {
-    "description": "Whether a new chat's first turn will find its prompt already read.",
+    "description": "Whether a new chat's local model is ready for its first turn.",
     "properties": {
       "cached_tokens": {
         "anyOf": [
