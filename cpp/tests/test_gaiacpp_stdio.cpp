@@ -1590,8 +1590,8 @@ TEST_F(GaiacppStdio, ALineThatDeletesOrHidesAStepIsNotOfferedAlways) {
     s.shell = true;
     start(s);
     int query = 0;
-    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d)", "mkdir \"$(date +%s)\"",
-                                "mkdir e\nrmdir e", "mkdir f &"}) {
+    for (const char* chained : {"mkdir made1 && rm -rf made3", "mkdir a; rmdir a", "(mkdir d; rmdir d)", "mkdir \"$(date +%s)\"",
+                                "mkdir e\nrmdir e"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", chained}}));
         mock_.pushResponse(answer("Not run."));
         ask("run it");
@@ -1667,6 +1667,40 @@ TEST_F(GaiacppStdio, ACommandPrintingBytesThatArentUtf8StillShowsItsLines) {
 }
 #endif
 
+// The model writes a new script each time; one "always" answers for all of them.
+TEST_F(GaiacppStdio, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
+    Start s;
+    s.shell = true;
+    start(s);
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 << 'EOF'\nopen('one.txt', 'w').write('1')\nEOF"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("write one");
+    const json card = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("always_scope", ""), "Run Python code, which can read and change any file you can, start other programs and use the internet") << card.dump();
+    decide("always", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 -c \"\nfor n in 'ab':\n    open(n + '.txt', 'w').write(n)\n\""}}));
+    mock_.pushResponse(answer("Done."));
+    ask("write two more");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a second, different script asked again";
+#ifndef _WIN32
+    EXPECT_TRUE(fs::exists(work_ / "one.txt"));
+    EXPECT_TRUE(fs::exists(work_ / "b.txt"));
+#endif
+
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "python3 x.py && rm -rf one.txt"}}));
+    mock_.pushResponse(answer("Not run."));
+    ask("clean up");
+    const json chain = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(chain.is_object()) << "a delete ran on Python's grant";
+    EXPECT_FALSE(chain.contains("always_scope")) << chain.dump();
+    decide("deny", chain["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(3).is_object());
+}
+
 // "Always" on "mkdir a && cp x a/y" covers lines of those programs, as Full-featured's grant does, and nothing more.
 TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
     Start s;
@@ -1691,9 +1725,16 @@ TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
     EXPECT_EQ(count("needs_confirmation"), 1u) << "the granted pair asked again";
     EXPECT_TRUE(fs::exists(work_ / "second" / "copy.txt"));
 
-    // One of the two alone, or the pair with another program, still asks.
-    size_t cards = 1, query = 2;
-    for (const char* other : {"mkdir third", "mkdir fourth && mv notes.txt fourth/"}) {
+    // Either program without the other is named in the grant; the pair with another program still asks.
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir third"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("one more folder");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u);
+    EXPECT_TRUE(fs::exists(work_ / "third"));
+
+    size_t cards = 1, query = 3;
+    for (const char* other : {"mkdir fourth && mv notes.txt fourth/", "mv notes.txt third/"}) {
         mock_.pushResponse(toolCall("bash_execute", {{"command", other}}));
         mock_.pushResponse(answer("Not run."));
         ask("one more");
@@ -1702,7 +1743,6 @@ TEST_F(GaiacppStdio, AlwaysOnAChainCoversLinesOfThoseProgramsOnly) {
         decide("deny", asked["confirm_id"]);
         ASSERT_TRUE(waitTerminal(++query).is_object());
     }
-    EXPECT_FALSE(fs::exists(work_ / "third"));
     EXPECT_FALSE(fs::exists(work_ / "fourth"));
 }
 

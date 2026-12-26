@@ -10,6 +10,7 @@
 #include <gaia/tool_registry.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -20,6 +21,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -1060,6 +1065,155 @@ TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     EXPECT_EQ(result["matches"].size(), 2u);
 }
 
+TEST_F(FileToolsTest, FileSearch_MissNamesOnlyTheFolderSearched) {
+    writeFile("Desktop/invoice-outside.pdf", "outside");
+    writeFile("Documents/other.pdf", "other");
+    const fs::path documents = tempDir_ / "Documents";
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto result = search({{"path", documents.u8string()}, {"pattern", "*invoice*.pdf"}});
+    ASSERT_EQ(result.at("total"), 0) << result;
+    EXPECT_EQ(result.at("searched"), documents.generic_u8string());
+    EXPECT_FALSE(result.contains("incomplete"));
+    EXPECT_EQ(result.dump().find("invoice-outside.pdf"), std::string::npos);
+
+    // A full-path pattern replaces the path argument, even on a miss.
+    const auto other = search({{"path", tempDir_.u8string()}, {"pattern", (documents / "*.csv").u8string()}});
+    EXPECT_EQ(other.at("searched"), documents.generic_u8string());
+    EXPECT_EQ(other.at("total"), 0);
+}
+
+TEST_F(FileToolsTest, FileSearch_AnAllowedTreeVisitsHomeFirstAndOnlyOnce) {
+    const auto system = fs::u8path(writeFile("System/Library/invoice-system.pdf", "system"));
+    const auto user = fs::u8path(writeFile("Users/me/Desktop/invoice-home.pdf", "home"));
+    writeFile("Users/.gitignore", "me/ignored/\n");
+    writeFile("Users/me/ignored/invoice-ignored.pdf", "ignored");
+    testsupport::EnvGuard home("HOME"), profile("USERPROFILE");
+    home.set((tempDir_ / "Users/me").u8string());
+    profile.set((tempDir_ / "Users/me").u8string());
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto result = search({{"path", tempDir_.u8string()}, {"pattern", "*invoice*.pdf"}});
+    ASSERT_EQ(result.at("total"), 2) << result;
+    EXPECT_EQ(result.at("matches").at(0).at("path"), user.generic_u8string());
+    EXPECT_EQ(result.at("matches").at(1).at("path"), system.generic_u8string());
+    EXPECT_EQ(result.at("searched"), tempDir_.generic_u8string());
+
+    const auto relative = search({{"path", tempDir_.u8string()}, {"pattern", "Users/me/Desktop/*.pdf"}});
+    EXPECT_EQ(relative.at("total"), 1) << relative;
+    const auto narrower = search({{"path", (tempDir_ / "System").u8string()}, {"pattern", "*.pdf"}});
+    ASSERT_EQ(narrower.at("total"), 1) << narrower;
+    EXPECT_EQ(narrower.at("matches").at(0).at("path"), system.generic_u8string());
+
+    for (int i = 0; i < 40; ++i) writeFile("System/Library/cache" + std::to_string(i), "x");
+    {
+        int checks = 0;
+        const CommandCancelScope stop([&checks] { return ++checks > 20; });
+        const auto partial = search({{"path", tempDir_.u8string()}, {"pattern", "*invoice*.pdf"}});
+        ASSERT_TRUE(partial.value("incomplete", false)) << partial;
+        ASSERT_FALSE(partial.at("matches").empty()) << partial;
+        EXPECT_EQ(partial.at("matches").at(0).at("path"), user.generic_u8string());
+    }
+
+    writeFile(".gitignore", "Users/\n");
+    const auto excluded = search({{"path", tempDir_.u8string()}, {"pattern", "*invoice*.pdf"}});
+    ASSERT_EQ(excluded.at("total"), 1) << excluded;
+    EXPECT_EQ(excluded.at("ignored_skipped"), 1);
+    EXPECT_EQ(excluded.at("matches").at(0).at("path"), system.generic_u8string());
+}
+
+#ifdef _WIN32
+TEST_F(FileToolsTest, FileSearch_WindowsHomeFirstIgnoresDriveAndFolderCase) {
+    writeFile("SearchRoot/System/invoice-system.pdf", "system");
+    writeFile("SearchRoot/Users/Me/invoice-user.pdf", "home");
+    std::string home = (tempDir_ / "sEaRcHrOoT/uSeRs/mE").generic_u8string();
+    if (home.size() > 1 && home[1] == ':') {
+        const auto drive = static_cast<unsigned char>(home[0]);
+        home[0] = static_cast<char>(std::islower(drive) ? std::toupper(drive) : std::tolower(drive));
+    }
+    testsupport::EnvGuard profile("USERPROFILE");
+    profile.set(home);
+    const auto result = FileIOTools::fileSearch().callback(
+        {{"path", (tempDir_ / "SearchRoot").u8string()}, {"pattern", "*.pdf"}, {"max_results", 1}});
+    ASSERT_EQ(result.at("total"), 2) << result;
+    ASSERT_EQ(result.at("matches").size(), 1u) << result;
+    EXPECT_EQ(fs::u8path(result.at("matches").at(0).at("path").get<std::string>()).filename(), "invoice-user.pdf");
+}
+#endif
+
+TEST_F(FileToolsTest, FileSearch_AFileThatCannotBeOpenedMakesOnlyTheContentSearchPartial) {
+    const auto file = fs::u8path(writeFile("invoice.txt", "payment-42"));
+    writeFile("other.txt", "another");
+#ifdef _WIN32
+    const HANDLE held = CreateFileW(file.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    ASSERT_NE(held, INVALID_HANDLE_VALUE);
+    const bool unreadable = true;
+#else
+    fs::permissions(file, fs::perms::none);
+    const bool unreadable = !std::ifstream(file).is_open();
+#endif
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto byName = search({{"path", tempDir_.u8string()}, {"pattern", "*.txt"}});
+    const auto other = search(
+        {{"path", tempDir_.u8string()}, {"pattern", "other.txt"}, {"content_pattern", "another"}});
+    const auto byContent = search(
+        {{"path", tempDir_.u8string()}, {"pattern", "*.txt"}, {"content_pattern", "payment-42"}});
+#ifdef _WIN32
+    CloseHandle(held);
+#else
+    fs::permissions(file, fs::perms::owner_all);
+#endif
+    EXPECT_EQ(byName.at("total"), 2);
+    EXPECT_FALSE(byName.contains("incomplete"));
+    EXPECT_EQ(other.at("total"), 1);
+    EXPECT_FALSE(other.contains("incomplete"));
+    EXPECT_EQ(byContent.at("total"), unreadable ? 0 : 1) << byContent;
+    EXPECT_EQ(byContent.value("incomplete", false), unreadable) << byContent;
+    EXPECT_EQ(byContent.value("unreadable_files", 0) + byContent.value("metadata_unavailable", 0),
+              unreadable ? 1 : 0) << byContent;
+}
+
+TEST_F(FileToolsTest, FileSearch_StatFailureDuringAContentSearchIsNotAMiss) {
+    const auto file = fs::u8path(writeFile("invoice.txt", "payment-42"));
+    // The walk has listed the entry but has yet to check its type and size.
+    const CommandCancelScope removeDuringWalk([&] {
+        fs::remove(file);
+        return false;
+    });
+    const auto result = FileIOTools::fileSearch().callback(
+        {{"path", tempDir_.u8string()}, {"pattern", "*.txt"}, {"content_pattern", "payment-42"}});
+    EXPECT_EQ(result.at("total"), 0) << result;
+    EXPECT_TRUE(result.value("incomplete", false)) << result;
+    EXPECT_EQ(result.value("metadata_unavailable", 0) + result.value("unreadable_files", 0), 1) << result;
+}
+
+TEST_F(FileToolsTest, FileSearch_UnlistableRootDoesNotReportZeroMatches) {
+    const auto folder = tempDir_ / "Documents";
+    fs::create_directory(folder);
+    const WorkingFolderHandoff handoff([&] { fs::remove(folder); });
+    const auto result = FileIOTools::fileSearch().callback({{"path", folder.u8string()}, {"pattern", "*.pdf"}});
+    EXPECT_FALSE(result.contains("total")) << result;
+    EXPECT_NE(result.value("error", "").find("Cannot list"), std::string::npos) << result;
+}
+
+#ifndef _WIN32
+TEST_F(FileToolsTest, FileSearch_AFolderThatCannotBeListedMakesTheSearchPartial) {
+    writeFile("invoice-visible.pdf", "open");
+    writeFile("private/invoice-private.pdf", "private");
+    const auto restricted = tempDir_ / "private";
+    fs::permissions(restricted, fs::perms::none);
+    std::error_code accessError;
+    // A privileged test process can still list a folder without owner permissions.
+    const fs::directory_iterator probe(restricted, accessError);
+    const auto search = FileIOTools::fileSearch().callback;
+    const auto result = search({{"path", tempDir_.u8string()}, {"pattern", "*.pdf"}});
+    const auto file = search({{"pattern", (restricted / "invoice-private.pdf").u8string()}});
+    fs::permissions(restricted, fs::perms::owner_all);
+    EXPECT_EQ(result.at("total"), accessError ? 1 : 2) << result;
+    EXPECT_EQ(result.value("incomplete", false), bool(accessError)) << result;
+    EXPECT_EQ(result.value("unreadable_folders", 0), accessError ? 1 : 0) << result;
+    EXPECT_EQ(file.contains("error"), bool(accessError)) << file;
+}
+#endif
+
 // The model writes the pattern as the user named the file: a full path, on
 // Windows with backslashes. That names its own search root (#10920).
 TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileFindsExactlyIt) {
@@ -1074,6 +1228,7 @@ TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileFindsExactlyIt) {
     EXPECT_EQ(result["total"], 1) << result.dump();
     ASSERT_EQ(result["matches"].size(), 1u);
     EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+    EXPECT_EQ(result.at("searched"), generic);
 
 #ifdef _WIN32
     std::string native = (tempDir_ / "notes.txt").string();
@@ -1216,6 +1371,7 @@ TEST_F(FileToolsTest, FileSearch_StopsWhenTheTurnIsStopped) {
     CommandCancelScope stop([&checks] { return ++checks > 5; });
     const json result = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
     EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_EQ(result.at("searched"), tempDir_.generic_u8string());
     EXPECT_GT(result.value("total", 0), 0) << "what was found so far is returned";
     EXPECT_LT(result.value("total", 0), 50);
 }
@@ -1302,6 +1458,7 @@ TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted
     fs::current_path(before);
     EXPECT_EQ(released, 1) << "a search holds the working folder only while it resolves its path";
     ASSERT_EQ(found.value("total", 0), 2) << found.dump();
+    EXPECT_TRUE(fs::equivalent(fs::u8path(found.at("searched").get<std::string>()), tempDir_ / "proj/src"));
     for (const auto& m : found["matches"]) {
         EXPECT_EQ(m["path"].get<std::string>().rfind("src/", 0), 0u) << "shown as the path was written: " << m;
     }
@@ -2146,6 +2303,9 @@ TEST_F(FileToolsTest, FileSearch_DoesNotWalkIntoAFolderLinkOutOrBackIn) {
         ASSERT_FALSE(ec) << ec.message();
 #endif
     }
+    testsupport::EnvGuard home("HOME"), profile("USERPROFILE");
+    home.set((out / "deeper").u8string());
+    profile.set((out / "deeper").u8string());
     for (const json& args : {json{{"pattern", "*.txt"}, {"path", tempDir_.u8string()}},
                              json{{"pattern", "**/*.txt"}, {"path", tempDir_.u8string()}},
                              json{{"pattern", "*"}, {"path", tempDir_.u8string()}, {"content_pattern", "ORCHID"}}}) {

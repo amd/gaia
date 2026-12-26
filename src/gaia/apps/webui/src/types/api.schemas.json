@@ -12709,6 +12709,11 @@
           }
         ]
       },
+      "provider_missing": {
+        "default": false,
+        "title": "Provider Missing",
+        "type": "boolean"
+      },
       "rank": {
         "anyOf": [
           {
@@ -12848,6 +12853,17 @@
           }
         ],
         "title": "Capacity Error"
+      },
+      "capacity_gb": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Capacity Gb"
       },
       "memory_gb": {
         "anyOf": [
@@ -15425,6 +15441,12 @@
           }
         ],
         "title": "Support"
+      },
+      "tight": {
+        "default": false,
+        "description": "Fits the device but leaves other apps less memory than GAIA reserves.",
+        "title": "Tight",
+        "type": "boolean"
       }
     },
     "required": [
@@ -16680,6 +16702,12 @@
           }
         ],
         "title": "Support"
+      },
+      "tight": {
+        "default": false,
+        "description": "Fits the device but leaves other apps less memory than GAIA reserves.",
+        "title": "Tight",
+        "type": "boolean"
       }
     },
     "required": [
@@ -16738,6 +16766,7 @@
             "type": "null"
           }
         ],
+        "description": "Memory for models after reserving space for other apps, in decimal GB.",
         "title": "Capacity Gb"
       },
       "catalog": {
@@ -16788,6 +16817,20 @@
           }
         ],
         "title": "Download Gb"
+      },
+      "left_for_apps_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Left For Apps Gb"
       },
       "lemonade": {
         "$ref": "#/components/schemas/SetupLemonade"
@@ -16976,6 +17019,7 @@
             "type": "null"
           }
         ],
+        "description": "Memory for models after reserving space for other apps, in decimal GB.",
         "title": "Capacity Gb"
       },
       "catalog": {
@@ -17037,6 +17081,20 @@
           }
         ],
         "title": "Freed Gb"
+      },
+      "left_for_apps_gb": {
+        "anyOf": [
+          {
+            "type": "integer"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Left For Apps Gb"
       },
       "lemonade": {
         "$ref": "#/components/schemas/SetupLemonade"

@@ -28,8 +28,7 @@ import { SetupFooter, SetupFooterSlot } from './setup/SetupFooter';
 import { SetupAlert } from './setup/SetupAlert';
 import { ExistingLemonadeOffer, OtherServerForm } from './setup/LemonadeOffer';
 import { LanguagePicker } from './setup/LanguagePicker';
-import { BackendChoice, applyTestedBackend } from './setup/BackendChoice';
-import { ExperimentalBackendsSwitch } from './ExperimentalBackendsSwitch';
+import { applyTestedBackend } from './setup/BackendChoice';
 import { DetectedSummary } from './setup/DetectedSummary';
 import { ModelsFolderForm } from './setup/ModelsFolderForm';
 import { GoBackOffer } from './setup/GoBackOffer';
@@ -40,8 +39,8 @@ import { TestStep, testHeading } from './setup/TestStep';
 import { useCloseNote } from './setup/closeNote';
 import { CheckRow } from './setup/JobModels';
 import {
-    canCreateImages, cantRunHere, catalogOf, extraModels, initialSelection, isEmbedding, isNpu, isOptional, overallFromPlan,
-    pendingDownloads, reseedSelection, resolveVision, savedImage, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
+    canCreateImages, cantRunHere, catalogOf, extraModels, fitWarnings, initialSelection, isEmbedding, isNpu, isOptional, modelBudget, overallFromPlan, withModelBudget,
+    pendingDownloads, reseedSelection, resolveVision, savedImage, savedVision, searchChange, shortfall, skipChanges, toggle, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
 import type {
     GpuMemoryStatus, LemonadeFound, PreflightReport, ProviderId, SetupCatalogEntry,
     SetupConfirm, SetupModelProgress, SetupPlan, SetupProblem, SetupRunStatus, SetupTest, StartCard, AgentPrograms,
@@ -232,12 +231,14 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [plan, setPlan] = useState<SetupPlan | null>(null);
     const [planError, setPlanError] = useState<string | null>(null);
     const [selection, setSelection] = useState<Selection | null>(null);
+    const [noFitAcked, setNoFitAcked] = useState(false);
     /** The person changed the selection themselves, so a new plan keeps their changes. */
     const selectionTheirs = useRef(false);
     /** The plan's own selection, before the person changed it. */
     const seededRef = useRef<Selection | null>(null);
     const changeSelection = useCallback((next: Selection) => {
         selectionTheirs.current = true;
+        setNoFitAcked(false);
         setSelection(next);
     }, []);
     // The plan the download started from: the download step's totals come from it,
@@ -248,7 +249,6 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const [gpu, setGpu] = useState<GpuMemoryStatus | null>(null);
     const [keepTrying, setKeepTrying] = useState(true);
     const [confirm, setConfirm] = useState<Confirm | null>(null);
-    const [noFitAcked, setNoFitAcked] = useState(false);
     const [busy, setBusy] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [resumeOffer, setResumeOffer] = useState(false);
@@ -528,24 +528,35 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         setActionError(null);
         setAckDisk(acknowledgeLowDisk);
         const catalog = catalogOf(plan);
-        const big = cloud ? [] : tooBig(catalog, selection).filter((e) => !e.downloaded || e.id === selection.defaultChat);
-        // Nothing here can run it: no confirm can make it work, so it blocks the download.
-        const cantRun = big.find(cantRunHere);
-        if (cantRun) {
-            const key = cantRun.id === selection.defaultChat ? 'setup.models.cantRun.chat' : 'setup.models.cantRun.other';
-            setActionError(t(key, { name: cantRun.name, why: tooBigText(cantRun, t) }));
-            return;
-        }
-        if (!cloud && !acknowledgeNoFit) {
-            if (big.length > 0 && big.every((e) => e.need_gb != null)) {
-                setConfirm({ kind: 'no_fit', models: big });
-                return;
+        const fitConfirmed = (current: SetupPlan) => {
+            const big = fitWarnings(current, selection);
+            const cantRun = big.find(cantRunHere);
+            if (cantRun) {
+                const key = cantRun.id === selection.defaultChat ? 'setup.models.cantRun.chat' : 'setup.models.cantRun.other';
+                setActionError(t(key, { name: cantRun.name, why: tooBigText(cantRun, t) }));
+                return false;
             }
-        }
+            if (!acknowledgeNoFit && big.length > 0 && big.every((e) => e.need_gb != null)) {
+                setConfirm({ kind: 'no_fit', models: big });
+                return false;
+            }
+            return true;
+        };
         setBusy(true);
         committing.current = true;
         try {
             let latest = plan;
+            if (!cloud) {
+                // Search can share memory with chat. Check the proposed selection
+                // before saving it, then let a changed chat choice see that same setup.
+                const search = searchChange(plan, selection);
+                const preview = search ? await api.getSetupPlan(false, search.skipped) : plan;
+                if (!fitConfirmed(preview)) return;
+                if (search) {
+                    latest = await api.skipSetupModel(search.id, search.skipped, false);
+                    setFreshPlan(latest);
+                }
+            }
             if (!cloud && selection.defaultChat && selection.defaultChat !== latest.chat_model.id) {
                 try {
                     latest = await api.chooseSetupChatModel(selection.defaultChat, acknowledgeNoFit, false);
@@ -570,6 +581,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                 }
             }
             setFreshPlan(latest);
+            if (!cloud && latest !== plan && !fitConfirmed(latest)) return;
             await download(acknowledgeLowDisk, latest);
         } catch (err) {
             setActionError(errorText(err));
@@ -927,7 +939,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
     const pickedAnother = !!shortFor && !!selection?.defaultChat && selection.defaultChat !== shortFor;
     const blocked = !!hardware && !hardware.compatible && hardware.blockers.length > 0 && !pickedAnother;
 
-    const canRun = checksDone && !blocked && !remoteServer && chatEntry?.fits === true;
+    const memoryWarning = chatEntry?.fits === false || (chatEntry?.fits === true && !!chatEntry.tight);
+    const otherFits = catalog.some((e) => e.chat_choice && e.fits && !e.tight && e.id !== chatEntry?.id);
+    const canRun = checksDone && !blocked && !remoteServer && chatEntry?.fits === true && !memoryWarning;
     const checkFailed = !!serverRun && runFailed && !leftOwnRun;
     const checkTitle: MessageKey = checkFailed
         ? serverRun?.state === 'cancelled' ? 'setup.check.headingStopped'
@@ -936,9 +950,9 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         : canRun ? 'setup.check.headingGood' : checksDone ? 'setup.check.headingDone' : 'setup.check.heading';
     const checkEyes: HeadEyes = checkFailed ? { mood: 'worried' } : canRun ? { mood: 'happy' } : { phase: checksDone ? 'wait' : 'read' };
     const planTitle = blocked && hardware?.disk_short ? t('setup.confirm.lowDiskTitle')
-        : blocked || !chatEntry || chatEntry.fits === false ? t('setup.plan.title')
+        : blocked || !chatEntry || memoryWarning ? t('setup.plan.title')
         : t(selection?.chatChosen ? 'setup.plan.titleYours' : 'setup.plan.titleBest', { name: chatEntry.name });
-    const planLede: MessageKey = blocked || short || selection?.chatChosen || chatEntry?.fits === false ? 'setup.plan.ledeChange'
+    const planLede: MessageKey = blocked || short || selection?.chatChosen || memoryWarning ? 'setup.plan.ledeChange'
         : remoteServer ? 'setup.plan.ledeRemote' : 'setup.plan.lede';
     const downloadStopped = !!fullRun && runFailed && !moving && (!downloadDone || componentFailed);
     const downloadTitle: MessageKey = downloadStopped ? 'setup.download.titleStopped' : 'setup.download.title';
@@ -1213,13 +1227,15 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
 
                     {stage === 'plan' && plan && selection && (
                         <>
-                            <SetupHead stage={stage} title={planTitle} eyes={blocked ? { mood: 'worried' } : short || chatEntry?.fits === false ? { phase: 'wait' } : { mood: 'happy' }}>
+                            <SetupHead stage={stage} title={planTitle} eyes={blocked ? { mood: 'worried' } : short || memoryWarning ? { phase: 'wait' } : { mood: 'happy' }}>
                                 <p className="setup-lede">{t(planLede)}</p>
                             </SetupHead>
                             {planError && <PlanStale error={planError} onRetry={() => void loadPlan()} />}
                             <div className="setup-where">
-                                <section className={`setup-hero setup-where-card${where === 'local' ? ' is-active' : ''}`} aria-label={t('setup.plan.label')} onClick={() => !runGoing && setWhere('local')}>
-                                    <p className="setup-eyebrow">{selection.chatChosen ? t('setup.plan.yours') : t(remoteServer ? 'setup.plan.recommendedRemote' : 'setup.plan.recommended')}</p>
+                                <section className={`setup-hero setup-where-card${where === 'local' ? ' is-active' : ''}`} aria-label={t(memoryWarning ? 'setup.plan.title' : 'setup.plan.label')} onClick={() => !runGoing && setWhere('local')}>
+                                    {(!memoryWarning || selection.chatChosen) && (
+                                        <p className="setup-eyebrow">{selection.chatChosen ? t('setup.plan.yours') : t(remoteServer ? 'setup.plan.recommendedRemote' : 'setup.plan.recommended')}</p>
+                                    )}
                                     <p className="setup-hero-title">
                                         <input type="radio" name="setup-where" checked={where === 'local'} onChange={() => setWhere('local')} disabled={runGoing} aria-labelledby="setup-where-local" />
                                         <Monitor size={20} className="duo" data-hue="teal" aria-hidden="true" />
@@ -1232,8 +1248,8 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         <div><HardDrive size={18} className="duo" data-hue="coral" aria-hidden="true" /><dt>{t('setup.plan.diskAfter')}</dt><dd><bdi dir="ltr">{totals(plan, selection).afterGb != null ? formatSize(Math.max(0, totals(plan, selection).afterGb as number)) : '—'}</bdi></dd></div>
                                     </dl>
                                     <div className="setup-card-lines">
-                                        {chatEntry && (chatEntry.fits === false || (chatEntry.fits === true && chatEntry.tight)) && (
-                                            <p role="note">{tooBigText(chatEntry, t)}</p>
+                                        {chatEntry && memoryWarning && (
+                                            <p role="note">{tooBigText(withModelBudget(chatEntry, plan), t)}</p>
                                         )}
                                         <p>{t(remoteServer ? 'setup.plan.why.privateRemote' : 'setup.plan.why.private')}</p>
                                         {visionOffOnNpu(chatEntry) && <p>{t('setup.plan.why.noImagesNpu')}</p>}
@@ -1241,14 +1257,14 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     <details className="setup-card-more">
                                         <summary><ChevronRight size={14} className="setup-card-chevron" aria-hidden="true" />{t('setup.plan.more')}</summary>
                                         <ul className="setup-reasons">
-                                            {!selection.chatChosen && <li>{t('setup.plan.why.evaluated')}</li>}
-                                            {!selection.chatChosen && !remoteServer && plan.left_for_apps_gb != null && <li>{t('setup.plan.why.headroom', { left: formatFitGb(plan.left_for_apps_gb) })}</li>}
+                                            {!selection.chatChosen && !memoryWarning && <li>{t('setup.plan.why.evaluated')}</li>}
+                                            {!selection.chatChosen && !remoteServer && !memoryWarning && plan.left_for_apps_gb != null && <li>{t('setup.plan.why.headroom', { left: formatFitGb(plan.left_for_apps_gb) })}</li>}
                                             {chatEntry?.need_gb != null && chatEntry.capacity_gb != null && chatEntry.fits && !chatEntry.tight && (
-                                                <li>{t(remoteServer ? 'setup.plan.why.fitsRemote' : 'setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(chatEntry.capacity_gb) })}</li>
+                                                <li>{t(remoteServer ? 'setup.plan.why.fitsRemote' : 'setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(modelBudget(chatEntry, plan) ?? chatEntry.capacity_gb) })}</li>
                                             )}
                                             {/* A model already short of room is no place to pitch a bigger one. */}
                                             {biggerOption && biggerOption.id !== chatEntry?.id && biggerOption.need_gb != null && biggerOption.capacity_gb != null && chatEntry?.fits !== false && !chatEntry?.tight && (
-                                                <li>{t(remoteServer ? 'setup.plan.why.biggerRemote' : 'setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>
+                                                <li>{t(remoteServer ? 'setup.plan.why.biggerRemote' : 'setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(modelBudget(biggerOption, plan) ?? biggerOption.capacity_gb) })}</li>
                                             )}
                                         </ul>
                                     </details>
@@ -1372,16 +1388,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 {plan?.catalog && selection && <p className="setup-lede">{t('setup.job.lede')}</p>}
                             </SetupHead>
                             {planError && plan?.catalog && selection && <PlanStale error={planError} onRetry={() => void loadPlan()} />}
-                            {plan && selection && <BackendChoice plan={plan} selection={selection} onSelection={changeSelection} disabled={busy || runGoing} onRecheck={() => void loadPlan()} />}
-                            {plan?.lemonade.reachable && (
-                                <ExperimentalBackendsSwitch enabled={!!plan.experimental_backends} onChanged={() => void loadPlan()} disabled={busy || runGoing} />
-                            )}
-                            {showGpu && gpu?.total_gb != null && gpu.gpu_gb != null && (
-                                <p className="setup-hint setup-gpu-option">
-                                    {t('setup.models.gpu', { gpu: formatMemorySize(gpu.gpu_gb), total: formatMemorySize(gpu.total_gb) })}{' '}
-                                    <button type="button" className="link-btn" onClick={() => openGpu('models')} disabled={busy || runGoing}>{t('setup.found.changeMemory')}</button>
-                                </p>
-                            )}
+                            {agentLine}
                             <ModelsStep
                                 plan={plan}
                                 planError={planError}
@@ -1396,6 +1403,12 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 onContinue={(ack) => void commit(ack)}
                                 busy={busy || runGoing}
                                 agentGb={agentGb}
+                                gpuOption={showGpu && gpu?.total_gb != null && gpu.gpu_gb != null && (
+                                    <p className="setup-hint setup-gpu-option">
+                                        {t('setup.models.gpu', { gpu: formatMemorySize(gpu.gpu_gb), total: formatMemorySize(gpu.total_gb) })}{' '}
+                                        <button type="button" className="link-btn" onClick={() => openGpu('models')} disabled={busy || runGoing}>{t('setup.found.changeMemory')}</button>
+                                    </p>
+                                )}
                                 error={actionError ?? startError}
                             />
                         </>
@@ -1664,7 +1677,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                 <ConfirmSheet
                     title={onlyTight(confirm.models) ? t('setup.confirm.tightOne', { name: confirm.models[0].name }) : confirm.models.length === 1 ? t('setup.confirm.noFitOne', { name: confirm.models[0].name }) : t('setup.confirm.noFitMany')}
                     confirmLabel={onlyTight(confirm.models) ? t('setup.confirm.useAnyway') : t('setup.confirm.downloadAnyway')}
-                    cancelLabel={t('setup.confirm.pickSmaller')}
+                    cancelLabel={t(!otherFits && confirm.models.some((e) => e.id === chatEntry?.id) ? 'setup.confirm.changeModels' : 'setup.confirm.pickSmaller')}
                     onConfirm={() => { setConfirm(null); setNoFitAcked(true); void commit(ackDisk, true); }}
                     onCancel={() => setConfirm(null)}
                 >

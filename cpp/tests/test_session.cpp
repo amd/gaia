@@ -247,6 +247,16 @@ TEST_F(SessionStoreTest, ListMultipleSessions) {
     }
 }
 
+// Two short runs can save within one second; the later one is still the newest.
+TEST_F(SessionStoreTest, SessionsSavedWithinASecondAreListedNewestFirst) {
+    const std::vector<std::string> ids = {"d", "a", "f", "c", "b", "e"};
+    for (const auto& id : ids) store->save(id, makeSampleHistory());
+
+    std::vector<std::string> listed;
+    for (const auto& info : store->list()) listed.push_back(info.id);
+    EXPECT_EQ(listed, std::vector<std::string>(ids.rbegin(), ids.rend()));
+}
+
 // A summarized chat's preview is the user's words, not the summary banner in front of them.
 TEST_F(SessionStoreTest, ListPreviewSkipsSummaryBlock) {
     auto summarized = makeSampleHistory();

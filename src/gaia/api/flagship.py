@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from gaia.frozen import is_frozen
+from gaia.version import runs_from_checkout
 
 FROZEN_API_UNAVAILABLE = (
     "gaia api requires gaiacpp. Run `gaia agent-program download` "
@@ -26,9 +26,8 @@ def api_unavailable_reason() -> Optional[str]:
     try:
         binary = fetch.verified_native_flagship()
         if binary is None:
-            # Source hosts can supply their agent at request time. Packaged
-            # installs always need the external executable at startup.
-            return FROZEN_API_UNAVAILABLE if is_frozen() else None
+            # Only source checkouts can supply the agent at request time.
+            return None if runs_from_checkout() else FROZEN_API_UNAVAILABLE
         if "--api-request" not in fetch.native_flagship_flags(binary):
             return (
                 f"The installed gaiacpp at {binary} lacks --api-request. "

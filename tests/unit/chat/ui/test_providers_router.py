@@ -1968,6 +1968,51 @@ def test_local_models_show_their_configured_window(client, lemonade):
     assert row["context_length"] == 65536
 
 
+@pytest.mark.parametrize(
+    "skipped,installed,expect_tight",
+    [(True, False, False), (False, False, True), (True, True, True)],
+)
+def test_settings_counts_only_pending_or_installed_search(
+    client, lemonade, skipped, installed, expect_tight
+):
+    from gaia.llm.lemonade_client import (
+        DEFAULT_EMBEDDING_MODEL,
+        TINY_DEFAULT_MODEL_NAME,
+    )
+
+    _write_config(
+        {
+            "harness_mode": "full",
+            "skipped_models": [DEFAULT_EMBEDDING_MODEL] if skipped else [],
+        }
+    )
+    lemonade.answers[("GET", "system-info")] = (
+        200,
+        {
+            "Physical Memory": "16 GB",
+            "devices": {
+                "amd_gpu": [{"available": True, "integrated": True, "vram_gb": 9.0}]
+            },
+            "model_storage": {"free_bytes": 500e9},
+        },
+    )
+    lemonade.models = [
+        {"id": TINY_DEFAULT_MODEL_NAME, "recipe": "llamacpp", "downloaded": True},
+        {
+            "id": DEFAULT_EMBEDDING_MODEL.removeprefix("user."),
+            "downloaded": installed,
+            "labels": ["embeddings"],
+        },
+    ]
+    resp = client.get("/api/providers/local/models")
+    assert resp.status_code == 200, resp.text
+    chat = next(m for m in resp.json()["models"] if m["id"] == TINY_DEFAULT_MODEL_NAME)
+    assert resp.json()["capacity_gb"] == 6.4
+    assert resp.json()["memory_gb"] > resp.json()["capacity_gb"]
+    assert chat["fits"] and chat["tight"] is expect_tight
+    assert lemonade.paths("GET").count("models?show_all=true") == 1
+
+
 def test_local_models_are_downloaded_chat_models_plus_the_default(client, lemonade):
     lemonade.models = _CATALOG
     resp = client.get("/api/providers/local/models")
@@ -2301,6 +2346,26 @@ def test_local_models_keep_chat_models_that_also_take_audio(client, lemonade):
         "kokoro-v1",
     ):
         assert non_chat not in ids
+
+
+def test_cloud_picker_reads_the_exact_models_last_provider_reply(
+    client, lemonade, tmp_path, monkeypatch
+):
+    from gaia.llm import gateway
+
+    monkeypatch.setattr(gateway, "GATEWAY_STATE_FILE", tmp_path / "gateway.json")
+    lemonade.models = _CATALOG
+    path = "/api/providers/fireworks/models"
+    model = "fireworks.aa-model"
+    gateway.mark_model_unavailable(model)
+    gateway.mark_model_unavailable("amd.zz-model")
+    gateway.mark_model_unavailable("fireworks.zz-model", 403)
+    rows = client.get(path).json()["models"]
+    assert [r["id"] for r in rows if r.get("provider_missing")] == [model]
+
+    gateway.clear_model_unavailable(model)
+    rows = client.get(path).json()["models"]
+    assert not any(r.get("provider_missing") for r in rows)
 
 
 def test_cloud_models_are_prefixed_and_ranked_first(client, lemonade):

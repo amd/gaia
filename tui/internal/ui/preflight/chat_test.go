@@ -198,9 +198,12 @@ func TestTheLocalOptionSaysWhetherItFitsThisPC(t *testing.T) {
 		capErr   error
 		want     string
 	}{
-		"fits":    {lemonade.Capacity{MemoryGB: 16, MemorySource: "System RAM", DiskFreeGB: -1}, nil, "Gemma-4-E4B-it-GGUF fits: this PC has 17.2 GB for models (System RAM)."},
-		"too big": {lemonade.Capacity{MemoryGB: 2, MemorySource: "System RAM", DiskFreeGB: -1}, nil, "Gemma-4-E4B-it-GGUF will not fit: needs ~5 GB of memory; this PC has 2 GB (System RAM)."},
-		"unknown": {lemonade.Capacity{}, errors.New("no system-info"), "Setup picks the model that fits this PC's memory."},
+		"fits":                 {lemonade.Capacity{MemoryGB: 16, MemorySource: "System RAM", DiskFreeGB: -1}, nil, "Gemma-4-E4B-it-GGUF fits: this PC has 17.2 GB for models (System RAM)."},
+		"too big":              {lemonade.Capacity{MemoryGB: 2, MemorySource: "System RAM", DiskFreeGB: -1}, nil, "Gemma-4-E4B-it-GGUF will not fit: needs ~5 GB of memory; this PC has 2 GB (System RAM)."},
+		"too big with reserve": {lemonade.Capacity{MemoryGB: 4, InstalledRAMGB: 12, MemorySource: "AMD iGPU", DiskFreeGB: -1}, nil, "Gemma-4-E4B-it-GGUF will not fit: this PC has 2.1 GB for models (AMD iGPU)."},
+		"reserve":              {lemonade.Capacity{MemoryGB: 9, InstalledRAMGB: 16, MemorySource: "AMD iGPU", DiskFreeGB: -1}, nil, "Gemma-4-E4B-it-GGUF fits: this PC has 6.4 GB for models (AMD iGPU)."},
+		"tight":                {lemonade.Capacity{MemoryGB: 9, InstalledRAMGB: 12, MemorySource: "AMD iGPU", DiskFreeGB: -1}, nil, "Gemma-4-E4B-it-GGUF: this PC has 2.1 GB for models (AMD iGPU). " + lemonade.TightNote},
+		"unknown":              {lemonade.Capacity{}, errors.New("no system-info"), "Setup picks the model that fits this PC's memory."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			bin := agentFixture(t)
