@@ -52,8 +52,7 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             setSide(flip ? (placement === 'above' ? 'below' : 'above') : placement);
             setRoom(Math.max(0, Math.floor(flip ? other : preferred)));
             // Slide sideways so a wide panel anchored near one edge stays inside the window.
-            // Measure the layout box, which ignores transforms: the painted one can still carry an
-            // old shift mid-transition, even after the inline transform is cleared.
+            // Layout ignores the opening transform and any shift from the previous measurement.
             const parent = el.offsetParent;
             // The panel is position: absolute (Popover.css), so offsetParent is null only while it is closed or hidden.
             if (!parent) return;
@@ -117,7 +116,8 @@ export function Popover({ open, onClose, anchor, label, placement = 'above', ali
             className={`popover popover-${side} popover-${align}${className ? ` ${className}` : ''}`}
             style={{
                 ...(room === null ? {} : { '--popover-room': `${room}px` }),
-                ...(shift ? { transform: `translateX(${shift}px)` } : {}),
+                // popoverIn animates transform, so keep placement on a separate property.
+                ...(shift ? { translate: `${shift}px` } : {}),
             } as CSSProperties}
             role="dialog"
             aria-label={label}
