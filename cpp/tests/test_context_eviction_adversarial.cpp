@@ -723,7 +723,8 @@ TEST(ContextEvictionAdversarial, EvictingTheSameFourReportsTwiceStopsTheLoop) {
 namespace {
 struct SourceFixture {
     std::filesystem::path path = std::filesystem::temp_directory_path() / testsupport::perProcess("read_ranges.py");
-    SourceFixture() { std::ofstream(path) << "north\namber\nindigo\nsouth\n"; }
+    const std::string indigo = "indigo" + std::string(64, 'i');
+    SourceFixture() { std::ofstream(path) << "north\namber\n" << indigo << "\nsouth\n"; }
     ~SourceFixture() {
         std::error_code ec;
         std::filesystem::remove(path, ec);
@@ -785,15 +786,17 @@ TEST(VisibleFileReads, OnlyNewLinesReachBothProtocolsWhileHistoryAndApprovalsSta
                                       {"cwd", source.path.parent_path().u8string()}};
             send({"shell", "bash_execute", {{"command", command}}});
         };
+        const auto middle = "amber\n" + source.indigo;
+        const auto numbered = "1:north\n2:amber\n3:" + source.indigo + "\n4:south\n";
         send(source.read(2, 3));
-        shell("sed -n '1,3p' " + name, "north\namber\nindigo\n");
-        shell("awk 'NR>=3 && NR<=4' " + name, "indigo\nsouth\n");
-        shell("grep -n \"\" " + name + " | sed -n 1,4p", "1:north\n2:amber\n3:indigo\n4:south\n");
-        shell("head -n 3 " + name, "north\namber\nindigo\n");
-        shell("tail -n +2 " + name, "amber\nindigo\nsouth\n");
+        shell("sed -n '1,3p' " + name, "north\n" + middle + "\n");
+        shell("awk 'NR>=3 && NR<=4' " + name, source.indigo + "\nsouth\n");
+        shell("grep -n \"\" " + name + " | sed -n 1,4p", numbered);
+        shell("head -n 3 " + name, "north\n" + middle + "\n");
+        shell("tail -n +2 " + name, middle + "\nsouth\n");
         send(source.read(1, 4));
-        shell("sed -n 2,3p " + name + " | sort", "amber\nindigo\n");
-        shell("awk 'NR>=2 && NR<=3 {print $1}' " + name, "amber\nindigo\n");
+        shell("sed -n 2,3p " + name + " | sort", middle + "\n");
+        shell("awk 'NR>=2 && NR<=3 {print $1}' " + name, middle + "\n");
         shell("sed -n 1,2p " + name, "different\namber\n");
         mock.pushResponse(answer("done", promptJson));
         const auto result = agent.processQuery("read these ranges");
@@ -802,7 +805,7 @@ TEST(VisibleFileReads, OnlyNewLinesReachBothProtocolsWhileHistoryAndApprovalsSta
         EXPECT_EQ(pairingFault(messages), "");
         const auto shown = sentResults(messages);
         ASSERT_EQ(shown.size(), 10u);
-        EXPECT_EQ(json::parse(shown[0].body)["content"], "amber\nindigo");
+        EXPECT_EQ(json::parse(shown[0].body)["content"], middle);
         EXPECT_EQ(json::parse(shown[1].body)["stdout"], "north\n[Lines 2-3 unchanged, already shown. Reread if cleared.]");
         EXPECT_EQ(json::parse(shown[2].body)["stdout"], "[Lines 3-3 unchanged, already shown. Reread if cleared.]\nsouth\n");
         for (int i : {3, 4, 5, 6}) {
@@ -810,13 +813,14 @@ TEST(VisibleFileReads, OnlyNewLinesReachBothProtocolsWhileHistoryAndApprovalsSta
             EXPECT_EQ(shown[i].body.find("indigo"), std::string::npos);
         }
         EXPECT_EQ(json::parse(shown[0].body)["content_hash"], json::parse(shown[6].body)["content_hash"]);
-        for (int i : {7, 8}) EXPECT_EQ(json::parse(shown[i].body)["stdout"], "amber\nindigo\n");
-        EXPECT_NE(shown[9].body.find("different"), std::string::npos);
+        for (int i : {7, 8}) EXPECT_EQ(json::parse(shown[i].body)["stdout"], middle + "\n");
+        // A range marker for the single repeated word would make the result longer.
+        EXPECT_EQ(json::parse(shown[9].body)["stdout"], "different\namber\n");
         ASSERT_EQ(agent.ran.size(), 8u);
         EXPECT_EQ(approved, agent.ran);
         const auto saved = sentResults(historyJson(agent.history()));
         ASSERT_EQ(saved.size(), shown.size());
-        EXPECT_EQ(json::parse(saved[3].body)["stdout"], "1:north\n2:amber\n3:indigo\n4:south\n");
+        EXPECT_EQ(json::parse(saved[3].body)["stdout"], numbered);
         EXPECT_NE(agent.turnToolCalls().at(3).output.find("3:indigo"), std::string::npos);
     }
 }

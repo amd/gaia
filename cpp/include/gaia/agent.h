@@ -660,6 +660,9 @@ protected:
     /// True only for an explicit coding assignment where the agent can edit files.
     virtual bool wantsCodeEdit() const { return false; }
 
+    /// Whether an executed shell call ran just a test suite, even if a test failed.
+    virtual bool isStandaloneTestRun(const json& /*args*/, const json& /*result*/) const { return false; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}

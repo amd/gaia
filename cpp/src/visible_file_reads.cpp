@@ -173,7 +173,7 @@ void VisibleFileReads::compact(size_t index, Page& page, const json& result, Mes
         json compact = result;
         compact[key] = std::move(view);
         auto body = compact.dump(-1, ' ', false, json::error_handler_t::replace);
-        if (body.size() <= page.limit) {
+        if (body.size() < reply.content.size() && body.size() <= page.limit) {
             page.full = std::move(reply.content);
             reply.content = std::move(body);
         }

@@ -182,7 +182,7 @@ A call that failed after it was sent is never sent a second time: the server may
 
 The agent detects **infinite tool call loops** when the model calls the same tool with the same arguments four or more times in a row. A read such as `file_read` or `ls` is caught sooner. If the result is unchanged, the agent refuses the second identical read and ends the turn on the third. A cleared file, output page or repeatable shell read can be retrieved once more. Another attempt after a second eviction ends the turn.
 
-For different calls that read overlapping lines of one file, the model sees a range marker in place of unchanged lines still in view. This applies to `file_read` and simple shell reads. The command still goes through normal approval and execution. The recorded result and saved history keep the original text.
+For different calls that read overlapping lines of one file, the model sees a range marker in place of unchanged lines still in view when this shortens the result. This applies to `file_read` and simple shell reads. The command still goes through normal approval and execution. The recorded result and saved history keep the original text.
 
 When the agent stops for a loop and the model gives no closing answer, it returns the following message.
 

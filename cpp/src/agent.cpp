@@ -4841,8 +4841,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                                 resultCharLimit(*msg.name, cfg));
         if (!call.executed) coding.stop();
         if (coding.active() && call.name != "update_plan") {
-            if (!readLines && !repeatable && !readsOnly(call.name, call.args)) coding.stop();
-            else if (call.executed && call.ok()) coding.read(call.step);
+            if (readLines || repeatable || readsOnly(call.name, call.args)) {
+                if (call.ok()) coding.read(call.step);
+            } else if (call.name != "bash_execute" || !call.succeeded || !isStandaloneTestRun(call.args, result)) {
+                coding.stop();
+            }
         }
         messages.push_back(std::move(msg));
     };
