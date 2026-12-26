@@ -59,6 +59,7 @@ from typing import (
     ClassVar,
     Deque,
     Dict,
+    Iterator,
     List,
     Optional,
     Sequence,
@@ -84,6 +85,7 @@ from gaia.agents.base.memory_privacy import (  # noqa: F401  # pylint: disable=u
 from gaia.agents.base.memory_store import (
     CONSOLIDATION_MIN_TURNS,
     EXTRACTABLE_CATEGORIES,
+    INTERCHANGEABLE_CATEGORIES,
     LESSON_SOURCE,
     MAX_CONTENT_LENGTH,
     MAX_EXTRACTION_TURN_LENGTH,
@@ -1657,8 +1659,45 @@ RECONCILIATION_SYSTEM_PROMPT = (
 #: Most recently updated memories a reconciliation run compares.
 RECONCILE_CANDIDATE_LIMIT = 200
 
-#: Nearest neighbours searched per memory when looking for similar pairs.
+#: Keep the usual five neighbours for general similarity. A changed value
+#: can drop well below them, even for otherwise identical facts.
 RECONCILE_NEIGHBORS = 5
+RECONCILE_UPDATE_THRESHOLD = 0.70
+
+
+def _reconcile_candidates(
+    items: List[Dict], mat: np.ndarray
+) -> Iterator[Tuple[int, int, Optional[tuple], float]]:
+    """Yield possible value changes first, then ordinary nearest neighbours."""
+    index = FlatIndex(mat.shape[1], METRIC_INNER_PRODUCT)
+    index.add(mat)
+    scores, indices = index.search(mat, min(RECONCILE_NEIGHBORS, len(items)))
+
+    # Only expand the search for a visible change to the same scoped fact.
+    topics: Dict[tuple, List[Tuple[int, str]]] = {}
+    for i, item in enumerate(items):
+        if (
+            item.get("category") not in INTERCHANGEABLE_CATEGORIES
+            or item.get("sensitive")
+            or len(item["content"]) > 500
+        ):
+            continue
+        words = tuple(w for w in fact_words(item["content"]) if w != "now")
+        if len(words) < 2 or not content_stems(" ".join(words[:-1])):
+            continue
+        topic = (item.get("context"), item.get("entity"), words[:-1])
+        previous = topics.setdefault(topic, [])
+        for j, value in previous:
+            if value != words[-1]:
+                sim = float(mat[i] @ mat[j])
+                if sim >= RECONCILE_UPDATE_THRESHOLD:
+                    yield j, i, topic, sim
+        previous.append((i, words[-1]))
+
+    for i, neighbors in enumerate(indices):
+        for score, j in zip(scores[i], neighbors):
+            if j not in (i, -1) and score >= RECONCILE_SIMILARITY_THRESHOLD:
+                yield i, int(j), None, float(score)
 
 
 def reconciliation_max_tokens(model_id: Optional[str]) -> int:
@@ -1731,8 +1770,8 @@ def reconcile_memories(
 ) -> Dict[str, int]:
     """Classify near-duplicate memories in pairs and apply each verdict.
 
-    Pairs are memories with cosine similarity of at least
-    ``RECONCILE_SIMILARITY_THRESHOLD``. Each new pair goes to *classify*,
+    Similar neighbours and possible changes to the same fact are candidates.
+    Each topic gets one priority pair but still requires a verdict from *classify*,
     which takes a ``_RECONCILIATION_PROMPT`` and returns the model's raw reply:
 
     - ``reinforce``: both gain 0.05 confidence.
@@ -1805,10 +1844,6 @@ def reconcile_memories(
         return result
 
     mat = np.stack(vectors).astype(np.float32)
-    index = FlatIndex(expected_dim, METRIC_INNER_PRODUCT)
-    index.add(mat)
-    n_neighbors = min(RECONCILE_NEIGHBORS, len(vectors))
-    scores_all, indices_all = index.search(mat, n_neighbors)
 
     # One metadata dict per id for the whole run: a memory in several pairs
     # must keep every marker, not just the last pair's.
@@ -1819,32 +1854,31 @@ def reconcile_memories(
             metas[knowledge_id] = _reconcile_metadata(item_map[knowledge_id])
         return metas[knowledge_id]
 
-    pairs: List[Tuple[str, str, float]] = []
+    pairs: List[Tuple[str, str, Optional[tuple], float]] = []
     seen: Set[Tuple[str, str]] = set()
-    for i in range(len(vectors)):
-        for j_pos in range(n_neighbors):
-            j = int(indices_all[i][j_pos])
-            if j in (i, -1):
-                continue
-            sim = float(scores_all[i][j_pos])
-            if sim < RECONCILE_SIMILARITY_THRESHOLD:
-                continue
-            key = (min(ids[i], ids[j]), max(ids[i], ids[j]))
-            if key in seen:
-                continue
-            seen.add(key)
-            # Drop settled pairs before the cap, or they fill it every run.
-            if ids[j] in _meta(ids[i])["reconciled_with"]:
-                continue
-            if ids[i] in _meta(ids[j])["reconciled_with"]:
-                continue
-            pairs.append((ids[i], ids[j], sim))
+    for i, j, topic, sim in _reconcile_candidates([item_map[k] for k in ids], mat):
+        key = (min(ids[i], ids[j]), max(ids[i], ids[j]))
+        if key in seen:
+            continue
+        seen.add(key)
+        # Drop settled pairs before the cap, or they fill it every run.
+        if ids[j] in _meta(ids[i])["reconciled_with"]:
+            continue
+        if ids[i] in _meta(ids[j])["reconciled_with"]:
+            continue
+        pairs.append((ids[i], ids[j], topic, sim))
 
-    pairs.sort(key=lambda p: p[2], reverse=True)
-    pairs = pairs[:max_pairs]
+    # A repeated template with many different values must not take every slot.
+    first: Dict[tuple, Tuple[str, str]] = {}
+    rest: List[Tuple[str, str]] = []
+    for id_a, id_b, topic, _ in sorted(pairs, key=lambda p: p[3], reverse=True):
+        if topic is not None and topic not in first:
+            first[topic] = (id_a, id_b)
+        else:
+            rest.append((id_a, id_b))
 
     superseded: Set[str] = set()
-    for id_a, id_b, _sim in pairs:
+    for id_a, id_b in (list(first.values()) + rest)[:max_pairs]:
         if id_a in superseded or id_b in superseded:
             # Retired earlier in this run; it leaves the candidates next run.
             continue

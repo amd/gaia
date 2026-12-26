@@ -807,8 +807,8 @@ The Mem0-style extraction only sees the current conversation + top-10 existing i
 
 On startup, after confidence decay and before consolidation, run a reconciliation pass over `EXTRACTABLE_CATEGORIES` only. Trusted system, profile, and permission rows are excluded before model classification; recall confidence bookkeeping is unchanged:
 
-1. **Find high-similarity pairs**: For each context, compute pairwise embedding similarity among active items. Flag pairs with cosine similarity > 0.85.
-2. **Classify relationship**: For each flagged pair, a single LLM call classifies the relationship:
+1. **Find candidates** in the 200 most recently updated active rows with embeddings. Consider each row's five nearest search results at cosine similarity 0.85 or higher. Also look for non-sensitive facts or preferences in the same context with the same entity tag whose wording differs only in the final value after removing filler words and “now”. These pairs qualify at 0.70 even outside the nearest results.
+2. **Classify each pair** with a single model call.
 
 ```
 Given these two memory items from the same user, classify their relationship.
@@ -825,7 +825,7 @@ Item B (stored {date_b}): {content_b}
 | **weaken** | Reduce confidence of the older item by 0.1 (it may be partially outdated) |
 | **neutral** | No action (similar words but different topics) |
 
-3. **Rate limiting**: Max 20 pair classifications per startup (~20s on local LLM). Process highest-similarity pairs first. Items already reconciled (tracked via `metadata.reconciled_at`) are skipped.
+3. **Limit startup work** to 20 model calls. Skip pairs already recorded in `metadata.reconciled_with` before applying the budget. Check the most similar potential update for each topic first, then rank remaining pairs by similarity.
 
 ### Why This Matters
 
@@ -843,7 +843,8 @@ With reconciliation:
 
 ```python
 def reconcile_memory(self, max_pairs: int = 20) -> Dict:
-    """Background reconciliation of high-similarity knowledge pairs. Privileged `system`, `profile`, and `permission` rows are excluded before model classification; normal confidence bookkeeping during recall is unchanged.
+    """Check potential fact changes and near-duplicates in recent memories.
+    Exclude privileged `system`, `profile`, and `permission` rows before classification.
     Called on startup after decay, before consolidation.
     Returns: {pairs_checked, reinforced, contradicted, weakened, neutral}"""
 ```

@@ -1357,6 +1357,9 @@ _V2_INDEX_SQL = [
     "ON knowledge(superseded_by) WHERE superseded_by IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_conv_not_consolidated "
     "ON conversations(session_id) WHERE consolidated_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_knowledge_reconcile "
+    "ON knowledge(updated_at DESC, category) "
+    "WHERE superseded_by IS NULL AND embedding IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_knowledge_fact "
     "ON knowledge(fact_id) WHERE fact_id IS NOT NULL",
 ]

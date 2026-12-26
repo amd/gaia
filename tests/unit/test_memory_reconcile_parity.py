@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 import gaia.ui.routers.memory as memory_router_mod
 from gaia.agents.base.memory import (
+    RECONCILE_CANDIDATE_LIMIT,
     RECONCILIATION_SYSTEM_PROMPT,
     MemoryMixin,
     _embedding_to_blob,
@@ -292,6 +293,122 @@ def test_settled_pairs_do_not_use_up_the_cap(stores):
     ]
 
     assert [r["pairs_checked"] for r in runs] == [1, 1, 0]
+
+
+def _set_similarity(store, kid, cosine):
+    vec = cosine * _axis(0) + np.sqrt(1 - cosine**2) * _axis(1)
+    store.store_embedding(kid, _embedding_to_blob(vec))
+
+
+@pytest.mark.parametrize("run", [_run_agent, _run_router])
+def test_changed_fact_reaches_classifier_before_closer_restatements(stores, run):
+    store = stores("updates")
+    old, new = "My standup is at 9:05", "My standup is now at 10:15"
+    rows = [(old, OLD, 0), (new, NEW, 1)]
+    # Fill both neighbourhoods with closer memories. Neither side of the
+    # change would see the other in its five best vector hits.
+    rows += [(f"Team {n} reviews the backlog", OLD, 0) for n in range(6)]
+    rows += [(f"Group {n} shares progress", OLD, 1) for n in range(6)]
+    ids = _seed(store, rows)
+    for content, _, cluster in rows:
+        if cluster == 1:
+            _set_similarity(store, ids[content], 0.71)
+
+    def classify(prompt):
+        assert old in prompt and new in prompt
+        return '{"relationship": "contradict"}'
+
+    result = run(store, classify, max_pairs=1)[0]
+    assert result["contradicted"] == result["pairs_checked"] == 1
+    assert store.get_item(ids[old])["superseded_by"] == ids[new]
+
+
+def test_a_repeated_template_cannot_crowd_out_another_change(stores):
+    store = stores("templates")
+    old, new = "My standup is at 9:05", "My standup is at 10:15"
+    rows = [(old, OLD, 0), (new, NEW, 1)]
+    rows += [(f"Invoice number {n}", OLD, 2) for n in range(8)]
+    ids = _seed(store, rows)
+    _set_similarity(store, ids[new], 0.74)
+    classify = MagicMock(return_value='{"relationship": "neutral"}')
+
+    reconcile_memories(store, classify, max_pairs=2)
+    assert classify.call_count == 2
+    assert new in classify.call_args_list[1].args[0]
+    classify.reset_mock()
+    reconcile_memories(store, classify, max_pairs=2)
+    assert classify.call_count == 2
+    assert all("Invoice" in call.args[0] for call in classify.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "old,new,cosine,expected",
+    [
+        ("My project codename is Cedar", "My project codename is Birch", 0.74, 1),
+        ("My standup is at 9:05", "My standup is at 9:45", 0.82, 1),
+        ("My standup is at 9:05", "My standup is at 9:45", 0.65, 0),
+        ("My standup is at 9:05", "My lunch is at 9:45", 0.83, 0),
+        ("My standup is at 9:05", "Your standup is at 9:05", 0.83, 0),
+        ("My standup is at 9:05", "My standup starts at 9:05", 0.83, 0),
+        ("Sam likes coffee", "Pat likes coffee", 0.83, 0),
+    ],
+)
+def test_only_plausible_value_changes_get_the_lower_threshold(
+    stores, old, new, cosine, expected
+):
+    store = stores("values")
+    ids = _seed(store, [(old, OLD, 0), (new, NEW, 1)])
+    _set_similarity(store, ids[new], cosine)
+    classify = MagicMock(return_value='{"relationship": "neutral"}')
+    result = reconcile_memories(store, classify)
+    assert result["pairs_checked"] == classify.call_count == expected
+    assert not store.get_item(ids[old])["superseded_by"]
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        {"context": "work"},
+        {"entity": "person:Lee"},
+        {"category": "error"},
+        {"sensitive": True},
+    ],
+)
+def test_changed_value_never_expands_to_other_scopes(stores, other):
+    store = stores("scopes")
+    old = store.store(content="My standup is at 9:05", category="fact")
+    new = store.store(content="My standup is at 9:45", **{"category": "fact", **other})
+    store.store_embedding(old, _embedding_to_blob(_axis(0)))
+    _set_similarity(store, new, 0.78)
+    classify = MagicMock()
+    assert reconcile_memories(store, classify)["pairs_checked"] == 0
+    classify.assert_not_called()
+
+
+def test_startup_reads_only_the_recent_window_without_sorting_the_store(stores):
+    store = stores("window")
+    with store._lock, store._conn:
+        store._conn.executemany(
+            "INSERT INTO knowledge (id, category, content, created_at, updated_at, "
+            "embedding) VALUES (?, 'fact', ?, ?, ?, ?)",
+            [
+                (str(i), f"Row {i}", OLD, f"{i:04d}", _embedding_to_blob(_axis(0)))
+                for i in range(RECONCILE_CANDIDATE_LIMIT + 1)
+            ],
+        )
+    statements = []
+    store._conn.set_trace_callback(statements.append)
+    try:
+        recent = store.get_items_for_reconciliation(limit=RECONCILE_CANDIDATE_LIMIT)
+    finally:
+        store._conn.set_trace_callback(None)
+    assert len(recent) == RECONCILE_CANDIDATE_LIMIT
+    assert recent[0]["id"] == str(RECONCILE_CANDIDATE_LIMIT)
+    assert recent[-1]["id"] == "1"
+    query = next(s for s in statements if "ORDER BY updated_at DESC" in s)
+    plan = store._conn.execute("EXPLAIN QUERY PLAN " + query).fetchall()
+    assert any("idx_knowledge_reconcile" in row[-1] for row in plan)
+    assert all("TEMP B-TREE" not in row[-1] for row in plan)
 
 
 def test_a_malformed_marker_fails_the_run(stores):
