@@ -1321,7 +1321,7 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
-        std::string browserSummary, readSite;
+        std::string browserSummary;
         if (tool == "browser_open") {
             const std::string url = visible(args.value("url", ""), Shown::Line);
             browserSummary = url.empty() ? "Open GAIA Browser" : "Open " + url + " in GAIA Browser";
@@ -1334,7 +1334,6 @@ private:
                     origin.clear();
                 }
             }
-            readSite = origin;
             browserSummary = origin.empty() ? "Read the page in GAIA Browser" : "Read " + origin + " in GAIA Browser";
         } else if ((tool == "browser_click" || tool == "browser_type") && s.agent && s.agent->browserPane()) {
             browserSummary = s.agent->browserPane()->actSummary(tool, args);
@@ -1400,7 +1399,6 @@ private:
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
         if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
-        if (!readSite.empty()) ev["prompt_context"]["site"] = readSite;  // the page a snapshot would read
         // A relative path is read against this process's folder, which no front-end can know.
         if (!card.landsAt.empty() && tool != kWriteFilesPrompt && card.landsAt != args.value("path", "")) {
             ev["prompt_context"]["file_path"] = card.landsAt;
