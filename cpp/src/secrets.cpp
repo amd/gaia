@@ -920,7 +920,7 @@ bool secretSettingName(View name) {
     if (hasSuffix(key, "pass")) return key.size() == 4 || !isAlpha(key[key.size() - 5]);
     if (!hasSuffix(key, "key")) return false;
     key.remove_suffix(3);
-    if (!key.empty() && (key.back() == '.' || key.back() == '-' || key.back() == '_')) key.remove_suffix(1);
+    while (!key.empty() && View("._- \t").find(key.back()) != View::npos) key.remove_suffix(1);
     for (const auto* prefix : {"api", "access", "account", "auth", "private", "secret", "encryption", "signing", "shared"}) {
         if (hasSuffix(key, prefix)) return true;
     }
@@ -953,55 +953,108 @@ struct Setting {
     bool commented = false;
 };
 
-Setting readSetting(View line, size_t pos, bool inTable) {
-    bool commented = false;
-    if (!inTable) {
-        if (line.substr(0, 3) == "\xEF\xBB\xBF") pos += 3;
-        skipSettingSpace(line, pos);
-        const auto first = pos;
-        while (pos < line.size() && (line[pos] == '#' || line[pos] == ';' || line[pos] == '!')) ++pos;
-        commented = pos > first;
-        skipSettingSpace(line, pos);
-        if (pos + 1 < line.size() && line[pos] == '-' && isSpace(line[pos + 1])) ++pos;
-        skipSettingSpace(line, pos);
-        for (const auto* command : {"export", "set"}) {
-            const auto end = pos + std::strlen(command);
-            if (end < line.size() && isSpace(line[end]) && lowerCopy(std::string(line.substr(pos, end - pos))) == command) {
-                size_t next = end;
-                skipSettingSpace(line, next);
-                if (next < line.size() && line[next] != '=' && line[next] != ':') pos = next;
-                break;
-            }
-        }
-    }
-    skipSettingSpace(line, pos);
-    if (pos < line.size() && (line[pos] == '"' || line[pos] == '\'')) ++pos;
-    const auto first = pos;
+bool settingSpace(char c) { return c == ' ' || c == '\t'; }
+
+bool settingQuote(char c) { return c == '"' || c == '\''; }
+
+size_t settingWordEnd(View line, size_t pos) {
     while (pos < line.size()) {
         const char c = line[pos];
         if (!isWord(c) && static_cast<unsigned char>(c) < 128 && c != '.' && c != '-' && c != '[' &&
             c != ']' && c != '/') break;
         ++pos;
     }
+    return pos;
+}
+
+// The name of up to four words at pos and where its value starts, or no name.
+// A spaced one is unquoted and takes only "=".
+Setting namedSetting(View line, size_t pos, bool spaced) {
+    const auto first = pos;
+    for (int words = 0; words < 4; ++words) {
+        const auto end = settingWordEnd(line, pos);
+        if (end == pos) return {};
+        const bool quoted = !spaced && end < line.size() && settingQuote(line[end]);
+        const auto afterName = end + (quoted ? 1 : 0);
+        pos = afterName;
+        skipSettingSpace(line, pos);
+        if (pos < line.size() && (line[pos] == '=' || (!spaced && line[pos] == ':'))) {
+            ++pos;
+            skipSettingSpace(line, pos);
+            return {line.substr(first, end - first), pos};
+        }
+        if (quoted || pos == afterName) return {};
+    }
+    return {};
+}
+
+// The setting a line starts with.
+Setting readSetting(View line) {
+    size_t pos = line.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
+    skipSettingSpace(line, pos);
+    const auto mark = pos;
+    while (pos < line.size() && (line[pos] == '#' || line[pos] == ';' || line[pos] == '!')) ++pos;
+    const bool commented = pos > mark;
+    skipSettingSpace(line, pos);
+    if (pos + 1 < line.size() && line[pos] == '-' && isSpace(line[pos + 1])) ++pos;
+    skipSettingSpace(line, pos);
+    for (const auto* command : {"export", "set"}) {
+        const auto end = pos + std::strlen(command);
+        if (end < line.size() && isSpace(line[end]) && lowerCopy(std::string(line.substr(pos, end - pos))) == command) {
+            size_t next = end;
+            skipSettingSpace(line, next);
+            if (next < line.size() && line[next] != '=' && line[next] != ':') pos = next;
+            break;
+        }
+    }
+    if (pos < line.size() && settingQuote(line[pos])) ++pos;
+    const auto first = pos;
+    pos = settingWordEnd(line, pos);
     if (pos == first) return {};
-    const View name = line.substr(first, pos - first);
-    if (pos < line.size() && (line[pos] == '"' || line[pos] == '\'')) ++pos;
+    const View word = line.substr(first, pos - first);
+    Setting named = namedSetting(line, first, false);
+    named.commented = commented;
+    if (named.name.size() == word.size()) return named;
+    if (pos < line.size() && settingQuote(line[pos])) ++pos;
     const auto afterName = pos;
     skipSettingSpace(line, pos);
-    if (pos < line.size() && (line[pos] == '=' || line[pos] == ':')) {
-        ++pos;
-        skipSettingSpace(line, pos);
-    } else {
-        // A space alone separates a setting only for forms like "requirepass VALUE".
-        if (inTable || pos == afterName || pos == line.size()) return {};
-        if (trimSetting(line.substr(pos), " \t").find_first_of(" \t") != View::npos) return {};
+    // A space alone separates a setting only for forms like "requirepass VALUE".
+    const bool oneWord = pos != afterName && pos != line.size() &&
+                         trimSetting(line.substr(pos), " \t").find_first_of(" \t") == View::npos;
+    if (!named.name.empty() && !(oneWord && secretSettingName(word))) return named;
+    if (!oneWord) return {};
+    return {word, pos, commented};
+}
+
+struct InlineSetting {
+    Setting item;
+    size_t at = View::npos;
+    bool spaced = false;  // a space or "=" came before the name
+};
+
+// The setting whose separator is at pos, or no name. After a space or "=" only
+// name=value counts, since prose holds colons.
+InlineSetting inlineSettingAt(View line, size_t pos) {
+    const auto at = pos;
+    const bool spaced = line[pos] == '=' || settingSpace(line[pos]);
+    skipSettingSpace(line, ++pos);
+    if (!spaced && pos < line.size() && settingQuote(line[pos])) ++pos;
+    return {namedSetting(line, pos, spaced), at, spaced};
+}
+
+InlineSetting nextInlineSetting(View line, size_t pos) {
+    while ((pos = line.find_first_of("{,;\"'= \t", pos)) != View::npos) {
+        const auto found = inlineSettingAt(line, pos);
+        if (!found.item.name.empty()) return found;
+        if (settingSpace(line[pos])) skipSettingSpace(line, pos);
+        else ++pos;
     }
-    return {name, pos, commented};
+    return {};
 }
 
 bool opensSettingMap(View value) {
     if (value.empty() || value.front() != '{') return false;
-    return value.find_first_not_of(" \t", 1) == View::npos || !readSetting(value, 1, true).name.empty();
+    return value.find_first_not_of(" \t", 1) == View::npos || !inlineSettingAt(value, 0).item.name.empty();
 }
 
 struct SettingLine {
@@ -1067,15 +1120,13 @@ bool startsSecret(View line) {
     if (!section.empty()) return secretGroup(lowerCopy(std::string(section)));
     const auto body = line.find_first_not_of(" \t-");
     if (body != View::npos && line[body] == '{') {
-        for (size_t pos = body; (pos = line.find_first_of("{,;\"'", pos)) != View::npos;) {
-            const Setting item = readSetting(line, ++pos, true);
-            if (item.name.empty()) continue;
-            if (secretSettingName(item.name)) return true;
-            pos = item.start;
+        for (auto found = nextInlineSetting(line, 0); !found.item.name.empty();
+             found = nextInlineSetting(line, found.item.start)) {
+            if (secretSettingName(found.item.name)) return true;
         }
         return false;
     }
-    const Setting item = readSetting(line, 0, false);
+    const Setting item = readSetting(line);
     const auto lower = lowerCopy(std::string(item.name));
     return secretSettingName(item.name) ||
            ((lower == "name" || lower == "key") && secretSettingName(trimSetting(line.substr(item.start), " \t\"',")));
@@ -1138,11 +1189,55 @@ bool settingValueEnded(View line, size_t pos) {
     return pos >= line.size() || View(",;})]#").find(line[pos]) != View::npos;
 }
 
+// Where a template such as ${NAME}, {{ name }} or <name> at pos ends, or npos.
+size_t settingTemplateEnd(View line, size_t pos) {
+    if (pos >= line.size()) return View::npos;
+    const auto at = [&](size_t i) { return i < line.size() ? line[i] : '\0'; };
+    size_t end = View::npos;
+    if (line[pos] == '$' && at(pos + 1) == '{') {
+        end = line.find_first_of("} \t,;\"'", pos + 2);
+        if (end == View::npos || line[end++] != '}') return View::npos;
+    } else if (line[pos] == '$') {
+        end = pos + 1;
+        while (isUpperName(at(end))) ++end;
+        if (end == pos + 1 || isDigit(line[pos + 1])) return View::npos;
+    } else if (line[pos] == '{') {
+        const bool twice = at(pos + 1) == '{';
+        end = line.find_first_of("{}", pos + (twice ? 2 : 1));
+        if (end == View::npos || line[end++] != '}') return View::npos;
+        if (twice && at(end++) != '}') return View::npos;
+    } else if (line[pos] == '<') {
+        end = line.find_first_of("<>", pos + 1);
+        if (end == View::npos || line[end++] != '>') return View::npos;
+    } else {
+        return View::npos;
+    }
+    return end == line.size() || View(" \t,;\"'}").find(line[end]) != View::npos ? end : View::npos;
+}
+
+// Where an unquoted value after a space or "=" ends: a quote, or the next "name=".
+size_t spacedSettingEnd(View line, size_t pos) {
+    const auto end = settingTemplateEnd(line, pos);
+    if (end != View::npos) return end;
+    constexpr View gaps = " \t,;";
+    while ((pos = line.find_first_of(" \t,;\"'", pos)) != View::npos) {
+        if (settingQuote(line[pos])) return pos;
+        const auto word = std::min(line.find_first_not_of(gaps, pos), line.size());
+        const auto wordEnd = settingWordEnd(line, word);
+        auto sep = wordEnd;
+        skipSettingSpace(line, sep);
+        const bool runStart = pos == 0 || gaps.find(line[pos - 1]) == View::npos;
+        if (runStart && wordEnd > word && sep < line.size() && line[sep] == '=') return pos;
+        pos = wordEnd;
+    }
+    return line.size();
+}
+
 // Where the inline secret at pos ends; row moves to its last line. A quote there can
 // open the value or close the string around it, as in "jdbc:x;PASSWORD=". When the end
 // found doesn't fit what follows it, the rest of the line is part of the value; after
 // several lines, the rest of the text.
-size_t inlineSettingEnd(View input, SettingLine& row, size_t pos, OpenStrings& strings) {
+size_t inlineSettingEnd(View input, SettingLine& row, size_t pos, OpenStrings& strings, bool spaced) {
     const View line = row.text;
     strings.move(pos);
     const char around = strings.quote();
@@ -1155,7 +1250,9 @@ size_t inlineSettingEnd(View input, SettingLine& row, size_t pos, OpenStrings& s
             return end == View::npos ? line.size() : end + escaped.size();
         }
     }
-    if (first != '[' && !OpenStrings::isQuote(first)) return std::min(line.find_first_of(",;}\"'", pos), line.size());
+    if (first != '[' && !OpenStrings::isQuote(first)) {
+        return spaced ? spacedSettingEnd(line, pos) : std::min(line.find_first_of(",;}\"'", pos), line.size());
+    }
     if (first == around && settingValueEnded(line, pos + 1)) return pos;
     const auto close = strings.close();
     const auto start = row.next;
@@ -1179,15 +1276,15 @@ void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t
     OpenStrings strings(line);
     size_t copied = 0, previous = pos;
     bool namesValue = false;
-    while ((pos = line.find_first_of("{,;\"'", pos)) != View::npos) {
-        if (line.substr(previous, pos - previous).find('}') != View::npos) {
+    for (;;) {
+        const auto found = nextInlineSetting(line, pos);
+        const Setting& item = found.item;
+        if (item.name.empty()) break;
+        if (line.substr(previous, found.at - previous).find('}') != View::npos) {
             group.clear();
             namesValue = false;
         }
-        const Setting item = readSetting(line, ++pos, true);
-        previous = pos;
-        if (item.name.empty()) continue;
-        pos = item.start;
+        previous = pos = item.start;
         const auto lower = lowerCopy(std::string(item.name));
         if (opensSettingMap(line.substr(pos))) {
             if (secretGroup(lower)) group = lower;
@@ -1205,7 +1302,7 @@ void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t
             continue;
         }
         const auto next = row.next;
-        const auto end = inlineSettingEnd(input, row, pos, strings);
+        const auto end = inlineSettingEnd(input, row, pos, strings, found.spaced);
         if (row.next != next || secretSettingValue(group.empty() ? lower : group, line.substr(pos, end - pos))) {
             out += line.substr(copied, pos - copied);
             out += kRedacted;
@@ -1213,6 +1310,8 @@ void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t
             if (row.next != next) strings = OpenStrings(line);
             strings.skip(end);
             previous = copied = pos = end;
+        } else if (found.spaced) {
+            previous = pos = end;
         }
     }
     out += line.substr(copied);
@@ -1246,7 +1345,7 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         while (last.next < input.size()) {
             last = settingLine(input, last.next);
             if (last.text.find(quote) == View::npos) continue;
-            const Setting opened = readSetting(last.text, 0, false);
+            const Setting opened = readSetting(last.text);
             if (opened.name.empty() || last.text.substr(opened.start, 3) != quote) break;
             // This opens another block, so the first never closed.
             while (last.next < input.size()) last = settingLine(input, last.next);
@@ -1286,7 +1385,7 @@ std::string redactConfigSecrets(const std::string& text) {
     for (size_t offset = 0; offset < input.size();) {
         auto current = settingLine(input, offset);
         const View line = current.text;
-        const Setting item = readSetting(line, 0, false);
+        const Setting item = readSetting(line);
         const auto lower = lowerCopy(std::string(item.name));
         const View value = line.substr(item.start);
         const View body = trimSetting(line, " \t");

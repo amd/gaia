@@ -348,11 +348,24 @@ _CONFIG_NAME = re.compile(
     re.IGNORECASE,
 )
 
+#: The rest of a name of up to four words, such as "Admin Password =".
+_MORE_WORDS = re.compile(r"((?:[ \t]+[\w.\-\[\]/]+){1,3})[\"']?[ \t]*[:=][ \t]*")
+
+_INLINE_NAME = r"([\w.\-\[\]/]+(?:[ \t]+[\w.\-\[\]/]+){0,3})"
+
 #: ``name: value`` inside a line: an inline table, or "Server=x;Password=y".
+#: After a space or "=" only ``name=value`` counts, since prose holds colons.
 _INLINE_SETTING = re.compile(
-    r"[{,;\"'][ \t]*[\"']?([\w.\-\[\]/]+)[\"']?[ \t]*[:=][ \t]*"
+    r"(?:[{,;\"'][ \t]*[\"']?" + _INLINE_NAME + r"[\"']?[ \t]*[:=]"
+    r"|(?:=[ \t]*|(?<![ \t])[ \t]+)" + _INLINE_NAME + r"[ \t]*=)[ \t]*"
 )
 _INLINE_VALUE = re.compile(r"[^,;}\"']*")
+#: Where a value after a space or "=" ends: a quote, or the next ``name=``.
+_SPACED_END = re.compile(r"[\"']|(?<![ \t,;])[ \t,;]+[\w.\-\[\]/]+[ \t]*=")
+_SPACED_TEMPLATE = re.compile(
+    r"(?:\$\{[^} \t,;\"']*\}|\$[A-Z_][A-Z0-9_]*|\{\{[^{}]*\}\}|\{[^{}]*\}|<[^<>]*>)"
+    r"(?=[ \t,;\"'}]|$)"
+)
 _LINE_END = re.compile(r"[ \t]*$")
 #: What can follow a complete inline value.
 _VALUE_ENDED = re.compile(r"[ \t]*(?:$|[,;}\])#])")
@@ -365,7 +378,7 @@ _CONFIG_SECTION = re.compile(r"[ \t]*\[+([\w.\-]+)\]+[ \t]*(?:[#;].*)?$")
 
 _SECRET_NAME = re.compile(
     r"(?:password|passwd|passphrase|pwd|secret|token|credential|requirepass|masterauth"
-    r"|(?:api|access|account|auth|private|secret|encryption|signing|shared)[_.\-]?key"
+    r"|(?:api|access|account|auth|private|secret|encryption|signing|shared)[_.\- \t]*key"
     r"|(?:^|[^a-z])pass)s?$",
     re.IGNORECASE,
 )
@@ -408,14 +421,23 @@ def _config_setting(line: str) -> Optional[Tuple[str, int, bool]]:
     match = _CONFIG_NAME.match(line)
     if not match:
         return None
+    name = match.group(2)
     rest = line[match.end() :]
     value = rest.lstrip(" \t")
     if value[:1] in ("=", ":"):
         value = value[1:].lstrip(" \t")
-    elif value == rest or not re.fullmatch(r"[^ \t]+[ \t]*", value):
+    else:
         # "requirepass VALUE": a bare space separates only when one word follows.
-        return None
-    return match.group(2), len(line) - len(value), bool(match.group(1))
+        one_word = value != rest and re.fullmatch(r"[^ \t]+[ \t]*", value)
+        more = None
+        if match.end() == match.end(2) and not (one_word and _secret_name(name)):
+            more = _MORE_WORDS.match(line, match.end())
+        if more:
+            name += more.group(1)
+            value = line[more.end() :]
+        elif not one_word:
+            return None
+    return name, len(line) - len(value), bool(match.group(1))
 
 
 def _delimited_end(
@@ -499,10 +521,23 @@ class _Strings:
         return self._left[quote] % 2 == 1
 
 
+def _spaced_value_end(line: str, at: int) -> int:
+    """Where an unquoted value after a space or "=" ends."""
+    end = _SPACED_TEMPLATE.match(line, at)
+    if end:
+        return end.end()
+    end = _SPACED_END.search(line, at)
+    return end.start() if end else len(line)
+
+
 def _inline_value_end(
-    lines: List[Tuple[str, str]], row: int, at: int, strings: _Strings
+    lines: List[Tuple[str, str]],
+    row: int,
+    at: int,
+    strings: _Strings,
+    spaced: bool,
 ) -> Tuple[int, int]:
-    """Where the inline secret at *at* ends.
+    """Where the inline secret at *at* ends; *spaced* when a space or "=" came first.
 
     A quote there can open the value or close the string around it, as in
     ``"jdbc:x;PASSWORD="``. When the end found doesn't fit what follows it, the
@@ -516,6 +551,8 @@ def _inline_value_end(
         end = line.find(escaped.group(), escaped.end())
         return row, len(line) if end < 0 else end + len(escaped.group())
     if first not in ("[", '"', "'"):
+        if spaced:
+            return row, _spaced_value_end(line, at)
         return row, _INLINE_VALUE.match(line, at).end()
     if first == around and _VALUE_ENDED.match(line, at + 1):
         return row, at
@@ -542,7 +579,10 @@ def _starts_secret(line: str) -> bool:
     if section:
         return _secret_group(section.group(1))
     if line.lstrip(" \t-")[:1] == "{":
-        return any(_secret_name(m.group(1)) for m in _INLINE_SETTING.finditer(line))
+        return any(
+            _secret_name(m.group(1) or m.group(2))
+            for m in _INLINE_SETTING.finditer(line)
+        )
     name, start, _ = _config_setting(line) or ("", 0, False)
     return _secret_name(name) or (
         name.lower() in ("name", "key") and _secret_name(line[start:].strip(" \t\"',"))
@@ -619,7 +659,8 @@ def _mask_inline_settings(
         if "}" in line[at : match.start() + 1]:
             group, names_next_value = "", False
         at = match.end()
-        name = match.group(1)
+        spaced = match.group(1) is None
+        name = match.group(2) if spaced else match.group(1)
         if _opens_map(line, at):
             group = name if _secret_group(name) else group
             continue
@@ -630,7 +671,7 @@ def _mask_inline_settings(
                 word = _INLINE_WORD.match(line, at)
                 names_next_value = bool(word) and _secret_name(word.group(1))
             continue
-        last, stop = _inline_value_end(lines, row, at, strings)
+        last, stop = _inline_value_end(lines, row, at, strings, spaced)
         if last != row or _secret_value(group or name, line[at:stop]):
             out += [line[copied:at], REDACTED]
             if last != row:
@@ -638,6 +679,8 @@ def _mask_inline_settings(
                 line, end = lines[row]
                 strings = _Strings(line)
             copied = at = strings.at = stop
+        elif spaced:
+            at = stop
     return "".join(out) + line[copied:] + end, row + 1
 
 

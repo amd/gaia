@@ -62,6 +62,12 @@ _SHAPES = {
     "strings ending in a name": '"x;token="\n',
     "lists in strings": '"token=[',
     "escaped quotes": ';token=\\"',
+    "words": " a",
+    "wide gaps": "a          ",
+    "spaced settings": " token=true",
+    "spaced names": " api key=true",
+    "equals signs": "=token",
+    "open templates": " token=<a",
 }
 
 
