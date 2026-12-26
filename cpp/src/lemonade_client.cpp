@@ -192,6 +192,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     const std::string cleaned = collapseWhitespace(raw->get<std::string>());
     if (cleaned.empty()) return {};
 
+    static const std::string kOneSlotCompactArgs =
+        "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 -ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
     static const std::set<std::string> kGaiaSavedChatArgs = {
         LEMONADE_CHAT_LLAMACPP_ARGS,
         LEMONADE_COMPACT_LLAMACPP_ARGS,
@@ -202,6 +204,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
             "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16"),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
+        kOneSlotCompactArgs,
+        withGpuTokenEmbd(kOneSlotCompactArgs),
         "--parallel 1",
     };
     if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};
@@ -380,7 +384,15 @@ LemonadeClient::LemonadeClient(const std::string& baseUrl, bool debug)
 // ---------------------------------------------------------------------------
 
 void LemonadeClient::setBaseUrl(const std::string& url) {
-    baseUrl_ = normalizeUrl(url);
+    const std::string normalized = normalizeUrl(url);
+    if (normalized != baseUrl_) {
+        // A second server can serve the same model name with a different engine.
+        loadedRecipe_.clear();
+        recipeModel_.clear();
+        exactHistoryModel_.clear();
+        slotModel_.clear();
+        baseUrl_ = normalized;
+    }
     http_.setBaseUrl(baseUrl_);
 }
 
@@ -651,6 +663,7 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
                 if (flag == "--kv-unified" || flag == "-kvu") cap.sharedWindow = true;
             }
         }
+        cap.slotsStated = cap.slots > 0;
         // llama.cpp serves one request at a time unless told otherwise.
         if (cap.slots <= 0 && cap.recipe == "llamacpp") cap.slots = 1;
         if (cap.slots <= 0) cap.unknown = "the server reports no slot count for " + modelId;
@@ -679,6 +692,24 @@ int LemonadeClient::sideSlot(const std::string& modelId) {
     if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
     slotModel_.clear();
     return -1;
+}
+
+bool LemonadeClient::needsExactHistory(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    if (exactHistoryModel_ == modelId) return exactHistory_;
+    std::string recipe = recipeOf(modelId);
+    if (recipe.empty()) recipe = modelCapacity(modelId).recipe;
+    // Not loaded yet, or the server did not say: ask again on the next call.
+    if (recipe.empty()) return false;
+    exactHistoryModel_ = modelId;
+    exactHistory_ = recipe == "loom";
+    return exactHistory_;
+}
+
+bool LemonadeClient::hasOneSlot(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    const ModelCapacity cap = modelCapacity(modelId);
+    return cap.recipe == "llamacpp" && cap.slotsStated && cap.slots == 1;
 }
 
 LemonadeStatus LemonadeClient::getStatus() {

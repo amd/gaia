@@ -1208,6 +1208,11 @@ def chat_llamacpp_args() -> str:
     return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
 
 
+#: The compact flags before they had a side slot.
+_ONE_SLOT_COMPACT_ARGS = (
+    "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0"
+)
 #: Chat flags GAIA has saved into Lemonade's recipe_options.json itself: the
 #: current set and the ones before it. Saved args outside this set are the
 #: user's, and a chat load keeps them instead of sending GAIA's.
@@ -1225,6 +1230,8 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
         ),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
+        _ONE_SLOT_COMPACT_ARGS,
+        with_gpu_token_embd(_ONE_SLOT_COMPACT_ARGS),
         "--parallel 1",
     }
 )
@@ -7415,6 +7422,19 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
+        return self._stated_slots(model_name) or 1
+
+    def has_one_slot(self, model_name: str) -> bool:
+        """Whether the loaded *model_name* was started with ``--parallel 1``.
+
+        False when it names no ``--parallel``: llama.cpp then picks its own count.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        return self._stated_slots(model_name) == 1
+
+    def _stated_slots(self, model_name: str) -> Optional[int]:
         for entry in self.health_check().get("all_models_loaded", []):
             if not (
                 _model_ids_match(entry.get("model_name"), model_name)
@@ -7427,7 +7447,7 @@ class LemonadeClient:
                 slots = _slots_in_flags(flags)
                 if slots is not None:
                     return slots
-        return 1
+        return None
 
     def parallel_capacity(self, model_name: str) -> int:
         """How many requests the loaded *model_name* serves at once.

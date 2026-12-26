@@ -328,7 +328,7 @@ void printUsage() {
         "                            and code search, and never load the embedding model\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
-        "  --no-full-model-server    Load the chat model with one slot instead of three, which\n"
+        "  --no-full-model-server    Load the chat model with two slots instead of three, which\n"
         "                            frees about 1 GB (GAIA's light and balanced modes)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
         "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"

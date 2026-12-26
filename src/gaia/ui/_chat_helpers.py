@@ -702,7 +702,10 @@ _classify_chat_exception = classify_lemonade_exception
 #   * The model already titled it, or replied with the name it has
 #     (_AUTO_TITLE_SETTLED)
 #   * Its title requests failed _AUTO_TITLE_MAX_TRIES times in this server
-#     run, so a cloud chat is not billed every turn
+#     run, so a cloud chat is not billed every turn; once on a local model with
+#     no side slot, where the chat keeps the title made from its question
+#   * The model has one llama.cpp slot, where a title request would make the
+#     next message re-read the whole chat (_one_slot)
 #   * It was asked for a title _AUTO_TITLE_MAX_ATTEMPTS times in this server
 #     run, whatever came of them, so no reply (small talk, a busy model) can
 #     bill a chat every turn
@@ -1351,10 +1354,29 @@ async def _has_side_slot(base_url: str, model_id: str) -> bool:
     return slots > SIDE_SLOT
 
 
+async def _one_slot(base_url: str, model_id: str) -> bool:
+    """True when local *model_id* was loaded on llama.cpp with ``--parallel 1``.
+
+    Any other request there pushes the chat out of the model server's memory,
+    so its next message is read from the start again.
+    """
+    from gaia.llm.lemonade_client import LemonadeClient, LemonadeClientError
+
+    try:
+        client = LemonadeClient(base_url=base_url, verbose=False)
+        return await asyncio.to_thread(client.has_one_slot, model_id)
+    except (LemonadeClientError, OSError) as exc:
+        logger.info("Auto-title: could not read %s's slots (%s)", model_id, exc)
+        return False
+
+
 async def _title_when_model_free(
     base_url: str, model_id: str, user_msg: str, assistant_msg: str, latest_msg: str
 ) -> Optional[str]:
-    """:func:`_generate_session_title`, waiting out a model another request holds."""
+    """:func:`_generate_session_title`, waiting out a model another request holds.
+
+    None, with nothing asked, when the model's one slot holds the chat.
+    """
     request = dict(
         base_url=base_url,
         model_id=model_id,
@@ -1366,6 +1388,13 @@ async def _title_when_model_free(
     if not _ui_cloud_provider(model_id) and not await _has_side_slot(
         base_url, model_id
     ):
+        if await _one_slot(base_url, model_id):
+            logger.info(
+                "Auto-title: %s has one slot, which holds the chat; keeping the "
+                "title made from its question",
+                model_id,
+            )
+            return None
         tries = 1
     for _ in range(tries - 1):
         try:
@@ -1545,9 +1574,15 @@ async def _maybe_update_session_title(
         with _AUTO_TITLE_LOCK:
             _AUTO_TITLE_RUNNING.discard(session_id)
     if new_title is None:
+        # With no slot of its own, every try stands between two of the chat's messages.
+        once = not _ui_cloud_provider(title_model) and not await _has_side_slot(
+            base_url, title_model
+        )
         with _AUTO_TITLE_LOCK:
             _AUTO_TITLE_FAILURES[session_id] = (
-                _AUTO_TITLE_FAILURES.get(session_id, 0) + 1
+                _AUTO_TITLE_MAX_TRIES
+                if once
+                else _AUTO_TITLE_FAILURES.get(session_id, 0) + 1
             )
         return
     icon = getattr(new_title, "icon", None)

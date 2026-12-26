@@ -62,11 +62,14 @@ MODEL_LIMITS: Dict[str, Dict[str, str]] = {
     if tier != "comment"
 }
 
-#: llama.cpp flags for a chat model when ``full_model_server`` is off: one slot,
-#: 2 context checkpoints instead of 16, a 256-token batch and an 8-bit KV cache.
+#: llama.cpp flags for a chat model when ``full_model_server`` is off: a chat
+#: slot and a side slot, 2 context checkpoints instead of 16, a 256-token batch and
+#: an 8-bit KV cache. The side slot shares the chat's KV pool, so it costs under
+#: 0.1 GB; without it, any side request makes the next message re-read the chat.
 #: Measured on Qwen3.5 2B at 32K: 4.7 GB -> 2.5 GB, same writing speed.
 COMPACT_LLAMACPP_ARGS = (
-    "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+    "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+    "--ctx-checkpoints 2 "
     "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0"
 )
 #: The largest window a compact model server loads a chat model with.
