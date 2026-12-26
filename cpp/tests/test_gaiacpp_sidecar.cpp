@@ -2527,6 +2527,30 @@ TEST_F(GaiacppSidecar, AChatPutBackInAskDoesNotKeepAuto) {
     ASSERT_TRUE(second.waitDone()) << second.describe();
 }
 
+TEST_F(GaiacppSidecar, AnAllowThatArrivesAfterAutoWasTurnedOffStillAsks) {
+    std::promise<void> release;
+    mock().pushResponse(toolReply("file_write", {{"path", (work_ / ".env").string()}, {"content", "1"}}));
+    mock().holdNextResponse(release.get_future().share(), answerReply("ALLOW"));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({work_.string()});
+    Turn turn(port_, queryBody("mid1", "write it",
+                               {{"session_id", "chat-mid"}, {"allowed_paths", folders}, {"working_directory", work_.string()},
+                                {"auto", {{"enabled", true}, {"user_messages", {"write it"}}, {"folders", folders}}}}));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (mock().requestCount() < 2 && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    const auto off = send("POST", "/v1/gaia/sessions/chat-mid/auto", bearer(), R"({"enabled": false})");
+    release.set_value();
+    ASSERT_TRUE(off);
+    EXPECT_EQ(off->status, 200) << off->body;
+    const auto card = turn.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << turn.describe();
+    EXPECT_FALSE(card->contains("auto_reason"));
+    ASSERT_TRUE(decide("mid1", "deny", card->at("confirm_id").get<std::string>()));
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    EXPECT_FALSE(fs::exists(work_ / ".env"));
+}
+
 TEST_F(GaiacppSidecar, AMalformedAutoFieldIsRefused) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     int n = 0;
