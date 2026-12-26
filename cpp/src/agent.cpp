@@ -4705,6 +4705,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         std::optional<std::chrono::steady_clock::time_point>& d;
         ~ClearDeadline() { d.reset(); }
     } clearDeadline{turnDeadline_};
+    lastTurnAnswered_ = false;
     prepareTurnMessages(turnMessages);
 
     size_t turnStart = messages.size();
@@ -6687,6 +6688,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Any other ending (cancelled, error, a stop) never answered the events this turn took.
     const std::string status = result["status"].get<std::string>();
     eventTurn.answered = status == "success" || (status == "incomplete" && !result.contains("stop_reason"));
+    lastTurnAnswered_ = eventTurn.answered;
     return result;
 }
 

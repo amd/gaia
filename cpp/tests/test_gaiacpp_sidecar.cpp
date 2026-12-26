@@ -5500,6 +5500,86 @@ TEST_F(GaiacppSidecar, ATurnThatNamesNoWindowUsesTheContextSizeAndCloudEffortCho
     EXPECT_FALSE(sent[4].contains("reasoning_effort"));
 }
 
+// A reminder saved in memory reaches the user on the day, once.
+class GaiacppDueReminders : public GaiacppSidecar {
+protected:
+    static constexpr const char* kDue = "Reminders the user saved that are now due";
+    std::string dbPath() const { return (root_ / "home" / "memory.db").u8string(); }
+    void save(const std::string& what, const std::string& due, bool sensitive = false) {
+        gaia::MemoryStore(dbPath()).remember(what, "reminder", "", "", sensitive, due);
+    }
+    bool raisedInStore() {
+        gaia::Database db(dbPath());
+        auto s = db.prepare("SELECT COUNT(*) FROM knowledge WHERE reminded_at IS NOT NULL");
+        return s.step() && s.columnInt64(0) > 0;
+    }
+    // The messages the model was sent for one turn of `chat`.
+    json ask(const std::string& run, const std::string& chat, json extra = json::object()) {
+        const size_t sent = mock().receivedBodies().size();
+        json body = {{"session_id", chat}, {"allowed_paths", json::array({work_.string()})}};
+        body.update(extra);
+        Turn t(port_, queryBody(run, "what's a good name for a boat?", body));
+        EXPECT_TRUE(t.waitDone()) << t.describe();
+        const auto bodies = mock().receivedBodies();
+        return bodies.size() > sent ? json::parse(bodies[sent])["messages"] : json();
+    }
+    static bool told(const json& messages) { return messages.back()["content"].get<std::string>().find(kDue) != std::string::npos; }
+};
+
+TEST_F(GaiacppDueReminders, AreRaisedOnceAtTheNextChatOutsideTheSystemPrompt) {
+    save("Send the invoice to Acme", "2020-01-01");
+    for (int i = 0; i < 3; ++i) mock().pushResponse(answerReply("Sea Biscuit."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json first = ask("run-due-1", "chat-due-a");
+    ASSERT_TRUE(told(first)) << first.dump();
+    EXPECT_NE(first.back().dump().find("Send the invoice to Acme (overdue, was due 2020-01-01)"), std::string::npos);
+    EXPECT_EQ(first[0].dump().find("Send the invoice"), std::string::npos) << "the system prompt stays the same";
+    EXPECT_TRUE(raisedInStore());
+
+    const json second = ask("run-due-2", "chat-due-a");
+    EXPECT_FALSE(told(second)) << "not again in this chat: " << second.back().dump();
+    EXPECT_EQ(second[0], first[0]) << "a changed system prompt makes the model read the chat again";
+    EXPECT_FALSE(told(ask("run-due-3", "chat-due-b"))) << "nor in the next one";
+}
+
+TEST_F(GaiacppDueReminders, OneSavedMidChatIsNotRaisedAtTheNextMessage) {
+    for (int i = 0; i < 2; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-mid-1", "chat-mid");
+    save("Send the invoice to Acme", "2020-01-01");
+    EXPECT_FALSE(told(ask("run-mid-2", "chat-mid")));
+    EXPECT_FALSE(raisedInStore());
+}
+
+TEST_F(GaiacppDueReminders, StayOutWhenMemoryIsOffOrNobodyReadsTheAnswer) {
+    save("Send the invoice to Acme", "2020-01-01");
+    save("Therapy session", "2020-01-01", true);
+    for (int i = 0; i < 5; ++i) mock().pushResponse(answerReply("Ok."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    EXPECT_FALSE(told(ask("run-off", "chat-off", {{"memory", "off"}})));
+    EXPECT_FALSE(told(ask("run-goal", "chat-goal", {{"can_answer_questions", false}})));
+    EXPECT_FALSE(raisedInStore());
+
+    // A private chat reads memory but leaves no mark on it, so it says one once itself.
+    const json priv = ask("run-priv-1", "chat-priv", {{"memory", "private"}});
+    EXPECT_TRUE(told(priv));
+    EXPECT_EQ(priv.dump().find("Therapy"), std::string::npos) << "sensitive ones are never volunteered";
+    EXPECT_FALSE(told(ask("run-priv-2", "chat-priv", {{"memory", "private"}})));
+    EXPECT_FALSE(raisedInStore());
+    EXPECT_TRUE(told(ask("run-normal", "chat-normal")));
+}
+
+TEST_F(GaiacppDueReminders, OneTheFailedTurnNeverSaidIsRaisedByTheNext) {
+    save("Send the invoice to Acme", "2020-01-01");
+    mock().pushResponse(R"({"error":{"message":"bad request"}})", 400);
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ask("run-fail-1", "chat-fail");
+    EXPECT_FALSE(raisedInStore());
+    mock().pushResponse(answerReply("Ok."));
+    EXPECT_TRUE(told(ask("run-fail-2", "chat-fail")));
+    EXPECT_TRUE(raisedInStore());
+}
+
 TEST_F(GaiacppSidecar, MemoryDisabledInTheEnvironmentStopsMemoryAndLearning) {
     writeBacklogSkill(root_ / "home");
     mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));

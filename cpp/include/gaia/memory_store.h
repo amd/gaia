@@ -42,6 +42,12 @@ struct GAIA_API MemoryEntry {
     std::string updatedAt;
 };
 
+/// A memory whose due date has come, as one line for the model ("Call Sam (due today at 17:00)").
+struct GAIA_API DueReminder {
+    std::string id;
+    std::string line;
+};
+
 /// Rows one clearAll() deleted from each table, as Python's clear_all returns.
 struct GAIA_API MemoryClearCounts {
     std::int64_t knowledge = 0;
@@ -157,6 +163,12 @@ public:
     /// A short block of what the user told GAIA about themselves, for the system prompt ("" when none); one line per entry.
     /// An entry that looks like a credential is replaced by a notice.
     std::string promptBlock(int limit = 10);
+
+    /// Memories due today or earlier that nobody has raised since their due day came, latest due
+    /// first. Leaves out sensitive entries and any that looks like a credential.
+    std::vector<DueReminder> dueReminders(size_t limit = 5);
+    /// Records that these were raised, so no later chat raises them again.
+    void markReminded(const std::vector<DueReminder>& reminders);
 
     /// remember, recall, update_memory, forget, forget_everything,
     /// search_past_conversations. update_memory, forget and forget_everything ask first,

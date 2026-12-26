@@ -256,6 +256,9 @@ public:
     /// history's length before the turn finds the turn's own messages from it.
     size_t messagesRemovedLastTurn() const { return removedLastTurn_; }
 
+    /// Whether the last turn ended in an answer, not a failure or a stop. Set by the time onTurnEnd runs.
+    bool lastTurnAnswered() const { return lastTurnAnswered_; }
+
     /// The agent-loop step the query in progress is on (0 before its first step).
     int turnStep() const { return turnStep_; }
 
@@ -1082,6 +1085,7 @@ private:
     // Tokens per byte of prompt text, measured on the last turn; 0 until then.
     double tokensPerByte_ = 0;
     size_t removedLastTurn_ = 0;
+    bool lastTurnAnswered_ = false;
     // A summary call is running: thinking off, and at most this many seconds.
     int sideCallTimeoutSec_ = 0;
     bool pinsConversationSlot_ = false;

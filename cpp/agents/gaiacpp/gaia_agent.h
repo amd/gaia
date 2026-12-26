@@ -733,6 +733,13 @@ private:
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";
     std::optional<std::int64_t> turnEraseCount_;
+
+    /// Chooses the reminders this turn raises: only as a chat starts or after a long silence, so
+    /// one never lands on an unrelated message.
+    void pickDueReminders();
+    std::vector<DueReminder> turnReminders_;
+    std::set<std::string> remindersRaised_;  // in this chat, for one whose memory can't be written
+    std::optional<std::chrono::steady_clock::time_point> lastChatAt_;
     std::unique_ptr<AutomationStore> automations_;
     std::unique_ptr<LemonadeClient> visionClient_;
     mutable std::mutex workingFolderMu_;
