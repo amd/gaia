@@ -1588,7 +1588,11 @@ constexpr SectionEntry kSections[] = {
          "copy: add the file again and remove the old one.\n"
          "\n"
          "If a document was moved, renamed or deleted, or another program has it locked,\n"
-         "GAIA says it can't read it instead of answering from its old text.",
+         "GAIA says it can't read it instead of answering from its old text.\n"
+         "\n"
+         "If the PDF reader times out, split the file into smaller PDFs and try again.\n"
+         "If it stops with an exit code, open the PDF in a viewer, save a new copy\n"
+         "and attach that copy.",
      "",
      ""},
     {"agent_ui",

@@ -9,7 +9,7 @@
 // with vector ranking when an embedding model is configured. Without one it is
 // keyword-only, and every result says which mode produced it.
 //
-// PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
+// PDFs are read with `pdftotext -layout -enc UTF-8` where it is installed; without it, on a Mac
 // by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
 // page numbers. Office Open XML files (.docx, .xlsx, .pptx) are read directly from their zip XML
 // parts, with slide numbers for .pptx and sheet headers for .xlsx. Other formats go through

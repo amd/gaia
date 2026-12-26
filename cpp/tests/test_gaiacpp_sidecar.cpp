@@ -6506,6 +6506,63 @@ TEST_F(GaiacppSidecar, IndexDocumentsNamesADamagedSpreadsheetOrDeckInPlainWords)
 }
 
 #ifndef _WIN32
+TEST_F(GaiacppSidecar, StopInterruptsReadingAnAttachedPdfBeforeTheFirstModelCall) {
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(up);
+    const fs::path pdf = up / "report.pdf";
+    std::ofstream(pdf) << "%PDF-1.4\n";
+    std::ofstream(root_ / "pdftotext") << "#!/bin/sh\necho partial\necho ready > \"$4.started\"\nexec /bin/sleep 30\n";
+    fs::permissions(root_ / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", root_.string()}}));
+
+    Turn t(port_, queryBody("run-stop-pdf", "check the file",
+                            {{"session_id", "chat-stop-pdf"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(waitUntil([&] { return fs::exists(pdf.string() + ".started"); }, seconds(10))) << t.describe();
+    auto stop = send("POST", "/v1/gaia/query/run-stop-pdf/cancel", bearer());
+    ASSERT_TRUE(stop && stop->status == 200);
+    ASSERT_TRUE(t.waitDone(seconds(10))) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+    EXPECT_NE(data.value("summary", "").find("cancelled"), std::string::npos) << data.dump();
+    const int call = indexOf(events, "tool_call");
+    ASSERT_GE(call, 0) << t.describe();
+    EXPECT_LT(call, idx);
+    EXPECT_EQ(mock().requestCount(), 0);
+}
+
+TEST_F(GaiacppSidecar, AFailedPdfReaderReportsItsExitCodeWithoutLeakingDiagnostics) {
+    const fs::path up = root_ / "home" / "chat" / "uploads";
+    fs::create_directories(up);
+    const fs::path pdf = up / "report.pdf";
+    std::ofstream(pdf) << "%PDF-1.4\n";
+    std::ofstream(root_ / "pdftotext") << "#!/bin/sh\necho partial\necho 'error at /private/file' >&2\nexit 17\n";
+    fs::permissions(root_ / "pdftotext", fs::perms::owner_exec, fs::perm_options::add);
+    mock().pushResponse(answerReply("Could not read the PDF."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"PATH", root_.string()}}));
+
+    Turn t(port_, queryBody("run-idx-pdf", "check the file",
+                            {{"session_id", "chat-idx-pdf"}, {"documents", json::array({pdf.string()})},
+                             {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto events = t.events();
+    const int idx = indexOf(events, "tool_result");
+    ASSERT_GE(idx, 0) << t.describe();
+    const json& data = events[idx]["data"];
+    EXPECT_EQ(data.value("status", ""), "error") << data.dump();
+    EXPECT_TRUE(data["indexed"].empty()) << data.dump();
+    const std::string summary = data.value("summary", "");
+    for (const char* part : {"report.pdf", "pdftotext", "exit code 17", "save a new copy"}) {
+        EXPECT_NE(summary.find(part), std::string::npos) << summary;
+    }
+    EXPECT_EQ(summary.find('/'), std::string::npos) << summary;
+    EXPECT_EQ(summary.find("partial"), std::string::npos) << summary;
+}
+
 TEST_F(GaiacppSidecar, IndexDocumentsReadsAWordFileOnAPCWithNoUnzip) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     fs::create_directories(root_ / "emptybin");
