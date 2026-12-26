@@ -20,6 +20,7 @@
 #include <vector>
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
 
 // gaia_testing compiles this under its own namespace, so the installed library
 // defines no bench:: symbols that could collide with an embedder's.
@@ -474,7 +475,15 @@ private:
                                   responder = responder_;
                               }
                           }
-                          if (responder) qr.body = responder(req.body);
+                          if (responder) {
+                              qr.body = responder(req.body);
+                              // llama-server's error bodies name the HTTP status they come with.
+                              const auto reply = nlohmann::json::parse(qr.body, nullptr, false);
+                              if (reply.is_object() && reply.contains("error") && reply["error"].is_object() &&
+                                  reply["error"].contains("code") && reply["error"]["code"].is_number_integer()) {
+                                  qr.status = reply["error"]["code"].get<int>();
+                              }
+                          }
                           if (qr.releaseHold.valid()) {
                               qr.releaseHold.wait();
                           }

@@ -27,6 +27,7 @@
 #include <gaia/browser_pane.h>
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/mock_llm_server.h"
+#include "support/env.h"
 
 namespace fs = std::filesystem;
 
@@ -1726,13 +1727,17 @@ TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
     } stopper{bridge, bridgeThread, llm, llmThread};
 
     const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-loop-" + std::to_string(gaia_getpid()) + ".json");
-    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), traceGuard("GAIA_BROWSER_TRACE_LOG");
+    const fs::path moved = home.path() / "relocated data";
+    gaiaHome.set(moved.u8string());
+    traceGuard.clear();
+    const fs::path traceFile = moved / "logs" / "browser-actions.jsonl";
     {
         std::ofstream out(discFile);
         out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
     }
     EnvGuard discGuard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
-    EnvGuard traceGuard("GAIA_BROWSER_TRACE_LOG", traceFile.u8string());
 
     gaia::AgentConfig cfg;
     cfg.baseUrl = "http://127.0.0.1:" + std::to_string(llmPort) + "/api/v1";
@@ -1760,7 +1765,8 @@ TEST(BrowserPanePhase3Test, BrowserBrowseLoopBreakerAndTraceLog) {
 
     // Outer BrowserPaneSession::click throws on the 3rd repeat, or browser_browse stops at 3 — either way <= 4 steps (never 10).
     EXPECT_LE(res.value("steps_taken", 99), 4);
-    EXPECT_TRUE(fs::exists(traceFile));
+    EXPECT_FALSE(fs::exists(home.path() / ".gaia" / "logs" / "browser-actions.jsonl"));
+    ASSERT_TRUE(fs::exists(traceFile));
     std::ifstream in(traceFile);
     std::string firstLine;
     ASSERT_TRUE(static_cast<bool>(std::getline(in, firstLine)));
@@ -3718,7 +3724,7 @@ TEST(BrowserPanePhase3Test, BrowserBrowseKeepsTheTurnsSmallerWindowEvenOnAWorker
     mock.setResponder([&](const std::string&) -> std::string {
         if (mock.requestCount() == 2) {
             mock.setHealth(health(65536));
-            return R"({"error":{"message":"request exceeds the available context size"}})";
+            return R"({"error":{"code":400,"message":"request exceeds the available context size"}})";
         }
         if (mock.requestCount() == 3) {
             // The worker checks the model once before browsing, then again after a recoverable error.

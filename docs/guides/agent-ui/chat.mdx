@@ -76,6 +76,9 @@ One quiet line with GAIA's eyes says what it is doing now, opens to a card of it
   to download a model never hides behind the line. If a local model spends a
   whole reply thinking without answering, the line reads "Trying again without
   extended reasoning" while GAIA asks it once more with thinking off.
+- **Reading the prompt on the NPU** appears while a new chat on the NPU
+  waits for the model's first words. Reading the instructions for a new chat
+  can take longer than answering a follow-up.
 - **On a longer job** GAIA first lists the stages it will go through, two to
   five short lines in its own words ("Get the price", "Check market signals",
   "Weigh the evidence"), and ticks each one off as it finishes. The list stays
@@ -509,9 +512,12 @@ of view, and the chat says why.
 This is on by default. Turn it off under Settings › Memory (**Summarize long
 chats**). It runs in every mode, Light included, except in a context window too
 small for it, since GAIA's own instructions take part of the window: under about
-20K tokens. There the
-oldest turns drop as before.
-A smaller context window, including one you set, makes it fold sooner.
+20K tokens. A smaller context window makes GAIA summarize sooner or leave
+the oldest turns out of the request.
+
+Even with summaries on, the model server may say a new question and the chat
+history are too long together. GAIA tries again with fewer older turns and
+tells you when it does. Your question stays intact and the full chat stays saved.
 
 </Accordion>
 
