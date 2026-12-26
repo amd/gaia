@@ -124,7 +124,10 @@ def _assign(pid: int) -> None:
     # SYNCHRONIZE | PROCESS_SET_QUOTA | PROCESS_TERMINATE
     process = kernel32.OpenProcess(0x00100000 | 0x0100 | 0x0001, False, pid)
     if not process:
-        raise ctypes.WinError(ctypes.get_last_error())
+        error = ctypes.get_last_error()
+        if error == 87:  # ERROR_INVALID_PARAMETER: no process has this pid
+            raise psutil.NoSuchProcess(pid)
+        raise ctypes.WinError(error)
     try:
         if not kernel32.AssignProcessToJobObject(job, process):
             error = ctypes.get_last_error()

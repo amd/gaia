@@ -312,6 +312,12 @@ class EmbeddedLemonadeOwner:
             return
         try:
             self._tie(pid)
+        except psutil.NoSuchProcess:
+            logger.warning(
+                "daemon: embedded Lemonade (pid %s) exited before it could be tied "
+                "to this daemon. The next request that needs it starts it again.",
+                pid,
+            )
         except (OSError, subprocess.SubprocessError, psutil.Error) as e:
             if pid == self._tie_refused:
                 return

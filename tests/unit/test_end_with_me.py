@@ -169,11 +169,14 @@ def test_a_process_that_is_gone_is_an_error():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="job objects")
-def test_one_that_exits_after_it_was_looked_up_is_gone_not_refused():
+@pytest.mark.parametrize("handle_open", [True, False])
+def test_one_that_exits_after_it_was_looked_up_is_gone_not_refused(handle_open):
     from gaia.utils import end_with_me as module
 
-    # ``done`` holds a handle, so its pid still opens, as it does mid-exit.
-    done = subprocess.Popen([sys.executable, "-c", ""])
-    done.wait()
+    pid = 0xFFFFFFFC  # never a real one: Windows cannot find it
+    if handle_open:  # ``done`` holds it, so its pid still opens
+        done = subprocess.Popen([sys.executable, "-c", ""])
+        done.wait()
+        pid = done.pid
     with pytest.raises(psutil.NoSuchProcess):
-        module._assign(done.pid)
+        module._assign(pid)

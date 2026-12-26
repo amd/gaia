@@ -7,6 +7,7 @@ import threading
 import time
 from unittest import mock
 
+import psutil
 import pytest
 
 from gaia.daemon.lemonade import EmbeddedLemonadeOwner, LemonadeNotManaged
@@ -85,6 +86,12 @@ class TestTiedToTheDaemon:
         tie = mock.Mock()
         self._ensure(status, tie)
         tie.assert_called_once_with(7)
+
+    def test_a_server_that_already_exited_is_not_said_to_keep_running(self, caplog):
+        tie = mock.Mock(side_effect=psutil.NoSuchProcess(7))
+        self._ensure(_running(), tie)
+        assert "exited before" in caplog.text
+        assert "keeps running" not in caplog.text
 
     def test_a_server_that_cannot_be_tied_still_serves_and_says_so(self, caplog):
         tie = mock.Mock(side_effect=OSError("access denied"))
