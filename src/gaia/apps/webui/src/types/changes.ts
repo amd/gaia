@@ -9,6 +9,8 @@ export interface TurnFileChange {
     path: string;
     change: FileChangeKind;
     tool: string | null;
+    /** Offered only if a mid-turn re-read changed this file's undo baseline. */
+    turn_start?: 'restore' | 'remove' | null;
 }
 
 /** Work that may have changed files without GAIA keeping a copy. */

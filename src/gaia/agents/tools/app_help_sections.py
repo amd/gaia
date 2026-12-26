@@ -378,7 +378,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Work with your files › Undo",
-        "**Undo this turn** puts back the files GAIA edited, even after a restart. It tells you when a command changed something it couldn't track.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
+        "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original.\n\n**Good for:** letting GAIA try things without worrying. · Undo a turn",
     ),
     (
         "agent_ui",
@@ -878,7 +878,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › What Undo does, and when it refuses",
-        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** puts the files GAIA edited back as they were before the\n  turn, after you confirm: edited and deleted files get their old contents,\n  new files are removed. It works after GAIA restarts too.\n\nUndo is all or nothing. If you, or a later turn, changed one of those files\nsince, GAIA names it and changes nothing; you can then undo anyway and lose\nthat later change. Undo the later turn first to keep it. To undo every turn at once, use\n**Undo all** in the session panel's Changes section.\n\nGAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\nthe current file with the bytes the agent wrote. Even an edit you made before\nthe answer appeared can trigger a conflict. For shell commands, GAIA checks\nthe state of the recorded files at the end of the turn.\n\nOn macOS, undoing a change in Documents, Desktop or Downloads can need its own\npermission, separate from the one the agent got for making the change. If macOS\nis asking, Undo says so: answer the dialog, then undo again. If access was\ndenied, allow GAIA in **System Settings > Privacy & Security > Files and\nFolders**.",
+        "- **Review changes** shows what the turn did to each file, as a diff.\n- **Undo this turn** asks you to confirm. It restores edited or deleted files\n  and removes new files, even after you restart GAIA.\n\nIf a file changed while GAIA was working, GAIA may have read it again before\nthe next edit. A script could have changed it, or you could have saved it yourself.\nBy default, Undo keeps the version GAIA read again, including a deletion.\nTo go back further, check **Restore the original file** next to its path.\nIf the file did not exist at the start, the choice is **Remove this new file**.\nThese choices can discard your own changes from that turn. Leave a box\nunchecked to keep the later version.\n\nUndo is all or nothing. If a file changed after the turn, GAIA names it and\nchanges nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to\ndiscard the later change. **Undo all** in the session panel uses the default\nversions. Use **Undo this turn** to choose individual originals.\n\nGAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\nthe current file with the bytes the agent wrote. Even an edit you made before\nthe answer appeared can trigger a conflict. For shell commands, GAIA checks\nthe state of the recorded files at the end of the turn.",
+    ),
+    (
+        "agent_ui",
+        "Documents, files and history › Undo a turn › What Undo does, and when it refuses",
+        "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\npermission, separate from the one the agent got for making the change. If macOS\nis asking, Undo says so: answer the dialog, then undo again. If access was\ndenied, allow GAIA in **System Settings > Privacy & Security > Files and\nFolders**.",
     ),
     (
         "agent_ui",

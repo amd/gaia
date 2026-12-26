@@ -405,6 +405,7 @@ export interface ApiSchemas {
   TurnSummaryOutput: TurnSummaryOutput;
   TurnSummaryPage: TurnSummaryPage;
   TurnSummaryResponse: TurnSummaryResponse;
+  TurnUndoRequest: TurnUndoRequest;
   UndoAllResult: UndoAllResult;
   UndoRequest: UndoRequest;
   UndoResult: UndoResult;
@@ -4823,6 +4824,7 @@ export interface TurnFileChange {
   change: "edited" | "created" | "deleted" | "pending";
   path: string;
   tool: string | null;
+  turn_start?: ("restore" | "remove") | null;
   [k: string]: unknown | undefined;
 }
 /**
@@ -4839,6 +4841,16 @@ export interface TurnDiff {
   files: FileDiff[];
   turn_id: string;
   [k: string]: unknown | undefined;
+}
+export interface TurnUndoRequest {
+  /**
+   * Undo even files changed after the turn, losing those changes.
+   */
+  force?: boolean;
+  /**
+   * For these recorded files only, restore the start of the turn instead of the re-read version.
+   */
+  original_paths?: string[];
 }
 /**
  * What undoing every turn of the chat put back, removed, and could not account for.

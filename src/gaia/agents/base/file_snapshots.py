@@ -674,13 +674,44 @@ def _change_kind(entry: Dict[str, Any]) -> str:
     return "created" if after else "unchanged"
 
 
+def _original(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Offer the start of the turn only if a re-read moved the Undo baseline."""
+    first = entry.get("turn_start")
+    if first is None or (
+        first["existed"] == entry["existed"]
+        and first["before_sha256"] == entry["before_sha256"]
+    ):
+        return None
+    # Paths and conflict checks always come from the same recorded file.
+    return {
+        **entry,
+        **{
+            key: first[key]
+            for key in (
+                "existed",
+                "before_blob",
+                "before_sha256",
+                "before_size",
+                "mode",
+                "created_dirs",
+            )
+        },
+    }
+
+
 def _summary(turn: _Turn) -> Dict[str, Any]:
     m = turn.manifest
-    files = [
-        {"path": e["path"], "change": _change_kind(e), "tool": e.get("tool")}
-        for e in m["files"]
-    ]
-    changed = [f for f in files if f["change"] != "unchanged"]
+    changed = []
+    for entry in m["files"]:
+        change = _change_kind(entry)
+        item = {"path": entry["path"], "change": change, "tool": entry.get("tool")}
+        original = _original(entry)
+        if original is not None:
+            item["turn_start"] = "restore" if original["existed"] else "remove"
+            if change == "unchanged":
+                item["change"] = _change_kind(original)
+        if item["change"] != "unchanged":
+            changed.append(item)
     return {
         "turn_id": m["turn_id"],
         "session_id": m["session_id"],
@@ -933,8 +964,13 @@ def restore_turn(
     turn_id: str,
     force: bool = False,
     root: Optional[Path] = None,
+    *,
+    original_paths: Iterable[str] = (),
 ) -> Dict[str, Any]:
-    """Put every file the turn changed back as it was before the turn.
+    """Undo the turn, keeping mid-turn edits unless the user chose the original.
+
+    The requested paths only select existing manifest entries. They are never
+    used as filesystem destinations, even for a forced restore.
 
     Raises :class:`RestoreConflict` when a file changed after the turn (pass
     ``force`` to overwrite those changes) and :class:`SnapshotError` when the
@@ -952,7 +988,23 @@ def restore_turn(
             "files by hand from the copies in " + str(turn.dir / "blobs") + "."
         )
 
-    entries = [e for e in m["files"] if _change_kind(e) != "unchanged"]
+    requested = set(original_paths)
+    entries = []
+    for entry in m["files"]:
+        if entry["path"] in requested:
+            original = _original(entry)
+            if original is None:
+                raise SnapshotError(
+                    "No separate original for this file. Nothing was restored."
+                )
+            requested.remove(entry["path"])
+            entry = original
+        if _change_kind(entry) != "unchanged":
+            entries.append(entry)
+    if requested:
+        raise SnapshotError(
+            "A selected file is not in this turn. Nothing was restored."
+        )
     steps = [_Step.before(turn, e) for e in entries]
     _check_copies(steps)
     if not force:
@@ -995,8 +1047,7 @@ def _live_turns(session_id: str, root: Optional[Path]) -> List[_Turn]:
 
 @dataclass
 class _Span:
-    """One file across the chat: its state before the first turn that touched
-    it, and after the last."""
+    """One file from its latest reviewed baseline through the last write."""
 
     first_turn: _Turn
     first: Dict[str, Any]
@@ -1022,7 +1073,9 @@ def _spans(turns: List[_Turn], include_unchanged: bool = False) -> List[_Span]:
         for entry in turn.manifest["files"]:
             key = os.path.normcase(entry["path"])
             span = spans.get(key)
-            if span is None:
+            # A re-read can establish a new user-owned version mid-turn.
+            # Neither the chat diff nor Undo all may cross that boundary.
+            if span is None or _original(entry) is not None:
                 span = spans[key] = _Span(turn, entry, turn, entry, [])
             span.last_turn, span.last = turn, entry
             if message_id is not None and message_id not in span.message_ids:

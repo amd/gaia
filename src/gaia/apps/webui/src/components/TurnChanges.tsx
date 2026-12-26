@@ -9,6 +9,7 @@ import { pluralKey, type PluralKey, type Say } from '../i18n/registry';
 import { useT } from '../i18n/useT';
 import { announceUndo } from '../utils/undoEvents';
 import { describeUntracked, groupUntracked, untrackedWarning } from '../utils/untrackedWork';
+import { visibleName } from './CalendarApproval';
 import { ChangesReview } from './ChangesReview';
 import { QuietNote } from './QuietNote';
 import './TurnChanges.css';
@@ -31,13 +32,14 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
     const [phase, setPhase] = useState<Phase>('idle');
     const [message, setMessage] = useState<string | null>(null);
     const [reviewing, setReviewing] = useState(false);
+    const [originals, setOriginals] = useState<string[]>([]);
 
     const undo = useCallback(async (force: boolean) => {
         if (!turn) return;
         setPhase('working');
         setMessage(null);
         try {
-            const result = await api.undoTurn(sessionId, turn.turn_id, force);
+            const result = await api.undoTurn(sessionId, turn.turn_id, force, originals);
             setMessage(t.compose((say) => {
                 const parts = [];
                 if (result.restored.length) parts.push(sayCount(say, 'turnChanges.restored', result.restored.length));
@@ -56,7 +58,7 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
             setMessage(err instanceof api.ApiError ? err.detail : String(err));
             setPhase(conflict ? 'conflict' : 'idle');
         }
-    }, [refresh, sessionId, t, turn]);
+    }, [originals, refresh, sessionId, t, turn]);
 
     if (loadError) {
         return (
@@ -69,6 +71,7 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
     if (!turn || unrecorded) return null;
 
     const count = turn.files.length;
+    const choices = turn.files.filter((file) => file.turn_start);
     const undone = Boolean(turn.restored_at);
     const groups = groupUntracked(turn.untracked, t);
 
@@ -88,7 +91,7 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
                                 <button
                                     type="button"
                                     className="turn-changes-btn"
-                                    onClick={() => setPhase('confirm')}
+                                    onClick={() => { setOriginals([]); setPhase('confirm'); }}
                                     disabled={phase === 'working'}
                                 >
                                     <Undo2 size={12} aria-hidden="true" /> {phase === 'working' ? t('chg.undoing') : t('turnChanges.undo')}
@@ -96,7 +99,28 @@ export function TurnChanges({ sessionId, messageId }: TurnChangesProps) {
                             )}
                             {phase === 'confirm' && (
                                 <span className="turn-changes-confirm" role="group" aria-label={t('turnChanges.confirmLabel')}>
-                                    {t.plural('turnChanges.confirm', count)}
+                                    {choices.length ? (
+                                        <span className="turn-changes-versions">
+                                            {t('turnChanges.versions')}
+                                            {choices.map(({ path, turn_start }) => (
+                                                <label key={path}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={originals.includes(path)}
+                                                        onChange={(event) => {
+                                                            const checked = event.currentTarget.checked;
+                                                            setOriginals((prev) => checked
+                                                                ? [...prev, path] : prev.filter((p) => p !== path));
+                                                        }}
+                                                    />
+                                                    <span>
+                                                        {turn_start === 'remove' ? t('turnChanges.removeNew') : t('turnChanges.restoreOriginal')}
+                                                        <bdi dir="ltr">{visibleName(path)}</bdi>
+                                                    </span>
+                                                </label>
+                                            ))}
+                                        </span>
+                                    ) : t.plural('turnChanges.confirm', count)}
                                     <button type="button" className="turn-changes-btn is-primary" onClick={() => void undo(false)}>{t('turnChanges.confirmUndo')}</button>
                                     <button type="button" className="turn-changes-btn" onClick={() => setPhase('idle')}>{t('turnChanges.cancel')}</button>
                                 </span>

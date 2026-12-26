@@ -1945,7 +1945,7 @@ async function withFullAccessWrite(page: Page): Promise<void> {
     await withRecordedWrite(page);
 }
 
-async function withRecordedWrite(page: Page): Promise<void> {
+async function withRecordedWrite(page: Page, reread = false): Promise<void> {
     let restored = false;
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/changes`, (route) =>
         route.fulfill({
@@ -1953,7 +1953,10 @@ async function withRecordedWrite(page: Page): Promise<void> {
                 turns: [{
                     turn_id: 't1', session_id: ANSWER_SESSION, message_id: 2, started_at: NOW.toISOString(),
                     finished_at: NOW.toISOString(), restored_at: restored ? NOW.toISOString() : null, incomplete: false, untracked: [],
-                    files: [{ path: 'C:\\Users\\me\\notes.txt', change: 'created', tool: 'write_file' }],
+                    files: [{
+                        path: 'C:\\Users\\me\\notes.txt', tool: 'write_file',
+                        change: reread ? 'edited' : 'created', turn_start: reread ? 'remove' : undefined,
+                    }],
                 }],
             },
         }),
@@ -2012,6 +2015,24 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
+    test(`a re-read file offers its original only on request (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await withNativeWrite(p);
+            await withRecordedWrite(p, true);
+        });
+        const answer = page.locator('.msg-assistant');
+        await answer.locator('.turn-changes-btn', { hasText: translateBare(locale, 'turnChanges.undo') }).click();
+        const confirm = answer.locator('.turn-changes-confirm');
+        const choice = confirm.getByRole('checkbox');
+        await expect(choice).not.toBeChecked();
+        await expect(confirm).toContainText(translateBare(locale, 'turnChanges.removeNew'));
+        await choice.check();
+        expect(await audit(page)).toEqual([]);
+        const undo = page.waitForRequest(`**/api/sessions/${ANSWER_SESSION}/changes/t1/undo`);
+        await confirm.locator('.is-primary').click();
+        expect((await undo).postDataJSON()).toEqual({ force: false, original_paths: ['C:\\Users\\me\\notes.txt'] });
+    });
+
     test(`a gaiacpp write with a snapshot can be undone after confirmation (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
             await withNativeWrite(p);

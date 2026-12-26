@@ -19645,6 +19645,21 @@
           }
         ],
         "title": "Tool"
+      },
+      "turn_start": {
+        "anyOf": [
+          {
+            "enum": [
+              "restore",
+              "remove"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Turn Start"
       }
     },
     "required": [
@@ -19973,6 +19988,26 @@
       "cost"
     ],
     "title": "TurnSummaryResponse",
+    "type": "object"
+  },
+  "TurnUndoRequest": {
+    "properties": {
+      "force": {
+        "default": false,
+        "description": "Undo even files changed after the turn, losing those changes.",
+        "title": "Force",
+        "type": "boolean"
+      },
+      "original_paths": {
+        "description": "For these recorded files only, restore the start of the turn instead of the re-read version.",
+        "items": {
+          "type": "string"
+        },
+        "title": "Original Paths",
+        "type": "array"
+      }
+    },
+    "title": "TurnUndoRequest",
     "type": "object"
   },
   "UndoAllResult": {

@@ -751,7 +751,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Undo",
-     "**Undo this turn** puts back the files GAIA edited, even after a restart. It tells you when a command changed something it couldn't track.\n"
+     "**Undo this turn** restores files even after a restart. If a file changed mid-turn, you can choose between the version GAIA read again and the original.\n"
          "\n"
          "**Good for:** letting GAIA try things without worrying. \302\267 Undo a turn",
      "",
@@ -1952,21 +1952,31 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
      "- **Review changes** shows what the turn did to each file, as a diff.\n"
-         "- **Undo this turn** puts the files GAIA edited back as they were before the\n"
-         "  turn, after you confirm: edited and deleted files get their old contents,\n"
-         "  new files are removed. It works after GAIA restarts too.\n"
+         "- **Undo this turn** asks you to confirm. It restores edited or deleted files\n"
+         "  and removes new files, even after you restart GAIA.\n"
          "\n"
-         "Undo is all or nothing. If you, or a later turn, changed one of those files\n"
-         "since, GAIA names it and changes nothing; you can then undo anyway and lose\n"
-         "that later change. Undo the later turn first to keep it. To undo every turn at once, use\n"
-         "**Undo all** in the session panel's Changes section.\n"
+         "If a file changed while GAIA was working, GAIA may have read it again before\n"
+         "the next edit. A script could have changed it, or you could have saved it yourself.\n"
+         "By default, Undo keeps the version GAIA read again, including a deletion.\n"
+         "To go back further, check **Restore the original file** next to its path.\n"
+         "If the file did not exist at the start, the choice is **Remove this new file**.\n"
+         "These choices can discard your own changes from that turn. Leave a box\n"
+         "unchecked to keep the later version.\n"
+         "\n"
+         "Undo is all or nothing. If a file changed after the turn, GAIA names it and\n"
+         "changes nothing. Undo the later turn first or choose **Undo anyway and lose those changes** to\n"
+         "discard the later change. **Undo all** in the session panel uses the default\n"
+         "versions. Use **Undo this turn** to choose individual originals.\n"
          "\n"
          "GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares\n"
          "the current file with the bytes the agent wrote. Even an edit you made before\n"
          "the answer appeared can trigger a conflict. For shell commands, GAIA checks\n"
-         "the state of the recorded files at the end of the turn.\n"
-         "\n"
-         "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
+         "the state of the recorded files at the end of the turn.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Undo a turn \342\200\272 What Undo does, and when it refuses",
+     "On macOS, undoing a change in Documents, Desktop or Downloads can need its own\n"
          "permission, separate from the one the agent got for making the change. If macOS\n"
          "is asking, Undo says so: answer the dialog, then undo again. If access was\n"
          "denied, allow GAIA in **System Settings > Privacy & Security > Files and\n"

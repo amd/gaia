@@ -113,11 +113,13 @@ def _turns(world: World, session: str) -> List[Dict[str, Any]]:
     return reply.json()["turns"]
 
 
-def _undo(world: World, session: str, turn: Dict[str, Any], force: bool = False):
+def _undo(
+    world: World, session: str, turn: Dict[str, Any], force: bool = False, **options
+):
     return world.api(
         "POST",
         f"/api/sessions/{session}/changes/{turn['turn_id']}/undo",
-        json={"force": force},
+        json={"force": force, **options},
     )
 
 
@@ -219,12 +221,16 @@ def test_edit_after_a_script_preserves_the_original_for_undo(world, chat):
 
 
 @needs_posix_shell
-def test_undo_after_rereading_a_python_rewrite_restores_the_original(world, chat):
+@pytest.mark.parametrize(
+    "original", [True, False, None], ids=["original", "reviewed", "remove"]
+)
+def test_undo_after_rereading_a_script_rewrite(world, chat, original):
     session, folder = chat
     path = folder / "notes.txt"
-    path.write_bytes(b"original")
+    if original is not None:
+        path.write_bytes(b"original")
     (folder / "fix.py").write_bytes(
-        b"from pathlib import Path\nPath('notes.txt').write_bytes(b'formatted')\n"
+        b"from pathlib import Path\nname = 'notes' + '.txt'\nPath(name).write_bytes(b'formatted')\n"
     )
     turn = _turn(
         world,
@@ -242,8 +248,18 @@ def test_undo_after_rereading_a_python_rewrite_restores_the_original(world, chat
     )
     assert path.read_bytes() == b"done"
     assert turn["incomplete"]
-    assert _undo(world, session, turn).status_code == 200
-    assert path.read_bytes() == b"original"
+    (file,) = turn["files"]
+    assert file["turn_start"] == ("remove" if original is None else "restore")
+    if original is False:
+        assert _undo(world, session, turn).status_code == 200
+        assert path.read_bytes() == b"formatted"
+    else:
+        result = _undo(world, session, turn, original_paths=[file["path"]])
+        assert result.status_code == 200, result.text
+        if original is None:
+            assert not path.exists()
+        else:
+            assert path.read_bytes() == b"original"
 
 
 @needs_posix_shell
