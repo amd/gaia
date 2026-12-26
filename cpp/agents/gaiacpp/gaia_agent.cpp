@@ -3425,7 +3425,9 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
         }
         if (call.executed && check) {
             const auto after = check->folderBefore ? shellFolderState(check->folder) : std::nullopt;
-            if ((after && after != check->folderBefore) || fileStamps(check->files) != check->before) {
+            const bool unmeasuredEdit = !after && check->editCommand && call.ok();
+            if (unmeasuredEdit || (after && after != check->folderBefore) ||
+                fileStamps(check->files) != check->before) {
                 std::lock_guard<std::mutex> lock(turnListingMu_);
                 lastShellChange_ = turnToolCalls().size();
             }
@@ -10227,7 +10229,7 @@ std::vector<std::string> GaiaAgent::namedTaskFiles() const {
 
 // A patch or an inline script need not name the files it edits in the command line.
 // Compare metadata only, within the same entry limit as the directory tree tool. A
-// large or unreadable folder still has the explicit target checks below.
+// large or unreadable folder still has the explicit target and edit-command checks below.
 std::optional<std::string> GaiaAgent::shellFolderState(const std::string& folder) const {
     const fs::path dir = fs::u8path(folder);
     const auto home = paths::homeDir();
@@ -10254,8 +10256,10 @@ std::optional<std::string> GaiaAgent::shellFolderState(const std::string& folder
             if (ec) return std::nullopt;
             const auto time = it->last_write_time(ec);
             if (ec) return std::nullopt;
-            entries.push_back(path + '\0' + std::to_string(size) + ":" +
-                              std::to_string(time.time_since_epoch().count()));
+            // libc++ can use a 128-bit file clock. This in-process comparison only
+            // needs the low ticks, including the finest resolution of the filesystem.
+            const auto ticks = static_cast<unsigned long long>(time.time_since_epoch().count());
+            entries.push_back(path + '\0' + std::to_string(size) + ":" + std::to_string(ticks));
         }
     }
     if (ec) return std::nullopt;
@@ -10304,14 +10308,18 @@ void GaiaAgent::snapshotShellTargets(const std::string& command, const std::stri
     // Ignore caches from verification alone. A patch or script in a
     // different segment can still edit an unnamed source file.
     if (!judged.writes.complete) {
+        static const std::regex preview(R"((?:^|\s)--(?:dry-run|check|stat|numstat|summary)(?=\s|$))");
+        bool compare = false;
         for (const auto& part : shellSegments(command)) {
             if (part.find_first_not_of(" \t\r\n") == std::string::npos) continue;
-            if (shellChangesCode(part) ||
-                (!runsTests(part) && !runsBuild(part) && !isReadOnlyShellCommand(part))) {
-                check.folderBefore = shellFolderState(check.folder);
-                break;
+            if (shellChangesCode(part)) {
+                compare = true;
+                if (!onlyShowsText(part) && !std::regex_search(part, preview)) check.editCommand = true;
+            } else if (!runsTests(part) && !runsBuild(part) && !isReadOnlyShellCommand(part)) {
+                compare = true;
             }
         }
+        if (compare) check.folderBefore = shellFolderState(check.folder);
     }
     check.before = fileStamps(check.files);
     std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -10344,14 +10352,25 @@ bool GaiaAgent::changedFilesSince(size_t firstCall) const {
 bool GaiaAgent::verificationRefused() const {
     bool testsBlocked = false, buildBlocked = false;
     for (const auto& c : turnToolCalls()) {
-        if (c.name != "bash_execute" || (c.executed && (!c.ok() || (!testsBlocked && !buildBlocked)))) continue;
+        if (c.name != "bash_execute" || (c.executed && !testsBlocked && !buildBlocked)) continue;
         const auto command = strArg(c.args, "command");
         // Installing dependencies and running tests can share a call.
         // The install alone neither blocks nor clears a verification.
         for (const auto& part : shellSegments(command)) {
             if (onlySetsUpRunner(part) || onlyShowsText(part)) continue;
-            if (runsTests(part)) testsBlocked = !c.executed;
-            else if (runsBuild(part)) buildBlocked = !c.executed;
+            if (runsTests(part)) {
+                if (!c.executed) {
+                    testsBlocked = true;
+                } else if (testsBlocked) {
+                    // A failed assertion proves the runner is available.
+                    // A missing executable or empty suite does not.
+                    const auto run = readShellRun(c.output);
+                    if (run.ran && !run.timedOut && readRunnerSummary(run.text, command).ran)
+                        testsBlocked = false;
+                }
+            } else if (runsBuild(part) && (!c.executed || c.ok())) {
+                buildBlocked = !c.executed;
+            }
         }
     }
     return testsBlocked || buildBlocked;
@@ -10500,7 +10519,7 @@ bool onlyTestEvidence(const std::string& request, const std::vector<GaiaAgent::C
 }
 
 // Called on the live tool log after an edit and on the review snapshot before
-// answering. A later successful test run can recover from a refusal. Keep timeouts distinct.
+// answering. Any real test result can recover from a refusal. Keep timeouts distinct.
 template <typename Calls>
 PriorTests priorTests(const Calls& calls) {
     auto state = PriorTests::NoRun;
@@ -10518,8 +10537,7 @@ PriorTests priorTests(const Calls& calls) {
             state = PriorTests::Interrupted;
             continue;
         }
-        if ((state != PriorTests::Interrupted || run.exitCode == 0) && readRunnerSummary(run.text, command).ran)
-            state = PriorTests::Ran;
+        if (readRunnerSummary(run.text, command).ran) state = PriorTests::Ran;
     }
     return state;
 }

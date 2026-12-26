@@ -1836,16 +1836,23 @@ TEST(GaiaAgentTest, ACalendarHintReachesTheModelWithoutRewritingItsScript) {
     EXPECT_EQ(saved, code);
 }
 
-static void useTestRunner(GaiaAgent& agent, bool refused = false, std::function<void()> onRun = {}) {
+static void useTestRunner(GaiaAgent& agent, bool refused = false, std::function<void()> onRun = {},
+                          bool failFirstRun = false) {
     ASSERT_TRUE(agent.toolRegistry().removeTool("bash_execute"));
     ToolInfo runner;
     runner.name = "bash_execute";
     runner.description = "Report the result of the suite.";
     runner.policy = ToolPolicy::ALLOW;
     runner.parameters = {{"command", ToolParamType::STRING, true, "Command."}};
-    runner.callback = [refused, onRun](const json& args) {
+    runner.callback = [refused, onRun, failFirstRun](const json& args) {
         if (refused) return json{{"status", "error"}, {"executed", false}, {"error", "Test process unavailable"}};
         if (onRun) onRun();
+        if (failFirstRun && args.at("command") == "python -m pytest")
+            return json{{"exit_code", 1}, {"stdout", "1 failed in 0.03s"}, {"stderr", ""}};
+        const auto command = args.value("command", "");
+        if (command.find("missing/bin/pytest") != std::string::npos)
+            return json{{"exit_code", 127}, {"stderr", "command not found"},
+                        {"stdout", command.find("echo") == 0 ? "1 passed in 0.03s" : ""}};
         const auto output = args.value("command", "") == "pytest --version" ? "pytest 8.3.2" : "1 passed in 0.03s";
         return json{{"status", "success"}, {"exit_code", 0}, {"stdout", output}, {"stderr", ""}};
     };
@@ -1879,6 +1886,8 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
              {"source .env && python -m pytest", true, false, "python -m pytest"},
              {"source .env && cmake --build build", true, false, "cmake --build build"},
              {"source .env && python -m pytest", true, true, "pytest --version"},
+             {"source .env && python -m pytest", true, true, "missing/bin/pytest"},
+             {"source .env && python -m pytest", true, true, "echo '1 passed in 0.03s' && missing/bin/pytest"},
              {"source .env && cmake --build build", true, true, "python -m pytest"},
              {"source .env && python -m pytest", true, true, "cmake --build build"},
              {"python -m pytest -q", false, false}}) {
@@ -1907,7 +1916,11 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
         ASSERT_EQ(bodies.size(), unsupportedClaim || again ? 5u : 4u) << result.dump();
         ASSERT_EQ(result["tool_calls"], again ? 3 : 2);
         EXPECT_EQ(result["telemetry"]["tool_calls"][1]["refused"], example.refused);
-        if (again) EXPECT_EQ(result["telemetry"]["tool_calls"][2]["ok"], true);
+        if (again) {
+            const auto& retry = result["telemetry"]["tool_calls"][2];
+            EXPECT_EQ(retry["refused"], false);
+            EXPECT_EQ(retry["ok"], example.nextCommand.find("missing/bin/pytest") == std::string::npos);
+        }
         if (unsupportedClaim) {
             const std::string correction = json::parse(bodies[3])["messages"].back()["content"];
             EXPECT_NE(correction.find("Do not retry"), std::string::npos) << correction;
@@ -1923,7 +1936,7 @@ TEST(GaiaAgentTest, HeadlessCheckReadsBackAfterRefusedVerificationButNotUnrelate
     }
 }
 
-TEST(GaiaAgentTest, HeadlessCheckAnEditAfterSuccessfulRecoveryStillNeedsVerification) {
+static void checkEditAfterRefusal(bool failed) {
     Workdir w;
     CwdGuard cwd(w.path);
     bench::MockLlmServer mock;
@@ -1940,15 +1953,24 @@ TEST(GaiaAgentTest, HeadlessCheckAnEditAfterSuccessfulRecoveryStillNeedsVerifica
     auto options = optionsFor(w);
     options.fullAccess = true;
     GaiaAgent agent(cfg, options);
-    useTestRunner(agent);
+    useTestRunner(agent, false, {}, failed);
     const auto result = agent.processQuery("Write app.py and keep the suite green.");
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 6u) << result.dump();
     EXPECT_EQ(result["telemetry"]["tool_calls"][0]["refused"], true);
-    EXPECT_EQ(result["telemetry"]["tool_calls"][1]["ok"], true);
+    EXPECT_EQ(result["telemetry"]["tool_calls"][1]["ok"], !failed);
     EXPECT_NE(bodies[3].find("previous test run predates this edit"), std::string::npos);
-    EXPECT_NE(bodies[4].find("before the last change"), std::string::npos);
+    EXPECT_EQ(bodies[4].find("A test or build command was refused"), std::string::npos);
+    if (!failed) EXPECT_NE(bodies[4].find("before the last change"), std::string::npos);
     EXPECT_EQ(result["result"], "The value is 3.") << result.dump();
+}
+
+TEST(GaiaAgentTest, HeadlessCheckAnEditAfterSuccessfulRecoveryStillNeedsVerification) {
+    checkEditAfterRefusal(false);
+}
+
+TEST(GaiaAgentTest, HeadlessCheckAFailedAssertionAfterARefusalStillAllowsRetestingTheEdit) {
+    checkEditAfterRefusal(true);
 }
 
 TEST(GaiaAgentTest, HeadlessCheckDistinguishesShellEditsFromRunningAProgram) {
@@ -2034,6 +2056,35 @@ TEST(GaiaAgentTest, HeadlessCheckSeesShellEditsEvenWhenTheRequestNamesNoFiles) {
         ASSERT_EQ(readText(file), "ok\n") << result.dump();
         EXPECT_EQ(result["result"], "Checked.") << result.dump();
         EXPECT_EQ(mock.requestCount(), 3);
+    }
+}
+
+TEST(GaiaAgentTest, HeadlessCheckReviewsAppliedPatchesWhenTheFolderExceedsTheScanLimit) {
+    Workdir w;
+    CwdGuard cwd(w.path);
+    for (int i = 0; i < 4097; ++i) {
+        std::ofstream entry(w.path / std::to_string(i));
+        ASSERT_TRUE(entry.good());
+    }
+    for (const bool apply : {false, true}) {
+        SCOPED_TRACE(apply);
+        bench::MockLlmServer mock;
+        const std::string cmd = apply ? "git apply fix.patch" : "git apply --check fix.patch";
+        mock.pushResponse(toolCallResponse("bash_execute", {{"command", cmd}}));
+        mock.pushResponse(answer("Done."));
+        mock.pushResponse(answer("Checked."));
+        auto cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 32;
+        auto opts = optionsFor(w);
+        opts.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfg, opts);
+        useTestRunner(agent, false, [&] {
+            if (apply) writeText(w.path / "app.py", "value = 3\n");
+        });
+        const auto result = agent.processQuery("Implement the requested change.");
+        EXPECT_EQ(mock.requestCount(), apply ? 3 : 2) << result.dump();
+        EXPECT_EQ(result["result"], apply ? "Checked." : "Done.");
     }
 }
 

@@ -790,6 +790,7 @@ private:
         std::string before;
         std::string folder;
         std::optional<std::string> folderBefore;
+        bool editCommand = false;  // a known edit still needs review when a large folder cannot be compared
     };
     std::optional<ShellCheck> pendingShellCheck_;
     size_t lastShellChange_ = 0;  // one-based tool call number, including changes during review
