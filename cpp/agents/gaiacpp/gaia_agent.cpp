@@ -3919,7 +3919,7 @@ std::string GaiaAgent::workingFolder() const {
 std::string GaiaAgent::systemContext() const {
     std::ostringstream out;
     if (fastMode()) {
-        out << "\nWorking directory: " << workingFolder() << "\n";
+        out << "\nWorking folder: " << workingFolder() << "\n";
         if (options_.webOff || (options_.internetOff && options_.internetOff->load()))
             out << "Stay offline. Do not use network commands.\n";
         return out.str() + runInstructions();

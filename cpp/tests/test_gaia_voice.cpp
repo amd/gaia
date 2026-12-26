@@ -179,6 +179,21 @@ TEST(GaiaVoiceTest, TheFlagshipPromptCarriesTheVoiceInEveryRequest) {
     EXPECT_NE(sent.find("Talk in the words they use; jargon only if they do"), std::string::npos);
 }
 
+TEST(GaiaVoiceTest, FastModeNamesTheWorkingFolderInPlainWords) {
+    Workdir w;
+    testsupport::EnvGuard fast("GAIA_FAST");
+    fast.set("1");
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Hello."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.processQuery("hello");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 1u);
+    const std::string sent = systemMessage(bodies[0]);
+    EXPECT_NE(sent.find("\nWorking folder: "), std::string::npos);
+    EXPECT_EQ(sent.find("orking directory"), std::string::npos);
+}
+
 TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
     Workdir w;
     Workdir home;
