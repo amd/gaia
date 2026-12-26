@@ -5,7 +5,12 @@
 import json
 from types import SimpleNamespace
 
-from gaia.agents.tools.email_tools import EmailToolsMixin
+from gaia.agents.tools._email.scopes import READ_CAPABLE_SCOPES
+from gaia.agents.tools.email_tools import (
+    EMAIL_AGENT_ID,
+    EmailToolsMixin,
+    _classify_mailbox,
+)
 from gaia.native_service import run_service, serve_requests
 
 READS = frozenset(
@@ -29,7 +34,36 @@ class MailService(EmailToolsMixin):
         self._tools = {}
         self.register_email_tools(registry=self._tools)
 
+    @staticmethod
+    def _mailbox_readable() -> bool:
+        """Check read access without fetching mail or returning account details."""
+        from gaia.agents.tools._email import fixture
+        from gaia.connectors.credential_wait import read_within
+        from gaia.connectors.grants import load_grants
+
+        if fixture.fixture_path():
+            return fixture.is_attached()
+
+        # An unrelated grant must not trigger a keychain prompt.
+        grants = load_grants()
+        providers = [
+            provider
+            for provider, scopes in READ_CAPABLE_SCOPES.items()
+            if set(scopes).intersection(
+                grants.get(provider, {}).get(EMAIL_AGENT_ID, ())
+            )
+        ]
+        if not providers:
+            return False
+        return read_within(
+            "mailbox-readiness",
+            lambda: any(_classify_mailbox(p)[0] is not None for p in providers),
+            "your mailbox settings",
+        )
+
     def dispatch(self, method, params):
+        if method == "mailbox_readable":
+            return {"readable": self._mailbox_readable()}
         if method not in READS:
             raise PermissionError(
                 "The native mailbox service only supports reading mail"

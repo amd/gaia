@@ -844,8 +844,10 @@ service uses the existing connector grants and checks for suspicious messages.
 The SDK, CLI and daemon provide the interpreter from the installed core.
 The desktop core supplies its bundled service. For a direct terminal launch, set `GAIA_MAIL_PYTHON` to an absolute
 path to a trusted Python interpreter with `amd-gaia` installed. The service
-starts with the first mail read. The tools are absent with `--no-web` and in the
-messaging bridge.
+starts on demand. Asking “What can you do?” can start it to check local
+mailbox access. That check gives the model only whether GAIA can read mail,
+without opening a message or contacting the mail provider.
+The tools are absent with `--no-web` and in the messaging bridge.
 
 ### Spreadsheet analysis
 

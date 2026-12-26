@@ -31,6 +31,8 @@
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
+#include "mail_tools.h"
+
 #include <atomic>
 #include <ctime>
 #include <filesystem>
@@ -418,7 +420,7 @@ public:
         if (clearScratchpad_) clearScratchpad_();
         if (clearEngineering_) clearEngineering_();
         if (clearBrowser_) clearBrowser_();
-        if (clearMail_) clearMail_();
+        if (mail_.clear) mail_.clear();
         if (clearSkillPackages_) clearSkillPackages_();
     }
 
@@ -774,6 +776,7 @@ private:
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
     bool featureAvailable(const std::string& name) const;
+    std::string capabilityNote() const;
     bool savedPreferenceWantsShort() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
@@ -917,7 +920,7 @@ private:
     std::function<void()> clearScratchpad_;
     std::function<void()> clearEngineering_;
     std::function<void()> clearBrowser_;
-    std::function<void()> clearMail_;
+    MailTools mail_;
     std::function<void()> clearSkillPackages_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> fullAccessCheck_;

@@ -5,10 +5,11 @@
 #include "python_service.h"
 
 #include <filesystem>
+#include <gaia/security.h>
 
 namespace gaia {
 
-std::function<void()> registerMailTools(ToolRegistry& registry, std::function<json()> context) {
+MailTools registerMailTools(ToolRegistry& registry, std::function<json()> context) {
     const auto python = getEnvVar("GAIA_MAIL_PYTHON");
     if (!std::filesystem::u8path(python).is_absolute()) return {};
     auto host = std::make_shared<PythonService>(python, "gaia.mail_service");
@@ -43,6 +44,13 @@ std::function<void()> registerMailTools(ToolRegistry& registry, std::function<js
     add("list_waiting_on_you", "Find inbox messages that may need a reply.",
         {{"max_inbox", ToolParamType::INTEGER, false, "Number of recent messages to consider."},
          {"min_age_hours", ToolParamType::INTEGER, false, "Minimum message age in hours."}});
-    return [host] { host->clear(); };
+    const auto readable = [host] {
+        // A fresh install has no grants. Avoid starting Python just to confirm that.
+        if (getEnvVar("GAIA_EVAL_MAILBOX").empty() &&
+            !std::filesystem::exists(std::filesystem::u8path(gaiaHome()) / "connectors" / "grants.json"))
+            return false;
+        return host->request("mailbox_readable", json::object()).at("readable").get<bool>();
+    };
+    return {[host] { host->clear(); }, readable};
 }
 }  // namespace gaia

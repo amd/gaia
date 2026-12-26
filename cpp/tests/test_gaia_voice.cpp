@@ -198,6 +198,42 @@ TEST(GaiaVoiceTest, TheSkillRuleAppearsOnceTheSkillToolsDo) {
     EXPECT_NE(sent.find(gaiaVoicePrompt(true)), std::string::npos) << sent.substr(0, 600);
 }
 
+TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone) {
+    Workdir w, home;
+    testsupport::EnvGuard gaiaHome("GAIA_HOME"), helper("GAIA_MAIL_PYTHON"), fixture("GAIA_EVAL_MAILBOX");
+    gaiaHome.set(home.path.u8string());
+    helper.set((home.path / "missing-interpreter").u8string());
+    fixture.clear();
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.setAppSurface("agent_ui");
+    const auto ask = [&](const std::string& request) {
+        mock.pushResponse(answer("Here is a short answer."));
+        agent.processQuery(request);
+        const auto body = json::parse(mock.receivedBodies().back());
+        return body.at("messages").back().at("content").dump();
+    };
+
+    const auto clean = ask("[This chat is working in the folder /work.]\n\nhi, what can you do?");
+    EXPECT_NE(clean.find("Do not offer inbox access"), std::string::npos);
+    EXPECT_NE(clean.find("Settings > Connectors"), std::string::npos);
+    EXPECT_EQ(clean.find("gaia connectors connect"), std::string::npos);
+    EXPECT_NE(clean.find("Do not offer price tracking"), std::string::npos);
+    const auto dir = home.path / "skills" / "price-watch";
+    fs::create_directories(dir);
+    std::ofstream(dir / "SKILL.md") << "---\nname: price-watch\ndescription: Track prices.\n---\n\nWatch a price.\n";
+    EXPECT_NE(ask("What can you help me with?").find("Price tracking is available"), std::string::npos);
+    fs::remove(dir / "SKILL.md");
+    EXPECT_NE(ask("What are your capabilities?").find("Do not offer price tracking"), std::string::npos);
+    EXPECT_EQ(ask("What can you do about this error?").find("inbox access"), std::string::npos);
+    EXPECT_EQ(ask("Translate 'What can you do?'").find("inbox access"), std::string::npos);
+    EXPECT_EQ(ask("Translate this:\nWhat can you do?").find("inbox access"), std::string::npos);
+    EXPECT_EQ(agent.systemPrompt().find("Do not offer inbox access"), std::string::npos);
+}
+
 // hub/agents/gaia/python/tests/test_skill_suggestions.py checks Python against the same file.
 TEST(GaiaVoiceTest, AdviceRequestsMatchTheSharedCases) {
     std::ifstream in(std::string(GAIA_TEST_FIXTURES_DIR) + "/advice_requests.json");

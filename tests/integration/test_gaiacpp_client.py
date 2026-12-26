@@ -3196,6 +3196,68 @@ def service_python(tmp_path):
     return str(python)
 
 
+@pytest.mark.parametrize(
+    "connected, flags, mail, prices",
+    [
+        (False, [], False, True),
+        (True, [], True, True),
+        (True, ["--no-skills"], True, False),
+        (True, ["--no-memory"], True, False),
+        (True, ["--no-web"], False, False),
+        (True, ["--disallowed-tools", "list_inbox"], False, True),
+    ],
+)
+def test_native_capability_summary_uses_this_chats_access(
+    pc, service_python, connected, flags, mail, prices
+):
+    work, common = pc
+    env = dict(os.environ, **common["env"], GAIA_MAIL_PYTHON=service_python)
+    env.pop("GAIA_EVAL_MAILBOX", None)
+    if connected:
+        fixture = work / "example.mbox"
+        fixture.touch()
+        env["GAIA_EVAL_MAILBOX"] = str(fixture)
+    skill = Path(env["GAIA_HOME"]) / "skills" / "price-watch"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: price-watch\ndescription: Track prices.\n---\n\nWatch a price.",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [
+            common["binary"],
+            "--model",
+            MODEL,
+            "--base-url",
+            env["LEMONADE_BASE_URL"],
+            "--show-prompts",
+            *flags,
+            "-p",
+            "Hi, what can you do?",
+        ],
+        env=env,
+        cwd=work,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
+    messages = next(
+        json.loads(line.split("] ", 1)[1])
+        for line in result.stderr.splitlines()
+        if line.startswith("[LLM messages] ")
+    )
+    note = messages[-1]["content"]
+    assert ("Include reading the connected inbox" in note) == mail
+    assert ("Do not offer inbox access" in note) != mail
+    assert ("Price tracking is available" in note) == prices
+    assert ("Do not offer price tracking" in note) != prices
+    assert "user@example.com" not in note
+    if not connected:
+        assert "gaia connectors connect google --grant-agent installed:gaia" in note
+
+
 @pytest.mark.parametrize("full_access", [False, True])
 def test_native_mail_reads_an_enabled_mailbox_without_a_second_prompt(
     pc, tmp_path, service_python, full_access
