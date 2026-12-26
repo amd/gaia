@@ -6063,20 +6063,38 @@ class TestBackgroundExtraction:
         assert self._stored_contents(bg_host) == []
         never.set()
 
-    def test_a_hung_extraction_does_not_delay_the_next_turn(self, bg_host, monkeypatch):
-        """Turn two is as fast as turn one even while turn one's call hangs."""
-        monkeypatch.setattr("gaia.agents.base.memory.EXTRACTION_TIMEOUT_S", 0.5)
-        never = threading.Event()
-        bg_host.chat = self._blocking_chat(never)
+    def test_a_hung_extraction_does_not_delay_the_next_turn(self, bg_host):
+        """Turn two returns while turn one's extraction is still blocked."""
+        release = threading.Event()
+        extracting = threading.Event()
+        chat = self._blocking_chat(release)
+        blocked_send = chat.send_messages.side_effect
+
+        def _send(*args, **kwargs):
+            extracting.set()
+            return blocked_send(*args, **kwargs)
+
+        chat.send_messages.side_effect = _send
+        bg_host.chat = chat
         user, assistant = self._turn()
+        returned = threading.Event()
 
-        bg_host._after_process_query(user, assistant)
-        start = time.monotonic()
-        bg_host._after_process_query(user, assistant)
-        elapsed = time.monotonic() - start
+        def second_turn() -> None:
+            bg_host._after_process_query(user, assistant)
+            returned.set()
 
-        assert elapsed < 1.0, f"second turn waited {elapsed:.2f}s"
-        never.set()
+        try:
+            bg_host._after_process_query(user, assistant)
+            assert extracting.wait(timeout=10), "extraction never started"
+            threading.Thread(target=second_turn, daemon=True).start()
+            assert returned.wait(timeout=10), "second turn waited for the extraction"
+            # The first call still holds the worker, so the second is only queued.
+            assert chat.send_messages.call_count == 1
+            assert bg_host.pending_memory_extractions() == 2
+        finally:
+            release.set()
+
+        assert bg_host.wait_for_memory_extraction(timeout=10) is True
 
     def test_back_to_back_turns_do_not_pile_up_threads(self, bg_host):
         """Ten fast turns run on one extraction thread, not ten."""
