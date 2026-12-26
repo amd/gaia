@@ -1381,9 +1381,12 @@ constexpr SectionEntry kSections[] = {
          "This is on by default. Turn it off under Settings \342\200\272 Memory (**Summarize long\n"
          "chats**). It runs in every mode, Light included, except in a context window too\n"
          "small for it, since GAIA's own instructions take part of the window: under about\n"
-         "20K tokens. There the\n"
-         "oldest turns drop as before.\n"
-         "A smaller context window, including one you set, makes it fold sooner.",
+         "20K tokens. A smaller context window makes GAIA summarize sooner or leave\n"
+         "the oldest turns out of the request.\n"
+         "\n"
+         "Even with summaries on, the model server may say a new question and the chat\n"
+         "history are too long together. GAIA tries again with fewer older turns and\n"
+         "tells you when it does. Your question stays intact and the full chat stays saved.",
      "",
      "settings.memory"},
     {"agent_ui",
