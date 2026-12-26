@@ -563,9 +563,25 @@ class PlaywrightDriver:
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
                 if not step.did or (typed and not step.whole):
                     raise
-                # The input or change handler can run before Playwright times
-                # out. An open tab does not mean the page received nothing.
+                # Playwright checks the target and the available options before
+                # dispatch. A missing option can appear only in its call log.
                 detail = _first_line(e)
+                if not typed:
+                    if tag == "select" and "did not find some options" in str(e):
+                        step.not_sent()
+                        raise InteractionFailed(
+                            ref,
+                            "select an option in",
+                            "Playwright did not find some options.",
+                        ) from e
+                    if tag != "select" and (
+                        "Element is not an <input>" in detail
+                        or "cannot be filled" in detail
+                    ):
+                        step.not_sent()
+                        raise InteractionFailed(ref, "type into", detail) from e
+                # Without a definite refusal, a change handler might have run
+                # before the page stopped responding.
                 if not typed and tag != "select" and press_enter:
                     detail = f"Enter was not pressed. {detail}"
                 raise StepUnanswered(detail) from e

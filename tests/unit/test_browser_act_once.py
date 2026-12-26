@@ -201,6 +201,33 @@ def test_a_blocked_click_was_not_dispatched(mock_driver):
         mock_driver.click("g1e1")
 
 
+@pytest.mark.parametrize(
+    "tag,method,detail",
+    [
+        (
+            "button",
+            "fill",
+            "Element is not an <input>, <textarea> or [contenteditable] element",
+        ),
+        ("input", "fill", 'Input of type "button" cannot be filled'),
+        (
+            "select",
+            "select_option",
+            "Timeout 30000ms exceeded.\n  - did not find some options",
+        ),
+    ],
+)
+def test_a_refused_edit_has_not_been_sent(mock_driver, tag, method, detail):
+    target = mock_driver._locator_for.return_value.first
+    target.evaluate.return_value = tag
+    getattr(target, method).side_effect = TimeoutError(detail)
+    with pytest.raises(InteractionFailed) as error:
+        mock_driver.type_text("g1e1", "Ada", press_enter=True)
+    reason = "did not find some options" if tag == "select" else detail
+    assert reason in str(error.value)
+    mock_driver._page.keyboard.press.assert_not_called()
+
+
 @pytest.mark.parametrize("tag,method", [("input", "fill"), ("select", "select_option")])
 def test_edit_timeout_can_follow_a_change_event(mock_driver, tag, method):
     target = mock_driver._locator_for.return_value.first
