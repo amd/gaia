@@ -43,11 +43,14 @@ function writeSite(folder) {
 <h1>S\u00f8lar</h1><canvas id="c"></canvas><p id="out"></p><script>addEventListener("load", async () => {
   const get = (url) => fetch(url).then((r) => (r.ok ? r.text() : String(r.status)), () => "blocked");
   const work = await new Promise((done) => { const w = new Worker("js/worker.js"); w.onmessage = (e) => done(e.data); w.onerror = () => done("failed"); });
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  await new Promise((done) => { frame.onload = done; frame.src = "missing.html"; });
+  const framed = await frame.contentWindow.fetch("SITE", { mode: "no-cors" }).then(() => "loaded", () => "blocked");
   const g = c.getContext("webgl"); const px = new Uint8Array(4);
   if (g) { g.clearColor(1, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px); }
   out.textContent = JSON.stringify({ lib, planets, work, red: px[0], css: getComputedStyle(document.querySelector("h1")).color,
     h1: document.querySelector("h1").textContent, data: await get("data.json"), env: await get(".env"), pem: await get("server.pem"),
-    beyond: await get("../../beyond.txt"), climb: await get("..%2f..%2fbeyond.txt"), site: await get("SITE") });
+    beyond: await get("../../beyond.txt"), climb: await get("..%2f..%2fbeyond.txt"), site: await get("SITE"), framed });
 });</script>`,
   };
   for (const [name, text] of Object.entries(files)) {
@@ -186,7 +189,7 @@ app.whenReady().then(async () => {
     return host.tabs.get(host.activeTabId).view.webContents.executeJavaScript(code);
   };
   const file = writeSite(process.env.FOLDER);
-  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("SITE", `http://127.0.0.1:${sitePort}/`));
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replaceAll("SITE", `http://127.0.0.1:${sitePort}/`));
   const local = await turn(["browser_open", { url: file }]);
   let loaded = "";
   for (let i = 0; !loaded && i < 100; i += 1) {

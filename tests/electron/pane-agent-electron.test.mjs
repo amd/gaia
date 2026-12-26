@@ -48,7 +48,7 @@ test("a page GAIA built opens from its file, with no question and no server", ()
   assert.deepEqual(got.local.asked, []);
   assert.deepEqual(got.local.page, {
     lib: 1, planets: 8, work: 5, red: 255, css: "rgb(1, 2, 3)", h1: "S\u00f8lar", data: '{"moons":1}',
-    env: "404", pem: "404", beyond: "404", climb: "404", site: "blocked",
+    env: "404", pem: "404", beyond: "404", climb: "404", site: "blocked", framed: "blocked",
     title: "second", askedAgain: [], appWindow: "none",
   }, got.local.said.join());
 });

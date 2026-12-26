@@ -79,9 +79,10 @@ class PageFiles {
 
   /** @param {Request} request */
   async answer(request) {
-    const refuse = (status) => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
     const url = new URL(request.url);
     const folder = this.folders.get(url.host);
+    // An empty answer can be framed by the page, so it follows the page's rules too.
+    const refuse = (status) => new Response(null, { status, headers: folder ? headersFor(folder) : { "Cache-Control": "no-store" } });
     if (!folder) return refuse(404);
     if (request.method !== "GET" && request.method !== "HEAD") return refuse(405);
     let parts;
