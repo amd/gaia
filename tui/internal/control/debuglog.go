@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 // The control plane runs for the whole session, alongside a Bubble Tea program
@@ -44,12 +46,12 @@ func LogDir() (string, error) {
 	if override := os.Getenv(EnvHome); override != "" {
 		return override, nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("cannot locate the home directory for %s: %w (set %s to choose one explicitly)",
-			filepath.Join("~", ".gaia", "logs"), err, EnvHome)
+	home := gaiahome.Dir()
+	if home == "" {
+		return "", fmt.Errorf("cannot locate the home directory for %s (set GAIA_HOME or %s to choose one explicitly)",
+			filepath.Join("~", ".gaia", "logs"), EnvHome)
 	}
-	return filepath.Join(home, ".gaia", "logs"), nil
+	return filepath.Join(home, "logs"), nil
 }
 
 // LogPath is the full path of the session log.

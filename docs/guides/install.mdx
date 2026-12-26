@@ -473,7 +473,7 @@ gaia uninstall --purge --purge-hf-cache     # Also remove ~/.cache/huggingface/
 | Daemon state (token, custody database, logs) | `~/.gaia/host/` (`$GAIA_HOME/host/` when `GAIA_HOME` is set) |
 | Models (managed by Lemonade) | The Hugging Face cache (`~/.cache/huggingface/hub/`, or under `HF_HOME`), or the folder chosen under **Use models already on this PC** |
 
-Setting `GAIA_HOME` moves everything GAIA stores as you use it: chats, documents, memory, saved website sign-ins, schedules, skills, installed agents and the MCP server list. The programs in `bin/`, `core/` and `app-core/`, the desktop app's and terminal UI's logs, the terminal UI's own chats, pasted images and traces, and the sign-ins of your connected accounts don't move. Memory settings, schedules and website sign-ins that an older version left in `~/.gaia` are still read until the new folder has its own. It must not be your home directory or one of its parents.
+Setting `GAIA_HOME` moves everything GAIA stores as you use it: chats, documents, memory, saved website sign-ins, schedules, skills, installed agents and the MCP server list. The programs in `bin/`, `core/` and `app-core/`, the desktop app's logs, the terminal UI's own chats and pasted images, and the sign-ins of your connected accounts don't move. Memory settings, schedules and website sign-ins that an older version left in `~/.gaia` are still read until the new folder has its own. It must not be your home directory or one of its parents.
 
 ## Privacy
 

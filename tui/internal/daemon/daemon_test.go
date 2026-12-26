@@ -1276,6 +1276,8 @@ func TestGaiaDaemonStartInstalledButUnresolvable(t *testing.T) {
 		home := t.TempDir()
 		t.Setenv("HOME", home)
 		t.Setenv("USERPROFILE", home)
+		t.Setenv("GAIA_HOME", "")
+		t.Setenv("GAIA_CONFIG_DIR", "")
 
 		gaiaDir := filepath.Join(home, ".gaia")
 		if err := os.MkdirAll(gaiaDir, 0o755); err != nil {
@@ -1372,5 +1374,18 @@ func TestRequiredAPIVersionMatchesTheFloorItChecks(t *testing.T) {
 	}
 	if err := (&Instance{APIVersion: RequiredAPIVersion()}).CheckAgentsFloor(); err != nil {
 		t.Errorf("the version the message tells users to install must pass: %v", err)
+	}
+}
+
+func TestLeftoverConfigIsLookedForInTheGaiaHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("VIRTUAL_ENV", "")
+	t.Setenv("GAIA_HOME", home)
+	config := filepath.Join(home, "config.json")
+	if err := os.WriteFile(config, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ev := findInstalledButUnresolvable(); !strings.Contains(ev.description, config) {
+		t.Errorf("evidence = %q, want it to name %s", ev.description, config)
 	}
 }
