@@ -6140,7 +6140,9 @@ static std::vector<std::string> outputNames(const std::string& request, bool for
         R"(\b(?:create|make|generate|produce|write)\s+(?:(?:a|an|the)\s+)?(?:(?:new|short|small|simple)\s+)?)"
         R"((?:(?:file|script|program|document|spreadsheet|csv|report)\s+(?:called|named)?\s*)?)" + name,
         std::regex::icase);
-    const std::string text = withoutDescribedSteps(plainPunctuation(request, "-"));
+    // A narrow closing save must not hide ordinary delivery checks on a longer brief.
+    const std::string plain = plainPunctuation(request, "-");
+    const std::string text = forCreation ? withoutDescribedSteps(plain) : plain;
     static const std::regex directive(
         R"(^\s*(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?(?![\s\S]))",
         std::regex::icase);
