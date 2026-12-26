@@ -4367,6 +4367,10 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             const std::string ask = lastUserText(bodies[2]);
             EXPECT_NE(ask.find("[Check before finishing]"), std::string::npos) << ask;
             EXPECT_NE(ask.find("whole existing test suite"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("If an optional broad run times out, do not repeat it"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("if the answer format permits"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("say the full suite did not finish"), std::string::npos) << ask;
+            EXPECT_EQ(ask.find("run the whole suite once more"), std::string::npos) << ask;
             EXPECT_NE(ask.find("output file the task names exists"), std::string::npos) << ask;
             // DeepSWE pest: the model tested the two packages it changed and broke a third.
             EXPECT_NE(ask.find("every package of a workspace"), std::string::npos) << ask;
@@ -4926,6 +4930,23 @@ TEST(AgentHeadlessChecks, BlankOptionalTimeoutsCannotOutliveTheTurn) {
             EXPECT_NE(record.name, "call_tool");
             EXPECT_EQ(record.args, agent.argsOf.at(record.name));
         }
+    }
+}
+
+TEST(AgentHeadlessChecks, NonpositiveShellTimeoutsUseTheDefaultWithinTheTurn) {
+    for (int timeout : {0, -1}) {
+        bench::MockLlmServer mock;
+        const json args = {{"command", "x"}, {"timeout_ms", timeout}};
+        mock.pushResponse(call("c1", "bash_execute", args.dump()));
+        mock.pushResponse(answerReply("Ran."));
+        auto cfg = cfgFor(mock);
+        cfg.timeLimitSec = 100;
+        TimedAgent agent(cfg);
+        agent.initForTest();
+        agent.processQuery("Run it.");
+        const auto effective = agent.argsOf.at("bash_execute").at("timeout_ms").get<int>();
+        EXPECT_GT(effective, 0);
+        EXPECT_LE(effective, 70000);
     }
 }
 

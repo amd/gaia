@@ -84,14 +84,14 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "commands run as a cmd.exe script, so write a for-loop variable as %%i "
         "rather than %i. Very long output keeps its start and its end, with a "
         "line between them saying how much was left out. A command gets " +
-        std::to_string(DEFAULT_TIMEOUT_MS / 1000) +
-        " seconds unless timeout_ms asks for more, as a long build or test run needs. "
+        std::to_string(detail::kShellTimeoutMs / 1000) +
+        " seconds unless timeout_ms asks for more, for example for a long build. "
         "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
-         "Timeout in milliseconds (default: " + std::to_string(DEFAULT_TIMEOUT_MS) + ")"},
+         "Timeout in milliseconds (default: " + std::to_string(detail::kShellTimeoutMs) + ")"},
         {"description", ToolParamType::STRING, /*required=*/false,
          "What this is for, in 3-8 plain words in the user's language "
          "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
@@ -115,6 +115,8 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
 }
 
 namespace {
+constexpr char kRetryLonger[] = " If it needs longer, run it again with a larger timeout_ms.";
+
 std::string durationText(int ms) {
     if (ms % 60000 == 0) return std::to_string(ms / 60000) + (ms == 60000 ? " minute" : " minutes");
     if (ms % 1000 == 0) return std::to_string(ms / 1000) + " s";
@@ -364,15 +366,26 @@ private:
 
 }  // namespace
 
+void BashTools::noteUnfinishedSuite(json& result) {
+    std::string note = result.value("note", "");
+    const auto retry = note.find(kRetryLonger);
+    if (retry != std::string::npos) note.erase(retry, sizeof(kRetryLonger) - 1);
+    if (!note.empty()) note += " ";
+    if (result.value("pytest_failures_observed", false)) note += "Check the failures shown before the timeout. ";
+    result["note"] = note + "Do not retry the broad test run. Use the focused tests that already passed, "
+                            "run any missing tests for the change, and say the full suite did not finish "
+                            "if the requested answer format permits.";
+}
+
 json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string command = args.value("command", "");
     if (command.empty()) {
         return {{"error", "command parameter is required"}};
     }
 
-    int timeoutMs = args.value("timeout_ms", DEFAULT_TIMEOUT_MS);
+    int timeoutMs = args.value("timeout_ms", detail::kShellTimeoutMs);
     if (timeoutMs <= 0) {
-        timeoutMs = DEFAULT_TIMEOUT_MS;
+        timeoutMs = detail::kShellTimeoutMs;
     }
 
     std::optional<ShellChanges> changes;
@@ -407,7 +420,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
                 note += " The last test shown by pytest without a result was `" + *item +
                         "`. This alone does not prove the cause.";
             } else {
-                note += " If it needs longer, run it again with a larger timeout_ms.";
+                note += kRetryLonger;
             }
         }
     }
