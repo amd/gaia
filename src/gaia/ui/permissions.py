@@ -3,10 +3,9 @@
 
 """Per-chat permission state for the Agent UI: the permission mode and grants.
 
-A fresh ``SSEOutputHandler`` is built for every turn, so whatever the user
-decided about permissions has to live somewhere that outlives a turn. This is
-the Agent UI's counterpart of ``PermissionState`` in the flagship's stdio host
-(``hub/agents/gaia/python/gaiapy/stdio.py``), with the same semantics:
+Each turn gets a fresh ``SSEOutputHandler``. The UI keeps permission decisions
+here across turns. The native GAIA agent owns its session grants and reports
+them to the UI through the sidecar relay.
 
 - **ask**: every confirmation-gated tool call asks. A chat created in this
   backend run starts on it when ``ask_mode`` is set in ``~/.gaia/config.json``;
@@ -89,6 +88,7 @@ class SessionPermissions:
         self._lock = threading.Lock()
         self._mode = mode
         self._workspace_roots: Tuple[str, ...] = ()
+        self._workspace_commands_ask: Optional[str] = None
         self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
@@ -115,6 +115,15 @@ class SessionPermissions:
     def workspace_roots(self) -> Tuple[str, ...]:
         with self._lock:
             return self._workspace_roots
+
+    def set_workspace_commands_ask(self, reason: Optional[str]) -> None:
+        with self._lock:
+            self._workspace_commands_ask = reason
+
+    @property
+    def workspace_commands_ask(self) -> Optional[str]:
+        with self._lock:
+            return self._workspace_commands_ask
 
     def set_workspace_roots(self, folders: Iterable[str]) -> None:
         """The chat's folders: what workspace access covers, from the next step."""

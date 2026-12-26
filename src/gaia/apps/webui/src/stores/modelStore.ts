@@ -42,8 +42,6 @@ interface ModelState {
     queueError: string | null;
     /** Friendly names the backend gave, by model id. */
     names: Record<string, string>;
-    /** Last observed answer or provider 404, keyed by the exact model id including its provider. */
-    providerReplies: ReadonlyMap<string, { id: number; missing: boolean }>;
     pickLoad: PickLoad | null;
     refresh: () => Promise<void>;
     retryNow: () => void;
@@ -179,7 +177,6 @@ export const useModelStore = create<ModelState>((set, get) => ({
     queued: null,
     queueError: null,
     names: {},
-    providerReplies: new Map(),
     pickLoad: null,
     refresh: async () => {
         if (!namesRequested) {
@@ -322,20 +319,6 @@ useChatStore.subscribe((state, prev) => {
     if (prev.isStreaming && !state.isStreaming && useModelStore.getState().queued) {
         void useModelStore.getState().applyQueued();
     }
-    if (state.messages === prev.messages) return;
-    // Opening an older chat must not undo a newer answer from the same model.
-    const known = useModelStore.getState().providerReplies;
-    let next: Map<string, { id: number; missing: boolean }> | undefined;
-    for (const msg of state.messages) {
-        const model = msg.stats?.route?.model || msg.stats?.model;
-        if (!model || msg.role !== 'assistant' || msg.stopState || msg.automation || msg.notSaved) continue;
-        const missing = msg.failed === true && msg.failure === 'provider_model_missing';
-        if (!missing && (msg.failed || msg.noAnswer || !msg.content || msg.turnSummary?.model?.remote === false)) continue;
-        if (msg.id <= ((next ?? known).get(model)?.id ?? 0)) continue;
-        next ??= new Map(known);
-        next.set(model, { id: msg.id, missing });
-    }
-    if (next) useModelStore.setState({ providerReplies: next });
 });
 
 /** Re-render when friendly names arrive; pair with displayModelName in render. */

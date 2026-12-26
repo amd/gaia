@@ -13,7 +13,7 @@ Type a question and send it. GAIA works through it while you watch, and you can 
 
 ## The message box
 
-Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you always see what GAIA may do, which model answers and where, GAIA's size, and how full the chat is.
+Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you can see what GAIA may do, which model answers and where it runs. After the first answer, **Context** shows how full the chat is.
 
 <AccordionGroup>
 
@@ -31,16 +31,12 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   answering, **Answer** when it asked you something, or **Stop** when the box is
   empty. While you type during a reply, **Stop** stays beside **Queue**.
 - **Under the box**, from the start: the permission mode, where chat runs and on
-  which model (**Local** or **Cloud**), **Customize** for the run modes, GAIA's
-  size, and, once the chat has answered, **Context**: how full the model's
+  which model (**Local** or **Cloud**), **Customize** for the run modes,
+  and, once the chat has answered, **Context**: how full the model's
   view of the chat is. A priced cloud model adds what the chat has cost beside it. A
   narrow window puts them on two lines. A new chat also says there whether it will
   be remembered (**Remember across chats: on**); click it to choose **Private
   chat**, or, when memory is off, to open the setting.
-- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)
-  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:
-  Balanced**. Click it to switch agents, or for the way to **Settings › Abilities ›
-  Features** and **Settings › Models › Agent**.
 - **Research:** in the **+** menu. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
@@ -80,6 +76,9 @@ One quiet line with GAIA's eyes says what it is doing now, opens to a card of it
   to download a model never hides behind the line. If a local model spends a
   whole reply thinking without answering, the line reads "Trying again without
   extended reasoning" while GAIA asks it once more with thinking off.
+- **Reading the prompt on the NPU** appears while a new chat on the NPU
+  waits for the model's first words. Reading the instructions for a new chat
+  can take longer than answering a follow-up.
 - **On a longer job** GAIA first lists the stages it will go through, two to
   five short lines in its own words ("Get the price", "Check market signals",
   "Weigh the evidence"), and ticks each one off as it finishes. The list stays
@@ -345,8 +344,7 @@ chat:
 - **A button for a page**: Memory, the Document library or Scheduled.
 
 The [terminal app](/guides/tui) answers the same questions from its own guide
-and names where to go; it shows no controls. The Fast and light agent
-(`gaiacpp`) doesn't look the guide up yet.
+and names where to go. It shows no controls.
 
 </Accordion>
 
@@ -514,7 +512,7 @@ of view, and the chat says why.
 This is on by default. Turn it off under Settings › Memory (**Summarize long
 chats**). It runs in every mode, Light included, except in a context window too
 small for it, since GAIA's own instructions take part of the window: under about
-20K tokens with the Fast and light agent, or about 28K with Full-featured. There the
+20K tokens. There the
 oldest turns drop as before.
 A smaller context window, including one you set, makes it fold sooner.
 
@@ -547,7 +545,7 @@ and how much the new size holds:
   hides from the model. **Turn on chat summaries** appears when the setting is
   the reason; **Switch anyway** changes the size with that loss; the turns stay
   saved in the chat either way.
-- The Fast and light agent summarizes older turns itself when the next message
+- GAIA summarizes older turns itself when the next message
   needs the room, so the panel says so and **Switch anyway** changes the size
   without hiding any.
 
@@ -576,7 +574,7 @@ parallel requests, its share). It moves after every model call of a long turn,
 in the meter and in **Context & performance** alike, not only when the turn
 starts or ends. The parts are then estimates fitted to that
 total, and **Formatting and other** is what Lemonade counted beyond them, such as
-the chat template. With an online model on Fast and light, the provider's own
+the chat template. With an online model, the provider's own
 count is shown the same way, against the window the provider sets or your
 context limit if that is smaller. Any other server keeps the estimate. As the window
 fills, a one-line note above the message box says the oldest turns will soon

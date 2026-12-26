@@ -4904,7 +4904,7 @@ def streams_ok(model_id: Optional[str]) -> bool:
     return model_id not in _CLOUD_NON_STREAMING
 
 
-def _remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
+def remember_cloud_availability(model_id: Optional[str], ok: bool) -> None:
     """Record a cloud model's 404 in ``gateway.json``, or clear it on success.
 
     A bookkeeping failure must not replace the call's own outcome, so it is
@@ -8373,11 +8373,11 @@ class LemonadeClient:
                 except (CloudKeyError, GatewayError, requests.RequestException) as e:
                     if isinstance(e, CloudDisabledError):
                         raise
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from e
                 if not found:
                     # The 404 was Lemonade's own; it says nothing about the model.
-                    _remember_cloud_availability(model, ok=True)
+                    remember_cloud_availability(model, ok=True)
                     raise CloudProviderUnreachableError(provider, model) from error
                 self.log.warning(
                     f"GAIA's Lemonade Server had found no {provider} models; it "
@@ -8627,7 +8627,7 @@ class LemonadeClient:
                     f"Approximate response length: {token_count} characters"
                 )
             if self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
             return result
 
@@ -9105,7 +9105,7 @@ class LemonadeClient:
                 f"Completed streaming chat completion. Generated {tokens_generated} tokens."
             )
             if tokens_generated and self.cloud_model_provider(model):
-                _remember_cloud_availability(model, ok=True)
+                remember_cloud_availability(model, ok=True)
 
         except ModelOutputCorruptedError:
             raise
@@ -10247,7 +10247,7 @@ class LemonadeClient:
                 "another level, or to off, in ~/.gaia/config.json."
             )
         if isinstance(error, CloudModelUnavailableError):
-            _remember_cloud_availability(model, ok=False)
+            remember_cloud_availability(model, ok=False)
         error.http_status = status
         return error
 

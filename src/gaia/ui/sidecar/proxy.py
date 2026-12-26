@@ -144,7 +144,17 @@ class SidecarProxy:
 
     def capabilities(self) -> dict:
         """What the agent can do beyond its contract version (``GET /v1/<agent>/version``)."""
-        found = self._get(f"{self.prefix}/version").get("capabilities")
+        import requests
+
+        try:
+            version = self._get(f"{self.prefix}/version")
+        except (requests.exceptions.RequestException, ValueError) as exc:
+            raise SidecarError(
+                f"could not read {self.agent_id} sidecar capabilities: {exc}"
+            ) from exc
+        if not isinstance(version, dict):
+            raise SidecarError(f"invalid {self.agent_id} sidecar version response")
+        found = version.get("capabilities")
         return found if isinstance(found, dict) else {}
 
     def init(self) -> tuple:
@@ -333,7 +343,7 @@ class SidecarProxy:
 
     def set_workspace(self, session_id: str, folders: List[str]) -> dict:
         """Turn the sidecar session's workspace access on over *folders*, or off
-        with none (contract >= 2.35).
+        with none (workspace_folders capability or contract >= 2.35).
 
         Raises on any failure, including the 404 for a session the sidecar has
         not created yet.

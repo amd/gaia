@@ -125,6 +125,9 @@ def _exit_code(workflow: str, results: dict[str, str]) -> int:
             },
             True,
         ),
+        # Compilation no longer depends on the availability of lab hardware.
+        ("build_cpp.yml", {"integration-build": "failure"}, False),
+        ("build_cpp.yml", {"integration-build": "cancelled"}, False),
         # The STX integration lane stays warn-only, as before.
         ("build_cpp.yml", {"integration-test": "failure"}, True),
     ],

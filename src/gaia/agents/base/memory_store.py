@@ -30,6 +30,7 @@ import os
 import re
 import sqlite3
 import threading
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -666,6 +667,7 @@ _PLAIN_STEMS = (
 _COMMON_CAPS = frozenset("AM PM OK TV ID IT US UK EU".split())
 
 _TERM_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?")
+_CLOCK_SUFFIX_RE = re.compile(r"(?<=\d)\s*([ap])\.?\s*m\b", re.IGNORECASE)
 _FIGURE_RE = re.compile(r"(?<![\w.,])\d{1,3}(?:[.,]\d{3})+(?![\w,])|(?<!\w)\d+(?!\w)")
 
 
@@ -729,7 +731,8 @@ def _fact_terms(text: str) -> _Terms:
         if len(digits) > 4 or (len(digits) == 4 and not 1900 <= int(digits) <= 2100):
             figures.add(digits)
     order, key, people = [], set(), set()
-    for raw in _TERM_RE.findall(plain):
+    # A clock suffix belongs to the number even when written separately.
+    for raw in _TERM_RE.findall(_CLOCK_SUFFIX_RE.sub(r"\1m", plain)):
         word = re.sub(r"['’]s$", "", raw.lower())
         if word[0].isdigit():
             order.append(word)
@@ -843,12 +846,29 @@ CONFIDENCE_BUMP_PER_RECALL: float = 0.02
 LOW_CONFIDENCE_PRUNE_THRESHOLD: float = 0.1
 
 
-_SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[a-z0-9]+", re.IGNORECASE)
+_SAME_WORDS_RE = re.compile(_MEMORY_SYMBOL_RE.pattern + r"|[^\W_]+", re.IGNORECASE)
+_DEDUP_TOKEN_RE = re.compile(
+    r"(?:(?<![a-z0-9_])[+-])?\d[\d.,:/-]*\d(?:[ap]m\b)?|"
+    + _MEMORY_SYMBOL_RE.pattern
+    + r"|\w+"
+)
+
+
+def _identity_words(pattern: re.Pattern[str], text: str) -> list[str]:
+    """Keep combining marks, including vowel signs that distinguish names."""
+    if text.isascii():
+        return pattern.findall(text)
+    text = unicodedata.normalize("NFC", text).replace("−", "-")
+    # Python's \w excludes marks. Match word boundaries on a same-length mask.
+    mask = "".join(
+        "x" if unicodedata.category(ch).startswith("M") else ch for ch in text
+    )
+    return [text[m.start() : m.end()] for m in pattern.finditer(mask)]
 
 
 def _same_words(text: str) -> str:
     """*text*'s words in order, ignoring case and punctuation but not signs."""
-    return " ".join(_SAME_WORDS_RE.findall(text.lower()))
+    return " ".join(_identity_words(_SAME_WORDS_RE, text.lower()))
 
 
 def _word_overlap(text1: str, text2: str) -> float:
@@ -891,7 +911,9 @@ def _dedup_tokens(text: str) -> List[str]:
 
     A number keeps its inner punctuation, so "10" is not a prefix of "10:30".
     """
-    words = re.findall(r"\d[\d.,:/-]*\d|\w+", text.lower())
+    # Keep "8 am" together before dropping the verb in "I am".
+    text = _CLOCK_SUFFIX_RE.sub(r"\1m", text.lower())
+    words = _identity_words(_DEDUP_TOKEN_RE, text)
     return [w for w in words if w not in _DEDUP_FILLER_WORDS]
 
 
@@ -952,12 +974,24 @@ class _Relation(NamedTuple):
 _UNRELATED = _Relation("", None, False, False)
 
 
+def _copy_qualifiers(text: str) -> list[str]:
+    """Names, signs and suffixes the ASCII stems can miss in a sensitive fact."""
+    return [
+        word
+        for word in _plain_fact_words(text)
+        if not word.isascii()
+        or word.startswith(("-", "+"))
+        or word.endswith(("+", "#"))
+    ]
+
+
 def _apart(a: str, b: str) -> bool:
     """Whether two texts with shared words are still two facts: one denies
     what the other says, or they are about different people."""
     shared = fact_key(a) & fact_key(b)
     return (
-        _negates(a, shared) != _negates(b, shared)
+        _copy_qualifiers(a) != _copy_qualifiers(b)
+        or _negates(a, shared) != _negates(b, shared)
         or _fact_terms(a).people != _fact_terms(b).people
     )
 
@@ -2359,7 +2393,7 @@ class MemoryStore:
                 )
                 words = _same_words(content)
                 for existing_id, existing_content in cursor.fetchall():
-                    if _same_words(existing_content) == words:
+                    if words and _same_words(existing_content) == words:
                         logger.debug(
                             "[MemoryStore] dedup match across categories: id=%s",
                             existing_id,

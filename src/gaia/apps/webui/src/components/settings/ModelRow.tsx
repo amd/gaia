@@ -38,7 +38,7 @@ export function ModelRow({ model: m, label, current, remote, busy, onUse, onDown
             <div className="model-row-text">
                 <bdi className="model-row-name" title={m.id}>{label}</bdi>
                 <div className="model-chips">
-                    {remote && <ProviderModelWarning model={m.id} />}
+                    {remote && <ProviderModelWarning model={m} />}
                     {m.placement?.device && <span className="model-badge is-device">{m.placement.device.toUpperCase()}</span>}
                     {m.rank && <span className="model-badge is-rank"><bdi dir="ltr">#{m.rank}</bdi> {m.note && (RANK_NOTES[m.note] ? t(RANK_NOTES[m.note]) : <bdi>{m.note}</bdi>)}</span>}
                     {m.state === 'loaded' && <span className="model-badge is-loaded">{t('settings.model.loaded')}</span>}

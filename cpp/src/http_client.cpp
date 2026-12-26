@@ -163,6 +163,7 @@ template <typename ClientT>
 void applyTimeouts(ClientT& cli, int connectTimeoutSec, int readTimeoutSec) {
     cli.set_connection_timeout(connectTimeoutSec);
     cli.set_read_timeout(readTimeoutSec);
+    cli.set_max_timeout(0);  // a pooled client may still have the last request's
 }
 
 /// Case-insensitive key lookup in an HttpHeaders map.
@@ -705,23 +706,20 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
     }
 
     const auto deadline = started + std::chrono::seconds(limits.totalTimeoutSec);
+    // The check below runs only when bytes arrive; this ends a reply that goes quiet, just after it.
+    if (limits.totalTimeoutSec > 0) {
+        cli.set_max_timeout(static_cast<time_t>(limits.totalTimeoutSec) * 1000 + 50);
+    }
     std::string received;
     bool late = false;
     bool over = false;
-    httplib::Request req;
-    req.method  = "POST";
-    req.path    = t.path;
-    req.headers = hdrs;
-    req.set_header("Content-Type", contentType);
-    req.body             = body;
-    req.content_receiver = [&](const char* data, std::size_t n, uint64_t, uint64_t) {
+    httplib::Result result = cli.Post(t.path, hdrs, body, contentType, [&](const char* data, std::size_t n) {
         late = limits.totalTimeoutSec > 0 && std::chrono::steady_clock::now() >= deadline;
         over = !late && limits.maxBytes > 0 && n > limits.maxBytes - received.size();
         if (late || over) return false;
         received.append(data, n);
         return true;
-    };
-    httplib::Result result = cli.send(req);
+    });
     if (late) {
         throw HttpError("POST " + t.url + " failed: the reply was still arriving " +
                             std::to_string(limits.totalTimeoutSec) +
@@ -740,7 +738,8 @@ HttpResponse HttpClient::Impl::doPost(const std::string& path, const std::string
                         t.url);
     }
     if (result) result->body = std::move(received);
-    return finish("POST", t, result, connectSec, readSec, elapsedSec());
+    const int waitSec = limits.totalTimeoutSec > 0 ? std::min(readSec, limits.totalTimeoutSec) : readSec;
+    return finish("POST", t, result, connectSec, waitSec, elapsedSec());
 }
 
 HttpResponse HttpClient::Impl::doPostMultipart(const std::string& path,
@@ -879,6 +878,12 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
                                            std::function<HttpResponse(Impl&)> request) {
     const std::function<bool()> check = impl->config.cancelCheck;
     if (!check) return request(*impl);
+    // Preparing a large upload can take time. Never start its worker if
+    // cancellation was already requested while assembling the body.
+    if (check()) {
+        const auto url = impl->resolve(path).url;
+        throw HttpCancelledError(std::string(method) + " " + url + " was cancelled before sending.", url);
+    }
 
     auto state = std::make_shared<CancelState>();
     std::thread worker([impl, state, request] {
@@ -921,9 +926,8 @@ HttpResponse HttpClient::Impl::cancellable(const std::shared_ptr<Impl>& impl, co
         lock.unlock();
         if (back) worker.join();
         else worker.detach();
-        throw HttpError(std::string(method) + " " + impl->resolve(path).url +
-                            " was cancelled before the server answered.",
-                        impl->resolve(path).url);
+        const auto url = impl->resolve(path).url;
+        throw HttpCancelledError(std::string(method) + " " + url + " was cancelled before the server answered.", url);
     }
     lock.unlock();
     worker.join();
@@ -961,6 +965,15 @@ HttpResponse HttpClient::postMultipart(const std::string& path,
     return Impl::cancellable(impl_, "POST", path, [=](Impl& impl) {
         return impl.doPostMultipart(path, parts, headers, timeoutSec, connectTimeoutSec);
     });
+}
+
+HttpResponse HttpClient::postMultipartWithLimits(const std::string& path,
+                                                  const std::vector<HttpMultipartPart>& parts,
+                                                  const HttpReplyLimits& limits) {
+    httplib::UploadFormDataItems items;
+    for (const auto& part : parts) items.push_back({part.name, part.content, part.filename, part.contentType});
+    const httplib::MultipartFormDataWriter writer;
+    return postWithLimits(path, writer.serialize(items), limits, {{"Content-Type", writer.content_type()}});
 }
 
 HttpResponse HttpClient::postStreaming(const std::string& path, const std::string& body,

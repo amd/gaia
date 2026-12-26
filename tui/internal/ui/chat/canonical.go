@@ -186,6 +186,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		})
 
 	case event.CanonicalToolResultEvent:
+		if e.Tool == "request_user_input" {
+			// The native wait can expire before the turn ends or another tool asks for approval.
+			m.question = nil
+		}
 		m.phase = modelPhase{}
 		if e.Tool == planTool {
 			// Its call drew no row, so there is none to close; a refusal goes to the model.
@@ -252,7 +256,12 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			WithRerunQuestion(e.RerunQuestion).
 			WithFullSummary(e.FullSummary)
 		if m.canRespondToPermission() {
-			cm = cm.WithLiveChannel(e.ConfirmID, grantShown(e.AlwaysLabel, e.AlwaysScope))
+			var scope, changes string
+			if !e.NeedsPerson && strings.TrimSpace(e.AlwaysScope) != "" {
+				scope = grantShown(e.AlwaysLabel, e.AlwaysScope)
+				changes = e.ChangesScope
+			}
+			cm = cm.WithLiveChannel(e.ConfirmID, scope).WithChangesScope(changes)
 		}
 		cm.SetModeHint(m.permissionModeHint())
 		cm.SetWidth(m.cardWidth())
@@ -578,6 +587,8 @@ func (m ChatModel) respondToolPermission(msg components.ConfirmationDecidedMsg) 
 	case msg.TimedOut:
 		// Said as a timeout, so the agent does not tell the user they refused.
 		decision = client.PermissionTimeout
+	case msg.Always && msg.AlwaysChanges:
+		decision = client.PermissionAlwaysChanges
 	case msg.Always:
 		decision = client.PermissionAlways
 	case msg.Approved:
@@ -616,6 +627,8 @@ func confirmationOutcomeText(msg components.ConfirmationDecidedMsg) (text string
 	case msg.TimedOut:
 		return "not answered in " + components.HumanTimeout(msg.Timeout) +
 			" — skipped, and the agent was told it timed out", false
+	case msg.AlwaysChanges:
+		return "approved this session — '" + clean(msg.AlwaysScope) + "'", true
 	case msg.Always:
 		return "approved — '" + clean(msg.AlwaysScope) + "' won't ask again this session", true
 	case msg.Approved && (msg.Deliverable || msg.ConfirmURL != ""):

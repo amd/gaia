@@ -24,6 +24,13 @@ _GAIACPP_MISSING_MODEL = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolated_gateway(tmp_path, monkeypatch):
+    from gaia.llm import gateway
+
+    monkeypatch.setattr(gateway, "GATEWAY_STATE_FILE", tmp_path / "gateway.json")
+
+
 class _RecordingHandler:
     def __init__(self):
         self.events = []
@@ -255,6 +262,34 @@ def test_a_reply_cut_off_keeps_its_text_and_reports_the_technical_reason(
     assert "streaming failed: closed" in record
     assert "Once upon a time" not in record
     assert helpers._failed_turn_program("gaia", "reply_cut") is None
+
+
+def test_only_a_real_reply_clears_a_relayed_cloud_404(tmp_path, monkeypatch):
+    from gaia.llm import gateway
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    model = "fireworks.gpt-oss-120b"
+
+    def send(status=None, text="Sorry.", **extra):
+        event = {"type": "final", "answer": text, **extra}
+        if status:
+            event["failed"] = True
+            event["provider_error"] = {"status_code": status, "model": model}
+        relay._dispatch_one(_RecordingHandler(), event, GAIA_PROFILE, model_id="hybrid")
+        return gateway.GatewayState.load().unavailable(model)
+
+    assert send(404, cancelled=True) is None
+    assert send(failed=True, failure="provider_model_missing") is None
+    assert send(403) is None
+    assert send(429) is None
+    assert send(404)["status"] == 404
+    assert send(429)["status"] == 404
+    assert send(route={"model": "amd.other"})["status"] == 404
+    assert send(cancelled=True, route={"model": model})["status"] == 404
+    assert send(text="", route={"model": model})["status"] == 404
+    assert send(failed=True, route={"model": model})["status"] == 404
+    assert send(route={"model": model}, text="It works.") is None
 
 
 def test_relayed_successful_final_never_records_failure(monkeypatch):

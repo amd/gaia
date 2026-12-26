@@ -50,7 +50,7 @@ function model(id: string, over: Partial<ProviderModel> = {}): ProviderModel {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useModelStore.setState({ active: LOCAL_ACTIVE, error: null, restoreNotice: null, providerReplies: new Map() });
+    useModelStore.setState({ active: LOCAL_ACTIVE, error: null, restoreNotice: null });
     useChatStore.setState({ settingsSection: null, settingsProvider: null, sessions: [SESSION], currentSessionId: SESSION.id });
     mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, FIREWORKS, AMD_UNCONNECTED], active: LOCAL_ACTIVE, lemonade_error: null });
     mockedApi.listProviderModels.mockImplementation(async (id) => ({
@@ -64,7 +64,7 @@ beforeEach(() => {
     mockedApi.getRunModes.mockResolvedValue(runModesView('local'));
 });
 
-it('opens the actual model menu, marks only the refused id, and clears it on a newer successful answer', async () => {
+it.each([true, false])('uses current provider availability after opening an old failed chat (missing: %s)', async (missing) => {
     const modelId = 'fireworks.accounts/fireworks/models/kimi-k2';
     const failure: Message = {
         id: 10, role: 'assistant', session_id: SESSION.id, created_at: '', rag_sources: null,
@@ -72,6 +72,14 @@ it('opens the actual model menu, marks only the refused id, and clears it on a n
         content: "Fireworks AI doesn't offer accounts/fireworks/models/kimi-k2 any more.",
         stats: { model: modelId, input_tokens: 0, output_tokens: 0, time_to_first_token: 0 },
     };
+    // A different chat may have received a successful answer before the app restarted.
+    mockedApi.listProviderModels.mockImplementation(async (id) => ({
+        provider: id,
+        models: id === 'local' ? [model('Gemma-4-E4B-it-GGUF')] : [
+            model(modelId, { rank: 1, provider_missing: missing }),
+            model('fireworks.accounts/fireworks/models/kimi-other'),
+        ],
+    }));
     const { setMessages } = useChatStore.getState();
     setMessages([failure]);
     onTestFinished(() => setMessages([]));
@@ -79,16 +87,12 @@ it('opens the actual model menu, marks only the refused id, and clears it on a n
     fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }));
     const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
     fireEvent.change(await within(dialog).findByRole('searchbox'), { target: { value: 'kimi' } });
-    expect(await within(dialog).findByRole('option', { name: /kimi-k2.*Unavailable/ })).toBeEnabled();
+    const item = await within(dialog).findByRole('option', { name: /kimi-k2/ });
+    expect(item).toBeEnabled();
+    if (missing) expect(item).toHaveTextContent('Unavailable');
+    else expect(item).not.toHaveTextContent('Unavailable');
+    expect(within(dialog).getByRole('option', { name: /kimi-other/ })).not.toHaveTextContent('Unavailable');
     expect(useChatStore.getState().settingsSection).toBeNull();
-    setMessages([{ ...failure, id: 11, failed: false, failure: undefined, content: 'Hello.' }]);
-    await waitFor(() => expect(within(dialog).queryByText('Unavailable')).toBeNull());
-    setMessages([failure]);
-    expect(useModelStore.getState().providerReplies.get(modelId)?.missing).toBe(false);
-    for (const cause of ['provider_refused', 'provider_rate_limited', 'model_unavailable']) {
-        setMessages([{ ...failure, id: 12, failure: cause }]);
-        expect(useModelStore.getState().providerReplies.get(modelId)?.missing).toBe(false);
-    }
 });
 
 async function openPicker() {

@@ -317,6 +317,7 @@ def test_registry_mints_for_the_flagship_only(tmp_path):
 
 
 def _flagship_manager(monkeypatch, tmp_path, version, mode="user"):
+    from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars import manager as mgr_mod
     from gaia.daemon.sidecars.manager import AgentSidecarManager
     from gaia.daemon.sidecars.spec import builtin_specs
@@ -337,6 +338,9 @@ def _flagship_manager(monkeypatch, tmp_path, version, mode="user"):
     manager = AgentSidecarManager(builtin_specs()["gaia"], mode=mode)
     monkeypatch.setattr(manager, "_open_log", lambda port: None)
     monkeypatch.setattr(manager, "_close_log", lambda: None)
+    # The version negotiation below predates the native flagship. A real
+    # build_spawn_command replaces this legacy program with gaiacpp.
+    manager.program = fetch.PYTHON_FLAGSHIP
     manager.installed_binary_version = version
     manager.custody_url = "http://daemon"
     manager.custody_secret = "custody"
@@ -368,6 +372,32 @@ def test_child_processes_do_not_inherit_the_credential_path(monkeypatch):
 
     monkeypatch.setenv(KEYCHAIN_SECRET_FILE_ENV_VAR, "/tmp/x")
     assert KEYCHAIN_SECRET_FILE_ENV_VAR not in child_env({})
+
+
+@pytest.mark.parametrize("program", ["gaiacpp", "gaiapy"])
+def test_native_launch_never_mints_an_unused_keychain_credential(
+    monkeypatch, tmp_path, program
+):
+    from gaia.daemon.sidecars import fetch
+
+    manager, captured = _flagship_manager(monkeypatch, tmp_path, None)
+    manager.requested_program = program
+    manager.mint_keychain_secret = lambda: pytest.fail("gaiacpp has no keychain client")
+    monkeypatch.setenv(KEYCHAIN_SECRET_FILE_ENV_VAR, "/stale/from/parent")
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
+    monkeypatch.setattr(fetch, "verified_native_flagship", lambda: tmp_path / "gaiacpp")
+    monkeypatch.setattr(fetch, "native_flagship_version", lambda _: "99.0.0")
+
+    argv, kwargs = manager.build_spawn_command(port=9127)
+    assert manager.program == fetch.NATIVE_FLAGSHIP
+    try:
+        manager._spawn_process(argv, kwargs, 9127)
+        assert KEYCHAIN_SECRET_FILE_ENV_VAR not in captured
+        # The one-shot caller token still authenticates the native sidecar.
+        token_file = Path(captured[manager.spec.token_file_env_var])
+        assert token_file.read_text(encoding="utf-8") == manager.auth_token
+    finally:
+        manager._cleanup_secret_file()
 
 
 def test_an_older_binary_gets_no_file(monkeypatch, tmp_path):
@@ -477,27 +507,74 @@ def test_the_daemon_offers_the_keychain_on_macos_only(monkeypatch, platform, off
     assert isinstance(server._keychain_auth(), CustodyAuth) is offered
 
 
-def test_an_older_core_still_deletes_the_credential(monkeypatch, tmp_path, capsys):
-    import sys
-    import types
-
+@pytest.fixture
+def legacy_keychain_offer(monkeypatch, tmp_path):
     entry = pytest.importorskip("gaiapy.entry")
     secret_file = tmp_path / "secret"
     secret_file.write_text("s3cret", encoding="utf-8")
     monkeypatch.setenv(KEYCHAIN_SECRET_FILE_ENV_VAR, str(secret_file))
-    monkeypatch.setitem(sys.modules, "gaia.connectors.daemon_keyring", None)
-    fake_server = types.ModuleType("gaiapy.server")
-    fake_server.serve_http = lambda args: 0
-    monkeypatch.setitem(sys.modules, "gaiapy.server", fake_server)
+    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "caller-token")
+    monkeypatch.delenv("GAIA_GAIA_SIDECAR_TOKEN_FILE", raising=False)
     monkeypatch.setattr("gaia.tls.use_os_trust_store", lambda: None)
     monkeypatch.setattr("gaia.login_path.apply_login_path", lambda: None)
-    monkeypatch.setattr(entry, "selects_http", lambda args: True)
-    monkeypatch.setattr(entry, "_configure_logging", lambda: None)
+    monkeypatch.setattr("gaia.logger.configure", lambda: None)
+    monkeypatch.setattr("gaia.logger.route_console_logging_to_stderr", lambda: None)
+    return entry, secret_file
 
-    assert entry.main(["--serve"]) == 0
 
+def test_an_older_core_still_deletes_the_credential(
+    legacy_keychain_offer, monkeypatch, capsys
+):
+    import sys
+
+    entry, secret_file = legacy_keychain_offer
+    monkeypatch.setitem(sys.modules, "gaia.harness_cli", None)
+
+    assert entry.main(["--serve"]) == 1
     assert not secret_file.exists()
     assert KEYCHAIN_SECRET_FILE_ENV_VAR not in os.environ
-    assert "cannot read the keychain through the GAIA daemon" in (
-        capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "cannot read the keychain through the GAIA daemon" in err
+    assert "needs a newer amd-gaia" in err
+    assert "s3cret" not in err
+
+
+def test_native_dispatch_discards_only_the_unused_credential(
+    legacy_keychain_offer, monkeypatch, tmp_path, capsys
+):
+    from gaia import harness_cli
+
+    entry, secret_file = legacy_keychain_offer
+    binary = tmp_path / "gaiacpp"
+    monkeypatch.setenv("GAIA_HARNESS_RAM_GB", "64")
+    monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: binary)
+
+    def start(argv, *, env):
+        assert not secret_file.exists()
+        assert KEYCHAIN_SECRET_FILE_ENV_VAR not in os.environ
+        assert KEYCHAIN_SECRET_FILE_ENV_VAR not in env
+        assert env["GAIA_GAIA_SIDECAR_TOKEN"] == "caller-token"
+        assert argv[:5] == [str(binary), "--host", "127.0.0.1", "--port", "8141"]
+        assert "caller-token" not in argv and "s3cret" not in argv
+        return SimpleNamespace(wait=lambda: 0)
+
+    monkeypatch.setattr(harness_cli, "subprocess", SimpleNamespace(Popen=start))
+    assert entry.main(["--serve"]) == 0
+    err = capsys.readouterr().err
+    assert "unused keychain credential was deleted" in err
+    assert "s3cret" not in err and "caller-token" not in err
+
+
+def test_cannot_start_with_an_undeletable_credential(
+    legacy_keychain_offer, monkeypatch, capsys
+):
+    entry, secret_file = legacy_keychain_offer
+    secret_file.unlink()
+    secret_file.mkdir()  # unlink must fail on a directory even as root
+    monkeypatch.setattr(
+        "gaia.harness_cli.resolve_gaiacpp",
+        lambda: pytest.fail("launch must stop before looking up the binary"),
     )
+    assert entry.main(["--serve"]) == 1
+    assert KEYCHAIN_SECRET_FILE_ENV_VAR not in os.environ
+    assert "Could not delete the keychain credential" in capsys.readouterr().err

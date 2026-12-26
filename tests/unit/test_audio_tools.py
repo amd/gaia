@@ -109,7 +109,7 @@ class TestSystemPromptAgreesWithTheToolset:
     def _chat_agent_source(self):
         path = (
             Path(__file__).resolve().parents[2]
-            / "hub/agents/gaia/python/gaiapy/chat_agent.py"
+            / "hub/agents/gaia/python/gaia_reference/chat_agent.py"
         )
         if not path.is_file():
             pytest.skip(f"chat agent not present at {path}")
@@ -1361,7 +1361,7 @@ def _repo_profiles():
 
     path = (
         Path(__file__).resolve().parents[2]
-        / "hub/agents/gaia/python/gaiapy/profiles.py"
+        / "hub/agents/gaia/python/gaia_reference/profiles.py"
     )
     if not path.is_file():
         pytest.skip(f"chat profiles not present at {path}")

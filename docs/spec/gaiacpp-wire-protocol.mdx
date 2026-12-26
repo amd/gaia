@@ -36,7 +36,7 @@ When the turn stopped short, `stop_reason` says why: `step_limit`, `loop`, `empt
 gaiacpp -p "How many CSV files are in this folder?" --output-format json
 ```
 
-A `-p` run has full access by default: it uses every tool, runs any shell command and reaches any path the user can, without asking; starting it is the operator's yes, and `--full-access`, `--dangerously-skip-permissions` and `--yolo` add nothing. `--allow-dir DIR` or `GAIA_ALLOWED_PATHS` holds it to the working folder plus those folders with the shell guardrails back on (a command GAIA can't check still runs). `--accept-edits` restricts it to file edits in the working folder: the first other gated tool is refused (stderr `[gaiacpp] denied <tool> (headless run started with --accept-edits)`), and the run ends with exit code 1 and `error_kind` `refused`.
+A `gaiacpp -p` run has full access by default. It uses every tool, runs any shell command and reaches any path the user can, without asking; starting it is the operator's yes, and `--full-access`, `--dangerously-skip-permissions` and `--yolo` add nothing. `--allow-dir DIR` or `GAIA_ALLOWED_PATHS` holds it to the working folder plus those folders with the shell guardrails back on (a command GAIA can't check still runs). `--accept-edits` restricts it to file edits in the working folder: the first other gated tool is refused (stderr `[gaiacpp] denied <tool> (headless run started with --accept-edits)`), and the run ends with exit code 1 and `error_kind` `refused`. `--deny-gated` also refuses file edits. The legacy `gaiapy -p` and `gaia -p --harness gaiapy` launchers ask for this stricter policy by default.
 
 With `--output-format text` (the default), stdout is the answer. With `json` it is one line:
 
@@ -69,6 +69,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `duration_s`, `cpu_s`, `peak_rss_mb` | Wall time, CPU time and peak memory of the gaiacpp process alone |
 | `max_steps`, `step_limit_reached` | The step limit (`null` for none) and whether it ended the turn |
 | `stop_reason` | Only when something ended the turn early, such as `time_limit_reached` or `token_limit_reached` (see [How a turn ends](#how-a-turn-ends)) |
+| `conversation` | Only with `--verbose --output-format json`. The message list can contain sensitive tool inputs and outputs |
 | `caveats_only` | Only when true: the turn finished, but the answer carries an "I couldn't confirm all of this:" caveat. `status` is `incomplete`, `is_error` is false and the exit code is 0 |
 | `usage` | The server's usage object |
 | `helpers` | Only when helpers ran: `runs`, `ok`, `partial`, `failed`, `width`, their token share, `wall_s` |
@@ -81,12 +82,12 @@ A run budget that ended the turn shows as `status` `incomplete`, `stop_reason` `
 
 | Exit code | When |
 |---|---|
-| 0 | `status` is `success` |
+| 0 | `status` is `success` or `caveats_only` is true |
 | 1 | Any other status, or the run could not start (bad settings file, MCP server down, model server unreachable). With `json` or `stream-json`, stdout still gets one record with `status` `error` and the reason in `result` |
 | 2 | A command-line mistake: unknown flag, missing prompt, value out of range. No record; the reason is on stderr |
 | 130 | A second Ctrl+C, which exits at once |
 
-With `stream-json`, stdout is JSON Lines: one step line (`schema` `gaiacpp.step/1`, the same lines `GAIA_STEP_LOG` writes) for each model call and tool call as it finishes, then the record above as the last line. A line's `step` is the agent-loop step it belongs to, so the tool calls of one model reply share a number. The Python agent's step lines carry `call`, the tool call's number in the turn, instead. A reader takes the last line, the one with `type` `result`, as the result. A run that cannot start prints only the record.
+With `stream-json`, stdout is JSON Lines: one step line (`schema` `gaiacpp.step/1`, the same lines `GAIA_STEP_LOG` writes) for each model call and tool call as it finishes, then the record above as the last line. A line's `step` is the agent-loop step it belongs to, so the tool calls of one model reply share a number. A reader takes the last line, the one with `type` `result`, as the result. A run that cannot start prints only the record.
 
 Progress goes to stderr. `--quiet` turns that trace off; a failed run still prints why on stderr: the refusal, the `--json-schema` problems, or one line with its `status` and `error_kind`.
 
@@ -94,7 +95,7 @@ Progress goes to stderr. `--quiet` turns that trace off; a failed run still prin
 
 ## JSON Lines (`--stdio`)
 
-The protocol the GAIA terminal UI speaks with its agent, and the one to use from your own program when you want a session: the process keeps its conversation, "always" answers and model from one query to the next. The names are pinned by `tests/fixtures/stdio/gaia_stdio_wire.json`, which the Python agent and the terminal UI are tested against too.
+The protocol the GAIA terminal UI speaks with its agent, and the one to use from your own program when you want a session: the process keeps its conversation, "always" answers and model from one query to the next. The names are pinned by `tests/fixtures/stdio/gaia_stdio_wire.json`, which also tests compatibility with the terminal UI.
 
 ### Input
 
@@ -105,7 +106,7 @@ One message per line on stdin, `
 | Line | Read as |
 |---|---|
 | `{"gaia_query": "text"}` | A query. Use this form for a multi-line question |
-| `{"gaia_control": "<verb>", …}` | A [control](#controls). Read on its own thread, so it acts while a turn runs. Writes nothing to stdout, except the two event controls, which answer with a `status` |
+| `{"gaia_control": "<verb>", …}` | A [control](#controls). Read on its own thread, so it acts while a turn runs. Event, skill and tool catalog controls answer with a `status` |
 | A line starting with `{` that isn't valid JSON, or nests more than 256 levels deep | Answered with an `error` event in turn order, never sent to the model or applied as a control |
 | Anything else | A query, taken as written |
 
@@ -113,12 +114,17 @@ One message per line on stdin, `
 
 | `gaia_control` | Fields | Effect |
 |---|---|---|
+| `question_answer` | `request_id`, `value` | With `--stdio-questions`, return a non-sensitive text answer of up to 8192 bytes to an open `needs_input` request. A null value declines. This never grants tool approval. |
 | `tool_decision` | `decision`: `allow`, `deny`, `always` or `timeout`; `confirm_id` | Answers the approval with that `confirm_id`. The first answer stands; a later one, or one for an id nobody is waiting on, is dropped and the tool does not run. Without `confirm_id`, `deny` and `timeout` answer every open approval and `allow`/`always` are dropped. An unknown decision counts as `deny` |
 | `cancel` | | Stops the running turn, which still ends with its one terminal event. Open approvals are answered `timeout`. A query read but not started ends at once with an empty `final` |
 | `full_access` | `enabled` (boolean) | Approval prompts off or on from the next tool call. Folder prompts, `install_cli` and shell commands GAIA can't check still ask |
 | `accept_edits` | `enabled` (boolean) | File writes and edits inside the working folder run without asking |
-| `workspace` | `enabled` (boolean) | The Python agent's workspace mode. gaiacpp doesn't have it yet: nothing changes and gated tools still ask; turning it on is logged. The TUI never sends it to gaiacpp |
-| `clear_history` | | Forgets the conversation and its "always" answers after the running turn. Emits nothing |
+| `workspace` | `enabled` (boolean) | Allow eligible file edits and, with the Linux sandbox, commands in the working folder. Check `permission_modes` for support and `commands_ask` for the command approval policy |
+| `list_tools` | | When startup advertises `tool_catalog`, replies in turn order with `tools_info` keyed by enabled tool name. Includes unlisted tools. The confirmation flag describes the static policy. Actual approval depends on the arguments and session |
+| `load_skill`, `unload_skill` | `name` | When startup advertises `skill_controls`, replies in turn order with `skill` and either `loaded` (boolean) or `skill_error` |
+| `reindex_file` | `path` | When `document_controls` is true, refresh one regular file within the current read scope. Replies in turn order with a `status` containing `document_control: "reindex_file"`, the same `path` and `ok`. On failure `document_error` gives the reason. |
+| `stop_watching` | | Stop refreshing watched folders. Replies with `status`, `document_control: "stop_watching"` and `ok`. Requires `document_controls`. Neither document control runs the model. |
+| `clear_history` | | Forgets the conversation, image generation history and "always" answers after the running turn. Emits nothing |
 | `post_event` (experimental) | `source`, `payload` | Hands the agent an event from outside the conversation. Answered with one `status` whose `event_inbox` is `queued` or `refused` |
 | `process_events` (experimental) | | Runs a turn on the waiting events, ending in one `final` or `error` like a query; or answers one `status` with `event_inbox` `empty` or `busy` and starts nothing |
 
@@ -143,15 +149,17 @@ Only these event types are written, one JSON object per line:
 
 | `type` | Fields |
 |---|---|
-| `status` | `message`. A warning an app can show in the reader's language, such as an MCP server that could not start, also carries `level: "warning"`, `key` and `params`. The first line of the session, and the line after a `/model` switch, also carry `model_id`, `model_display`, `model_backend` (`lemonade`, `fireworks` or `amd`), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` (when the server reports one), `agent_version`, `gaia_version` (both gaiacpp's version) and `skills` (always empty). `lemonade_status` is `ok` when the server answers. When `lemonade_reachable` is `false`, `lemonade_status` may name why, in the vocabulary gaiapy shares (`bad-address`, `unauthorized`, `server-error`, `not-running`, `unresponsive`, `unreachable`; the values are listed once in `tests/fixtures/stdio/gaia_stdio_wire.json`). gaiacpp never sends `not-running`: a failed connection is `unreachable`, since a refused connection, an unknown host and no route look alike. It is absent when the reason is not recognised, so a receiver must treat a missing field as unknown, not as healthy. A `status` answering an event control, or saying events wait, carries `event_inbox` (`queued`, `refused`, `waiting`, `empty`, `busy`). Progress lines may carry `phase`; `phase: "reasoning"` adds a running `words` count (never the reasoning itself); `phase: "summarizing"` means older turns or a large tool result are being summarized, and a line without a phase that starts `Large <tool> result` says a result was sent clipped because it could not be summarized or saved to a file; `phase: "answer_check"` with `retracts_answer: true` means the streamed answer is being sent back for another try |
+| `status` | `message`. A warning an app can show in the reader's language, such as an MCP server that could not start, also carries `level: "warning"`, `key` and `params`. The first line of the session, and the line after a `/model` switch, also carry `model_id`, `model_display`, `model_backend` (`lemonade`, `fireworks`, `amd` or `claude`), `model_remote`, `lemonade_reachable`, `lemonade_base_url`, `lemonade_version` (when the server reports one), `agent_version`, `gaia_version` (both gaiacpp's version) and `skills` (each available command’s `name` and `description`). The native session also reports `skill_controls`, `document_controls`, `tool_catalog`, `permission_modes` and `commands_ask`. A direct Claude session skips the Lemonade check. Otherwise `lemonade_status` is `ok` when the server answers. When `lemonade_reachable` is `false`, `lemonade_status` may name the cause (`bad-address`, `unauthorized`, `server-error`, `not-running`, `unresponsive`, `unreachable`; the values are listed once in `tests/fixtures/stdio/gaia_stdio_wire.json`). gaiacpp never sends `not-running`: a failed connection is `unreachable`, since a refused connection, an unknown host and no route look alike. It is absent when the reason is not recognised, so a receiver must treat a missing field as unknown, not as healthy. A `status` answering an event control, or saying events wait, carries `event_inbox` (`queued`, `refused`, `waiting`, `empty`, `busy`). Progress lines may carry `phase`; `phase: "reasoning"` adds a running `words` count (never the reasoning itself); `phase: "summarizing"` means older turns or a large tool result are being summarized, and a line without a phase that starts `Large <tool> result` says a result was sent clipped because it could not be summarized or saved to a file; `phase: "answer_check"` with `retracts_answer: true` means the streamed answer is being sent back for another try |
 | `token` | `delta`: answer text, batched about 30 ms apart, `<think>` blocks removed. Only when the model calls tools natively; otherwise the answer arrives whole in `final` |
 | `tool_call` | `tool`, `args`, and `narration` when there is one |
 | `tool_result` | `tool`, `data` (over 20,000 bytes it becomes `{"truncated": true, "text": …}`), `preview`. A `web_fetch` result's `data.contacted_urls` lists, in order, every URL whose request began; an address refused before its request is not listed. |
 | `needs_confirmation` | `run_id` (`run-1`, `run-2`, …, counting only queries whose turn started), `action` (the tool; hidden, reordering and control characters written as `[U+XXXX]`, as in `summary`), `summary`, `confirm_id`, `risk` (`read`, `write`, `execute`; absent on a folder prompt), and `always_scope` only when "always" is on offer. Several new files written in one step to a folder outside the allowed ones are one event with `action` `write_files`, whose `summary` lists them all |
 | `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared; a zero count is left out |
+| `needs_input` | With `--stdio-questions` only. Includes `request_id`, `question`, `options`, `allow_free_text`, `sensitive` (false) and `timeout_seconds`. Reply with `question_answer` |
+| `context_usage` | After a counted model call. Includes `used`, `window`, `reply_reserve`, and `measured` with the `source` (`provider` or `lemonade`), `model`, `prompt_tokens` and `completion_tokens` |
 | `error` | `detail` |
 
-**Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; the status itself is not sent.
+**Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; native runs include `status` and, when available, `stop_reason`. Older engines omit both.
 
 A provider refusal during streaming ends in a `final` with `failed: true`. On
 both stdio and HTTP, `provider_error.model` names the exact model including its
@@ -190,13 +198,29 @@ agent.stdin.close()
 agent.wait()
 ```
 
+### A session kept on disk
+
+`--history-file PATH` (or `GAIA_HISTORY_FILE`) keeps the conversation in a SQLite file: the turns already there are replayed to the model when the process starts, and each new turn is added as it ends. Without it the conversation lives only as long as the process. The file holds one row per turn in `turns(id, messages, owner)`. GAIA can reopen sessions saved by earlier Python releases. `clear_history` empties it.
+
+`--session-kind KIND` (or `GAIA_SESSION_KIND`) also keeps a listing beside that file, for a host that shows and reopens sessions. It needs a history file named `<hex id>.sqlite3`. `chat` is an interactive session; a host hides any other kind by default.
+
+| File | What it holds |
+|------|---------------|
+| `<id>.json` | `version`, `id`, `title` (the first question, up to 80 characters), `kind`, `status` (`running`, `waiting` on an approval, `done` or `failed`), `created_at`, `updated_at`, `pid` and `turns`; replaced whole on every change |
+| `<id>.jsonl` | One line a finished turn: `{"user", "answer"}`, or `{"user", "error"}` |
+| `<id>.lock` | Locked while a process has the session open |
+
+The lock, not `pid`, says a session is open. A second process asked to open the same session stops with `session <id> is open in another GAIA window`. Every file is readable by your account only. A listing that cannot be saved costs no turn: gaiacpp says so in a `status` event and carries on.
+
 ### Ending the session
 
 When stdin closes, queries already read still run while something reads stdout, and an approval nobody can answer is refused. When stdout has no reader either, or a write to it fails, gaiacpp exits 0 at once. A start-up failure writes `{"type": "error", "detail": "gaiacpp could not start: …"}` and exits 1. Commands the agent runs never get its stdin.
 
 ### Where gaiacpp differs from the shared fixture
 
-`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp never sends `needs_input`, `draft` or `speed` events, and sends `context_usage` only after a counted model call: by Lemonade (its `x_lemonade_context`, `measured.source` `"lemonade"`, `window` the server's, limited to `max_context_tokens`) or, for an online model, by its provider (the reply's `usage`, `measured.source` `"provider"`, `window` the one GAIA runs the model at). `used` is that count, the parts an estimate at about four bytes a token, and the history fields zero; its `error` has no `status`; its `status` events have no `chars`, have a `level` only on a warning with a `key`, and carry a `plan` (`{"steps": [{"description": …}], "current_step": N}`, with an empty `message`) only for a multi-step ask's step list, whose `update_plan` call is never sent as a `tool_call`; and it keeps no session index, so the terminal UI's `/sessions` and `/skills` are refused there. `/context` runs: it shows the latest `context_usage`, so it has nothing to show until a model call has been counted.
+The shared `gaia_stdio_wire.json` fixture also covers transports that send `draft` and `speed` events. The stdio host receives neither. It can opt in to clarification questions with `--stdio-questions`. Warnings may carry `level` and `key`. A multi-step task's `update_plan` call appears as `status.plan` with `steps` and `current_step`.
+
+The terminal UI shows the most recent `context_usage` in `/context`. For local models, Lemonade reports `x_lemonade_context` (`measured.source` is `lemonade`). The reported window respects `max_context_tokens` even on a server loaded with a larger window. Online models report the provider's `usage` (`measured.source` is `provider`). Until a model call reports a count, the meter is empty. The terminal can also list native sessions and the skills announced at startup.
 
 ### The same protocol from your own C++ program
 
@@ -211,13 +235,14 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | Route | What it does |
 |---|---|
 | `GET /health` | `{"status": "ok", "service": "gaia-agent-gaia", "active_runs": 0}`; `active_runs` counts turns running or waiting on an answer. No token |
-| `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, `turns_complete: true` and `end_session: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `max_helpers`, `ctx_size`. No token |
+| `GET /version`, `GET /v1/gaia/version` | `apiVersion` (`2.27`), the agent version, `capabilities` (with `one_shot_fields`, `turns_complete: true` and `end_session: true`) and `harness_settings`: `memory`, `web`, `skills`, `documents`, `vision`, `media`, `file_tools`, `browser`, `scratchpad`, `step_list`, `image_generation`, `image_editing`, `mesh_generation`, `audio_generation`, `max_helpers`, `ctx_size`. No token |
 | `GET /v1/gaia/init` | Whether the model server answers and the model is there: 200 when ready, 503 with a `hint` otherwise |
 | `POST /v1/gaia/query` | Runs a turn; the reply is an SSE stream (below) |
 | `POST /v1/gaia/query/{run_id}/cancel` | Stops the run. An id not seen yet is remembered, so a cancel that races the query still lands |
 | `POST /v1/gaia/query/{run_id}/tool_decision` | `decision` (`allow`, `deny`, `always`, `always_changes`, `timeout`), `confirm_id`: answers an approval. `always_changes` allows the event's `changes_scope`. 404 no such run, 409 nothing waiting, 422 a bad decision or `allow`/`always` without `confirm_id` |
 | `POST /v1/gaia/query/{run_id}/followup` | `text`: a message added to the running turn at its next step |
-| `POST /v1/gaia/query/{run_id}/respond` | Always 404: gaiacpp asks no questions mid-turn |
+| `POST /v1/gaia/query/{run_id}/respond` | `request_id`, `value` answer the matching `needs_input` question with up to 8192 bytes of non-sensitive text. Returns 404 for an unknown run, 409 for a stale question and 422 for an invalid answer |
+| `POST /v1/gaia/sessions/{id}/workspace` | Set `enabled` and `folders` for this chat. Enabling requires existing absolute project directories. Disabling revokes the grant |
 | `POST /v1/gaia/sessions/{id}/bypass` | `enabled`: full access for that chat |
 | `POST /v1/gaia/sessions/{id}/internet` | `internet_off`: the chat's internet switch |
 | `GET`, `DELETE /v1/gaia/sessions/{id}/grants` | The chat's "always" answers; `DELETE ?key=` removes one |
@@ -227,7 +252,27 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET /v1/gaia/skills` | Installed skills |
 | `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. Posting counts as using the chat: of the 256 idle chats kept, the ones with events waiting are forgotten last. See §5.7 of the flagship contract |
 
-**`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`, `turns_complete`. `changes_turn_id` (14 digits, a dash and 8 hex digits, with a `session_id` that has no `:`; 422 otherwise) records the turn's file changes under `<GAIA home>/snapshots/<session_id>/<changes_turn_id>` before its terminal event, so the host can undo them; a record that can't be finished sends a `status` event and the answer stands. `turns_complete: true` says `turns` is the whole chat: with summaries on (`GAIA_HISTORY_COMPACTION`, else `history_compaction` in GAIA's `config.json`, on by default) the agent folds the oldest turns that no longer fit into a summary and keeps it with the chat's `session_id`, so the same turns sent again reuse it; without the flag the turns are taken as already fitted and old ones are only dropped. It needs `turns` and a `session_id` (422 otherwise). The summary lives in the sidecar's memory: after a restart the next turn writes it again. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `allowed_tools` (the only tools the run may use, globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. `skip_permissions` also approves a shell command GAIA can't check, which then runs with the user's access to the PC. `full_access` is a 422 while the agent's `GAIA_ALLOWED_PATHS` is set. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A request's `allowed_tools` narrows the file's `allowedTools` the same way. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
+When the version response advertises `capabilities.workspace_folders`, a query
+with a `session_id` can set `workspace_folders` before its first tool call.
+Omitting the field preserves the grant. An empty list revokes it. This grant
+covers eligible edits and, on Linux with the workspace guard and bubblewrap,
+sandboxed commands. Read access and full access have separate controls.
+The `workspace_commands_ask` capability explains why commands still ask.
+
+**`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) and the `context` array are required. Put earlier messages in `context`. When sending structured `turns`, send `context: []`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`, `turns_complete`. `turns_complete: true` says `turns` is the whole chat: with summaries on (`GAIA_HISTORY_COMPACTION`, else `history_compaction` in GAIA's `config.json`, on by default) the agent folds the oldest turns that no longer fit into a summary and keeps it with the chat's `session_id`, so the same turns sent again reuse it; without the flag the turns are taken as already fitted and old ones are only dropped. It needs `turns` and a `session_id` (422 otherwise). The summary lives in the sidecar's memory: after a restart the next turn writes it again. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `allowed_tools` (the only tools the run may use, globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. `skip_permissions` also approves a shell command GAIA can't check, which then runs with the user's access to the PC. `full_access` is a 422 while the agent's `GAIA_ALLOWED_PATHS` is set. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A request's `allowed_tools` narrows the file's `allowedTools` the same way. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
+
+With a session, `changes_turn_id` requests a version 1 undo manifest under
+`GAIA_HOME/snapshots/<session_id>/<changes_turn_id>`. Use a fresh ID of 14
+decimal digits, a hyphen and eight lowercase hex digits. Session names for
+undo allow letters, digits, underscores, dots and hyphens and cannot end in
+a dot. One native recorder per turn keeps the first copy of each file.
+For `file_write`, `file_edit` and `download_file` the final hash describes
+the bytes GAIA wrote. If something else changes that file during the turn, GAIA must
+read it again before changing it, and undo then returns to that newer version. A failed snapshot prevents the write. The recorder
+also captures eligible shell operations and checks their results at turn end.
+Actions with possible unrecorded effects appear in `untracked`. The sidecar
+finishes the manifest before the terminal event. The UI checks the recorded
+hash before restoring, including after a restart.
 
 **Stream.** Each event is a `data: <json>` line; a `: keepalive` comment comes after 10 idle seconds. A client that disconnects cancels the run.
 
@@ -237,15 +282,19 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `token` | `delta` |
 | `reasoning` | `delta`, only when the request set `reasoning: true` |
 | `tool_call`, `tool_result` | `tool`, and `args` or `data` |
-| `draft` | `tool`, `text`, `target`: a `file_write` as the model writes it |
+| `draft` | `tool`, `text` and optional `target` show a file as the model writes it. When `append` is true, add the text to the end of the file preview. |
+| `speed` | `tokens`, `ms` measure local generation after the first token |
+| `needs_input` | `request_id`, `question`, `options`, `allow_free_text`, `sensitive` and `timeout_seconds`. Answer through `/respond`. A question cannot grant approval. |
 | `needs_confirmation` | `run_id`, `action`, `summary`, `confirm_id`, `args`, `risk`, `tool_label`, `always_scope`, `always_label`, `changes_scope`, `prompt_context`. For `write_files`, `args` is `{"folder", "files": [{"path", "content"}]}`; an `allow_path_access` for several files lists them in `args.paths`. `changes_scope` (`changes to files in <folder>`) is a second standing answer, given with the decision `always_changes`. Unanswered after 10 minutes (`GAIA_CONFIRM_TIMEOUT_MS` in the daemon's environment changes it), it is refused as nobody's answer, not the user's no |
 | `followup_taken`, `followup_returned` | `text` / `texts`: whether a follow-up made it into the turn |
 | `final` | `answer`, `usage`, `performance`, `context` (the latest counted call) or else `context_error`, and when they apply `failed`, `provider_error`, `failure` (`model_server_down` when nothing answered, `reply_cut` when a reply broke off part-way and something still answers there, even with an error: `answer` is then the text already written plus a plain sentence, or only the sentence when a cloud provider dropped the connection, timed out or couldn't be reached before any text, naming the provider and the fault), `failure_detail` (the technical reason a reply broke off, for a log or problem report rather than the chat), `time_limit_reached`, `withheld_tools`, `model_messages` (this turn's messages as said, never the summary) |
 | `error` | `detail`, `status` (an HTTP-style code) |
 
+When a `final` carries `usage`, `usage.elapsed` is the sidecar's wall time in seconds, including the time spent saving the answer and finishing undo history. The terminal app measures from submission to the final event and subtracts time spent waiting for the user.
+
 A turn nobody can answer for (no `session_id`, or `can_answer_questions: false`) never waits on an approval: it ends at the first gated tool with a failed `final` that names it.
 
-gaiacpp sends `context_usage` only after a counted model call, as on stdio. It does not send `speed`, `needs_input`, `session_created`, `route` or `skipped_tools`, and has no `DELETE /v1/gaia/sessions/{id}`.
+gaiacpp sends `context_usage` only after a counted model call, as on stdio. A terminal event with `session_created: true` marks the first turn in a new session or the first after eviction. Clear stale grants in the client. A routed answer also carries `final.route` with the selected model and reason.
 
 ## Serve (OpenAI-compatible HTTP)
 
@@ -342,3 +391,19 @@ A message without an `id` gets no reply. Errors use the standard codes: -32700 p
 ```json
 {"mcpServers": {"gaiacpp": {"command": "gaiacpp", "args": ["--mcp", "--cwd", "/path/to/project"]}}}
 ```
+
+## OpenAI request transport
+
+The Python OpenAI server starts a separate `gaiacpp --stdio --api-request`
+for each completion. After the opening status it sends one JSON object on stdin.
+No request content appears in the process arguments. For example,
+
+```json
+{"gaia_query":"Summarize that.","history":[{"role":"user","content":"Meeting notes"}],"system":"Be concise.","streaming":false,"show_prompts":false,"temperature":0.2,"top_p":0.9,"max_tokens":256}
+```
+
+The history array holds user, assistant and tool messages. Prior tool calls
+are history only. The engine appends caller instructions to its own prompt.
+Sampling fields are optional. An invalid request returns an error before the
+model runs. Terminal commands are unavailable. The host may send cancellation
+or answer a tool decision. A second request requires a fresh child.

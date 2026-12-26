@@ -2019,7 +2019,9 @@ TEST(JsonEventParity, TheLibraryEmitsWhatGaiacppStdioEmitsForTheSameTurn) {
         agent->setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
         LineSink sink;
         std::ostream out(&sink);
-        auto events = std::make_unique<JsonEventOutputHandler>(stdioOptions(out));
+        auto wire = stdioOptions(out);
+        wire.includeRunStatus = true;  // Match the server's terminal status contract.
+        auto events = std::make_unique<JsonEventOutputHandler>(wire);
         JsonEventOutputHandler* h = events.get();
         h->attach(*agent);
         agent->setOutputHandler(std::move(events));
