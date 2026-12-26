@@ -138,6 +138,7 @@ def test_gaia_init_leaves_a_configured_models_options_alone(monkeypatch):
     monkeypatch.setattr(lc.LemonadeClient, "_check_free_memory", lambda *a: None)
     client = LemonadeClient(base_url=BASE, verbose=False)
     with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.GET, f"{BASE}/health", json={"all_models_loaded": []})
         rsps.add(
             responses.GET,
             f"{BASE}/models",

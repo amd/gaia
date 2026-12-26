@@ -234,7 +234,11 @@ a port other than 13305. `gaia lemonade connect` with no address uses the one
   at it. GAIA never starts its own instead.
 - **What GAIA does on your server:** registers its embedding model
   (`user.embeddinggemma-300m-GGUF`), downloads the models it needs and loads them.
-  Its chat model loads with GAIA's context size for that load.
+  If the chat model is already running, setup keeps the context size your server
+  reports, even when it has to reload the model after testing another one.
+  Otherwise GAIA chooses the context size for that load. If the chat model gets
+  fewer than 8,192 tokens per request, reload it on your server with a larger
+  window and run setup again.
 - **What GAIA never does there:** install backends, save load options into its
   config, or unload or delete your models. It registers a cloud provider or hands
   your server a key only when you say yes (below).
