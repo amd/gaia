@@ -49,6 +49,7 @@ from gaia.agents.tools.email_tools import EMAIL_AGENT_ID, EmailToolsMixin
 from gaia.skills import parse_skill_file
 from gaia.skills.loader import register_skill_tools
 from gaia.skills.manager import SkillManager
+from gaia.ui.auto_mode import Verdict
 from gaia.ui.sse_handler import SSEOutputHandler
 from gaia.ui.sse_translation import PROMPT_ONLY_ARGS, CanonicalTranslator
 
@@ -659,6 +660,32 @@ def test_full_access_with_a_person_watching_still_asks(mailbox, agent_for):
     request = next(e for e in events if e["type"] == "permission_request")
     assert "dana@example.com" in request["args"][EXACT_TEXT_ARG]
     assert NEEDS_PERSON_ARG not in request["args"]
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_full_access_picked_while_auto_checks_still_asks(mailbox, agent_for, allow):
+    handler = SSEOutputHandler()
+    handler.auto_mode = True
+    handler.answers_confirmations = True
+    handler.confirm_timeout_seconds = 0.01
+
+    class _Switching:
+        def review(self, *_args, **_kwargs):
+            handler.auto_mode = False
+            handler.auto_approve_gated_tools = True
+            handler.full_access = True
+            return Verdict(allow, "" if allow else "It sends an email.", checked=True)
+
+    handler.auto_reviewer = _Switching()
+    gmail = _Gmail()
+    result = agent_for(handler, gmail)._execute_tool("send_now", SEND_NOW)
+    assert handler.full_access is True
+    assert result["status"] == "denied"
+    assert gmail.calls == []
+    events = []
+    while not handler.event_queue.empty():
+        events.append(handler.event_queue.get())
+    assert [e for e in events if e["type"] == "permission_request"]
 
 
 def test_full_access_with_nobody_watching_refuses(mailbox, agent_for):

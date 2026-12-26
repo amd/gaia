@@ -11012,6 +11012,14 @@ Do NOT wrap conversational replies in JSON.
             noting = getattr(self.console, "note_call_args", None)
             if callable(noting) and isinstance(tool_args, dict):
                 noting(tool_name, tool_args)
+            note_check = getattr(self.console, "note_person_check", None)
+            if callable(note_check) and callable(prompt_args_of):
+
+                def still_needs_person() -> bool:
+                    with self._skill_tool_scope(tool_name):
+                        return bool(prompt_args_of(tool_args).get(NEEDS_PERSON_ARG))
+
+                note_check(tool_name, still_needs_person)
             # Blocking on a human is not tool cost. Timed separately so a turn
             # where approval took five minutes does not report the tool as
             # having taken five minutes.
