@@ -13,14 +13,14 @@ import (
 func runeKeyMsg(s string) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)} }
 
 // answerKey answers the prompt the way a person does: the letter, then nothing
-// typed after it ("a" also takes its Enter). It returns what the answer
+// typed after it (a session grant also takes Enter). It returns what the answer
 // produced, so a caller can read the decision off the command.
 func answerKey(t *testing.T, m ChatModel, key string) (tea.Model, tea.Cmd) {
 	t.Helper()
 	updated, cmd := m.handleKey(runeKeyMsg(key))
 	m = updated.(ChatModel)
 	switch strings.ToLower(key) {
-	case "a":
+	case "a", "c":
 		if m.confirmation != nil && m.confirmation.Chosen() {
 			return m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
 		}

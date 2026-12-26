@@ -42,7 +42,7 @@ beforeEach(() => {
     useChatStore.setState({
         sessions: SESSIONS, currentSessionId: null, runningSessionIds: [], pendingDeleteIds: [],
         sidebarOpen: true, sidebarCollapsed: false, settingsSection: null,
-        showMemoryDashboard: false, showSchedules: false, messageQueues: {}, locale: 'en',
+        showMemoryDashboard: false, showSchedules: false, showDocLibrary: false, messageQueues: {}, locale: 'en',
     });
 });
 
@@ -133,6 +133,18 @@ describe('Sidebar', () => {
         expect(container.querySelectorAll('.sb-row.is-active, .sb-nav-item.is-active')).toHaveLength(1);
         expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
         expect(container.querySelector('.sb-nav-item.is-active')).toHaveAccessibleName('Memory');
+    });
+
+    it.each([
+        ['Scheduled', { showSchedules: true }],
+        ['Documents', { showDocLibrary: true }],
+    ])('marks only %s as selected while it covers the chat', (name, open) => {
+        useChatStore.setState({ currentSessionId: 'a', ...open });
+        const { container } = render(<Sidebar onNewChat={vi.fn()} />);
+        const selected = container.querySelectorAll('.sb-row.is-active, .sb-nav-item.is-active');
+        expect(selected).toHaveLength(1);
+        expect(selected[0]).toHaveAccessibleName(name);
+        expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
     });
 
     it('clicking the open chat leaves the Memory dashboard too', () => {

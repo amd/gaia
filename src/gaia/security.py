@@ -847,7 +847,9 @@ def stable_scratch_dir(anchor: str) -> Path:
 
 
 _scratch_holders: Dict[str, int] = {}
-_scratch_lock = threading.Lock()
+# Allocations during the sweep can trigger an agent finalizer on this same
+# thread. Its release_scratch_dir must be able to drop the hold before exit.
+_scratch_lock = threading.RLock()
 _scratch_swept = False
 _scratch_sweeper: Optional[threading.Thread] = None
 

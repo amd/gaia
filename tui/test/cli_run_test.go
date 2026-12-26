@@ -123,6 +123,7 @@ func oneShotEnv(t *testing.T, binDir string) []string {
 	return append(os.Environ(),
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"LEMONADE_BASE_URL="+stubLemonade(t),
+		"GAIA_HOME=",
 		"HOME="+t.TempDir(),
 		"USERPROFILE="+t.TempDir(),
 	)

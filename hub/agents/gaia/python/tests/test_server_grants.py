@@ -21,10 +21,10 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import session_registry as sr  # noqa: E402
+from gaia_reference.stdio import PermissionState  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import session_registry as sr  # noqa: E402
-from gaiapy.stdio import PermissionState  # noqa: E402
 
 from gaia.agents.base.tool_grants import grant_scope  # noqa: E402
 from gaia.ui.sse_handler import SSEOutputHandler  # noqa: E402

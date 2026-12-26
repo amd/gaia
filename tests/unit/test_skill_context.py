@@ -11,7 +11,9 @@ rightly flags and the loader cannot let through.
 from __future__ import annotations
 
 import contextvars
+import os
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -78,6 +80,7 @@ def _write_skill(root: Path, name: str, permissions: list, body: str) -> Path:
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
+    monkeypatch.setattr(skill_context, "_MAX_TEMP_BASE", 500)
     return tmp_path / "gaia-home"
 
 
@@ -628,6 +631,20 @@ def test_a_finished_call_leaves_no_temp_folder_behind(agent, tmp_path, allowed, 
         assert result["status"] == "success"
 
     assert list((home / "skill-temp" / "clean-probe").iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows path limit")
+def test_a_long_gaia_home_gets_a_short_temp_folder(agent, tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / ("long" * 25)))
+    monkeypatch.setattr(skill_context, "_MAX_TEMP_BASE", 100)
+    skill = SimpleNamespace(
+        name="p", parsed_permissions=lambda: [Permission.parse("scratch:write")]
+    )
+    with skill_context.bind(agent, skill):
+        folder = skill_context.temp_dir("profile")
+        assert folder.is_relative_to(Path(tempfile.gettempdir()).resolve())
+        assert len(str(folder)) < 150
+    assert not folder.exists()
 
 
 def test_a_failing_call_still_deletes_its_temp_folder(agent, tmp_path, allowed, home):

@@ -20,6 +20,8 @@ import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
+from gaia.env import without_git_overrides
+
 #: A variable whose name says it carries a credential.
 SECRET_NAME = re.compile(
     r"KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|COOKIE|AUTH", re.IGNORECASE
@@ -89,10 +91,15 @@ def agent_env(
     *extra* is set last, and is where a harness puts the gateway's address and
     any placeholder it needs.
     """
+    # Drop the whole set of Git overrides together. Removing KEY_n alone
+    # leaves Git unable to start and can expose credentials in VALUE_n.
     env = {
         name: value
-        for name, value in (os.environ if base is None else base).items()
-        if not is_secret_name(name) and not name.startswith(HOST_SESSION_PREFIXES)
+        for name, value in without_git_overrides(
+            os.environ if base is None else base
+        ).items()
+        if not is_secret_name(name)
+        and not name.upper().startswith(HOST_SESSION_PREFIXES)
     }
     prefix = [p for p in path_prefix if p]
     if prefix:

@@ -59,22 +59,8 @@ class SkillsListResponse(WireModel):
     response_model_exclude_unset=True,
 )
 def list_skills() -> Dict[str, Any]:
-    """Installed skills, and any folder that failed to parse."""
-    from gaia.skills.errors import SkillError
-    from gaia.skills.listing import skills_listing_for_agent
-    from gaia.ui._chat_helpers import _native_flagship_chosen
-
-    # The Python package may be installed beside gaiacpp; only the running agent's list is true.
-    if _native_flagship_chosen():
-        return _skills_from_agent()
-    try:
-        from gaiapy.agent import ENGINEERING_SKILL, GaiaAgent
-    except ImportError:
-        return _skills_from_agent()
-    try:
-        return skills_listing_for_agent(GaiaAgent, (ENGINEERING_SKILL,))
-    except SkillError as e:
-        raise HTTPException(status_code=500, detail=str(e)) from e
+    """Read installed skills and discovery errors from the running native agent."""
+    return _skills_from_agent()
 
 
 def _skills_from_agent() -> Dict[str, Any]:
@@ -311,31 +297,6 @@ def _preference_schema(name: str) -> Any:
 
     Writes are validated against it, so the skill has to be found here: the
     UI does not save a preference it cannot check.
-    """
-    from gaia.skills.errors import SkillError
-    from gaia.skills.manager import SkillManager
-    from gaia.skills.preferences import load_schema
-    from gaia.ui._chat_helpers import _native_flagship_chosen
-
-    if _native_flagship_chosen():
-        return _preference_schema_beside_the_agent_binary(name)
-    try:
-        from gaiapy.agent import GaiaAgent
-    except ImportError:
-        return _preference_schema_beside_the_agent_binary(name)
-    try:
-        skill = SkillManager(agent_skill_dirs=GaiaAgent.SKILL_DIRS).load(name)
-        return load_schema(skill.directory)
-    except SkillError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
-
-
-def _preference_schema_beside_the_agent_binary(name: str) -> Any:
-    """The schema where the agent runs as its own binary, as the apps ship it.
-
-    A skill the user installed is on disk here. One bundled in the binary is
-    not, and none of those ships a schema (tests/unit/test_skill_preferences.py
-    holds that), so a skill the agent lists takes no schema.
     """
     from gaia.skills.errors import SkillError
     from gaia.skills.manager import SkillManager

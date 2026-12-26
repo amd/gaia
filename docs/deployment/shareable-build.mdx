@@ -5,72 +5,77 @@ description: "Package the GAIA terminal UI and agent into one Windows .exe you c
 
 ## What you get
 
-One per-user `.exe`. The person you send it to double-clicks, then runs `gaia-cli` —
-no Python, no Go, no clone, no admin rights. It installs two binaries and a sentinel
-file, and nothing else.
-
-Lemonade and the models are deliberately **not** bundled. They are gigabytes, and
-`gaia init` already owns downloading them on first run.
+This developer package installs the terminal UI, the GAIA command line and
+the native `gaiacpp` agent for one Windows user. The recipient needs no
+development tools or administrator rights. Run `gaia init` to set up
+Lemonade and the chosen models separately.
 
 <Warning>
-  This is a developer build, not what users install — they use
-  [Install GAIA](/guides/install). It puts its own `gaia-cli` on your PATH under
-  its own **GAIA** entry in Installed apps, so the GAIA installer refuses to run
-  while it is installed (exit code 4) rather than leave two of each. Uninstall it from **Installed apps → GAIA** first.
+  The [standard installer](/guides/install) also puts `gaia-cli` on PATH.
+  Uninstall the developer build from **Installed apps → GAIA** before
+  switching to the standard installer. Otherwise setup exits with code 4.
 </Warning>
 
 ## Build it
 
-The packaging script packages binaries — it does not build them. Build both first:
+Use a Visual Studio x64 developer shell with Go, CMake, vcpkg and NSIS 3.x
+(`winget install NSIS.NSIS`). Build the [Agent UI](/deployment/ui) frontend
+and freeze the core in the environment described in
+[the core build instructions](https://github.com/amd/gaia/blob/main/installer/core/freeze.py).
+Build all three components from the same revision.
 
 ```powershell
-cd tui; go build -o bin/gaia-cli.exe ./cmd/gaia; cd ..
-python hub/agents/gaia/python/packaging/freeze.py --onefile
+Push-Location tui
+go build -o bin/gaia-cli.exe ./cmd/gaia
+Pop-Location
+& "$env:VCPKG_ROOT/vcpkg.exe" install openssl:x64-windows-static --classic `
+    "--overlay-triplets=$PWD/cpp/triplets"
+cmake -S cpp -B cpp/build -G "Visual Studio 17 2022" -A x64 `
+    "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
+    -DVCPKG_TARGET_TRIPLET=x64-windows-static -DVCPKG_MANIFEST_MODE=OFF `
+    -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=ON
+cmake --build cpp/build --config Release --target gaiacpp
+python installer/core/freeze.py
 .\installer\scripts\build-gaia-installer.ps1
 ```
 
-The result lands in `dist/installer/gaia-setup-<version>.exe`.
-
-You need NSIS 3.x (`winget install NSIS.NSIS`). Every other input is checked before
-`makensis` runs, so a missing binary fails with the exact command that produces it
-rather than a link error deep in the NSIS log.
-
-<Warning>
-  The frozen agent ignores `PYTHONPATH`. Whatever is in your working tree when you
-  run `freeze.py` is what ships — so build the agent **after** your last source
-  change, not before. A binary frozen from an older tree looks identical and behaves
-  like the old code.
-</Warning>
+The output is `dist/installer/gaia-setup-<version>.exe`. If you built in
+other directories, pass `-TuiBinary`, `-NativeBinary` and `-CoreDir`. The
+builder checks the executables and runs the native version probe before
+compiling the installer. Use a standalone build with static OpenSSL.
 
 ## Where it installs
 
-| Path | What |
+Setup adds `%LOCALAPPDATA%\Programs\GAIA` to your user PATH by default.
+It leaves existing Hub agents and conversations in your GAIA home alone.
+
+| File in the install directory | Purpose |
 |---|---|
-| `%LOCALAPPDATA%\Programs\GAIA\gaia-cli.exe` | The terminal UI. Its folder is added to the **user** PATH — no admin rights anywhere in this install. |
-| `%USERPROFILE%\.gaia\agents\gaia\gaia-agent.exe` | The frozen flagship, in the hub install root the TUI searches. One copy, not two. |
-| `%USERPROFILE%\.gaia\agents\gaia\.installed` | The install sentinel. **Load-bearing**: without it the TUI treats the agent as an unverified install and refuses to spawn it (`catalog.findInstalledBinaryIn`, #3062). |
+| `gaia-cli.exe` | Terminal UI |
+| `gaia.exe` and `_internal\` | CLI, setup and daemon |
+| `gaiacpp.exe` and `gaiacpp.install.json` | Native agent and its version and SHA-256 record |
 
-## Verify before you share it
+For a script that previously supplied `-AgentBinary`, switch to
+`-NativeBinary` and pass the standalone `gaiacpp.exe`. A separate Python
+environment can still install `gaiapy` and point `GAIA_GAIACPP_PATH` at
+this executable.
 
-Run the binary the way your recipient will — with no repo on `PATH` and no
-`PYTHONPATH` — and confirm it reaches the model server:
+## Verify before sharing
 
-```bash
-echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
-  | gaia-agent | head -1
+Install in a clean Windows profile and open a new terminal outside the repo.
+Check that the three commands resolve to the install directory. Compare the
+native executable with its record, then try a model turn and the TUI.
+
+```powershell
+Get-Command gaia, gaia-cli, gaiacpp | Select-Object Name, Source
+$engine = (Get-Command gaiacpp.exe).Source
+$record = Get-Content (Join-Path (Split-Path $engine) 'gaiacpp.install.json') -Raw | ConvertFrom-Json
+if ((Get-FileHash $engine).Hash -ne $record.sha256) { throw 'Unexpected engine' }
+gaiacpp --version
+gaia init
+gaia -p "What is 6 times 7?"
+gaia-cli
 ```
-
-`lemonade_reachable` must be `true` and `lemonade_base_url` must name the server you
-expect. A frozen binary that resolves the wrong address reports a connection refusal
-and tells the user to run `gaia init` — on a machine where the server is already
-running and healthy.
-
-<Note>
-  If you run GAIA's own embedded server (`gaia lemonade embedded`), it binds a port
-  chosen at start time and records it in `~/.gaia/lemonade/state.json`. Clients find
-  it through `resolve_lemonade_base_url()`; anything that hardcodes the packaged
-  default port cannot see it.
-</Note>
 
 ## Related
 

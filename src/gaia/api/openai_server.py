@@ -36,12 +36,14 @@ from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from gaia.agents.base.api_agent import ApiAgent
+from gaia.gaiacpp_client import GaiacppError
 from gaia.listener_guard import keep_listening_after_client_resets
 from gaia.tls import client_ssl_context
 
 from .agent_proxy import build_agent_proxy_router
 from .agent_registry import registry
 from .local_http import build_caller_guard, cors_config
+from .native_agent import NativeApiAgent
 from .schemas import (
     ChatCompletionChoice,
     ChatCompletionRequest,
@@ -145,6 +147,9 @@ def _prepare_agent(
     agent, request: ChatCompletionRequest, history: list, system_text: str
 ) -> None:
     """Load the caller's conversation and sampling settings into the agent."""
+    if isinstance(agent, NativeApiAgent):
+        agent.prepare(request, history, system_text)
+        return
     agent.conversation_history = history
     if system_text:
         agent.set_caller_system_prompt(system_text)
@@ -455,8 +460,17 @@ async def create_chat_completion(request: ChatCompletionRequest):
             # Shielded: a cancelled request must not close the agent mid-turn.
             result = await asyncio.shield(turn)
         except asyncio.CancelledError:
+            if isinstance(agent, NativeApiAgent):
+                agent.cancel()
             _close_agent_when_done(turn, agent)
             raise
+        except GaiacppError as exc:
+            await _close_agent_now(agent)
+            logger.error("The native API request failed: %s", exc)
+            raise HTTPException(
+                status_code=502,
+                detail="gaiacpp could not complete the request. Check the API server logs and engine version.",
+            ) from exc
         except BaseException:
             await _close_agent_now(agent)
             raise
@@ -502,7 +516,11 @@ async def create_chat_completion(request: ChatCompletionRequest):
         prompt_text = "\n".join(
             [system_text, *(m["content"] for m in history), user_message]
         )
-        if isinstance(agent, ApiAgent):
+        if isinstance(agent, NativeApiAgent) and result.get("usage"):
+            usage = result["usage"]
+            prompt_tokens = usage.get("input_tokens", 0)
+            completion_tokens = usage.get("tokens", 0)
+        elif isinstance(agent, ApiAgent):
             prompt_tokens = agent.estimate_tokens(prompt_text)
             completion_tokens = agent.estimate_tokens(content)
         else:
@@ -642,7 +660,7 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
     cancel_event = threading.Event()
     agent._cancel_event = cancel_event
     task = None
-    failure = None
+    failed = False
     seen_events: Set[str] = set()
 
     try:
@@ -708,15 +726,17 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
             )
             logger.debug("=" * 80)
 
-    except Exception as e:  # noqa: BLE001 - reported to the client in-band below
-        logger.error(f"❌ Agent query processing failed: {e}", exc_info=True)
-        failure = e
+    except Exception:  # noqa: BLE001 - report the failed stream in-band below
+        logger.exception("Agent query processing failed")
+        failed = True
     finally:
         # A client disconnect cancels this generator; the worker thread keeps
         # running unless told to stop.
         if task is not None and not task.done():
             logger.info("Stream %s ended early; stopping the agent", completion_id)
             cancel_event.set()
+            if isinstance(agent, NativeApiAgent):
+                agent.cancel()
             handler_cancelled = getattr(output_handler, "cancelled", None)
             if handler_cancelled is not None:
                 handler_cancelled.set()
@@ -724,11 +744,11 @@ async def create_sse_stream(agent, query: str, model: str) -> AsyncGenerator[str
         else:
             await _close_agent_now(agent)
 
-    if failure is not None:
-        # Headers are already sent, so the status can't change; say it in-band.
+    if failed:
+        # Headers have already gone out. Keep local paths and URLs in the log.
         error_chunk = {
             "error": {
-                "message": str(failure) or type(failure).__name__,
+                "message": "The agent could not finish the reply. The gaia api server log has the cause.",
                 "type": "server_error",
             }
         }
