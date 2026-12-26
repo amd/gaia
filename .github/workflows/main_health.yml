@@ -1,0 +1,121 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+#
+# Watches main, hourly. Keeps ONE open issue while a check that runs on pushes to
+# main is failing there, or while Unit Tests or C++ Build & Test have given main no
+# result for hours. The issue is edited in place and closes itself once main is
+# green. The logic is util/main_health.py, which only reads.
+#
+# Why: a red or cancelled run on main notifies nobody but the author of that push,
+# so a break surfaced in the next pull request or in release testing.
+#
+# A look that fails (GitHub's API down, say) fails this run and leaves the issue
+# as it is. See what it would report without touching the issue:
+#   gh workflow run main_health.yml -f dry_run=true
+
+name: Main health
+
+on:
+  schedule:
+    # Off :00 and :30, the busiest minutes on the shared runners.
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only report in the job summary; leave the issue alone
+        type: boolean
+        default: false
+  # Self-test only: reads main's real runs and reports, never touches the issue.
+  pull_request:
+    paths:
+      - '.github/workflows/main_health.yml'
+      - 'util/main_health.py'
+      - '.github/actions/auto-issue/**'
+
+permissions: {}
+
+concurrency:
+  group: main-health-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  look:
+    name: Look at main
+    if: github.repository == 'amd/gaia'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      state: ${{ steps.look.outputs.state }}
+      title: ${{ steps.look.outputs.title }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - run: python -m pip install pyyaml
+
+      - name: Look at main's latest runs
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python util/main_health.py --repo "$GITHUB_REPOSITORY" --out main-health.md
+          cat main-health.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: main-health
+          path: main-health.md
+          retention-days: 7
+
+  # Apart from the look, so only this job, which runs nothing else, can write issues.
+  issue:
+    name: Keep the issue current
+    needs: look
+    if: >-
+      !cancelled() && needs.look.result == 'success' &&
+      github.event_name != 'pull_request' && inputs.dry_run != true &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/actions/auto-issue
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: main-health
+
+      - name: File or update the issue
+        if: needs.look.outputs.state == 'broken'
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: report
+          key: main-health
+          title: ${{ needs.look.outputs.title }}
+          body-file: main-health.md
+          update: edit
+          labels: |
+            bug
+            devops
+          assignees: kovtcharov-amd
+
+      - name: Close the issue once main is green
+        if: needs.look.outputs.state == 'green'
+        uses: ./.github/actions/auto-issue
+        with:
+          mode: resolve
+          key: main-health

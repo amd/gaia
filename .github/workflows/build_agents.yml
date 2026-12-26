@@ -24,6 +24,8 @@ on:
     tags: [ 'v*' ]
     paths:
       - 'cpp/**'
+      # CMake embeds these skills in the shipped gaiacpp executable.
+      - 'hub/skills/**'
       # gaiacpp stamps this version; lanes that install main's build check it.
       - 'src/gaia/version.py'
       - 'util/check_glibc_floor.py'
@@ -51,6 +53,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - 'cpp/**'
+      - 'hub/skills/**'
       - 'util/check_glibc_floor.py'
       - 'util/openssl_prebuilt.py'
       - '.github/workflows/build_agents.yml'
@@ -276,7 +279,7 @@ jobs:
       # The same bytes as an installed GAIA runs them: started by the real
       # daemon, behind the Agent UI backend, `gaia -p` and the terminal UI's
       # stdio wire, next to the Python agent. Nothing gives either agent the
-      # model server's address: they find GAIA's own from ~/.gaia. Linux on a
+      # model server's address: they find GAIA's own from ~/.gaia. Linux and macOS on a
       # pull request; every platform once the commit is on main. A release
       # build called from publish.yml skips it, so it never holds a release.
       # The memory contract adds a few seconds: memory across chats, on gaiacpp.
@@ -285,7 +288,7 @@ jobs:
       - name: Harness contract suite
         if: >-
           !inputs.version &&
-          (matrix.lemonade_os == 'linux' || github.event_name != 'pull_request')
+          (matrix.lemonade_os == 'linux' || matrix.lemonade_os == 'darwin' || github.event_name != 'pull_request')
         shell: bash
         timeout-minutes: 18
         env:
@@ -312,6 +315,27 @@ jobs:
           --build-dir cpp/build
           --agents-dir cpp/agents
           --out dist
+
+      # Run only the shipped executable, with no skills folder from the build
+      # beside it. A fresh home for every case precludes a cached skill pack.
+      - name: Check packaged harness requests and bundled skills
+        if: >-
+          !inputs.version &&
+          (matrix.lemonade_os == 'linux' || matrix.lemonade_os == 'darwin')
+        shell: bash
+        timeout-minutes: 12
+        env:
+          GAIA_MEMORY_DISABLED: "1"
+        run: |
+          set -euo pipefail
+          bin="$(mktemp -d)/gaiacpp"
+          cp "dist/gaia/gaia-${{ matrix.platform }}" "$bin"
+          test -x "$bin"
+          export GAIA_TEST_GAIACPP="$bin"
+          python -m pytest tests/integration/harness_contract/test_model_requests.py -q --timeout=300
+          if [ "$RUNNER_OS" = macOS ]; then
+            python -m pytest tests/integration/harness_contract/https_smoke.py -q --timeout=120
+          fi
 
       - name: Package gaiacpp for Lemonade (${{ matrix.lemonade_os }}-${{ matrix.lemonade_arch }})
         run: >-

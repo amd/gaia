@@ -232,8 +232,8 @@ def _printed_turn(done: subprocess.CompletedProcess, program: str) -> Turn:
 class StdioAgent:
     """The agent as gaia-cli starts it: a child that reads lines and writes events."""
 
-    def __init__(self, world: World, harness: str, **env: str) -> None:
-        """*env* is added to the world's environment, as a parent would set it."""
+    def __init__(self, world: World, harness: str, *flags: str, **env: str) -> None:
+        """Pass startup flags and environment variables as a parent would."""
         self.world = world
         if harness == "gaiacpp":
             binary = gaiacpp_binary()
@@ -243,7 +243,7 @@ class StdioAgent:
             # gaia-agent is this module; from source it needs the package on the path.
             argv = [sys.executable, "-m", "gaiapy.entry"]
             env = {"PYTHONPATH": source_agent_path(world), **env}
-        self.child: subprocess.Popen = world.spawn(argv, **env)
+        self.child: subprocess.Popen = world.spawn([*argv, *flags], **env)
         self.events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
 

@@ -8,16 +8,16 @@
 # measuring instrument. Bump `version` in its own PR, after a dispatched
 # eval_flagship.yml passes on it.
 #
-# Callers must not override `version`: tests/unit/test_claude_cli_pin.py holds
-# every eval workflow to this default, and every other CLI install under .github/
-# to the same version. Requires actions/setup-node first.
+# Eval callers must not override `version` (tests/unit/test_claude_cli_pin.py).
+# Other jobs run the CLI the pinned claude-code-action bundles, because the eval
+# pin can be older than the model they use. Requires actions/setup-node first.
 
 name: 'Install the pinned Claude Code CLI'
 description: 'npm-install the Claude Code CLI at the eval pin and verify that exact version is on PATH'
 
 inputs:
   version:
-    description: 'Claude Code CLI version (the eval pin; do not override)'
+    description: 'Claude Code CLI version (the eval pin; eval workflows must not override it)'
     required: false
     default: '2.1.322'
 
