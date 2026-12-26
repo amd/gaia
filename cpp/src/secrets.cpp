@@ -1019,7 +1019,8 @@ SettingLine settingLine(View input, size_t pos) {
 
 // Consume one quoted value or nested list, even across lines in an inline
 // map. The returned position is relative to the last row, preserving its suffix.
-size_t delimitedSettingEnd(View input, SettingLine& row, size_t pos) {
+// With oneLine, npos when the value doesn't end on its own line.
+size_t delimitedSettingEnd(View input, SettingLine& row, size_t pos, bool oneLine = false) {
     const char first = row.text[pos++];
     char quote = first == '[' ? 0 : first;
     size_t depth = quote ? 0 : 1;
@@ -1045,14 +1046,137 @@ size_t delimitedSettingEnd(View input, SettingLine& row, size_t pos) {
                 return pos;
             }
         }
+        if (oneLine) return View::npos;
         if (row.next == input.size()) return line.size();
         row = settingLine(input, row.next);
         pos = 0;
     }
 }
 
+// The body of an INI/TOML section heading, or empty. A trailing comment doesn't end it.
+View sectionHeading(View line) {
+    const View body = trimSetting(line, " \t");
+    const View header = trimSetting(body.substr(0, body.find_first_of("#;")), " \t");
+    if (header.empty() || header.front() != '[' || header.back() != ']') return {};
+    return trimSetting(header, "[]");
+}
+
+// True when the line itself opens a secret, so no value runs on into it.
+bool startsSecret(View line) {
+    const View section = sectionHeading(line);
+    if (!section.empty()) return secretGroup(lowerCopy(std::string(section)));
+    const auto body = line.find_first_not_of(" \t-");
+    if (body != View::npos && line[body] == '{') {
+        for (size_t pos = body; (pos = line.find_first_of("{,;\"'", pos)) != View::npos;) {
+            const Setting item = readSetting(line, ++pos, true);
+            if (item.name.empty()) continue;
+            if (secretSettingName(item.name)) return true;
+            pos = item.start;
+        }
+        return false;
+    }
+    const Setting item = readSetting(line, 0, false);
+    const auto lower = lowerCopy(std::string(item.name));
+    return secretSettingName(item.name) ||
+           ((lower == "name" || lower == "key") && secretSettingName(trimSetting(line.substr(item.start), " \t\"',")));
+}
+
+// Which quoted string each place on a line is in, read left to right once.
+class OpenStrings {
+public:
+    explicit OpenStrings(View line) : line_(line) {
+        for (int i : {0, 1}) left_[i] = std::count(line.begin(), line.end(), kQuotes[i]);
+    }
+
+    char quote() const { return quote_; }
+
+    void move(size_t to) {
+        while (at_ < to) {
+            const char c = line_[at_++];
+            if (c == '\\') at_ = std::min(at_ + 1, to);
+            else if (isQuote(c) && (!quote_ || quote_ == c)) quote_ = quote_ ? 0 : c;
+        }
+    }
+
+    void skip(size_t to) { at_ = to; }
+
+    // Where the open string ends on this line, or npos.
+    size_t close() {
+        if (!quote_) return View::npos;
+        size_t& found = close_[quote_ == kQuotes[1]];
+        if (found != View::npos && found <= at_) {
+            for (found = at_ + 1; found < line_.size() && line_[found] != quote_; ++found) {
+                if (line_[found] == '\\') ++found;
+            }
+            if (found >= line_.size()) found = View::npos;
+        }
+        return found;
+    }
+
+    // True when the line after pos holds an odd number of this quote.
+    bool oddAfter(char quote, size_t pos) {
+        for (; counted_ < pos; ++counted_) {
+            for (int i : {0, 1}) left_[i] -= line_[counted_] == kQuotes[i];
+        }
+        return left_[quote == kQuotes[1]] % 2 == 1;
+    }
+
+    static bool isQuote(char c) { return c == kQuotes[0] || c == kQuotes[1]; }
+
+private:
+    static constexpr char kQuotes[2] = {'"', '\''};
+    View line_;
+    char quote_ = 0;
+    size_t at_ = 0, counted_ = 0;
+    size_t close_[2] = {0, 0};
+    std::ptrdiff_t left_[2] = {0, 0};
+};
+
+// What can follow a complete inline value.
+bool settingValueEnded(View line, size_t pos) {
+    skipSettingSpace(line, pos);
+    return pos >= line.size() || View(",;})]#").find(line[pos]) != View::npos;
+}
+
+// Where the inline secret at pos ends; row moves to its last line. A quote there can
+// open the value or close the string around it, as in "jdbc:x;PASSWORD=". When the end
+// found doesn't fit what follows it, the rest of the line is part of the value; after
+// several lines, the rest of the text.
+size_t inlineSettingEnd(View input, SettingLine& row, size_t pos, OpenStrings& strings) {
+    const View line = row.text;
+    strings.move(pos);
+    const char around = strings.quote();
+    const char first = pos < line.size() ? line[pos] : 0;
+    if (first == '\\') {
+        const auto quote = line.find_first_not_of('\\', pos);
+        if (quote != View::npos && OpenStrings::isQuote(line[quote])) {
+            const View escaped = line.substr(pos, quote + 1 - pos);
+            const auto end = line.find(escaped, quote + 1);
+            return end == View::npos ? line.size() : end + escaped.size();
+        }
+    }
+    if (first != '[' && !OpenStrings::isQuote(first)) return std::min(line.find_first_of(",;}\"'", pos), line.size());
+    if (first == around && settingValueEnded(line, pos + 1)) return pos;
+    const auto close = strings.close();
+    const auto start = row.next;
+    const auto stop = delimitedSettingEnd(input, row, pos, close != View::npos);
+    if (stop == View::npos) return close;
+    const bool crossed = row.next != start;
+    bool fits = settingValueEnded(row.text, stop) || (around && row.text[stop] == around);
+    if (crossed && startsSecret(row.text)) fits = false;
+    if (fits && OpenStrings::isQuote(first) && first != around) {
+        fits = !(crossed ? OpenStrings(row.text).oddAfter(first, stop) : strings.oddAfter(first, stop));
+    }
+    if (fits) return stop;
+    if (crossed) {
+        while (row.next < input.size()) row = settingLine(input, row.next);
+    }
+    return row.text.size();
+}
+
 void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t pos, std::string group = {}) {
     View line = row.text;
+    OpenStrings strings(line);
     size_t copied = 0, previous = pos;
     bool namesValue = false;
     while ((pos = line.find_first_of("{,;\"'", pos)) != View::npos) {
@@ -1081,17 +1205,13 @@ void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t
             continue;
         }
         const auto next = row.next;
-        size_t end;
-        if (pos < line.size() && (line[pos] == '[' || line[pos] == '"' || line[pos] == '\'')) {
-            end = delimitedSettingEnd(input, row, pos);
-        } else {
-            end = line.find_first_of(",;}\"'", pos);
-            if (end == View::npos) end = line.size();
-        }
+        const auto end = inlineSettingEnd(input, row, pos, strings);
         if (row.next != next || secretSettingValue(group.empty() ? lower : group, line.substr(pos, end - pos))) {
             out += line.substr(copied, pos - copied);
             out += kRedacted;
             line = row.text;
+            if (row.next != next) strings = OpenStrings(line);
+            strings.skip(end);
             previous = copied = pos = end;
         }
     }
@@ -1113,7 +1233,11 @@ bool childSetting(View body) {
 SettingLine settingEnd(View input, SettingLine first, View value) {
     SettingLine last = first;
     if (hasSuffix(value, "\\")) {
-        while (last.next < input.size() && hasSuffix(last.text, "\\")) last = settingLine(input, last.next);
+        while (last.next < input.size() && hasSuffix(last.text, "\\")) {
+            const auto next = settingLine(input, last.next);
+            if (startsSecret(next.text)) break;
+            last = next;
+        }
         return last;
     }
     const auto quote = value.substr(0, 3);
@@ -1121,7 +1245,11 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         if (value.find(quote, 3) != View::npos) return first;
         while (last.next < input.size()) {
             last = settingLine(input, last.next);
-            if (last.text.find(quote) != View::npos) break;
+            if (last.text.find(quote) == View::npos) continue;
+            const Setting opened = readSetting(last.text, 0, false);
+            if (opened.name.empty() || last.text.substr(opened.start, 3) != quote) break;
+            // This opens another block, so the first never closed.
+            while (last.next < input.size()) last = settingLine(input, last.next);
         }
         return last;
     }
@@ -1164,10 +1292,9 @@ std::string redactConfigSecrets(const std::string& text) {
         const View body = trimSetting(line, " \t");
         const auto indent = line.find_first_not_of(" \t");
         if (!body.empty() && !item.commented) {
-            // A trailing INI/TOML comment doesn't end a section of named secrets.
-            const View header = trimSetting(body.substr(0, body.find_first_of("#;")), " \t");
-            if (!header.empty() && header.front() == '[' && header.back() == ']') {
-                auto section = lowerCopy(std::string(trimSetting(header, "[]")));
+            const View heading = sectionHeading(line);
+            if (!heading.empty()) {
+                const auto section = lowerCopy(std::string(heading));
                 group = secretGroup(section) ? section : "";
                 groupIndent = childIndent = View::npos;  // INI/TOML section
                 out += line;

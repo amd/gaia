@@ -59,7 +59,30 @@ _SHAPES = {
     "blank lines": "password:\n\n\n\n\n",
     "spaces": " ",
     "continuations": "token=\\\n",
+    "strings ending in a name": '"x;token="\n',
+    "lists in strings": '"token=[',
+    "escaped quotes": ';token=\\"',
 }
+
+
+def _mixes(count):
+    """The same random files as SettingsFileMixes in cpp/tests/test_secrets.cpp."""
+    seed = 1
+
+    def pick(items):
+        nonlocal seed
+        seed = seed * 48271 % 2147483647
+        return items[seed % len(items)]
+
+    kinds = (_FIXTURE["mixes"]["lines"], _FIXTURE["mixes"]["secrets"])
+    for _ in range(count):
+        size = pick(range(2, 7))
+        yield "\n".join(pick(pick(kinds)) for _ in range(size)) + pick(("", "\n"))
+
+
+def test_no_mix_of_addresses_and_quotes_shows_a_secret():
+    for text in _mixes(20_000):
+        assert "hunter2-x" not in redact_config_secrets(text), text
 
 
 @pytest.mark.parametrize("shape", _SHAPES)

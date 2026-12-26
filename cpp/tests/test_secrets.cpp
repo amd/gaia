@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include <gaia/secrets.h>
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -475,6 +476,28 @@ TEST(CredentialMaskParityTest, SettingsFilesMatchThePythonIndex) {
     for (const auto& c : fixture.at("cases")) {
         const std::string input = c.at("input");
         EXPECT_EQ(redactConfigSecrets(input), c.at("masked").get<std::string>()) << input;
+    }
+}
+
+// The same random files as _mixes in tests/unit/rag/test_settings_file_secrets.py.
+TEST(CredentialMaskParityTest, SettingsFileMixes) {
+    std::ifstream in(std::filesystem::u8path(GAIA_REPO_FIXTURES_DIR) / "config_secret_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/config_secret_cases.json is missing";
+    const json mixes = json::parse(in).at("mixes");
+    std::int64_t seed = 1;
+    const auto pick = [&seed](size_t size) {
+        seed = seed * 48271 % 2147483647;
+        return static_cast<size_t>(seed) % size;
+    };
+    for (int i = 0; i < 20000; ++i) {
+        std::string text;
+        const size_t size = pick(5) + 2;
+        for (size_t line = 0; line < size; ++line) {
+            const auto& kind = mixes.at(pick(2) ? "secrets" : "lines");
+            text += (line ? "\n" : "") + kind.at(pick(kind.size())).get<std::string>();
+        }
+        if (pick(2)) text += "\n";
+        ASSERT_EQ(redactConfigSecrets(text).find("hunter2-x"), std::string::npos) << text;
     }
 }
 

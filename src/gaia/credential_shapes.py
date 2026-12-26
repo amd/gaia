@@ -354,6 +354,10 @@ _INLINE_SETTING = re.compile(
 )
 _INLINE_VALUE = re.compile(r"[^,;}\"']*")
 _LINE_END = re.compile(r"[ \t]*$")
+#: What can follow a complete inline value.
+_VALUE_ENDED = re.compile(r"[ \t]*(?:$|[,;}\])#])")
+_ESCAPED_QUOTE = re.compile(r"\\+[\"']")
+_QUOTE = re.compile(r"\\.|[\"']")
 _INLINE_WORD = re.compile(r"[\"']?([\w.\-]+)")
 
 #: A TOML or INI section heading.
@@ -414,8 +418,13 @@ def _config_setting(line: str) -> Optional[Tuple[str, int, bool]]:
     return match.group(2), len(line) - len(value), bool(match.group(1))
 
 
-def _delimited_end(lines: List[Tuple[str, str]], row: int, at: int) -> Tuple[int, int]:
-    """End of a quoted value or nested list, even across lines in an inline map."""
+def _delimited_end(
+    lines: List[Tuple[str, str]], row: int, at: int, one_line: bool = False
+) -> Tuple[int, int]:
+    """End of a quoted value or nested list, even across lines in an inline map.
+
+    With *one_line*, -1 when it doesn't end on its own line.
+    """
     first = lines[row][0][at]
     quote = "" if first == "[" else first
     depth = 0 if quote else 1
@@ -445,10 +454,99 @@ def _delimited_end(lines: List[Tuple[str, str]], row: int, at: int) -> Tuple[int
                 depth -= 1
                 if not depth:
                     return row, at
+        if one_line:
+            return row, -1
         if row + 1 == len(lines):
             return row, len(line)
         row += 1
         at = 0
+
+
+class _Strings:
+    """Which quoted string each place on a line is in, read left to right once."""
+
+    def __init__(self, line: str):
+        self.line = line
+        self.quote = ""  # the string open at `at`
+        self.at = 0
+        self._left = {quote: line.count(quote) for quote in "\"'"}
+        self._counted = 0
+        self._close = {'"': 0, "'": 0}
+
+    def move(self, to: int) -> None:
+        for match in _QUOTE.finditer(self.line, self.at, to):
+            if self.quote in ("", match.group()):
+                self.quote = "" if self.quote else match.group()[-1]
+        self.at = to
+
+    def close(self) -> int:
+        """Where the open string ends on this line, or -1."""
+        found = self._close.get(self.quote, -1)
+        if 0 <= found <= self.at:
+            found = -1
+            for match in _QUOTE.finditer(self.line, self.at + 1):
+                if match.group() == self.quote:
+                    found = match.start()
+                    break
+            self._close[self.quote] = found
+        return found
+
+    def odd_after(self, quote: str, at: int) -> bool:
+        """True when the line after *at* holds an odd number of *quote*."""
+        for each in self._left:
+            self._left[each] -= self.line.count(each, self._counted, at)
+        self._counted = at
+        return self._left[quote] % 2 == 1
+
+
+def _inline_value_end(
+    lines: List[Tuple[str, str]], row: int, at: int, strings: _Strings
+) -> Tuple[int, int]:
+    """Where the inline secret at *at* ends.
+
+    A quote there can open the value or close the string around it, as in
+    ``"jdbc:x;PASSWORD="``. When the end found doesn't fit what follows it, the
+    rest of the line is part of the value; after several lines, the rest of the text.
+    """
+    line = lines[row][0]
+    strings.move(at)
+    around, first = strings.quote, line[at : at + 1]
+    escaped = _ESCAPED_QUOTE.match(line, at)
+    if escaped:
+        end = line.find(escaped.group(), escaped.end())
+        return row, len(line) if end < 0 else end + len(escaped.group())
+    if first not in ("[", '"', "'"):
+        return row, _INLINE_VALUE.match(line, at).end()
+    if first == around and _VALUE_ENDED.match(line, at + 1):
+        return row, at
+    close = strings.close()
+    last, stop = _delimited_end(lines, row, at, one_line=close >= 0)
+    if stop < 0:
+        return row, close
+    if last != row:
+        line, strings = lines[last][0], _Strings(lines[last][0])
+    fits = _VALUE_ENDED.match(line, stop) or (around and line[stop] == around)
+    if last != row and _starts_secret(line):
+        fits = None
+    if fits and not (
+        first in "\"'" and first != around and strings.odd_after(first, stop)
+    ):
+        return last, stop
+    last = row if last == row else len(lines) - 1
+    return last, len(lines[last][0])
+
+
+def _starts_secret(line: str) -> bool:
+    """True when *line* itself opens a secret, so no value runs on into it."""
+    section = _CONFIG_SECTION.match(line)
+    if section:
+        return _secret_group(section.group(1))
+    if line.lstrip(" \t-")[:1] == "{":
+        return any(_secret_name(m.group(1)) for m in _INLINE_SETTING.finditer(line))
+    name, start, _ = _config_setting(line) or ("", 0, False)
+    return _secret_name(name) or (
+        name.lower() in ("name", "key") and _secret_name(line[start:].strip(" \t\"',"))
+    )
 
 
 def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
@@ -457,14 +555,22 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
     value = line[start:]
     if value.endswith("\\"):
         count = 1
-        while at + count < len(lines) and lines[at + count - 1][0].endswith("\\"):
+        while (
+            at + count < len(lines)
+            and lines[at + count - 1][0].endswith("\\")
+            and not _starts_secret(lines[at + count][0])
+        ):
             count += 1
         return count
     if value[:3] in ('"""', "'''"):
         if value[:3] in value[3:]:
             return 1
         for offset in range(at + 1, len(lines)):
-            if value[:3] in lines[offset][0]:
+            text = lines[offset][0]
+            if value[:3] in text:
+                opened = _config_setting(text)
+                if opened and text.startswith(value[:3], opened[1]):
+                    break  # this opens another block, so the first never closed
                 return offset - at + 1
         return len(lines) - at
     if value[:1] == "[":
@@ -506,6 +612,7 @@ def _mask_inline_settings(
 ) -> Tuple[str, int]:
     """Mask inline settings and return the next row after any continued list."""
     line, end = lines[row]
+    strings = _Strings(line)
     out, copied, at = [], 0, start
     names_next_value = False  # after "name: DB_PASSWORD" comes "value: ..."
     while match := _INLINE_SETTING.search(line, at):
@@ -523,15 +630,14 @@ def _mask_inline_settings(
                 word = _INLINE_WORD.match(line, at)
                 names_next_value = bool(word) and _secret_name(word.group(1))
             continue
-        if line[at : at + 1] in ("[", '"', "'"):
-            last, stop = _delimited_end(lines, row, at)
-        else:
-            last, stop = row, _INLINE_VALUE.match(line, at).end()
+        last, stop = _inline_value_end(lines, row, at, strings)
         if last != row or _secret_value(group or name, line[at:stop]):
             out += [line[copied:at], REDACTED]
-            row = last
-            line, end = lines[row]
-            copied = at = stop
+            if last != row:
+                row = last
+                line, end = lines[row]
+                strings = _Strings(line)
+            copied = at = strings.at = stop
     return "".join(out) + line[copied:] + end, row + 1
 
 
