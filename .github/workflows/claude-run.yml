@@ -122,7 +122,7 @@ jobs:
       uploaded: ${{ steps.upload.outcome == 'success' }}
     steps:
       - name: Block network egress outside the allowlist
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
           allowed-endpoints: >
@@ -297,7 +297,7 @@ jobs:
       # Egress allowlist: a fooled agent has nowhere to send a secret. Keep it the first
       # step. To switch it off without a merge, set repo variable CLAUDE_EGRESS_POLICY=audit.
       - name: Block network egress outside the allowlist
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab  # v2.24.0
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
         with:
           egress-policy: ${{ vars.CLAUDE_EGRESS_POLICY || 'block' }}
           allowed-endpoints: >
