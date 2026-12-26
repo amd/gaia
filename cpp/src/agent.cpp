@@ -1817,7 +1817,16 @@ std::string errorFieldsText(const std::string& raw) {
             }
         }
     };
-    if (!parsed.is_object() || !parsed.contains("error")) return out;
+    if (!parsed.is_object()) return out;
+    if (!parsed.contains("error")) {
+        // Some compatible backends return the error object at the top level.
+        // Do not descend into an echoed request or a model's response.
+        for (const char* key : {"code", "type", "message"}) {
+            const auto it = parsed.find(key);
+            if (it != parsed.end() && it->is_string()) out += it->get<std::string>() + "\n";
+        }
+        return out;
+    }
     const json& error = parsed["error"];
     if (error.is_string()) return error.get<std::string>();
     walk(error);
@@ -1853,28 +1862,36 @@ struct ContextWindowFull : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-bool isContextOverflow(const std::exception& e) {
+enum class WindowRefusal { None, SharedPool, Prompt };
+
+WindowRefusal windowRefusal(const std::exception& e) {
     // A relay can echo the request, or say "too many tokens per minute". Neither
     // licenses a history cut. Only inspect the error fields and an explicit window refusal.
-    if (dynamic_cast<const UnreadableLlmReply*>(&e)) return false;
+    if (dynamic_cast<const UnreadableLlmReply*>(&e)) return WindowRefusal::None;
     const auto* http = dynamic_cast<const HttpError*>(&e);
     if (http) {
         const int status = http->status();
-        if (status != 400 && status != 413 && status != 422 && status < 500) return false;
+        if (status != 400 && status != 413 && status != 422 && status < 500) return WindowRefusal::None;
     }
     const auto what = detail::lowerAscii(http ? errorFieldsText(http->body()) : e.what());
-    if (what.find("rate_limit") != std::string::npos || what.find("rate limit") != std::string::npos) return false;
+    if (what.find("rate_limit") != std::string::npos || what.find("rate limit") != std::string::npos) {
+        return WindowRefusal::None;
+    }
+    // Another slot may have filled llama-server's shared KV pool. This says
+    // nothing about whether the conversation fits on its own.
+    if (what.find("context size has been exceeded") != std::string::npos ||
+        what.find("failed to find free space in the kv cache") != std::string::npos) {
+        return WindowRefusal::SharedPool;
+    }
     for (const char* marker : {"exceeds the available context size", "context window too small",
                                "maximum context length", "context_length_exceeded",
                                "context length exceeded", "exceeds the context length",
                                "exceed_context_size", "prompt got too long",
-                               // llama-server's 500 when a window shared by its slots runs out
-                               "context size has been exceeded",
                                // FastFlowLM's wording for a full window
                                "max length reached"}) {
-        if (what.find(marker) != std::string::npos) return true;
+        if (what.find(marker) != std::string::npos) return WindowRefusal::Prompt;
     }
-    return false;
+    return WindowRefusal::None;
 }
 
 // What to tell the user when the server refuses the effort we sent; empty for any other failure.
@@ -2232,8 +2249,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
     if (effortOptional && effortRefusedBy_ == cfg.modelId) dropEffort();
     // Free more each time: the reasoning sent back with earlier replies (the newest kept, then none),
     // which the model can work out again; then older tool output, then all of it, then long replies.
-    const auto freeRoom = [&] {
-        while (shrinkStage < 6) {
+    const auto freeRoom = [&](bool trimReplies = true) {
+        while (shrinkStage < (trimReplies ? 6 : 5)) {
             const int stage = shrinkStage++;
             const size_t freed = stage < 2   ? dropOldReasoning(messages, stage == 0 ? 1 : 0)
                                  : stage < 5 ? elideOldToolOutputs(messages, static_cast<size_t>(4 - stage), originals)
@@ -2362,9 +2379,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 cut.cutOffReport = "the server reported it as HTTP 500: " + http->body().substr(0, 200);
                 return cut;
             }
+            const auto refusal = windowRefusal(e);
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
-                http && (http->status() == 400 || http->status() == 422) && !isContextOverflow(e) &&
-                effortOptional && !plain && namesReasoningEffort(*http)) {
+                http && (http->status() == 400 || http->status() == 422) &&
+                refusal == WindowRefusal::None && effortOptional && !plain && namesReasoningEffort(*http)) {
                 dropEffort();
                 continue;
             }
@@ -2373,8 +2391,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             // one is answered is none sent from then on; refused too, the reasoning goes back and the
             // error stands. An auth, not-found or other 4xx is never the reasoning's doing.
             if (const auto* http = dynamic_cast<const HttpError*>(&e);
-                http && (http->status() == 400 || http->status() == 422) && !isContextOverflow(e) &&
-                !reasoningRefused_ && !triedWithout &&
+                http && (http->status() == 400 || http->status() == 422) &&
+                refusal == WindowRefusal::None && !reasoningRefused_ && !triedWithout &&
                 std::any_of(messages.begin(), messages.end(), [](const Message& m) { return m.reasoning.has_value(); })) {
                 triedWithout = true;
                 for (size_t i = 0; i < messages.size(); ++i) {
@@ -2387,7 +2405,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                 if (i < messages.size()) messages[i].reasoning = std::move(reasoning);
             }
             withheld.clear();
-            if (isContextOverflow(e)) {
+            // Tool output can still be elided, but a busy shared pool must
+            // never truncate prior replies or commit a shorter conversation.
+            if (refusal == WindowRefusal::SharedPool && freeRoom(false)) continue;
+            if (refusal == WindowRefusal::Prompt) {
                 if (freeRoom()) continue;
                 throw ContextWindowFull(
                     "The conversation no longer fits the model's context window, even after "
@@ -2409,7 +2430,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                         : partial->byProvider ? partial->cause
                                                               : std::string();
             const RelayedFault* fault = dropped.empty() ? nullptr : relayedFault(e);
-            const bool transient = isTransientLlmFailure(e) || (fault && fault->retries > 0) || (cfg.headless && partial);
+            const bool transient = refusal == WindowRefusal::SharedPool || isTransientLlmFailure(e) ||
+                                   (fault && fault->retries > 0) || (cfg.headless && partial);
             if (!transient) {
                 throwCloudAccountRefusal(e, resolveCloudProvider(cfg), cfg);
                 throwProviderRefusal(e, resolveCloudProvider(cfg), cfg.modelId);
@@ -5659,7 +5681,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     // overflowed, so editing it or a prior message invalidates the cut.
                     auto raw = this->history();
                     if (raw.size() == removedFront + turnStart) {
-                        raw.insert(raw.end(), userMessages.begin(), userMessages.end());
+                        // The sidecar returns the framed question, including the
+                        // turn's time note, with any image data stripped.
+                        for (size_t i = turnStart; i < messages.size(); ++i) {
+                            raw.push_back(stripImageParts(messages[i]));
+                        }
                         failedPrefix_ = FailedPrefix{raw.size(), prefixHash(raw, raw.size()),
                                                      removedFront + drop, block, evictWindow};
                         foldedPrefix_.reset();

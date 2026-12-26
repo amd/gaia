@@ -31,8 +31,10 @@ public:
     using Agent::Agent;
     using Agent::setPinsConversationSlot;
     void initForTest() { init(); }
+    std::string context;
 
 protected:
+    std::string turnContext() const override { return context; }
     void registerTools() override {}
     std::string getSystemPrompt() const override { return "test"; }
 };
@@ -735,6 +737,7 @@ TEST(HistoryFolding, AResentChatReusesAnAcceptedCutUntilTheHistoryOrWindowChange
     for (const std::string change : {"edit", "larger window", "model"}) {
         SCOPED_TRACE(change);
         Rig rig;
+        rig.agent->context = "The current time is 14:20.";
         const std::string old(18500, '7');
         HostChat host{rig, {{MessageRole::USER, old}, {MessageRole::ASSISTANT, "Noted."}}};
         rig.mock.pushResponse(kRefusedForSize, 400);
@@ -743,7 +746,9 @@ TEST(HistoryFolding, AResentChatReusesAnAcceptedCutUntilTheHistoryOrWindowChange
         ASSERT_EQ(rig.mock.requestCount(), 2);
         host.turn("Follow-up.");
         ASSERT_EQ(rig.mock.requestCount(), 3);
-        EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(hs::kHiddenTurnsNote) + "\n\nQuestion.");
+        ASSERT_GT(host.chat.size(), 2u);
+        EXPECT_NE(host.chat[2].content.find("The current time is 14:20."), std::string::npos);
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(hs::kHiddenTurnsNote) + "\n\n" + host.chat[2].content);
         EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
         if (change == "edit") {
             host.chat.at(2).content = "Changed question.";
@@ -760,6 +765,56 @@ TEST(HistoryFolding, AResentChatReusesAnAcceptedCutUntilTheHistoryOrWindowChange
     }
 }
 
+TEST(HistoryFolding, ATopLevelRefusalCanCutAResentChatWithAnImage) {
+    Rig rig;
+    rig.agent->context = "Time of the first turn";
+    HostChat host{rig, {{MessageRole::USER, std::string(18500, '7')}, {MessageRole::ASSISTANT, "Noted."}}};
+    rig.agent->setHistory(host.chat);
+    rig.mock.pushResponse(R"({"object":"error","code":400,"message":"Maximum context length is 16384 tokens"})", 400);
+    rig.mock.setResponder([](const std::string&) { return answer("Done."); });
+    Message question;
+    question.role = MessageRole::USER;
+    question.parts = std::vector<ContentPart>{ContentPart::makeText("Describe this."),
+                                              ContentPart::makeImageUrl("data:image/png;base64,YWJj")};
+    const auto result = rig.agent->processQuery(std::vector<Message>{question});
+    ASSERT_EQ(result.at("status"), "success") << result.dump();
+    ASSERT_EQ(rig.mock.requestCount(), 2);
+    const auto kept = rig.agent->history();
+    ASSERT_EQ(kept.size(), 2u);
+    ASSERT_FALSE(kept.front().parts);
+    auto saved = kept.front();
+    saved.content = hs::withoutSummary(saved.content);
+    ASSERT_NE(saved.content.find("Time of the first turn"), std::string::npos);
+    host.chat.push_back(saved);
+    host.chat.push_back(kept.back());
+    rig.agent->context = "Time of the next turn";
+    host.turn("Follow-up.");
+    EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 2u);
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), std::string(hs::kHiddenTurnsNote) + "\n\n" + saved.content);
+}
+
+TEST(HistoryFolding, ASharedPoolRefusalLeavesEvenLongPriorRepliesIntact) {
+    for (const std::string text : {"Context size has been exceeded.", "Failed to find free space in the KV cache"}) {
+        SCOPED_TRACE(text);
+        Rig rig([](AgentConfig& cfg) { cfg.llmRetries = 1; });
+        const std::string reply(2600, 'p');
+        rig.agent->setHistory({{MessageRole::USER, "Earlier"}, {MessageRole::ASSISTANT, reply},
+                               {MessageRole::USER, "More"}, {MessageRole::ASSISTANT, "Noted."}});
+        rig.mock.pushResponse(json{{"error", {{"message", text}}}}.dump(), 500);
+        rig.mock.pushResponse(answer("Done."));
+        const auto result = rig.agent->processQuery("Question.");
+        ASSERT_EQ(result.at("status"), "success") << result.dump();
+        ASSERT_EQ(result.at("llm_retries"), 1);
+        const auto bodies = rig.mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_EQ(json::parse(bodies[0]).at("messages"), json::parse(bodies[1]).at("messages"));
+        const auto kept = rig.agent->history();
+        ASSERT_GT(kept.size(), 1u);
+        EXPECT_EQ(kept[1].content, reply);
+        EXPECT_EQ(rig.agent->messagesRemovedLastTurn(), 0u);
+    }
+}
+
 TEST(HistoryFolding, RateLimitsAndRelayedErrorsRetryWithoutShorteningHistory) {
     for (int status : {429, 503}) {
         SCOPED_TRACE(status);
@@ -769,7 +824,7 @@ TEST(HistoryFolding, RateLimitsAndRelayedErrorsRetryWithoutShorteningHistory) {
         // An intermediary may return 503 and include the original request in its error.
         const auto error = status == 429
                                ? R"({"error":{"message":"too many tokens per minute"}})"
-                               : R"({"error":{"message":"too many tokens per minute"},"request":"context_length_exceeded"})";
+                               : R"({"message":"busy","request":{"message":"context_length_exceeded"}})";
         rig.mock.pushResponse(error, status, "0");
         rig.mock.pushResponse(answer("Done."));
         const auto result = rig.agent->processQuery("Question.");
