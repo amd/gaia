@@ -1839,9 +1839,8 @@ std::int64_t MemoryStore::eraseCount() {
 }
 
 // Python's MemoryStore.clear_all, for the tables this store owns or shares.
-// The shared database may also hold synthesis_marks (the Python store's
-// table); its goals are the user's own first messages, so they are blanked
-// when the table is there. Approved skill lessons stay, as Python keeps them.
+// Python can store the user's first messages and their vectors in this
+// shared database. Erase both and keep approved skill lessons.
 MemoryClearCounts MemoryStore::clearAll() {
     std::lock_guard<std::mutex> lock(mutex_);
     MemoryClearCounts cleared;
@@ -1872,6 +1871,9 @@ MemoryClearCounts MemoryStore::clearAll() {
         // learned procedures are not distilled again.
         if (db_->tableExists("synthesis_marks")) {
             db_->prepare("UPDATE synthesis_marks SET goal = NULL, detail = NULL").execute();
+        }
+        if (db_->tableExists("procedure_goals")) {
+            db_->prepare("DELETE FROM procedure_goals").execute();
         }
         // Work begun before this must not refill memory.
         db_->prepare(

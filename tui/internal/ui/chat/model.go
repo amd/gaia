@@ -1512,15 +1512,6 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	// Windows Terminal over ConPTY never wraps a paste in the markers above at
-	// all — it types the clipboard text out a character at a time, newlines
-	// included, so a multi-line paste arrives as ordinary keystrokes with a real
-	// Enter between the lines (microsoft/terminal#395, zellij-org/zellij#4885).
-	// There is deliberately no timing heuristic to catch that: "this Enter came
-	// too fast to be a person" also fires for a fast typist and for every
-	// programmatic driver, including this TUI's own control API. Ctrl+V reads the
-	// clipboard directly and is the multi-line paste path on such terminals.
-
 	if msg.Type == tea.KeyEsc && m.warming && !m.warmHidden {
 		return m.hideWarmUpStage()
 	}

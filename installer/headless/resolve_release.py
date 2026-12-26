@@ -545,7 +545,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "tag": tag,
         "version": asset_version(tag),
         "pep440": pep440(tag),
-        # gaia-cli stamps the tag itself: `gaia-cli version` -> "gaia v0.25.1-rc2 (...)".
+        # Older raw binaries used the tag spelling, e.g. v0.25.1-rc2.
         "tui_version": tag[1:],
         "core_version": core_version(tag),
         "prerelease": parse_tag(tag)[3] is not None,

@@ -307,6 +307,8 @@ DEDUP_OVERLAP_THRESHOLD: float = 0.8
 #: same words in either are one memory.
 INTERCHANGEABLE_CATEGORIES: frozenset = frozenset({"fact", "preference"})
 
+RECONCILE_LABELS = ("update", "correction")
+
 #: Share of the *larger* word set two memories must share to be the same
 #: memory, so "prefers dark roast coffee" is not "prefers dark mode".
 FORGOTTEN_OVERLAP_THRESHOLD: float = 0.7
@@ -1261,6 +1263,13 @@ CREATE INDEX IF NOT EXISTS idx_proc_enabled ON procedures(enabled)
 CREATE INDEX IF NOT EXISTS idx_proc_superseded ON procedures(superseded_by)
     WHERE superseded_by IS NOT NULL;
 
+-- Source request vectors are for recall only. Keep rowids for gaia repair memory.
+CREATE TABLE IF NOT EXISTS procedure_goals (
+    procedure_id TEXT NOT NULL,
+    embedding    BLOB NOT NULL,
+    PRIMARY KEY (procedure_id, embedding)
+);
+
 -- Learned overlay on an AUTHORED skill (v4 — adaptive skills, #2674).
 -- A sibling of `procedures`, not a subtype: a procedure is standalone and
 -- recallable, a delta is an *attachment* keyed by (base identity, section
@@ -1328,7 +1337,7 @@ CREATE TABLE IF NOT EXISTS deleted_sessions (
 );
 """
 
-# Sync triggers for conversations_fts (external-content FTS5 table).
+# The first two triggers sync conversations_fts (external-content FTS5 table).
 # Only INSERT and DELETE triggers are defined because conversation turns are
 # append-only — store_turn() only ever INSERTs, never UPDATEs existing rows.
 # If UPDATE support is added in the future, a corresponding AFTER UPDATE
@@ -1345,6 +1354,17 @@ _TRIGGER_SQL = [
         VALUES ('delete', old.id, old.content);
     END
     """,
+    """
+    CREATE TRIGGER IF NOT EXISTS proc_goals_ad AFTER DELETE ON procedures BEGIN
+        DELETE FROM procedure_goals WHERE procedure_id = old.id;
+    END
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS proc_goals_au AFTER UPDATE OF embedding ON procedures
+    WHEN old.embedding IS NOT new.embedding BEGIN
+        DELETE FROM procedure_goals WHERE procedure_id = old.id;
+    END
+    """,
 ]
 
 # v2-specific indexes that reference columns added in the v1 → v2 migration.
@@ -1357,6 +1377,9 @@ _V2_INDEX_SQL = [
     "ON knowledge(superseded_by) WHERE superseded_by IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_conv_not_consolidated "
     "ON conversations(session_id) WHERE consolidated_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_knowledge_reconcile "
+    "ON knowledge(updated_at DESC, category) "
+    "WHERE superseded_by IS NULL AND embedding IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_knowledge_fact "
     "ON knowledge(fact_id) WHERE fact_id IS NOT NULL",
 ]
@@ -4063,6 +4086,38 @@ class MemoryStore:
                 )
         return {"backfilled": backfilled, "total_without": total_without}
 
+    def get_reconciliation_matches(
+        self, words: Tuple[str, ...] = (), *, limit: int
+    ) -> List[Dict]:
+        """Read bounded FTS hits for an explicit revision or its topic words.
+
+        Limit the posting list before fetching blobs. The caller still checks
+        the exact wording, entity, context and cosine before classification.
+        """
+        if words:
+            query = _sanitize_fts5_query(" ".join(words))
+            if not query:
+                return []
+        else:
+            query = " OR ".join(f'^"{label}"' for label in RECONCILE_LABELS)
+        categories = sorted(INTERCHANGEABLE_CATEGORIES)
+        # Filter before LIMIT too. A burst of notes headed "Updated" can
+        # otherwise exhaust every hit for "Update" in the stemmed index.
+        types = " OR ".join(f'"{category}"' for category in categories)
+        match = f"content : ({query}) AND category : ({types})"
+        placeholders = ", ".join("?" for _ in categories)
+        sql = f"""
+            SELECT {self._KNOWLEDGE_COLS_WITH_EMBEDDING} FROM knowledge
+            WHERE rowid IN (
+                SELECT rowid FROM knowledge_fts
+                WHERE knowledge_fts MATCH ? ORDER BY rowid DESC LIMIT ?
+            ) AND superseded_by IS NULL AND embedding IS NOT NULL
+            AND sensitive = 0 AND category IN ({placeholders})
+        """
+        with self._locked():
+            rows = self._conn.execute(sql, (match, limit, *categories))
+            return [self._row_to_knowledge_dict_with_embedding(row) for row in rows]
+
     def get_items_for_reconciliation(
         self, context: str | None = None, limit: int = 100
     ) -> List[Dict]:
@@ -5039,6 +5094,7 @@ class MemoryStore:
         embedding: bytes | None = None,
         skill_id: str | None = None,
         *,
+        goal_embeddings: Sequence[bytes] = (),
         erase_count: int | None = None,
     ) -> str | None:
         """Insert or update a procedure row (procedural memory).
@@ -5064,6 +5120,9 @@ class MemoryStore:
             enabled: False disables recall without deleting the row.
             embedding: 768-float32 BLOB over ``when_to_use`` (its own vector index).
             skill_id: existing procedure id to update; None inserts a new row.
+            goal_embeddings: Source request vectors from the same embedder.
+                An unchanged trigger vector retains earlier requests. Replacing or
+                clearing the trigger vector drops them.
             erase_count: :meth:`erase_count` when the work producing this
                 procedure began; if all memory was erased since, nothing is
                 written.
@@ -5170,6 +5229,12 @@ class MemoryStore:
                         ),
                     )
                     action = "stored"
+                if embedding and goal_embeddings:
+                    self._conn.executemany(
+                        "INSERT INTO procedure_goals (procedure_id, embedding) "
+                        "VALUES (?, ?) ON CONFLICT DO NOTHING",
+                        ((result_id, blob) for blob in goal_embeddings),
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
@@ -5257,6 +5322,28 @@ class MemoryStore:
         ):
             yield self._row_to_procedure_dict_with_embedding(row)
 
+    def iter_procedure_goals(self, batch_size: int = 500) -> Iterator[Dict]:
+        """Stream distinct source vectors for active procedures in bounded batches."""
+        if batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+        # A live cursor between batches would prevent an erasure from scrubbing the file.
+        last = ("", b"")
+        while True:
+            with self._locked():
+                rows = self._conn.execute(
+                    "SELECT g.procedure_id, g.embedding FROM procedure_goals g "
+                    "WHERE (g.procedure_id, g.embedding) > (?, ?) "
+                    "AND EXISTS (SELECT 1 FROM procedures p WHERE p.id = g.procedure_id "
+                    "AND p.enabled = 1 AND p.superseded_by IS NULL AND p.embedding <> g.embedding) "
+                    "ORDER BY g.procedure_id, g.embedding LIMIT ?",
+                    (*last, batch_size),
+                ).fetchall()
+            for procedure_id, blob in rows:
+                yield {"id": procedure_id, "embedding": blob}
+            if len(rows) < batch_size:
+                return
+            last = rows[-1]
+
     def supersede_skill(self, skill_id: str, superseded_by: str) -> bool:
         """Mark ``skill_id`` as superseded by ``superseded_by`` (Zep-style lineage).
 
@@ -5272,6 +5359,13 @@ class MemoryStore:
                     "UPDATE procedures SET superseded_by = ? WHERE id = ?",
                     (superseded_by, skill_id),
                 ).rowcount
+                # Move the lineage's request vectors once, coalescing repeats.
+                self._conn.execute(
+                    "UPDATE OR REPLACE procedure_goals SET procedure_id = ? "
+                    "WHERE procedure_id = ? AND EXISTS "
+                    "(SELECT 1 FROM procedures WHERE id = ? AND embedding IS NOT NULL)",
+                    (superseded_by, skill_id, superseded_by),
+                )
                 self._conn.commit()
                 return rowcount > 0
             except Exception:
@@ -6366,6 +6460,9 @@ class MemoryStore:
                 self._conn.execute(
                     "UPDATE synthesis_marks SET goal = NULL, detail = NULL"
                 )
+                # Also erase the vectors derived from those messages. Learned
+                # procedures remain searchable by their descriptions.
+                self._conn.execute("DELETE FROM procedure_goals")
                 # Work begun before this must not refill memory.
                 self._conn.execute(
                     "INSERT INTO meta (key, value) VALUES (?, ?) "

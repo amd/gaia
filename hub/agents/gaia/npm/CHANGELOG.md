@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
+
 - A failed `gaiacpp` turn now includes `final.provider_error` when an online
   model reports 404, 403 or 429 inside its stream. Clients can mark the exact
   unavailable model while keeping the explanation in `answer`.

@@ -148,8 +148,7 @@ tui_bin() {
   fi
 }
 
-# A release stamps gaia-cli in two spellings today: the raw binaries say the
-# tag (v0.25.1-rc2), the installers' copies the package version (0.25.1-rc.2).
+# Older releases could spell the same RC as v0.25.1-rc2 or 0.25.1-rc.2.
 check_tui_version() {  # check_tui_version <expected substring>...
   local out want
   out="$(target "$(tui_bin)" version 2>&1)" || die "gaia-cli version exited non-zero: ${out}"
