@@ -1033,3 +1033,36 @@ def test_cdp_drives_gaia_not_a_site_open_in_its_browser_pane():
     assert cdp.app_page([site, app]) is app
     assert cdp.app_page([site]) is site
     assert cdp.app_page([]) is None
+
+
+# ── undoes_main ──────────────────────────────────────────────────────────
+
+
+def test_a_bad_merge_that_restores_an_old_file_is_listed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("NAME", "EMAIL"):
+        monkeypatch.setenv(f"GIT_AUTHOR_{name}", "t@example.com")
+        monkeypatch.setenv(f"GIT_COMMITTER_{name}", "t@example.com")
+    undoes = _load("undoes_main")
+    git = undoes.git
+
+    def commit(title, **files):
+        for stem, text in files.items():
+            Path(f"{stem}.txt").write_text(text, encoding="utf-8")
+        git("add", "-A")
+        git("commit", "-qm", title)
+
+    git("init", "-q", "-b", "main")
+    commit("start", notes="old", other="a")
+    commit("read footnotes", notes="new")
+    git("checkout", "-qb", "bad")
+    commit("merge main", notes="old", other="b")
+    git("checkout", "-qb", "good", "main")
+    commit("edit", notes="newer", other="b")
+    # A branch from before the fix hasn't undone it: a merge keeps main's file.
+    git("checkout", "-qb", "behind", "main~1")
+    commit("edit", other="b")
+
+    assert undoes.undone("bad", "main") == [("notes.txt", "read footnotes")]
+    assert undoes.undone("good", "main") == []
+    assert undoes.undone("behind", "main") == []

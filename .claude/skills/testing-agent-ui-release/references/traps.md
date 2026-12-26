@@ -1,0 +1,61 @@
+# Traps: results that looked right and weren't
+
+Each line cost a wrong report. Read it before you call something passed, failed or fixed.
+
+## The check itself
+
+- **Count the act where it happens.** Count clicks and orders on the test server, not in
+  GAIA's words or on a page a reload resets.
+- **A test that can't fail proves nothing.** "It deleted the file" needs the file to have
+  existed. A script that denies cards must allow the ones the job needs.
+- **Remove the fix and watch the test fail,** above all for a protection. A scripted-model
+  test needs a control file and must include the tool lookup.
+- **Print what you ran:** program, version, commit, start folder, permission mode, and
+  which `gaia` and `gaiacpp` were loaded. Put them on every results row.
+- **Fix the labels and pass rule before the run.** If you change either after seeing
+  results, say so.
+- **Compare with the last release the same way** before you call something new.
+- **Measure Auto through the app's own path,** never with the eval's approve-all switch.
+- A helper that skips waits must still count the skipped time.
+
+## Finding a cause
+
+- **A cause is a theory until a swap proves it both ways:** remove it and the fault goes,
+  add it and the fault comes. Two crash theories here died on a closer recording.
+- **Sample fast enough to see the order.** A 23 GB memory jump looked like the cause at 3
+  samples a second. At 25 a second it came after the crash.
+- **Keep one setup that survives.** If only the failing one is run, you can't tell your
+  change from a change in the PC.
+- A candidate crash fix needs 20 cold starts and 20 overlapping requests on the settings
+  that ship. After every round, look in the Windows event log for `llama-server` faults.
+
+## Pull requests
+
+- **Read the newest review and the newest commits right before you say "ready".** A merge
+  from main can put back old files and still show green.
+  `python util/agent_ui_release/undoes_main.py <pr>...` lists files a PR sets back.
+- **No conflict doesn't mean two PRs fit.** Two that add the same function merge cleanly and
+  break the build. Compare PRs that touch the same file.
+- A draft's green ticks can be skipped jobs. Check that the C++ and package jobs ran.
+- After a big merge, check whether main already has the fix.
+- When two PRs fix one failure, check which cause is real in the app. Take the smaller one.
+
+## Places people reach that tests miss
+
+- **Every entry:** desktop, terminal, `-p`, serve, schedules, messaging. A default set in one
+  is not set in the others: Auto was the desktop default while the terminal had no Auto.
+- Settings files with section headings of every kind, checked in both agents.
+- Commands and files with Windows line endings, accents, very long paths, nested quotes.
+- A folder swapped for a link while a card waits. "Done" when the save failed.
+- The first output of a command, while its window is still loading.
+- A reply that goes quiet halfway, and dead proxy settings.
+- Web servers and model servers left running after the app closes.
+
+## Sharing one PC
+
+- Builds and model jobs need separate queues, both fair, or small jobs wait for hours.
+- Never keep a second copy of a model: point the test home at the shared folder.
+- Point `TMP` and `TEMP` at an empty folder. A stray project file in the shared one changes
+  what GAIA thinks the project is.
+- Run the terminal app in a hidden console and read its frames. Never open a window on the
+  person's screen or play sound.

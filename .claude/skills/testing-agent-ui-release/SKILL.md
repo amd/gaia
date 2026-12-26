@@ -28,6 +28,7 @@ permission checks don't apply to them. All are standard-library Python and print
 | `prompt_weight.py` | Prompt and tool-list size against another build, with no model needed |
 | `context_trim.py` | A job bigger than a 32K window, finished by trimming old tool results |
 | `real_world.py` | Ordinary questions about real public files, checked against the files |
+| `undoes_main.py` | Files a PR sets back to before a fix in main: run it before calling a PR ready |
 | `controls_lost.py` | Labels one version shows and the next doesn't: run it for every release and redesign |
 | `feature_matrix.py` | Every feature on each model at each size: works, says so, or fails silently |
 | `cover_window.py` | Lay another window over the test app, the way it sits while a person works |
@@ -65,6 +66,9 @@ request whole:
 
 It passes when **three rounds in a row have no finding**. Report every request that
 failed. Test windows stay off the person's screen: headless, or placed outside it.
+
+Read [references/traps.md](references/traps.md) before you report a pass, a failure or a cause:
+every line in it once produced a wrong report.
 
 ## Ground rules
 
