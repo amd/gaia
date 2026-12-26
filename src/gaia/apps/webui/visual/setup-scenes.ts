@@ -6,8 +6,8 @@
  * is installed. Shapes follow /api/setup/plan and /api/setup/status.
  */
 
-import { expect, type Locator, type Page } from '@playwright/test';
-import { AGENT_DOWNLOAD_FAILED, AGENT_DOWNLOADING, SETTINGS, shownText, withAgentPrograms, type AgentProgramsAnswers } from './fixtures';
+import { expect, type Page } from '@playwright/test';
+import { SETTINGS, shownText, withAgentPrograms, type AgentProgramsAnswers } from './fixtures';
 
 const entry = (over: Record<string, unknown> & { id: string }) => ({
     roles: ['chat'], purpose: 'Answers your chats', if_skipped: null, recipe: 'llamacpp', size_gb: 1, full_size_gb: 1,
@@ -253,7 +253,7 @@ const RUN_AGENT_FAILED = {
 };
 // The model passed; the real chat ran on the chosen gaiacpp, which could not reach the model server.
 const NATIVE_SAID = 'the model server at http://127.0.0.1:13305/api/v1 did not answer (connection refused).';
-const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Finish setup on the Python agent, or test again. The setup report has the details.`;
+const NATIVE_CHAT_FAILED = `The test chat runs on gaiacpp, and it didn't answer: ${NATIVE_SAID.slice(0, -1)}. Qwen3.6 35B A3B passed its own test, so the model isn't the problem. Test again. The setup report has the details.`;
 const RUN_NATIVE_AGENT_FAILED = {
     ...RUN, state: 'failed', error: NATIVE_CHAT_FAILED, models: DONE_ROWS,
     tests: [
@@ -262,9 +262,9 @@ const RUN_NATIVE_AGENT_FAILED = {
         test('agent', 'failed', { subject: QWEN_ID, kind: 'agent', agent: 'gaiacpp', agent_error: NATIVE_SAID, error: NATIVE_CHAT_FAILED, seconds: 4 }),
     ],
 };
-// The chosen gaiacpp isn't on this PC: the same two fixes a new chat offers (#8772).
+// The native agent isn't on this PC: the same download a new chat offers (#8772).
 const NATIVE_MISSING = 'gaiacpp is chosen as the agent but it is not installed on this PC (looked in: C:\\Users\\you\\.gaia\\bin\\gaiacpp.exe).';
-const NATIVE_MISSING_FAILED = `The test chat couldn't run: ${NATIVE_MISSING.slice(0, -1)}. Download gaiacpp again, or finish setup on the Python agent. The setup report has the details.`;
+const NATIVE_MISSING_FAILED = `The test chat couldn't run: ${NATIVE_MISSING.slice(0, -1)}. Download gaiacpp again. The setup report has the details.`;
 const RUN_NATIVE_AGENT_MISSING = {
     ...RUN, state: 'failed', error: NATIVE_MISSING_FAILED, models: DONE_ROWS,
     tests: [
@@ -279,7 +279,7 @@ const RUN_NATIVE_AGENT_MISSING = {
 // The model passed, but this GAIA release has no gaiacpp to download: not a network fault.
 const RUN_NATIVE_NO_RELEASE = {
     ...RUN, state: 'failed', models: DONE_ROWS,
-    error: 'gaiacpp, the GAIA agent, could not be downloaded: this GAIA release has no gaiacpp to download. Use the Python agent, or update GAIA.',
+    error: 'gaiacpp, the GAIA agent, could not be downloaded: this GAIA release has no gaiacpp to download. Update GAIA.',
     components: { server: 'done', backend: 'done', agent: 'failed' }, component_kinds: { agent: 'no_release' },
     tests: [test('server', 'passed', { seconds: 1 }), test('chat', 'passed', { subject: QWEN_ID, seconds: 21 })],
 };
@@ -369,8 +369,6 @@ interface SetupAnswers {
     theirs?: boolean;
     /** The agent programs and the gaiacpp download, when a scene isn't about the default. */
     agent?: AgentProgramsAnswers;
-    /** Continue was pressed with gaiacpp picked: setup's run waits for its download (as after a reload). */
-    agentHeld?: boolean;
     /** How Test and connect goes: it works, it never answers (so Cancel shows), or the key is refused. */
     connect?: 'ok' | 'hang' | 'fail';
 }
@@ -391,7 +389,7 @@ const THEIRS_TARGET = {
 const THEIRS_FOUND = { found: { url: 'http://localhost:13305/api/v1', version: '2026.44.1', status: 'ok', message: null }, unchecked: [] };
 
 /** First-run setup, every call the screens make answered from the backend's shapes. */
-export async function withSetup(page: Page, { status = { state: 'idle' }, plan = PLAN, gpu = NO_GPU, hardware = HARDWARE, gatewayReachable = true, envKey = false, localOnly = false, theirs = false, agent, agentHeld = false, connect }: SetupAnswers = {}): Promise<void> {
+export async function withSetup(page: Page, { status = { state: 'idle' }, plan = PLAN, gpu = NO_GPU, hardware = HARDWARE, gatewayReachable = true, envKey = false, localOnly = false, theirs = false, agent, connect }: SetupAnswers = {}): Promise<void> {
     const prices = { provider: 'fireworks', models: [{ model: 'qwen', name: 'Qwen3.6', rank: 1, note: null, price: { input_per_million: 0.5, cached_input_per_million: 0.1, output_per_million: 3, source: 'list price' } }], source: 'Fireworks list price', note: null };
     const answers: Record<string, unknown> = {
         'GET /setup/check': { ready: false, stage: 'setup', reasons: [], steps: [{ key: 'server', label: 'Install the local model server', detail: 'about 1 minute' }] },
@@ -423,12 +421,6 @@ export async function withSetup(page: Page, { status = { state: 'idle' }, plan =
     });
     if (connect) await withConnect(page, connect);
     if (agent) await withAgentPrograms(page, agent);
-    if (agentHeld) {
-        await page.addInitScript(() => {
-            sessionStorage.setItem('gaia.setup.agentPick', JSON.stringify({ id: 'gaiacpp', download: true, current: 'gaiapy' }));
-            sessionStorage.setItem('gaia.setup.heldRun', JSON.stringify({ acknowledgeLowDisk: false }));
-        });
-    }
 }
 
 const hero = (page: Page) => page.locator('.setup-hero').first();
@@ -491,21 +483,6 @@ async function toGateway(page: Page): Promise<void> {
 async function testAndConnect(page: Page): Promise<void> {
     await page.locator('#setup-key-input').fill('fw_test_0000');
     await page.locator('.setup-footer .btn-primary').click();
-}
-
-/** The Agent choice row for one agent program, found by its name: the rows' order is not part of the contract. */
-export function agentRow(scope: Locator, id: 'gaiacpp' | 'gaiapy'): Locator {
-    return scope.locator('[role="radio"]').filter({ has: scope.page().locator('.agent-choice-name', { hasText: new RegExp(`^${id}$`) }) });
-}
-
-// A tag hugs its words; a choice card stretches its spans unless told not to.
-export async function expectSnugTags(scope: Locator): Promise<void> {
-    const slack = await scope.locator('.setup-choice-tag').evaluateAll((tags) => tags.map((tag) => {
-        const range = document.createRange();
-        range.selectNodeContents(tag);
-        return Math.round(tag.getBoundingClientRect().width - range.getBoundingClientRect().width);
-    }));
-    for (const s of slack) expect(s, 'a tag is wider than its words').toBeLessThan(30);
 }
 
 export interface SetupScene {
@@ -779,107 +756,6 @@ export const SETUP_SCENES: SetupScene[] = [
             await expect(page.locator('.mc-warn.is-big').first()).toBeVisible();
         },
     },
-    ...[false, true].flatMap((noGaiacpp) => [false, true].map((expanded): SetupScene => ({
-        name: `models-agent${noGaiacpp ? '-unavailable' : ''}-${expanded ? 'expanded' : 'collapsed'}`,
-        answers: noGaiacpp ? { agent: { gaiacpp: 'unavailable' } } : {},
-        reach: async (page) => {
-            await toModels(page);
-            const agent = page.locator('.agent-choice');
-            await expect(agent.locator('[role="radio"]')).toHaveCount(2);
-            await expect(agent.locator('[role="radio"][aria-checked="true"] bdi.agent-choice-name')).toHaveText('gaiapy');
-            await expect(agent.locator('[aria-disabled="true"]')).toHaveCount(noGaiacpp ? 1 : 0);
-            await expect(agent.locator('.agent-choice-size')).toHaveCount(noGaiacpp ? 1 : 2);
-            const more = agent.locator('.agent-choice-more');
-            if (expanded) await more.click();
-            await expect(more).toHaveAttribute('aria-expanded', String(expanded));
-            await expect(agent.locator('.agent-choice-detail')).toBeVisible({ visible: expanded });
-            // Each row is one line at desktop width.
-            for (const row of await agent.locator('[role="radio"]').all()) {
-                const box = await row.boundingBox();
-                if (page.viewportSize()!.width > 600) expect(box!.height).toBeLessThan(48);
-            }
-            await expectSnugTags(agent);
-            await agent.scrollIntoViewIfNeeded();
-        },
-    }))),
-    {
-        // The plan's agent line opens Customize with the agent picker in view and focused.
-        name: 'models-from-agent-line',
-        reach: async (page) => {
-            await toPlan(page);
-            await page.locator('.setup-agent-line .link-btn').click();
-            const title = page.locator('#setup-agent-title');
-            await expect(title).toBeFocused();
-            await expect(title).toBeInViewport();
-        },
-    },
-    {
-        name: 'plan-agent-unavailable',
-        answers: { agent: { gaiacpp: 'unavailable' } },
-        reach: async (page) => {
-            const listed = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/agent-programs');
-            await toPlan(page);
-            await listed;
-            await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
-            await expect(page.locator('.setup-agent-line')).toHaveCount(0);
-        },
-    },
-    {
-        name: 'models-agent-download-picked',
-        answers: { agent: { gaiacpp: 'downloadable' } },
-        reach: async (page) => {
-            await toModels(page);
-            const agent = page.locator('.agent-choice');
-            await agentRow(agent, 'gaiacpp').click();
-            await expect(agentRow(agent, 'gaiacpp')).toHaveAttribute('aria-checked', 'true');
-            await expect(agent.locator('.agent-choice-off.is-quiet')).toBeVisible();
-            await agent.locator('.agent-choice-more').click();
-            await expectSnugTags(agent);
-            await agent.scrollIntoViewIfNeeded();
-        },
-    },
-    {
-        // A model file already on disk is not a download; a picked agent that isn't here is, in megabytes.
-        name: 'models-file-found',
-        answers: { plan: PLAN_FILE_FOUND, agent: { gaiacpp: 'downloadable' } },
-        reach: async (page) => {
-            await toModels(page);
-            const total = page.locator('.mc-summary .mc-stat-value').first();
-            await expect(total).toHaveText('0.0 GB');
-            await agentRow(page.locator('.agent-choice'), 'gaiacpp').click();
-            await expect(total).toHaveText(/^[0-9]+ MB$/);
-            const found = page.locator('.mc-status').filter({ hasText: /checked during setup|يُفحص أثناء الإعداد/ });
-            await expect(found.first()).toBeVisible();
-            await found.first().scrollIntoViewIfNeeded();
-        },
-    },
-    {
-        // A fresh PC: setup's run installs gaiapy, so both download totals count it.
-        name: 'models-gaiapy-missing',
-        answers: { plan: PLAN_FILE_FOUND, agent: { gaiacpp: 'installed', gaiapy: 'missing' } },
-        reach: async (page) => {
-            await toPlan(page);
-            await expect(page.locator('.setup-facts dd').first()).toHaveText('153 MB');
-            await page.locator('.setup-footer .btn-secondary').click();
-            await expect(page.locator('.mc-list').first()).toBeVisible();
-            const total = page.locator('.mc-summary .mc-stat-value').first();
-            await expect(total).toHaveText('153 MB');
-            await total.scrollIntoViewIfNeeded();
-        },
-    },
-    {
-        // An older installer's gaiacpp under a newer app: flagged on Customize, with Update, and still pickable.
-        name: 'models-agent-outdated',
-        answers: { agent: { gaiacpp: 'outdated' } },
-        reach: async (page) => {
-            await toModels(page);
-            const agent = page.locator('.agent-choice');
-            await expect(agent.locator('.agent-choice-why')).toBeVisible();
-            await expect(agent.locator('.agent-choice-download')).toBeVisible();
-            await expect(agentRow(agent, 'gaiacpp')).not.toHaveAttribute('aria-disabled', 'true');
-            await agent.scrollIntoViewIfNeeded();
-        },
-    },
     {
         name: 'models-npu',
         reach: async (page) => {
@@ -1065,30 +941,6 @@ export const SETUP_SCENES: SetupScene[] = [
         },
     },
     {
-        name: 'download-gaiacpp-downloading',
-        answers: { agentHeld: true, agent: { gaiacpp: 'downloadable', download: AGENT_DOWNLOADING } },
-        reach: async (page) => {
-            const bar = page.getByRole('progressbar', { name: /gaiacpp/ });
-            await expect(bar).toHaveAttribute('aria-valuenow', '40');
-            // The run waits on the agent: the rest is listed as not started, with no overall bar yet.
-            await expect(page.locator('.setup-contents .setup-content.is-waiting').first()).toBeVisible();
-            await expect(page.getByRole('progressbar', { name: /Overall/ })).toHaveCount(0);
-            await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
-        },
-    },
-    {
-        name: 'download-gaiacpp-failed',
-        answers: { agentHeld: true, agent: { gaiacpp: 'downloadable', download: AGENT_DOWNLOADING, poll: AGENT_DOWNLOAD_FAILED } },
-        reach: async (page) => {
-            const failed = page.locator('.agent-download .dl-fail');
-            await expect(failed).toBeVisible();
-            // Two ways on: Retry in the row, and carrying on with gaiapy in the bottom bar.
-            await expect(failed.getByRole('button')).toBeVisible();
-            await expect(page.locator('.setup-footer .btn-secondary')).toBeVisible();
-            await failed.scrollIntoViewIfNeeded();
-        },
-    },
-    {
         name: 'download-running',
         answers: { status: RUN },
         reach: async (page) => {
@@ -1216,7 +1068,7 @@ export const SETUP_SCENES: SetupScene[] = [
         name: 'test-failed-broken',
         answers: { status: failedTests('broken', 'The model file looks damaged.') },
         // A damaged file: Download it again is the bar's main action.
-        reach: (page) => expect(page.locator('.setup-footer .btn-primary.setup-wrap-btn')).toBeVisible(),
+        reach: (page) => expect(page.locator('.setup-footer .btn-primary')).toBeVisible(),
     },
     {
         // The real chat ran on the chosen NPU model and got no answer: the row names it.
@@ -1225,22 +1077,19 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: (page) => expect(page.locator('.setup-result.is-failed .setup-result-model')).toBeVisible(),
     },
     {
-        // The chat failed on gaiacpp, not on the model: the way on is the Python agent.
         name: 'test-failed-agent-gaiacpp',
         answers: { status: RUN_NATIVE_AGENT_FAILED },
         reach: (page) => expect(page.locator('.setup-result-error-said')).toBeVisible(),
     },
     {
-        // The chosen gaiacpp is missing: download it again or use the Python agent, right here.
         name: 'test-failed-agent-gaiacpp-missing',
         answers: { status: RUN_NATIVE_AGENT_MISSING, agent: { gaiacpp: 'downloadable' } },
-        reach: (page) => expect(page.locator('.agent-recovery-actions button')).toHaveCount(2),
+        reach: (page) => expect(page.locator('.agent-recovery-actions button')).toHaveCount(1),
     },
     {
-        // The release has no gaiacpp: the row says so, not "check your internet", and offers the Python agent.
         name: 'test-failed-agent-no-release',
         answers: { status: RUN_NATIVE_NO_RELEASE },
-        reach: (page) => expect(page.locator('.setup-footer .btn-primary.setup-wrap-btn')).toBeVisible(),
+        reach: (page) => expect(page.locator('.setup-footer .btn-primary')).toBeVisible(),
     },
     {
         name: 'test-long',
@@ -1283,7 +1132,7 @@ export const SETUP_SCENES: SetupScene[] = [
 ];
 
 /** The screens whose rows wrap: each must hold together in a narrow window too. */
-export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-agent-unavailable-collapsed', 'models-agent-unavailable-expanded', 'models-agent-outdated', 'download-gaiacpp-failed', 'models-npu-not-ready', 'models-long', 'key', 'key-memory-off', 'key-gateway', 'key-add-custom', 'key-connecting', 'key-connected', 'key-failed', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
+export const NARROW_SCENES = ['check-failed', 'plan', 'check-details', 'models', 'models-npu-not-ready', 'models-long', 'key', 'key-memory-off', 'key-gateway', 'key-add-custom', 'key-connecting', 'key-connected', 'key-failed', 'plan-local-only', 'download-running', 'download-failed', 'download-agent-failed', 'download-cloud-backend-failed', 'ready-cloud-local-missing', 'test-failed-agent-gaiacpp', 'test-failed-agent-gaiacpp-missing', 'test-long', 'ready'];
 
 export const scene = (name: string): SetupScene => {
     const found = SETUP_SCENES.find((s) => s.name === name);

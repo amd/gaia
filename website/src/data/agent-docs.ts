@@ -353,7 +353,7 @@ GAIA is MIT-licensed and developed on GitHub: ${REPO_URL}. How it releases: ${md
 
     `## For AI assistants
 
-A guide written for assistants, with install details and links to the docs as Markdown, is at ${SITE}/llms.txt. To hand GAIA to your own assistant, paste:
+A guide written for assistants, with install details and links to the docs as Markdown, is at ${SITE}/llms.txt. To have your own assistant help you build a first local GAIA agent, paste:
 
 > ${AGENT_PROMPT}`,
   ];

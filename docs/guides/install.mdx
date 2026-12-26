@@ -59,7 +59,10 @@ This is the page to start from if you want to **use** GAIA. GAIA runs AI agents 
 
     Intel Macs are not currently supported by the desktop app.
 
-    Want the terminal instead, or as well? Its `.pkg` (Apple Silicon and Intel) is on [amd-gaia.ai](https://amd-gaia.ai/#install) — see [Terminal UI](/guides/tui#installing).
+    For the [Terminal UI](/guides/tui#installing), choose the package for your Mac.
+    Use `darwin-arm64` on Apple silicon and `darwin-x64` on Intel. On Intel,
+    check the [release files](https://github.com/amd/gaia/releases) for both the
+    `.pkg` and `gaiacpp-darwin-x64`. Older packages can lack the native engine.
   </Tab>
 
   <Tab title="Linux (Debian/Ubuntu)">
@@ -231,7 +234,11 @@ a port other than 13305. `gaia lemonade connect` with no address uses the one
   at it. GAIA never starts its own instead.
 - **What GAIA does on your server:** registers its embedding model
   (`user.embeddinggemma-300m-GGUF`), downloads the models it needs and loads them.
-  Its chat model loads with GAIA's context size for that load.
+  If the chat model is already running, setup keeps the context size your server
+  reports, even when it has to reload the model after testing another one.
+  Otherwise GAIA chooses the context size for that load. If the chat model gets
+  fewer than 8,192 tokens per request, reload it on your server with a larger
+  window and run setup again.
 - **What GAIA never does there:** install backends, save load options into its
   config, or unload or delete your models. It registers a cloud provider or hands
   your server a key only when you say yes (below).

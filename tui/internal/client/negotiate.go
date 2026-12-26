@@ -156,8 +156,9 @@ type peerContract struct {
 	supportsSurface bool
 	// supportsWorkingDirectory is true only when the peer is the gaia agent at >= 2.24.
 	supportsWorkingDirectory bool
-	// supportsWorkspace is true only when the peer is the gaia agent at >= 2.35.
-	supportsWorkspace bool
+	// gaiacpp advertises workspace support separately from its contract version.
+	supportsWorkspace    bool
+	workspaceCommandsAsk string
 	// answered is true only when the /version probe actually heard from the
 	// peer: a parsed 200 body, or a 404 (no such route -- which is itself a
 	// definitive "old enough to predate every contract this file tracks").
@@ -260,6 +261,10 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 	var payload struct {
 		APIVersion   string `json:"apiVersion"`
 		Version      string `json:"version"`
+		Capabilities struct {
+			Workspace   bool   `json:"workspace_folders"`
+			CommandsAsk string `json:"workspace_commands_ask"`
+		} `json:"capabilities"`
 		AgentVersion string `json:"agentVersion"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil || payload.APIVersion == "" {
@@ -278,7 +283,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 	supportsWorkingDirectory := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, workingDirectoryContractMajor, workingDirectoryContractMinor)
 	supportsWorkspace := s.agentID == surfaceAgentID &&
-		contractAtLeast(payload.APIVersion, workspaceContractMajor, workspaceContractMinor)
+		(payload.Capabilities.Workspace || contractAtLeast(payload.APIVersion, workspaceContractMajor, workspaceContractMinor))
 	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, workspace: %t)",
 		s.agentID, payload.APIVersion, supports, supportsSession, supportsFollowUp, supportsDecision,
 		supportsSurface, supportsWorkingDirectory, supportsWorkspace)
@@ -297,6 +302,7 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		answered:                 true,
 		supportsWorkingDirectory: supportsWorkingDirectory,
 		supportsWorkspace:        supportsWorkspace,
+		workspaceCommandsAsk:     payload.Capabilities.CommandsAsk,
 	}
 }
 

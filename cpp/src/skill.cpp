@@ -711,18 +711,26 @@ std::vector<std::string> Skill::toolNames() const {
     return names;
 }
 
-std::string Skill::missingToolsNotice() const {
-    if (isInstructionOnly()) return "";
+std::string Skill::missingToolsNotice(const std::set<std::string>& builtIn) const {
+    std::string here;
     std::string names;
-    for (const auto& tool : gaia.tools) names += (names.empty() ? "" : ", ") + tool.name;
-    return "IMPORTANT: this skill's own tools do not exist in this agent: " + names +
+    for (const auto& tool : gaia.tools) {
+        std::string& list = builtIn.count(tool.name) ? here : names;
+        list += (list.empty() ? "" : ", ") + tool.name;
+    }
+    if (!here.empty()) {
+        here = "This agent has its own " + here + ". Where the instructions below call one as \"" + name +
+               "/<tool>\", call it without the \"" + name + "/\".";
+    }
+    if (names.empty()) return here;
+    if (!here.empty()) here += "\n\n";
+    return here + "IMPORTANT: this skill's own tools do not exist in this agent: " + names +
            ". Where the instructions below call one, that step can't run. Don't search for these "
-           "tools, and don't read or run the skill's tools.py to get at them. Use the rest of the "
+           "tools, don't read or run the skill's tools.py to get at them, and don't start another "
+           "program on this computer to stand in for one. Use the rest of the "
            "instructions with the tools you do have, and give the user whatever part you can without "
            "the missing ones, such as the answer in plain text instead of a card. If the request "
-           "itself needs them, stop there and say in a sentence or two what you can't do here, and "
-           "that GAIA's Full-featured agent can: they can switch to it from the agent menu under "
-           "the message box in the app, or with /agent in the terminal app.";
+           "itself needs them, stop there and say which tools are unavailable.";
 }
 
 std::string Skill::namespacedToolName(const std::string& toolName) const {

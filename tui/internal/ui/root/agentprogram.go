@@ -16,10 +16,6 @@ import (
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
-// The flagship answers through one of two programs, and /agent shows them and
-// switches between them. Both carry the agent id "gaia", so this is not an
-// /agents switch: the program changes and the agent does not.
-
 // programOption is one row of the /agent listing.
 type programOption struct {
 	choice   string // the saved value, and what the user types
@@ -33,13 +29,7 @@ var programOptions = []programOption{
 		choice:   preflight.FlagshipAgentNative,
 		label:    catalog.HarnessLabel(catalog.NativeAgentBinary),
 		goodAt:   "Starts quickly and uses little memory.",
-		tradeOff: "Fewer tools and features so far.",
-	},
-	{
-		choice:   preflight.FlagshipAgentPython,
-		label:    catalog.HarnessLabel(catalog.PythonAgentChoice) + " (" + catalog.PythonAgentBinary + ")",
-		goodAt:   "Every tool and feature.",
-		tradeOff: "Heavier: slower to start and uses more memory.",
+		tradeOff: "Runs locally over stdio.",
 	},
 }
 
@@ -96,7 +86,7 @@ func (m FlagshipModel) agentProgram(arg string) (tea.Model, tea.Cmd) {
 	}
 	if m.agent.ID != catalog.FlagshipID {
 		m.chat.AppendStatus(fmt.Sprintf(
-			"%s runs on one program. Only the GAIA agent has two to choose from.", m.agent.Name))
+			"%s runs on one program. /agent is available in GAIA chats.", m.agent.Name))
 		return m, nil
 	}
 	choice := strings.ToLower(strings.TrimSpace(arg))
@@ -106,11 +96,10 @@ func (m FlagshipModel) agentProgram(arg string) (tea.Model, tea.Cmd) {
 	}
 	if preflight.FlagshipAgentProgram(choice) == "" {
 		m.chat.AppendStatus(fmt.Sprintf(
-			"%q is not an agent program. Use /agent %s or /agent %s; /agent alone shows both.",
-			arg, preflight.FlagshipAgentPython, preflight.FlagshipAgentNative))
+			"%q is not an agent program. Use /agent %s.", arg, preflight.FlagshipAgentNative))
 		return m, nil
 	}
-	return m.switchProgram(choice)
+	return m.switchProgram(preflight.FlagshipAgentNative)
 }
 
 // switchProgram relaunches the flagship on choice, through the same readiness
@@ -161,7 +150,7 @@ func (m FlagshipModel) switchProgram(choice string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if reason := m.nativeRefusal(next.Native); reason != "" {
+	if reason := m.nativeRefusal(next.Native, *next); reason != "" {
 		m.chat.AppendStatus(reason + fmt.Sprintf(
 			" Nothing was changed: this session is still on %s and your saved choice is as it was.", current))
 		return m, nil
@@ -187,19 +176,21 @@ func (m FlagshipModel) switchProgram(choice string) (tea.Model, tea.Cmd) {
 }
 
 // nativeRefusal is why this session cannot move to gaiacpp, or "". The same
-// two cases refuse a gaiacpp launch on the command line.
-func (m FlagshipModel) nativeRefusal(native bool) string {
+// session checks apply when launching on the command line.
+func (m FlagshipModel) nativeRefusal(native bool, next catalog.Agent) string {
 	if !native {
 		return ""
 	}
-	if m.useClaude {
-		return "Cannot switch to " + preflight.FlagshipAgentNative + ": this session was started with --use-claude. " +
-			client.NativeClaudeUnavailable
-	}
-	if m.reopened {
-		return "Cannot switch to " + preflight.FlagshipAgentNative + ": this is a reopened session (--resume or /sessions), and " +
-			catalog.NativeAgentBinary + " doesn't keep sessions yet, so it could not carry this one on. " +
-			"Switch from a new session instead."
+	// A gaiacpp not on this PC yet is downloaded current, so it keeps sessions.
+	if m.reopened && next.BinaryPath != "" {
+		keeps, err := client.GaiacppKeepsSessions(next)
+		if err != nil {
+			return "Cannot switch to " + preflight.FlagshipAgentNative + ": " + err.Error() + "."
+		}
+		if !keeps {
+			return "Cannot switch to " + preflight.FlagshipAgentNative + ": this is a reopened session (--resume or /sessions), and " +
+				client.NativeSessionsUnavailable
+		}
 	}
 	return ""
 }
@@ -238,14 +229,13 @@ func (m *FlagshipModel) commitProgramSwitch(agent catalog.Agent) {
 	m.programSwitch = nil
 }
 
-// programListing is /agent with no argument: both programs, what each is good
-// at, which is running, which is saved, and whether each is installed.
+// programListing shows the engine and any problems with the saved choice.
 func (m FlagshipModel) programListing() string {
 	current := programOf(m.agent)
 	saved, savedErr := m.readProgram()
 
 	var b strings.Builder
-	b.WriteString("Agent programs: two programs can answer as GAIA.\n")
+	b.WriteString("Agent programs\n")
 	for _, opt := range programOptions {
 		marker := "○"
 		if opt.choice == current {
@@ -255,7 +245,7 @@ func (m FlagshipModel) programListing() string {
 		if opt.choice == current {
 			tags = append(tags, "running now")
 		}
-		if savedErr == nil && opt.choice == saved.Choice {
+		if savedErr == nil && saved.Choice != "" && opt.choice == saved.Effective() {
 			tags = append(tags, "your saved choice")
 		}
 		fmt.Fprintf(&b, "\n%s %s — %s\n", marker, opt.choice, strings.Join(tags, " · "))
@@ -281,8 +271,6 @@ func (m FlagshipModel) programListing() string {
 		fmt.Fprintf(&b, "This session is pinned to %s by %s; a switch here is saved for later launches.\n",
 			current, m.agentPin)
 	}
-	fmt.Fprintf(&b, "Switch with /agent %s or /agent %s. The choice is saved and shared with the Agent UI.",
-		preflight.FlagshipAgentPython, preflight.FlagshipAgentNative)
 	return b.String()
 }
 

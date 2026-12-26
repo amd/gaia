@@ -80,6 +80,39 @@ describe("trusted input", () => {
     expect(reply).toMatchObject({ tabId: host.activeTabId, url: "http://127.0.0.1:5000/form.html" });
   });
 
+  test("a click that leads to an address the pane refuses says so; a refused pop-up the page tried does not", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const onPress = (then) => cdp.send.mockImplementation((_method, p) => {
+      if (p && p.type === "mouseReleased") then();
+      return Promise.resolve({});
+    });
+    const event = { url: "file:///C:/notes.html", preventDefault: jest.fn() };
+    onPress(() => wc.emit("will-navigate", event));
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toMatchObject({
+      code: "blocked_url",
+      message: expect.stringMatching(/only http and https pages/),
+    });
+    expect(event.preventDefault).toHaveBeenCalled();
+    onPress(() => {
+      wc.windowOpenHandler({ url: "http://127.0.0.1:5000/one" });
+      wc.windowOpenHandler({ url: "http://127.0.0.1:5000/two" });
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toBeTruthy();
+  });
+
+  test("a pop-up to a refused address leaves a notice without invalidating the click", async () => {
+    const { host, tab, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    const url = "file:///C:/notes.html";
+    cdp.send.mockImplementation(async (_method, params) => {
+      if (params?.type === "mouseReleased") expect(wc.windowOpenHandler({ url })).toEqual({ action: "deny" });
+      return {};
+    });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).resolves.toMatchObject({ tabId: tab.state.id });
+    expect(tab.state.notice).toMatchObject({ kind: "blocked", url });
+  });
+
   test("the page is watched for the press before it is sent, and asked after the release", async () => {
     const { host, wc, cdp } = makeHost();
     pageSays(wc, POINT);
@@ -540,6 +573,7 @@ describe("pictures never show frames from sites that are not approved", () => {
     const image = { getSize: () => ({ width: 800, height: 600 }), toPNG: () => Buffer.from("png"), resize: () => image };
     nativeImage.createFromBuffer = jest.fn(() => image);
     cdp.screenshot.mockResolvedValue(Buffer.from("png"));
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ x: 0, y: 0, width: 800, height: 600 });
     return { host, wc, cdp };
   }
 

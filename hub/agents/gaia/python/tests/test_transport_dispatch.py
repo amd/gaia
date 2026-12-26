@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""One binary, two transports: what ``gaiapy.server.main`` dispatches on.
+"""One binary, two transports: what ``gaia_reference.server.main`` dispatches on.
 
 ``gaia-agent`` is spawned two different ways and neither invocation may land in
 the other's parser:
@@ -26,107 +26,83 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-import uvicorn  # noqa: E402
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import stdio as stdio_mod  # noqa: E402
 from gaiapy import entry as entry_mod  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import stdio as stdio_mod  # noqa: E402
 
 
 @pytest.fixture
-def served(monkeypatch):
-    """Records ``(app, kwargs)`` for every uvicorn boot main() asks for."""
+def launches(monkeypatch):
+    from gaia import harness_cli
+
     calls = []
-    # Every real launcher passes a caller token; the sidecar refuses to start without.
-    monkeypatch.delenv("GAIA_GAIA_SIDECAR_TOKEN_FILE", raising=False)
-    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "launch-test-token")
+    monkeypatch.setattr(harness_cli, "resolve_gaiacpp", lambda: "verified-gaiacpp")
     monkeypatch.setattr(
-        uvicorn, "run", lambda app, **kwargs: calls.append((app, kwargs))
+        harness_cli, "run_program", lambda argv: calls.append(argv) or 7
     )
+    for key in (
+        "GAIA_GAIA_SIDECAR_TOKEN_FILE",
+        "GAIA_GAIA_SIDECAR_TOKEN",
+        "GAIA_HISTORY_FILE",
+        "GAIA_SESSION_KIND",
+        "GAIA_HOST_KEYCHAIN_SECRET_FILE",
+    ):
+        monkeypatch.delenv(key, raising=False)
     return calls
 
 
-@pytest.fixture
-def piped(monkeypatch):
-    """Records the argv main() forwards to the stdio transport."""
-    calls = []
-    monkeypatch.setattr(stdio_mod, "main", lambda argv=None: calls.append(argv) or 0)
-    return calls
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        ([], ["--stdio"]),
+        (["--history-file", "chat.db"], ["--stdio", "--history-file", "chat.db"]),
+        (["--json-events", "--dev", "--model=m"], ["--stdio", "--model", "m", "--dev"]),
+        (["--workspace"], ["--stdio", "--workspace"]),
+        (["--use-claude"], ["--stdio", "--use-claude"]),
+        (
+            ["--use-claude", "--claude-model", "claude-test"],
+            ["--stdio", "--use-claude", "--claude-model", "claude-test"],
+        ),
+        (["--accept-edits"], ["--stdio", "--accept-edits"]),
+        (["--serve"], ["--host", "127.0.0.1", "--port", "8141"]),
+        (["--host=::1", "--port=9000"], ["--host", "::1", "--port", "9000"]),
+        (["--port", "8150"], ["--host", "127.0.0.1", "--port", "8150"]),
+    ],
+)
+def test_native_dispatch_preserves_exit_status(launches, monkeypatch, args, expected):
+    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "test")
+    monkeypatch.setattr(sys, "argv", ["gaia-agent", *args])
+    assert server_mod.main(args) == 7
+    assert launches == [["verified-gaiacpp", *expected]]
 
 
-def test_no_arguments_at_all_is_the_stdio_wire(served, piped):
-    assert server_mod.main([]) == 0
-    assert piped == [[]]
-    assert served == []
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--serve", "--json-events"],
+        ["--host", "0.0.0.0"],
+        ["--serve", "--use-claude"],
+        ["--claude-model", "claude-test"],
+        ["--workspace", "--full-access"],
+        ["--serve", "--workspace"],
+        ["--mcp"],
+    ],
+)
+def test_invalid_transport_cannot_start_another_mode(launches, monkeypatch, args):
+    monkeypatch.setenv("GAIA_GAIA_SIDECAR_TOKEN", "test")
+    with pytest.raises(SystemExit) as exc:
+        entry_mod.main(args)
+    assert exc.value.code == 2
+    assert launches == []
 
 
-def test_the_tui_argv_reaches_the_stdio_parser_verbatim(served, piped):
-    argv = ["--json-events", "--dev", "--model", "Gemma-4-E4B-it-GGUF"]
-    server_mod.main(list(argv))
-    assert piped == [argv]
-    assert served == []
-
-
-def test_the_claude_flags_are_forwarded_untouched(served, piped):
-    argv = ["--use-claude", "--claude-model", "claude-opus-5"]
-    server_mod.main(list(argv))
-    assert piped == [argv]
-    assert served == []
-
-
-def test_serve_runs_the_http_sidecar_on_the_loopback_defaults(served, piped):
-    assert server_mod.main(["--serve"]) == 0
-    assert len(served) == 1
-    app, kwargs = served[0]
-    assert app is server_mod.app
-    assert kwargs["host"] == server_mod.DEFAULT_HOST
-    assert kwargs["port"] == server_mod.DEFAULT_PORT
-    assert piped == []
-
-
-def test_the_daemons_bind_flags_select_http_without_serve(served, piped):
-    """The daemon spawns the installed binary with no ``--serve`` at all."""
-    server_mod.main(["--host", "127.0.0.1", "--port", "8141"])
-    assert [kwargs["port"] for _, kwargs in served] == [8141]
-    assert piped == []
-
-
-def test_an_equals_form_bind_flag_still_selects_http(served, piped):
-    server_mod.main(["--host=::1", "--port=9000"])
-    assert [(kw["host"], kw["port"]) for _, kw in served] == [("::1", 9000)]
-    assert piped == []
-
-
-def test_serve_with_an_explicit_bind_is_accepted(served, piped):
-    server_mod.main(["--serve", "--host", "127.0.0.1", "--port", "8199"])
-    assert [(kw["host"], kw["port"]) for _, kw in served] == [("127.0.0.1", 8199)]
-    assert piped == []
-
-
-def test_a_stdio_flag_on_the_http_transport_is_refused_not_reinterpreted(served, piped):
-    """Mixing the two transports must fail loudly.
-
-    Silently serving HTTP (or silently dropping to stdio) would leave the caller
-    running a transport it did not ask for, which is unreadable from the outside.
-    """
-    with pytest.raises(SystemExit) as excinfo:
-        server_mod.main(["--serve", "--json-events"])
-    assert excinfo.value.code == 2
-    assert served == []
-    assert piped == []
-
-
-def test_argv_defaults_to_the_process_command_line(served, piped, monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["gaia-agent", "--json-events"])
-    server_mod.main()
-    assert piped == [["--json-events"]]
-    assert served == []
-
-
-def test_the_stdio_exit_code_is_the_binarys_exit_code(monkeypatch):
-    monkeypatch.setattr(stdio_mod, "main", lambda argv=None: 1)
-    assert server_mod.main(["--json-events"]) == 1
+def test_http_without_token_cannot_drop_into_the_repl(launches):
+    with pytest.raises(SystemExit) as exc:
+        entry_mod.main(["--serve"])
+    assert exc.value.code == 2
+    assert launches == []
 
 
 def test_the_asgi_app_stays_importable_at_module_level():
@@ -159,21 +135,6 @@ def test_the_caller_auth_banner_still_reaches_the_http_startup(caplog, monkeypat
         with TestClient(server_mod.build_app()):
             pass
     assert any("authentication DISABLED" in r.getMessage() for r in caplog.records)
-
-
-def test_the_stdio_branch_takes_console_logging_off_stdout(monkeypatch, piped):
-    """A log line written while the stdio graph imports would corrupt the wire."""
-    calls = []
-    import gaia.logger
-
-    # Patched at the SOURCE module: gaiapy.entry imports this inside the
-    # stdio branch (so the HTTP branch never pays for it), and a patch on the
-    # importing module would silently miss a function-scope import.
-    monkeypatch.setattr(
-        gaia.logger, "route_console_logging_to_stderr", lambda: calls.append(1)
-    )
-    server_mod.main(["--json-events"])
-    assert calls == [1]
 
 
 def test_the_two_transports_share_no_argv_spelling():
@@ -218,7 +179,7 @@ def test_the_dispatcher_does_not_import_fastapi_to_choose():
     """The stdio wire must not need an extras-only dependency to start.
 
     FastAPI ships in ``[ui]``/``[api]``, not the base install, and
-    ``gaiapy.server`` imports it at module scope and builds the ASGI app on
+    ``gaia_reference.server`` imports it at module scope and builds the ASGI app on
     import. A dispatcher that reached for it before deciding would make a plain
     ``gaia-agent`` fail on a machine that never wanted the HTTP transport.
     """
@@ -236,7 +197,7 @@ def test_the_dispatcher_does_not_import_fastapi_to_choose():
         if isinstance(node, ast.Import)
         for alias in node.names
     } | {node.module for node in module_level if isinstance(node, ast.ImportFrom)}
-    for heavy in ("fastapi", "starlette", "uvicorn", "gaiapy.server"):
+    for heavy in ("fastapi", "starlette", "uvicorn", "gaia_reference.server"):
         assert heavy not in names, f"{heavy} must not be imported to pick a transport"
 
 
@@ -327,7 +288,7 @@ def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path)
     script = tmp_path / "snippet.py"
     script.write_text(
         "import sys\n"
-        "print(__name__, sys.argv[1:], 'gaiapy.server' in sys.modules)\n"
+        "print(__name__, sys.argv[1:], 'gaia_reference.server' in sys.modules)\n"
         "sys.exit(5)\n",
         encoding="utf-8",
     )
@@ -354,14 +315,14 @@ def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path)
     "argv",
     [["-p", "hi"], ["--print", "hi", "--model", "m"], ["--print=hi"], ["-p"]],
 )
-def test_print_runs_gaia_p_on_the_python_agent(monkeypatch, served, piped, argv):
+def test_print_keeps_legacy_permission_defaults(monkeypatch, launches, argv):
     import gaia.cli
 
     runs = []
     monkeypatch.setattr(gaia.cli, "main", runs.append)
     assert entry_mod.main(list(argv)) == 0
     assert runs == [[*argv, "--harness", "gaiapy"]]
-    assert piped == [] and served == []
+    assert launches == []
 
 
 @pytest.mark.parametrize(
@@ -369,7 +330,7 @@ def test_print_runs_gaia_p_on_the_python_agent(monkeypatch, served, piped, argv)
     [(False, "Update the amd-gaia package"), (True, "Update GAIA")],
 )
 def test_print_needs_an_amd_gaia_that_knows_harness(
-    monkeypatch, capsys, piped, frozen, fix
+    monkeypatch, capsys, launches, frozen, fix
 ):
     import importlib.util
 
@@ -377,11 +338,11 @@ def test_print_needs_an_amd_gaia_that_knows_harness(
     monkeypatch.setattr(
         importlib.util,
         "find_spec",
-        lambda name, *a: None if name == "gaia.harness_cli" else real(name, *a),
+        lambda name, *a: None if name == "gaia.gaiacpp_client" else real(name, *a),
     )
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     assert entry_mod.main(["-p", "hi"]) == 1
     err = capsys.readouterr().err
     assert fix in err
     assert ("amd-gaia package" in err) is not frozen
-    assert piped == []
+    assert launches == []
