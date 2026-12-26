@@ -59,7 +59,7 @@ class _FakeSession:
         self._content, self._status = content, status
         self.calls = []
 
-    def get(self, url, timeout=None, headers=None, stream=False):
+    def get(self, url, timeout=None, headers=None, stream=False, proxies=None):
         self.calls.append(url)
         return _FakeResp(self._content, self._status)
 

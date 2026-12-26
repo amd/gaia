@@ -34,6 +34,7 @@ from gaia.browser.errors import (
     PaneUnreachable,
 )
 from gaia.browser.untrusted import fence
+from gaia.this_pc import urlopen
 
 #: Bridge version this package speaks. Bumped only on an incompatible change.
 PROTOCOL = 1
@@ -44,9 +45,6 @@ DISCOVERY_ENV = "GAIA_BROWSER_PANE_DISCOVERY"
 
 #: Per-call ceiling. A page load inside a call is bounded by main first.
 DEFAULT_TIMEOUT_S = 45.0
-
-# No proxy, whatever the environment says: the token must never leave this machine.
-_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def discovery_path() -> Path:
@@ -280,7 +278,7 @@ class PaneBridge:
             },
         )
         try:
-            with _OPENER.open(req, timeout=timeout_s or self._timeout_s) as resp:
+            with urlopen(req, timeout=timeout_s or self._timeout_s) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             raise self._reply_error(e) from e

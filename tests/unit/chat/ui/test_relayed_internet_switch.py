@@ -266,7 +266,7 @@ class _Http:
         self._status_code = status_code
         self._error = error
 
-    def post(self, url, json=None, timeout=None):
+    def post(self, url, json=None, timeout=None, proxies=None):
         self.posts.append((url, json))
         self.timeouts.append(timeout)
         if self._error is not None:
@@ -568,7 +568,7 @@ def test_a_switch_that_fails_after_the_turn_ended_stops_nothing(
     handler = helpers._active_sse_handlers[session["id"]]
 
     class _EndsTheTurnThenFails(_Http):
-        def post(self, url, json=None, timeout=None):
+        def post(self, url, json=None, timeout=None, proxies=None):
             handler.active_relay_internet_session = None
             helpers._active_sse_handlers.pop(session["id"], None)
             raise requests.ConnectionError("refused")

@@ -39,6 +39,7 @@ from gaia.daemon.custody.constants import (
     HOST_API_PREFIX,
     MEMORY_SCOPE_AGENT,
 )
+from gaia.this_pc import follows_proxy
 
 
 class CustodyProvider(abc.ABC):
@@ -139,7 +140,12 @@ class DelegatedCustodyProvider(CustodyProvider):
         url = f"{self._base}{HOST_API_PREFIX}{path}"
         try:
             resp = httpx.request(
-                method, url, headers=self._headers(), timeout=self._timeout, **kwargs
+                method,
+                url,
+                headers=self._headers(),
+                timeout=self._timeout,
+                **kwargs,
+                trust_env=follows_proxy(url),
             )
         except httpx.HTTPError as e:
             raise CustodyUnavailableError(

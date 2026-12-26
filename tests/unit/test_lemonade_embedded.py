@@ -162,7 +162,7 @@ class TestBundledArchive:
         def refuse(*args, **kwargs):
             raise AssertionError("a bundled install must not touch the network")
 
-        monkeypatch.setattr(lemonade_embedded.urllib.request, "urlopen", refuse)
+        monkeypatch.setattr(lemonade_embedded, "urlopen", refuse)
 
     def test_installs_from_the_bundle_with_no_network(
         self, manager, bundle, monkeypatch

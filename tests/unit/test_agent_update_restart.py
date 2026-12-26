@@ -41,12 +41,12 @@ def daemon(monkeypatch):
         client, "attach", lambda: SimpleNamespace(base_url="http://d", token="t")
     )
 
-    def get(url, headers=None, timeout=None):
+    def get(url, headers=None, timeout=None, proxies=None):
         assert url == "http://d/daemon/v1/agents"
         assert headers == {"Authorization": "Bearer t"}
         return _Response(200, {"agents": state["agents"]})
 
-    def post(url, headers=None, timeout=None):
+    def post(url, headers=None, timeout=None, proxies=None):
         state["stopped"].append(url)
         return _Response(state["stop_status"], {"detail": "pid survived"})
 

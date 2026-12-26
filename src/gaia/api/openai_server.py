@@ -38,6 +38,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from gaia.agents.base.api_agent import ApiAgent
 from gaia.gaiacpp_client import GaiacppError
 from gaia.listener_guard import keep_listening_after_client_resets
+from gaia.this_pc import direct_mounts
 from gaia.tls import client_ssl_context
 
 from .agent_proxy import build_agent_proxy_router
@@ -864,7 +865,9 @@ async def _lemonade_health():
 
     try:
         async with httpx.AsyncClient(
-            timeout=_LEMONADE_HEALTH_TIMEOUT_SECONDS, verify=await client_ssl_context()
+            timeout=_LEMONADE_HEALTH_TIMEOUT_SECONDS,
+            verify=await client_ssl_context(),
+            mounts=direct_mounts(),
         ) as client:
             response = await client.get(f"{base_url}/health", headers=headers)
         response.raise_for_status()

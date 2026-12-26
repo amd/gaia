@@ -20,6 +20,7 @@ from gaia.llm.lemonade_client import (
     resolve_lemonade_base_url,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -163,7 +164,10 @@ class LemonadeAudioService:
     def _get_json(self, url: str, what: str) -> Dict[str, Any]:
         try:
             response = self._session.get(
-                url, headers=self._headers(), timeout=self.timeout
+                url,
+                headers=self._headers(),
+                timeout=self.timeout,
+                proxies=proxies_for(url),
             )
         except requests.ConnectionError as e:
             raise self._unreachable(e) from e
@@ -174,7 +178,11 @@ class LemonadeAudioService:
     ) -> Dict[str, Any]:
         try:
             response = self._session.post(
-                url, json=body, headers=self._headers(), timeout=timeout
+                url,
+                json=body,
+                headers=self._headers(),
+                timeout=timeout,
+                proxies=proxies_for(url),
             )
         except requests.ConnectionError as e:
             raise self._unreachable(e) from e

@@ -36,6 +36,7 @@ from urllib.parse import quote
 import requests
 
 from gaia.listener_guard import keep_listening_after_client_resets
+from gaia.this_pc import proxies_for
 from gaia.ui.api_token import UITokenError
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
@@ -658,6 +659,7 @@ class TurnRegistry:
                 headers=self.headers(),
                 timeout=REQUEST_TIMEOUT_S,
                 **kwargs,
+                proxies=proxies_for(self._url(path)),
             )
             r.raise_for_status()
             body = r.json()
@@ -694,6 +696,7 @@ class TurnRegistry:
                 stream=True,
                 timeout=STREAM_TIMEOUT,
                 **kw,
+                proxies=proxies_for(self._url(path)),
             )
             resp.raise_for_status()
         except requests.exceptions.RequestException as e:

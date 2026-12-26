@@ -314,7 +314,7 @@ def test_the_request_is_addressed_and_authorized_the_way_the_daemon_expects(
     class FakeInstance:
         host, port, token = "127.0.0.1", 51234, "sekrit"
 
-    def capture(url, json=None, headers=None, timeout=None):
+    def capture(url, json=None, headers=None, timeout=None, proxies=None):
         sent.update(url=url, json=json, headers=headers, timeout=timeout)
         return FakeResponse()
 

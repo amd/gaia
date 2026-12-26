@@ -112,6 +112,7 @@ from gaia.print_mode import (
     restrict_tools,
     with_unattended_refusal,
 )
+from gaia.this_pc import proxies_for
 from gaia.ui.sse_translation import TERMINAL_TYPES, CanonicalTranslator
 from gaia.ui.turn_insights import turn_record
 from gaia.version import LEMONADE_MIN_VERSION
@@ -1001,7 +1002,9 @@ def _probe_lemonade() -> Dict[str, Any]:
         "list_error": None,
     }
     try:
-        r = requests.get(f"{base}/models", timeout=5, headers=headers)
+        r = requests.get(
+            f"{base}/models", timeout=5, headers=headers, proxies=proxies_for(base)
+        )
         # Any answer means the server is up; only a failed connection is "unreachable".
         out["reachable"] = True
         if not r.ok:
@@ -1024,7 +1027,9 @@ def _probe_lemonade() -> Dict[str, Any]:
         return out
 
     try:
-        rv = requests.get(f"{base}/health", timeout=5, headers=headers)
+        rv = requests.get(
+            f"{base}/health", timeout=5, headers=headers, proxies=proxies_for(base)
+        )
         rv.raise_for_status()
         payload = rv.json()
         out["version"] = payload.get("version") or payload.get("server_version")

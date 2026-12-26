@@ -41,6 +41,7 @@ from gaia.mcp.servers.agent_ui_control import (
     remote_token,
 )
 from gaia.ports import AGENT_UI_PORT
+from gaia.this_pc import DIRECT, proxies_for
 from gaia.ui.api_token import UITokenError, auth_headers
 from gaia.ui.sse_handler import (
     _RAG_RESULT_JSON_SUB_RE,
@@ -247,7 +248,12 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
 
     try:
         r = requests.post(
-            url, json=payload, stream=True, timeout=180, headers=auth_headers()
+            url,
+            json=payload,
+            stream=True,
+            timeout=180,
+            headers=auth_headers(),
+            proxies=proxies_for(url),
         )
         r.raise_for_status()
     except requests.exceptions.ConnectionError as e:
@@ -467,9 +473,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         url = f"{backend_url}/api/sessions/{_seg(session_id)}"
         try:
             r = requests.delete(
-                url,
-                timeout=30,
-                headers=auth_headers(),
+                url, timeout=30, headers=auth_headers(), proxies=proxies_for(url)
             )
             r.raise_for_status()
             return {"deleted": True, "session_id": session_id}
@@ -1171,7 +1175,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
         base = None
         for port in dev_ports:
             try:
-                r = requests.get(f"http://localhost:{port}/", timeout=2)
+                r = requests.get(f"http://localhost:{port}/", timeout=2, proxies=DIRECT)
                 if r.status_code == 200:
                     base = f"http://localhost:{port}"
                     break

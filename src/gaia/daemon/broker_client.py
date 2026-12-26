@@ -58,6 +58,7 @@ from gaia.daemon.constants import (
     LEASE_WAIT_LIMIT_ENV_VAR,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -480,7 +481,12 @@ def acquire_lease(
     unreachable = f"could not reach the model-slot broker at {url} to lease '{model}'"
     try:
         r = requests.post(
-            url, json=payload, headers=headers, timeout=request_timeout, stream=True
+            url,
+            json=payload,
+            headers=headers,
+            timeout=request_timeout,
+            stream=True,
+            proxies=proxies_for(url),
         )
     except requests.exceptions.RequestException as e:
         raise BrokerUnavailableError(
@@ -587,7 +593,9 @@ def renew_lease(
     url = f"{_broker_base()}{HOST_API_PREFIX}/models/lease/{lease_id}/renew"
     headers = {"Authorization": f"{AUTH_SCHEME} {_credential()}"}
     try:
-        r = requests.post(url, headers=headers, timeout=request_timeout)
+        r = requests.post(
+            url, headers=headers, timeout=request_timeout, proxies=proxies_for(url)
+        )
     except requests.exceptions.RequestException as e:
         logger.warning(
             "broker client: could not renew lease %s at %s: %s. It is reclaimed "
@@ -665,7 +673,9 @@ def release_lease(lease_id: str, *, request_timeout: float = 10.0) -> None:
     url = f"{_broker_base()}{HOST_API_PREFIX}/models/lease/{lease_id}/release"
     headers = {"Authorization": f"{AUTH_SCHEME} {_credential()}"}
     try:
-        r = requests.post(url, headers=headers, timeout=request_timeout)
+        r = requests.post(
+            url, headers=headers, timeout=request_timeout, proxies=proxies_for(url)
+        )
     except requests.exceptions.RequestException as e:
         logger.warning(
             "broker client: failed to release lease %s at %s: %s. The broker's "

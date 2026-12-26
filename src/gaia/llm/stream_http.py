@@ -16,9 +16,8 @@ import httpcore
 import httpx
 
 from gaia.llm.stream_watchdog import _POLL_INTERVAL, ByteActivity
+from gaia.this_pc import follows_proxy
 from gaia.tls import blocking_verify
-
-_LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 
 class _AbandonedStream(httpcore.ReadError):
@@ -152,8 +151,7 @@ def activity_http_client(activity: ByteActivity, base_url: str) -> httpx.Client:
     client = httpx.Client(
         verify=blocking_verify(base_url),
         follow_redirects=True,
-        # A proxy can't reach a server on this PC.
-        trust_env=httpx.URL(base_url).host not in _LOOPBACK_HOSTS,
+        trust_env=follows_proxy(base_url),
     )
     client._transport = _watched(client._transport, activity)
     # One transport per proxy the environment names; None means "no proxy".

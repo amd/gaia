@@ -55,7 +55,7 @@ def fake_get(monkeypatch):
     calls = []
     script = []
 
-    def get(url, headers=None, stream=False, timeout=None):
+    def get(url, headers=None, stream=False, timeout=None, proxies=None):
         calls.append(dict(headers or {}))
         step = script.pop(0)
         if isinstance(step, Exception):
@@ -150,7 +150,9 @@ def test_installer_verifies_checksum_of_retried_download(fake_get):
 def test_installer_reports_exhausted_download_as_install_error(fake_get, monkeypatch):
     real = catalog.download_artifact
     monkeypatch.setattr(
-        catalog, "download_artifact", lambda url: real(url, sleep=lambda _s: None)
+        catalog,
+        "download_artifact",
+        lambda url: real(url, sleep=lambda _s: None),
     )
     script, calls = fake_get
     script += [requests.ConnectionError("reset")] * catalog.ARTIFACT_DOWNLOAD_ATTEMPTS

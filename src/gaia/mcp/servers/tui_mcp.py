@@ -36,6 +36,7 @@ from gaia.daemon.instance import pid_alive
 from gaia.home import tui_home
 from gaia.logger import get_logger
 from gaia.mcp.ports import TUI_MCP_PORT
+from gaia.this_pc import DIRECT
 
 if TYPE_CHECKING:  # import only for type checking; runtime import is lazy (#1750)
     from mcp.server import MCPServer
@@ -89,10 +90,6 @@ RESTART_HINT = f"Restart it with: {_START_CMD}"
 #: Only loopback is ever legitimate: the control server binds 127.0.0.1 and the
 #: bearer token must never be sent anywhere else.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-
-#: requests honours HTTP_PROXY/ALL_PROXY by default. Loopback must never be
-#: proxied — it would hand the bearer token and the screen text to the proxy.
-NO_PROXY: Dict[str, Any] = {"http": None, "https": None}
 
 MCP_DEFAULT_PORT = TUI_MCP_PORT  # 8765 is the MCP bridge, 8766 is agent_ui_mcp (cli.py)
 MCP_DEFAULT_HOST = "localhost"
@@ -193,7 +190,7 @@ def _probe(info: Dict[str, Any], timeout: float) -> Tuple[Optional[dict], str]:
             url,
             headers={"Authorization": f"{AUTH_SCHEME} {info['token']}"},
             timeout=timeout,
-            proxies=NO_PROXY,
+            proxies=DIRECT,
         )
     except requests.exceptions.RequestException:
         return None, "unreachable"
@@ -369,7 +366,7 @@ def _raw_request(
         url,
         headers={"Authorization": f"{AUTH_SCHEME} {info['token']}"},
         timeout=timeout,
-        proxies=NO_PROXY,
+        proxies=DIRECT,
         **kwargs,
     )
 

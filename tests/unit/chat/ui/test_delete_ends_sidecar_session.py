@@ -235,7 +235,7 @@ def test_end_session_targets_only_this_chat():
     seen = []
 
     class _Session:
-        def delete(self, url, timeout):
+        def delete(self, url, timeout, proxies=None):
             seen.append(url)
             return SimpleNamespace(
                 status_code=200, json=lambda: {"session_id": "c", "deleted": True}

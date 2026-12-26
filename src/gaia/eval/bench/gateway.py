@@ -42,6 +42,7 @@ from gaia.llm.local_only import (
     recipes_in_catalog,
 )
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -229,7 +230,7 @@ class _Handler(BaseHTTPRequestHandler):
         url = f"{self.server.gateway.upstream}{prefix}/models?show_all=true"
 
         def catalog() -> Dict[str, Any]:
-            reply = requests.get(url, timeout=30)
+            reply = requests.get(url, timeout=30, proxies=proxies_for(url))
             reply.raise_for_status()
             return reply.json()
 
@@ -273,6 +274,7 @@ class _Handler(BaseHTTPRequestHandler):
                 headers=headers,
                 stream=True,
                 timeout=UPSTREAM_TIMEOUT_S,
+                proxies=proxies_for(gateway.upstream + path),
             )
         except requests.RequestException as exc:
             message = json.dumps(

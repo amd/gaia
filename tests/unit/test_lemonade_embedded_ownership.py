@@ -16,7 +16,6 @@ import sys
 import threading
 import time
 import urllib.error
-import urllib.request
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -828,7 +827,7 @@ class TestUnload:
             sent.append(request)
             return _Response()
 
-        monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _urlopen)
 
         assert manager.unload_models() is True
         (request,) = sent
@@ -840,8 +839,7 @@ class TestUnload:
 
     def test_nothing_running_sends_nothing(self, manager, monkeypatch):
         monkeypatch.setattr(
-            urllib.request,
-            "urlopen",
+            "gaia.llm.lemonade_embedded.urlopen",
             lambda *a, **k: pytest.fail("no server, no request"),
         )
         assert manager.unload_models() is False
@@ -862,7 +860,7 @@ class TestUnload:
                 )
             return io.BytesIO(b"{}")
 
-        monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _urlopen)
         assert manager.unload_models("SDXL-Turbo") is unloaded
         assert json.loads(sent[0].data) == {"model_name": "SDXL-Turbo"}
         assert sent[0].get_header("Content-type") == "application/json"
@@ -874,7 +872,7 @@ class TestUnload:
         def _refuse(request, timeout):
             raise urllib.error.URLError("connection reset")
 
-        monkeypatch.setattr(urllib.request, "urlopen", _refuse)
+        monkeypatch.setattr("gaia.llm.lemonade_embedded.urlopen", _refuse)
         with pytest.raises(EmbeddedLemonadeError, match="did not unload"):
             manager.unload_models()
 

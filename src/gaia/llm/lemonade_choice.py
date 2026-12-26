@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -413,7 +414,11 @@ def probe(
     minimum = minimum_version()
     try:
         response = requests.get(
-            f"{base}/health", headers=headers, timeout=timeout, allow_redirects=False
+            f"{base}/health",
+            headers=headers,
+            timeout=timeout,
+            allow_redirects=False,
+            proxies=proxies_for(base),
         )
     except requests.exceptions.RequestException as e:
         log.debug(

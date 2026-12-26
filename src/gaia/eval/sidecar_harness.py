@@ -64,6 +64,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from gaia.home import default_gaia_home
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -594,6 +595,7 @@ class SidecarEvalHarness:
                 headers=self._headers(),
                 stream=True,
                 timeout=(10, self._timeout),
+                proxies=proxies_for(url),
             )
         except requests.RequestException as e:
             raise SidecarUnavailable(

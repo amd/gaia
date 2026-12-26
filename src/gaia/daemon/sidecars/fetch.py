@@ -50,6 +50,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.env import child_env
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 logger = get_logger(__name__)
 
@@ -672,7 +673,10 @@ def fetch_binary(
         session = requests.Session()
     logger.info("sidecar fetch: downloading %s binary from %s", key, url)
     resp = session.get(
-        url, timeout=timeout, headers={"accept": "application/octet-stream"}
+        url,
+        timeout=timeout,
+        headers={"accept": "application/octet-stream"},
+        proxies=proxies_for(url),
     )
     if not getattr(resp, "ok", resp.status_code == 200):
         raise RuntimeError(

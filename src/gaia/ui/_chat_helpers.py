@@ -81,6 +81,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
+from gaia.this_pc import direct_mounts, follows_proxy
 from gaia.tls import blocking_verify, client_ssl_context
 from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
@@ -4567,7 +4568,7 @@ async def _empty_answer_backend_problem(model_id: Optional[str]) -> Optional[str
     headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
     try:
         async with httpx.AsyncClient(
-            timeout=5.0, verify=await client_ssl_context()
+            timeout=5.0, verify=await client_ssl_context(), mounts=direct_mounts()
         ) as client:
             resp = await client.get(f"{base_url}/health", headers=headers)
         health = resp.json() if resp.status_code == 200 else None
@@ -5204,6 +5205,7 @@ def _preflight_health(model_id: str, sse_handler):
             timeout=5.0,
             headers=lemonade_auth_headers(api_key),
             verify=blocking_verify(base_url),
+            trust_env=follows_proxy(base_url),
         )
         return base_url, api_key, resp
 
@@ -5446,6 +5448,7 @@ def _preflight_load(
                     timeout=5.0,
                     headers=_auth,
                     verify=blocking_verify(base_url),
+                    trust_env=follows_proxy(base_url),
                 )
                 if resp2.status_code == 200:
                     resident_chat_models = [
@@ -7269,7 +7272,9 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     resolve_lemonade_api_key(base_url=base_url)
                 )
                 async with httpx.AsyncClient(
-                    timeout=3.0, verify=await client_ssl_context()
+                    timeout=3.0,
+                    verify=await client_ssl_context(),
+                    mounts=direct_mounts(),
                 ) as stats_client:
                     stats_resp = await stats_client.get(
                         f"{base_url}/stats", headers=_auth

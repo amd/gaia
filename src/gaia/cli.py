@@ -40,6 +40,7 @@ from gaia.ports import (
     terminate_pid,
 )
 from gaia.print_mode import READ_STDIN
+from gaia.this_pc import proxies_for, urlopen
 from gaia.tls import use_os_trust_store
 from gaia.version import version
 
@@ -5662,7 +5663,7 @@ def main(argv=None):
             port = getattr(args, "health_port", TELEGRAM_HEALTH_PORT)
             url = f"http://{host}:{port}/healthz"
             try:
-                with urllib.request.urlopen(url, timeout=1) as resp:
+                with urlopen(url, timeout=1) as resp:
                     body = resp.read().decode("utf-8").strip()
                     if resp.status == 200 and body == "ok":
                         print(f"Telegram adapter: healthy ({url})")
@@ -9690,6 +9691,7 @@ def _fetch_daemon_agents(inst) -> list:
             f"{inst.base_url}/daemon/v1/agents",
             headers={"Authorization": f"Bearer {inst.token}"},
             timeout=10,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -9795,6 +9797,7 @@ def _handle_daemon_start_agent(args):
             headers={"Authorization": f"Bearer {inst.token}"},
             json=body_payload,
             timeout=(5.0, 900.0),
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -9882,6 +9885,7 @@ def _handle_daemon_stop_agent(args):
             f"{inst.base_url}/daemon/v1/agents/{args.agent_id}/stop",
             headers={"Authorization": f"Bearer {inst.token}"},
             timeout=30,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -10149,6 +10153,7 @@ def _hub_request(inst, method: str, path: str, *, timeout, json_body=None):
             headers={"Authorization": f"Bearer {inst.token}"},
             json=json_body,
             timeout=timeout,
+            proxies=proxies_for(inst.base_url),
         )
     except requests.exceptions.RequestException as e:
         print(f"❌ could not reach the daemon at {inst.base_url}: {e}")
@@ -11033,7 +11038,7 @@ def handle_mcp_status(args):
                     status_req = urllib.request.Request(
                         status_url, headers=auth_headers
                     )
-                    with urllib.request.urlopen(status_req, timeout=3) as response:
+                    with urlopen(status_req, timeout=3) as response:
                         data = json.loads(response.read().decode())
 
                         if data.get("status") == "healthy":
@@ -11086,7 +11091,7 @@ def handle_mcp_status(args):
                     if e.code == 404:
                         # Fall back to /health for older versions
                         health_url = f"http://{args.host}:{args.port}/health"
-                        with urllib.request.urlopen(health_url, timeout=3) as response:
+                        with urlopen(health_url, timeout=3) as response:
                             data = json.loads(response.read().decode())
                             if data.get("status") == "healthy":
                                 print("✅ MCP server is fully operational (HTTP)")
@@ -11134,7 +11139,7 @@ def handle_mcp_test(args):
         # First check if server is running
         health_url = f"http://{args.host}:{args.port}/health"
         try:
-            with urllib.request.urlopen(health_url, timeout=3) as response:
+            with urlopen(health_url, timeout=3) as response:
                 health_data = json.loads(response.read().decode())
                 if health_data.get("status") == "healthy":
                     print("✅ MCP server is healthy")
@@ -11167,7 +11172,7 @@ def handle_mcp_test(args):
                 },
             )
 
-            with urllib.request.urlopen(req, timeout=30) as response:
+            with urlopen(req, timeout=30) as response:
                 result = json.loads(response.read().decode())
 
                 if "result" in result:
@@ -11240,7 +11245,7 @@ def handle_mcp_agent(args):
         # First check if server is running
         health_url = f"http://{args.host}:{args.port}/health"
         try:
-            with urllib.request.urlopen(health_url, timeout=3) as response:
+            with urlopen(health_url, timeout=3) as response:
                 health_data = json.loads(response.read().decode())
                 if health_data.get("status") == "healthy":
                     print("✅ MCP server is healthy")
@@ -11280,7 +11285,7 @@ def handle_mcp_agent(args):
 
             print("🔄 Agent is analyzing request and orchestrating tools...")
 
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urlopen(req, timeout=60) as response:
                 agent_data = json.loads(response.read().decode())
 
                 if "result" in agent_data:

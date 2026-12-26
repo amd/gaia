@@ -186,7 +186,7 @@ def test_publish_posts_to_r2_and_twine(
 
     posted = {}
 
-    def _fake_post(url, headers=None, files=None, timeout=None):
+    def _fake_post(url, headers=None, files=None, timeout=None, proxies=None):
         posted["url"] = url
         posted["auth"] = headers["Authorization"]
         posted["files"] = set(files)
@@ -233,7 +233,7 @@ def test_publish_r2_includes_readme_when_present(
 
     posted = {}
 
-    def _fake_post(url, headers=None, files=None, timeout=None):
+    def _fake_post(url, headers=None, files=None, timeout=None, proxies=None):
         posted["files"] = dict(files)
         return _FakeResponse(201, "{}")
 
@@ -258,7 +258,7 @@ def test_publish_r2_omits_readme_when_absent(
     publisher.store_token("hub", "hub-tok")
     posted = {}
 
-    def _fake_post(url, headers=None, files=None, timeout=None):
+    def _fake_post(url, headers=None, files=None, timeout=None, proxies=None):
         posted["files"] = set(files)
         return _FakeResponse(201, "{}")
 
@@ -282,7 +282,7 @@ def test_publish_r2_includes_changelog_when_present(
 
     posted = {}
 
-    def _fake_post(url, headers=None, files=None, timeout=None):
+    def _fake_post(url, headers=None, files=None, timeout=None, proxies=None):
         posted["files"] = dict(files)
         return _FakeResponse(201, "{}")
 

@@ -57,6 +57,7 @@ from gaia.llm.lemonade_launcher import (
 )
 from gaia.log_rotation import rotate_if_oversized
 from gaia.logger import get_logger
+from gaia.this_pc import urlopen
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -574,7 +575,7 @@ def _busy_lemonade(client) -> bool:
         headers=lemonade_auth_headers(getattr(client, "api_key", None)),
     )
     try:
-        with urllib.request.urlopen(request, timeout=1.0) as response:
+        with urlopen(request, timeout=1.0) as response:
             index = json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, OSError, ValueError):
         return False

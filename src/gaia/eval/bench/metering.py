@@ -39,6 +39,7 @@ from gaia.llm.pricing import (  # noqa: F401  pylint: disable=unused-import
 )
 from gaia.llm.providers.fireworks import resolve_fireworks_api_key
 from gaia.logger import get_logger
+from gaia.this_pc import proxies_for
 
 log = get_logger(__name__)
 
@@ -134,6 +135,7 @@ def fetch_usage(account: str, start: dt.datetime, end: dt.datetime) -> Dict[str,
                 "groupBy": "model_name",
             },
             timeout=60,
+            proxies=proxies_for(FIREWORKS_API),
         )
     except requests.RequestException as exc:
         raise MeterError(

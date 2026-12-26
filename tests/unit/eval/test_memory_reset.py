@@ -142,7 +142,7 @@ def backend(monkeypatch, tmp_path):
             )
         return _Resp(resp.content)
 
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("gaia.eval.runner.urlopen", urlopen)
     yield client, store, sent
     store.close()
 
@@ -214,7 +214,9 @@ def test_reset_without_admin_is_a_named_error(monkeypatch, backend):
     ],
 )
 def test_a_reset_the_backend_does_not_confirm_is_an_error(monkeypatch, body):
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: _Resp(body))
+    monkeypatch.setattr(
+        "gaia.eval.runner.urlopen", lambda req, timeout=None: _Resp(body)
+    )
     error = runner._reset_memory("http://b", {"category": "memory"})
     assert error and "http://b/api/memory/admin/clear" in error
 
@@ -223,7 +225,7 @@ def test_unreachable_backend_is_named(monkeypatch):
     def refuse(req, timeout=None):
         raise urllib.error.URLError("connection refused")
 
-    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    monkeypatch.setattr("gaia.eval.runner.urlopen", refuse)
     error = runner._reset_memory("http://127.0.0.1:1", {"category": "memory"})
     assert "connection refused" in error and "backend running" in error
 
