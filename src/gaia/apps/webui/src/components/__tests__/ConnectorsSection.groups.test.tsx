@@ -40,7 +40,7 @@ describe('ConnectorsSection groups', () => {
         await screen.findByText('Google');
         expect(group('Connected').open).toBe(true);
         expect(group('Accounts').open).toBe(false);
-        expect(group('MCP servers').open).toBe(false);
+        expect(group('Tools and services').open).toBe(false);
     });
 
     it('opens accounts when nothing is connected yet', async () => {
@@ -66,13 +66,13 @@ describe('ConnectorsSection groups', () => {
         mocked.getConnector.mockResolvedValue({ ...git, configured: true });
         render(<ConnectorsSection />);
         await screen.findByText('Git');
-        fireEvent.click(screen.getByText('MCP servers', { selector: '.settings-disclosure-title' }));
+        fireEvent.click(screen.getByText('Tools and services', { selector: '.settings-disclosure-title' }));
         fireEvent.click(screen.getByRole('button', { name: /^Git/ }));
         fireEvent.click(document.querySelector('.configure-actions .btn-primary, .configure-actions button')!);
 
         await waitFor(() => expect(mocked.getConnector).toHaveBeenCalledWith('Git'));
         // Still under MCP servers, where the pointer was, not moved to a "Connected" group above.
-        const servers = group('MCP servers');
+        const servers = group('Tools and services');
         expect(within(servers).getByText('Git')).toBeInTheDocument();
         expect(screen.queryByText('Connected', { selector: '.settings-disclosure-title' })).not.toBeInTheDocument();
         expect(within(servers).getByText('Connected')).toBeInTheDocument();
@@ -85,11 +85,11 @@ describe('ConnectorsSection groups', () => {
         mocked.getConnector.mockResolvedValue({ ...git, configured: true });
         render(<ConnectorsSection />);
         await screen.findByText('Git');
-        fireEvent.click(screen.getByText('MCP servers', { selector: '.settings-disclosure-title' }));
+        fireEvent.click(screen.getByText('Tools and services', { selector: '.settings-disclosure-title' }));
         fireEvent.click(screen.getByRole('button', { name: /^Git/ }));
         fireEvent.click(document.querySelector('.configure-actions .btn-primary, .configure-actions button')!);
 
-        const servers = group('MCP servers');
+        const servers = group('Tools and services');
         await within(servers).findByText('Connected');
         // The status chip is the confirmation; no banner repeats it above the list (#7703).
         expect(screen.getAllByText('Connected')).toHaveLength(1);
@@ -106,17 +106,17 @@ describe('ConnectorsSection groups', () => {
         await screen.findByText('Git');
         const connected = group('Connected');
         expect(connected.querySelector('.settings-disclosure-count')).toHaveTextContent('2');
-        expect(group('MCP servers').querySelector('.settings-disclosure-count')).toHaveTextContent('1');
+        expect(group('Tools and services').querySelector('.settings-disclosure-count')).toHaveTextContent('1');
         fireEvent.click(within(connected).getByRole('button', { name: /^Git\b(?!Hub)/ }));
         fireEvent.click(within(connected).getByRole('button', { name: 'Disconnect' }));
 
         // Focus is read in the commit that moves the tile, not a task later.
         let focusedAtMove: Element | null = null;
         await waitFor(() => {
-            expect(within(group('MCP servers')).queryByText('Git')).toBeInTheDocument();
+            expect(within(group('Tools and services')).queryByText('Git')).toBeInTheDocument();
             focusedAtMove ??= document.activeElement;
         });
-        const servers = group('MCP servers');
+        const servers = group('Tools and services');
         expect(servers.open).toBe(true);
         expect(servers.querySelector('.settings-disclosure-count')).toHaveTextContent('2');
         expect(within(servers).getByText('Disconnected')).toHaveAttribute('role', 'status');
@@ -137,16 +137,18 @@ describe('ConnectorsSection groups', () => {
         await screen.findByText('Git');
         fireEvent.click(within(group('Connected')).getByRole('button', { name: /^Git/ }));
         fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }));
 
         await waitFor(() => expect(screen.queryByText('Connected', { selector: '.settings-disclosure-title' })).not.toBeInTheDocument());
-        expect(within(group('MCP servers')).getByText('Git')).toBeInTheDocument();
+        expect(within(group('Tools and services')).getByText('Git')).toBeInTheDocument();
     });
 
-    it('offers Disconnect once: the menu steps aside while the card is open (#7704)', async () => {
+    it('offers Disconnect once: on the open card, never in its menu (#7704)', async () => {
         list([row('Git', 'mcp_server', { configured: true })]);
         render(<ConnectorsSection />);
         await screen.findByText('Git');
-        expect(document.querySelector('.connector-tile-menu-trigger')).not.toBeNull();
+        fireEvent.click(document.querySelector('.connector-tile-menu-trigger')!);
+        expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Disable']);
         fireEvent.click(screen.getByRole('button', { name: /^Git/ }));
         expect(screen.getByRole('button', { name: 'Disconnect' })).toBeInTheDocument();
         expect(document.querySelector('.connector-tile-menu-trigger')).toBeNull();
@@ -168,7 +170,7 @@ describe('ConnectorsSection groups', () => {
         render(<ConnectorsSection />);
         await screen.findByText('Microsoft');
         fireEvent.change(screen.getByRole('searchbox', { name: 'Search connectors' }), { target: { value: 'postgres' } });
-        expect(group('MCP servers').open).toBe(true);
+        expect(group('Tools and services').open).toBe(true);
         expect(screen.getByText('Postgres')).toBeInTheDocument();
         expect(screen.queryByText('Notion')).not.toBeInTheDocument();
         fireEvent.change(screen.getByRole('searchbox', { name: 'Search connectors' }), { target: { value: 'nothing here' } });

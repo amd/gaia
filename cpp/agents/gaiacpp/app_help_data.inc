@@ -2961,6 +2961,8 @@ constexpr SectionEntry kSections[] = {
      "Connect and extend \342\200\272 Connectors",
      "A connector gives GAIA access to an account or service: Google or Microsoft for mail, calendar and files, GitHub, web search and more. Open **Connectors** in the sidebar (**Settings \342\206\222 Connectors**) to set one up. GAIA still asks before it acts for you.\n"
          "\n"
+         "Accounts are at the top; GitHub, Slack, databases and the rest are under **Tools and services**. To stop using one, open its card and choose **Disconnect**. GAIA asks first, because the saved sign-in or key is deleted and can't be brought back. To pause one and keep its key, choose **Disable** in its **\342\213\257** menu.\n"
+         "\n"
          "Mail and calendar tools need a model that offers them. The smaller models GAIA picks for most PCs (Gemma 4 E4B and Qwen3.5) don't, so on those GAIA can't read your mail or calendar until you pick the large model or a cloud model.\n"
          "\n"
          "See Connectors for each one's setup.",
