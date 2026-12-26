@@ -163,6 +163,8 @@ export interface StreamEvent {
     always_scope?: string;
     /** `always_scope` in plain words, e.g. "editing notes.txt" (for permission_request events). */
     always_label?: string;
+    /** Why no "always allow" is offered: `warned`, `one_time`, `delete` or `unnamed`. */
+    no_always?: string;
     /** The wider "changes to files in <folder>" the same prompt also offers. */
     changes_scope?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */

@@ -93,12 +93,14 @@ describe('PermissionPrompt', () => {
         expect(buttons['Allow for this chat']).toBeDefined();
     });
 
-    it('says how far an always for code reaches', async () => {
+    it('says how far an always for code reaches, and why a command has none', async () => {
         const command = { tool: 'bash_execute', toolArgs: { command: 'python x.py' } };
         const code = await mount(prompt({ ...command, alwaysScope: 'bash_execute:chat:python' }));
         expect(code.shown()).toContain('read and change any file you can');
         const local = await mount(prompt({ ...command, alwaysScope: 'bash_execute:chat:curl localhost:8123' }));
         expect(local.shown()).not.toContain('perm-always-note');
+        const chained = await mount(prompt({ ...command, alwaysScope: undefined, noAlways: 'delete' }));
+        expect(chained.shown()).toContain('this command also deletes files');
     });
 
     it('hides the buttons at the deadline and reports it once', async () => {

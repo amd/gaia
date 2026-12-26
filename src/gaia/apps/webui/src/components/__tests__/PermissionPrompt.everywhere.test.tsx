@@ -151,6 +151,16 @@ describe('PermissionPrompt: always allow code', () => {
         expect(screen.getByTestId('perm-always-note')).toHaveTextContent('read and change any file you can');
     });
 
+    it.each([
+        ['warned', 'because of the note above'], ['one_time', 'approved one at a time'],
+        ['delete', 'also deletes files'], ['unnamed', "can't name everything"],
+    ])('says why there is no always allow (%s)', (noAlways, words) => {
+        useNotificationStore.getState().addNotification(request({ alwaysScope: undefined, noAlways }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-always')).not.toBeInTheDocument();
+        expect(screen.getByTestId('perm-always-note')).toHaveTextContent(words);
+    });
+
     it('says nothing about reach for an ordinary command', () => {
         useNotificationStore.getState().addNotification(code('bash_execute:cmd:mkdir'));
         render(<PermissionPrompt sessionId="chat-1" />);

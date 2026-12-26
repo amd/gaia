@@ -144,7 +144,9 @@ struct JsonEventOutputHandler::State {
     ToolConfirmResult raise(const std::string& id, const std::string& tool, const json& args,
                             const std::string& riskNote, Agent* agent, const std::function<bool()>& stop) {
         const std::optional<std::string> offered = grantOffer ? grantOffer(tool) : std::nullopt;
-        const std::string key = offered ? *offered : alwaysOffer(agent ? agent->tools().findTool(tool) : nullptr, args, riskNote);
+        std::string noAlways;
+        const std::string key =
+            offered ? *offered : alwaysOffer(agent ? agent->tools().findTool(tool) : nullptr, args, riskNote, &noAlways);
         const std::string note = shellNote && isShellTool(tool) ? shellNote(argOf(args, "command")) : "";
         const std::string extra = toolNote ? toolNote(tool) : "";
         const std::string notes = (extra.empty() ? "" : "\n\n" + visible(extra, Shown::Line)) +
@@ -161,6 +163,7 @@ struct JsonEventOutputHandler::State {
         }
         if (tool != kPathAccessPrompt) event["risk"] = toolRisk(tool);
         if (!key.empty()) event["always_scope"] = grantLabel(key);
+        if (!noAlways.empty()) event["no_always"] = noAlways;
 
         std::unique_lock<std::mutex> lock(m);
         event["run_id"] = runId;

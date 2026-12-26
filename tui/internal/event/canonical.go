@@ -254,6 +254,8 @@ type CanonicalNeedsConfirmationEvent struct {
 	AlwaysLabel string `json:"always_label,omitempty"`
 	// ChangesScope is the separate, wider folder grant offered over HTTP.
 	ChangesScope string `json:"-"`
+	// NoAlways is why no scope is offered: warned, one_time, delete or unnamed.
+	NoAlways string `json:"no_always,omitempty"`
 	// Risk is what the agent read the call as doing: read, write, execute or
 	// destructive. Empty from an older agent; the client then labels by tool.
 	Risk       string `json:"risk,omitempty"`

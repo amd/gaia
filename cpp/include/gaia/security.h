@@ -48,7 +48,8 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
 /// Code run by an interpreter is named too, for this chat only: "chat:python", "chat:python -m pytest",
 /// and so is a port on this PC: "chat:curl localhost:8765".
-GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
+/// `why` is set to "delete" for a line that is exact because it deletes.
+GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true, std::string* why = nullptr);
 
 /// shellCommandScope() for a call that may be granted, or "" for one approved a single time only
 /// (approvedOneTimeOnly()) or that GAIA can't read with certainty (ShellJudgement::uncertain).

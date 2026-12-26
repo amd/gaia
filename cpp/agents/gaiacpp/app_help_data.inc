@@ -2681,6 +2681,8 @@ constexpr SectionEntry kSections[] = {
          "that port and no other address, never a request that follows redirects, and never\n"
          "GAIA's own services. A server other PCs could reach is a separate, wider answer.\n"
          "\n"
+         "When a command has no **Always allow**, the card says why in one line.\n"
+         "\n"
          "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
          "`gaia trust list` and `gaia trust forget` show and undo it.",
      "",

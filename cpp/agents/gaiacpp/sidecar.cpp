@@ -1377,9 +1377,10 @@ private:
         const bool pathAccess = tool == kPathAccessPrompt;
         // "Always" only where the grant is narrower than the tool: a write's grant covers the one folder it lands in.
         const ToolInfo* info = s.agent ? s.agent->tools().findTool(tool) : nullptr;
+        std::string noAlways;
         const std::string key = pathAccess                              ? readGrant
                                 : !card.grant.empty() || card.outside ? card.grant
-                                                                      : alwaysOffer(info, args, riskNote);
+                                                                      : alwaysOffer(info, args, riskNote, &noAlways);
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
@@ -1468,6 +1469,7 @@ private:
             ev["always_scope"] = folder.empty() && !ofFiles && !isDesktopTool(tool) ? key : grantLabel(key);
             ev["always_label"] = folder.empty() ? grantLabel(key) : "changing files in " + folder;
         }
+        if (!noAlways.empty()) ev["no_always"] = noAlways;
         if (!card.changes.empty()) ev["changes_scope"] = grantLabel(card.changes);
         // Where the command runs: the shell's folder, which a `cd` or an allowed folder may have moved.
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;

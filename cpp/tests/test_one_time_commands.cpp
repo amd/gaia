@@ -419,6 +419,23 @@ TEST(RunnerGrantTest, ProgramsThatOnlyReadTheirTextKeepTheWiderGrant) {
     EXPECT_EQ(shellGrantScope("mkdir 'my folder'"), "cmd:mkdir");
 }
 
+TEST(CodeGrantTest, ACardWithNoAlwaysSaysWhy) {
+    const ToolInfo tool = BashTools::bashExecute();
+    const auto why = [&](const std::string& command, const std::string& note = "") {
+        std::string reason;
+        const std::string key = alwaysOffer(&tool, {{"command", command}}, note, &reason);
+        EXPECT_EQ(key.empty(), !reason.empty()) << command;
+        return reason;
+    };
+    EXPECT_EQ(why("mkdir a"), "");
+    EXPECT_EQ(why("mkdir a", "a note"), "warned");
+    EXPECT_EQ(why("gh auth token"), "one_time");
+    EXPECT_EQ(why("mkdir a && rm -rf b"), "delete");
+    EXPECT_EQ(why("mkdir a && ./run.sh"), "unnamed");
+    EXPECT_EQ(why("python x.py\r"), "unnamed");
+    EXPECT_EQ(why("((1 + 1))\npython x.py"), "unnamed");
+}
+
 TEST(CodeGrantTest, ALineAllowedBeforeItHadANameStaysAllowed) {
     Shell shell(ToolConfirmResult::DENY);
     shell.grants->addAlwaysAllowed("bash_execute:exact:python build.py");

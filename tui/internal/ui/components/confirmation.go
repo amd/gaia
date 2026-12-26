@@ -562,6 +562,8 @@ type ConfirmationModel struct {
 	// rerunQuestion says this call repeats an effect the user declined earlier
 	// in the turn (#9855). Empty on an ordinary prompt.
 	rerunQuestion string
+	// noAlways is why "always" is missing; empty says nothing.
+	noAlways string
 	// modeHint is the line naming the permission mode and the key that changes
 	// it. The chat view owns the mode, so it supplies the words.
 	modeHint string
@@ -619,6 +621,20 @@ func safeGrantLabel(scope string) string {
 		return ""
 	}
 	return scope
+}
+
+// noAlwaysReasons words the agent's reason for offering no "always".
+var noAlwaysReasons = map[string]string{
+	"warned":   "see the note above",
+	"one_time": "it can show a password or key, or run hidden code",
+	"delete":   "this also deletes files or undoes changes",
+	"unnamed":  "GAIA can't name everything this runs",
+}
+
+// WithNoAlways says why the prompt has no "always". An unknown code says nothing.
+func (m ConfirmationModel) WithNoAlways(code string) ConfirmationModel {
+	m.noAlways = noAlwaysReasons[code]
+	return m
 }
 
 // WithRisk takes the agent's reading of what this call does. An unknown or
@@ -1227,12 +1243,16 @@ func (m ConfirmationModel) renderChoices(choices []confirmChoice) string {
 	return strings.Join(parts, confirmationHintStyle.Render(" · "))
 }
 
-// footnote is the dim line above the keys: the mode, and when the prompt expires.
+// footnote is the dim line above the keys: why there is no always, the mode, and when the prompt expires.
 func (m ConfirmationModel) footnote() string {
-	if m.modeHint == "" {
-		return "expires in " + HumanTimeout(m.timeout())
+	note := "expires in " + HumanTimeout(m.timeout())
+	if m.modeHint != "" {
+		note = m.modeHint + " · " + note
 	}
-	return m.modeHint + " · expires in " + HumanTimeout(m.timeout())
+	if m.noAlways != "" && !m.allowAlways() {
+		note = "no always: " + m.noAlways + " · " + note
+	}
+	return note
 }
 
 // HumanTimeout spells a duration the way a person would say it out loud.

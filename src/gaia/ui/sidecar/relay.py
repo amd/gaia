@@ -576,6 +576,8 @@ def _dispatch_one(
                 request["always_scope"] = always_scope
                 if event.get("always_label"):
                     request["always_label"] = str(event["always_label"])
+            elif event.get("no_always"):
+                request["no_always"] = str(event["no_always"])
             if changes_scope:
                 request["changes_scope"] = changes_scope
             if event.get("risk"):

@@ -2749,10 +2749,10 @@ TEST_F(GaiacppSidecar, AlwaysOnALocalServerCoversTheNextRequestToIt) {
     card = runTurn(*this, port_, "run-web3", "chat-web", allowed, "deny");
     ASSERT_TRUE(card) << "a delete ran on the server's grant";
     EXPECT_FALSE(card->contains("always_scope"));
+    EXPECT_EQ((*card)["no_always"], "delete");
     card = runTurn(*this, port_, "run-web4", "chat-web", allowed, "deny");
     ASSERT_TRUE(card) << "GAIA's own service was reached unasked";
-    EXPECT_FALSE(card->contains("always_scope")) << card->dump();
-    EXPECT_EQ((*card)["prompt_context"]["risk_reason"], "gate");
+    EXPECT_EQ((*card)["no_always"], "warned") << card->dump();
 }
 
 // A command the check can't read carries that warning as the card's risk note.

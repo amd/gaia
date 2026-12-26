@@ -43,7 +43,7 @@ bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPa
 }
 }  // namespace
 
-std::string shellCommandScope(const std::string& command, bool posixShell) {
+std::string shellCommandScope(const std::string& command, bool posixShell, std::string* why) {
     const std::string cmd = detail::trim(command);
     // Approved only as written, as the user saw it.
     const std::string exact = "exact:" + cmd;
@@ -67,7 +67,10 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
         if (quiet && program == "cd") continue;
         const std::string family = quiet ? program : oneCommandFamily(part, chatOnly);
         // A delete's grant covers one plain command, never a line or a quoted word.
-        if (deletes.count(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) return exact;
+        if (deletes.count(family) && (parts.size() > 1 || cmd.find_first_of("\"'\\") != std::string::npos)) {
+            if (why) *why = "delete";
+            return exact;
+        }
         if (family.empty()) return exact;
         fedRunner = fedRunner || (part.fed && isRunner(family));
         auto& list = quiet ? readers : families;
@@ -258,13 +261,21 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
 }
 }  // namespace
 
-std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote) {
+std::string alwaysOffer(const ToolInfo* tool, const json& args, const std::string& riskNote, std::string* why) {
+    std::string unused, &reason = why ? *why : unused;
+    if (!tool) return "";
     // A note's grant could not cover what a later call carries.
-    if (!tool || !riskNote.empty()) return "";
+    if (!riskNote.empty()) reason = "warned";
+    if (!riskNote.empty()) return "";
     const std::string key = grantKeyOf(*tool, args);
+    if (!isShellTool(tool->name)) return key;
+    const ShellJudgement judged = judgeShellCommand(args.value("command", ""), "", {}, nullptr);
+    if (key.empty()) reason = judged.uncertain ? "unnamed" : "one_time";
     // A chain kept as written would read as covering less than it does.
-    const bool written = isShellTool(tool->name) && key.find(":exact:") == tool->name.size();
-    return written && judgeShellCommand(args.value("command", ""), "", {}, nullptr).compound ? "" : key;
+    if (key.find(":exact:") != tool->name.size() || !judged.compound) return key;
+    reason = "unnamed";
+    shellCommandScope(args.value("command", ""), true, &reason);
+    return "";
 }
 
 }  // namespace gaia
