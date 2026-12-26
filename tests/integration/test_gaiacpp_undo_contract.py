@@ -365,6 +365,21 @@ def test_three_turns_undo_all_restores_the_original(world, chat):
     done = _undo_all(world, session)
     assert done.status_code == 200, done.text
     assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"formatted"]
+
+
+def test_undo_all_saves_a_persons_edit_between_two_turns(world, chat):
+    session, folder = chat
+    path = folder / "notes.txt"
+    path.write_bytes(b"original")
+    _turn(world, session, [_call("file_write", path=str(path), content="one")])
+    path.write_bytes(b"theirs")
+    read = _call("file_read", path=str(path))
+    _turn(world, session, [read, _call("file_write", path=str(path), content="two")])
+    done = _undo_all(world, session)
+    assert done.status_code == 200, done.text
+    assert path.read_bytes() == b"original"
+    assert _copies(done) == [b"theirs"]
 
 
 @needs_posix_shell

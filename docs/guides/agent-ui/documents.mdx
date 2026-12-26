@@ -371,8 +371,8 @@ it.
   names the file and keeps the version GAIA read again, unless you check
   **Restore the original file**. Like undoing one turn, it is all or nothing:
   if a file changed outside GAIA since, it names the file and changes nothing
-  until you choose to undo anyway. It saves a copy of any version it doesn't
-  put back, and names the folder. Changes made by shell commands, Python
+  until you choose to undo anyway. It saves a copy of any version you or a
+  script left that it doesn't put back, and names the folder. Changes made by shell commands, Python
   snippets or connected tools may not be tracked; see
   [Undo a turn](#undo-a-turn).
 - When the files are in a git repository, **Commit** and **Create PR** open
@@ -498,7 +498,8 @@ Undo is all or nothing. If a file changed after the turn, GAIA names it and
 changes nothing. Undo the later turn first or choose **Undo anyway and save a
 copy**.
 
-Undo saves a copy of any version it doesn't put back, and names the folder. The
+Undo saves a copy of any version you or a script left that it doesn't put back,
+and names the folder. GAIA's own drafts are not saved unless you undo anyway. The
 copies stay for as long as the undo history is kept.
 
 GAIA tracks direct writes, edits and downloads. For these tools, GAIA compares

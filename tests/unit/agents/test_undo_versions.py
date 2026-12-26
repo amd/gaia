@@ -118,6 +118,16 @@ def test_undoing_over_a_later_change_saves_that_change(root, target, whole_chat)
 
 
 @both
+def test_undo_anyway_saves_an_edit_the_turn_itself_recorded(root, target, whole_chat):
+    """A document-pane save mid-turn ends up in the turn's own last version."""
+    target.write_bytes(b"original")
+    turn = _turn(root, target, after=b"GAIA and theirs")
+    result = _undo(root, turn, whole_chat, force=True)
+    assert target.read_bytes() == b"original"
+    assert _kept(result) == [b"GAIA and theirs"]
+
+
+@both
 def test_nothing_is_saved_when_there_was_no_other_version(root, target, whole_chat):
     target.write_bytes(b"original")
     result = _undo(root, _turn(root, target), whole_chat)
@@ -141,6 +151,18 @@ def test_undo_all_goes_back_past_a_mid_turn_change_to_before_the_chat(root, targ
     _turn(root, target, after=b"three", turn_id="t3")
     result = fs.restore_session(SID, root=root, original_paths=[str(target)])
     assert target.read_bytes() == b"original" and _kept(result) == [b"mine"]
+
+
+@pytest.mark.parametrize("reread", [(), (b"formatted",)])
+def test_undo_all_saves_an_edit_made_between_two_turns(root, target, reread):
+    target.write_bytes(b"original")
+    _turn(root, target, after=b"one", turn_id="t1")
+    target.write_bytes(b"theirs")
+    _turn(root, target, *reread, after=b"two", turn_id="t2")
+    picked = [str(target)] if reread else []
+    result = fs.restore_session(SID, root=root, original_paths=picked)
+    assert target.read_bytes() == b"original"
+    assert _kept(result) == sorted([*reread, b"theirs"])
 
 
 def test_turns_within_one_second_keep_their_order(root, target, monkeypatch):

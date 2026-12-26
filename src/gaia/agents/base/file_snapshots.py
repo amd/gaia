@@ -890,13 +890,10 @@ def _keep_others(others: List[tuple], turn: _Turn) -> List[str]:
     return kept
 
 
-def _overwritten(
-    path: str, changed: Optional[str], putting_back: Dict[str, Any]
-) -> List[tuple]:
-    """The file on disk, when it changed after GAIA's last edit."""
-    if not changed or not Path(path).is_file():
-        return []
-    return [(path, Path(path), putting_back["before_sha256"])]
+def _on_disk(entry: Dict[str, Any]) -> List[tuple]:
+    """The file a forced undo replaces: it may hold edits no turn recorded."""
+    path = Path(entry["path"])
+    return [(entry["path"], path, entry["before_sha256"])] if path.is_file() else []
 
 
 def _check_copies(steps: List[_Step]) -> None:
@@ -1066,13 +1063,12 @@ def restore_turn(
         )
     steps = [_Step.before(turn, e) for e in entries]
     _check_copies(steps)
-    changed = [_current_matches_after(e) for e in entries]
     if not force:
         _raise_conflicts(
-            [(e["path"], why) for e, why in zip(entries, changed)], "this turn"
+            [(e["path"], _current_matches_after(e)) for e in entries], "this turn"
         )
-    for entry, why in zip(entries, changed):
-        others += _overwritten(entry["path"], why, entry)
+    else:
+        others += [copy for e in entries for copy in _on_disk(e)]
     kept_copies = _keep_others(others, turn)
     kept_dirs = _apply(steps, turn.dir / "rollback")
 
@@ -1168,6 +1164,13 @@ def _spans(turns: List[_Turn], include_unchanged: bool = False) -> List[_Span]:
             # A re-read can establish a new user-owned version mid-turn.
             # Neither the chat diff nor Undo all may cross that boundary.
             original = _original(entry)
+            began = original or entry
+            if (
+                span is not None
+                and began["before_blob"]
+                and began["before_sha256"] != span.last.get("after_sha256")
+            ):  # someone else changed it between the two turns
+                span.reviewed.append(turn.dir / "blobs" / began["before_blob"])
             if span is None or original is not None:
                 before = span
                 span = spans[key] = _Span(turn, entry, turn, entry, [])
@@ -1337,14 +1340,13 @@ def restore_session(
             sources.append(span.start_turn.dir / "blobs" / span.original["before_blob"])
         others += [(entry["path"], s, entry["before_sha256"]) for s in sources]
     _check_copies(steps)
-    changed = [_current_matches_after(s.last) for s in spans]
     if not force:
         _raise_conflicts(
-            [(e["path"], why) for e, why in zip(targets, changed)],
+            [(s.first["path"], _current_matches_after(s.last)) for s in spans],
             "this chat last changed them",
         )
-    for entry, why in zip(targets, changed):
-        others += _overwritten(entry["path"], why, entry)
+    else:
+        others += [copy for e in targets for copy in _on_disk(e)]
     kept_copies = _keep_others(others, turns[-1])
     session_dir = turns[0].dir.parent
     # A file made and then deleted within the chat leaves only its folders.
