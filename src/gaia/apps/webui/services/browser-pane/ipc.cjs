@@ -533,6 +533,7 @@ function createBrowserPaneService({
         locale,
         publish: (state) => send(CHANNELS.state, withServers(state)),
         onToggleRequest: () => send(CHANNELS.command, { kind: "toggle" }),
+        onEscape: () => send(CHANNELS.command, { kind: "escape" }),
         onShowRequest: (chat) => send(CHANNELS.command, { kind: "show", chat }),
         onPicked: (event) => send(CHANNELS.picked, event),
         onSignedInSitesChanged: () => send(CHANNELS.signedInSitesChanged),

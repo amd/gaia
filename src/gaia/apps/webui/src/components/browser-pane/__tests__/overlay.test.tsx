@@ -139,11 +139,11 @@ const PAGE: PaneState = {
 
 function paneApi(state: PaneState) {
     let push: (s: PaneState) => void = () => {};
-    let command: (c: PaneCommand) => void = () => {};
+    const commands = new Set<(c: PaneCommand) => void>();
     const api = {
         getState: vi.fn(() => Promise.resolve(state)),
         onState: vi.fn((cb: (s: PaneState) => void) => { push = cb; return () => {}; }),
-        onCommand: vi.fn((cb: (c: PaneCommand) => void) => { command = cb; return () => {}; }),
+        onCommand: vi.fn((cb: (c: PaneCommand) => void) => { commands.add(cb); return () => { commands.delete(cb); }; }),
         setBounds: vi.fn(),
         setView: vi.fn(),
         claimDraft: vi.fn(),
@@ -162,7 +162,7 @@ function paneApi(state: PaneState) {
         api: api as unknown as GaiaBrowserPaneAPI,
         raw: api,
         push: (s: PaneState) => push(s),
-        command: (c: PaneCommand = { kind: 'toggle' }) => command(c),
+        command: (c: PaneCommand = { kind: 'toggle' }) => [...commands].forEach((cb) => cb(c)),
     };
 }
 
@@ -204,6 +204,66 @@ describe('BrowserPane', () => {
         act(() => command());
         await waitFor(() => expect(paneShown()).toBeNull());
         expect(raw.setView).toHaveBeenLastCalledWith(null, false);
+    });
+
+    it('full view fills the window without loading the page again; Esc and the button go back', async () => {
+        const { api, raw, command } = paneApi(PAGE);
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        const { container } = render(<BrowserPane api={api} />);
+        const button = await screen.findByRole('button', { name: 'Full view' });
+        const viewport = container.querySelector('.bp-viewport');
+        const views = raw.setView.mock.calls.length;
+        const full = () => paneShown()?.classList.contains('is-full');
+
+        await userEvent.click(button);
+        expect(full()).toBe(true);
+        await userEvent.keyboard('{Escape}');
+        expect(full()).toBe(false);
+
+        await userEvent.click(button);
+        await userEvent.click(button);
+        expect(full()).toBe(false);
+
+        // Escape pressed inside the page reaches the app through main.
+        await userEvent.click(button);
+        act(() => command({ kind: 'escape' }));
+        expect(full()).toBe(false);
+
+        // The same placeholder all along, never hidden: the page is only given a new size.
+        expect(container.querySelector('.bp-viewport')).toBe(viewport);
+        expect(raw.setView.mock.calls.length).toBe(views);
+        expect(raw.setOccluded).not.toHaveBeenCalledWith(true);
+        expect(raw.navigate).not.toHaveBeenCalled();
+    });
+
+    it('Escape closes an open menu before it leaves full view, and never stops the reply', async () => {
+        const { api } = paneApi(PAGE);
+        act(() => useBrowserPaneStore.setState({ draftOpen: true }));
+        render(<BrowserPane api={api} />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Full view' }));
+        await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+        await userEvent.keyboard('{Escape}');
+        expect(screen.queryByRole('dialog', { name: 'Browser actions' })).toBeNull();
+        expect(paneShown()).toHaveClass('is-full');
+        const later = vi.fn((e: KeyboardEvent) => e.defaultPrevented);
+        document.addEventListener('keydown', later);
+        await userEvent.keyboard('{Escape}');
+        document.removeEventListener('keydown', later);
+        expect(paneShown()).not.toHaveClass('is-full');
+        expect(later).toHaveReturnedWith(true);
+    });
+
+    it('full view ends when GAIA needs an answer in the chat it covers', async () => {
+        act(() => useChatStore.setState({ currentSessionId: 'chat-a' }));
+        act(() => useBrowserPaneStore.getState().setOpen(true));
+        const { api } = paneApi({ ...PAGE, chat: 'chat-a' });
+        render(<BrowserPane api={api} />);
+        await userEvent.click(await screen.findByRole('button', { name: 'Full view' }));
+        act(() => useChatStore.setState({ awaitingBySession: { 'chat-b': 'permission' } }));
+        expect(paneShown()).toHaveClass('is-full');
+        act(() => useChatStore.setState({ awaitingBySession: { 'chat-a': 'permission' } }));
+        expect(paneShown()).not.toHaveClass('is-full');
+        act(() => useChatStore.setState({ awaitingBySession: {} }));
     });
 
     it('a new tab page lists recent pages and opens one in the active tab', async () => {

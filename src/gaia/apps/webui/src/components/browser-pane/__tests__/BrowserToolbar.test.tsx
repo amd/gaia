@@ -74,6 +74,7 @@ function renderToolbar(
     options?: { onOpenChromeImport?: () => void; importSupported?: boolean },
 ) {
     const onClosePane = vi.fn();
+    const onToggleFull = vi.fn();
     render(
         <BrowserToolbar
             pane={state}
@@ -82,9 +83,17 @@ function renderToolbar(
             addressRef={createRef()}
             onOpenChromeImport={options?.onOpenChromeImport}
             importSupported={options?.importSupported}
+            full={false}
+            onToggleFull={onToggleFull}
         />,
     );
-    return { api, onClosePane };
+    return { api, onClosePane, onToggleFull };
+}
+
+/** Open one of the panels behind the More button. */
+async function openFromMore(item: string | RegExp) {
+    await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+    await userEvent.click(screen.getByRole('button', { name: item }));
 }
 
 describe('BrowserToolbar', () => {
@@ -93,7 +102,6 @@ describe('BrowserToolbar', () => {
         expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Forward' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Reload' })).toBeDisabled();
-        expect(screen.getByRole('button', { name: 'Developer tools' })).toBeDisabled();
         expect(screen.getByRole('textbox', { name: 'Address' })).toHaveValue('');
     });
 
@@ -125,7 +133,7 @@ describe('BrowserToolbar', () => {
         expect(api.closeTab).toHaveBeenCalledWith('tab-2');
         await userEvent.click(screen.getByRole('button', { name: 'New tab' }));
         expect(api.openTab).toHaveBeenCalledWith(null);
-        expect(screen.getByRole('textbox', { name: 'Address' })).toHaveValue('https://two.test/');
+        expect(screen.getByRole('textbox', { name: 'Address' })).toHaveValue('two.test');
     });
 
     it('a typed host loads over https and a local one over http', async () => {
@@ -150,7 +158,10 @@ describe('BrowserToolbar', () => {
 
     it('DevTools shows as pressed while open', async () => {
         const { api } = renderToolbar(pane([tab({ devToolsOpen: true })]));
-        const devtools = screen.getByRole('button', { name: 'Developer tools' });
+        const more = screen.getByRole('button', { name: 'More browser actions' });
+        expect(more).toHaveClass('active');
+        await userEvent.click(more);
+        const devtools = screen.getByRole('button', { name: 'Hide developer tools' });
         expect(devtools).toHaveAttribute('aria-pressed', 'true');
         await userEvent.click(devtools);
         expect(api.toggleDevTools).toHaveBeenCalledWith('tab-1');
@@ -181,6 +192,17 @@ describe('BrowserToolbar', () => {
         await userEvent.click(importBtn);
         expect(onOpenChromeImport).toHaveBeenCalledTimes(1);
         expect(screen.queryByRole('dialog', { name: 'Browser actions' })).toBeNull();
+    });
+
+    it('the address reads short until it is edited, then is the whole one, selected', async () => {
+        renderToolbar(pane([tab({ url: 'http://127.0.0.1:18234/todo_list.html' })]));
+        const address = screen.getByRole<HTMLInputElement>('textbox', { name: 'Address' });
+        expect(address).toHaveValue('127.0.0.1:18234/todo_list.html');
+        act(() => address.focus());
+        expect(address).toHaveValue('http://127.0.0.1:18234/todo_list.html');
+        expect([address.selectionStart, address.selectionEnd]).toEqual([0, address.value.length]);
+        act(() => address.blur());
+        expect(address).toHaveValue('127.0.0.1:18234/todo_list.html');
     });
 
     it('the close button closes the pane', async () => {
@@ -267,7 +289,7 @@ describe('Address bar history suggestions', () => {
 });
 
 describe('Responsive', () => {
-    const open = () => userEvent.click(screen.getByRole('button', { name: 'Responsive' }));
+    const open = () => openFromMore(/^Responsive/);
 
     it('a device preset emulates its screen, keeping the color scheme', async () => {
         const { api } = renderToolbar(pane([tab({ viewport: { size: null, colorScheme: 'dark', source: 'user' } })]));
@@ -440,16 +462,14 @@ describe('Dev servers', () => {
             sessions: [{ id: 'chat-2', title: 'Fix the login page' }] as Session[],
         }));
         renderToolbar({ ...pane([tab()]), devServers: [server(), server({ key: 'fedcba9876543210', name: 'api', chats: ['chat-2', 'chat-1'] })] });
-        await userEvent.click(screen.getByRole('button', { name: 'Dev servers' }));
+        await openFromMore(/^Dev servers/);
         expect(screen.getByRole('group', { name: 'Dev server web' })).toHaveTextContent('Started in this chat');
         expect(screen.getByRole('group', { name: 'Dev server api' })).toHaveTextContent('Started in Fix the login page');
     });
 
     it('lists each server with its status and port, opens it in the pane and stops it', async () => {
         const { api } = renderToolbar({ ...pane([tab()]), devServers: [server()] });
-        const button = screen.getByRole('button', { name: 'Dev servers' });
-        expect(button).toHaveAttribute('title', 'Dev servers: 1 running');
-        await userEvent.click(button);
+        await openFromMore('Dev servers: 1 running');
         const row = screen.getByRole('group', { name: 'Dev server web' });
         expect(row).toHaveTextContent('Running');
         expect(row).toHaveTextContent(':5173');
@@ -462,7 +482,7 @@ describe('Dev servers', () => {
 
     it('a stopped server can neither be opened nor stopped again', async () => {
         renderToolbar({ ...pane([tab()]), devServers: [server({ status: 'stopped', pid: null })] });
-        await userEvent.click(screen.getByRole('button', { name: 'Dev servers' }));
+        await openFromMore(/^Dev servers/);
         expect(screen.getByRole('group', { name: 'Dev server web' })).toHaveTextContent('Stopped');
         expect(screen.getByRole('button', { name: 'Open in pane' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Stop' })).toBeDisabled();
@@ -470,7 +490,7 @@ describe('Dev servers', () => {
 
     it('with none it says how to get one', async () => {
         renderToolbar(pane([tab()]));
-        await userEvent.click(screen.getByRole('button', { name: 'Dev servers' }));
+        await openFromMore(/^Dev servers/);
         expect(screen.getByText(/reads .gaia\/launch.json/)).toBeInTheDocument();
     });
 });
@@ -482,7 +502,7 @@ describe('Signed-in sites', () => {
 
     it('shows the empty state when no sites have saved cookies', async () => {
         renderToolbar(pane([tab()]));
-        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        await openFromMore('Signed-in sites');
         expect(screen.getByText(/No saved site logins yet/)).toBeInTheDocument();
     });
 
@@ -492,20 +512,17 @@ describe('Signed-in sites', () => {
         api.signOutSite = vi.fn(() => Promise.resolve([posthog]));
         renderToolbar(pane([tab()]), api);
 
-        const button = screen.getByRole('button', { name: 'Signed-in sites' });
-        await userEvent.click(button);
-
+        await openFromMore('Signed-in sites');
         const popover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
         const githubRow = await within(popover).findByRole('group', { name: 'Saved session for github.com' });
         expect(githubRow).toHaveTextContent('github.com');
         expect(githubRow).not.toHaveTextContent(/cookies/i);
         expect(popover.querySelector('.bp-signed-sites-count')).toHaveTextContent('2');
-        expect(button).toHaveAttribute('title', 'Signed-in sites (2)');
 
         await userEvent.click(within(githubRow).getByRole('button', { name: 'Open in pane' }));
         expect(api.openTab).toHaveBeenCalledWith('https://github.com/');
 
-        await userEvent.click(button);
+        await openFromMore('Signed-in sites');
         const reopened = await screen.findByRole('dialog', { name: 'Signed-in sites' });
         const githubReopened = await within(reopened).findByRole('group', { name: 'Saved session for github.com' });
 
@@ -540,7 +557,7 @@ describe('Signed-in sites', () => {
         }));
         renderToolbar(pane([tab()]), emptyApi, { onOpenChromeImport: onOpenEmpty, importSupported: true });
 
-        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        await openFromMore('Signed-in sites');
         const emptyPopover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
         const importBtn = await within(emptyPopover).findByRole('button', { name: 'Import from browser' });
         await userEvent.click(importBtn);
@@ -557,7 +574,7 @@ describe('Signed-in sites', () => {
         }));
         renderToolbar(pane([tab()]), populatedApi, { onOpenChromeImport: vi.fn(), importSupported: true });
 
-        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        await openFromMore('Signed-in sites');
         const popover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
         await within(popover).findByRole('group', { name: 'Saved session for github.com' });
         expect(within(popover).queryByRole('button', { name: 'Import from browser' })).toBeNull();
@@ -579,8 +596,8 @@ describe('Signed-in sites', () => {
 
         const sixApi = fakeApi();
         sixApi.listSignedInSites = vi.fn(() => Promise.resolve(sixSites));
-        const firstView = render(<BrowserToolbar pane={pane([tab()])} api={sixApi} onClosePane={vi.fn()} addressRef={createRef()} />);
-        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        const firstView = render(<BrowserToolbar pane={pane([tab()])} api={sixApi} onClosePane={vi.fn()} addressRef={createRef()} full={false} onToggleFull={vi.fn()} />);
+        await openFromMore('Signed-in sites');
         await screen.findByRole('group', { name: 'Saved session for github.com' });
         expect(screen.queryByRole('searchbox', { name: 'Filter sites…' })).toBeNull();
         firstView.unmount();
@@ -589,8 +606,7 @@ describe('Signed-in sites', () => {
         sevenApi.listSignedInSites = vi.fn(() => Promise.resolve(sevenSites));
         renderToolbar(pane([tab()]), sevenApi);
 
-        const trigger = screen.getByRole('button', { name: 'Signed-in sites' });
-        await userEvent.click(trigger);
+        await openFromMore('Signed-in sites');
 
         const search = await screen.findByRole('searchbox', { name: 'Filter sites…' });
         expect(screen.getByRole('group', { name: 'Saved session for google.com' })).toHaveTextContent('Google & Gmail');
@@ -612,7 +628,7 @@ describe('Signed-in sites', () => {
         expect(screen.getByText('No matching sites')).toBeInTheDocument();
 
         await userEvent.keyboard('{Escape}');
-        await userEvent.click(trigger);
+        await openFromMore('Signed-in sites');
         const reopenedSearch = await screen.findByRole('searchbox', { name: 'Filter sites…' });
         expect(reopenedSearch).toHaveValue('');
         expect(screen.getAllByRole('group')).toHaveLength(7);
@@ -629,8 +645,7 @@ describe('Signed-in sites', () => {
         });
         renderToolbar(pane([tab()]), api);
 
-        const button = screen.getByRole('button', { name: 'Signed-in sites' });
-        await userEvent.click(button);
+        await openFromMore('Signed-in sites');
         expect(await screen.findByRole('group', { name: 'Saved session for github.com' })).toBeInTheDocument();
 
         currentSites = [];

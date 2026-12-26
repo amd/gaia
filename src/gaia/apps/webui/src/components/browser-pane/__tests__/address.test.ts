@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { normalizeAddress } from '../address';
+import { normalizeAddress, shownAddress } from '../address';
 
 describe('normalizeAddress', () => {
     it.each([
@@ -26,5 +26,21 @@ describe('normalizeAddress', () => {
 
     it.each([[''], ['   '], ['two words'], ['intranet'], ['http//broken']])('%j is not a web address', (typed) => {
         expect(normalizeAddress(typed)).toBeNull();
+    });
+});
+
+describe('shownAddress', () => {
+    it.each([
+        ['https://example.com/', 'example.com'],
+        ['https://example.com/docs/?q=1#top', 'example.com/docs/?q=1#top'],
+        ['http://localhost:5173/', 'localhost:5173'],
+        ['http://127.0.0.1:18234/todo_list.html', '127.0.0.1:18234/todo_list.html'],
+        ['http://example.com/', 'http://example.com/'],
+        ['gaia-page://0123abcd/my%20site/todo%20list.html', 'todo list.html'],
+        ['gaia-page://0123abcd/%FF', 'gaia-page://0123abcd/%FF'],
+        ['about:blank', 'about:blank'],
+        ['', ''],
+    ])('%s shows as %s', (address, shown) => {
+        expect(shownAddress(address)).toBe(shown);
     });
 });

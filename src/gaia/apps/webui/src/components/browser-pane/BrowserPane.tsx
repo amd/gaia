@@ -13,7 +13,9 @@ import { Download } from 'lucide-react';
 import { GaiaBrowserIcon } from './GaiaBrowserIcon';
 import { useBrowserPaneStore, useBrowserPaneOpen, browserPaneApi, connectBrowserPane, clampPaneWidth, PANE_DEFAULT_WIDTH, PANE_MAX_WIDTH, PANE_MIN_WIDTH } from '../../stores/browserPaneStore';
 import { useChatStore } from '../../stores/chatStore';
+import { selectPromptingSessionIds, useNotificationStore } from '../../stores/notificationStore';
 import { useAppOverlayOpen } from '../../hooks/useAppOverlayOpen';
+import { isEscapeClaimed } from '../../hooks/useEscapeToClose';
 import { useDockedResize } from '../../hooks/useDockedResize';
 import { formatShortcut } from '../../utils/platform';
 import { log } from '../../utils/logger';
@@ -23,7 +25,7 @@ import { usePickedElementsStore } from '../../stores/pickedElementsStore';
 import { AgentStrip, BrowserToolbar, PickStrip, TOGGLE_SHORTCUT } from './BrowserToolbar';
 import { ChromeLoginImportModal } from './ChromeLoginImportModal';
 import { PageDialogBar } from './PageDialogBar';
-import type { GaiaBrowserPaneAPI, PaneNotice, PaneState, TabState } from '../../../services/browser-pane/contract';
+import type { ChatKey, GaiaBrowserPaneAPI, PaneNotice, PaneState, TabState } from '../../../services/browser-pane/contract';
 import './BrowserPane.css';
 
 type ChromeImportModalState =
@@ -66,7 +68,7 @@ export function BrowserPane({ api }: { api: GaiaBrowserPaneAPI }) {
         const off = api.onCommand((command) => {
             if (command.kind === 'toggle') useBrowserPaneStore.getState().toggle();
             // An agent's page shows in its own chat only; the user may have switched away since.
-            else if (command.chat === useChatStore.getState().currentSessionId) useBrowserPaneStore.getState().setOpen(true);
+            else if (command.kind === 'show' && command.chat === useChatStore.getState().currentSessionId) useBrowserPaneStore.getState().setOpen(true);
         });
         return () => {
             window.removeEventListener('keydown', onKey);
@@ -80,12 +82,21 @@ export function BrowserPane({ api }: { api: GaiaBrowserPaneAPI }) {
     return <OpenPane api={api} pane={pane} active={active} />;
 }
 
+/** True while GAIA waits for an approval or an answer in this chat. */
+function useNeedsUser(chat: ChatKey): boolean {
+    const awaiting = useChatStore((s) => chat !== null && chat in s.awaitingBySession);
+    const prompting = useNotificationStore((s) => chat !== null && selectPromptingSessionIds(s).includes(chat));
+    return awaiting || prompting;
+}
+
 function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneState; active: TabState }) {
     const width = useBrowserPaneStore((s) => s.width);
     const setWidth = useBrowserPaneStore((s) => s.setWidth);
     const setOpen = useBrowserPaneStore((s) => s.setOpen);
     const turnRunning = useChatStore((s) => pane.chat !== null
         && (s.runningSessionIds.includes(pane.chat) || (s.isStreaming && s.currentSessionId === pane.chat)));
+    const [full, setFull] = useState(false);
+    const needsUser = useNeedsUser(pane.chat);
     const overlayOpen = useAppOverlayOpen();
     const viewportRef = useRef<HTMLDivElement>(null);
     const addressRef = useRef<HTMLInputElement>(null);
@@ -200,12 +211,39 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
         };
     }, [resize.width]);
 
+    // Not an overlay layer: that would hide the native page, which is what full view shows.
+    useEffect(() => {
+        if (!full) return;
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape' || isEscapeClaimed(e)) return;
+            e.preventDefault();
+            setFull(false);
+        };
+        // Capture: before the chat's own Escape, which stops the reply.
+        window.addEventListener('keydown', onKey, true);
+        const off = api.onCommand((command) => {
+            if (command.kind === 'escape') setFull(false);
+        });
+        // A picked element lands above the message box.
+        const offPicked = api.onPicked(() => setFull(false));
+        return () => {
+            window.removeEventListener('keydown', onKey, true);
+            off();
+            offPicked();
+        };
+    }, [api, full]);
+
+    // The prompt is in the chat, which full view covers.
+    useEffect(() => {
+        if (needsUser) setFull(false);
+    }, [needsUser]);
+
     useEffect(() => {
         if (active.url === null) addressRef.current?.focus();
     }, [active.id, active.url]);
 
     return (
-        <aside className="browser-pane" style={{ width: resize.width }} aria-label={t('browserPane.label')}>
+        <aside className={`browser-pane${full ? ' is-full' : ''}`} style={{ width: resize.width }} aria-label={t('browserPane.label')}>
             <div
                 className={`bp-resize${resize.dragging ? ' is-dragging' : ''}`}
                 aria-label={t('browserPane.resize')}
@@ -218,6 +256,8 @@ function OpenPane({ api, pane, active }: { api: GaiaBrowserPaneAPI; pane: PaneSt
                 addressRef={addressRef}
                 onOpenChromeImport={chromeImportSupported ? () => openChromeImport(false) : undefined}
                 importSupported={chromeImportSupported}
+                full={full}
+                onToggleFull={() => setFull((f) => !f)}
             />
             {pane.picking ? <PickStrip api={api} /> : <AgentStrip tab={active} api={api} turnRunning={turnRunning} />}
             {active.dialog && <PageDialogBar tab={active} api={api} />}

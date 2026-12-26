@@ -519,6 +519,7 @@ class PaneHost {
    *   goneChats: Set<string>,
    *   locale?: string,
    *   onToggleRequest: () => void,
+   *   onEscape: () => void,
    *   onShowRequest: (chat: string) => void,
    *   openExternal: (url: string) => void,
    *   onPicked: (event: import("./contract").PickEvent) => void,
@@ -2706,6 +2707,9 @@ class PaneHost {
       } else if (isPickShortcut(input)) {
         event.preventDefault();
         this.togglePicking().catch((err) => console.error(`[browser-pane] ${err.message}`));
+      } else if (input.type === "keyDown" && input.key === "Escape" && !this.picker && !tab.dispatching && Date.now() >= tab.agentEchoUntil) {
+        // The page gets the key too; the window uses it to leave full view.
+        this.deps.onEscape();
       }
     });
   }

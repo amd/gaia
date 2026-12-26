@@ -1,17 +1,18 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { ArrowLeft, ArrowRight, Download, Ellipsis, Eraser, ExternalLink, Lock, LockOpen, MonitorSmartphone, PanelRight, Plus, RotateCcwSquare, RotateCw, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { ArrowLeft, ArrowRight, Download, Ellipsis, Eraser, ExternalLink, KeyRound, Lock, LockOpen, Maximize2, Minimize2, MonitorSmartphone, PanelRight, Plus, RotateCcwSquare, RotateCw, Server, SquareCode, SquareDashedMousePointer, X } from 'lucide-react';
 import { Popover } from '../Popover';
 import { CLAIMS_ESCAPE, useEscapeToClose } from '../../hooks/useEscapeToClose';
 import { log } from '../../utils/logger';
 import { formatShortcut } from '../../utils/platform';
-import { normalizeAddress } from './address';
+import { normalizeAddress, shownAddress } from './address';
 import { useT } from '../../i18n/useT';
 import type { MessageKey } from '../../i18n/registry';
-import { DevServersMenu } from './DevServersMenu';
+import { DevServersMenu, isRunning } from './DevServersMenu';
 import { SignedInSitesMenu } from './SignedInSitesMenu';
+import type { PanelProps } from './panelProps';
 import type { GaiaBrowserPaneAPI, HistoryEntry, PaneState, TabState, ViewportChoice } from '../../../services/browser-pane/contract';
 
 export const TOGGLE_SHORTCUT = 'Mod+Shift+B';
@@ -29,9 +30,12 @@ interface BrowserToolbarProps {
     addressRef: RefObject<HTMLInputElement | null>;
     onOpenChromeImport?: () => void;
     importSupported?: boolean;
+    /** The pane fills the window. */
+    full: boolean;
+    onToggleFull: () => void;
 }
 
-export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChromeImport, importSupported }: BrowserToolbarProps) {
+export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChromeImport, importSupported, full, onToggleFull }: BrowserToolbarProps) {
     const active = pane.tabs.find((tab) => tab.id === pane.activeTabId) as TabState;
     const hasPage = active.url !== null;
     const t = useT();
@@ -137,21 +141,17 @@ export function BrowserToolbar({ pane, api, onClosePane, addressRef, onOpenChrom
                 >
                     <SquareDashedMousePointer size={15} />
                 </button>
+                <PaneMenu api={api} pane={pane} tab={active} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} />
                 <button
                     type="button"
-                    className={`btn-icon-sm${active.devToolsOpen ? ' active' : ''}`}
-                    aria-label={t('browserPane.devTools')}
-                    aria-pressed={active.devToolsOpen}
-                    title={t(active.devToolsOpen ? 'browserPane.devToolsHide' : 'browserPane.devToolsShow')}
-                    disabled={!hasPage}
-                    onClick={() => run('developer tools', api.toggleDevTools(active.id))}
+                    className="btn-icon-sm"
+                    aria-label={t('browserPane.fullView')}
+                    aria-pressed={full}
+                    title={full ? t.hint(t('browserPane.fullViewExit'), 'Esc') : t('browserPane.fullView')}
+                    onClick={onToggleFull}
                 >
-                    <SquareCode size={15} />
+                    {full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                 </button>
-                <ResponsiveMenu api={api} tab={active} />
-                <SignedInSitesMenu api={api} activeUrl={active.url} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} />
-                <DevServersMenu api={api} servers={pane.devServers} />
-                <PaneMenu api={api} tab={active} onOpenChromeImport={onOpenChromeImport} />
                 <button
                     type="button"
                     className="btn-icon-sm"
@@ -188,6 +188,11 @@ function AddressBar({ tab, api, inputRef, onSubmit }: {
 
     const dropdownOpen = focused && suggestions.length > 0;
     useEscapeToClose(dropdownOpen, closeSuggestions);
+
+    // After the whole address has replaced the short one, so all of it is selected.
+    useLayoutEffect(() => {
+        if (focused) inputRef.current?.select();
+    }, [focused, inputRef]);
 
     // A navigation the page made replaces whatever was half-typed.
     useEffect(() => {
@@ -250,20 +255,17 @@ function AddressBar({ tab, api, inputRef, onSubmit }: {
                 className={`bp-address-input${invalid ? ' is-invalid' : ''}`}
                 aria-label={t('browserPane.address')}
                 aria-invalid={invalid}
-                title={invalid ? t('browserPane.addressInvalid') : undefined}
+                title={invalid ? t('browserPane.addressInvalid') : tab.url ?? undefined}
                 placeholder={t('browserPane.addressPlaceholder')}
                 dir="ltr"
                 spellCheck={false}
                 autoComplete="off"
-                value={draft ?? tab.url ?? ''}
+                value={draft ?? (focused ? tab.url ?? '' : shownAddress(tab.url ?? ''))}
                 onChange={(e) => {
                     setDraft(e.target.value);
                     setInvalid(false);
                 }}
-                onFocus={(e) => {
-                    e.currentTarget.select();
-                    setFocused(true);
-                }}
+                onFocus={() => setFocused(true)}
                 onBlur={() => setFocused(false)}
                 onKeyDown={(e) => {
                     if (e.key === 'ArrowDown' && dropdownOpen) {
@@ -317,25 +319,75 @@ function AddressBar({ tab, api, inputRef, onSubmit }: {
     );
 }
 
-function PaneMenu({ api, tab, onOpenChromeImport }: { api: GaiaBrowserPaneAPI; tab: TabState; onOpenChromeImport?: () => void }) {
-    const [open, setOpen] = useState(false);
+type MenuPanel = 'actions' | 'responsive' | 'sites' | 'servers';
+
+/** Everything used now and then: some items act at once, the rest open their own panel in the menu's place. */
+function PaneMenu({ api, pane, tab, onOpenChromeImport, importSupported }: {
+    api: GaiaBrowserPaneAPI;
+    pane: PaneState;
+    tab: TabState;
+    onOpenChromeImport?: () => void;
+    importSupported?: boolean;
+}) {
+    const [panel, setPanel] = useState<MenuPanel | null>(null);
+    const open = panel !== null;
     const anchor = useRef<HTMLButtonElement>(null);
-    const close = () => setOpen(false);
+    // Stable, so a panel does not refocus its first field on every keystroke.
+    const close = useCallback(() => setPanel(null), []);
     const t = useT();
+    const size = tab.viewport?.size;
+    const running = pane.devServers.filter(isRunning).length;
     return (
         <div className="bp-menu">
             <button
                 ref={anchor}
                 type="button"
-                className={`btn-icon-sm${open ? ' active' : ''}`}
+                className={`btn-icon-sm${open || tab.viewport || tab.devToolsOpen || running ? ' active' : ''}`}
                 aria-label={t('browserPane.moreActions')}
                 aria-expanded={open}
                 title={t('browserPane.more')}
-                onClick={() => setOpen((o) => !o)}
+                onClick={() => setPanel((p) => (p === null ? 'actions' : null))}
             >
                 <Ellipsis size={15} />
             </button>
-            <Popover open={open} onClose={close} anchor={anchor} label={t('browserPane.actions')} placement="below" align="end">
+            <ResponsiveMenu api={api} tab={tab} open={panel === 'responsive'} onClose={close} anchor={anchor} />
+            <SignedInSitesMenu api={api} activeUrl={tab.url} onOpenChromeImport={onOpenChromeImport} importSupported={importSupported} open={panel === 'sites'} onClose={close} anchor={anchor} />
+            <DevServersMenu api={api} servers={pane.devServers} open={panel === 'servers'} onClose={close} anchor={anchor} />
+            <Popover open={panel === 'actions'} onClose={close} anchor={anchor} label={t('browserPane.actions')} placement="below" align="end">
+                <button type="button" className="popover-item" disabled={tab.url === null} onClick={() => setPanel('responsive')}>
+                    <MonitorSmartphone size={14} aria-hidden="true" />
+                    <span className="popover-item-body">
+                        <span className="popover-item-title">{t('browserPane.responsive')}</span>
+                        {size && <span className="popover-item-note"><bdi dir="ltr">{`${size.width}×${size.height}`}</bdi></span>}
+                    </span>
+                </button>
+                <button
+                    type="button"
+                    className="popover-item"
+                    aria-pressed={tab.devToolsOpen}
+                    disabled={tab.url === null}
+                    onClick={() => {
+                        close();
+                        run('developer tools', api.toggleDevTools(tab.id));
+                    }}
+                >
+                    <SquareCode size={14} aria-hidden="true" />
+                    <span className="popover-item-body">
+                        <span className="popover-item-title">{t(tab.devToolsOpen ? 'browserPane.devToolsHide' : 'browserPane.devToolsShow')}</span>
+                    </span>
+                </button>
+                <button type="button" className="popover-item" onClick={() => setPanel('servers')}>
+                    <Server size={14} aria-hidden="true" />
+                    <span className="popover-item-body">
+                        <span className="popover-item-title">{running ? t('browserPane.devServersRunning', { n: running }) : t('browserPane.devServers')}</span>
+                    </span>
+                </button>
+                <button type="button" className="popover-item" onClick={() => setPanel('sites')}>
+                    <KeyRound size={14} aria-hidden="true" />
+                    <span className="popover-item-body">
+                        <span className="popover-item-title">{t('browserPane.signedInSites')}</span>
+                    </span>
+                </button>
                 <button
                     type="button"
                     className="popover-item"
@@ -420,11 +472,7 @@ const MIN_SIDE = 200;
 const MAX_SIDE = 4000;
 
 /** Device presets, an exact size, rotate, and light or dark. What the user picks here wins over GAIA. */
-function ResponsiveMenu({ api, tab }: { api: GaiaBrowserPaneAPI; tab: TabState }) {
-    const [open, setOpen] = useState(false);
-    // Stable, so the popover does not refocus its first button on every keystroke.
-    const close = useCallback(() => setOpen(false), []);
-    const anchor = useRef<HTMLButtonElement>(null);
+function ResponsiveMenu({ api, tab, ...popover }: { api: GaiaBrowserPaneAPI; tab: TabState } & PanelProps) {
     const current = tab.viewport;
     const size = current?.size ?? null;
     const scheme = current?.colorScheme ?? null;
@@ -449,89 +497,74 @@ function ResponsiveMenu({ api, tab }: { api: GaiaBrowserPaneAPI; tab: TabState }
     const h = parsed(height);
 
     return (
-        <div className="bp-menu">
-            <button
-                ref={anchor}
-                type="button"
-                className={`btn-icon-sm${current ? ' active' : ''}`}
-                aria-label={t('browserPane.responsive')}
-                aria-expanded={open}
-                aria-pressed={current !== null}
-                title={size ? t('browserPane.responsiveSize', { width: size.width, height: size.height }) : t('browserPane.responsive')}
-                disabled={tab.url === null}
-                onClick={() => setOpen((o) => !o)}
-            >
-                <MonitorSmartphone size={15} />
-            </button>
-            <Popover open={open} onClose={close} anchor={anchor} label={t('browserPane.responsive')} placement="below" align="end">
-                <div className="bp-responsive">
-                    {current?.source === 'agent' && <p className="bp-responsive-note">{t('browserPane.agentChose')}</p>}
-                    <div className="bp-responsive-presets" role="group" aria-label={t('browserPane.screenSize')}>
-                        <button
-                            type="button"
-                            className={`bp-chip${size === null ? ' is-on' : ''}`}
-                            aria-pressed={size === null}
-                            onClick={() => choose({ size: null, colorScheme: scheme })}
-                        >
-                            {t('browserPane.fillPane')}
-                        </button>
-                        {DEVICE_PRESETS.map((d) => {
-                            const on = size !== null && size.width === d.width && size.height === d.height;
-                            return (
-                                <button
-                                    key={d.name}
-                                    type="button"
-                                    className={`bp-chip${on ? ' is-on' : ''}`}
-                                    aria-pressed={on}
-                                    title={`${d.width}×${d.height}`}
-                                    onClick={() => choose({ size: { width: d.width, height: d.height, mobile: d.mobile }, colorScheme: scheme })}
-                                >
-                                    {d.label ? t(d.label) : d.name}
-                                </button>
-                            );
-                        })}
-                    </div>
-                    <form
-                        className="bp-responsive-size"
-                        onSubmit={(e) => {
-                            e.preventDefault();
-                            if (w === null || h === null) return;
-                            choose({ size: { width: w, height: h, mobile: w < 768 }, colorScheme: scheme });
-                        }}
+        <Popover {...popover} label={t('browserPane.responsive')} placement="below" align="end">
+            <div className="bp-responsive">
+                {current?.source === 'agent' && <p className="bp-responsive-note">{t('browserPane.agentChose')}</p>}
+                <div className="bp-responsive-presets" role="group" aria-label={t('browserPane.screenSize')}>
+                    <button
+                        type="button"
+                        className={`bp-chip${size === null ? ' is-on' : ''}`}
+                        aria-pressed={size === null}
+                        onClick={() => choose({ size: null, colorScheme: scheme })}
                     >
-                        <input aria-label={t('browserPane.width')} inputMode="numeric" value={width} placeholder={t('browserPane.width')} onChange={(e) => setWidth(e.target.value)} />
-                        <span aria-hidden="true">×</span>
-                        <input aria-label={t('browserPane.height')} inputMode="numeric" value={height} placeholder={t('browserPane.height')} onChange={(e) => setHeight(e.target.value)} />
-                        <button type="submit" className="bp-chip" disabled={w === null || h === null}>
-                            {t('browserPane.setSize')}
-                        </button>
-                        <button
-                            type="button"
-                            className="btn-icon-sm"
-                            aria-label={t('browserPane.rotate')}
-                            title={t('browserPane.rotate')}
-                            disabled={size === null}
-                            onClick={() => size && choose({ size: { ...size, width: size.height, height: size.width }, colorScheme: scheme })}
-                        >
-                            <RotateCcwSquare size={15} />
-                        </button>
-                    </form>
-                    <div className="bp-responsive-presets" role="group" aria-label={t('browserPane.colorScheme')}>
-                        {SCHEMES.map((sch) => (
+                        {t('browserPane.fillPane')}
+                    </button>
+                    {DEVICE_PRESETS.map((d) => {
+                        const on = size !== null && size.width === d.width && size.height === d.height;
+                        return (
                             <button
-                                key={sch.label}
+                                key={d.name}
                                 type="button"
-                                className={`bp-chip${scheme === sch.value ? ' is-on' : ''}`}
-                                aria-pressed={scheme === sch.value}
-                                onClick={() => choose({ size, colorScheme: sch.value })}
+                                className={`bp-chip${on ? ' is-on' : ''}`}
+                                aria-pressed={on}
+                                title={`${d.width}×${d.height}`}
+                                onClick={() => choose({ size: { width: d.width, height: d.height, mobile: d.mobile }, colorScheme: scheme })}
                             >
-                                {t(sch.label)}
+                                {d.label ? t(d.label) : d.name}
                             </button>
-                        ))}
-                    </div>
+                        );
+                    })}
                 </div>
-            </Popover>
-        </div>
+                <form
+                    className="bp-responsive-size"
+                    onSubmit={(e) => {
+                        e.preventDefault();
+                        if (w === null || h === null) return;
+                        choose({ size: { width: w, height: h, mobile: w < 768 }, colorScheme: scheme });
+                    }}
+                >
+                    <input aria-label={t('browserPane.width')} inputMode="numeric" value={width} placeholder={t('browserPane.width')} onChange={(e) => setWidth(e.target.value)} />
+                    <span aria-hidden="true">×</span>
+                    <input aria-label={t('browserPane.height')} inputMode="numeric" value={height} placeholder={t('browserPane.height')} onChange={(e) => setHeight(e.target.value)} />
+                    <button type="submit" className="bp-chip" disabled={w === null || h === null}>
+                        {t('browserPane.setSize')}
+                    </button>
+                    <button
+                        type="button"
+                        className="btn-icon-sm"
+                        aria-label={t('browserPane.rotate')}
+                        title={t('browserPane.rotate')}
+                        disabled={size === null}
+                        onClick={() => size && choose({ size: { ...size, width: size.height, height: size.width }, colorScheme: scheme })}
+                    >
+                        <RotateCcwSquare size={15} />
+                    </button>
+                </form>
+                <div className="bp-responsive-presets" role="group" aria-label={t('browserPane.colorScheme')}>
+                    {SCHEMES.map((sch) => (
+                        <button
+                            key={sch.label}
+                            type="button"
+                            className={`bp-chip${scheme === sch.value ? ' is-on' : ''}`}
+                            aria-pressed={scheme === sch.value}
+                            onClick={() => choose({ size, colorScheme: sch.value })}
+                        >
+                            {t(sch.label)}
+                        </button>
+                    ))}
+                </div>
+            </div>
+        </Popover>
     );
 }
 
