@@ -634,17 +634,31 @@ def test_a_finished_call_leaves_no_temp_folder_behind(agent, tmp_path, allowed, 
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows path limit")
-def test_a_long_gaia_home_gets_a_short_temp_folder(agent, tmp_path, monkeypatch):
-    monkeypatch.setenv("GAIA_HOME", str(tmp_path / ("long" * 25)))
-    monkeypatch.setattr(skill_context, "_MAX_TEMP_BASE", 100)
+@pytest.mark.parametrize("kind", ["absolute", "relative", "non_bmp"])
+def test_a_long_gaia_home_gets_a_short_temp_folder(agent, tmp_path, monkeypatch, kind):
+    home = tmp_path / ("long" * 25)
+    limit = 100
+    if kind == "relative":
+        home.mkdir()
+        monkeypatch.chdir(home)
+        home = Path("data")
+    elif kind == "non_bmp":
+        home = tmp_path / "\U0001f3d4"
+        # A single supplementary character takes two Windows path units.
+        limit = len(str(home / "skill-temp" / "slide-decks"))
+    monkeypatch.setenv("GAIA_HOME", str(home))
+    monkeypatch.setattr(skill_context, "_MAX_TEMP_BASE", limit)
     skill = SimpleNamespace(
-        name="p", parsed_permissions=lambda: [Permission.parse("scratch:write")]
+        name="slide-decks",
+        parsed_permissions=lambda: [Permission.parse("scratch:write")],
     )
     with skill_context.bind(agent, skill):
-        folder = skill_context.temp_dir("profile")
-        assert folder.is_relative_to(Path(tempfile.gettempdir()).resolve())
+        folder = skill_context.temp_dir("p")
+        # Don't spend the available path length on extra folders under TEMP.
+        assert folder.parent.parent == Path(tempfile.gettempdir()).resolve()
         assert len(str(folder)) < 150
-    assert not folder.exists()
+        assert folder.is_dir()
+    assert not folder.parent.exists()
 
 
 def test_a_failing_call_still_deletes_its_temp_folder(agent, tmp_path, allowed, home):

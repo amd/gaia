@@ -381,11 +381,8 @@ def test_bold_in_a_table_cell_is_bold_not_asterisks(out):
 def test_export_slide_image_saves_a_png_by_default_and_jpeg_on_request(
     tools, tmp_path, soffice, monkeypatch
 ):
-    import tempfile
-
-    # LibreOffice's profile path must stay short; pytest's tmp_path is not.
-    short = tempfile.mkdtemp(prefix="g")
-    monkeypatch.setenv("GAIA_HOME", short)
+    # The renderer needs a short profile even with a long data folder.
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / ("long" * 25)))
     skill, fns, _r = tools
     deck = str(tmp_path / "s.pptx")
     with bind(_Asking(), skill):
