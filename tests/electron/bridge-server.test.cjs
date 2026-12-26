@@ -604,6 +604,17 @@ describe("agent ops", () => {
     });
   });
 
+  test("browser traces follow the GAIA folder unless an explicit log or opt-out wins", () => {
+    const { resolveTracePath } = require(path.join(PANE, "trace-log.cjs"));
+    const home = path.join(os.tmpdir(), "gaia relocated");
+    const expected = path.join(home, "logs", "browser-actions.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_CONFIG_DIR: "older" })).toBe(expected);
+    expect(resolveTracePath({ GAIA_CONFIG_DIR: home })).toBe(expected);
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "elsewhere.jsonl" })).toBe("elsewhere.jsonl");
+    expect(resolveTracePath({ GAIA_HOME: home, GAIA_BROWSER_TRACE_LOG: "off" })).toBeNull();
+    expect(resolveTracePath({ GAIA_HOME: home, JEST_WORKER_ID: "1" })).toBeNull();
+  });
+
   test("trace-log records bridge actions as JSONL without writing raw typed text, and skips ok tabs/list", async () => {
     const traceFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gaia-trace-")), "browser-actions.jsonl");
     tempDirs.push(path.dirname(traceFile));
