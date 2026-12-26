@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale, Messages } from '../types';
+import { META } from './meta';
 
 const messages: Messages = {
     'sidebar.label': 'Chats',
@@ -2402,6 +2403,7 @@ const messages: Messages = {
     'readAloud.settings.loadFailed': 'Die Vorlese-Einstellungen konnten nicht geladen werden: {reason}',
     'readAloud.settings.saveFailed': 'Die Vorlese-Einstellungen konnten nicht gespeichert werden: {reason}',
     'settings.language': 'Sprache',
+    'settings.language.loadFailed': '{language} konnte nicht geladen werden. Lade GAIA neu und wähle die Sprache dann noch einmal.',
     'settings.layoutRestart': 'Starte GAIA neu, um das Layout auf {direction} umzustellen.',
     'settings.layoutRtl': 'rechts nach links',
     'settings.layoutLtr': 'links nach rechts',
@@ -5906,12 +5908,6 @@ const messages: Messages = {
 };
 
 export const de: Locale = {
-    meta: {
-        code: 'de',
-        nativeName: 'Deutsch',
-        englishName: 'German',
-        dir: 'ltr',
-        showEnglishInBrackets: false,
-    },
+    meta: META['de'],
     messages,
 };

@@ -6,12 +6,14 @@ import ReactDOM from 'react-dom/client';
 import App from './App';
 import { EngineInstallScreen } from './components/EngineInstallScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LocaleLoadError } from './components/LocaleLoadError';
 import { isInstallScreen } from './utils/engineInstall';
 import { purgeLegacyAlwaysAllow } from './stores/notificationStore';
 import { applyTheme, markTitleBar, resolveTheme, syncTitleBar, watchTitleBarScrim } from './utils/theme';
 import { applyPalette } from './utils/palette';
 import { useChatStore } from './stores/chatStore';
-import { applyLocale } from './i18n/registry';
+import { DEFAULT_LOCALE, applyLocale, loadLocale } from './i18n/registry';
+import { log } from './utils/logger';
 import { registerServiceWorker } from './pwa/register';
 import './styles/index.css';
 import './styles/palettes.css';
@@ -37,13 +39,26 @@ applyLocale(ui.locale);
 syncTitleBar();
 watchTitleBarScrim();
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-    <React.StrictMode>
-        <ErrorBoundary area="app" variant="window">
-            {isInstallScreen() ? <EngineInstallScreen /> : <App />}
-        </ErrorBoundary>
-    </React.StrictMode>,
-);
+function render(): void {
+    ReactDOM.createRoot(document.getElementById('root')!).render(
+        <React.StrictMode>
+            <ErrorBoundary area="app" variant="window">
+                {isInstallScreen() ? <EngineInstallScreen /> : <App />}
+                <LocaleLoadError />
+            </ErrorBoundary>
+        </React.StrictMode>,
+    );
+}
+
+// The saved language's messages load before the first paint; only English is built in.
+loadLocale(ui.locale).then(render, (e: unknown) => {
+    log.system.error(`Couldn't load the "${ui.locale}" interface language; showing English.`, e);
+    // The saved choice stays, so a reload tries it again.
+    useChatStore.setState({ locale: DEFAULT_LOCALE, failedLocale: ui.locale });
+    applyLocale(DEFAULT_LOCALE);
+    syncTitleBar();
+    render();
+});
 
 window.addEventListener('load', () => {
     void registerServiceWorker({

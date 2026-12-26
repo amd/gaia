@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale, Messages } from '../types';
+import { META } from './meta';
 
 const messages: Messages = {
     'sidebar.label': 'Conversas',
@@ -2662,6 +2663,7 @@ const messages: Messages = {
     'readAloud.settings.loadFailed': 'Não foi possível carregar as configurações de leitura em voz alta: {reason}',
     'readAloud.settings.saveFailed': 'Não foi possível salvar as configurações de leitura em voz alta: {reason}',
     'settings.language': 'Idioma',
+    'settings.language.loadFailed': 'Não foi possível carregar {language}. Recarregue o GAIA e escolha o idioma de novo.',
     'settings.layoutRestart': 'Reinicie o GAIA para mudar o layout para {direction}.',
     'settings.layoutRtl': 'da direita para a esquerda',
     'settings.layoutLtr': 'da esquerda para a direita',
@@ -5900,12 +5902,6 @@ const messages: Messages = {
 };
 
 export const ptBR: Locale = {
-    meta: {
-        code: 'pt-BR',
-        nativeName: 'Português do Brasil',
-        englishName: 'Portuguese (Brazil)',
-        dir: 'ltr',
-        showEnglishInBrackets: false,
-    },
+    meta: META['pt-BR'],
     messages,
 };

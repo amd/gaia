@@ -375,7 +375,7 @@ html, body, #root {
 :where(pre, pre *, code, kbd, samp) { letter-spacing: normal; }
 /* Text someone wrote may be Arabic, whose joined letters take no spacing. */
 :where(body :is(:dir(rtl), [dir], bdi, q, input, textarea, .doc-folder-notice, [class*="render-"])),
-:where(body :is([dir], bdi, q, .doc-folder-notice, [class*="render-"]) *) { letter-spacing: normal; }
+:where(body :is([dir], bdi, q, .doc-folder-notice, .toast-dismissible, [class*="render-"]) *) { letter-spacing: normal; }
 
 :where(h1, h2, h3, h4, h5, h6) { font-weight: var(--fw-title); }
 :where(b, strong) { font-weight: var(--fw-strong); }

@@ -14,7 +14,7 @@ import { log } from '../utils/logger';
 import { MOBILE_MAX_PX } from '../utils/constants';
 import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
-import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
+import { DEFAULT_LOCALE, applyLocale, isLocaleCode, isLocaleLoaded, loadLocale, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
 import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 
@@ -424,6 +424,9 @@ interface ChatState {
     /** Interface language, a code registered in src/i18n/registry.ts. */
     locale: string;
     setLocale: (code: string) => void;
+    /** The language that couldn't be loaded, until the notice is dismissed or another one is picked. */
+    failedLocale: string | null;
+    setFailedLocale: (code: string | null) => void;
     /** Color palette; `default` is the built-in look. */
     palette: PaletteId;
     /** Whether chats show the icon GAIA picked; one the user chose always shows. */
@@ -515,6 +518,8 @@ function beforeRunningCall(steps: AgentStep[], step: AgentStep): AgentStep[] {
     next.splice(at, 0, step);
     return next;
 }
+
+let localePick = 0;
 
 export const useChatStore = create<ChatState>((set, get) => ({
     agents: [],
@@ -890,11 +895,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set({ theme });
     },
     locale: readLocale(),
+    failedLocale: null,
+    setFailedLocale: (code) => set({ failedLocale: code }),
     setLocale: (code) => {
-        applyLocale(code);
-        syncTitleBar();
-        writePref(LOCALE_KEY, code);
-        set({ locale: code });
+        // Only the newest pick counts: an earlier one may finish loading after it.
+        const pick = ++localePick;
+        set({ failedLocale: null });
+        const apply = () => {
+            applyLocale(code);
+            syncTitleBar();
+            writePref(LOCALE_KEY, code);
+            set({ locale: code });
+        };
+        if (isLocaleLoaded(code)) apply();
+        else
+            loadLocale(code).then(
+                () => { if (pick === localePick) apply(); },
+                (e: unknown) => {
+                    log.system.error(`Couldn't load the "${code}" interface language; staying in ${get().locale}.`, e);
+                    if (pick === localePick) set({ failedLocale: code });
+                },
+            );
     },
     chatIcons: readPref('gaia-chat-icons', 'true') !== 'false',
     setChatIcons: (chatIcons) => {

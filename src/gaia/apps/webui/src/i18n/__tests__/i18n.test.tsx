@@ -5,7 +5,8 @@ import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { enMessages } from '../locales/en';
-import { LOCALES, getLocale, localeOptionLabel, ref, setVariantPrefix, stripIsolates, translate, type MessageKey } from '../registry';
+import { LOCALES, getLocale, getLocaleMeta, localeOptionLabel, ref, setVariantPrefix, stripIsolates, translate, type MessageKey } from '../registry';
+import { ALL_LOCALES } from '../allLocales';
 import { PALETTES } from '../../utils/palette';
 import { translator, useT } from '../useT';
 import { readLocale, useChatStore } from '../../stores/chatStore';
@@ -22,7 +23,7 @@ afterEach(() => {
 });
 
 describe('locale registry', () => {
-    it.each(LOCALES.map((l) => [l.meta.code, l] as const))('%s has exactly the English keys, each translated', (_code, locale) => {
+    it.each(ALL_LOCALES.map((l) => [l.meta.code, l] as const))('%s has exactly the English keys, each translated', (_code, locale) => {
         expect(Object.keys(locale.messages).sort()).toEqual(EN_KEYS);
         for (const key of EN_KEYS as MessageKey[]) {
             expect(locale.messages[key].trim(), key).not.toBe('');
@@ -46,10 +47,15 @@ describe('locale registry', () => {
     it('refuses an unregistered code instead of guessing', () => {
         expect(() => getLocale('xx')).toThrow(/Unknown UI locale "xx"/);
     });
+
+    it('lists the same languages, with the same metadata, that it can load', () => {
+        expect(ALL_LOCALES.map((l) => l.meta)).toEqual(LOCALES.map((l) => l.meta));
+        for (const locale of ALL_LOCALES) expect(getLocaleMeta(locale.meta.code)).toBe(locale.meta);
+    });
 });
 
 describe('right-to-left messages keep a Latin phrase in order', () => {
-    const rtl = LOCALES.filter((l) => l.meta.dir === 'rtl');
+    const rtl = ALL_LOCALES.filter((l) => l.meta.dir === 'rtl');
     it.each(rtl.map((l) => [l.meta.code, l] as const))('%s writes sizes and versions so they read left to right', (_code, locale) => {
         for (const [key, text] of Object.entries(locale.messages)) {
             // "412 MB" in an RTL line reads "MB 412": a size comes as one {param}, which is isolated.

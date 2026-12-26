@@ -20,6 +20,8 @@ import { ENGINE_FAILED, NARROW_SCENES, PLAN_COLD, SETUP_SCENES, scene, withSetup
 import { CHAT_ICONS, type ChatIconName } from '../src/utils/chatIcons';
 import * as R from './reading-scenes';
 import { SETTINGS_GROUPS, groupOf, hasOwnPage } from '../src/components/settings/settingsGroups';
+// Expected text is computed in the test process, outside the app's locale loader.
+import '../src/i18n/allLocales';
 import { stripIsolates, translateBare } from '../src/i18n/registry';
 import type { SettingsSection } from '../src/stores/chatStore';
 
@@ -94,6 +96,8 @@ async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, t
     await useLocale(page, locale);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto(`/${hash}`);
+    // Keyboard shortcuts need the app to mount after the language chunk arrives.
+    await page.locator('#root > *').first().waitFor();
     await page.evaluate(() => document.fonts.ready);
 }
 
@@ -4530,6 +4534,33 @@ async function withOldFile(page: Page): Promise<void> {
         },
     }));
 }
+
+// A window left open across an update asks for a language file that is gone.
+test.describe('a missing language file', () => {
+    // The service worker fetches the file itself, past the page's routes.
+    test.use({ serviceWorkers: 'block' });
+    test('a language that fails to load says so, over Settings and at startup', async ({ page }) => {
+        await open(page, '', 'en', (p) => p.route(/\/assets\/ar-[^/]*\.js$/, (route) => route.abort()));
+        await page.locator('.sb-icon-btn[aria-label^="Settings"]').click();
+        await openSection(page.locator('.settings-dialog'), 'general');
+        await page.locator('#ui-language').selectOption('ar');
+        const notice = page.locator('.toast-dismissible');
+        await expect(notice).toContainText("Couldn't load");
+        await expect(page.locator('#ui-language')).toHaveValue('en');
+        await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+        expect(await audit(page)).toEqual([]);
+        await shot(page, 'language-failed-settings');
+        await notice.getByRole('button', { name: 'Dismiss' }).click();
+        await expect(notice).toHaveCount(0);
+        await expect(page.locator('#ui-language')).toBeVisible();
+
+        await useLocale(page, 'ar');
+        await page.reload();
+        await expect(notice).toContainText("Couldn't load");
+        await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
+        await shot(page, 'language-failed-startup');
+    });
+});
 
 for (const locale of ['ar', 'en']) {
     test(`dates read in the interface language, not the PC's (${locale})`, async ({ page }) => {

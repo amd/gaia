@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale, Messages } from '../types';
+import { META } from './meta';
 
 // Counts are phrased "<noun>: {n}" because Arabic agreement with a number
 // (dual, 3-10, 11+) can't be expressed with a one/other pair.
@@ -2706,6 +2707,7 @@ const messages: Messages = {
     'readAloud.settings.loadFailed': "تعذّر تحميل إعدادات القراءة بصوت عالٍ: {reason}",
     'readAloud.settings.saveFailed': "تعذّر حفظ إعدادات القراءة بصوت عالٍ: {reason}",
     'settings.language': 'اللغة',
+    'settings.language.loadFailed': 'تعذّر تحميل {language}. أعد تحميل GAIA ثم اختر اللغة مرة أخرى.',
     'settings.layoutRestart': 'أعد تشغيل GAIA ليُعرض التخطيط {direction}.',
     'settings.layoutRtl': 'من اليمين إلى اليسار',
     'settings.layoutLtr': 'من اليسار إلى اليمين',
@@ -5994,12 +5996,6 @@ const messages: Messages = {
 };
 
 export const ar: Locale = {
-    meta: {
-        code: 'ar',
-        nativeName: 'العربية',
-        englishName: 'Arabic',
-        dir: 'rtl',
-        showEnglishInBrackets: true,
-    },
+    meta: META['ar'],
     messages,
 };

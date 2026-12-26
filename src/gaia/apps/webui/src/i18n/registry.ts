@@ -8,33 +8,63 @@
  *   1. Copy `locales/ar.ts` to `locales/<code>.ts` and translate every message.
  *      It is typed `Messages`, so tsc fails on a missing or misspelled key, and
  *      `__tests__/i18n.test.tsx` checks every registered locale against English.
- *   2. Fill in its `meta`: BCP-47 `code`, `nativeName`, `englishName`, `dir`
- *      ('rtl' mirrors the layout), and `showEnglishInBrackets`.
- *   3. Import it and add it to `LOCALES` below.
+ *   2. Add its `meta` to `locales/meta.ts`: BCP-47 `code`, `nativeName`,
+ *      `englishName`, `dir` ('rtl' mirrors the layout), and `showEnglishInBrackets`.
+ *   3. Add its loader to `LOADERS` below and its import to `allLocales.ts`.
  * The Settings > General language list and `<html lang dir>` pick it up; no
  * component changes. `jsx/` styles the bracketed English of any such language.
  *
  * A new string goes into `locales/en.ts` first, then into every other locale.
  */
 
-import { ar } from './locales/ar';
-import { de } from './locales/de';
 import { en } from './locales/en';
-import { es419 } from './locales/es-419';
-import { ptBR } from './locales/pt-BR';
+import { META } from './locales/meta';
 import type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
 
 export type { Locale, LocaleMeta, MessageKey, PluralKey } from './types';
 
 /** Registered locales, in the order Settings lists them. English is the source and comes first. */
-export const LOCALES: readonly Locale[] = [en, ar, ptBR, es419, de];
+export const LOCALES: readonly { readonly meta: LocaleMeta }[] = Object.values(META).map((meta) => ({ meta }));
 
 export const DEFAULT_LOCALE = en.meta.code;
 
-const BY_CODE = new Map(LOCALES.map((l) => [l.meta.code, l]));
+// Each language but English loads when picked, so the window parses and holds only the one it shows.
+const LOADERS: Readonly<Record<string, () => Promise<Locale>>> = {
+    ar: () => import('./locales/ar').then((m) => m.ar),
+    'pt-BR': () => import('./locales/pt-BR').then((m) => m.ptBR),
+    'es-419': () => import('./locales/es-419').then((m) => m.es419),
+    de: () => import('./locales/de').then((m) => m.de),
+};
+
+const BY_CODE = new Map(LOCALES.map((l) => [l.meta.code, l.meta]));
+const LOADED = new Map<string, Locale>([[en.meta.code, en]]);
 
 export function isLocaleCode(code: unknown): code is string {
     return typeof code === 'string' && BY_CODE.has(code);
+}
+
+/** Make a language's messages available; `allLocales.ts` registers every one up front. */
+export function registerLocale(locale: Locale): void {
+    LOADED.set(locale.meta.code, locale);
+}
+
+export function isLocaleLoaded(code: string): boolean {
+    return LOADED.has(code);
+}
+
+/** Load a language's messages before it is shown. */
+export async function loadLocale(code: string): Promise<void> {
+    if (LOADED.has(code)) return;
+    const load = LOADERS[code];
+    if (!load) throw unknownLocale(code);
+    registerLocale(await load());
+}
+
+function unknownLocale(code: string): Error {
+    return new Error(
+        `Unknown UI locale "${code}". Registered: ${[...BY_CODE.keys()].join(', ')}. ` +
+            'Add it to locales/meta.ts and LOADERS in src/i18n/registry.ts.',
+    );
 }
 
 /**
@@ -51,14 +81,17 @@ export function matchLocale(tag: string): string | undefined {
 }
 
 export function getLocale(code: string): Locale {
-    const locale = BY_CODE.get(code);
-    if (!locale) {
-        throw new Error(
-            `Unknown UI locale "${code}". Registered: ${[...BY_CODE.keys()].join(', ')}. ` +
-                'Add it to LOCALES in src/i18n/registry.ts.',
-        );
-    }
-    return locale;
+    const locale = LOADED.get(code);
+    if (locale) return locale;
+    if (!BY_CODE.has(code)) throw unknownLocale(code);
+    throw new Error(`UI locale "${code}" isn't loaded yet: await loadLocale("${code}") before showing it.`);
+}
+
+/** A language's name and direction, loaded or not. */
+export function getLocaleMeta(code: string): LocaleMeta {
+    const meta = BY_CODE.get(code);
+    if (!meta) throw unknownLocale(code);
+    return meta;
 }
 
 // Unicode isolates: LRI / RLI open a left-to-right / right-to-left island, PDI closes it.
@@ -80,7 +113,7 @@ export function stripIsolates(text: string): string {
 
 /** "<label> (<hint>)", the hint kept whole when the label reads right to left. */
 export function withHint(code: string, label: string, hint: string): string {
-    return getLocale(code).meta.dir === 'rtl' ? `${label} ${isolate(`(${hint})`, 'ltr')}` : `${label} (${hint})`;
+    return getLocaleMeta(code).dir === 'rtl' ? `${label} ${isolate(`(${hint})`, 'ltr')}` : `${label} (${hint})`;
 }
 
 /** How Settings lists a locale: "English", "العربية (Arabic)"; one without bracketed English shows only its own name. */
@@ -253,7 +286,7 @@ export function isMessageKey(key: string): key is MessageKey {
 
 /** Single writer for `<html lang dir>`, so the layout direction always matches the language. */
 export function applyLocale(code: string): void {
-    const { meta } = getLocale(code);
+    const meta = getLocaleMeta(code);
     document.documentElement.lang = meta.code;
     document.documentElement.dir = meta.dir;
 }

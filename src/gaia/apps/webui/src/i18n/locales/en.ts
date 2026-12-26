@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale } from '../types';
+import { META } from './meta';
 
 // `{name}` is filled from the call's params. Plural messages are a `.one` /
 // `.other` pair, picked by `t.plural`.
@@ -2708,6 +2709,7 @@ export const enMessages = {
     'readAloud.settings.loadFailed': "Couldn't load the read-aloud settings: {reason}",
     'readAloud.settings.saveFailed': "Couldn't save the read-aloud settings: {reason}",
     'settings.language': 'Language',
+    'settings.language.loadFailed': "Couldn't load {language}. Reload GAIA, then pick it again.",
     'settings.layoutRestart': 'Restart GAIA to switch the layout to {direction}.',
     'settings.layoutRtl': 'right-to-left',
     'settings.layoutLtr': 'left-to-right',
@@ -6000,12 +6002,6 @@ export const enMessages = {
 } as const;
 
 export const en: Locale = {
-    meta: {
-        code: 'en',
-        nativeName: 'English',
-        englishName: 'English',
-        dir: 'ltr',
-        showEnglishInBrackets: false,
-    },
+    meta: META['en'],
     messages: enMessages,
 };
