@@ -23,19 +23,22 @@ export interface AssetClass {
   product: Product;
 }
 
-const META_PATTERNS: RegExp[] = [
+export const META_PATTERNS: RegExp[] = [
   /^latest(-[a-z]+)?\.yml$/i, // electron-updater feed, polled on every app start
   /\.blockmap$/i, // differential-update data
   /\.sigstore\.json$/i,
   /sha256sums/i,
   /^gaia-agent-release\.json$/i,
   /^gaia-agent\.yaml$/i,
+  /^agent_versions\.gaia\.json$/i,
+  /^gaiacpp-mcp-server\.json$/i,
 ];
 
 function productOf(name: string): Product {
   if (/^amd_gaia/i.test(name)) return "Python package";
   if (/^gaia-agent-ui-/i.test(name)) return "Agent UI";
   if (/^gaia_agent_/i.test(name) || /^gaia-agent-(linux|win32|darwin)/i.test(name)) return "Agents";
+  if (/^gaiacpp-/i.test(name)) return "Agents";
   if (/^(jira|example)-.*setup\.exe$/i.test(name)) return "Agents";
   if (/^gaia-(cli-)?(windows|linux|darwin)-(setup|amd64|arm64)/i.test(name)) {
     return /setup/i.test(name) ? "Installer" : "CLI / TUI";
@@ -54,7 +57,7 @@ function osOf(name: string): Os {
   if (/\.(deb|appimage|rpm)$/i.test(name) || /linux/i.test(name)) return "Linux";
   // electron-builder ships the Agent UI's .zip for macOS only (the updater's download there).
   if (/^gaia-agent-ui-.*\.zip$/i.test(name)) return "macOS";
-  if (/\.(whl|tar\.gz)$/i.test(name)) return "Cross-platform";
+  if (/\.(whl|tar\.gz|mcpb)$/i.test(name)) return "Cross-platform";
   return "Unclassified";
 }
 

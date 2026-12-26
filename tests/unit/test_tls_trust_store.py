@@ -86,13 +86,38 @@ def test_real_injection_uses_truststore_context(fresh_tls, monkeypatch):
         assert ssl.SSLContext is original
 
 
-def test_gaia_cli_injects_before_parsing(monkeypatch):
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["stats"],
+        ["engineering", "status", "job"],
+        [],
+        ["--ui"],
+        ["--ui", "--cli"],
+        ["-p", "hi", "--harness", "gaiapy"],
+        ["--cli", "--harness", "gaiapy"],
+    ],
+    ids=" ".join,
+)
+def test_gaia_cli_injects_before_running_a_command(monkeypatch, argv):
     import gaia.cli as cli
 
+    monkeypatch.setattr(cli, "apply_login_path", lambda: None)
     monkeypatch.setattr(cli, "use_os_trust_store", mock.Mock(side_effect=_Stop))
-    monkeypatch.setattr(cli, "build_parser", mock.Mock(side_effect=AssertionError))
     with pytest.raises(_Stop):
-        cli.main()
+        cli.main(argv)
+
+
+def test_a_native_run_injects_before_reaching_the_model_server(monkeypatch):
+    """`gaia -p` and `gaia --cli` start gaiacpp without it when no server is needed."""
+    from gaia import cli, print_mode
+
+    monkeypatch.setattr(tls, "use_os_trust_store", mock.Mock(side_effect=_Stop))
+    monkeypatch.setattr(
+        cli, "initialize_lemonade_for_agent", mock.Mock(side_effect=AssertionError)
+    )
+    with pytest.raises(_Stop):
+        print_mode._start_server(None, None)
 
 
 @pytest.mark.parametrize(

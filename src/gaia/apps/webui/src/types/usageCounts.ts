@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Settings › Privacy: count this install (src/gaia/usage_counts.py).
+ * Settings › Safety and privacy: count this install (src/gaia/usage_counts.py).
  *
  * Every key of the one message GAIA sends, each with a line in the app.
  * tests/unit/test_usage_counts.py fails when this list and the message differ.

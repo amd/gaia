@@ -50,10 +50,9 @@ def test_chat_agent():
     add_watch_fn = _TOOL_REGISTRY["add_watch_directory"]["function"]
 
     result = add_watch_fn(os.getcwd())
-    # It might fail if directory doesn't exist or other reasons, but we check if it passed validation logic
-    # If it returns error "Access denied", then validation failed (which is good if we pass disallowed)
-
     print(f"ChatAgent add_watch_directory result: {result}")
+    # Indexing may fail for other reasons here; being denied is what is wrong.
+    assert "Access denied" not in str(result.get("error", "")), result
 
     # Test disallowed
     disallowed = os.path.abspath(os.path.join(os.getcwd(), ".."))
@@ -75,10 +74,11 @@ def test_rag_sdk():
 
     try:
         sdk._safe_open("somefile.txt")
-        print("RAGSDK failed to block disallowed path")
     except PermissionError as e:
         print(f"RAGSDK blocked disallowed path: {e}")
         assert "Access denied" in str(e)
+    else:
+        raise AssertionError("RAGSDK opened a path outside its allowed folders")
 
 
 if __name__ == "__main__":

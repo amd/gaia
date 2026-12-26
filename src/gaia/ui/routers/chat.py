@@ -25,6 +25,7 @@ from starlette.background import BackgroundTask
 
 from gaia.agents.base.tool_grants import grant_scope
 from gaia.browser.picked import page_elements_json, with_page_elements
+from gaia.disk_full import disk_full_message, full_drive, is_disk_full
 from gaia.ui.event_narration import grant_phrase
 
 from .. import answer_retry, followups
@@ -33,6 +34,7 @@ from .. import saved_grants, session_environment
 from .._chat_helpers import (
     _set_provisional_title,
     _spawn_background,
+    _sse,
     model_context_messages,
     refuse_unstreamed_sidecar_chat,
     stuck_producer,
@@ -275,12 +277,26 @@ async def send_message(
 
             async def _stream():
                 try:
-                    db.begin_turn(
-                        request.session_id,
-                        request.message,
-                        picked,
-                        request.replace_from,
-                    )
+                    try:
+                        db.begin_turn(
+                            request.session_id,
+                            request.message,
+                            picked,
+                            request.replace_from,
+                        )
+                    except sqlite3.Error as exc:
+                        if not is_disk_full(exc):
+                            raise
+                        # The stream has begun: cutting it reads as a lost
+                        # connection, and the app would keep reconnecting.
+                        logger.error("Could not save the message: %s", exc)
+                        yield _sse(
+                            {
+                                "type": "error",
+                                "content": disk_full_message(full_drive(exc)),
+                            }
+                        )
+                        return
                     _set_provisional_title(db, request.session_id, request.message)
                     # The detached lifecycle owns producer + persistence;
                     # this subscriber only relays buffered and live events.
@@ -818,7 +834,7 @@ async def list_permissions():
     """Every chat not in ask, or with "always allow" grants, for Settings.
 
     ``default_mode`` is the mode a new chat starts in (``full_access``, else
-    ``auto_mode``, in config).
+    ``ask_mode``, in config, else auto).
     ``saved`` lists the grants kept for every chat; an unreadable file is a 500
     that names it, never an empty list.
     """
@@ -889,7 +905,7 @@ async def remove_saved_grants(key: Optional[str] = None):
     response_model_exclude_unset=True,
 )
 async def set_default_permission_mode(body: PermissionModeRequest):
-    """Set the mode new chats start in: ``full_access`` and ``auto_mode`` in
+    """Set the mode new chats start in: ``full_access`` and ``ask_mode`` in
     ``~/.gaia/config.json``.
 
     ``full_access`` is the key the TUI's ``/full-access always`` writes; the TUI
@@ -916,7 +932,7 @@ async def set_default_permission_mode(body: PermissionModeRequest):
             GaiaConfig.save_keys,
             {
                 "full_access": body.mode == session_permissions.MODE_FULL_ACCESS,
-                "auto_mode": body.mode == session_permissions.MODE_AUTO,
+                "ask_mode": body.mode == session_permissions.MODE_ASK,
             },
         )
     except (GaiaConfigError, OSError) as exc:

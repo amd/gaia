@@ -732,6 +732,12 @@
     overflow-wrap: anywhere;
 }
 
+.model-in-use-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
 .model-in-use-field {
     display: grid;
     grid-template-columns: 120px minmax(0, 1fr);
@@ -1397,6 +1403,10 @@
     flex-wrap: wrap;
     gap: 4px 14px;
     margin: 0;
+}
+
+.automation-when:empty {
+    display: none;
 }
 
 .automation-detail {

@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Settings › Privacy: count this install (off until the user says yes)."""
+"""Settings › Safety and privacy: count this install (off until the user says yes)."""
 
 from __future__ import annotations
 

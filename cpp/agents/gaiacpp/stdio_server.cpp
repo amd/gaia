@@ -137,8 +137,9 @@ void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCal
     } else {
         cfg.nativeToolCalls = launchMode;
     }
-    // A prompt-JSON model streams its tool calls as text, which is not an answer.
-    cfg.streaming = cfg.useNativeToolCalls();
+    // Under Auto only the turn knows: it asks the server about a model GAIA doesn't list.
+    cfg.streaming = cfg.nativeToolCalls != NativeToolCalls::Never;
+    cfg.streamNativeOnly = true;
 }
 
 std::string workingFolderUtf8() {
@@ -928,6 +929,10 @@ int StdioServer::run() {
             return askToRead(files, grant);
         };
         agent_.setFileCards(std::move(cards));
+        agent_.setFullAccessCheck([this] {
+            std::lock_guard<std::mutex> lock(mutex_);
+            return fullAccess_;
+        });
         // With nobody asked, the audit log is the only record of what the shell ran.
         agent_.toolRegistry().setRunObserver(shellAuditObserver(
             [this] {

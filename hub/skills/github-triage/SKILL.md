@@ -2,7 +2,7 @@
 name: github-triage
 description: Answer GitHub questions and triage GitHub work with the gh CLI — PRs, issues, commits, CI runs, releases, the notification inbox or a backlog. Links every item; posts a reply only once you approve it. Use for any request about a GitHub repo — how or where its code does something, its PRs, issues, commits, CI runs or releases — or to triage, check the inbox, see what needs attention or what you are blocking, comment on or label an issue, or decide what to fix first.
 license: MIT
-version: 2.5.1
+version: 2.5.3
 metadata:
   gaia:
     security_tier: community
@@ -10,6 +10,7 @@ metadata:
       - shell:execute:gh
     tools_required:
       - run_shell_command
+      - sign_in_cli
     provenance:
       source: starter-pack
 ---
@@ -98,13 +99,14 @@ for one, don't run it to find out. Say plainly that GAIA isn't permitted to do
 it and that nothing changed, then give the user the exact command to run
 themselves. Never offer it for approval, in that reply or any later one.
 
-**Outside this skill's grant — approved one run at a time.** These are not part
+**Outside this skill's grant — GAIA asks the user first.** These are not part
 of a triage: don't run them. If one is truly needed, GAIA shows the user its
-exact text and a risk line, and they may approve that one run, never "always":
+exact text. They may approve that one run, never "always", for
 `gh auth token` and `gh auth status -t` (both print the credential), `gh alias`
-(defines a shell command), `gh extension` (installs and runs code),
-`gh config`, `gh codespace`, and any other API write (`gh api -X POST`,
-`-f`/`--field`, `graphql`). The same goes for these flags on any subcommand: `--body-file`
+(defines a shell command) and `gh extension` (installs and runs code). Any other
+API write (`gh api -X POST`, `-f`/`--field`, `graphql`) is approved one run at a
+time or refused. GAIA also asks about `gh config`, `gh codespace`, and these flags
+on any subcommand: `--body-file`
 (uploads a local file's contents), `--editor`, `--web` (opens a browser,
 returns you nothing), and `--watch` (blocks until the run finishes). The
 `repo`, `release`, `run`, `search`, and `auth` read commands accept only

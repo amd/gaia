@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string_view>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
@@ -1299,7 +1300,9 @@ std::string builtinPdfText(const std::string& path) {
     }
 }
 
-// Paragraph text of a .docx: <w:t> runs, <w:p> ends become newlines.
+// Paragraph text of a .docx: <w:t> runs, <w:p> ends and line breaks become newlines. Text
+// moved with Track Changes is left out of its old place (<w:moveFrom>), and a textbox's
+// VML copy (<mc:Fallback>) is skipped, so each is read once.
 std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
     const std::string entry = zip.resolve("word/document.xml");
@@ -1309,6 +1312,9 @@ std::string docxText(const std::string& path) {
     }
     const std::string xml = zip.readEntry(entry);
     std::string out;
+    std::vector<size_t> moves;      // where each open <w:moveFrom> began in `out`
+    std::vector<size_t> fallbacks;  // where each open <mc:Fallback> began in `out`
+    XmlTag tag;
     size_t i = 0;
     while (i < xml.size()) {
         if (xml.compare(i, 6, "</w:p>") == 0) {
@@ -1324,6 +1330,28 @@ std::string docxText(const std::string& path) {
         } else if (xml.compare(i, 7, "<w:tab/") == 0) {
             out += '\t';
             i += 7;
+        } else if (xml.compare(i, 7, "<w:ptab") == 0 || xml.compare(i, 16, "<w:noBreakHyphen") == 0 ||
+                   xml.compare(i, 5, "<w:br") == 0 || xml.compare(i, 5, "<w:cr") == 0 ||
+                   xml.compare(i, 11, "<w:moveFrom") == 0 || xml.compare(i, 12, "</w:moveFrom") == 0 ||
+                   xml.compare(i, 12, "<mc:Fallback") == 0 || xml.compare(i, 13, "</mc:Fallback") == 0) {
+            if (!nextXmlTag(xml, i, tag)) break;
+            if (tag.fullName == "w:ptab") {
+                out += '\t';
+            } else if (tag.fullName == "w:noBreakHyphen") {
+                out += '-';
+            } else if ((tag.fullName == "w:br" || tag.fullName == "w:cr") && !tag.closing) {
+                out += '\n';
+            } else if (tag.fullName == "w:moveFrom" || tag.fullName == "mc:Fallback") {
+                auto& open = tag.fullName == "w:moveFrom" ? moves : fallbacks;
+                if (!tag.closing) {
+                    if (!tag.selfClosing) open.push_back(out.size());
+                } else if (!open.empty()) {
+                    // Dropped only at the closing tag, so an unclosed element loses no text.
+                    out.resize(std::min(open.back(), out.size()));
+                    open.pop_back();
+                }
+            }
+            i = tag.end;
         } else {
             ++i;
         }
@@ -1417,6 +1445,10 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
         const fs::path& p = it->path();
         const bool dir = it->is_directory(ec);
         if (dir && !walkInto(*it, rootReal)) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (dir && p.filename() == "snapshots" && isUndoStore(p.u8string())) {
             it.disable_recursion_pending();
             continue;
         }
@@ -1931,6 +1963,16 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+std::vector<std::string> DocumentIndex::passages(const std::string& path) const {
+    const std::string file = fs::absolute(path).lexically_normal().string();
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<std::string> out;
+    for (const auto& c : chunks_) {
+        if (c.file == file) out.push_back(c.text);
+    }
+    return out;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
@@ -1953,6 +1995,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         std::error_code ec;
         std::vector<std::string> targets;
         SkippedFiles skipped;
+        if (isUndoStore(path)) {
+            return {{"status", "error"}, {"error", path + " holds GAIA's own copies for undo, which are never indexed."}};
+        }
         if (fs::is_directory(path, ec)) {
             targets = indexableFiles(path, true, &skipped);
         } else {

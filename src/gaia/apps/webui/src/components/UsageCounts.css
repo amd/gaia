@@ -1,7 +1,7 @@
 /* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
 /* SPDX-License-Identifier: MIT */
 
-/* What a usage count holds: shared by the one-time question and Settings › Privacy. */
+/* What a usage count holds: shared by the one-time question and Settings › Safety and privacy. */
 .usage-counts-facts {
     display: flex;
     flex-direction: column;

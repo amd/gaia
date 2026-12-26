@@ -613,8 +613,12 @@ uncached once; the policy therefore fires rarely and in batches:
   is at least 0.1: a cloud window is large and the overflow retry below still
   covers it, so there eviction is a cost choice. Simulated on real per-step
   counts, Kimi K2.7 (cached $0.19/M vs $0.95/M) saves 27%, GLM-5.3 Flash 11%,
-  and DeepSeek V4.1 Flash (0.006 vs 0.30) loses. A cloud model not in the table
-  is off, said once at info level, never guessed.
+  and DeepSeek V4.1 Flash (0.006 vs 0.30) loses. On a cloud model below 0.1
+  or not in the table, `auto` skips early eviction (logged at info level) and
+  clears older results only when the next request would exceed the window minus
+  the reply reserve, down to half that room so the prompt cache breaks seldom.
+  If the newest step alone is too large, its earlier results go too; its last
+  one always stays.
 - `context_eviction_threshold_tokens` (half the loaded window) — nothing is
   evicted until the last measured prompt (`prompt_tokens` from the previous
   step) is over this.
@@ -636,8 +640,8 @@ not), never a remembered id. A result the turn log replays at full size on a lat
 turn (the log always keeps the pre-eviction copy) counts as older than
 `keep_steps` at that turn's first step, so it can leave the turn's first request.
 `delegate_task` results are never evicted, nor is a result of 400 characters or
-less, whose stub would be no smaller, nor real output that happens to start like a
-stub. A `read_tool_output` page ages out like any result, and its stub points back
+less (or 200 estimated tokens or less in fit-to-window mode), whose stub would
+be no smaller, nor real output that happens to start like a stub. A `read_tool_output` page ages out like any result, and its stub points back
 at the range it read, so a model that re-reads many evicted results still fits.
 User and assistant messages are never changed. Each batch adds `evicted_results`
 and `evicted_tokens_est` to that step's `stats` entry in the conversation log and

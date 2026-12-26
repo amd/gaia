@@ -203,7 +203,7 @@ other clients of that server. Each provider lists a ★ **Recommended** group
 first. For Fireworks that group is the models that scored best on GAIA's
 agent benchmark, ranked and labelled with why
 (`fireworks.hy4-flash` — best quality, cheapest;
-`fireworks.deepseek-v4p1-flash` — fastest;
+`fireworks.deepseek-v4p1-flash-1214` — fastest;
 `fireworks.glm-5p3-flash` — fast and low-cost), whenever your account
 exposes them. AMD Gateway accepts your organization's HTTPS endpoint and
 authentication header, and selects DeepSeek V4.1 Flash when nothing is chosen.

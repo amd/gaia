@@ -47,6 +47,15 @@ describe('lazyPage', () => {
         expect(await screen.findByText('Hello GAIA')).toBeInTheDocument();
     });
 
+    it('keeps going when the window is gone, as it is once a test file ends', async () => {
+        const { lazyPage, warmPages } = await import('../lazyPage');
+        const fetched = vi.fn(async () => Hello);
+        lazyPage(fetched);
+        vi.stubGlobal('window', undefined);
+        try { await warmPages(); } finally { vi.unstubAllGlobals(); }
+        expect(fetched).toHaveBeenCalledTimes(1);
+    });
+
     it('is the only way a page loads late, so none waits out the fallback of React.lazy', () => {
         const src = join(import.meta.dirname, '..', '..');
         const users = readdirSync(src, { recursive: true, encoding: 'utf8' })
