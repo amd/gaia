@@ -273,7 +273,7 @@ std::string grantLabel(const std::string& key) {
         if (scope.rfind("chat:", 0) == 0) {
             const auto language = languages.find(scope.substr(5));
             return "Run " + (language != languages.end() ? language->second + " code" : visible(scope.substr(5), Shown::Name) + " commands") +
-                   ", which can read and change any file you can";
+                   ", which can read and change any file you can, start other programs and use the internet";
         }
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";

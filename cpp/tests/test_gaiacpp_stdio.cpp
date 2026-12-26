@@ -1531,7 +1531,7 @@ TEST_F(GaiacppStdio, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
     ask("write one");
     const json card = waitFor("needs_confirmation", 1);
     ASSERT_TRUE(card.is_object());
-    EXPECT_EQ(card.value("always_scope", ""), "Run Python code, which can read and change any file you can") << card.dump();
+    EXPECT_EQ(card.value("always_scope", ""), "Run Python code, which can read and change any file you can, start other programs and use the internet") << card.dump();
     decide("always", card["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
 

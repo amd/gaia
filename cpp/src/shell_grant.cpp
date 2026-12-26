@@ -34,6 +34,8 @@ bool shellParts(const std::string& command, bool posixShell, std::vector<ShellPa
     for (const auto& words : segments) {
         parts.push_back({words, words.empty() ? "" : words[0]});
         for (size_t i = 1; i < words.size(); ++i) parts.back().text += " \"" + words[i] + "\"";
+        // Which word was quoted is lost in the split, so a quote counts for every part.
+        parts.back().quotes = command.find('"') != std::string::npos;
     }
     return true;
 }
@@ -78,6 +80,8 @@ std::string shellCommandScope(const std::string& command, bool posixShell) {
 }
 
 std::string shellGrantScope(const std::string& command, bool posixShell) {
+    if (command.find('\r') != std::string::npos) return "";
+    if (posixShell && judgeShellCommand(command, "", {}, nullptr).uncertain) return "";
     const std::string scope = shellCommandScope(command, posixShell);
     std::vector<ShellPart> parts;
     // Named parts are judged alone: text on a program's standard input is not a command.
@@ -93,6 +97,16 @@ const std::set<std::string>& withSubcommand() {
         "git", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "cargo", "go", "docker",
         "kubectl", "gh", "make", "dotnet", "brew", "apt", "apt-get", "winget"};
     return names;
+}
+
+// Whether `program` runs what its arguments say and one of them is more than a plain word. A grant
+// then covers the line only as written. git and gh take messages that way, which run nothing.
+bool runsAGivenArgument(const std::string& program, const ShellPart& part) {
+    static const std::set<std::string> builders = {"cmake", "ctest", "ninja"};
+    if (program == "git" || program == "gh" || (!withSubcommand().count(program) && !builders.count(program))) return false;
+    return part.quotes || std::any_of(part.words.begin(), part.words.end(), [](const std::string& w) {
+        return w.find_first_of(" \t\r\n$") != std::string::npos;
+    });
 }
 
 // A subcommand or module as a grant may name it: not a flag, and nothing that reads as a second name.
@@ -118,7 +132,7 @@ std::string codeFamily(const ShellPart& part, const std::string& language) {
         if (w[at] != 'm') return w == "--version" ? language : "";
         std::string module = w.substr(at + 1);
         if (module.empty() && ++i < words.size()) module = words[i];
-        if (part.expands || !isPlainName(module)) return "";
+        if (part.expands || !isPlainName(module) || runsAGivenArgument(module, part)) return "";
         if (!withSubcommand().count(module)) return "python -m " + module;
         return i + 1 < words.size() && isPlainName(words[i + 1]) ? "python -m " + module + " " + words[i + 1] : "";
     }
@@ -144,7 +158,7 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
         chatOnly = true;
         return codeFamily(part, runs->second);
     }
-    if (part.redirects || part.expands) return "";
+    if (part.redirects || part.expands || runsAGivenArgument(program, part)) return "";
     const auto& given = part.words;
     // Programs that do one thing, whatever their arguments.
     static const std::set<std::string> plain = {

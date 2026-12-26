@@ -2218,7 +2218,7 @@ export const enMessages = {
     'prompt.always.exactCommand': 'running this exact command',
     'prompt.always.commands': 'running {command} commands',
     'prompt.always.code': 'running {language} code',
-    'prompt.always.codeReach': "This lets GAIA read and change any file you can, not only this chat's folders.",
+    'prompt.always.codeReach': 'This lets GAIA read and change any file you can, start other programs and use the internet.',
     'prompt.files.title.one': 'Save {n} new file?',
     'prompt.files.title.other': 'Save {n} new files?',
     'prompt.files.titleOne': 'Save {name}?',

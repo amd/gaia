@@ -103,6 +103,11 @@ public:
             if (c == ' ' || c == '\t' || c == '\r') {
                 ++i;
             } else if (c == '\\' && i + 1 < n && s_[i + 1] == '\n') {
+                // The shell joins the two lines first, so operators either side become one.
+                static const std::string joins = "<>&|;(-\\";
+                if (i > 0 && i + 2 < n && joins.find(s_[i - 1]) != std::string::npos && joins.find(s_[i + 2]) != std::string::npos) {
+                    uncertain = true;
+                }
                 i += 2;
             } else if (c == '\n') {
                 out.push_back({Token::Op, {}, "\n", "", false});
@@ -118,6 +123,7 @@ public:
                         if (probe == p.delimiter) break;
                         body += line + "\n";
                     }
+                    if (out[p.token].bodyExpands && body.find("\\\n") != std::string::npos) uncertain = true;
                     out[p.token].heredoc = body;
                     out[p.token].hasBody = true;
                 }
@@ -134,6 +140,8 @@ public:
                                   (c == ';' && s_[i + 1] == ';') || (c == '|' && s_[i + 1] == '&'))) {
                     op += s_[i + 1];
                 }
+                // `((` opens arithmetic or a subshell, which only the shell can settle.
+                if (c == '(' && i + 1 < n && s_[i + 1] == '(') uncertain = true;
                 i += op.size();
                 out.push_back({Token::Op, {}, op, "", false});
             } else if ((c == '<' || c == '>') && !(i + 1 < n && s_[i + 1] == '(')) {
@@ -149,7 +157,9 @@ public:
                 if (op == "<<" || op == "<<-") {
                     while (i < n && (s_[i] == ' ' || s_[i] == '\t')) ++i;
                     Word delimiter;
+                    const size_t from = i;
                     if (!word(i, delimiter)) return false;
+                    if (!plainMarker(s_.substr(from, i - from))) uncertain = true;
                     std::string text;
                     out.back().bodyExpands = true;
                     for (const auto& part : delimiter.parts) {
@@ -167,7 +177,10 @@ public:
                     continue;
                 }
                 Token t;
+                const size_t from = i;
                 if (!word(i, t.word)) return false;
+                // Where a here-doc's body starts is unclear when its line ends inside a word.
+                if (!pending.empty() && s_.substr(from, i - from).find('\n') != std::string::npos) uncertain = true;
                 out.push_back(std::move(t));
             }
         }
@@ -175,6 +188,15 @@ public:
     }
 
 private:
+    // A here-doc marker with one reading: a plain word, or one quoted whole.
+    static bool plainMarker(std::string marker) {
+        const bool quoted = marker.size() > 2 && (marker[0] == '\'' || marker[0] == '"') && marker.back() == marker[0];
+        if (quoted) marker = marker.substr(1, marker.size() - 2);
+        return !marker.empty() && std::all_of(marker.begin(), marker.end(), [&](char c) {
+            return isNameChar(c) || c == '-' || c == '.' || (quoted && c == ' ');
+        });
+    }
+
     // Index of the bracket closing the one before `from`, quotes and nesting respected; npos when unclosed.
     size_t closing(size_t from, char open, char close) const {
         int depth = 1;
@@ -260,6 +282,7 @@ private:
     bool dollar(size_t& i, Word& w, bool quoted) {
         const size_t n = s_.size();
         const char next = i + 1 < n ? s_[i + 1] : '\0';
+        if (s_.compare(i + 1, 2, "\\\n") == 0) uncertain = true;
         if (next == '(' && i + 2 < n && s_[i + 2] == '(') {
             const size_t end = closing(i + 3, '(', ')');
             if (end == std::string::npos || end + 1 >= n) return false;
@@ -296,6 +319,7 @@ private:
         if (isNameStart(next)) {
             size_t end = i + 1;
             while (end < n && isNameChar(s_[end])) ++end;
+            if (s_.compare(end, 2, "\\\n") == 0) uncertain = true;
             w.parts.push_back({Part::Var, s_.substr(i + 1, end - i - 1), quoted});
             i = end;
             return true;
@@ -375,6 +399,7 @@ private:
 
 public:
     bool processSubstitution = false;
+    bool uncertain = false;  // the shell may read the text another way
 
     // Text the shell expands like the inside of double quotes (a heredoc body): its $ and ` parts.
     bool quotedText(Word& w) {
@@ -940,7 +965,9 @@ public:
         if (depth > 0) out_.compound = true;
         std::vector<Token> tokens;
         Lexer lexer(text);
-        if (!lexer.run(tokens)) {
+        const bool closed = lexer.run(tokens);
+        if (lexer.uncertain) out_.uncertain = out_.unlisted = true;
+        if (!closed) {
             hide("its quoting can't be read");
             return;
         }
@@ -2821,6 +2848,7 @@ private:
             part.words.push_back(text(w));
             part.text += (part.text.empty() ? "" : " ") + written(w);
             part.expands = part.expands || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.kind != Part::Lit; });
+            part.quotes = part.quotes || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.quoted; });
         }
         for (size_t r = 0; r < redirs.size(); ++r) {
             const std::string to = text(targets[r]);
@@ -3051,6 +3079,8 @@ public:
 ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                  const std::map<std::string, std::string>& env, const Workspace* ws) {
     ShellJudgement out;
+    // Shells differ on a carriage return: a blank, a letter or nothing.
+    if (command.find('\r') != std::string::npos) out.uncertain = out.unlisted = true;
     if (command.size() > kMaxCommandBytes) {
         out.opaque = out.hidden = "it is too long to check";
         return out;
