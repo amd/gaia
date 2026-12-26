@@ -15,9 +15,21 @@ MATH_TAGS = (f"{_M}oMath", f"{_M}oMathPara")
 _SKIPPED = (f"{_W}del", f"{_W}moveFrom")
 
 
+def _is_bracketed(text: str) -> bool:
+    """Whether the parenthesis that opens *text* closes at its end."""
+    depth = 0
+    for index, char in enumerate(text):
+        depth += (char == "(") - (char == ")")
+        if depth <= 0:
+            return char == ")" and index == len(text) - 1
+    return False
+
+
 def _group(text: str) -> str:
-    """Parenthesize *text* unless it is a single name or number."""
-    return text if re.fullmatch(r"[\d.]+|[^\W\d_]*", text) else f"({text})"
+    """Parenthesize *text* unless it is a single name, number or group."""
+    if re.fullmatch(r"[\d.]+|[^\W\d_]*", text) or _is_bracketed(text):
+        return text
+    return f"({text})"
 
 
 def equation_text(elem) -> str:
@@ -45,6 +57,9 @@ def equation_text(elem) -> str:
         return f"{_group(part('num'))}/{_group(part('den'))}"
     if name in ("sSup", "sSub", "sSubSup"):
         return _group(part("e")) + scripts()
+    if name in ("limLow", "limUpp"):
+        mark = "_" if name == "limLow" else "^"
+        return f"{part('e')}{mark}{_group(part('lim'))}"
     if name == "rad":
         degree = part("deg")
         root = f"root {degree} of " if degree else "√"

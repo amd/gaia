@@ -370,6 +370,17 @@ class TestDocxRichContent:
             (f"<m:f>{_arg('num', 'a+b')}{_arg('den', 'c')}</m:f>", "(a+b)/c"),
             (f"<m:sSup>{_arg('e', 'x')}{_arg('sup', '2')}</m:sSup>", "x^2"),
             (f"<m:sSup>{_arg('e', 'x')}{_arg('sup', '2a')}</m:sSup>", "x^(2a)"),
+            (f"<m:sSup>{_arg('e', '(a+b)')}{_arg('sup', '2')}</m:sSup>", "(a+b)^2"),
+            (
+                f"<m:sSup>{_arg('e', '(a)+(b)')}{_arg('sup', '2')}</m:sSup>",
+                "((a)+(b))^2",
+            ),
+            (
+                f"<m:func><m:fName><m:limLow>{_arg('e', 'lim')}{_arg('lim', 'x→0')}"
+                f"</m:limLow></m:fName>{_arg('e', 'f')}</m:func>",
+                "lim_(x→0)(f)",
+            ),
+            (f"<m:limUpp>{_arg('e', 'x')}{_arg('lim', 'n')}</m:limUpp>", "x^n"),
             (f"<m:sSub>{_arg('e', 'x')}{_arg('sub', 'i+1')}</m:sSub>", "x_(i+1)"),
             (f"<m:rad><m:deg/>{_arg('e', 'x')}</m:rad>", "√(x)"),
             (f"<m:rad>{_arg('deg', '3')}{_arg('e', 'x')}</m:rad>", "root 3 of (x)"),
