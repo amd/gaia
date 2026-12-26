@@ -3123,7 +3123,10 @@ TEST(BrowserPanePhase3Test, BrowserBrowseHandlesUnactedClickAndTypeHonestlyAndSu
     } stopper{bridge, bridgeThread, llm, llmThread};
 
     const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-unacted-" + std::to_string(gaia_getpid()) + ".json");
-    const fs::path traceFile = fs::temp_directory_path() / ("gaia-bp-unacted-trace-" + std::to_string(gaia_getpid()) + ".jsonl");
+    // The trace writer appends. Windows can reuse a PID from an interrupted run.
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path traceFile = fs::temp_directory_path() /
+        ("gaia-bp-unacted-trace-" + std::to_string(gaia_getpid()) + "-" + std::to_string(stamp) + ".jsonl");
     {
         std::ofstream out(discFile);
         out << gaia::json({{"port", bridgePort}, {"token", token}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();

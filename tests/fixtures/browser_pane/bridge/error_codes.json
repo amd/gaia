@@ -17,6 +17,7 @@
     "not_actionable",
     "not_in_desktop",
     "off_scope",
+    "person_only",
     "port_in_use",
     "private_tab",
     "secret_prompt",

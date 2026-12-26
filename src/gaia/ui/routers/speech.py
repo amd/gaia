@@ -12,9 +12,10 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import threading
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -207,3 +208,77 @@ async def speak(body: SpeakRequest) -> Response:
         logger.error("Read aloud failed: %s", e)
         raise HTTPException(status_code=502, detail=str(e)) from e
     return Response(content=audio, media_type="audio/wav")
+
+
+def _dictate(pcm: bytes) -> str:
+    """Short local dictation only. Never trigger a model download for a recording."""
+    import tempfile
+    import wave
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    from gaia.audio.lemonade_asr import LemonadeASRClient, LemonadeASRError
+
+    try:
+        client = LemonadeASRClient(timeout=30)
+        if urlsplit(client.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise HTTPException(403, "Dictation requires a local speech server.")
+        if client.model not in client.available_models():
+            raise HTTPException(409, f"Download {client.model} to use local dictation.")
+        with tempfile.TemporaryDirectory(prefix="gaia-speech-") as folder:
+            path = Path(folder) / "command.wav"
+            with wave.Wave_write(str(path)) as writer:
+                writer.setparams((1, 2, 16000, 0, "NONE", ""))
+                writer.writeframes(pcm)
+            return client.transcribe(path, language="en", require_timestamps=False).text
+    except (LemonadeASRError, ConnectionError, OSError, ValueError) as exc:
+        raise HTTPException(
+            503, "Local speech recognition failed. Check Lemonade."
+        ) from exc
+
+
+_prepare_lock = threading.Lock()
+
+
+def _prepare_spoken_reply(spoken_reply: bool = False) -> None:
+    """Overlap local voice startup with the turn, after returning the transcript."""
+    if not _prepare_lock.acquire(blocking=False):
+        return
+    try:
+        # A single voice command requests playback independently of the
+        # persistent "read every reply" preference.
+        if not spoken_reply and not GaiaConfig.load().read_aloud_auto:
+            return
+        if speech_output_unproven_reason():
+            return
+        from gaia.audio.lemonade_tts import LemonadeTTSClient
+
+        if LemonadeTTSClient(timeout=12).prepare_installed_voice():
+            logger.info("Prepared the local voice after dictation")
+    except (OSError, RuntimeError, ValueError, GaiaConfigError) as exc:
+        # Playback has its own error reporting. A failed speculative load
+        # must not invalidate an already transcribed recording.
+        logger.warning("Voice preparation after dictation failed: %s", exc)
+    finally:
+        _prepare_lock.release()
+
+
+@router.post("/api/speech/dictate")
+async def dictate(
+    request: Request, background_tasks: BackgroundTasks, spoken_reply: bool = False
+) -> Dict[str, str]:
+    """Accept up to one minute of 16 kHz mono signed little-endian PCM."""
+    if request.headers.get("content-type") != "audio/pcm":
+        raise HTTPException(415, "Expected raw PCM audio.")
+    pcm = bytearray()
+    async for chunk in request.stream():
+        if len(pcm) + len(chunk) > 60 * 16000 * 2:
+            raise HTTPException(413, "Dictation is limited to 60 seconds.")
+        pcm.extend(chunk)
+    if len(pcm) < 6400 or len(pcm) % 2:
+        raise HTTPException(400, "Incomplete voice command.")
+    text = await asyncio.to_thread(_dictate, bytes(pcm))
+    if not text:
+        raise HTTPException(422, "No speech detected.")
+    background_tasks.add_task(_prepare_spoken_reply, spoken_reply)
+    return {"text": text}

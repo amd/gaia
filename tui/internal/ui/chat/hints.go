@@ -195,6 +195,10 @@ func (m ChatModel) statusHints() []hint {
 			hint{text: "keep typing", rank: rankAffordance},
 			hint{text: "Esc to interrupt", rank: rankInterrupt},
 		)
+	} else if m.readAloud != nil {
+		// Playback is transient. A transcript entry would still offer to stop
+		// it after the same command has switched back to starting a reading.
+		hints = append(hints, hint{text: "Reading aloud · /read-aloud stops", rank: rankInterrupt})
 	}
 
 	hints = append(hints, hint{text: "Ctrl+C quit", rank: rankEscape})

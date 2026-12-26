@@ -434,7 +434,9 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				// work.
 				if runtime.GOOS == "windows" && !p.mouseMode {
 					p.mouseMode = true
-					p.initCancelReader(true) //nolint:errcheck,gosec
+					if err := p.initCancelReader(true); err != nil {
+						return model, err
+					}
 				}
 
 			case disableMouseMsg:
@@ -445,7 +447,9 @@ func (p *Program) eventLoop(model Model, cmds chan Cmd) (Model, error) {
 				// mouse events.
 				if runtime.GOOS == "windows" && p.mouseMode {
 					p.mouseMode = false
-					p.initCancelReader(true) //nolint:errcheck,gosec
+					if err := p.initCancelReader(true); err != nil {
+						return model, err
+					}
 				}
 
 			case showCursorMsg:

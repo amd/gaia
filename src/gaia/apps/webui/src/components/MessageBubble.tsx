@@ -114,6 +114,8 @@ interface MessageBubbleProps {
     laterCount?: number;
     /** Shows Continue under a stopped reply that wrote something. */
     onContinue?: () => void;
+    desktopPaused?: boolean;
+    onResumeDesktop?: () => void;
     /** The chat's latest answer, whose actions stay in view. */
     latest?: boolean;
     /** Total wall-clock latency in ms (time from user message to response completion). */
@@ -326,14 +328,21 @@ function formatCutOffTools(
     return Array.from(new Set(labels)).join(', ');
 }
 
-export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
+export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, desktopPaused, onResumeDesktop, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
+    const stopState = message.role === 'assistant'
+        ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
+        : undefined;
     const echo = useMemo(() => {
         if (message.role !== 'assistant' || !agentSteps) return { steps: agentSteps, echoed: false, endedBy: null };
-        const steps = dropAnswerDrafts(agentSteps, message.content);
+        // Stopping during approval can leave a tool start without an outcome,
+        // even after history reload marks it inactive. Don't count it as done.
+        const observed = stopState ? agentSteps.filter(s => s.type !== 'tool' || s.success != null
+            || s.result || s.skipped || s.refused || s.declined || s.autoDeclined || s.timedOut) : agentSteps;
+        const steps = dropAnswerDrafts(observed, message.content);
         return isStreaming ? { steps, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(steps, message.content);
-    }, [agentSteps, message.content, message.role, isStreaming]);
+    }, [agentSteps, message.content, message.role, isStreaming, stopState]);
     const isError = message.role === 'assistant'
         && (echo.echoed || message.failed === true || message.stalled === true || isErrorContent(message.content));
     const place = useInferencePlace();
@@ -349,9 +358,6 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         () => (isError && !isStreaming ? describeFailedTurn(replyCut?.note ?? message.content) : null),
         [isError, isStreaming, message.content, replyCut],
     );
-    const stopState = message.role === 'assistant'
-        ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
-        : undefined;
     const cutOff = useMemo(
         () => (message.role === 'assistant' && !isStreaming ? splitCutOff(message.content) : null),
         [message.content, message.role, isStreaming],
@@ -404,6 +410,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const endedShort = message.role === 'assistant' && !isStreaming
         && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
     const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
+    // The desktop row already shows its outcome. A second animated mark
+    // below a finished failure looks like another attempt is starting.
+    const lastStep = echo.steps?.[echo.steps.length - 1];
+    const desktopFailure = lastStep?.tool === 'pc_app' && lastStep.success === false && !lastStep.active;
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
     const stoppedNotes = useMemo(
@@ -523,6 +533,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     return (
         <div
             className={`msg msg-${message.role} ${isError ? 'msg-error' : ''}${latest ? ' msg-latest' : ''}`}
+            data-desktop-answer={message.role === 'assistant' && !isStreaming
+                && message.agentSteps?.some(step => step.tool === 'pc_app') || undefined}
             title={hoverTimestamp}
         >
             <div className="msg-inner">
@@ -614,7 +626,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             finalGlyph={final}
                         />
                     )}
-                    {message.role === 'assistant' && !isStreaming && !finalOnTimeline && (
+                    {message.role === 'assistant' && !isStreaming && !finalOnTimeline && !desktopFailure && (
                         <MoodEyes glyph={final} playMood={latest} />
                     )}
                     {isError && !fixShownBelow && (
@@ -669,6 +681,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                 className="msg-expand-toggle"
                             />
                         </>
+                    ) : desktopPaused ? (
+                        <p className="msg-desktop-pause">{t(onResumeDesktop ? 'activity.desktopResumeHint' : 'activity.desktopPauseHistory')}</p>
                     ) : failedTurn?.raw ? (
                         <>
                             <p className="msg-failed-lead">{t(`failedTurn.${failedTurn.kind}.body`)}</p>
@@ -722,6 +736,12 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                     )}
                     {message.notSaved && !isError && (
                         <p className="msg-cut-off" role="alert" dir="auto">{serverMessageText(t, message.notSaved)}</p>
+                    )}
+                    {onResumeDesktop && !isStreaming && (
+                        <button type="button" className="msg-try-again" onClick={onResumeDesktop}>
+                            <Play size={12} aria-hidden="true" />
+                            {t('cards.resume')}
+                        </button>
                     )}
                     {onContinue && !isStreaming && (stopState
                         ? cleanedContent.trim() && cleanedContent.trim() !== SERVER_CANCELLED_TEXT
@@ -795,7 +815,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                                     {displayModelName(message.stats.route.model)}
                                 </span>
                             )}
-                            <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />
+                            {!desktopPaused && <AnswerStats latencyMs={latencyMs} stats={message.stats} ended={turnEnding(message.content, stopState, isError || Boolean(endedBy))} />}
                         </div>
                     )}
                     {message.role === 'assistant' && !isStreaming && message.stats?.route?.degraded && message.stats.route.notice && (
@@ -1231,8 +1251,12 @@ const MARKDOWN_COMPONENTS: Components = {
         return <h6 className="md-h5" dir="auto"><Linkified>{children}</Linkified></h6>;
     },
     // Lists
-    ul({ children }) {
-        return <ul className="md-ul" dir="auto">{children}</ul>;
+    ul({ children, node }) {
+        const items = node?.children.filter(child => child.type === 'element');
+        const labels = items && items.length >= 10 && items.every(item =>
+            item.type === 'element' && item.tagName === 'li' && item.children.length === 1
+            && item.children[0].type === 'text' && item.children[0].value.length <= 32);
+        return <ul className={labels ? 'md-ul md-labels' : 'md-ul'} dir="auto">{children}</ul>;
     },
     ol({ children, start }) {
         return <ol className="md-ol" start={start} dir="auto">{children}</ol>;

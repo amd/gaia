@@ -59,7 +59,7 @@ from gaia.installer import model_choice
 from gaia.installer._stdin import stdin_is_tty
 from gaia.llm.model_fit import MachineCapacity, format_gb, with_app_headroom
 from gaia.logger import get_logger
-from gaia.ui.build import WebuiBuildStatus
+from gaia.ui.build import WebuiBuildStatus, has_webui_sources
 from gaia.utils.download_tally import DownloadTally
 
 log = get_logger(__name__)
@@ -2111,6 +2111,11 @@ class InitCommand:
 
         extras_str = ",".join(pip_extras)
         install_args = gaia_extra_requirements(pip_extras)
+        if not install_args:
+            self._print_success(
+                f"The [{extras_str}] extras need no packages on this platform"
+            )
+            return True
         try:
             frontend = resolve_pip_frontend()
         except PackageInstallerUnavailableError as e:
@@ -2247,8 +2252,8 @@ class InitCommand:
         # has its own, separately-owned install lifecycle.
         has_hub_agent_check = profile_config.get("agent") in HUB_INSTALL_AGENTS
 
-        _webui_src = Path(__file__).resolve().parent.parent / "apps" / "webui" / "src"
-        _is_dev_install = _webui_src.is_dir()
+        webui_dir = Path(__file__).resolve().parent.parent / "apps" / "webui"
+        _is_dev_install = has_webui_sources(webui_dir)
         _runs_webui_build = _is_dev_install and not self.skip_webui_build
 
         has_device_check = bool(profile_config.get("required_device"))

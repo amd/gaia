@@ -82,16 +82,22 @@ async function send() {
     expect(callbacks).not.toBeNull();
 }
 
+// Match the delayed history refresh to the reply being tested. The server
+// returns the persisted failure flag without the live failure classification.
+function savedFailure(id: number, content: string) {
+    mockedApi.getMessages.mockResolvedValue({
+        messages: [
+            { id: 6, session_id: SESSION.id, role: 'user', content: 'hi', created_at: '2026-07-16T00:00:00.000Z', rag_sources: null },
+            { id, session_id: SESSION.id, role: 'assistant', content, created_at: '2026-07-16T00:00:01.000Z', rag_sources: null, failed: true },
+        ],
+        total: 2,
+    } as never);
+}
+
 describe('ChatView model server down', () => {
     it('offers to start the server under the failed reply, and keeps it after the refetch', async () => {
         await send();
-        mockedApi.getMessages.mockResolvedValue({
-            messages: [
-                { id: 6, session_id: SESSION.id, role: 'user', content: 'hi', created_at: '2026-07-16T00:00:00.000Z', rag_sources: null },
-                { id: 7, session_id: SESSION.id, role: 'assistant', content: REPLY, created_at: '2026-07-16T00:00:01.000Z', rag_sources: null, failed: true },
-            ],
-            total: 2,
-        } as never);
+        savedFailure(7, REPLY);
         await act(async () => {
             callbacks!.onDone({
                 type: 'done', content: REPLY, message_id: 7, failed: true, failure: 'model_server_down',
@@ -108,10 +114,12 @@ describe('ChatView model server down', () => {
 
     it('offers nothing for another failure', async () => {
         await send();
+        savedFailure(8, 'Rate limited.');
         await act(async () => {
             callbacks!.onDone({ type: 'done', content: 'Rate limited.', message_id: 8, failed: true } as StreamEvent);
         });
-        await waitFor(() => expect(useChatStore.getState().isStreaming).toBe(false));
+        await waitFor(() => expect(useChatStore.getState().messages.map((m) => m.id)).toEqual([6, 8]));
+        expect(useChatStore.getState().isStreaming).toBe(false);
         expect(await screen.findAllByText('Something went wrong')).toHaveLength(1);
         expect(document.querySelector('.server-down-notice')).toBeNull();
     });

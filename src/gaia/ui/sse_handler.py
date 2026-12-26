@@ -827,6 +827,8 @@ class SSEOutputHandler(OutputHandler):
         self._confirm_args = None
         self._confirm_once_only = False
         self._tool_start_time: Optional[float] = None
+        self._desktop_prompt_at: Optional[float] = None
+        self.desktop_wait_ms = 0.0
         self._last_tool_sensitive: bool = False
         # The turn's place on the model (``turn_queue.TurnSlot``); given up
         # while a prompt or question waits on the user. None outside a chat run.
@@ -1127,6 +1129,8 @@ class SSEOutputHandler(OutputHandler):
         """Note a tool starting in the turn's ledger and start its timer."""
         self._tool_count += 1
         self._last_tool_name = tool_name
+        self._desktop_prompt_at = None
+        self.desktop_wait_ms = 0.0
         self._tool_start_time = time.monotonic()
         self.turn_ledger.tool_started(tool_name)
 
@@ -3218,6 +3222,15 @@ class SSEOutputHandler(OutputHandler):
         *warned* says it carries a risk note, so no saved grant answers it.
         """
         with self._confirm_lock:
+            # A later event can retire a stale prompt without an answer.
+            self._desktop_prompt_at = (
+                time.monotonic()
+                if confirm_id
+                and tool == "pc_app"
+                and self._tool_start_time is not None
+                and self._last_tool_name == "pc_app"
+                else None
+            )
             self._relay_confirm_id = confirm_id
             self._relay_always_scope = always_scope if confirm_id else None
             self._relay_path_access = tuple(path_access or ()) if confirm_id else ()
@@ -3348,6 +3361,11 @@ class SSEOutputHandler(OutputHandler):
                 or (always and changes and self._relay_changes_scope is None)
             ):
                 return False
+            if self._desktop_prompt_at is not None:
+                self.desktop_wait_ms += (
+                    time.monotonic() - self._desktop_prompt_at
+                ) * 1000
+                self._desktop_prompt_at = None
             self._relay_confirm_id = None
             self._relay_always_scope = None
             self._relay_path_access = ()

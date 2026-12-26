@@ -89,6 +89,25 @@ describe('ChatView with picked elements', () => {
         await waitFor(() => expect(document.querySelector('.element-chips.is-sent [data-ref="p1"]')).toBeTruthy());
     });
 
+    it('resumes desktop control without sending or removing the pending draft and pick', async () => {
+        render(<ChatView sessionId={SESSION.id} />);
+        await pickSaveButton();
+        fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'my draft' } });
+        act(() => useChatStore.setState({ messages: [{
+            id: 4, role: 'assistant', created_at: '', session_id: SESSION.id, rag_sources: null,
+            content: "Paused for your input. Say or type resume when you're ready.",
+            agentSteps: [{ id: 1, type: 'tool', tool: 'pc_app', label: 'Click', timestamp: 0, success: false, active: false,
+                result: 'The user resumed control.' }],
+        }] }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+        await waitFor(() => expect(mockedApi.sendMessageStream).toHaveBeenCalledTimes(1));
+        const [, command, extras] = mockedApi.sendMessageStream.mock.calls[0];
+        expect(command).toBe('Resume');
+        expect((extras as api.SendExtras).pageElements).toBeUndefined();
+        expect(screen.getByLabelText('Message')).toHaveValue('my draft');
+        expect(usePickedElementsStore.getState().chips).toHaveLength(1);
+    });
+
     it('a message without picks sends no page_elements', async () => {
         render(<ChatView sessionId={SESSION.id} />);
         fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'hello' } });

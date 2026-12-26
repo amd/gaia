@@ -547,3 +547,35 @@ def test_confirm_tool_clears_buffered_permission_request_from_run_replay(client)
     finally:
         helpers._active_sse_handlers.pop(sid, None)
         run_manager._runs.pop(sid, None)
+
+
+@pytest.mark.parametrize("decision", [True, False])
+def test_desktop_permission_wait_is_separate_from_tool_latency(monkeypatch, decision):
+    import time
+
+    handler = _relaying_handler(_RecordingProxy())
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    def dispatch(kind, **kwargs):
+        relay._dispatch_one(
+            handler, {"type": kind, "tool": "pc_app", **kwargs}, GAIA_PROFILE, True
+        )
+
+    dispatch("tool_call", args={"operation": "find", "query": "running"})
+    now[0] += 0.125
+    relay._dispatch_one(handler, dict(_CONFIRM, action="pc_app"), GAIA_PROFILE, True)
+    now[0] += 4
+    assert not handler.resolve_relay_confirmation(decision, "stale")
+    now[0] += 1
+    assert handler.resolve_relay_confirmation(decision, "c-1")
+    now[0] += 0.25
+    dispatch("tool_result", data={"results": []} if decision else {"error": "Denied"})
+    dispatch("tool_call", args={"operation": "find", "query": "Clock"})
+    now[0] += 0.0625
+    dispatch("tool_result", data={"results": []})
+    first, second = [e for e in _drain(handler) if e["type"] == "tool_result"]
+    assert first["permission_wait_ms"] == 5000
+    assert first["latency_ms"] == 375
+    assert "permission_wait_ms" not in second
+    assert second["latency_ms"] == 62.5

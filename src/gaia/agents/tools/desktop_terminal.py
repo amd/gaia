@@ -54,6 +54,10 @@ _REFUSALS = {
         "GAIA desktop was restarted. Run it again with run_shell_command if it is "
         "still needed."
     ),
+    "person_only": (
+        "Not typed: this command is about turning computer use on, and only the "
+        "user does that. Tell them to use Settings > Safety and privacy > Computer use."
+    ),
     "secret_prompt": (
         "Not typed: the command is asking for a secret. GAIA does not type "
         "passwords, codes or keys. Tell the user the command is waiting for them "

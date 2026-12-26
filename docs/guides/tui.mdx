@@ -454,6 +454,22 @@ only then says it is ready, naming the chat model and its size:
   on this machine). Press enter to start GAIA.
 ```
 
+The first time you pick a chat model at the gate (press **p**), GAIA shows one
+optional step before chat opens: [computer use](/guides/computer-use), which
+lets GAIA change this PC's settings for you. It is off. Press `c` to see the
+levels, pick one and type `confirm` to turn it on, or press `Enter` or `Esc` to
+leave it off and start chatting. GAIA shows this step once; after that,
+`/computer-use` in chat and the last screen of `/setup` offer the same choice.
+
+<Accordion title="When the step is not shown">
+  It is skipped where computer use could not be turned on anyway: on the
+  smallest chat models, on Linux and macOS, with the Full-featured agent, when
+  `GAIA_COMPUTER_USE=off` locks it, and when it is already on. Started with the
+  control API (`--control` or `--dev`), GAIA does not stop at the step: chat
+  opens and says computer use can't be turned on there, because only a person
+  at the keyboard can do that.
+</Accordion>
+
 #### When something is actually broken
 
 A real failure is marked `[!]` and says what to do. For example, a model that
@@ -806,7 +822,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 |---|---|
 | `/help` | Show the shortcut overlay (scrolls with `↑`/`↓`/`PgUp`/`PgDn` if it doesn't fit) |
 | `/clear` | Clear the conversation, and forget every "always" you answered in it |
-| `/setup` | Re-run first-time setup for the flagship agent: choose the models, download them, then test them |
+| `/setup` | Re-run first-time setup for the flagship agent: choose the models, download them, then test them. Its last screen offers [computer use](/guides/computer-use) as an optional step |
 | `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |
 | `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |
 | `/memory` | See what the agent has stored about you — read-only, `Esc` to dismiss |
@@ -843,6 +859,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/copy` | Pick any message with `↑` / `↓` and copy it with `Enter` (`Esc` cancels) |
 | `/copy all` | Copy the whole conversation as markdown |
 | `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` first when it isn't on this PC — see [Which agent program answers](#which-agent-program-answers) |
+| `/computer-use` | Show whether GAIA may change this PC: off, system settings, or apps too. `/computer-use system` or `apps` says what the level allows and `/computer-use confirm` then turns it on; `/computer-use off` turns it off; `/computer-use help` says how it works. Only a person can turn it on: it is refused while the control API is on (`--control` or `--dev`). Windows only, with the Fast and light agent, and not on the smallest chat models. See [Computer use](/guides/computer-use) |
 | `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings › Abilities › Features — see [Features](/guides/features) |
 | `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings › Safety and privacy › Privacy and `gaia config set chat_retention_days` |
 | `/agents` | List agents installed on this machine and switch to one, without quitting |
@@ -1215,6 +1232,10 @@ prompt for the files of one step, listing each one; **a** then covers new files
 directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run
 this command?`, `Write this file?`, `Install this skill?`); any other tool reads
 `Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.
+A connector (an MCP server) that stops mid-call to ask you something gets its own
+prompt, `Answer yes to this connector's question?`, with the server's words
+indented under a line saying they are not GAIA's. It has no `a`, and
+`--full-access` doesn't answer it: only your **y** sends a yes.
 
 **y** runs it once, **a** then **Enter** runs it and stops asking about that
 kind of call for the session, **n** or **esc** denies. Typing a message while the

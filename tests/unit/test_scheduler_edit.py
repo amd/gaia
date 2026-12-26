@@ -44,6 +44,43 @@ def _create(client, name="report", interval="every 6h", prompt="Summarize"):
     return resp.json()
 
 
+def test_schedule_desktop_permission_is_explicit_and_revocable(setup):
+    client, _, db = setup
+    body = {"name": "fares", "interval": "every day", "prompt": "Check prices"}
+    assert (
+        client.post("/api/schedules", json={**body, "allow_desktop": "yes"}).status_code
+        == 422
+    )
+    saved = client.post("/api/schedules", json={**body, "allow_desktop": True})
+    assert saved.json()["allow_desktop"] is True
+    body.pop("name")
+    edited = client.patch("/api/schedules/fares", json=body)
+    assert edited.json()["allow_desktop"] is False
+
+
+@pytest.mark.asyncio
+async def test_restored_schedule_only_passes_desktop_grant_to_its_own_runs():
+    calls = []
+
+    async def run(prompt, **kwargs):
+        calls.append((prompt, kwargs))
+        return "done"
+
+    db = ChatDatabase(":memory:")
+    first = Scheduler(db, executor=run)
+    await first.create_task("fares", "every day", "Check", allow_desktop=True)
+    await first.create_task("other", "every day", "Read")
+    restored = Scheduler(db, executor=run)
+    await restored.start()
+    try:
+        for name in ("fares", "other"):
+            await restored._execute_task(restored._tasks[name], reschedule=False)
+        assert calls == [("Check", {"allow_desktop": True}), ("Read", {})]
+    finally:
+        await restored.shutdown()
+        db.close()
+
+
 def test_edit_changes_schedule_and_prompt_and_keeps_identity(setup):
     client, _, db = setup
     before = _create(client)

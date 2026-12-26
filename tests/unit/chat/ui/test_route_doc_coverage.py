@@ -16,9 +16,9 @@ import re
 from pathlib import Path
 
 import pytest
-from fastapi.routing import APIRoute
 
 from gaia.ui.server import create_app
+from tests.unit.chat.ui.test_ui_request_guard import _all_api_routes, _drop_convertors
 
 pytestmark = pytest.mark.allow_network  # see test_ui_request_guard.py docstring
 
@@ -49,43 +49,10 @@ def app():
 
 
 def _all_real_paths(app) -> set[str]:
-    """Every path this app actually serves, sans path-converter syntax.
-
-    Mirrors ``_all_api_routes`` in ``test_ui_request_guard.py`` — newer
-    FastAPI defers each ``include_router`` behind a lazy wrapper that only
-    materializes its children through ``effective_candidates()``.
-    """
-    found: set[str] = set()
-
-    def visit(routes):
-        for route in routes:
-            materialised = False
-            for name in ("effective_candidates", "effective_low_priority_routes"):
-                method = getattr(route, name, None)
-                if callable(method):
-                    visit(method())
-                    materialised = True
-            if materialised:
-                continue
-            # FastAPI 0.168.5 lists a bare wrapper until the route is first served.
-            if not hasattr(route, "methods"):
-                route = getattr(route, "original_route", route)
-            path = getattr(route, "path", None)
-            methods = getattr(route, "methods", None)
-            if isinstance(route, APIRoute) or hasattr(route, "original_route"):
-                if path and methods:
-                    normalised = re.sub(r"\{([^}:]+):[^}]+\}", r"{\1}", path)
-                    # A router registering both "" and "/" (e.g. connectors)
-                    # is one route with two spellings, not two routes to
-                    # document separately.
-                    if normalised.endswith("/") and normalised != "/":
-                        normalised = normalised.rstrip("/")
-                    found.add(normalised)
-            elif hasattr(route, "routes"):
-                visit(route.routes)
-
-    visit(app.routes)
-    return found
+    """Every API path, without converters or a duplicate trailing slash."""
+    return {
+        _drop_convertors(path).rstrip("/") or "/" for path, _ in _all_api_routes(app)
+    }
 
 
 def _documented_paths() -> set[str]:

@@ -50,8 +50,8 @@ var worksOnGaiacpp = map[string]bool{
 	"/help": true, "/clear": true, "/memory": true, "/full-access": true, "/setup": true,
 	"/connectors": true, "/models": true, "/gpu": true, "/slack": true, "/discord": true,
 	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
-	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
-	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true, "/image": true,
+	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/dictate": true, "/agent": true,
+	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/computer-use": true, "/retention": true, "/image": true,
 	"/context": true, "/skills": false,
 	"/sessions": false, "/sessions all": false,
 	// gaiacpp has no sandbox: workspace mode is the Python agent's (nativeLacks).

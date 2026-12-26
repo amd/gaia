@@ -379,10 +379,21 @@
     flex-shrink: 0;
     color: var(--text-muted);
 }
+.flow-tool.desktop-paused .flow-tool-left {
+    color: var(--text-secondary);
+}
+
+.flow-tool.desktop-paused .flow-tool-icon {
+    color: var(--text-secondary);
+}
+
 .flow-tool-icon.is-error {
     color: color-mix(in srgb, var(--danger) 70%, var(--text-muted));
 }
-/* A folded line's mark when its steps went as they should. */
+/* Keep settled status marks aligned with the action label. */
+.flow-steps-partial,
+.flow-steps-paused,
+.flow-steps-pending,
 .flow-steps-done {
     flex-shrink: 0;
     color: var(--text-muted);
@@ -581,6 +592,15 @@
 }
 
 /* One step opened: what went in and what came out, each in its own block. */
+.flow-desktop-timing {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 6px;
+}
+
 .flow-tool-detail {
     padding-block: 0 12px;
     padding-inline: 32px 12px;
@@ -1320,4 +1340,50 @@ button.flow-stage-head:focus-visible .flow-stage-text {
     font-family: var(--font-mono);
     font-size: 12px;
     word-break: break-all;
+}
+
+/* Keep one steady line while repeated desktop reads stream in. */
+.desktop-progress {
+    position: relative;
+    min-height: 34px;
+    gap: 9px;
+    overflow: hidden;
+    color: var(--text-primary);
+}
+.desktop-progress > svg:first-child { color: var(--accent-cyan); flex-shrink: 0; }
+.desktop-progress.attention > svg:first-child { color: var(--accent-yellow); }
+.desktop-progress [role="status"] > span {
+    display: block;
+    animation: desktop-status-in var(--duration) var(--ease) both;
+}
+.desktop-read-time {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+.desktop-progress.is-live::after {
+    content: "";
+    position: absolute;
+    inset-block-end: 2px;
+    inset-inline-start: 0;
+    width: 55%;
+    height: 2px;
+    background: var(--accent-cyan);
+    border-radius: var(--radius-full);
+    opacity: .5;
+    animation: desktop-sweep var(--duration-shimmer) var(--ease-in-out) infinite;
+}
+@keyframes desktop-status-in {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+@keyframes desktop-sweep {
+    from { transform: translateX(-100%); opacity: 0; }
+    45% { opacity: .55; }
+    to { transform: translateX(190%); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .desktop-progress [role="status"] > span,
+    .desktop-progress.is-live::after { animation: none; }
 }

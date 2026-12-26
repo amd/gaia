@@ -4,12 +4,13 @@
 Freeze the GAIA core (``gaia.cli:main``) into the one-dir ``gaia`` executable
 the desktop app ships, so a user's PC never installs a Python package.
 
-It holds what ``pip install amd-gaia[ui,mcp,talk,notify,slack]`` installs: the
-CLI, the Agent UI backend (FastAPI, RAG indexing, connectors), the daemon,
-``gaia init``, the ``gaia mcp`` servers, ``gaia talk``'s audio I/O, the
-scheduler's Windows notifications and the ``gaia slack`` adapter. It leaves out
-the flagship agent, which runs as its own hub binary, so ``gaia eval agent``,
-which runs that agent in-process, works only from source.
+It holds what ``pip install amd-gaia[ui,mcp,talk,notify,slack,computer]``
+installs: the CLI, the Agent UI backend (FastAPI, RAG indexing, connectors), the
+daemon, ``gaia init``, the ``gaia mcp`` servers, ``gaia talk``'s audio I/O, the
+scheduler's Windows notifications, the ``gaia slack`` adapter and computer use's
+Windows providers. It leaves out the flagship agent, which runs as its own hub
+binary, so ``gaia eval agent``, which runs that agent in-process, works only
+from source.
 
 Usage (from a venv with those extras and pyinstaller installed, after
 ``npm ci && npm run build`` in ``src/gaia/apps/webui``)::
@@ -72,6 +73,10 @@ PACKAGE_DATA = [
     (SRC / "gaia" / "mcp" / "mcp.json", "gaia/mcp"),
     (SRC / "gaia" / "mcp" / "n8n.json", "gaia/mcp"),
     (WEBUI_DIST, "gaia/apps/webui/dist"),
+    (
+        WEBUI_DIST.parent / "src" / "assets" / "gaia-eyes.png",
+        "gaia/apps/webui/src/assets",
+    ),
 ]
 
 #: Never in the frozen core: the hub agents, which run as their own binaries
@@ -80,7 +85,7 @@ NOT_SHIPPED = ["gaiapy"]
 
 #: The amd-gaia extras the freeze environment installs. A frozen app has no pip,
 #: so a command whose extra is missing here can never run for an installer user.
-FREEZE_EXTRAS = ("ui", "mcp", "talk", "notify", "slack")
+FREEZE_EXTRAS = ("ui", "mcp", "talk", "notify", "slack", "computer")
 
 # reportlab: the pdf skills' scripts need it, and no gaia module imports it.
 COLLECT_SUBMODULES = ["uvicorn", "keyring", "pydantic", "reportlab"]
@@ -93,6 +98,26 @@ HIDDEN_IMPORTS = [tiktoken_bundle.PLUGIN_MODULE]
 if sys.platform == "win32":
     # plyer picks its platform module by name at runtime.
     HIDDEN_IMPORTS.append("plyer.platforms.win.notification")
+
+#: Computer use on Windows (the ``[computer]`` extra), imported inside functions.
+#: winrt is a namespace package of native extensions, so it is collected whole.
+WINDOWS_COMPUTER_COLLECT_SUBMODULES = ["comtypes", "pycaw"]
+WINDOWS_COMPUTER_COLLECT_ALL = ["winrt"]
+WINDOWS_COMPUTER_REQUIRED = [
+    "comtypes",
+    "pycaw",
+    "winrt.windows.media.control",
+    "winrt.windows.media.ocr",
+    "winrt.windows.graphics.imaging",
+]
+#: Type libraries the providers load with ``comtypes.client.GetModule``, and the
+#: wrapper module each generates. A frozen app cannot write ``comtypes.gen``, so
+#: the build generates them first and bundles them; a test fails when a provider
+#: loads one that is not listed here.
+COMTYPES_TYPELIBS = {
+    "UIAutomationCore.dll": "comtypes.gen.UIAutomationClient",
+    "oleacc.dll": "comtypes.gen.Accessibility",
+}
 
 #: Imported only inside functions, so a missing one would still build.
 REQUIRED_MODULES = [
@@ -143,8 +168,11 @@ def _verify_freeze_env() -> None:
     """
     missing = [
         mod
-        for mod in COLLECT_SUBMODULES + COLLECT_ALL + REQUIRED_MODULES
-        if importlib.util.find_spec(mod) is None
+        for mod in COLLECT_SUBMODULES
+        + COLLECT_ALL
+        + REQUIRED_MODULES
+        + windows_computer_required()
+        if _find_spec(mod) is None
     ]
     if missing:
         raise SystemExit(
@@ -177,6 +205,50 @@ def install_command() -> str:
         f"uv pip install --require-hashes -r {LOCK} && "
         "uv pip install --no-deps --no-build-isolation -e ."
     )
+
+
+def _find_spec(name: str):
+    """``find_spec``, None when a parent package of *name* is itself missing."""
+    try:
+        return importlib.util.find_spec(name)
+    except ModuleNotFoundError:
+        return None
+
+
+def windows_computer_collect() -> tuple[list[str], list[str]]:
+    """``(collect_submodules, collect_all)`` for computer use on this build OS."""
+    if sys.platform != "win32":
+        return [], []
+    return list(WINDOWS_COMPUTER_COLLECT_SUBMODULES), list(WINDOWS_COMPUTER_COLLECT_ALL)
+
+
+def windows_computer_required() -> list[str]:
+    """Modules computer use cannot run without on this build OS."""
+    return list(WINDOWS_COMPUTER_REQUIRED) if sys.platform == "win32" else []
+
+
+def pregenerate_comtypes_wrappers(get_module=None) -> list[str]:
+    """Generate every :data:`COMTYPES_TYPELIBS` wrapper now; return their modules.
+
+    Runs in the build environment, which can write ``comtypes.gen``; the frozen
+    app then imports the bundled wrappers instead of generating them.
+    """
+    if sys.platform != "win32":
+        return []
+    if get_module is None:
+        import comtypes.client
+
+        get_module = comtypes.client.GetModule
+    modules = []
+    for typelib, module in COMTYPES_TYPELIBS.items():
+        generated = get_module(typelib)
+        if generated.__name__ != module:
+            raise SystemExit(
+                f"freeze: comtypes generated {generated.__name__} for {typelib}, "
+                f"not {module}. Update COMTYPES_TYPELIBS in {Path(__file__).name}."
+            )
+        modules.append(module)
+    return modules
 
 
 def filtered_submodules(collect=None) -> list[str]:
@@ -245,11 +317,19 @@ def build(clean: bool = True) -> Path:
         "--paths",
         str(SRC),
     ]
-    for mod in COLLECT_SUBMODULES:
+    # Before collecting comtypes, so the generated wrappers are in it.
+    comtypes_wrappers = pregenerate_comtypes_wrappers()
+    computer_submodules, computer_all = windows_computer_collect()
+    for mod in COLLECT_SUBMODULES + computer_submodules:
         args += ["--collect-submodules", mod]
-    for mod in COLLECT_ALL:
+    for mod in COLLECT_ALL + computer_all:
         args += ["--collect-all", mod]
-    hidden = HIDDEN_IMPORTS + filtered_submodules() + gaia_hidden_imports()
+    hidden = (
+        HIDDEN_IMPORTS
+        + comtypes_wrappers
+        + filtered_submodules()
+        + gaia_hidden_imports()
+    )
     for mod in sorted(set(hidden)):
         args += ["--hidden-import", mod]
     for distribution in COPY_METADATA:

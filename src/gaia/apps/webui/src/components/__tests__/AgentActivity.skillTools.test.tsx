@@ -59,3 +59,22 @@ describe('skill card tools', () => {
         expect(stepsSummary([tool(1, 'weather/compare_cities')])).toBe('Used compare cities');
     });
 });
+
+describe('desktop app activity', () => {
+    const step = { ...tool(1, 'pc_app'), detail: '{"operation":"controls","app":"app:time"}' };
+
+    it('describes actions and keeps private arguments out of the timeline', () => {
+        expect(toolRowText({ ...step, active: true, narration: 'Running pc app' })).toBe('Reading Clock');
+        expect(stepsSummary([step, { ...step, id: 2, detail: 'operation: select, control: Timer [123abc]' }]))
+            .toBe('Checked Clock, selected item');
+        expect(toolRowText({ ...step, detail: '{"operation":"type","value":"personal"}' })).toBe('Entered text');
+        expect(toolRowText({ ...step, detail: '{' })).toBe('Used desktop apps');
+    });
+
+    it('distinguishes a user interruption from an actual failure', () => {
+        const paused = { ...step, success: false, result: 'error: The user is active. Pause until they ask to resume.' };
+        expect(toolRowText(paused)).toBe('Desktop control paused for your input');
+        expect(stepsSummary([paused])).toBe('Desktop control paused for your input');
+        expect(toolRowText({ ...paused, result: 'error: Unknown control' })).toContain('failed');
+    });
+});

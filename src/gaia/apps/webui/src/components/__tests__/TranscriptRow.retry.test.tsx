@@ -3,7 +3,7 @@
 
 /** Try again follows whether the failure can be retried (#7981, residual half). */
 
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TranscriptRow } from '../TranscriptRow';
 import { useChatStore } from '../../stores/chatStore';
@@ -26,7 +26,7 @@ const base: Message = {
     created_at: '2026-07-16T00:00:00.000Z', rag_sources: null, failed: true,
 };
 
-function renderRow(message: Message) {
+function renderRow(message: Message, overrides: Partial<React.ComponentProps<typeof TranscriptRow>> = {}) {
     return render(
         <TranscriptRow
             message={message}
@@ -51,6 +51,7 @@ function renderRow(message: Message) {
             onContinue={vi.fn()}
             onKeepAnswer={vi.fn()}
             onCloseComparison={vi.fn()}
+            {...overrides}
         />,
     );
 }
@@ -64,6 +65,45 @@ beforeEach(() => {
 });
 
 afterEach(() => useChatStore.setState({ settingsSection: null, settingsProvider: null, settingsJump: null }));
+
+describe('Desktop takeover', () => {
+    const interruption = {
+        id: 2, timestamp: 1, type: 'tool' as const, tool: 'pc_app', label: 'Click',
+        success: false, active: false, result: 'error: User input interrupted the action.',
+    };
+    const paused = {
+        ...base, failed: false, content: "Paused for your input. Say or type resume when you're ready.",
+        agentSteps: [interruption],
+    };
+
+    it('resumes without retrying or offering another model', () => {
+        const resume = vi.fn();
+        const retry = vi.fn();
+        renderRow(paused, { onResumeDesktop: resume, onTryAgain: retry, latencyMs: 3200 });
+        fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(retry).not.toHaveBeenCalled();
+        expect(screen.queryByText(/Answered in/)).toBeNull();
+        expect(screen.queryByRole('button', { name: /Try again|Retry with/ })).toBeNull();
+    });
+
+    it.each([{ busy: true }, { readOnly: true }, { isLast: false }, { comparing: true }, { unsent: true }])(
+        'does not resume unavailable turns %j', (overrides) => {
+            renderRow(paused, { onResumeDesktop: vi.fn(), ...overrides });
+            expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+        },
+    );
+
+    it.each([
+        { agentSteps: [] }, { content: 'Quoted pause' },
+        { agentSteps: [interruption, { ...interruption, success: true }] },
+        { agentSteps: [{ ...interruption, tool: 'read_file' }] },
+        { agentSteps: [{ ...interruption, active: true }] },
+    ])('ignores quoted text, unverified and superseded interruptions %j', (change) => {
+        renderRow({ ...paused, ...change }, { onResumeDesktop: vi.fn() });
+        expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
+    });
+});
 
 describe('TranscriptRow Try again', () => {
     it('is hidden on a model-not-found failure the server marked not retryable', () => {

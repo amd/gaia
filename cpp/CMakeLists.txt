@@ -576,6 +576,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/computer_use.cpp
         agents/gaiacpp/daemon_watch.cpp
         agents/gaiacpp/gaia_setup.cpp
         agents/gaiacpp/result_schema.cpp
@@ -720,6 +721,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
         tests/test_mcp_liveness.cpp
+        tests/test_mcp_elicitation.cpp
         tests/test_agent_resilience.cpp
         tests/test_context_eviction.cpp
         tests/test_context_eviction_adversarial.cpp
@@ -767,6 +769,8 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
+        agents/gaiacpp/computer_use.cpp
+        tests/test_computer_use.cpp
         agents/gaiacpp/result_schema.cpp
         tests/test_result_schema.cpp
         tests/test_console.cpp
@@ -866,6 +870,14 @@ if(GAIA_BUILD_TESTS)
     add_dependencies(tests_mock mcp_hostile_server)
     target_compile_definitions(tests_mock PRIVATE
         MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
+
+    # Stands in for the `gaia` program that serves computer use.
+    add_executable(fake_gaia_cli tests/support/fake_gaia_cli.cpp)
+    target_link_libraries(fake_gaia_cli PRIVATE nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock fake_gaia_cli)
+    target_compile_definitions(tests_mock PRIVATE
+        FAKE_GAIA_CLI_BIN="$<TARGET_FILE:fake_gaia_cli>"
+        COMPUTER_USE_GUARD_CASES="${CMAKE_CURRENT_SOURCE_DIR}/../tests/fixtures/computer_use_level_guard_cases.json")
 
     # The repo's own MCP stdio server as a program, for the client round trip.
     add_executable(mcp_roundtrip_server tests/support/mcp_roundtrip_server.cpp)
