@@ -14,7 +14,6 @@ import (
 
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/lemonade"
-	"github.com/amd/gaia/tui/internal/ui/providers"
 )
 
 // `/model` over the daemon relay.
@@ -61,10 +60,7 @@ func (m ChatModel) relayedSwitcher() (client.TurnModelSwitcher, bool) {
 // opens the picker, which lists what Lemonade serves.
 func (m ChatModel) switchRelayedModel(sw client.TurnModelSwitcher, target string) (tea.Model, tea.Cmd) {
 	if target == "" {
-		panel := providers.New(m.lemonadeBaseURL, m.width, m.height).WithCurrent(providerOfBackend(m.modelBackend)).WithCurrentModel(m.modelID)
-		m.providerPanel = &panel
-		m.palette.open = false
-		return m, panel.Init()
+		return m.openModelPicker()
 	}
 	provider := "local"
 	if lemonade.IsCloudID(target) {
