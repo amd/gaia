@@ -62,6 +62,16 @@ describe('what the undo line says', () => {
         expect(describeUntracked([old[1]])).toBe('Used skill');
     });
 
+    it('keeps a list in reading order in a right-to-left language', () => {
+        const line = untrackedChip([work('send-email/create_draft'), work('remove_bookmark')], plainTranslator('ar'));
+        expect(line).toContain('\u2067\u2068');
+    });
+
+    it('still says what GAIA removed from its own keeping', () => {
+        expect(describeUntracked([work('drop_table'), work('remove_bookmark'), work('remove_skill')]))
+            .toBe('Deleted table, removed a bookmark, removed skill');
+    });
+
     it("names an installed skill's own tool in words", () => {
         expect(describeUntracked([work('acme/push_widget')])).toBe('Used push widget');
     });
@@ -74,7 +84,7 @@ describe('what the undo line says', () => {
 
     // cpp/tests and tests/unit check these two lists against the tools gaiacpp and the skills really have.
     it('has a plain label in every language for every tool that can reach it', () => {
-        const kinds = ['shell', 'run_python', 'execute_python_file', 'install_cli', 'late_write', ...tools.outside_undo, ...tools.skill_outside_undo];
+        const kinds = ['shell', 'run_python', 'execute_python_file', 'install_cli', 'late_write', 'remove_bookmark', ...tools.outside_undo, ...tools.skill_outside_undo];
         for (const locale of [en, de, es419, ptBR, ar]) {
             const say = plainTranslator(locale.meta.code);
             for (const kind of kinds) {

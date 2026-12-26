@@ -10173,28 +10173,28 @@ std::set<std::string> GaiaAgent::untrackedFileTools() const {
         if (!c.executed || !c.succeeded) continue;
         const auto* info = tools().findTool(c.name);
         if (info && info->mcpServer) continue;
-        if (changesOutsideUndo(c.name)) names.insert(c.name);
+        if (!changesOutsideUndo(c.name, c.args)) continue;
+        // One tool adds and removes, and the apps word each by its own name.
+        const bool removed = c.name == "bookmark" && c.args.is_object() && strArg(c.args, "action") == "remove";
+        names.insert(removed ? "remove_bookmark" : c.name);
     }
     return names;
 }
 
-bool GaiaAgent::changesOutsideUndo(const std::string& tool) {
+bool GaiaAgent::changesOutsideUndo(const std::string& tool, const json& args) {
     // These record their actual changes, or note untracked work themselves.
     static const std::set<std::string> tracked = {
         "file_write", "file_edit", "bash_execute", "download_file", "install_cli",
         "take_screenshot", "generate_image", "wait_for_condition", "run_skill_tool", "call_tool"};
-    // Kept in GAIA's own stores, or nothing is left behind to undo.
-    static const std::set<std::string> nothingToUndo = {
-        "add_watch_directory", "analyze_transcript", "append_engineering_context", "approve_engineering_code",
-        "bookmark", "capture_skill", "clear_code_index", "create_table", "delegate_task", "dismiss_skill_suggestion",
-        "drop_table", "insert_data", "install_skill", "notify_desktop", "open_engineering_app", "open_url",
-        "refine_transcript", "remember_skill_lesson", "remove_skill", "request_user_input", "reset_shell_session",
-        "review_skill_suggestion", "revoke_engineering_context", "set_loop_state", "share_engineering_context",
-        "sleep", "text_to_speech", "transcribe_media", "undo_skill_changes", "unload_skill"};
-    if (tracked.count(tool) || nothingToUndo.count(tool)) return false;
-    // A batch of browser steps can click and type.
-    if (tool != "browser_batch" && readsOnly(tool)) return false;
-    return mayChangeFiles({{tool, json::object(), "", true}});
+    // Nothing of the person's was changed. What GAIA itself keeps (skills, tables, bookmarks) does count.
+    static const std::set<std::string> changesNothing = {
+        "delegate_task", "notify_desktop", "open_engineering_app", "open_url", "request_user_input",
+        "reset_shell_session", "set_loop_state", "sleep", "text_to_speech", "unload_skill"};
+    // Reads that also add something: a batch can click and type, an index keeps the document.
+    static const std::set<std::string> readsThatAdd = {"browser_batch", "index_codebase", "index_document"};
+    if (tracked.count(tool) || changesNothing.count(tool)) return false;
+    if (readsOnly(tool, args) && !readsThatAdd.count(tool)) return false;
+    return mayChangeFiles({{tool, args, "", true}});
 }
 
 bool GaiaAgent::turnMayHaveChangedFiles() const {

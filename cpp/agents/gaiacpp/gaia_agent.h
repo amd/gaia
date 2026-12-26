@@ -524,7 +524,7 @@ public:
     /// Possible writes by tools without dedicated undo hooks.
     std::set<std::string> untrackedFileTools() const;
     /// Whether what a native tool changed stays after an undo, with nothing else noting it.
-    static bool changesOutsideUndo(const std::string& tool);
+    static bool changesOutsideUndo(const std::string& tool, const json& args);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,
