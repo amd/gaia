@@ -78,6 +78,7 @@ from gaia.agents.base.checks import (
 )
 from gaia.agents.base.console import SilentConsole
 from gaia.agents.base.history import MEMORY_CONTEXT_HEADER, frame_user_message
+from gaia.agents.base.memory_correction import states_correction
 from gaia.agents.base.memory_privacy import (  # noqa: F401  # pylint: disable=unused-import
     memory_off_reason,
     memory_writes_refused,
@@ -7060,8 +7061,8 @@ class MemoryMixin(ProceduralMemoryMixin):
             tell them you left it out. Credentials and transient observations
             are refused. Allergies and dietary restrictions are ordinary
             facts, not private. When the user corrects a stored fact, remember
-            the corrected statement: the entry it corrects is retired and
-            named in the result.
+            the corrected statement in full, naming what it is about: an entry
+            it replaces is retired and named in the result.
 
             Args:
                 fact: The statement to store, in the user's own words.
@@ -7200,8 +7201,9 @@ class MemoryMixin(ProceduralMemoryMixin):
             # The user's own correction retires the fact it corrects (#10932);
             # a save the model chose on its own never does.
             replaced: List[Dict] = []
-            if asks_to_change_memory(_turn_user_message(mixin)):
-                replaced = mixin._memory_store.retire_corrected(knowledge_id)
+            said = _turn_user_message(mixin)
+            if asks_to_change_memory(said) or states_correction(said):
+                replaced = mixin._memory_store.retire_corrected(knowledge_id, said)
                 for old in replaced:
                     mixin._vector_remove(old["id"])
 

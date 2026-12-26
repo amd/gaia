@@ -1,0 +1,757 @@
+{
+  "_note": "Pairs both agents judge the same way: tests/unit/test_memory_correction_supersedes.py and cpp/tests/test_memory_store.cpp. 'keep' means both facts stay; 'missed' marks a replacement the rule is not sure of, so it keeps both.",
+  "cases": [
+    {
+      "name": "another device",
+      "stored": "The CPU uses build-32",
+      "said": "Update: the GPU uses build-64",
+      "fact": "The GPU uses build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "another person",
+      "stored": "Sam likes coffee",
+      "said": "Actually Pat likes coffee",
+      "fact": "Pat likes coffee",
+      "expect": "keep"
+    },
+    {
+      "name": "another person, another value",
+      "stored": "Pat likes tea",
+      "said": "Correction: Sam likes coffee",
+      "fact": "Sam likes coffee",
+      "expect": "keep"
+    },
+    {
+      "name": "new time",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15",
+      "fact": "My standup is at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "new time, now kept in the fact",
+      "stored": "My standup is at 9:05",
+      "said": "My standup is now at 10:15",
+      "fact": "My standup is now at 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "new time with am",
+      "stored": "My team standup is at 9:35 am.",
+      "said": "Update: my team standup is at 10:20 am.",
+      "fact": "My team standup is at 10:20 am.",
+      "expect": "replace"
+    },
+    {
+      "name": "new model",
+      "stored": "The default model I test with is Juniper-9B.",
+      "said": "Update: the default model I test with is Yarrow-8B.",
+      "fact": "The default model I test with is Yarrow-8B.",
+      "expect": "replace"
+    },
+    {
+      "name": "new codename",
+      "stored": "My project codename is Cedar",
+      "said": "Update: my project codename is Birch",
+      "fact": "My project codename is Birch",
+      "expect": "replace"
+    },
+    {
+      "name": "new shift start",
+      "stored": "My shift starts at 9:30 pm.",
+      "said": "Update: my shift starts at 8:45 pm.",
+      "fact": "My shift starts at 8:45 pm.",
+      "expect": "replace"
+    },
+    {
+      "name": "am to pm",
+      "stored": "My shift is at 8:00 am.",
+      "said": "Update: my shift is at 8:00 pm.",
+      "fact": "My shift is at 8:00 pm.",
+      "expect": "replace"
+    },
+    {
+      "name": "free wording",
+      "stored": "I deploy to amber-east.",
+      "said": "Correction: I deploy to dune-west.",
+      "fact": "I deploy to dune-west.",
+      "expect": "replace",
+      "missed": true
+    },
+    {
+      "name": "another project",
+      "stored": "Project A uses leaf-2.",
+      "said": "Update: project B uses leaf-4.",
+      "fact": "Project B uses leaf-4.",
+      "expect": "keep"
+    },
+    {
+      "name": "another meeting",
+      "stored": "My standup is at 9:05",
+      "said": "Update: my lunch is at 9:45",
+      "fact": "My lunch is at 9:45",
+      "expect": "keep"
+    },
+    {
+      "name": "another person's meeting",
+      "stored": "My standup is at 9:05",
+      "said": "Correction: Lee's standup is at 9:45",
+      "fact": "Lee's standup is at 9:45",
+      "expect": "keep"
+    },
+    {
+      "name": "similar names",
+      "stored": "Ana's birthday is 5 May",
+      "said": "Correction: Anna's birthday is 6 May",
+      "fact": "Anna's birthday is 6 May",
+      "expect": "keep"
+    },
+    {
+      "name": "names with a shared start",
+      "stored": "Christian is 40 years old",
+      "said": "Update: Christine is 41 years old",
+      "fact": "Christine is 41 years old",
+      "expect": "keep"
+    },
+    {
+      "name": "relative of the person",
+      "stored": "Pat is 40 years old",
+      "said": "Update: Pat's brother is 38 years old",
+      "fact": "Pat's brother is 38 years old",
+      "expect": "keep"
+    },
+    {
+      "name": "new age",
+      "stored": "Pat is 40 years old",
+      "said": "Update: Pat is 41 years old",
+      "fact": "Pat is 41 years old",
+      "expect": "replace"
+    },
+    {
+      "name": "two sisters",
+      "stored": "My sister is Ana",
+      "said": "Actually my sister is a nurse",
+      "fact": "My sister is a nurse",
+      "expect": "keep"
+    },
+    {
+      "name": "user and daughter",
+      "stored": "I am allergic to peanuts",
+      "said": "Actually my daughter is allergic to peanuts too",
+      "fact": "My daughter is allergic to peanuts",
+      "expect": "keep"
+    },
+    {
+      "name": "user and someone else",
+      "stored": "I live in Porto",
+      "said": "Update: Sam lives in Braga now",
+      "fact": "Sam lives in Braga",
+      "expect": "keep"
+    },
+    {
+      "name": "pronoun could be anyone",
+      "stored": "She is 40 years old",
+      "said": "Update: she is 35 years old",
+      "fact": "She is 35 years old",
+      "expect": "keep"
+    },
+    {
+      "name": "father and mother",
+      "stored": "My father is 70",
+      "said": "Correction: my mother is 68",
+      "fact": "My mother is 68",
+      "expect": "keep"
+    },
+    {
+      "name": "new manager",
+      "stored": "My manager is Ana",
+      "said": "Correction: my manager is Bo",
+      "fact": "My manager is Bo",
+      "expect": "replace",
+      "missed": true
+    },
+    {
+      "name": "new manager, old one named",
+      "stored": "My manager is Ana",
+      "said": "Correction: my manager is Bo, not Ana",
+      "fact": "My manager is Bo",
+      "expect": "replace"
+    },
+    {
+      "name": "two pets, same trait",
+      "stored": "Rex is 5 years old",
+      "said": "Update: Luna is 6 years old",
+      "fact": "Luna is 6 years old",
+      "expect": "keep"
+    },
+    {
+      "name": "two pets, same value",
+      "stored": "Rex is afraid of thunder",
+      "said": "Actually Luna is afraid of thunder",
+      "fact": "Luna is afraid of thunder",
+      "expect": "keep"
+    },
+    {
+      "name": "my other dog",
+      "stored": "My dog weighs 20 kg",
+      "said": "Actually my other dog weighs 30 kg",
+      "fact": "My other dog weighs 30 kg",
+      "expect": "keep"
+    },
+    {
+      "name": "a second cat",
+      "stored": "I have a cat named Tom",
+      "said": "Actually I have a cat named Luna",
+      "fact": "I have a cat named Luna",
+      "expect": "keep"
+    },
+    {
+      "name": "pet's weight",
+      "stored": "My dog weighs 20 kg",
+      "said": "Update: my dog weighs 22 kg",
+      "fact": "My dog weighs 22 kg",
+      "expect": "replace"
+    },
+    {
+      "name": "number of pets",
+      "stored": "I have two cats",
+      "said": "Update: I have three cats now",
+      "fact": "I have three cats",
+      "expect": "replace"
+    },
+    {
+      "name": "cats and dogs",
+      "stored": "I have two cats",
+      "said": "Update: I have three dogs",
+      "fact": "I have three dogs",
+      "expect": "keep"
+    },
+    {
+      "name": "one cat, all cats",
+      "stored": "My cat is 5 years old",
+      "said": "Update: my cats are 6 years old",
+      "fact": "My cats are 6 years old",
+      "expect": "keep"
+    },
+    {
+      "name": "same device",
+      "stored": "The GPU uses build-32",
+      "said": "Update: the GPU uses build-64",
+      "fact": "The GPU uses build-64",
+      "expect": "replace"
+    },
+    {
+      "name": "numbered things",
+      "stored": "Server 1 uses port 8080",
+      "said": "Update: server 2 uses port 9090",
+      "fact": "Server 2 uses port 9090",
+      "expect": "keep"
+    },
+    {
+      "name": "numbered things, one word changed",
+      "stored": "Room 5 seats 10",
+      "said": "Correction: room 6 seats 10",
+      "fact": "Room 6 seats 10",
+      "expect": "keep"
+    },
+    {
+      "name": "same server",
+      "stored": "Server 1 uses port 8080",
+      "said": "Update: server 1 uses port 9090",
+      "fact": "Server 1 uses port 9090",
+      "expect": "replace"
+    },
+    {
+      "name": "another unit",
+      "stored": "My laptop uses 65 W",
+      "said": "Update: my laptop uses 2 monitors",
+      "fact": "My laptop uses 2 monitors",
+      "expect": "keep"
+    },
+    {
+      "name": "another kind of part",
+      "stored": "My headset uses wifi-6",
+      "said": "Update: my headset uses bluetooth-5",
+      "fact": "My headset uses bluetooth-5",
+      "expect": "keep"
+    },
+    {
+      "name": "new address",
+      "stored": "The printer is at 10.0.0.7",
+      "said": "Correction: the printer is at 10.0.0.9",
+      "fact": "The printer is at 10.0.0.9",
+      "expect": "replace"
+    },
+    {
+      "name": "new budget",
+      "stored": "The budget is 500 euros",
+      "said": "Update: the budget is 650 euros",
+      "fact": "The budget is 650 euros",
+      "expect": "replace"
+    },
+    {
+      "name": "another budget",
+      "stored": "The travel budget is 500 euros",
+      "said": "Update: the training budget is 650 euros",
+      "fact": "The training budget is 650 euros",
+      "expect": "keep"
+    },
+    {
+      "name": "dose",
+      "stored": "Takes sertraline 20mg",
+      "said": "Correction: I now take sertraline 40mg",
+      "fact": "Takes sertraline 40mg",
+      "expect": "replace"
+    },
+    {
+      "name": "another medicine",
+      "stored": "Takes sertraline 20mg",
+      "said": "Update: I take aspirin 40mg",
+      "fact": "Takes aspirin 40mg",
+      "expect": "keep"
+    },
+    {
+      "name": "the car and my car",
+      "stored": "The car is 5 years old",
+      "said": "Update: my car is 8 years old",
+      "fact": "My car is 8 years old",
+      "expect": "keep"
+    },
+    {
+      "name": "age and length",
+      "stored": "My flight is BA117",
+      "said": "Update: my flight is 45 minutes",
+      "fact": "My flight is 45 minutes",
+      "expect": "keep"
+    },
+    {
+      "name": "moved home",
+      "stored": "I live in Porto",
+      "said": "I live in Braga now",
+      "fact": "I live in Braga",
+      "expect": "replace"
+    },
+    {
+      "name": "city and its country",
+      "stored": "Sam lives in Porto",
+      "said": "Actually Sam lives in Portugal",
+      "fact": "Sam lives in Portugal",
+      "expect": "keep"
+    },
+    {
+      "name": "where and how",
+      "stored": "Sam lives in Porto",
+      "said": "Actually Sam lives in a flat",
+      "fact": "Sam lives in a flat",
+      "expect": "keep"
+    },
+    {
+      "name": "moved team, not home",
+      "stored": "Sam lives in Porto",
+      "said": "Update: Sam moved to Marketing",
+      "fact": "Sam moved to Marketing",
+      "expect": "keep"
+    },
+    {
+      "name": "moved home, other verb",
+      "stored": "I live in Denver",
+      "said": "Actually I moved to Austin",
+      "fact": "I moved to Austin",
+      "expect": "replace",
+      "missed": true
+    },
+    {
+      "name": "new employer",
+      "stored": "I work at Contoso",
+      "said": "I now work at Fabrikam",
+      "fact": "I work at Fabrikam",
+      "expect": "replace"
+    },
+    {
+      "name": "employer and hours",
+      "stored": "I work at Contoso",
+      "said": "I now work at night",
+      "fact": "I work at night",
+      "expect": "keep"
+    },
+    {
+      "name": "new room",
+      "stored": "The meeting is in room 5",
+      "said": "Correction: the meeting is in room 6",
+      "fact": "The meeting is in room 6",
+      "expect": "replace"
+    },
+    {
+      "name": "place and time",
+      "stored": "The meeting is in room 5",
+      "said": "Update: the meeting is at 10:15",
+      "fact": "The meeting is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "another office",
+      "stored": "The Berlin office opens at 8:00",
+      "said": "Update: the Munich office opens at 9:00",
+      "fact": "The Munich office opens at 9:00",
+      "expect": "keep"
+    },
+    {
+      "name": "new date and time",
+      "stored": "Next dentist appointment is 14 January at 3pm",
+      "said": "Correction: my dentist appointment moved to 21 January at 10am",
+      "fact": "Dentist appointment moved to 21 January at 10am",
+      "expect": "replace"
+    },
+    {
+      "name": "date would be lost",
+      "stored": "The dentist is on 14 January at 3pm",
+      "said": "Update: the dentist is at 4pm",
+      "fact": "The dentist is at 4pm",
+      "expect": "keep"
+    },
+    {
+      "name": "weekday of the same date",
+      "stored": "The party is on 14 January",
+      "said": "Update: the party is on Saturday",
+      "fact": "The party is on Saturday",
+      "expect": "keep"
+    },
+    {
+      "name": "new weekday",
+      "stored": "The review is on Tuesday",
+      "said": "Correction: the review is on Thursday",
+      "fact": "The review is on Thursday",
+      "expect": "replace"
+    },
+    {
+      "name": "two weekly slots",
+      "stored": "Yoga is on Monday at 9:00",
+      "said": "Actually yoga is on Saturday at 10:00",
+      "fact": "Yoga is on Saturday at 10:00",
+      "expect": "keep"
+    },
+    {
+      "name": "same day, new hour",
+      "stored": "Yoga is on Monday at 9:00",
+      "said": "Actually yoga is on Monday at 10:00",
+      "fact": "Yoga is on Monday at 10:00",
+      "expect": "replace"
+    },
+    {
+      "name": "only on Fridays",
+      "stored": "My standup is at 9:05",
+      "said": "Actually on Fridays my standup is at 10:15",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "only this week",
+      "stored": "My standup is at 9:05",
+      "said": "Update: my standup is at 10:15 this week",
+      "fact": "My standup is at 10:15",
+      "expect": "keep"
+    },
+    {
+      "name": "start and end",
+      "stored": "My shift starts at 9:00",
+      "said": "Correction: my shift ends at 17:00",
+      "fact": "My shift ends at 17:00",
+      "expect": "keep"
+    },
+    {
+      "name": "an additional one",
+      "stored": "I take 2 pills",
+      "said": "Actually I also take 3 pills",
+      "fact": "I take 3 pills",
+      "expect": "keep"
+    },
+    {
+      "name": "last and next visit",
+      "stored": "My last checkup was on 3 March",
+      "said": "Update: my next checkup is on 9 April",
+      "fact": "My next checkup is on 9 April",
+      "expect": "keep"
+    },
+    {
+      "name": "no longer true",
+      "stored": "I drink coffee",
+      "said": "I no longer drink coffee",
+      "fact": "I no longer drink coffee",
+      "expect": "replace"
+    },
+    {
+      "name": "allergy gone",
+      "stored": "Allergic to peanuts",
+      "said": "Correction: I'm not allergic to peanuts anymore",
+      "fact": "Not allergic to peanuts anymore",
+      "expect": "replace"
+    },
+    {
+      "name": "does not like",
+      "stored": "Pat likes coffee",
+      "said": "Correction: Pat does not like coffee",
+      "fact": "Pat does not like coffee",
+      "expect": "replace"
+    },
+    {
+      "name": "another person denies it",
+      "stored": "Sam likes coffee",
+      "said": "Correction: Pat does not like coffee",
+      "fact": "Pat does not like coffee",
+      "expect": "keep"
+    },
+    {
+      "name": "true again",
+      "stored": "I don't eat meat",
+      "said": "Update: I eat meat now",
+      "fact": "I eat meat",
+      "expect": "replace"
+    },
+    {
+      "name": "the old value named",
+      "stored": "I use Vim",
+      "said": "Correction: I use Emacs, not Vim",
+      "fact": "I use Emacs, not Vim",
+      "expect": "replace"
+    },
+    {
+      "name": "another owner named",
+      "stored": "The CPU uses build-32",
+      "said": "Correction: the GPU uses build-64, not build-32",
+      "fact": "The GPU uses build-64, not build-32",
+      "expect": "keep"
+    },
+    {
+      "name": "only at night",
+      "stored": "I drink coffee",
+      "said": "Actually I drink tea at night, not coffee",
+      "fact": "I drink tea at night, not coffee",
+      "expect": "keep"
+    },
+    {
+      "name": "another allergy",
+      "stored": "I am allergic to peanuts",
+      "said": "Update: I am not allergic to shellfish",
+      "fact": "I am not allergic to shellfish",
+      "expect": "keep"
+    },
+    {
+      "name": "favourite colour",
+      "stored": "My favourite colour is teal",
+      "said": "Correction: my favourite colour is now ochre, not teal",
+      "fact": "Favourite colour is ochre, not teal",
+      "expect": "replace"
+    },
+    {
+      "name": "American spelling",
+      "stored": "My favourite colour is teal",
+      "said": "Actually my favourite colour is ochre",
+      "fact": "My favorite color is ochre",
+      "expect": "replace"
+    },
+    {
+      "name": "turned round",
+      "stored": "Teal is my favourite colour",
+      "said": "Correction: my favourite colour is ochre",
+      "fact": "My favourite colour is ochre",
+      "expect": "replace"
+    },
+    {
+      "name": "another favourite",
+      "stored": "My favourite colour is teal",
+      "said": "Correction: my favourite food is pizza",
+      "fact": "My favourite food is pizza",
+      "expect": "keep"
+    },
+    {
+      "name": "about the favourite",
+      "stored": "My favourite café is Nobu",
+      "said": "Update: my favourite café is closed now",
+      "fact": "My favourite café is closed",
+      "expect": "keep"
+    },
+    {
+      "name": "two drinks",
+      "stored": "I like coffee",
+      "said": "Actually I like tea",
+      "fact": "I like tea",
+      "expect": "keep"
+    },
+    {
+      "name": "renamed project",
+      "stored": "The project is called Falcon",
+      "said": "The project is now called Kestrel",
+      "fact": "The project is called Kestrel",
+      "expect": "replace"
+    },
+    {
+      "name": "another project's name",
+      "stored": "The app is called Falcon",
+      "said": "The site is now called Kestrel",
+      "fact": "The site is called Kestrel",
+      "expect": "keep"
+    },
+    {
+      "name": "a fuller fact",
+      "stored": "My sister Ana lives in Porto",
+      "said": "Correction: my sister is Ana",
+      "fact": "My sister is Ana",
+      "expect": "keep"
+    },
+    {
+      "name": "painted walls",
+      "stored": "The kitchen walls are yellow",
+      "said": "The kitchen walls are white now",
+      "fact": "The kitchen walls are white",
+      "expect": "replace"
+    },
+    {
+      "name": "a second colour on it",
+      "stored": "My car is blue",
+      "said": "Actually my car is red inside",
+      "fact": "My car is red inside",
+      "expect": "keep"
+    },
+    {
+      "name": "new gate",
+      "stored": "Flight 731 leaves from gate C4",
+      "said": "Update: flight 731 leaves from gate D11",
+      "fact": "Flight 731 leaves from gate D11",
+      "expect": "replace"
+    },
+    {
+      "name": "another vitamin",
+      "stored": "I take vitamin B12",
+      "said": "Update: I take vitamin D3",
+      "fact": "I take vitamin D3",
+      "expect": "keep"
+    },
+    {
+      "name": "new database version",
+      "stored": "Production runs PostgreSQL 14",
+      "said": "Production runs PostgreSQL 17 now",
+      "fact": "Production runs PostgreSQL 17",
+      "expect": "replace"
+    },
+    {
+      "name": "German time",
+      "stored": "Mein Termin ist um 9:05 Uhr",
+      "said": "Korrektur: mein Termin ist um 10:15 Uhr",
+      "fact": "Mein Termin ist um 10:15 Uhr",
+      "expect": "replace"
+    },
+    {
+      "name": "German, another person",
+      "stored": "Anna wohnt in Bonn",
+      "said": "Korrektur: Hanna wohnt jetzt in Köln",
+      "fact": "Hanna wohnt in Köln",
+      "expect": "keep"
+    },
+    {
+      "name": "German move",
+      "stored": "Anna wohnt in Bonn",
+      "said": "Anna wohnt jetzt in Köln",
+      "fact": "Anna wohnt in Köln",
+      "expect": "replace"
+    },
+    {
+      "name": "German denial",
+      "stored": "Ich trinke Kaffee",
+      "said": "Korrektur: ich trinke keinen Kaffee mehr",
+      "fact": "Ich trinke keinen Kaffee mehr",
+      "expect": "replace"
+    },
+    {
+      "name": "German devices",
+      "stored": "Die CPU nutzt Build-32",
+      "said": "Korrektur: die GPU nutzt Build-64",
+      "fact": "Die GPU nutzt Build-64",
+      "expect": "keep"
+    },
+    {
+      "name": "Spanish time",
+      "stored": "Mi reunión es a las 9:05",
+      "said": "Corrección: mi reunión es a las 10:15",
+      "fact": "Mi reunión es a las 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "Spanish favourite",
+      "stored": "Mi color favorito es azul",
+      "said": "Corrección: mi color favorito es verde",
+      "fact": "Mi color favorito es verde",
+      "expect": "replace"
+    },
+    {
+      "name": "Spanish, another person",
+      "stored": "María vive en Madrid",
+      "said": "Corrección: Mario vive ahora en Sevilla",
+      "fact": "Mario vive en Sevilla",
+      "expect": "keep"
+    },
+    {
+      "name": "Spanish weekday",
+      "stored": "El examen es el lunes",
+      "said": "En realidad, el examen es el jueves",
+      "fact": "El examen es el jueves",
+      "expect": "replace"
+    },
+    {
+      "name": "Spanish, unnamed person",
+      "stored": "Tiene 2 gatos",
+      "said": "Corrección: tiene 3 gatos",
+      "fact": "Tiene 3 gatos",
+      "expect": "keep"
+    },
+    {
+      "name": "Spanish denial",
+      "stored": "Pablo come carne",
+      "said": "Corrección: Pablo no come carne",
+      "fact": "Pablo no come carne",
+      "expect": "replace"
+    },
+    {
+      "name": "Arabic time",
+      "stored": "اجتماعي الساعة 9:05",
+      "said": "تصحيح: اجتماعي الساعة 10:15",
+      "fact": "اجتماعي الساعة 10:15",
+      "expect": "replace"
+    },
+    {
+      "name": "Arabic digits",
+      "stored": "اجتماعي الساعة ٩:٠٥",
+      "said": "تصحيح: اجتماعي الساعة ١٠:١٥",
+      "fact": "اجتماعي الساعة ١٠:١٥",
+      "expect": "replace"
+    },
+    {
+      "name": "Arabic, another person",
+      "stored": "سامي يحب القهوة",
+      "said": "تصحيح: سامر يحب القهوة",
+      "fact": "سامر يحب القهوة",
+      "expect": "keep"
+    },
+    {
+      "name": "Arabic denial",
+      "stored": "سامي يحب القهوة",
+      "said": "تصحيح: سامي لا يحب القهوة",
+      "fact": "سامي لا يحب القهوة",
+      "expect": "replace"
+    },
+    {
+      "name": "Arabic favourite",
+      "stored": "لوني المفضل هو الأزرق",
+      "said": "تصحيح: لوني المفضل هو الأخضر",
+      "fact": "لوني المفضل هو الأخضر",
+      "expect": "replace"
+    },
+    {
+      "name": "Arabic, no longer",
+      "stored": "سامي يعمل في البنك",
+      "said": "سامي لم يعد يعمل في البنك",
+      "fact": "سامي لم يعد يعمل في البنك",
+      "expect": "replace"
+    }
+  ]
+}

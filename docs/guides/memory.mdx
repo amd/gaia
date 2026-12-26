@@ -189,11 +189,16 @@ Agent: "Updated -- ochre it is. Teal is no longer kept."
 ```
 
 When your message corrects a saved fact ("correction", "actually", "no longer",
-"moved to", "is now"), the new fact replaces the one it corrects instead of sitting
-beside it: the old entry is kept in the fact history (see
+"moved to", "is now"), the new fact replaces the old one if both are about the same
+thing and only the value changed: a new time, date, number, version or name, or a plain
+"not anymore". The old entry is kept in the fact history (see
 [Fact lineage](#how-memory-improves-over-time)) but is no longer recalled,
-listed or summarised. A fact about a different subject, or one that merely
-repeats what is saved, is left alone.
+listed or summarised.
+
+When GAIA isn't sure, it keeps both. "Update: the GPU uses build-64" never removes "The CPU
+uses build-32", and "Actually I like tea" doesn't remove "I like coffee". To be
+sure the old value goes, name it ("ochre, not teal"), or ask GAIA to forget it. This works in
+English and, for common phrasings, in German, Spanish and Arabic.
 
 ### recall
 

@@ -13,17 +13,25 @@ cpp/tests/test_memory_store.cpp.
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
+from pathlib import Path
 from typing import List
 
 import pytest
 
 from gaia.agents.base.memory import MemoryMixin, asks_to_change_memory
-from gaia.agents.base.memory_store import MemoryStore, correction_score
+from gaia.agents.base.memory_store import MemoryStore
 from gaia.agents.base.tools import _TOOL_REGISTRY
 
 TEAL = "My favourite colour is teal"
 OCHRE = "Favourite colour is ochre, not teal"
+
+CASES = json.loads(
+    (Path(__file__).parents[1] / "fixtures" / "memory_correction_cases.json").read_text(
+        encoding="utf-8"
+    )
+)["cases"]
 
 
 class _Host(MemoryMixin):
@@ -106,21 +114,62 @@ def test_other_messages_are_not_corrections(text):
     assert not asks_to_change_memory(text)
 
 
-def test_the_score_needs_shared_words_a_new_value_and_a_dropped_one():
-    assert correction_score(OCHRE, TEAL) == (3, 0.75)
-    assert correction_score("Favourite colour is ochre", TEAL) == (2, 2 / 3)
-    assert correction_score("My favourite food is pizza", TEAL) is None
-    # The same words again carry no new value: dedup's job, not a correction.
-    assert correction_score(TEAL, TEAL) is None
-    # A fact that says less than the entry corrects nothing.
-    sister = "Sister Ana lives in Porto"
-    assert correction_score("Sister is Ana", sister) is None
-    assert correction_score("Sister Ana moved to Braga", sister) == (2, 0.5)
-    # A fact that says everything the entry says, and more, extends it ...
-    peanuts = "Allergic to peanuts"
-    assert correction_score("Daughter is allergic to peanuts", peanuts) is None
-    # ... unless it denies what they share.
-    assert correction_score("Not allergic to peanuts anymore", peanuts) == (2, 2 / 3)
+@pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
+def test_only_the_same_thing_with_another_value_is_replaced(store, case):
+    """gaiacpp runs the same pairs in cpp/tests/test_memory_store.cpp."""
+    host = _Host(store)
+    _remember(host, f"Remember: {case['stored']}", case["stored"])
+    result = _remember(host, case["said"], case["fact"])
+    replace = case["expect"] == "replace" and not case.get("missed")
+    assert [r["content"] for r in result.get("replaced", [])] == (
+        [case["stored"]] if replace else []
+    )
+    if case["expect"] == "keep":
+        assert case["stored"] in _live(store)
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        ("سامي يحب القهوة", "سامر يحب القهوة"),
+        ("Mikä on ä", "Mikä on ö"),
+        ("I take my pill at 8:00 am", "I take my pill at 8:00 pm"),
+        ("I take my pill at 8:00 pm", "I take my pill at 8:00 am"),
+    ],
+)
+def test_saving_a_second_fact_never_overwrites_the_first(store, first, second):
+    host = _Host(store)
+    _remember(host, "Remember this", first)
+    _remember(host, "Remember this too", second)
+    assert sorted(_live(store)) == sorted([first, second])
+
+
+def test_a_correction_that_could_mean_either_of_two_values_keeps_both(store):
+    host = _Host(store)
+    _remember(host, "My meeting is at 9:00", "My meeting is at 9:00")
+    _remember(host, "My meeting is at 14:00", "My meeting is at 14:00")
+    result = _remember(host, "Update: my meeting is at 15:00", "My meeting is at 15:00")
+    assert "replaced" not in result
+    assert len(_live(store)) == 3
+    result = _remember(
+        host,
+        "Correction: my meeting is at 16:00, not 14:00",
+        "My meeting is at 16:00",
+    )
+    assert [r["content"] for r in result["replaced"]] == ["My meeting is at 14:00"]
+
+
+def test_a_correction_leaves_another_projects_fact_alone(store):
+    host = _Host(store)
+    store.store(
+        category="fact",
+        content="The build uses port 8080",
+        context="workspace:other",
+    )
+    result = _remember(
+        host, "Update: the build uses port 9090", "The build uses port 9090"
+    )
+    assert "replaced" not in result
 
 
 def test_a_correction_retires_the_fact_it_corrects(store):

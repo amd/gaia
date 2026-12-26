@@ -1,0 +1,793 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+// Whether a fact the user stated as a correction replaces a stored one: only when both are
+// about the same thing and the value differs. A stale fact is a nuisance, a true one removed
+// is lost, so anything less certain keeps both. Mirrors Python's memory_correction.py; both run
+// tests/fixtures/memory_correction_cases.json, and a unit test compares the word tables.
+
+#include "memory_correction.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+
+#include "text_util.h"
+
+namespace gaia {
+namespace detail {
+namespace {
+
+const char* const kWordTable =
+    R"WORDS(self: i my me mine user users user's users' mein meine meinen meiner meines ich mi mis yo
+the: the der die das den dem el la los las
+indefinite: a an one another some ein eine einen einer un una uno
+who: i we ich wir yo that which who
+unclear: he she it they this that these those his her its their sie er ihr él ella ellos esto eso
+lead: correction corrected update updated actually please remember note that korrektur aktualisierung eigentlich corrección actualización تصحيح تحديث
+label: correction corrected korrektur corrección تصحيح
+gate: update actually correction corrected now anymore longer moved switched changed rescheduled instead korrektur aktualisierung eigentlich jetzt mehr umgezogen corrección actualización realidad ahora ya cambió يعد تصحيح تحديث الآن
+strong: now anymore longer moved switched changed instead jetzt mehr umgezogen ahora ya الآن
+now: now currently anymore jetzt ahora ya الآن
+not: not no never nicht kein keine keinen nunca لا لم ليس ليست وليس لست
+longer: longer mehr يعد
+also: also too another both second other additionally auch zusätzlich beide también además otro otra أيضا
+joiner: and or but und oder aber y o pero و أو
+condition: if when unless except sometimes usually maybe perhaps might while during only until temporarily wenn falls manchmal nur vielleicht si cuando solo أحيانا فقط إذا today tonight tomorrow heute morgen hoy mañana اليوم غدا week weekend weekends weekdays mondays tuesdays wednesdays thursdays fridays saturdays sundays
+place: at in on with for by from to of near after before without bei mit für von zu nach vor en con para de por في من إلى مع
+auxiliary: has have had is was been got
+move: moved changed rescheduled pushed shifted verschoben
+is: is are ist sind es son está están هو هي
+have: have has
+habe: habe
+hat: hat
+tengo: tengo
+tiene: tiene
+use: use uses verwende nutze uso
+uses3: verwendet nutzt usa
+need: need needs
+take: take takes nehme tomo
+cost: cost costs kostet cuesta
+amount: beträgt
+run: run runs
+listen: listen listens
+weigh: weigh weighs wiegt pesa
+start: start starts begin begins beginnt startet empieza
+end: end ends finish finishes endet termina
+open: open opens öffnet abre
+close: close closes schließt cierra
+leave: leave leaves
+arrive: arrive arrives
+last: lasts dauert dura
+live: live lives wohne wohnt vivo vive
+work: work works arbeite arbeitet
+call: heißt heiße llama llamo
+called: called named
+weak: start end cost open close use need take live work leave finish begin run listen
+third: hat tiene uses3 cuesta
+clockword: at um las الساعة
+timeword: at on in by the of o'clock uhr um am las la el a de due set scheduled planned الساعة يوم في
+timed: is start end open close leave arrive
+weekday: monday tuesday wednesday thursday friday saturday sunday montag dienstag mittwoch donnerstag freitag samstag sonntag lunes martes miércoles jueves viernes sábado domingo الاثنين الثلاثاء الأربعاء الخميس الجمعة السبت الأحد
+month: january february march april may june july august september october november december januar februar märz mai juni juli oktober dezember enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر
+clock: noon midnight mittag mitternacht mediodía medianoche
+zerocopula: الساعة يوم
+favorite: favorite favourite favorito favorita المفضل
+favoritecolor: lieblingsfarbe
+colorkind: color لوني
+color: red orange yellow green blue purple violet indigo pink brown black white gray grey teal ochre turquoise cyan magenta maroon navy beige gold silver lavender lilac mint olive coral crimson scarlet burgundy cream ivory peach salmon mustard khaki aqua amber emerald rot gelb grün blau lila rosa braun schwarz weiß grau türkis rojo naranja amarillo verde azul morado marrón negro blanco gris dorado plateado roja amarilla morada negra blanca dorada plateada الأحمر الأزرق الأخضر الأصفر الأسود الأبيض البنفسجي البرتقالي الوردي البني الرمادي
+shade: light dark bright deep pale hell dunkel claro oscuro
+namekind: name
+spot: gate seat room platform desk
+kind: model codename version flight seat gate email username timezone
+)WORDS";
+
+const char* const kSameWords =
+    "favourite=favorite colour=color one=1 two=2 three=3 four=4 five=5 six=6 seven=7 eight=8 nine=9 "
+    "ten=10 eleven=11 twelve=12 zwei=2 drei=3 vier=4 fünf=5 sechs=6 sieben=7 acht=8 neun=9 zehn=10 "
+    "dos=2 tres=3 cuatro=4 cinco=5 seis=6 siete=7 ocho=8 nueve=9 diez=10";
+
+constexpr size_t kMaxTokens = 40, kMaxValue = 8;
+
+using Words = std::vector<std::string>;
+
+Words split(const std::string& text) {
+    std::istringstream in(text);
+    Words out;
+    for (std::string w; in >> w;) out.push_back(w);
+    return out;
+}
+
+const std::map<std::string, std::unordered_set<std::string>, std::less<>>& wordClasses() {
+    static const auto classes = [] {
+        std::map<std::string, std::unordered_set<std::string>, std::less<>> out;
+        std::istringstream in(kWordTable);
+        for (std::string line; std::getline(in, line);) {
+            const size_t colon = line.find(':');
+            if (colon == std::string::npos) continue;
+            const Words words = split(line.substr(colon + 1));
+            out[line.substr(0, colon)] = {words.begin(), words.end()};
+        }
+        return out;
+    }();
+    return classes;
+}
+
+bool is(const std::string& word, std::string_view name) {
+    const auto found = wordClasses().find(name);
+    return found != wordClasses().end() && found->second.count(word) > 0;
+}
+
+// The relation a word states ("lives" is "live"), or "".
+std::string relationOf(const std::string& word) {
+    for (const char* name : {"is", "have", "habe", "hat", "tengo", "tiene", "use", "uses3", "need", "take", "cost",
+                             "weigh", "start", "end", "open", "close", "leave", "arrive", "last", "live", "work",
+                             "call", "amount", "run", "listen"}) {
+        if (is(word, name)) return name;
+    }
+    return "";
+}
+
+struct Token {
+    std::string text;
+    char shape = 'o';  // U upper case, l lower case, d digit, o a script without case
+};
+using Tokens = std::vector<Token>;
+
+Words texts(const Tokens& tokens) {
+    Words out;
+    for (const auto& t : tokens) out.push_back(t.text);
+    return out;
+}
+
+const std::string kEnd = ".", kComma = ",", kColon = ":", kOther = "(";
+
+bool pause(const std::string& word) { return word == kComma || word == kColon; }
+
+bool digit(char32_t c) { return c >= U'0' && c <= U'9'; }
+bool digitByte(char c) { return c >= '0' && c <= '9'; }
+
+// ASCII and Latin-1 only: another script must match as written.
+char32_t lower(char32_t c) {
+    return (c >= U'A' && c <= U'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7) ? c + 32 : c;
+}
+
+bool wordChar(char32_t c) {
+    if (c < 0x80) return c == U'_' || digit(c) || (lower(c) >= U'a' && lower(c) <= U'z');
+    for (const char32_t mark : {0xA0, 0xA1, 0xAB, 0xB7, 0xBB, 0xBF, 0x60C, 0x61B, 0x61F, 0x6D4}) {
+        if (c == mark) return false;
+    }
+    return !(c >= 0x2000 && c <= 0x206F) && !(c >= 0x3000 && c <= 0x3002);
+}
+
+char shapeOf(char32_t c) {
+    if (digit(c) || c == U'+' || c == U'-') return 'd';
+    if (lower(c) != c) return 'U';
+    return (c >= U'a' && c <= U'z') || (c >= 0xDF && c <= 0xFF) ? 'l' : 'o';
+}
+
+// Invalid bytes become U+FFFD, one each.
+std::u32string decode(const std::string& text) {
+    std::u32string out;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        const size_t n = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : (lead & 0xF0) == 0xE0 ? 3
+                         : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+        char32_t c = n == 1 ? lead : n == 2 ? lead & 0x1F : n == 3 ? lead & 0x0F : lead & 0x07;
+        bool ok = n > 0 && i + n <= text.size();
+        for (size_t k = 1; ok && k < n; ++k) {
+            const unsigned char next = static_cast<unsigned char>(text[i + k]);
+            ok = (next & 0xC0) == 0x80;
+            c = (c << 6) | (next & 0x3F);
+        }
+        i += ok ? n : 1;
+        if (!ok) c = 0xFFFD;
+        if (c == 0x2018 || c == 0x2019) c = U'\'';
+        if (c >= 0x660 && c <= 0x669) c = U'0' + (c - 0x660);
+        out.push_back(c);
+    }
+    return out;
+}
+
+void append(std::string& out, char32_t c) {
+    if (c < 0x80) {
+        out.push_back(static_cast<char>(c));
+    } else if (c < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (c >> 6)));
+        out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+    } else if (c < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (c >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (c >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((c >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+    }
+}
+
+bool among(char32_t c, std::u32string_view set) { return set.find(c) != std::u32string_view::npos; }
+
+Tokens scan(const std::u32string& text) {
+    Tokens out;
+    const size_t n = text.size();
+    for (size_t i = 0; i < n;) {
+        const char32_t c = text[i];
+        const bool sign = (c == U'+' || c == U'-') && i + 1 < n && digit(text[i + 1]) &&
+                          (i == 0 || among(text[i - 1], U" \t\n"));
+        if (!wordChar(c) && !sign) {
+            if (among(c, U".!?\n\u061F\u06D4\u3002")) out.push_back({kEnd, 'o'});
+            else if (c == U':') out.push_back({kColon, 'o'});
+            else if (among(c, U",;\u060C\u061B\u2013\u2014")) out.push_back({kComma, 'o'});
+            else if (among(c, U"()[]{}")) out.push_back({kOther, 'o'});
+            else if (among(c, U"%$&")) out.push_back({std::string(1, static_cast<char>(c)), 'o'});
+            ++i;
+            continue;
+        }
+        size_t j = i + 1;
+        while (j < n) {
+            if (wordChar(text[j])) {
+                ++j;
+                continue;
+            }
+            const char32_t after = j + 1 < n ? text[j + 1] : U' ';
+            if ((among(text[j], U"-./'@") && wordChar(after)) ||
+                (among(text[j], U",:") && digit(text[j - 1]) && digit(after))) {
+                j += 2;
+            } else {
+                break;
+            }
+        }
+        while (j < n && (text[j] == U'+' || text[j] == U'#') && !digit(text[j - 1])) ++j;
+        std::string word;
+        for (size_t k = i; k < j; ++k) append(word, lower(text[k]));
+        out.push_back({word, shapeOf(c)});
+        i = j;
+    }
+    return out;
+}
+
+// "doesn't" as "does", "not"; empty when the word is no contraction.
+Words contraction(const std::string& word) {
+    if (word == "cannot" || word == "can't") return {"can", "not"};
+    if (word == "won't") return {"will", "not"};
+    if (endsWith(word, "n't")) return {word.substr(0, word.size() - 3), "not"};
+    static const std::vector<std::pair<std::string, std::string>> endings = {
+        {"'m", "is"}, {"'re", "are"}, {"'ve", "have"}};
+    for (const auto& [suffix, full] : endings) {
+        if (endsWith(word, suffix)) return {word.substr(0, word.size() - suffix.size()), full};
+    }
+    for (const char* w : {"it's", "that's", "he's", "she's", "who's", "there's"}) {
+        if (word == w) return {word.substr(0, word.size() - 2), "is"};
+    }
+    return {};
+}
+
+Tokens tokensOf(const std::string& text) {
+    static const std::map<std::string, std::string> same = [] {
+        std::map<std::string, std::string> out;
+        for (const auto& pair : split(kSameWords)) {
+            const size_t eq = pair.find('=');
+            out[pair.substr(0, eq)] = pair.substr(eq + 1);
+        }
+        return out;
+    }();
+    Tokens out;
+    for (auto& tok : scan(decode(text))) {
+        const auto alias = same.find(tok.text);
+        const std::string word = alias == same.end() ? tok.text : alias->second;
+        const Words parts = contraction(word);
+        if (!parts.empty()) {
+            for (const auto& part : parts) out.push_back({part, tok.shape});
+        } else if ((word == "am" || word == "pm" || word == "a.m" || word == "p.m" || word == "\xD8\xB5" ||
+                    word == "\xD9\x85") &&
+                   !out.empty() && !out.back().text.empty() && digitByte(out.back().text.back())) {
+            for (const char c : word) {
+                if (c != '.') out.back().text.push_back(c);
+            }
+            out.back().shape = 'd';
+        } else if (word == "am" && (out.empty() || out.back().text == kEnd || pause(out.back().text) ||
+                                    out.back().text == "i")) {
+            out.push_back({"is", tok.shape});
+        } else {
+            out.push_back({word, tok.shape});
+        }
+    }
+    return out;
+}
+
+std::vector<Tokens> sentencesOf(const Tokens& tokens) {
+    std::vector<Tokens> out(1);
+    for (const auto& tok : tokens) {
+        if (tok.text == kEnd) out.emplace_back();
+        else out.back().push_back(tok);
+    }
+    out.erase(std::remove_if(out.begin(), out.end(), [](const Tokens& s) { return s.empty(); }), out.end());
+    return out;
+}
+
+Tokens slice(const Tokens& t, size_t from, size_t to) {
+    return Tokens(t.begin() + static_cast<std::ptrdiff_t>(from), t.begin() + static_cast<std::ptrdiff_t>(to));
+}
+
+// "X is ochre, not teal" into "X is ochre" and "teal".
+std::pair<Tokens, Tokens> splitDenied(const Tokens& t) {
+    for (size_t i = 1; i < t.size(); ++i) {
+        const std::string following = i + 1 < t.size() ? t[i + 1].text : "";
+        if (t[i].text == kComma && is(following, "not")) {
+            size_t start = i + 2;
+            if (start < t.size() && is(t[start].text, "longer")) ++start;
+            return {slice(t, 0, i), slice(t, std::min(start, t.size()), t.size())};
+        }
+        if ((t[i].text == "instead" && following == "of") || (t[i].text == "rather" && following == "than")) {
+            return {slice(t, 0, i), slice(t, i + 2, t.size())};
+        }
+        if (t[i].text == "statt") return {slice(t, 0, i), slice(t, i + 1, t.size())};
+    }
+    return {t, {}};
+}
+
+Tokens coreOf(const Tokens& tokens) {
+    Tokens out;
+    for (const auto& t : tokens) {
+        if (!is(t.text, "self") && !is(t.text, "the") && !is(t.text, "now")) out.push_back(t);
+    }
+    return out;
+}
+
+struct Value {
+    Words subject;
+    Words head;  // the subject up to a phrase about it: "model" in "the model I test with"
+    std::string relation;
+    bool moved = false;
+    Tokens tail;
+};
+
+struct Statement {
+    Tokens core;
+    bool negated = false;
+    bool helper = false;  // "not" came with "do", so the verb lost its ending
+    Tokens denied;
+    char owner = ' ';  // t "the", s the user's: "the" car need not be "my" car
+    std::optional<Value> value;
+};
+
+Words headOf(const Words& words) {
+    Words out;
+    for (const auto& word : words) {
+        if (is(word, "place") || (!out.empty() && is(word, "who"))) break;
+        if (!is(word, "self") && !is(word, "the")) out.push_back(word);
+    }
+    return out;
+}
+
+bool contains(const std::vector<size_t>& at, bool (*test)(size_t, size_t), size_t mark) {
+    return std::any_of(at.begin(), at.end(), [&](size_t i) { return test(i, mark); });
+}
+
+// The one "subject relation value" the words state, or nullopt.
+std::optional<Value> valueOf(const Tokens& tokens) {
+    const Words words = texts(tokens);
+    const size_t n = words.size();
+    std::vector<size_t> at;
+    for (size_t i = 0; i < n; ++i) {
+        if (!relationOf(words[i]).empty() && !is(words[i], "weak")) at.push_back(i);
+    }
+    for (size_t i = 0; at.empty() && i < n; ++i) {
+        if (relationOf(words[i]).empty()) continue;
+        for (size_t k = i; k < n; ++k) {
+            if (!relationOf(words[k]).empty()) at.push_back(k);
+        }
+    }
+    Value v;
+    size_t start = 0, end = 0;
+    size_t move = 0;
+    while (move < n && !is(words[move], "move")) ++move;
+    if (move < n) {
+        size_t to = move + 1;
+        while (to < n && words[to] != "to" && words[to] != "for" && words[to] != "auf") ++to;
+        if (to >= n || contains(at, [](size_t i, size_t m) { return i > m; }, move)) return std::nullopt;
+        if (to != move + 1 && words[move + 1] != "from") return std::nullopt;
+        start = move;
+        while (start > 0 && is(words[start - 1], "auxiliary")) --start;
+        if (contains(at, [](size_t i, size_t m) { return i < m; }, start)) return std::nullopt;
+        v.relation = "is";
+        v.moved = true;
+        end = to + 1;
+    } else if (at.size() == 1) {
+        start = at[0];
+        end = start + 1;
+        v.relation = relationOf(words[start]);
+    } else if (at.empty()) {
+        // "Favorite color: teal", or Arabic's "my meeting, the hour 9:05".
+        start = 1;
+        while (start < n && words[start] != kColon && !is(words[start], "zerocopula")) ++start;
+        if (start >= n) return std::nullopt;
+        v.relation = "is";
+        end = start + (words[start] == kColon ? 1 : 0);
+    } else {
+        return std::nullopt;
+    }
+
+    v.subject = texts(coreOf(slice(tokens, 0, start)));
+    if (!v.subject.empty() && (v.subject[0] == "next" || v.subject[0] == "upcoming")) {
+        v.subject.erase(v.subject.begin());
+    }
+    for (size_t i = 0; i < start; ++i) {
+        if (is(words[i], "indefinite") || is(words[i], "unclear") || pause(words[i])) return std::nullopt;
+    }
+    if (v.subject.empty() && (is(v.relation, "third") || is(words[start], "third") || v.moved)) return std::nullopt;
+    v.head = headOf(Words(words.begin(), words.begin() + static_cast<std::ptrdiff_t>(start)));
+
+    for (size_t i = end; i < n; ++i) {
+        if (!is(words[i], "now")) v.tail.push_back(tokens[i]);
+    }
+    if (!v.tail.empty() && v.relation == "is" && is(v.tail[0].text, "called")) {
+        v.relation = "call";
+        v.tail.erase(v.tail.begin());
+    }
+    if (v.relation == "live" || v.relation == "work") {
+        const std::string first = v.tail.empty() ? "" : v.tail[0].text;
+        if (v.relation == "live" ? first != "in" && first != "en" : first != "at" && first != "bei") {
+            return std::nullopt;
+        }
+        v.tail.erase(v.tail.begin());
+    }
+    if (v.tail.empty() || v.tail.size() > kMaxValue) return std::nullopt;
+    return v;
+}
+
+// "Teal is my favorite color" read as "my favorite color is teal".
+std::optional<Value> turned(std::optional<Value> v) {
+    if (!v || v->relation != "is" || v->subject.empty() || !is(v->tail[0].text, "self")) return v;
+    const Words core = texts(coreOf(v->tail));
+    if (std::none_of(core.begin(), core.end(), [](const std::string& w) { return is(w, "favorite"); })) return v;
+    Value out;
+    out.subject = out.head = core;
+    out.relation = "is";
+    for (const auto& w : v->subject) out.tail.push_back({w, ' '});
+    return out;
+}
+
+std::optional<Statement> statementOf(const std::string& text) {
+    Tokens tokens = tokensOf(text);
+    size_t from = 0, to = tokens.size();
+    while (from < to && (pause(tokens[from].text) || is(tokens[from].text, "lead"))) ++from;
+    while (to > from && tokens[to - 1].text == kEnd) --to;
+    if (from == to || to - from > kMaxTokens) return std::nullopt;
+    tokens = slice(tokens, from, to);
+    for (const auto& t : tokens) {
+        if (t.text == kEnd || t.text == kOther) return std::nullopt;
+    }
+    auto [body, denied] = splitDenied(tokens);
+    Statement s;
+    s.denied = coreOf(denied);
+    s.owner = is(body[0].text, "the") ? 't' : is(body[0].text, "self") ? 's' : ' ';
+    Tokens kept;
+    for (const auto& tok : body) {
+        if (is(tok.text, "not")) {
+            s.negated = true;
+            if (!kept.empty() &&
+                (kept.back().text == "do" || kept.back().text == "does" || kept.back().text == "did")) {
+                kept.pop_back();
+                s.helper = true;
+            }
+            continue;
+        }
+        if (s.negated && is(tok.text, "longer")) continue;
+        kept.push_back(tok);
+    }
+    s.core = coreOf(kept);
+    if (!s.negated) s.value = turned(valueOf(kept));
+    return s;
+}
+
+bool hasDigit(const std::string& word) { return std::any_of(word.begin(), word.end(), digitByte); }
+
+// The clock time, weekday and date a value names; nullopt if it says more.
+std::optional<std::map<std::string, std::string>> timesOf(const Tokens& tail) {
+    static const std::regex clock(
+        "[0-9]{1,2}[:.][0-9]{2}(?:am|pm|\xD8\xB5|\xD9\x85)?|[0-9]{1,2}(?:am|pm|\xD8\xB5|\xD9\x85)"),
+        day("[0-9]{1,2}(?:st|nd|rd|th)?"), year("(?:19|20)[0-9]{2}"), date("[0-9]{4}-[0-9]{2}-[0-9]{2}");
+    constexpr size_t kLongest = 16;  // std::regex recurses per character
+    std::map<std::string, std::string> out;
+    const Words words = texts(tail);
+    for (size_t i = 0; i < words.size(); ++i) {
+        const std::string& word = words[i];
+        const bool shortWord = word.size() <= kLongest;
+        const auto matches = [&](const std::regex& shape) { return shortWord && std::regex_match(word, shape); };
+        bool byMonth = false;
+        for (size_t k = i > 2 ? i - 2 : 0; k < std::min(words.size(), i + 3); ++k) {
+            if (k != i && is(words[k], "month")) byMonth = true;
+        }
+        const std::string next = i + 1 < words.size() ? words[i + 1] : "";
+        std::string kind;
+        if (matches(clock) || is(word, "clock")) kind = "clock";
+        else if (is(word, "weekday")) kind = "weekday";
+        else if (is(word, "month")) kind = "month";
+        else if (matches(date)) kind = "day";
+        else if (matches(day) && byMonth) kind = "day";
+        else if (matches(day) && ((i > 0 && is(words[i - 1], "clockword")) || next == "uhr" || next == "o'clock"))
+            kind = "clock";
+        else if (matches(year)) kind = "year";
+        else if (is(word, "timeword")) continue;
+        else return std::nullopt;
+        if (!out.emplace(kind, word).second) return std::nullopt;
+    }
+    if (out.empty()) return std::nullopt;
+    return out;
+}
+
+// Whether `fresh` gives another time and repeats every part `old` had.
+bool newTime(const Value& fresh, const Value& old) {
+    const auto after = timesOf(fresh.tail), before = timesOf(old.tail);
+    if (!after || !before) return false;
+    size_t changed = 0;
+    for (const auto& [kind, word] : *before) {
+        const auto found = after->find(kind);
+        if (found == after->end()) return false;
+        if (found->second != word) ++changed;
+    }
+    if (changed <= 1 || fresh.moved) return changed > 0;
+    // Another weekday at another hour can be a second slot; a dated event moved.
+    return before->count("day") > 0;
+}
+
+// The word with each number as "#": "build-64" is "build-#".
+std::string maskOf(const std::string& word) {
+    std::string out;
+    size_t i = word.find_first_not_of("+-");
+    while (i < word.size()) {
+        if (!digitByte(word[i])) {
+            out.push_back(word[i++]);
+            continue;
+        }
+        out.push_back('#');
+        while (i < word.size() &&
+               (digitByte(word[i]) || (std::string_view("-.:/,").find(word[i]) != std::string_view::npos &&
+                                       i + 1 < word.size() && digitByte(word[i + 1])))) {
+            ++i;
+        }
+    }
+    return out;
+}
+
+// '@' for an email address, '#' for a mix such as BA117, else 0.
+char codeKind(const std::string& word) {
+    if (word.find('@') != std::string::npos) return '@';
+    bool letters = false;
+    for (const char32_t c : decode(word)) letters = letters || (!digit(c) && wordChar(c));
+    return letters && hasDigit(word) ? '#' : 0;
+}
+
+// Whether the values are the same words around one other number.
+bool newNumber(const Value& fresh, const Value& old) {
+    const Tokens &a = fresh.tail, &b = old.tail;
+    if (a.size() != b.size()) return false;
+    std::vector<size_t> changed;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i].text != b[i].text) changed.push_back(i);
+    }
+    if (changed.size() != 1) return false;
+    const std::string &x = a[changed[0]].text, &y = b[changed[0]].text;
+    const std::string& r = fresh.relation;
+    if ((r == "have" || r == "habe" || r == "hat" || r == "tengo" || r == "tiene") && a[0].text != x) return false;
+    if (changed[0] > 0 && is(a[changed[0] - 1].text, "spot") && codeKind(x) == '#' && codeKind(y) == '#') {
+        return true;  // from gate C4 to gate D11
+    }
+    return hasDigit(x) && hasDigit(y) && maskOf(x) == maskOf(y);
+}
+
+template <typename Test>
+bool every(const Tokens& a, const Tokens& b, Test test) {
+    return std::all_of(a.begin(), a.end(), test) && std::all_of(b.begin(), b.end(), test);
+}
+
+// Whether a thing that has one name, home or favorite color got another.
+bool newName(const Value& fresh, const Value& old, bool strong) {
+    const Tokens &a = fresh.tail, &b = old.tail;
+    if (!every(a, b, [](const Token& t) {
+            return !pause(t.text) && !is(t.text, "indefinite") && !is(t.text, "joiner") && !is(t.text, "place") &&
+                   !is(t.text, "weekday") && !is(t.text, "month");
+        })) {
+        return false;
+    }
+    if (texts(a) == texts(b)) return false;
+    const bool named = a[0].shape == 'U' && b[0].shape == 'U' && a.size() <= 4 && b.size() <= 4;
+    if (fresh.relation == "live" || fresh.relation == "work" || fresh.relation == "call") return strong && named;
+    if (fresh.relation != "is" || fresh.moved || old.moved) return false;
+    const bool colors = every(a, b, [](const Token& t) { return is(t.text, "color") || is(t.text, "shade"); });
+    const Words& head = fresh.head;
+    const std::string last = head.empty() ? "" : head.back();
+    if (is(last, "namekind")) return strong && named;
+    const auto has = [&](std::string_view name) {
+        return std::any_of(head.begin(), head.end(), [&](const std::string& w) { return is(w, name); });
+    };
+    if (has("favoritecolor") || (has("favorite") && has("colorkind"))) {
+        // "My favorite color is calming" says something else about it.
+        return colors;
+    }
+    if (colors && strong) return true;
+    if (is(last, "kind") && a.size() == 1 && b.size() == 1) {
+        const char code = codeKind(a[0].text);
+        return (code && code == codeKind(b[0].text)) || (named && last == "codename");
+    }
+    if (last == "address") {
+        const auto street = [](const Tokens& t) {
+            return t[0].shape == 'd' && std::any_of(t.begin(), t.end(), [](const Token& w) { return w.shape == 'U'; });
+        };
+        return street(a) && street(b);
+    }
+    return last == "number" && every(a, b, [](const Token& t) { return t.shape == 'd'; });
+}
+
+struct Denial {
+    std::set<std::string> spoken;
+    Words words;
+};
+
+struct Evidence {
+    bool strong = false;           // the user's own words say this value is a change
+    std::set<std::string> limits;  // words of theirs that add or limit rather than replace
+    std::vector<Denial> denied;
+};
+
+std::set<std::string> setOf(const Tokens& tokens) {
+    std::set<std::string> out;
+    for (const auto& t : tokens) out.insert(t.text);
+    return out;
+}
+
+bool within(const std::set<std::string>& part, const std::set<std::string>& whole) {
+    return std::includes(whole.begin(), whole.end(), part.begin(), part.end());
+}
+
+Evidence evidenceOf(const Tokens& fact, const std::optional<Value>& value, const std::string& said) {
+    Evidence out;
+    const std::set<std::string> tail = value ? setOf(value->tail) : std::set<std::string>();
+    for (const auto& t : fact) {
+        if (is(t.text, "strong")) out.strong = true;
+        if (is(t.text, "also")) out.limits.insert(t.text);
+    }
+    const std::vector<Tokens> sentences = sentencesOf(tokensOf(said));
+    std::vector<Tokens> about;
+    for (const auto& s : sentences) {
+        if (!tail.empty() && within(tail, setOf(s))) about.push_back(s);
+        const auto [body, no] = splitDenied(s);
+        if (!no.empty()) out.denied.push_back({setOf(body), texts(coreOf(no))});
+    }
+    for (const auto& s : about.empty() ? sentences : about) {
+        for (const auto& t : s) {
+            if (is(t.text, "also") || is(t.text, "condition") || is(t.text, "weekday")) out.limits.insert(t.text);
+        }
+    }
+    for (const auto& s : about) {
+        bool labelled = is(s[0].text, "label");
+        std::set<std::string> clause;
+        for (size_t i = 0; i <= s.size(); ++i) {
+            if (i < s.size() && !pause(s[i].text) && !is(s[i].text, "joiner")) {
+                clause.insert(s[i].text);
+                continue;
+            }
+            const auto any = [&](auto test) { return std::any_of(clause.begin(), clause.end(), test); };
+            if (within(tail, clause) && (labelled || any([](const std::string& w) { return is(w, "strong"); }))) {
+                out.strong = true;
+            }
+            if (any([](const std::string& w) { return !is(w, "lead"); })) labelled = false;
+            clause.clear();
+        }
+    }
+    return out;
+}
+
+// One says the other is not so: "not allergic to nuts anymore".
+bool deniesSame(const Statement& fresh, const Statement& old) {
+    if (fresh.negated == old.negated || fresh.core.size() != old.core.size() || fresh.core.empty()) return false;
+    std::vector<size_t> changed;
+    for (size_t i = 0; i < fresh.core.size(); ++i) {
+        if (fresh.core[i].text != old.core[i].text) changed.push_back(i);
+    }
+    if (changed.empty()) return true;
+    if (changed.size() != 1 || !(fresh.helper || old.helper)) return false;
+    const std::string &x = fresh.core[changed[0]].text, &y = old.core[changed[0]].text;
+    return x + "s" == y || y + "s" == x || (x == "have" && y == "has") || (x == "has" && y == "have");
+}
+
+// The user named the old value as wrong: "ochre, not teal".
+bool namesOld(const Statement& fresh, const Statement& old, const std::vector<Denial>& denied) {
+    if (fresh.negated || old.negated) return false;
+    const Words a = texts(fresh.core), b = texts(old.core);
+    std::vector<Denial> options{{setOf(fresh.core), texts(fresh.denied)}};
+    options.insert(options.end(), denied.begin(), denied.end());
+    for (const auto& [spoken, no] : options) {
+        if (no.empty() || b.size() <= no.size()) continue;
+        const size_t keep = b.size() - no.size();
+        if (keep >= a.size() || !std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(keep), b.begin()) ||
+            !std::equal(no.begin(), no.end(), b.begin() + static_cast<std::ptrdiff_t>(keep))) {
+            continue;
+        }
+        const Words value(a.begin() + static_cast<std::ptrdiff_t>(keep), a.end());
+        bool extra = false, said = true;
+        for (const auto& w : value) {
+            said = said && spoken.count(w) > 0;
+            extra = extra || (std::find(no.begin(), no.end(), w) == no.end() &&
+                              (is(w, "place") || is(w, "condition") || is(w, "weekday") || is(w, "joiner") ||
+                               pause(w)));
+        }
+        if (said && value.size() <= no.size() + 2 && (value.size() == no.size() || !extra)) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool statesCorrection(const std::string& said) {
+    std::string sentence;
+    const auto marked = [&] {
+        const Tokens tokens = tokensOf(sentence);
+        return std::any_of(tokens.begin(), tokens.end(), [](const Token& t) { return is(t.text, "gate"); });
+    };
+    const std::u32string text = decode(said);
+    for (size_t i = 0; i < text.size(); ++i) {
+        append(sentence, text[i]);
+        const bool last = i + 1 == text.size();
+        if (!last && !(among(text[i], U".!?\n\u061F") && among(text[i + 1], U" \t\n\r"))) continue;
+        size_t end = i;
+        while (end > 0 && among(text[end], U" \t\n\r")) --end;
+        if (!among(text[end], U"?\u061F") && marked()) return true;
+        sentence.clear();
+    }
+    return false;
+}
+
+std::vector<size_t> replacedFacts(const std::string& fact, const std::vector<std::string>& existing,
+                                  const std::string& said) {
+    const std::optional<Statement> fresh = statementOf(fact);
+    if (!fresh) return {};
+    const std::optional<Value>& value = fresh->value;
+    const Tokens factTokens = tokensOf(fact);
+    const Evidence evidence = evidenceOf(factTokens, value, said);
+    std::set<size_t> out;
+    std::set<Words> named;
+    std::map<Words, std::vector<size_t>> changed;
+    for (size_t i = 0; i < existing.size(); ++i) {
+        const std::optional<Statement> old = statementOf(existing[i]);
+        if (!old || (fresh->owner == 't' && old->owner == 's') || (fresh->owner == 's' && old->owner == 't')) continue;
+        if (deniesSame(*fresh, *old) || namesOld(*fresh, *old, evidence.denied)) {
+            out.insert(i);
+            if (old->value) named.insert(texts(coreOf(old->value->tail)));
+            continue;
+        }
+        if (!value || !old->value) continue;
+        const Value& before = *old->value;
+        if (value->subject != before.subject || value->relation != before.relation) continue;
+        std::set<std::string> seen = setOf(factTokens);
+        seen.merge(setOf(tokensOf(existing[i])));
+        if (std::any_of(evidence.limits.begin(), evidence.limits.end(),
+                        [&](const std::string& w) { return is(w, "also") || !seen.count(w); })) {
+            continue;
+        }
+        if ((is(value->relation, "timed") && newTime(*value, before)) ||
+            (!timesOf(value->tail) && !timesOf(before.tail) && newNumber(*value, before)) ||
+            newName(*value, before, evidence.strong)) {
+            changed[texts(coreOf(before.tail))].push_back(i);
+        }
+    }
+    if (out.empty() && changed.size() == 1) named.insert(changed.begin()->first);
+    for (const auto& key : named) {
+        const auto found = changed.find(key);
+        if (found != changed.end()) out.insert(found->second.begin(), found->second.end());
+    }
+    return {out.begin(), out.end()};
+}
+
+}  // namespace detail
+}  // namespace gaia

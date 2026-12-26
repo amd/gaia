@@ -19,6 +19,7 @@
 #include "gaia/secrets.h"
 #include "gaia/types.h"
 #include "gaia/security.h"
+#include "memory_correction.h"
 #include "path_utils.h"
 #include "text_regex.h"
 #include "text_util.h"
@@ -617,13 +618,13 @@ std::optional<json> bareValueRefusal(const std::string& fact) {
 namespace {
 std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId, const std::string& content,
                                          const std::string& category, const std::string& entity,
-                                         const std::string& now);
+                                         const std::string& now, const std::string& said);
 }  // namespace
 
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
                                   const std::string& domain, const std::string& entity,
                                   bool sensitive, const std::string& rawDueAt, bool correction,
-                                  std::vector<MemoryEntry>* replaced) {
+                                  std::vector<MemoryEntry>* replaced, const std::string& said) {
     if (rawContent.find_first_not_of(" \t\r\n") == std::string::npos) {
         throw std::invalid_argument("Nothing to remember: the fact is empty.");
     }
@@ -672,7 +673,7 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
     }
     const std::string id = insertKnowledge(*db_, category, content, domain, entity, sensitive, dueAt, now, now);
     if (correction) {
-        std::vector<MemoryEntry> retired = retireCorrected(*db_, id, content, category, entity, now);
+        std::vector<MemoryEntry> retired = retireCorrected(*db_, id, content, category, entity, now, said);
         if (replaced) *replaced = std::move(retired);
     }
     txn.commit();
@@ -787,7 +788,10 @@ std::vector<std::string> plainFactWords(const std::string& text) {
             size_t j = i + 1;
             while (j < low.size() && wordChar(static_cast<unsigned char>(low[j]))) ++j;
             const std::string word = low.substr(i, j - i);
-            if (!filler.count(word)) out.push_back(word);
+            // The "am" of "8:00 am" says which time; the one of "I am" says nothing.
+            const size_t before = low.find_last_not_of(" \t\r\n", i > 0 ? i - 1 : 0);
+            const bool morning = word == "am" && i > 0 && before != std::string::npos && digit(low[before]);
+            if (morning || !filler.count(word)) out.push_back(word);
             i = j;
         } else {
             ++i;
@@ -858,94 +862,40 @@ bool sameSubjectEntity(const std::optional<std::string>& target, const std::opti
     return userTagName(gaia::detail::trimAllSpace(low.substr(colon + 1)));
 }
 
-// Python's _negates: `text` denies the fact its `shared` stems state when a negation comes
-// before those stems have all been said ("ochre, not teal" denies teal; "allergic to mango,
-// so no mango lassi" does not).
-bool deniesShared(const std::string& text, const std::set<std::string>& shared) {
-    static const std::set<std::string> negation = {"not", "no", "never", "none", "neither", "nor", "without"};
-    std::string low = gaia::detail::lowerAscii(text);
-    for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
-        for (auto at = low.find(curly); at != std::string::npos; at = low.find(curly, at + 1)) low.replace(at, 3, "'");
-    }
-    std::set<std::string> left = shared;
-    const auto wordChar = [](unsigned char c) {
-        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '\'' || c >= 0x80;
-    };
-    for (size_t i = 0; i < low.size();) {
-        if (!wordChar(static_cast<unsigned char>(low[i]))) {
-            ++i;
-            continue;
-        }
-        size_t j = i;
-        while (j < low.size() && wordChar(static_cast<unsigned char>(low[j]))) ++j;
-        const std::string word = low.substr(i, j - i);
-        i = j;
-        if (left.empty()) return false;
-        if (negation.count(word) || gaia::detail::endsWith(word, "n't")) return true;
-        for (const auto& stem : contentStems(word)) left.erase(stem);
-    }
-    return false;
-}
-
-// Whether a fact the user stated as a correction replaces `existing`: the same subject, at
-// least two shared stems covering half of the shorter statement, a word of its own (the new
-// value), and either a word of the entry's it drops (the old value) or a denial of what they
-// share ("ochre, not teal"). So a correction that only restates part of an entry leaves it
-// standing, and so does a fact that extends one ("my daughter is allergic to peanuts too" for
-// "allergic to peanuts"). Mirrors Python's correction_score.
-std::optional<std::pair<size_t, double>> correctionScore(const std::string& fact, const std::string& existing) {
-    const std::set<std::string> fresh = contentStems(fact), old = contentStems(existing);
-    if (fresh.empty() || old.empty()) return std::nullopt;
-    std::set<std::string> shared;
-    for (const auto& w : fresh) {
-        if (old.count(w)) shared.insert(w);
-    }
-    const size_t smaller = std::min(fresh.size(), old.size());
-    if (shared.size() < 2 || 2 * shared.size() < smaller) return std::nullopt;
-    if (shared.size() == fresh.size()) return std::nullopt;  // says no more than the entry
-    if (shared.size() == old.size() && !(deniesShared(fact, shared) && !deniesShared(existing, shared))) {
-        return std::nullopt;  // extends the entry, it corrects nothing
-    }
-    const double larger = static_cast<double>(std::max(fresh.size(), old.size()));
-    return std::make_pair(shared.size(), static_cast<double>(shared.size()) / larger);
-}
-
-// Retires the live entries a correction replaces: the best-overlapping ones about the same
-// subject (facts and preferences are one pool, every other category its own) get
-// superseded_by = `newId`. Returns them as they were, for the tool result.
+// Retires the live entries a correction replaces: those in the same context that
+// replacedFacts is sure of (facts and preferences are one pool, every other category its own)
+// get superseded_by = `newId`. Returns them as they were, for the tool result.
 std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId, const std::string& content,
                                          const std::string& category, const std::string& entity,
-                                         const std::string& now) {
+                                         const std::string& now, const std::string& said) {
     std::vector<std::string> kinds{category};
     if (category == "fact" || category == "preference") kinds = {"fact", "preference"};
     std::string sql = std::string("SELECT ") + kEntryCols +
-                      " FROM knowledge k WHERE k.id != ? AND k.superseded_by IS NULL AND k.category IN (";
+                      " FROM knowledge k WHERE k.id != ? AND k.superseded_by IS NULL"
+                      " AND k.context = (SELECT context FROM knowledge WHERE id = ?) AND k.category IN (";
     for (size_t i = 0; i < kinds.size(); ++i) sql += i ? ", ?" : "?";
     sql += ")";
     auto s = db.prepare(sql);
     s.bindText(1, newId);
-    int param = 2;
+    s.bindText(2, newId);
+    int param = 3;
     for (const auto& kind : kinds) s.bindText(param++, kind);
     const std::optional<std::string> subject = entity.empty() ? std::nullopt : std::optional<std::string>(entity);
-    std::vector<std::pair<std::pair<size_t, double>, MemoryEntry>> scored;
+    std::vector<MemoryEntry> live;
+    std::vector<std::string> contents;
     while (s.step()) {
         MemoryEntry e = rowToEntry(s);
         const std::optional<std::string> tag = e.entity.empty() ? std::nullopt : std::optional<std::string>(e.entity);
         if (!sameSubjectEntity(subject, tag)) continue;
-        if (const auto score = correctionScore(content, e.content)) {
-            scored.emplace_back(*score, std::move(e));
-        }
+        contents.push_back(e.content);
+        live.push_back(std::move(e));
     }
-    if (scored.empty()) return {};
-    std::pair<size_t, double> best = scored.front().first;
-    for (const auto& [score, e] : scored) best = std::max(best, score);
     std::vector<MemoryEntry> retired;
-    for (auto& [score, e] : scored) {
-        if (score != best) continue;
+    for (const size_t i : gaia::detail::replacedFacts(content, contents, said)) {
         db.prepare("UPDATE knowledge SET superseded_by = ?, updated_at = ? WHERE id = ? AND superseded_by IS NULL")
-            .bindAll(newId, now, e.id)
+            .bindAll(newId, now, live[i].id)
             .execute();
-        retired.push_back(std::move(e));
+        retired.push_back(std::move(live[i]));
     }
     return retired;
 }
@@ -2241,9 +2191,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         "says to leave out: skip it and tell them you left it out. Credentials are refused. "
         "Do not mark allergies or dietary restrictions private: save them as ordinary facts "
         "so later chats can apply them when suggesting food. "
-        "If the user corrects a stored fact, remember the corrected statement: the entry it corrects "
-        "is retired for you and named in the result, so never keep both. You may also recall the "
-        "old entry and update_memory it, or forget it and remember the new one. When you find "
+        "If the user corrects a stored fact, remember the corrected statement in full, naming what it is "
+        "about: an entry it clearly replaces is retired for you and named in the result. You may also "
+        "recall the old entry and update_memory it, or forget it and remember the new one. When you find "
         "an environment blocker, such as a missing tool or CLI or an unreachable service, remember "
         "it with category error so later sessions know.";
     remember.parameters = {
@@ -2327,8 +2277,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             // The user's own correction retires what it corrects; the model's unprompted save never does.
             std::vector<MemoryEntry> replaced;
             const std::string id = this->remember(fact, category, a.value("domain", ""), a.value("entity", ""),
-                                                  sensitive, a.value("due_at", ""), asksToChangeMemory(request),
-                                                  &replaced);
+                                                  sensitive, a.value("due_at", ""),
+                                                  asksToChangeMemory(request) || detail::statesCorrection(request),
+                                                  &replaced, request);
             json result = {{"status", "success"}, {"id", id}};
             if (!labelNote.empty()) {
                 result["message"] = "Saved. " + labelNote + " Remembered: " + firstChars(fact, 80);

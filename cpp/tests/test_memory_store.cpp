@@ -782,7 +782,7 @@ TEST(MemoryStoreTest, TheRememberDescriptionSteersCorrectionsAndEnvironmentBlock
     ASSERT_NE(tool, nullptr);
     EXPECT_NE(tool->description.find("corrects a stored fact"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("is retired for you"), std::string::npos) << tool->description;
-    EXPECT_NE(tool->description.find("never keep both"), std::string::npos) << tool->description;
+    EXPECT_NE(tool->description.find("naming what it is about"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("update_memory"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("forget it and remember the new one"), std::string::npos) << tool->description;
     EXPECT_NE(tool->description.find("environment blocker"), std::string::npos) << tool->description;
@@ -1155,6 +1155,57 @@ TEST(MemoryStoreTest, ACorrectionRetiresEveryEquallyCloseOlderWording) {
                               "Favourite colour is ochre, not teal");
     EXPECT_EQ(r["replaced"].size(), 2u) << r.dump();
     EXPECT_EQ(h.m.count(), 1u);
+}
+
+TEST(MemoryStoreTest, ACorrectionThatCouldMeanEitherOfTwoValuesKeepsBoth) {
+    CorrectionHost h;
+    h.remember("My meeting is at 9:00", "My meeting is at 9:00");
+    h.remember("My meeting is at 14:00", "My meeting is at 14:00");
+    json r = h.remember("Update: my meeting is at 15:00", "My meeting is at 15:00");
+    EXPECT_FALSE(r.contains("replaced")) << r.dump();
+    EXPECT_EQ(h.m.count(), 3u);
+    r = h.remember("Correction: my meeting is at 16:00, not 14:00", "My meeting is at 16:00");
+    ASSERT_EQ(r["replaced"].size(), 1u) << r.dump();
+    EXPECT_EQ(r["replaced"][0]["content"], "My meeting is at 14:00") << "the one the user named";
+}
+
+TEST(MemoryStoreTest, ACorrectionLeavesAnotherProjectsFactAlone) {
+    const auto dir = fs::temp_directory_path() / ("gaia-correction-" + std::to_string(std::random_device{}()));
+    fs::create_directories(dir);
+    const std::string path = (dir / "memory.db").u8string();
+    {
+        MemoryStore m(path);
+        m.remember("The build uses port 8080");
+        Database db(path);
+        db.execute("UPDATE knowledge SET context = 'workspace:other'");
+        std::vector<MemoryEntry> replaced;
+        const std::string said = "Update: the build uses port 9090";
+        m.remember("The build uses port 9090", "fact", "", "", false, "", true, &replaced, said);
+        EXPECT_TRUE(replaced.empty());
+        m.remember("The build uses port 9191", "fact", "", "", false, "", true, &replaced, said);
+        ASSERT_EQ(replaced.size(), 1u);
+        EXPECT_EQ(replaced[0].content, "The build uses port 9090");
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// Python runs the same pairs in tests/unit/test_memory_correction_supersedes.py.
+TEST(MemoryCorrectionParityTest, ReplacesOnlyTheSameThingWithAnotherValue) {
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "memory_correction_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/memory_correction_cases.json is missing";
+    const json cases = json::parse(in)["cases"];
+    ASSERT_GE(cases.size(), 60u);
+    for (const auto& c : cases) {
+        CorrectionHost h;
+        const std::string stored = c["stored"], fact = c["fact"];
+        h.remember("Remember: " + stored, stored);
+        const json r = h.remember(c["said"].get<std::string>(), fact);
+        ASSERT_EQ(r["status"], "success") << c.dump();
+        const bool replace = c["expect"] == "replace" && !c.value("missed", false);
+        EXPECT_EQ(r.contains("replaced"), replace) << c.dump() << r.dump();
+        EXPECT_EQ(h.m.count(), replace ? 1u : 2u) << c.dump();
+    }
 }
 
 TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
