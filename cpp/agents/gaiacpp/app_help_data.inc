@@ -2122,7 +2122,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Your chats \342\200\272 Export a chat \342\200\272 Sessions and the command line",
-     "Sessions let you organize conversations by topic. They sync between the CLI (`gaia chat`) and the Agent UI \342\200\224 start in one, pick up in the other. Export any session as Markdown or JSON from the session menu.",
+     "Chats in the Agent UI and in the command line (`gaia chat`) are separate: a chat you start in one doesn't appear in the other. What GAIA remembers about you is shared.",
      "",
      ""},
     {"agent_ui",

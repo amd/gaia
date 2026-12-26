@@ -721,15 +721,15 @@
           },
           {
             "app": "GAIA desktop app",
-            "title": "Documents, files and history › Your chats › Export a chat › Sessions and the command line",
-            "where": [],
-            "text_bytes": 208
-          },
-          {
-            "app": "GAIA desktop app",
             "title": "Documents, files and history › The session panel › Session and Context & performance",
             "where": [],
             "text_bytes": 394
+          },
+          {
+            "app": "GAIA desktop app",
+            "title": "Connect and extend › Scheduled tasks › Managing schedules: pause, edit, run now and past runs",
+            "where": [],
+            "text_bytes": 726
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. The user is in the desktop app and may have no terminal: give the way inside the app, never a command to type."
