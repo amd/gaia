@@ -4399,11 +4399,13 @@ TEST(AgentHeadlessChecks, TheFirstAnswerAfterWorkIsSentBackOnceToBeChecked) {
             EXPECT_NE(ask.find("by the task's own definition, command or tool"), std::string::npos) << ask;
             // etree: the agent's test file leaned on a helper in another it wrote, which the hidden
             // tests replaced; and the last build must be of what is left.
-            EXPECT_NE(ask.find("remove them unless the task asks"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("Keep tests for behavior you added or fixed"), std::string::npos) << ask;
+            EXPECT_NE(ask.find("Remove only throwaway scripts you created"), std::string::npos) << ask;
+            EXPECT_EQ(ask.find("remove them unless the task asks"), std::string::npos) << ask;
             EXPECT_NE(ask.find("exactly what you leave"), std::string::npos) << ask;
             EXPECT_NE(ask.find("time the commands"), std::string::npos) << ask;
             EXPECT_NE(ask.find("don't explain a failing check away"), std::string::npos) << ask;
-            EXPECT_NE(ask.find("whole final answer again"), std::string::npos)
+            EXPECT_NE(ask.find("short final answer with the result itself"), std::string::npos)
                 << "a reply of only \"it checks out\" would replace the answer: " << ask;
         } else {
             EXPECT_EQ(r["result"], "Done.") << "someone watching checks it themselves";
@@ -4557,8 +4559,7 @@ TEST(AgentHeadlessChecks, AOneCallLookupIsNotSentBack) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
-// Two calls are work to check, even when neither changed a file.
-TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
+TEST(AgentHeadlessChecks, TwoLookupsWithoutAFileChangeAreNotSentBack) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
     mock.pushResponse(call("c2", "add", R"({"a":2})"));
@@ -4568,8 +4569,8 @@ TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
     cfg.headless = true;
     LookupAgent agent(cfg);
     agent.initForTest();
-    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
-    EXPECT_EQ(mock.requestCount(), 4);
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done.");
+    EXPECT_EQ(mock.requestCount(), 3);
 }
 
 // Reading and shell tools, in a turn known to have changed no file.
@@ -4691,6 +4692,52 @@ TEST(AgentHeadlessChecks, AReplyThatKeepsStreamingStopsAtTheTimeLimit) {
     EXPECT_LT(took, 6.0) << "the stream ran past the 4 s limit: " << r.dump();
     EXPECT_EQ(r.value("stop_reason", ""), "time") << r.dump();
     EXPECT_EQ(r["result"], "Stopped for time.") << r.dump();
+}
+
+TEST(AgentHeadlessChecks, ATruncatedReviewKeepsTheCompleteAnswerInTheResultAndHistory) {
+    for (const bool closing : {false, true}) {
+        SCOPED_TRACE(closing);
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", R"({"a":1})"));
+        mock.pushResponse(answerReply("The value is 3."));
+        if (closing) {
+            for (int i = 2; i <= 6; ++i) {
+                mock.pushResponse(call("c" + std::to_string(i), "add", json{{"a", i}}.dump()));
+            }
+        }
+        auto cut = json::parse(answerReply("The value is par"));
+        cut["choices"][0]["finish_reason"] = "length";
+        mock.pushResponse(cut.dump());
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        cfg.maxSteps = 7;
+        ResilienceAgent agent(cfg);
+        agent.initForTest();
+        const auto result = agent.processQuery("fix it");
+        EXPECT_EQ(result["result"], "The value is 3.") << result.dump();
+        EXPECT_EQ(result["status"], "success") << result.dump();
+        EXPECT_EQ(mock.requestCount(), closing ? 8 : 3);
+        const auto history = agent.history();
+        ASSERT_FALSE(history.empty());
+        EXPECT_EQ(history.back().role, MessageRole::ASSISTANT);
+        EXPECT_EQ(history.back().content, "The value is 3.");
+    }
+}
+
+TEST(AgentHeadlessChecks, ATruncatedFirstAnswerCannotBecomeACompleteAnswer) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    auto cut = json::parse(answerReply("The value is par"));
+    cut["choices"][0]["finish_reason"] = "length";
+    mock.pushResponse(cut.dump());
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    const auto result = agent.processQuery("fix it");
+    EXPECT_EQ(result["status"], "incomplete") << result.dump();
+    EXPECT_FALSE(result["caveats_only"].get<bool>());
+    EXPECT_EQ(mock.requestCount(), 2);
 }
 
 // The check before finishing ran out of steps: the answer it checked stands, and the turn is a

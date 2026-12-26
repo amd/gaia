@@ -1648,6 +1648,7 @@ void GaiaAgent::registerTools() {
                                 {"hint", "Tell the user it was not done and why. Don't reach the address another way."}};
                 }
             }
+            if (tool.name == "bash_execute") snapshotShellTargets(asRun, folder);
         }
         if (tool.name == "bash_execute" && args.contains("command") && args["command"].is_string() &&
             task_checks::commentedPythonStatements(turnRequest(), args["command"].get_ref<const std::string&>())) {
@@ -3415,6 +3416,13 @@ void GaiaAgent::onTurnEnd() {
 }
 
 void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
+    if (call.name == "bash_execute") {
+        std::lock_guard<std::mutex> lock(turnListingMu_);
+        if (call.executed && !shellTargets_.empty() && fileStamps(shellTargets_) != shellTargetsBefore_) {
+            shellChangedFiles_ = true;
+        }
+        shellTargets_.clear();
+    }
     if (!memory_ || memoryOff() || memoryPrivate() || memorySessionId_.empty()) return;
     if (call.name == "forget_everything") {
         // As Python's finally does: work after the wipe counts from the new erase count.
@@ -3607,6 +3615,8 @@ void GaiaAgent::onTurnStart() {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;
         pendingGuardRemovals_.clear();
+        shellTargets_.clear();
+        shellChangedFiles_ = false;
     }
     // Pick the run's starting set once, from its first request, before anything
     // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
@@ -7002,7 +7012,7 @@ struct RunnerAt {
     size_t at = 0, length = 0;       // the runner's match in the command
     size_t partFrom = 0, partTo = 0; // the part of the command it starts
 };
-std::optional<RunnerAt> runnerAt(const std::string& command);
+std::optional<RunnerAt> runnerAt(const std::string& command, const std::regex& runner = testRunnerWords());
 
 // A built test program run by path. Without output it proves nothing: it may have run no test.
 bool runsTestBinary(const std::string& command) {
@@ -7196,7 +7206,7 @@ std::string withoutInertText(const std::string& command) {
 }
 
 // Where a test runner starts a command (see RunnerAt).
-std::optional<RunnerAt> runnerAt(const std::string& command) {
+std::optional<RunnerAt> runnerAt(const std::string& command, const std::regex& runner) {
     const std::string text = withoutInertText(command);
     static const std::regex lead(
         R"(^(?:\s+|[A-Za-z_]\w*=\S*\s+|(?:then|do|else|if|while|until|time|nohup|exec|command|xvfb-run)\s+|[!{]\s*)"
@@ -7234,7 +7244,7 @@ std::optional<RunnerAt> runnerAt(const std::string& command) {
             for (const size_t start : starts) {
                 std::smatch m;
                 const std::string rest = text.substr(start, (std::min)(to - start, kMost));
-                if (std::regex_search(rest, m, testRunnerWords(), std::regex_constants::match_continuous)) {
+                if (std::regex_search(rest, m, runner, std::regex_constants::match_continuous)) {
                     return RunnerAt{start, static_cast<size_t>(m.length(0)), from, to};
                 }
             }
@@ -7568,12 +7578,16 @@ bool onlyShowsText(const std::string& command) {
 }
 
 #define GAIA_SOURCE_EXT R"(\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|go|rs|c|cc|cpp|cxx|h|hpp|java|kt|rb|php|cs|swift))"
+bool namesSourceFile(const std::string& path) {
+    static const std::regex source(GAIA_SOURCE_EXT R"($)", std::regex::icase);
+    return std::regex_search(path, source);
+}
+
 // A copy or move onto a source file, or a recursive copy into a folder. A backup (`*.bak`,
 // `x_backup.py`, a `backup/` folder) or a copy into a temp folder leaves the code as it was.
 bool copiesOverCode(const std::string& segment) {
     static const std::regex verb(R"(^(?:cp|mv|copy|move|Copy-Item|Move-Item|cpi|mi)$)", std::regex::icase);
     static const std::regex copyVerb(R"(^(?:cp|copy|Copy-Item|cpi)$)", std::regex::icase);
-    static const std::regex source(GAIA_SOURCE_EXT R"($)", std::regex::icase);
     static const std::regex backup(R"((?:^|[/\\._-])(?:backups?|bak|orig)(?:[/\\._-]|$))", std::regex::icase);
     static const std::regex scratch(R"(^(?:/tmp|/var/tmp|\$TMPDIR|\$env:TE?MP|%TE?MP%)(?:[/\\]|$))",
                                     std::regex::icase);
@@ -7609,7 +7623,7 @@ bool copiesOverCode(const std::string& segment) {
         dest = args.back();
     }
     if (std::regex_search(dest, backup) || std::regex_search(dest, scratch)) return false;
-    return std::regex_search(dest, source) || (recursive && std::regex_match(words[0], copyVerb));
+    return namesSourceFile(dest) || (recursive && std::regex_match(words[0], copyVerb));
 }
 
 // Output sent into a source file: the target of a `>` or `>>`, or a file a PowerShell write names.
@@ -9467,7 +9481,7 @@ std::optional<std::string> GaiaAgent::partialWorkspaceTestNote(
            "), and no test run since the last change covered all of it (the runs covered: " + named +
            "). A change can break another package's tests too: run `cd " + at + " && cargo" +
            (usedToolchain.empty() ? "" : " +" + usedToolchain) + " test --workspace" + extra +
-           "`, fix whatever fails, then give your whole final answer again. If the workspace can't build as "
+           "`, fix whatever fails, then give a short answer with the result. If the workspace can't build as "
            "a whole (a dependency missing offline), add `--exclude <package>` for only the packages that "
            "can't build, and never test through hand-run rustc or prebuilt artifacts in place of cargo: "
            "they test the old code.";
@@ -10182,10 +10196,58 @@ std::set<std::string> GaiaAgent::untrackedFileTools() const {
     return names;
 }
 
+// An edit-looking string or a successful shell exit does not establish a file change.
+// Compare the files the command can write and named outputs an opaque script may produce.
+void GaiaAgent::snapshotShellTargets(const std::string& command, const std::string& folder) {
+    const auto cfg = config();
+    if (!cfg.headless || !cfg.finalCheck || isReadOnlyShellCommand(command) || turnMayHaveChangedFiles()) return;
+    const auto here = fs::u8path(workingFolder());
+    std::vector<std::string> files;
+    auto consider = [&](const fs::path& file) {
+        const auto path = file.lexically_normal().u8string();
+        if (workspace_ && !workspace_->checkPath(path).empty()) return;
+        if (!isScratchEdit(path, scratchDir_)) files.push_back(path);
+    };
+    for (const auto& name : requestedOutputs(turnRequest())) consider(here / fs::u8path(name));
+    const auto source = findNextClaimedPath(turnRequest(), 0);
+    if (!source.path.empty()) consider(here / fs::u8path(source.path));
+    const auto judged = judgeShellCommand(command, folder, {}, nullptr);
+    for (const auto& path : judged.writes.paths) {
+        if (namesSourceFile(path)) consider(fs::u8path(comparablePath(path)));
+    }
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    shellTargets_ = std::move(files);
+    shellTargetsBefore_ = fileStamps(shellTargets_);
+}
+
 bool GaiaAgent::turnMayHaveChangedFiles() const {
-    std::vector<CallSeen> seen;
-    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
-    return mayChangeFiles(seen);
+    for (const auto& c : turnToolCalls()) {
+        if (!needsFileCheck(c)) continue;
+        if (c.name == "file_write" || c.name == "file_edit") {
+            if (!isScratchEdit(strArg(c.args, "path"), scratchDir_)) return true;
+        } else if (c.name == "download_file" || c.name == "generate_image") {
+            return true;
+        }
+    }
+    std::lock_guard<std::mutex> lock(turnListingMu_);
+    return shellChangedFiles_;
+}
+
+bool GaiaAgent::verificationRefused() const {
+    static const std::regex build(
+        R"((?:^|[/\\])(?:(?:cmake|[gn]?make|ninja|msbuild|gradlew?|mvnw?|gcc|g\+\+|clang(?:\+\+)?|cl|rustc|javac))"
+        R"((?:\.exe|\.bat)?(?=\s|$)|(?:cargo|go|dotnet|swift|bazel|npm|pnpm|yarn|bun|uv)\s+(?:run\s+)?build\b)"
+        R"(|(?:build|test)\.(?:sh|ps1|bat|cmd)\b))",
+        std::regex::icase);
+    for (const auto& c : turnToolCalls()) {
+        if (c.name != "bash_execute" || c.executed) continue;
+        const auto command = strArg(c.args, "command");
+        if (namesTestRunner(command) || runnerAt(command, build)) return true;
+        for (const auto& segment : shellSegments(withoutInertText(command))) {
+            if (cargoTestAt(segment) != std::string::npos) return true;
+        }
+    }
+    return false;
 }
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
@@ -10433,7 +10495,8 @@ std::optional<std::string> GaiaAgent::reviewCorrection(const std::string& answer
     const auto& calls = turnToolCalls();
     if (!suggestTestRun() || asksForNoAction(turnRequest()) ||
         !(task_checks::requiresPassingTests(turnRequest()) || task_checks::asksForTestRepair(turnRequest())) ||
-        correctionWasDeclined() || priorTests(calls) == PriorTests::Interrupted) return {};
+        correctionWasDeclined() || priorTests(calls) == PriorTests::Interrupted ||
+        (config().headless && verificationRefused())) return {};
     std::vector<CallSeen> seen;
     for (const auto& c : calls) seen.push_back({c.name, c.args, c.output, c.succeeded});
     if (firstNewCall >= seen.size() ||
@@ -10676,6 +10739,9 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (gap && pending) {
         notes.push_back("The suite timed out. Do not retry it. Remove the unsupported pass claim. "
                         "Use the existing output and omit any uncertain counts or lists.");
+    } else if (gap && config().headless && verificationRefused()) {
+        notes.push_back("A test or build command was refused. Do not retry it. Report the limitation "
+                        "and only the checks that actually completed.");
     } else if (gap && priorTests(seen) == PriorTests::Interrupted) {
         notes.push_back("A test command was refused or interrupted. Do not retry it. Report the limitation "
                         "and only the checks that actually completed.");

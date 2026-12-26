@@ -647,10 +647,11 @@ protected:
     /// One plain reply from the model with no tools offered and thinking off: a short side answer.
     std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
 
-    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
-    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
-    /// The base agent can't tell what its tools do, so it says yes.
-    virtual bool turnMayHaveChangedFiles() const { return true; }
+    /// Unattended, only send work back for checking when a task file may have changed.
+    virtual bool turnMayHaveChangedFiles() const;
+
+    /// A refused test or build calls for a read-back instead of another run.
+    virtual bool verificationRefused() const { return false; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -718,6 +719,9 @@ protected:
         /// Whether the call worked, as the step log, the telemetry and the apps count it.
         bool ok() const { return succeeded && commandFailure.empty(); }
     };
+
+    /// Plain notes, reminders and unsuccessful writes need no coding checklist.
+    static bool needsFileCheck(const ToolCallRecord& call);
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}

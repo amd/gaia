@@ -390,6 +390,7 @@ protected:
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
     bool turnMayHaveChangedFiles() const override;
+    bool verificationRefused() const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -778,8 +779,12 @@ private:
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     void enforceMcpToolLimit();
+    void snapshotShellTargets(const std::string& command, const std::string& folder);
     Options options_;
     mutable std::mutex turnListingMu_;
+    std::vector<std::string> shellTargets_;  // task files the pending shell call could change
+    std::string shellTargetsBefore_;         // size and write time before the call
+    bool shellChangedFiles_ = false;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
