@@ -68,6 +68,9 @@ _SHAPES = {
     "spaced names": " api key=true",
     "equals signs": "=token",
     "open templates": " token=<a",
+    "values over lines": 'token="a\nb"\n',
+    "open quotes": '- "\n',
+    "commas in strings": '"token=a,b',
 }
 
 

@@ -1215,13 +1215,13 @@ size_t settingTemplateEnd(View line, size_t pos) {
     return end == line.size() || View(" \t,;\"'}").find(line[end]) != View::npos ? end : View::npos;
 }
 
-// Where an unquoted value after a space or "=" ends: a quote, or the next "name=".
-size_t spacedSettingEnd(View line, size_t pos) {
+// Where an unquoted value after a space or "=" ends: the next "name=", or limit.
+size_t spacedSettingEnd(View line, size_t pos, size_t limit) {
     const auto end = settingTemplateEnd(line, pos);
     if (end != View::npos) return end;
     constexpr View gaps = " \t,;";
-    while ((pos = line.find_first_of(" \t,;\"'", pos)) != View::npos) {
-        if (settingQuote(line[pos])) return pos;
+    line = line.substr(0, limit);
+    while ((pos = line.find_first_of(gaps, pos)) != View::npos) {
         const auto word = std::min(line.find_first_not_of(gaps, pos), line.size());
         const auto wordEnd = settingWordEnd(line, word);
         auto sep = wordEnd;
@@ -1230,7 +1230,21 @@ size_t spacedSettingEnd(View line, size_t pos) {
         if (runStart && wordEnd > word && sep < line.size() && line[sep] == '=') return pos;
         pos = wordEnd;
     }
-    return line.size();
+    return limit;
+}
+
+// Where an unquoted value ends, in a string that ends at close or in none (npos).
+size_t plainSettingEnd(View line, size_t pos, size_t close, bool spaced) {
+    const auto limit = std::min(close, line.size());
+    if (spaced) return spacedSettingEnd(line, pos, limit);
+    for (; (pos = line.find_first_of(",;}", pos)) < limit; ++pos) {
+        // In a string, "a,b" is one value unless a setting follows the comma.
+        if (close == View::npos || line[pos] == '}' || pos + 1 == close) return pos;
+        const View name = inlineSettingAt(line, pos).item.name;
+        // One word only after a comma: in "password=a,b host=c" the value is "a,b".
+        if (!name.empty() && (line[pos] == ';' || name.find_first_of(" \t") == View::npos)) return pos;
+    }
+    return limit;
 }
 
 // Where the inline secret at pos ends; row moves to its last line. A quote there can
@@ -1251,7 +1265,7 @@ size_t inlineSettingEnd(View input, SettingLine& row, size_t pos, OpenStrings& s
         }
     }
     if (first != '[' && !OpenStrings::isQuote(first)) {
-        return spaced ? spacedSettingEnd(line, pos) : std::min(line.find_first_of(",;}\"'", pos), line.size());
+        return plainSettingEnd(line, pos, strings.close(), spaced);
     }
     if (first == around && settingValueEnded(line, pos + 1)) return pos;
     const auto close = strings.close();
@@ -1329,6 +1343,26 @@ bool childSetting(View body) {
     return body[sep] == '=' && value != View::npos && body[value] != '=';
 }
 
+// True when the value starts a quoted string that doesn't end on its line. .env files
+// also allow backticks.
+bool opensQuote(View value) {
+    if (value.empty() || (!settingQuote(value.front()) && value.front() != '`')) return false;
+    SettingLine row{value, {}, 0};
+    return delimitedSettingEnd({}, row, 0, true) == View::npos;
+}
+
+// Last line of the quoted value at pos: the last of all when its end doesn't fit.
+SettingLine quotedSettingEnd(View input, SettingLine row, size_t pos) {
+    const char quote = row.text[pos];
+    const auto stop = delimitedSettingEnd(input, row, pos);
+    const View rest = row.text.substr(std::min(stop, row.text.size()));
+    if (settingValueEnded(rest, 0) && !startsSecret(row.text) && std::count(rest.begin(), rest.end(), quote) % 2 == 0) {
+        return row;
+    }
+    while (row.next < input.size()) row = settingLine(input, row.next);
+    return row;
+}
+
 SettingLine settingEnd(View input, SettingLine first, View value) {
     SettingLine last = first;
     if (hasSuffix(value, "\\")) {
@@ -1352,6 +1386,7 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         }
         return last;
     }
+    if (opensQuote(value)) return quotedSettingEnd(input, first, first.text.size() - value.size());
     if (!value.empty() && value.front() == '[') {
         delimitedSettingEnd(input, last, first.text.size() - value.size());
         return last;
@@ -1368,6 +1403,12 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         if (level < indent || (level == indent && !(list && levelList))) break;
         if (last.next == first.next && trimSetting(value, " \t\"'").empty() && childSetting(body)) break;
         last = next;
+        const Setting found = readSetting(next.text);
+        const auto opened = found.name.empty() ? next.text.find_first_not_of("- \t", level) : found.start;
+        if (opened != View::npos && opensQuote(next.text.substr(opened))) {
+            last = quotedSettingEnd(input, next, opened);
+            pos = last.next;
+        }
     }
     return last;
 }
@@ -1420,7 +1461,8 @@ std::string redactConfigSecrets(const std::string& text) {
         const bool present = !trimSetting(value).empty();
         if (secret && opensSettingMap(value)) {
             appendInlineSettings(out, input, current, item.start, plural ? lower : "");
-        } else if (!secret || (present && !secretSettingValue(label, value))) {
+        } else if (!secret || (present && !secretSettingValue(label, value) &&
+                               (item.commented || !opensQuote(value)))) {
             appendInlineSettings(out, input, current, 0);
         } else {
             const auto last = item.commented ? current : settingEnd(input, current, value);

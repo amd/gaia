@@ -359,9 +359,11 @@ _INLINE_SETTING = re.compile(
     r"(?:[{,;\"'][ \t]*[\"']?" + _INLINE_NAME + r"[\"']?[ \t]*[:=]"
     r"|(?:=[ \t]*|(?<![ \t])[ \t]+)" + _INLINE_NAME + r"[ \t]*=)[ \t]*"
 )
-_INLINE_VALUE = re.compile(r"[^,;}\"']*")
-#: Where a value after a space or "=" ends: a quote, or the next ``name=``.
-_SPACED_END = re.compile(r"[\"']|(?<![ \t,;])[ \t,;]+[\w.\-\[\]/]+[ \t]*=")
+_VALUE_BREAK = re.compile(r"[,;}]")
+#: One word only: in "password=a,b host=c" the value is "a,b".
+_COMMA_SETTING = re.compile(r",[ \t]*[\"']?[\w.\-\[\]/]+[\"']?[ \t]*[:=]")
+#: Where a value after a space or "=" ends: the next ``name=``.
+_SPACED_END = re.compile(r"(?<![ \t,;])[ \t,;]+[\w.\-\[\]/]+[ \t]*=")
 _SPACED_TEMPLATE = re.compile(
     r"(?:\$\{[^} \t,;\"']*\}|\$[A-Z_][A-Z0-9_]*|\{\{[^{}]*\}\}|\{[^{}]*\}|<[^<>]*>)"
     r"(?=[ \t,;\"'}]|$)"
@@ -372,6 +374,9 @@ _VALUE_ENDED = re.compile(r"[ \t]*(?:$|[,;}\])#])")
 _ESCAPED_QUOTE = re.compile(r"\\+[\"']")
 _QUOTE = re.compile(r"\\.|[\"']")
 _INLINE_WORD = re.compile(r"[\"']?([\w.\-]+)")
+
+#: What can quote a value; .env files also allow backticks.
+_VALUE_QUOTES = ('"', "'", "`")
 
 #: A TOML or INI section heading.
 _CONFIG_SECTION = re.compile(r"[ \t]*\[+([\w.\-]+)\]+[ \t]*(?:[#;].*)?$")
@@ -521,13 +526,27 @@ class _Strings:
         return self._left[quote] % 2 == 1
 
 
-def _spaced_value_end(line: str, at: int) -> int:
-    """Where an unquoted value after a space or "=" ends."""
-    end = _SPACED_TEMPLATE.match(line, at)
-    if end:
-        return end.end()
-    end = _SPACED_END.search(line, at)
-    return end.start() if end else len(line)
+def _plain_value_end(line: str, at: int, close: int, spaced: bool) -> int:
+    """Where an unquoted value ends, in a string that ends at *close* or in none (-1)."""
+    limit = len(line) if close < 0 else close
+    if spaced:
+        end = _SPACED_TEMPLATE.match(line, at)
+        if end:
+            return end.end()
+        end = _SPACED_END.search(line, at, limit)
+        return end.start() if end else limit
+    for match in _VALUE_BREAK.finditer(line, at, limit):
+        end = match.start()
+        # In a string, "a,b" is one value unless a setting follows the comma.
+        following = _COMMA_SETTING if match.group() == "," else _INLINE_SETTING
+        if (
+            close < 0
+            or match.group() == "}"
+            or end + 1 == close
+            or following.match(line, end)
+        ):
+            return end
+    return limit
 
 
 def _inline_value_end(
@@ -551,9 +570,7 @@ def _inline_value_end(
         end = line.find(escaped.group(), escaped.end())
         return row, len(line) if end < 0 else end + len(escaped.group())
     if first not in ("[", '"', "'"):
-        if spaced:
-            return row, _spaced_value_end(line, at)
-        return row, _INLINE_VALUE.match(line, at).end()
+        return row, _plain_value_end(line, at, strings.close(), spaced)
     if first == around and _VALUE_ENDED.match(line, at + 1):
         return row, at
     close = strings.close()
@@ -589,6 +606,27 @@ def _starts_secret(line: str) -> bool:
     )
 
 
+def _opens_quote(value: str) -> bool:
+    """True when *value* starts a quoted string that doesn't end on its line."""
+    return (
+        value[:1] in _VALUE_QUOTES and _delimited_end([(value, "")], 0, 0, True)[1] < 0
+    )
+
+
+def _quoted_value_end(lines: List[Tuple[str, str]], row: int, at: int) -> int:
+    """Last row of the quoted value at *at*: the last of all when its end doesn't fit."""
+    quote = lines[row][0][at]
+    last, stop = _delimited_end(lines, row, at)
+    line = lines[last][0]
+    if (
+        _VALUE_ENDED.match(line, stop)
+        and not _starts_secret(line)
+        and line.count(quote, stop) % 2 == 0
+    ):
+        return last
+    return len(lines) - 1
+
+
 def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
     """Number of rows in a secret value. Unclosed lists or blocks extend to EOF."""
     line = lines[at][0]
@@ -613,6 +651,8 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
                     break  # this opens another block, so the first never closed
                 return offset - at + 1
         return len(lines) - at
+    if _opens_quote(value):
+        return _quoted_value_end(lines, at, start) - at + 1
     if value[:1] == "[":
         last, _ = _delimited_end(lines, at, start)
         return last - at + 1
@@ -620,8 +660,9 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
     # list start level with it.
     indent = len(line) - len(line.lstrip(" \t"))
     level_list = value[:2] in ("", "# ") and line[indent : indent + 1] != "-"
-    count = 1
-    for offset in range(at + 1, len(lines)):
+    count, offset = 1, at
+    while offset + 1 < len(lines):
+        offset += 1
         text = lines[offset][0]
         body = text.lstrip(" \t")
         if not body:
@@ -636,6 +677,10 @@ def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
                 r"(?:-[ \t]+)?[^ \t:=]+[ \t]*(?::(?:[ \t]|$)|=[ \t]*[^= \t])", body
             ):
                 return 1  # settings of their own, each judged by its name
+        found = _config_setting(text)
+        opened = found[1] if found else len(text) - len(body.lstrip("- \t"))
+        if _opens_quote(text[opened:]):
+            offset = _quoted_value_end(lines, offset, opened)
         count = offset - at + 1
     return count
 
@@ -734,7 +779,12 @@ def redact_config_secrets(text: str) -> str:
             names_next_value = name.lower() in ("name", "key") and _secret_name(
                 value.strip(" \t\"',")
             )
-        plain = value.strip(" \t\"';,") != "" and not _secret_value(label, value)
+        present = value.strip(" \t\"';,") != ""
+        plain = (
+            present
+            and not _secret_value(label, value)
+            and (commented or not _opens_quote(value))
+        )
         table = secret and _opens_map(value, 0)
         if table or not secret or plain:
             masked, at = _mask_inline_settings(
@@ -746,7 +796,7 @@ def redact_config_secrets(text: str) -> str:
             out.append(masked)
             continue
         count = 1 if commented else _value_line_count(lines, at, start)
-        if count == 1 and not _secret_value(label, value):
+        if count == 1 and not present:
             out.append(line + end)
         else:
             out.append(line[:start] + REDACTED + lines[at + count - 1][1])
