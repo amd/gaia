@@ -1004,8 +1004,56 @@ bool opensSettingMap(View value) {
     return value.find_first_not_of(" \t", 1) == View::npos || !readSetting(value, 1, true).name.empty();
 }
 
-void appendInlineSettings(std::string& out, View line, std::string group = {}) {
-    size_t copied = 0, pos = 0, previous = 0;
+struct SettingLine {
+    View text;
+    View ending;
+    size_t next;
+};
+
+// Keep only the current line and lookahead, even for files with millions of blank lines.
+SettingLine settingLine(View input, size_t pos) {
+    const auto end = std::min(input.find_first_of("\r\n", pos), input.size());
+    const size_t next = end == input.size() ? end : end + (input.substr(end, 2) == "\r\n" ? 2 : 1);
+    return {input.substr(pos, end - pos), input.substr(end, next - end), next};
+}
+
+// Consume one quoted value or nested list, even across lines in an inline
+// map. The returned position is relative to the last row, preserving its suffix.
+size_t delimitedSettingEnd(View input, SettingLine& row, size_t pos) {
+    const char first = row.text[pos++];
+    char quote = first == '[' ? 0 : first;
+    size_t depth = quote ? 0 : 1;
+    for (;;) {
+        const View line = row.text;
+        while (pos < line.size()) {
+            const char c = line[pos++];
+            if (quote) {
+                if (c == '\\') {
+                    ++pos;
+                } else if (c == quote) {
+                    if (pos < line.size() && line[pos] == quote) ++pos;  // doubled quote
+                    else if (!depth) return pos;
+                    else quote = 0;
+                }
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '#') {
+                break;  // Ignore brackets in a trailing comment.
+            } else if (c == '[') {
+                ++depth;
+            } else if (c == ']' && --depth == 0) {
+                return pos;
+            }
+        }
+        if (row.next == input.size()) return line.size();
+        row = settingLine(input, row.next);
+        pos = 0;
+    }
+}
+
+void appendInlineSettings(std::string& out, View input, SettingLine& row, size_t pos, std::string group = {}) {
+    View line = row.text;
+    size_t copied = 0, previous = pos;
     bool namesValue = false;
     while ((pos = line.find_first_of("{,;\"'", pos)) != View::npos) {
         if (line.substr(previous, pos - previous).find('}') != View::npos) {
@@ -1032,35 +1080,22 @@ void appendInlineSettings(std::string& out, View line, std::string group = {}) {
             }
             continue;
         }
-        size_t end = pos;
-        if (pos < line.size() && (line[pos] == '"' || line[pos] == '\'')) {
-            const auto close = line.find(line[pos], pos + 1);
-            end = close == View::npos ? line.size() : close + 1;
+        const auto next = row.next;
+        size_t end;
+        if (pos < line.size() && (line[pos] == '[' || line[pos] == '"' || line[pos] == '\'')) {
+            end = delimitedSettingEnd(input, row, pos);
         } else {
             end = line.find_first_of(",;}\"'", pos);
             if (end == View::npos) end = line.size();
         }
-        const View value = line.substr(pos, end - pos);
-        if (secretSettingValue(group.empty() ? lower : group, value)) {
+        if (row.next != next || secretSettingValue(group.empty() ? lower : group, line.substr(pos, end - pos))) {
             out += line.substr(copied, pos - copied);
             out += kRedacted;
-            copied = pos = end;
+            line = row.text;
+            previous = copied = pos = end;
         }
     }
     out += line.substr(copied);
-}
-
-struct SettingLine {
-    View text;
-    View ending;
-    size_t next;
-};
-
-// Keep only the current line and lookahead, even for files with millions of blank lines.
-SettingLine settingLine(View input, size_t pos) {
-    const auto end = std::min(input.find_first_of("\r\n", pos), input.size());
-    const size_t next = end == input.size() ? end : end + (input.substr(end, 2) == "\r\n" ? 2 : 1);
-    return {input.substr(pos, end - pos), input.substr(end, next - end), next};
 }
 
 bool childSetting(View body) {
@@ -1091,16 +1126,8 @@ SettingLine settingEnd(View input, SettingLine first, View value) {
         return last;
     }
     if (!value.empty() && value.front() == '[') {
-        size_t depth = 0;
-        for (;;) {
-            for (char c : value) {
-                if (c == '[') ++depth;
-                if (c == ']' && depth && --depth == 0) return last;
-            }
-            if (last.next == input.size()) return last;
-            last = settingLine(input, last.next);
-            value = last.text;
-        }
+        delimitedSettingEnd(input, last, first.text.size() - value.size());
+        return last;
     }
     const auto indent = first.text.find_first_not_of(" \t");
     const bool levelList = first.text[indent] != '-' && (value.empty() || value.substr(0, 2) == "# ");
@@ -1129,8 +1156,7 @@ std::string redactConfigSecrets(const std::string& text) {
     std::string group;
     size_t groupIndent = View::npos, childIndent = View::npos;
     for (size_t offset = 0; offset < input.size();) {
-        const auto current = settingLine(input, offset);
-        offset = current.next;
+        auto current = settingLine(input, offset);
         const View line = current.text;
         const Setting item = readSetting(line, 0, false);
         const auto lower = lowerCopy(std::string(item.name));
@@ -1146,6 +1172,7 @@ std::string redactConfigSecrets(const std::string& text) {
                 groupIndent = childIndent = View::npos;  // INI/TOML section
                 out += line;
                 out += current.ending;
+                offset = current.next;
                 continue;
             }
             if (groupIndent != View::npos && indent <= groupIndent) group.clear();
@@ -1166,10 +1193,9 @@ std::string redactConfigSecrets(const std::string& text) {
         }
         const bool present = !trimSetting(value).empty();
         if (secret && opensSettingMap(value)) {
-            out += line.substr(0, item.start);
-            appendInlineSettings(out, value, plural ? lower : "");
+            appendInlineSettings(out, input, current, item.start, plural ? lower : "");
         } else if (!secret || (present && !secretSettingValue(label, value))) {
-            appendInlineSettings(out, line);
+            appendInlineSettings(out, input, current, 0);
         } else {
             const auto last = item.commented ? current : settingEnd(input, current, value);
             if (present || last.next != current.next) {
@@ -1178,11 +1204,10 @@ std::string redactConfigSecrets(const std::string& text) {
             } else {
                 out += line;
             }
-            out += last.ending;
-            offset = last.next;
-            continue;
+            current = last;
         }
         out += current.ending;
+        offset = current.next;
     }
     return out;
 }

@@ -352,7 +352,7 @@ _CONFIG_NAME = re.compile(
 _INLINE_SETTING = re.compile(
     r"[{,;\"'][ \t]*[\"']?([\w.\-\[\]/]+)[\"']?[ \t]*[:=][ \t]*"
 )
-_INLINE_VALUE = re.compile(r"\"[^\"]*\"|'[^']*'|[^,;}\"']*")
+_INLINE_VALUE = re.compile(r"[^,;}\"']*")
 _LINE_END = re.compile(r"[ \t]*$")
 _INLINE_WORD = re.compile(r"[\"']?([\w.\-]+)")
 
@@ -414,14 +414,45 @@ def _config_setting(line: str) -> Optional[Tuple[str, int, bool]]:
     return match.group(2), len(line) - len(value), bool(match.group(1))
 
 
-def _value_line_count(
-    lines: List[Tuple[str, str]], opened: List[int], at: int, start: int
-) -> int:
-    """How many lines, from *at*, the value that begins at *start* covers.
+def _delimited_end(lines: List[Tuple[str, str]], row: int, at: int) -> Tuple[int, int]:
+    """End of a quoted value or nested list, even across lines in an inline map."""
+    first = lines[row][0][at]
+    quote = "" if first == "[" else first
+    depth = 0 if quote else 1
+    at += 1
+    while True:
+        line = lines[row][0]
+        while at < len(line):
+            char = line[at]
+            at += 1
+            if quote:
+                if char == "\\":
+                    at += 1
+                elif char == quote:
+                    if line[at : at + 1] == quote:  # doubled quote
+                        at += 1
+                    elif not depth:
+                        return row, at
+                    else:
+                        quote = ""
+            elif char in "\"'":
+                quote = char
+            elif char == "#":
+                break  # ignore brackets in a trailing comment
+            elif char == "[":
+                depth += 1
+            elif char == "]":
+                depth -= 1
+                if not depth:
+                    return row, at
+        if row + 1 == len(lines):
+            return row, len(line)
+        row += 1
+        at = 0
 
-    *opened* is how many more "[" than "]" each line holds. A bracket or quote
-    that never closes covers the rest of the file.
-    """
+
+def _value_line_count(lines: List[Tuple[str, str]], at: int, start: int) -> int:
+    """Number of rows in a secret value. Unclosed lists or blocks extend to EOF."""
     line = lines[at][0]
     value = line[start:]
     if value.endswith("\\"):
@@ -437,12 +468,8 @@ def _value_line_count(
                 return offset - at + 1
         return len(lines) - at
     if value[:1] == "[":
-        depth = value.count("[") - value.count("]")
-        offset = at
-        while depth > 0 and offset + 1 < len(lines):
-            offset += 1
-            depth += opened[offset]
-        return offset - at + 1
+        last, _ = _delimited_end(lines, at, start)
+        return last - at + 1
     # A value goes on over the lines indented below its name, and YAML lets a
     # list start level with it.
     indent = len(line) - len(line.lstrip(" \t"))
@@ -474,9 +501,12 @@ def _opens_map(line: str, at: int) -> bool:
     )
 
 
-def _mask_inline_settings(line: str, group: str = "") -> str:
-    """Mask the settings inside *line*; in a *group* of secrets, every one."""
-    out, copied, at = [], 0, 0
+def _mask_inline_settings(
+    lines: List[Tuple[str, str]], row: int, start: int = 0, group: str = ""
+) -> Tuple[str, int]:
+    """Mask inline settings and return the next row after any continued list."""
+    line, end = lines[row]
+    out, copied, at = [], 0, start
     names_next_value = False  # after "name: DB_PASSWORD" comes "value: ..."
     while match := _INLINE_SETTING.search(line, at):
         if "}" in line[at : match.start() + 1]:
@@ -493,11 +523,16 @@ def _mask_inline_settings(line: str, group: str = "") -> str:
                 word = _INLINE_WORD.match(line, at)
                 names_next_value = bool(word) and _secret_name(word.group(1))
             continue
-        value = _INLINE_VALUE.match(line, at)
-        if _secret_value(group or name, value.group()):
+        if line[at : at + 1] in ("[", '"', "'"):
+            last, stop = _delimited_end(lines, row, at)
+        else:
+            last, stop = row, _INLINE_VALUE.match(line, at).end()
+        if last != row or _secret_value(group or name, line[at:stop]):
             out += [line[copied:at], REDACTED]
-            copied = at = value.end()
-    return "".join(out) + line[copied:]
+            row = last
+            line, end = lines[row]
+            copied = at = stop
+    return "".join(out) + line[copied:] + end, row + 1
 
 
 def redact_config_secrets(text: str) -> str:
@@ -508,7 +543,8 @@ def redact_config_secrets(text: str) -> str:
     The cases are in tests/fixtures/config_secret_cases.json.
     """
     lines = _CONFIG_LINE.findall(redact_file_text(text or ""))
-    opened = [line.count("[") - line.count("]") for line, _ in lines]
+    if lines and lines[-1] == ("", ""):
+        lines.pop()  # The regex also matches an empty string at EOF.
     out = []
     at = 0
     names_next_value = False  # after "- name: DB_PASSWORD" comes "value: ..."
@@ -550,16 +586,17 @@ def redact_config_secrets(text: str) -> str:
                 value.strip(" \t\"',")
             )
         plain = value.strip(" \t\"';,") != "" and not _secret_value(label, value)
-        if secret and _opens_map(value, 0):
-            inside = _mask_inline_settings(value, name if _secret_group(name) else "")
-            out.append(line[:start] + inside + end)
-            at += 1
+        table = secret and _opens_map(value, 0)
+        if table or not secret or plain:
+            masked, at = _mask_inline_settings(
+                lines,
+                at,
+                start if table else 0,
+                name if table and _secret_group(name) else "",
+            )
+            out.append(masked)
             continue
-        if not secret or plain:
-            out.append(_mask_inline_settings(line) + end)
-            at += 1
-            continue
-        count = 1 if commented else _value_line_count(lines, opened, at, start)
+        count = 1 if commented else _value_line_count(lines, at, start)
         if count == 1 and not _secret_value(label, value):
             out.append(line + end)
         else:
