@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Both agents share one memory, so the Memory page serves it the same way.
+"""The native flagship and its compatibility wrapper share one memory.
 
 The router runs against a real temp store. Asking the daemon for gaiacpp is
 an error here: the page never needs the agent to read or change memory.
@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 
 import gaia.ui.routers.memory as memory_router_mod
 from gaia.agents.base.memory_store import MemoryStore
-from gaia.daemon.sidecars import fetch
+from gaia.config import GaiaConfig
 from gaia.ui.sidecar import daemon_client
 
 FACT = "The user's dog is called Rex"
@@ -47,14 +47,16 @@ def client(store, monkeypatch):
 
 
 def _use(monkeypatch, agent):
-    monkeypatch.setattr(fetch, "saved_flagship", lambda: agent)
+    monkeypatch.setattr(GaiaConfig, "load", lambda: GaiaConfig(flagship_agent=agent))
 
 
 @pytest.mark.parametrize("agent", ["gaiacpp", "gaiapy"])
-def test_store_names_the_agent_and_both_run_goals(client, monkeypatch, agent):
+def test_store_resolves_pre_upgrade_names_to_the_native_engine(
+    client, monkeypatch, agent
+):
     _use(monkeypatch, agent)
     assert client.get("/api/memory/store").json() == {
-        "agent": agent,
+        "agent": "gaiacpp",
         "supports": {"goals": True},
     }
 

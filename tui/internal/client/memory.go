@@ -15,10 +15,8 @@ import (
 var _ MemoryProvider = (*SubprocessClient)(nil)
 
 // memoryDumpQuery is the sentinel FetchMemory sends instead of a real
-// question. Must match MEMORY_DUMP_QUERY in
-// hub/agents/gaia/python/gaiapy/memory_dump.py exactly — the wire text is
-// the whole contract, and the leading/trailing NUL makes it something a human
-// could never type, so it can never collide with a real chat message.
+// question. This must match kMemoryDumpQuery in gaiacpp/stdio_server.cpp.
+// The surrounding NUL bytes distinguish the request from typed text.
 const memoryDumpQuery = "\x00gaia:memory_dump\x00"
 
 // MemoryProvider is implemented by clients that can hand back the agent's
@@ -30,12 +28,8 @@ type MemoryProvider interface {
 	FetchMemory(ctx context.Context) (MemoryDump, error)
 }
 
-// MemoryDump mirrors the JSON payload build_memory_dump() in
-// hub/agents/gaia/python/gaiapy/memory_dump.py returns. Available is
-// false when the session has no live store (Lemonade down, embedding model
-// not pulled, GAIA_MEMORY_DISABLED=1) — Reason is the actionable, cause-
-// specific explanation from MemoryMixin.memory_unavailable_message(), not a
-// generic "no memories" that would misreport an outage as an empty brain.
+// MemoryDump mirrors StdioServer::memoryDump and the sidecar response.
+// When the memory store is unavailable, Reason explains why.
 type MemoryDump struct {
 	Available bool            `json:"available"`
 	Reason    string          `json:"reason,omitempty"`

@@ -160,6 +160,56 @@ def test_clicking_a_ref_navigates(driver, page_url):
     assert after["url"].endswith("#arrived")
 
 
+@pytest.mark.parametrize(
+    "hint", ["password", "one-time-code", "current-password", "new-password"]
+)
+def test_credential_fields_require_human_input(driver, page_url, hint):
+    driver.goto(page_url)
+    driver._submit(
+        lambda: driver._page.evaluate(
+            """hint => {
+                const field = document.getElementById('nm');
+                if (hint === 'password') field.type = 'password';
+                else field.autocomplete = hint;
+            }""",
+            hint,
+        )
+    )
+    ref = next(
+        el["ref"] for el in driver.snapshot()["elements"] if el["name"] == "Full name"
+    )
+    with pytest.raises(BrowserError, match="browser_login"):
+        driver.type_text(ref, "must stay out")
+    assert driver._submit(lambda: driver._page.input_value("#nm")) == ""
+
+
+def test_native_browser_service_reads_and_closes_the_current_page(
+    page_url, monkeypatch
+):
+    from gaia import browser_service
+
+    # The fixture is a local file. Accept just this file in place of a public URL.
+    def fixture_site(url):
+        if url != page_url:
+            raise ValueError("Unexpected navigation outside the test page")
+        return "https://fixture.example"
+
+    monkeypatch.setattr(browser_service, "_validate", fixture_site)
+    host = browser_service.BrowserService()
+    try:
+        result = host.dispatch("browser_open", {"url": page_url})
+        assert "Full name" in result["page"]
+        assert "hunter2" not in str(result)
+        site = result["site"]
+        found = host.dispatch("browser_find", {"site": site, "text": "Full name"})
+        assert "Full name" in found["matches"]
+        assert "Full name" in host.dispatch("browser_snapshot", {"site": site})["page"]
+    finally:
+        host.close()
+    with pytest.raises(ValueError, match="browser_open"):
+        host.dispatch("browser_snapshot", {"site": site})
+
+
 def test_typing_fills_the_field(driver, page_url):
     snap = driver.goto(page_url)
     ref = _by_role(snap, "textbox")[0]["ref"]
@@ -597,7 +647,10 @@ def redirecting():
             return _speculative_page(path.removeprefix("/ahead"), refused)
         if path.startswith("/fetches-"):
             url = "/to-refused" if path.endswith("redirected") else f"{refused}/page"
-            script = f'fetch("{url}", {{mode: "no-cors"}}).then(() => fetched = true)'
+            script = (
+                f'fetch("{url}", {{mode: "no-cors"}})'
+                ".then(() => window.fetched = true)"
+            )
             return 200, [], f'<a href="{url}">go</a><script>{script}</script>'
         if path.startswith("/count"):
             n = int(path[len("/count") :])
@@ -825,9 +878,15 @@ def test_a_page_cannot_have_a_refused_address_loaded_ahead(redirecting, name):
 @pytest.mark.parametrize("target", ["direct", "redirected"])
 def test_a_click_is_screened_when_the_answer_is_already_cached(redirecting, target):
     driver, home, _other, refused = redirecting
-    # A page's own fetch, as a browser may skip a prefetch it is only hinted at.
-    snap = driver.goto(f"{home.url}/fetches-{target}")
-    driver._submit(lambda: driver._page.wait_for_function("window.fetched"))
+
+    def cached_page():
+        # Browsers may ignore a prefetch hint. Wait for the page's own fetch
+        # on both visits so the control click cannot race it.
+        snap = driver.goto(f"{home.url}/fetches-{target}")
+        driver._submit(lambda: driver._page.wait_for_function("window.fetched"))
+        return snap
+
+    snap = cached_page()
     assert [r["path"] for r in refused.requests] == ["/page"]
 
     driver._last_blocked = None
@@ -838,7 +897,7 @@ def test_a_click_is_screened_when_the_answer_is_already_cached(redirecting, targ
 
     # Unscreened, the same click shows the page without asking for it again.
     driver._allow_navigation = lambda url: True
-    snap = driver.goto(f"{home.url}/fetches-{target}")
+    snap = cached_page()
     assert "REFUSED-BODY" in _click_named(driver, snap, "go")["text"]
     assert len(refused.requests) == 1
 

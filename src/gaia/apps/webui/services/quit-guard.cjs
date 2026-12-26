@@ -163,12 +163,13 @@ async function confirmQuit({ getWork, showMessageBox, action = QUIT }) {
  *
  * @param {{app: Electron.App, updater: NodeJS.EventEmitter,
  *   shouldAsk: () => boolean, confirm: () => Promise<boolean>,
- *   onQuitting: () => void, onError: (err: Error) => void, now?: () => number}} deps
+ *   settle: () => Promise<void>, onQuitting: () => void, onError: (err: Error) => void, now?: () => number}} deps
+ *   `settle` runs once the quit is agreed, while the window and the backend are still up.
  *   `onError` should tell the user that quitting again within QUIT_ANYWAY_MS
  *   quits without asking.
  * @returns {{readonly confirmed: boolean, allow(): void}}
  */
-function installQuitGuard({ app, updater, shouldAsk, confirm, onQuitting, onError, now = Date.now }) {
+function installQuitGuard({ app, updater, shouldAsk, confirm, settle, onQuitting, onError, now = Date.now }) {
   let confirmed = false;
   let inFlight = false;
   // If the question itself can't be shown, a quit soon after goes through, so
@@ -184,12 +185,14 @@ function installQuitGuard({ app, updater, shouldAsk, confirm, onQuitting, onErro
       if (inFlight) return;
       inFlight = true;
       confirm()
-        .then((go) => {
-          inFlight = false;
+        .then(async (go) => {
           if (!go) {
+            inFlight = false;
             console.log("[quit-guard] Quit cancelled: work still running");
             return;
           }
+          await settle();
+          inFlight = false;
           confirmed = true;
           app.quit();
         })

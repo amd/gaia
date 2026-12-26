@@ -52,6 +52,8 @@ jobs:
             triplet: x64-linux-static
           - os: macos-latest
             triplet: arm64-osx-static
+          - os: macos-latest
+            triplet: x64-osx-static
     steps:
       - uses: actions/checkout@v7
 
@@ -143,7 +145,7 @@ jobs:
         run: |
           set -euo pipefail
           cd prebuilt
-          for triplet in x64-windows-static x64-linux-static arm64-osx-static; do
+          for triplet in x64-windows-static x64-linux-static arm64-osx-static x64-osx-static; do
             [ -f "openssl-${triplet}.tar.gz" ] || { echo "::error::no archive for ${triplet}; nothing was published"; exit 1; }
           done
           sha256sum openssl-*.tar.gz > SHA256SUMS

@@ -428,57 +428,41 @@ class TestPythonFactoryFiltering:
 
 
 class TestChatFactoryRegression:
-    """The fix in ``python_factory`` MUST NOT touch ``chat_factory``.
-    Built-in chat goes through its own factory which filters via
-    ``dataclasses.fields(ChatAgentConfig)`` — that path is unchanged.
-    """
+    """Legacy chat aliases resolve to the native SDK through the Hub registration."""
 
-    def test_chat_agent_config_declares_session_fields(self):
-        """``ChatAgentConfig`` exposes the four UI-injected session kwargs
-        plus ``model_id`` as dataclass fields — that's the contract
-        ``chat_factory`` filters against. If a refactor ever drops one of
-        these fields, ``chat_factory`` would silently stop forwarding it
-        and built-in chat would lose session context.
-        """
-        import dataclasses as _dc
+    def test_chat_agent_config_declares_native_session_fields(self):
+        import dataclasses
 
         pytest.importorskip("gaiapy")
         from gaiapy.chat_agent import ChatAgentConfig
 
-        valid_fields = {f.name for f in _dc.fields(ChatAgentConfig)}
-        assert "rag_documents" in valid_fields
-        assert "library_documents" in valid_fields
-        assert "allowed_paths" in valid_fields
-        assert "ui_session_id" in valid_fields
-        assert "model_id" in valid_fields
+        from gaia.gaiacpp_client import GaiaAgentConfig
 
-    def test_chat_factory_filters_unknown_kwargs_via_create_agent(self):
-        """End-to-end exercise of ``chat_factory`` through the registry:
-        unknown kwargs are filtered out (no TypeError) and known session
-        kwargs reach the constructed agent. This is the actual regression
-        guard for AC item "built-in chat continues to receive its session
-        kwargs unchanged".
-        """
-        pytest.importorskip("gaiapy")
+        assert ChatAgentConfig is GaiaAgentConfig
+        valid_fields = {f.name for f in dataclasses.fields(ChatAgentConfig)}
+        assert {
+            "rag_documents",
+            "history_file",
+            "allowed_paths",
+            "model_id",
+        } <= valid_fields
+
+    def test_chat_factory_preserves_scope_and_rejects_unsupported_options(
+        self, tmp_path, monkeypatch
+    ):
+        gaiapy = pytest.importorskip("gaiapy")
+        monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
         registry = AgentRegistry()
-        registry.discover()
-
-        # Exercise the literal production-injection path: model_id +
-        # session kwargs + an unknown kwarg the factory must drop.
-        agent = registry.create_agent(
-            "chat",
+        registry._register(gaiapy.build_gaia())
+        options = dict(
             model_id="Qwen3-0.6B-GGUF",
             rag_documents=["doc.pdf"],
-            library_documents=[],
-            allowed_paths=["/tmp"],
-            ui_session_id="session-xyz",
-            this_kwarg_does_not_exist="bogus",
-            skip_lemonade=True,
+            allowed_paths=[str(tmp_path)],
+            history_file=tmp_path / "history.json",
         )
-
-        assert agent is not None
-        # ChatAgent stores its config; verify the session kwargs reached it.
-        assert agent.config.rag_documents == ["doc.pdf"]
-        assert agent.config.allowed_paths == ["/tmp"]
-        assert agent.config.ui_session_id == "session-xyz"
-        assert agent.config.model_id == "Qwen3-0.6B-GGUF"
+        agent = registry.create_agent("chat", **options)
+        assert isinstance(agent, gaiapy.GaiaAgent)
+        for name, value in options.items():
+            assert getattr(agent.config, name) == value
+        with pytest.raises(TypeError, match="unknown_option"):
+            registry.create_agent("chat", unknown_option=True, **options)

@@ -55,9 +55,9 @@ type ownServer struct {
 	version string
 	srv     *httptest.Server
 
-	mu       sync.Mutex
-	models   []string
-	refused  []string
+	mu      sync.Mutex
+	models  []string
+	refused []string
 	writeTo string
 }
 
@@ -254,7 +254,7 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(t *testing.T) 
 		suffix = ".exe"
 	}
 	programs := t.TempDir()
-	copyProgram(t, native, filepath.Join(programs, catalog.NativeAgentBinary+suffix))
+	copyNativeProgram(t, native, filepath.Join(programs, catalog.NativeAgentBinary+suffix))
 
 	// Lemonade's standard port, where a gaiacpp that never read GAIA's record looks.
 	var strays []string
@@ -267,6 +267,8 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(t *testing.T) 
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(func() { standard.Close() })
+	} else if os.Getenv(requireNativeEnv) == "1" {
+		t.Fatalf("cannot check for requests to the default model server on port 13305: %v", err)
 	} else {
 		t.Logf("port 13305 is taken (%v): requests to it are not counted in this run", err)
 	}
@@ -325,12 +327,7 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(t *testing.T) 
 	}
 	straysMu.Lock()
 	for _, stray := range strays {
-		// The terminal UI's own probe is Go's client; anything else is the agent.
-		if strings.Contains(stray, "Go-http-client") {
-			t.Logf("gaia-cli itself asked Lemonade's standard port: %s", stray)
-			continue
-		}
-		t.Errorf("gaiacpp asked Lemonade's standard port, which is not GAIA's server: %s", stray)
+		t.Errorf("GAIA contacted the standard port despite a private server record: %s", stray)
 	}
 	straysMu.Unlock()
 
@@ -341,6 +338,9 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(t *testing.T) 
 	tui.say("write-outside please")
 	tui.waitFor(map[string]any{"contains": "Write this file?"})
 	tui.waitFor(map[string]any{"contains": "outside this chat's folders"})
+	if strings.Contains(strings.Join(strings.Fields(tui.screen()), " "), "c always") {
+		t.Fatal("stdio offered a grant only the HTTP sidecar can accept")
+	}
 	if _, err := os.Stat(outside); err == nil {
 		t.Fatalf("%s was written before the prompt was answered", outside)
 	}
