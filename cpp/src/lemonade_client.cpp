@@ -25,6 +25,7 @@
 #include "server_url.h"
 #include "settings.h"
 #include "text_util.h"
+#include "window_share.h"
 
 namespace gaia {
 
@@ -192,6 +193,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
     const std::string cleaned = collapseWhitespace(raw->get<std::string>());
     if (cleaned.empty()) return {};
 
+    static const std::string kOneSlotCompactArgs =
+        "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 -ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
     static const std::set<std::string> kGaiaSavedChatArgs = {
         LEMONADE_CHAT_LLAMACPP_ARGS,
         LEMONADE_COMPACT_LLAMACPP_ARGS,
@@ -202,6 +205,8 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
             "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16"),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
+        kOneSlotCompactArgs,
+        withGpuTokenEmbd(kOneSlotCompactArgs),
         "--parallel 1",
     };
     if (kGaiaSavedChatArgs.count(cleaned) > 0) return {};
@@ -380,7 +385,15 @@ LemonadeClient::LemonadeClient(const std::string& baseUrl, bool debug)
 // ---------------------------------------------------------------------------
 
 void LemonadeClient::setBaseUrl(const std::string& url) {
-    baseUrl_ = normalizeUrl(url);
+    const std::string normalized = normalizeUrl(url);
+    if (normalized != baseUrl_) {
+        // A second server can serve the same model name with a different engine.
+        loadedRecipe_.clear();
+        recipeModel_.clear();
+        exactHistoryModel_.clear();
+        slotModel_.clear();
+        baseUrl_ = normalized;
+    }
     http_.setBaseUrl(baseUrl_);
 }
 
@@ -651,6 +664,7 @@ ModelCapacity LemonadeClient::modelCapacity(const std::string& modelId) {
                 if (flag == "--kv-unified" || flag == "-kvu") cap.sharedWindow = true;
             }
         }
+        cap.slotsStated = cap.slots > 0;
         // llama.cpp serves one request at a time unless told otherwise.
         if (cap.slots <= 0 && cap.recipe == "llamacpp") cap.slots = 1;
         if (cap.slots <= 0) cap.unknown = "the server reports no slot count for " + modelId;
@@ -679,6 +693,24 @@ int LemonadeClient::sideSlot(const std::string& modelId) {
     if (cap.recipe == "llamacpp" && cap.slots > kSideSlot) return kSideSlot;
     slotModel_.clear();
     return -1;
+}
+
+bool LemonadeClient::needsExactHistory(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    if (exactHistoryModel_ == modelId) return exactHistory_;
+    std::string recipe = recipeOf(modelId);
+    if (recipe.empty()) recipe = modelCapacity(modelId).recipe;
+    // Not loaded yet, or the server did not say: ask again on the next call.
+    if (recipe.empty()) return false;
+    exactHistoryModel_ = modelId;
+    exactHistory_ = recipe == "loom";
+    return exactHistory_;
+}
+
+bool LemonadeClient::hasOneSlot(const std::string& modelId) {
+    if (modelId.empty() || baseUrl_.size() < 7 || baseUrl_.substr(baseUrl_.size() - 7) != "/api/v1") return false;
+    const ModelCapacity cap = modelCapacity(modelId);
+    return cap.recipe == "llamacpp" && cap.slotsStated && cap.slots == 1;
 }
 
 LemonadeStatus LemonadeClient::getStatus() {
@@ -1201,16 +1233,85 @@ void LemonadeClient::refuseCloudUnderLocalOnly(const json& requestBody) {
     if (!why.empty()) throw CloudDisabledError(why);
 }
 
+namespace {
+// What fills the window: the tools, then the messages with no closing bracket, so a history that
+// only grew starts with the one before it.
+std::string promptText(const json& body) {
+    std::string text;
+    for (const char* part : {"tools", "messages"}) {
+        if (const auto it = body.find(part); it != body.end()) {
+            text += it->dump(-1, ' ', false, json::error_handler_t::replace);
+        }
+    }
+    if (!text.empty()) text.pop_back();
+    return text;
+}
+
+long long replyLimit(const json& body, int window) {
+    for (const char* key : {"max_tokens", "max_completion_tokens"}) {
+        if (const auto it = body.find(key); it != body.end() && it->is_number_integer()) return it->get<long long>();
+    }
+    return window;
+}
+} // namespace
+
+std::unique_ptr<detail::WindowShare> LemonadeClient::shareWindow(json& body, int timeoutSec) {
+    const std::string model = body.value("model", model_);
+    if (conversationSlot(model) != kConversationSlot) return nullptr;
+    // Read fresh: another program can reload the model with other flags or a smaller window.
+    const ModelCapacity cap = modelCapacity(model);
+    if (cap.recipe != "llamacpp" || !cap.sharedWindow || cap.slots < 2 || cap.contextSize <= 0) return nullptr;
+
+    detail::WindowRequest request;
+    request.window = cap.contextSize;
+    request.chat = body.value("id_slot", -1) == kConversationSlot;
+    const std::string prompt = promptText(body);
+    const bool grew = request.chat && countedModel_ == model && !countedPrompt_.empty() &&
+                      prompt.compare(0, countedPrompt_.size(), countedPrompt_) == 0;
+    request.tokens = replyLimit(body, cap.contextSize) +
+                     (grew ? countedTokens_ + detail::tokensAtMost(prompt.substr(countedPrompt_.size()))
+                           : detail::tokensAtMost(prompt));
+    const int limit = request.chat ? timeoutSec : (std::min)(timeoutSec, detail::kSideWaitLimitSec);
+    std::unique_ptr<detail::WindowShare> place;
+    try {
+        place = detail::WindowShare::enter(detail::windowShareFolder(baseUrl_, model), request, limit, abortCheck_);
+    } catch (const WindowBusy&) {
+        throw;
+    } catch (const std::exception& e) {
+        // On the chat's own slot the server runs them in turn: safe, though the chat is read again.
+        std::cerr << "[LemonadeClient] Can't see the other requests on " << model << " (" << e.what()
+                  << "), so side requests take turns with the chat." << std::endl;
+        if (!request.chat) body["id_slot"] = kConversationSlot;
+        return nullptr;
+    }
+    if (!place) throw std::runtime_error("The request was cancelled while it waited for a chat's reply to end.");
+    return place;
+}
+
+void LemonadeClient::notePromptTokens(const json& body, long long promptTokens) {
+    if (promptTokens <= 0 || body.value("id_slot", -1) != kConversationSlot) return;
+    countedModel_ = body.value("model", model_);
+    countedTokens_ = promptTokens;
+    countedPrompt_ = promptText(body);
+}
+
 std::string LemonadeClient::chatCompletions(const json& requestBody, int timeoutSec) {
     refuseCloudUnderLocalOnly(requestBody);
+    json body = requestBody;
+    const auto asked = std::chrono::steady_clock::now();
+    timeoutSec = effectiveTimeout(timeoutSec);
+    const auto place = shareWindow(body, timeoutSec);
+    // The wait is part of the time the caller gave.
+    timeoutSec = (std::max)(1, timeoutSec - static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(
+                                                std::chrono::steady_clock::now() - asked).count()));
     // Text from a tool or a file may hold invalid UTF-8, which a strict dump throws on.
     // The read timeout restarts with every byte, so the whole reply gets the limit too.
     HttpReplyLimits limits;
-    limits.totalTimeoutSec = effectiveTimeout(timeoutSec);
+    limits.totalTimeoutSec = timeoutSec;
     limits.maxBytes = maxReplyBytes_;
     std::string responseBody =
         http_.postWithLimits("/chat/completions",
-                             requestBody.dump(-1, ' ', false, json::error_handler_t::replace), limits, {},
+                             body.dump(-1, ' ', false, json::error_handler_t::replace), limits, {},
                              timeoutSec)
             .body;
 
@@ -1253,6 +1354,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     body["stream"] = true;
     // Without this a streamed reply carries no token counts at all.
     if (!body.contains("stream_options")) body["stream_options"] = {{"include_usage", true}};
+    const auto place = shareWindow(body, effectiveTimeout(timeoutSec));
 
     SseParser parser(onToken);
     if (reasoningCallback_) parser.setReasoningCallback(reasoningCallback_);
@@ -1370,6 +1472,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                             "proxy in front of it, then send the message again.",
                         url, 0, "", false, "", TransportFailure::EndedEarly);
     }
+    notePromptTokens(body, parser.promptTokens());
     outToolCalls = parser.toolCalls();
     return rawBytes;
 }

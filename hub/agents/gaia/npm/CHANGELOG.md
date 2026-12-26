@@ -8,6 +8,22 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
+### Fixed
+
+- **Follow-ups on Loom no longer re-read the whole chat.** `gaiacpp` now sends
+  each reply's reasoning back with it on a Loom model, on later turns too, since
+  Loom reuses a chat only when the next request continues it exactly. The
+  reasoning stays in memory and is not in `model_messages`.
+- **Side requests no longer push the chat out of memory in Light and Balanced.**
+  With `--no-full-model-server`, `gaiacpp` now loads llama.cpp with a second,
+  small slot for titles, summaries and permission checks. Before, each one made
+  the next message re-read the whole chat.
+- **A title, permission check or helper can no longer make a long chat fail.** On a
+  llama.cpp model the chat and these side requests share one window, and two that
+  outgrew it while running both failed with "Context size has been exceeded". A side
+  request that would not fit now waits for the reply to end, up to 2 minutes, across
+  every GAIA process on the PC.
+
 ## [0.3.15]
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.

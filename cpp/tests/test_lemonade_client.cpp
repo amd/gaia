@@ -1661,20 +1661,27 @@ TEST(LemonadeClientLoadParity, PreservesUserSavedLlamacppArgsAndUpgradesGaiaSave
                       {"recipe", "llamacpp"},
                       {"recipe_options",
                        {{"llamacpp_args", "  --parallel 3  --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5  "}}}},
+                     {{"id", "Gaia-One-Slot-Compact"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options",
+                       {{"llamacpp_args",
+                         "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 -ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0"}}}},
                  })},
     };
 
     LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
     c.loadModel("Custom-Model", 32768);
     c.loadModel("Gaia-Old-Args", 32768);
+    c.loadModel("Gaia-One-Slot-Compact", 32768);
 
-    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    ASSERT_EQ(srv.loadBodies.size(), 3u);
     EXPECT_FALSE(srv.loadBodies[0].contains("llamacpp_args"))
         << "user-saved args must not be overwritten by GAIA chat flags";
     EXPECT_FALSE(srv.loadBodies[0].contains("save_options"))
         << "save_options must stay off when user saved custom args";
     EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
     EXPECT_TRUE(srv.loadBodies[1].value("save_options", false));
+    EXPECT_EQ(srv.loadBodies[2].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
 
 TEST(LemonadeClientLoadParity, AppliesLlamacppBackendFromConfigAndSkipsSaveOnExternalServer) {

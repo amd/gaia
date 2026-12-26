@@ -1208,6 +1208,11 @@ def chat_llamacpp_args() -> str:
     return CHAT_LLAMACPP_ARGS if full_model_server_on() else COMPACT_LLAMACPP_ARGS
 
 
+#: The compact flags before they had a side slot.
+_ONE_SLOT_COMPACT_ARGS = (
+    "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0"
+)
 #: Chat flags GAIA has saved into Lemonade's recipe_options.json itself: the
 #: current set and the ones before it. Saved args outside this set are the
 #: user's, and a chat load keeps them instead of sending GAIA's.
@@ -1225,6 +1230,8 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
         ),
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
+        _ONE_SLOT_COMPACT_ARGS,
+        with_gpu_token_embd(_ONE_SLOT_COMPACT_ARGS),
         "--parallel 1",
     }
 )
@@ -1869,6 +1876,35 @@ def _remember_parallel_capacity(base_url: str, health: Any) -> None:
         for key in [k for k in _PARALLEL_CAPACITY if k[0] == base_url]:
             del _PARALLEL_CAPACITY[key]
         _PARALLEL_CAPACITY.update(loaded)
+
+
+#: (base_url, model) -> the window its slots share, for each model the last
+#: ``/health`` listed that has more than one slot in one window.
+_SHARED_WINDOWS: Dict[Tuple[str, str], int] = {}
+
+
+def _remember_shared_windows(base_url: str, health: Any) -> None:
+    """Record which loaded models' slots share one window, and its size."""
+    if not isinstance(health, dict):
+        return
+    shared = {}
+    for entry in health.get("all_models_loaded") or []:
+        if not isinstance(entry, dict) or entry.get("recipe") != "llamacpp":
+            continue
+        launch = [str(flag) for flag in entry.get("launch_command") or []]
+        args = str((entry.get("recipe_options") or {}).get("llamacpp_args") or "")
+        flags = launch + args.split()
+        slots = _slots_in_flags(launch) or _slots_in_flags(args.split()) or 1
+        window = entry_ctx_size(entry) or 0
+        if slots < 2 or window <= 0 or not {"--kv-unified", "-kvu"} & set(flags):
+            continue
+        for name in (entry.get("model_name"), entry.get("id")):
+            if isinstance(name, str) and name:
+                shared[(base_url, _local_model_key(name))] = window
+    with _LOCAL_REQUEST_LOCKS_GUARD:
+        for key in [k for k in _SHARED_WINDOWS if k[0] == base_url]:
+            del _SHARED_WINDOWS[key]
+        _SHARED_WINDOWS.update(shared)
 
 
 def _slots_in_flags(flags: List[str]) -> Optional[int]:
@@ -7415,6 +7451,19 @@ class LemonadeClient:
         Raises:
             LemonadeClientError: If the health check fails
         """
+        return self._stated_slots(model_name) or 1
+
+    def has_one_slot(self, model_name: str) -> bool:
+        """Whether the loaded *model_name* was started with ``--parallel 1``.
+
+        False when it names no ``--parallel``: llama.cpp then picks its own count.
+
+        Raises:
+            LemonadeClientError: If the health check fails
+        """
+        return self._stated_slots(model_name) == 1
+
+    def _stated_slots(self, model_name: str) -> Optional[int]:
         for entry in self.health_check().get("all_models_loaded", []):
             if not (
                 _model_ids_match(entry.get("model_name"), model_name)
@@ -7427,7 +7476,7 @@ class LemonadeClient:
                 slots = _slots_in_flags(flags)
                 if slots is not None:
                     return slots
-        return 1
+        return None
 
     def parallel_capacity(self, model_name: str) -> int:
         """How many requests the loaded *model_name* serves at once.
@@ -8647,12 +8696,15 @@ class LemonadeClient:
             # that isn't a verdict on the request) are retried with backoff;
             # a missing model goes to the auto-download recovery instead.
             def _request_with_retry():
-                return self._call_with_retry(
-                    _make_request,
-                    "Chat completion",
-                    model=model,
-                    gone_server_waits=True,
-                )
+                with self._window_share(
+                    model, [messages, tools], max_completion_tokens, data
+                ):
+                    return self._call_with_retry(
+                        _make_request,
+                        "Chat completion",
+                        model=model,
+                        gone_server_waits=True,
+                    )
 
             try:
                 result = _request_with_retry()
@@ -8744,17 +8796,20 @@ class LemonadeClient:
                 return
 
             def _open_chunks():
-                return self._stream_chat_chunks(
-                    model=model,
-                    messages=messages,
-                    temperature=temperature,
-                    max_completion_tokens=max_completion_tokens,
-                    stop=stop,
-                    timeout=timeout,
-                    logprobs=logprobs,
-                    tools=tools,
-                    **kwargs,
-                )
+                with self._window_share(
+                    model, [messages, tools], max_completion_tokens, kwargs
+                ):
+                    yield from self._stream_chat_chunks(
+                        model=model,
+                        messages=messages,
+                        temperature=temperature,
+                        max_completion_tokens=max_completion_tokens,
+                        stop=stop,
+                        timeout=timeout,
+                        logprobs=logprobs,
+                        tools=tools,
+                        **kwargs,
+                    )
 
             produced = False
             try:
@@ -9342,7 +9397,10 @@ class LemonadeClient:
             return result
 
         def _request_with_retry():
-            return self._call_with_retry(_make_request, "Text completion", model=model)
+            with self._window_share(model, prompt, max_tokens, data):
+                return self._call_with_retry(
+                    _make_request, "Text completion", model=model
+                )
 
         # Same lease as chat: a request beside another one on a unified KV
         # pool can exhaust it and fail both.
@@ -9362,7 +9420,10 @@ class LemonadeClient:
         """:meth:`_stream_completions_leased`, holding the model's lease for
         the whole stream, as chat streaming does."""
         with self._model_slot_lease(model, shared=True):
-            yield from self._stream_completions_leased(model=model, **kwargs)
+            with self._window_share(
+                model, kwargs["prompt"], kwargs.get("max_tokens", 1000), {}
+            ):
+                yield from self._stream_completions_leased(model=model, **kwargs)
 
     def _stream_completions_leased(
         self,
@@ -11464,6 +11525,73 @@ class LemonadeClient:
 
         return _held()
 
+    @contextmanager
+    def _window_share(
+        self, model: str, prompt: Any, reply_tokens: int, slot: Dict[str, Any]
+    ):
+        """Hold this request's place in the window *model*'s slots share.
+
+        A side request (any ``slot["id_slot"]`` but the conversation's) waits
+        here while a chat it would not fit beside is answering, in this process
+        or another; see :mod:`gaia.llm.window_share`. Does nothing for a model
+        whose slots share no window.
+
+        Raises:
+            BrokerUnavailableError: A side request waited its limit.
+        """
+        with _LOCAL_REQUEST_LOCKS_GUARD:
+            window = _SHARED_WINDOWS.get((self.base_url, _local_model_key(model)))
+        if window is None:
+            yield
+            return
+        from gaia.daemon import broker_client
+        from gaia.llm import window_share
+
+        chat = slot.get("id_slot") == CONVERSATION_SLOT
+        place = window_share.WindowShare(
+            window_share.folder_for(self.base_url, model),
+            chat=chat,
+            tokens=window_share.tokens_at_most(prompt) + reply_tokens,
+            window=window,
+        )
+
+        def _enter() -> bool:
+            try:
+                return place.try_enter()
+            except OSError as e:
+                # On the chat's own slot the server runs them in turn: safe,
+                # though the chat is read again.
+                self.log.warning(
+                    f"Can't see the other requests on {model} ({e}), so side "
+                    "requests take turns with the chat."
+                )
+                if not chat:
+                    slot["id_slot"] = CONVERSATION_SLOT
+                return True
+
+        def _attempt(wait: float) -> bool:
+            if _enter():
+                return True
+            time.sleep(min(wait, window_share.POLL_S))
+            return False
+
+        limited = nullcontext()
+        if not chat and broker_client.current_wait_limit()[0] is None:
+            limited = broker_client.lease_wait_limit(window_share.SIDE_WAIT_LIMIT_S)
+        try:
+            if not _enter():
+                with limited:
+                    _wait_in_process(
+                        model,
+                        _attempt,
+                        busy="it is answering a chat this request would not fit beside",
+                        reason="waiting for a chat's reply to end",
+                        cancel_label=f"'{model}' (answering a chat)",
+                    )
+            yield
+        finally:
+            place.leave()
+
     def _ensure_model_loaded(
         self,
         model: str,
@@ -12506,6 +12634,7 @@ class LemonadeClient:
         url = f"{self.base_url}/health"
         health = self._send_request("get", url, timeout=timeout or PROBE_TIMEOUT)
         _remember_parallel_capacity(self.base_url, health)
+        _remember_shared_windows(self.base_url, health)
         return health
 
     def get_stats(self) -> Dict[str, Any]:

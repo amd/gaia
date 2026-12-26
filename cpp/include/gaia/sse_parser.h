@@ -119,6 +119,9 @@ public:
     /// producing from one that is only keeping the connection open.
     size_t progressCount() const { return progress_; }
 
+    /// Prompt tokens the server counted (``usage.prompt_tokens``), or -1 when it has not said.
+    long long promptTokens() const { return static_cast<long long>(highestUsage_[0]); }
+
 private:
     /// Process one complete SSE line (after newline stripping).
     void processLine(const std::string& line);

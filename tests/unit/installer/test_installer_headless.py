@@ -1282,13 +1282,16 @@ class TestFakeModelServer:
 
     def test_health_reports_version_and_whatever_was_loaded(self, server, monkeypatch):
         monkeypatch.setenv("FAKE_LEMONADE_PARALLEL", "2")
+        monkeypatch.setenv("FAKE_LEMONADE_SLOTS", "2")
         _call(
             f"{server}/api/v1/load",
             {"model_name": "Some-Model-GGUF", "ctx_size": 32768},
         )
         health = json.loads(_call(f"{server}/api/v1/health"))
         assert health["status"] == "ok" and health["version"] == "1.2.3"
-        assert health["all_models_loaded"][0]["recipe_options"]["ctx_size"] == 32768
+        options = health["all_models_loaded"][0]["recipe_options"]
+        assert options["ctx_size"] == 32768
+        assert options["llamacpp_args"] == "--parallel 2"
         assert health["all_models_loaded"][0]["parallel"] == {
             "requests": 2,
             "kv": "per_request",

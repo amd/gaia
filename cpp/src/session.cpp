@@ -208,7 +208,8 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
     if (!workingDirectory.empty()) j["working_directory"] = workingDirectory;
 
     json messages = json::array();
-    for (const auto& msg : history) {
+    for (Message msg : history) {
+        msg.reasoning.reset();  // never written to disk; messageFromJson() reads none back
         messages.push_back(msg.toJson());
     }
     j["messages"] = messages;

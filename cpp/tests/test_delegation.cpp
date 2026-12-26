@@ -470,6 +470,257 @@ TEST(ConversationSlot, ABareLlamaServerOrAnotherEndpointSendsNoSlot) {
     for (const auto& b : bodies) EXPECT_FALSE(b.contains("id_slot")) << "only Lemonade's loaded models are pinned";
 }
 
+// The check for a multi-stage task stays off the conversation's slot: on the side slot where there is
+// one, and with a single slot not sent at all once there is a chat to push out.
+TEST(ConversationSlot, TheStageCheckNeverTakesTheConversationsSlot) {
+    for (const int slots : {1, 2}) {
+        Workdir w;
+        RoutedServer server([](const json& body) {
+            return RoutedServer::Reply{answer(body.contains("tools") ? "walrus" : R"({"stages": null})")};
+        });
+        server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                         R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel )" +
+                         std::to_string(slots) + R"("}}]})");
+        GaiaAgent::Options options = optionsFor(w);
+        options.stepList = true;
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), options);
+        for (const char* q : {"Reply with only the word walrus", "Reply with only the word otter"}) {
+            agent.processQuery(q, 4);
+        }
+        int checks = 0;
+        for (const auto& b : server.bodies()) {
+            if (!has(text(b), "Decide if the user's request is a multi-step task")) continue;
+            ++checks;
+            EXPECT_EQ(b.value("id_slot", -1), slots == 1 ? -1 : 1);
+        }
+        EXPECT_EQ(checks, slots == 1 ? 1 : 2) << slots << " slot(s)";
+    }
+}
+
+// ---- Exact history (Loom) ----
+
+std::string thoughtful(const std::string& text, const std::string& reasoning) {
+    json reply = json::parse(answer(text));
+    reply["choices"][0]["message"]["reasoning_content"] = reasoning;
+    return reply.dump();
+}
+
+std::string healthFor(const std::string& recipe) {
+    return R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":")" + recipe +
+           R"(","max_context_window":65536,"recipe_options":{"ctx_size":65536}}]})";
+}
+
+// The chat's own turns, in the order the server saw them.
+std::vector<json> chatTurns(const RoutedServer& server) {
+    std::vector<json> turns;
+    for (const auto& b : server.bodies()) {
+        if (b.contains("tools")) turns.push_back(b);
+    }
+    return turns;
+}
+
+// Loom reuses a chat only when the next request starts with every message it last read, then its own reply.
+void expectContinues(const json& next, const json& last, const std::string& reply, const std::string& reasoning) {
+    const json& now = next["messages"];
+    const json& before = last["messages"];
+    ASSERT_GT(now.size(), before.size() + 1);
+    for (size_t i = 0; i < before.size(); ++i) EXPECT_EQ(now[i], before[i]) << "message " << i << " was rewritten";
+    EXPECT_EQ(now[before.size()].value("content", ""), reply);
+    EXPECT_EQ(now[before.size()].value("reasoning_content", ""), reasoning);
+}
+
+TEST(ExactHistory, OnLoomTheNextMessageContinuesTheLastReplyReasoningIncluded) {
+    Workdir w;
+    int turn = 0;
+    RoutedServer server([&turn](const json& body) {
+        if (!body.contains("tools")) return RoutedServer::Reply{answer(R"({"stages": null})")};
+        ++turn;
+        return RoutedServer::Reply{thoughtful("animal " + std::to_string(turn), "thought " + std::to_string(turn))};
+    });
+    server.setHealth(healthFor("loom"));
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Reply with only the word walrus", 4);
+    agent.processQuery("Reply with only the word otter", 4);
+    // The app sends the whole chat again each turn, without reasoning.
+    std::vector<Message> resent = agent.history();
+    for (auto& m : resent) m.reasoning.reset();
+    agent.setHistory(resent);
+    agent.processQuery("Reply with only the word lynx", 4);
+
+    const std::vector<json> turns = chatTurns(server);
+    ASSERT_EQ(turns.size(), 3u);
+    expectContinues(turns[1], turns[0], "animal 1", "thought 1");
+    expectContinues(turns[2], turns[1], "animal 2", "thought 2");
+}
+
+TEST(ExactHistory, AnotherChatNeverGetsThisOnesReasoning) {
+    Workdir w;
+    RoutedServer server([](const json&) { return RoutedServer::Reply{thoughtful("Done.", "private thought")}; });
+    server.setHealth(healthFor("loom"));
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Hello", 4);
+    std::vector<Message> other(2);
+    other[0].role = MessageRole::USER;
+    other[0].content = "Something else";
+    other[1].role = MessageRole::ASSISTANT;
+    other[1].content = "Done.";
+    agent.setHistory(other);
+    agent.processQuery("Hi", 4);
+    EXPECT_FALSE(has(text(server.bodies().back()), "private thought"));
+}
+
+TEST(ExactHistory, OtherEnginesStillGetEarlierTurnsWithoutReasoning) {
+    for (const std::string recipe : {"llamacpp", "flm", "cloud"}) {
+        Workdir w;
+        RoutedServer server([](const json&) { return RoutedServer::Reply{thoughtful("hi", "a long thought")}; });
+        server.setHealth(healthFor(recipe));
+        GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+        agent.processQuery("Hello", 4);
+        agent.processQuery("Again", 4);
+        for (const auto& b : server.bodies()) EXPECT_FALSE(has(text(b), "a long thought")) << recipe;
+        for (const auto& m : agent.history()) EXPECT_FALSE(m.reasoning.has_value()) << recipe;
+    }
+}
+
+TEST(ExactHistory, SwitchingAwayFromLoomLeavesTheReasoningBehind) {
+    Workdir w;
+    RoutedServer server([](const json&) { return RoutedServer::Reply{thoughtful("hi", "a long thought")}; });
+    server.setHealth(healthFor("loom"));
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Hello", 4);
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"other-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536}}]})");
+    AgentConfig cfg = agent.config();
+    cfg.modelId = "other-model";
+    agent.setConfig(cfg);
+    agent.processQuery("Again", 4);
+    EXPECT_EQ(server.bodies().back().value("model", ""), "other-model");
+    EXPECT_FALSE(has(text(server.bodies().back()), "a long thought"));
+}
+
+TEST(ExactHistory, SwitchingBetweenLoomModelsDoesNotSharePrivateReasoning) {
+    Workdir w;
+    RoutedServer server([](const json& body) {
+        return RoutedServer::Reply{body.value("model", "") == "mock-model" ? thoughtful("hello", "first private")
+                                                                          : thoughtful("hi", "second private")};
+    });
+    server.setHealth(healthFor("loom"));
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Hello", 4);
+    auto resent = agent.history();
+    ASSERT_FALSE(resent.empty());
+    ASSERT_TRUE(resent.back().reasoning.has_value());
+    for (auto& m : resent) m.reasoning.reset();
+    json health = json::parse(healthFor("loom"));
+    health["all_models_loaded"][0]["model_name"] = "other-model";
+    server.setHealth(health.dump());
+    agent.setModel("other-model");
+    agent.setHistory(resent);
+    agent.processQuery("Again", 4);
+    agent.processQuery("Once more", 4);
+    const auto turns = chatTurns(server);
+    ASSERT_EQ(turns.size(), 3u);
+    EXPECT_EQ(turns[1].value("model", ""), "other-model");
+    EXPECT_FALSE(has(text(turns[1]), "first private"));
+    EXPECT_FALSE(has(text(turns[2]), "first private"));
+    EXPECT_TRUE(has(text(turns[2]), "second private"));
+}
+
+TEST(ExactHistory, ChangingServersWithTheSameModelStartsFresh) {
+    for (const std::string recipe : {"loom", "llamacpp"}) {
+        Workdir w;
+        RoutedServer first([](const json&) { return RoutedServer::Reply{thoughtful("hello", "first private")}; });
+        RoutedServer second([](const json&) { return RoutedServer::Reply{thoughtful("hi", "second private")}; });
+        first.setHealth(healthFor("loom"));
+        second.setHealth(healthFor(recipe));
+        GaiaAgent agent(cfgFor(first.lemonadeUrl()), optionsFor(w));
+        agent.processQuery("Hello", 4);
+        ASSERT_FALSE(agent.history().empty());
+        ASSERT_TRUE(agent.history().back().reasoning.has_value());
+        AgentConfig cfg = agent.config();
+        cfg.baseUrl = second.lemonadeUrl();
+        agent.setConfig(cfg);
+        agent.processQuery("Again", 4);
+        cfg.baseUrl += "/";  // Still the same endpoint.
+        agent.setConfig(cfg);
+        agent.processQuery("Once more", 4);
+        const auto turns = chatTurns(second);
+        ASSERT_EQ(turns.size(), 2u) << recipe;
+        for (const auto& body : second.bodies()) EXPECT_FALSE(has(text(body), "first private")) << recipe;
+        EXPECT_EQ(has(text(turns.back()), "second private"), recipe == "loom") << recipe;
+    }
+}
+
+TEST(ExactHistory, ACallbackCannotRedirectPrivateHistoryMidTurn) {
+    struct ChangingServer : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        std::string target;
+        bool attempted = false;
+        void onTurnStart() override {
+            GaiaAgent::onTurnStart();
+            if (target.empty()) return;
+            AgentConfig next = config();
+            next.baseUrl = target;
+            attempted = true;
+            EXPECT_THROW(setConfig(next), std::logic_error);
+        }
+    };
+    Workdir w;
+    RoutedServer first([](const json&) { return RoutedServer::Reply{thoughtful("hello", "private thought")}; });
+    RoutedServer other([](const json&) { return RoutedServer::Reply{answer("unexpected")}; });
+    first.setHealth(healthFor("loom"));
+    other.setHealth(healthFor("loom"));
+    ChangingServer agent(cfgFor(first.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Hello", 4);
+    agent.target = other.lemonadeUrl();
+    agent.processQuery("Again", 4);
+    EXPECT_TRUE(agent.attempted);
+    EXPECT_TRUE(other.bodies().empty());
+    EXPECT_EQ(agent.config().baseUrl, first.lemonadeUrl());
+    const auto turns = chatTurns(first);
+    ASSERT_EQ(turns.size(), 2u);
+    EXPECT_TRUE(has(text(turns.back()), "private thought"));
+}
+
+TEST(ConversationSlot, SameModelOnAnotherServerHasItsOwnCapacity) {
+    RoutedServer multi([](const json&) { return RoutedServer::Reply{answer("unused")}; });
+    RoutedServer loom([](const json&) { return RoutedServer::Reply{answer("unused")}; });
+    loom.setHealth(healthFor("loom"));
+    LemonadeClient client(LemonadeClientConfig{multi.lemonadeUrl()});
+    EXPECT_EQ(client.conversationSlot("mock-model"), 0);
+    EXPECT_FALSE(client.needsExactHistory("mock-model"));
+    client.setBaseUrl(loom.lemonadeUrl());
+    EXPECT_EQ(client.conversationSlot("mock-model"), -1);
+    EXPECT_TRUE(client.needsExactHistory("mock-model"));
+}
+
+// Unsent reasoning counted against the window would clear results, or warn, for a request that fits.
+TEST(ExactHistory, ReasoningLeftBehindIsNotCountedAgainstTheNextModelsWindow) {
+    Workdir w;
+    const std::string longThought(400 * 1024, 'x');
+    RoutedServer server([&](const json& body) {
+        return RoutedServer::Reply{body.value("model", "") == "mock-model" ? thoughtful("hi", longThought)
+                                                                           : answer("hi")};
+    });
+    server.setHealth(healthFor("loom"));
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    std::vector<json> overCap;
+    agent.setStepLogger([&](const json& line) {
+        if (line.value("kind", "") == "context_over_cap") overCap.push_back(line);
+    });
+    agent.processQuery("Hello", 4);
+    ASSERT_FALSE(agent.history().empty());
+    ASSERT_TRUE(agent.history().back().reasoning.has_value());
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"other-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":65536}}]})");
+    AgentConfig cfg = agent.config();
+    cfg.modelId = "other-model";
+    agent.setConfig(cfg);
+    agent.processQuery("Again", 4);
+    EXPECT_TRUE(overCap.empty()) << overCap.front().dump();
+    for (const auto& m : agent.history()) EXPECT_FALSE(m.reasoning.has_value());
+}
+
 TEST(HelperRoom, ASharedWindowIsSplitAmongTheHelpersAndTheAgent) {
     ModelCapacity cap;
     cap.recipe = "llamacpp";

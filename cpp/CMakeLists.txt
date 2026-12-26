@@ -300,6 +300,7 @@ add_library(gaia_core
     src/http_client.cpp
     src/hardware_facts.cpp
     src/lemonade_client.cpp
+    src/window_share.cpp
     src/local_only.cpp
     src/planted_instructions.cpp
     src/agent.cpp
@@ -774,6 +775,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_http_client.cpp
         tests/test_hardware_facts.cpp
         tests/test_lemonade_client.cpp
+        tests/test_window_share.cpp
         tests/test_clean_console.cpp
         tests/test_tool_integration.cpp
         tests/test_native_tool_calls.cpp
