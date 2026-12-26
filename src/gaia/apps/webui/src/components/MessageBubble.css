@@ -476,16 +476,19 @@
     display: inline-block;
     /* Room for the full stop after it, which would otherwise start the next line alone. */
     max-width: calc(100% - 0.8em);
-    padding: 0 0.4em;
-    border-radius: var(--radius-sm);
-    background: var(--bg-tertiary);
-    font-family: var(--font-mono);
-    font-size: var(--read-code);
-    font-weight: 400;
-    line-height: 1.6;
+    padding: 0 0.3em;
+    border-radius: 5px;
+    background: var(--code-chip);
+    /* The sentence's own face and weight: a name in a sentence is marked, not shouted. */
+    font-family: inherit;
+    font-size: inherit;
+    font-weight: inherit;
+    line-height: 1.4;
+    /* The face's spaces are narrow, and in code they count. */
+    word-spacing: 0.14em;
 }
 .inline-code {
-    color: color-mix(in srgb, var(--text-primary) 85%, var(--bg-tertiary));
+    color: var(--text-primary);
     /* `anywhere` (not break-word) shrinks min-content, so a long unbroken span can't widen the column. */
     overflow-wrap: anywhere;
 }
@@ -524,7 +527,7 @@
 /* ── File Path Links ─────────────────────────────────────────── */
 .file-path-link {
     overflow-wrap: anywhere;
-    color: var(--accent);
+    color: var(--text-primary);
     cursor: pointer;
     transition: background var(--duration-fast) var(--ease);
     /* A path's double spaces are part of its name. */
@@ -534,6 +537,7 @@
     background: var(--bg-active);
 }
 .file-path-icon {
+    color: var(--accent);
     margin-inline-end: 4px;
     vertical-align: -1px;
     opacity: 0.7;

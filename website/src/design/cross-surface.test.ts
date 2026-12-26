@@ -114,10 +114,8 @@ describe('status hues are one set of literals across both surfaces', () => {
   });
 });
 
-// The Agent UI moved to brass; the TUI keeps copper until a brass exists that
-// survives 256-colour rounding (the light brass lands on the TUI's warning
-// entry). See "The Agent UI's palette" in
-// docs/spec/gaia-design-language.mdx. Until then the accents are deliberately
+// The Agent UI has its own accent; the TUI keeps copper. See "The Agent UI's palette" in
+// docs/spec/gaia-design-language.mdx. The accents are deliberately
 // unequal, so this pins the TUI's copper on its own: a retune there must be a
 // decision, not a drift.
 describe('the TUI keeps its copper', () => {

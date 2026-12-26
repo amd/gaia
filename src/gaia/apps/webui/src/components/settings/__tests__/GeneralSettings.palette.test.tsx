@@ -12,9 +12,15 @@ afterEach(() => {
 });
 
 describe('Settings > General colors', () => {
+    it('keeps the earlier gold look as a palette', () => {
+        render(<GeneralSettings />);
+        fireEvent.click(screen.getByRole('radio', { name: /Slate and brass/ }));
+        expect(document.documentElement.dataset.palette).toBe('brass');
+    });
+
     it('keeps the slate default and switches to a palette in one click, remembered', () => {
         render(<GeneralSettings />);
-        expect(screen.getByRole('radio', { name: /Slate/ })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('radio', { name: /Slate(?! and)/ })).toHaveAttribute('aria-checked', 'true');
         expect(document.documentElement.dataset.palette).toBeUndefined();
 
         fireEvent.click(screen.getByRole('radio', { name: /Blue marble/ }));
@@ -31,7 +37,7 @@ describe('Settings > General colors', () => {
         expect(document.documentElement.style.getPropertyValue('--accent-solid')).not.toBe('');
         expect(JSON.parse(localStorage.getItem('gaia-chat-custom-colors') ?? '{}').accent).toBe('#E91E63');
 
-        fireEvent.click(screen.getByRole('radio', { name: /Slate/ }));
+        fireEvent.click(screen.getByRole('radio', { name: /Slate(?! and)/ }));
         expect(document.documentElement.style.getPropertyValue('--accent-solid')).toBe('');
     });
 });

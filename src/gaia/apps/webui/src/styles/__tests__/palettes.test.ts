@@ -99,6 +99,20 @@ describe('built-in palettes', () => {
         expect(hueProblems(tokens, theme)).toEqual([]);
     });
 
+    it.each(['light', 'dark'] as const)('keeps gold and yellow out of the default look in %s', (theme) => {
+        const tokens = block(INDEX_CSS, theme === 'dark' ? '[data-theme="dark"]' : ':root');
+        const hue = (h: string) => {
+            const [r, g, b] = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+            const max = Math.max(r, g, b), d = max - Math.min(r, g, b);
+            if (!d) return -1;
+            const at = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+            return (at * 60 + 360) % 360;
+        };
+        const gold = ['--accent', '--accent-light', '--accent-solid', '--accent-fill', '--accent-fill-text', '--accent-yellow']
+            .filter((t) => hue(tokens[t]) >= 28 && hue(tokens[t]) <= 70);
+        expect(gold).toEqual([]);
+    });
+
     it('re-tints only tokens index.css declares', () => {
         const declared = new Set([...INDEX_CSS.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
         const unknown = [...PALETTES_CSS.matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]).filter((t) => !declared.has(t));

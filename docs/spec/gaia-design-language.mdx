@@ -1,13 +1,13 @@
 ---
 title: GAIA design language
-description: The roles and contrast floors GAIA's surfaces share, the TUI's graphite and copper, the Agent UI's slate and brass, and the AMD-brand palette the website carries
+description: The roles and contrast floors GAIA's surfaces share, the TUI's graphite and copper, the Agent UI's warm slate and teal, and the AMD-brand palette the website carries
 ---
 
 GAIA looks like one product in a desktop window and a terminal. This page pins
 the colour roles both implement, the values behind them, and the contrast each
 surface is tested against. The role table below is the TUI's palette and the
 baseline every surface starts from. The Agent UI keeps the roles, floors and
-status meanings but wears slate and brass; see
+status meanings but wears warm slate and teal; see
 [The Agent UI's palette](#the-agent-uis-palette). The website shares the roles,
 floors and status hues but wears AMD's brand palette; see
 [The website](#the-website). This page is the source of truth for
@@ -88,43 +88,49 @@ degradation — the palette's rule is that a colour may fade toward neutral, but
 may never land on a *different* saturated meaning. Truecolor terminals render
 `#9A4930` as copper.
 
-The Agent UI used the same `#9A4930` until it moved to brass. The TUI keeps
-copper for now; see [The Agent UI's palette](#the-agent-uis-palette) for why the
-light brass cannot simply follow it into the terminal.
+The Agent UI used the same `#9A4930` until it got its own accent. The TUI keeps
+copper; see [The Agent UI's palette](#the-agent-uis-palette).
 
 ## The Agent UI's palette
 
 The Agent UI is a full-window app with a canvas it owns, so it carries its own
-grounds and accent: soft grays with a touch of warmth, and muted brass. No
+grounds and accent: soft grays with a touch of warmth, and the teal of
+GAIA's eyes. No
 neutral may lean blue; `contrast.test.ts` fails if one does. The roles and floors
 are the shared ones. Its status hues keep the shared meanings at its own values;
 inside a code panel they are the shared literals.
 
 | Role | Dark | Light | Used for |
 |---|---|---|---|
-| App canvas | `#20201E` | `#F2F1EE` | The page behind everything |
-| App sidebar | `#141312` | `#E4E3E0` | The chat list and the side panel, one step deeper than the canvas |
-| App raised surface | `#32312F` | `#FFFFFF` | Cards, the composer, menus, dialogs |
-| App selected | `#403F3E` | `#FFFFFF` | The open chat or place |
+| App canvas | `#1D1C1B` | `#F2F1EE` | The page behind everything |
+| App sidebar | `#121110` | `#E4E3E0` | The chat list and the side panel, one step deeper than the canvas |
+| App raised surface | `#2F2E2C` | `#FFFFFF` | Cards, the composer, menus, dialogs |
+| App selected | `#3A3937` | `#FFFFFF` | The open chat or place |
 | App control edge | `#7D7C79` | `#82807C` | The outline of what you type in or press, and an off switch |
-| App primary text | `#F3F1EE` | `#1E1D1A` | Answers, labels, values |
-| App secondary text | `#B2B0AE` | `#5C5A57` | Hints, descriptions, previews |
-| App brass | `#D9B77C` | `#7A5A22` | Actions, links, focus, an on switch, a chosen option |
+| App primary text | `#EFEDEA` | `#141312` | Answers, labels, values |
+| App secondary text | `#ACA9A5` | `#5C5A57` | Hints, descriptions, previews |
+| App teal | `#7FD3CC` | `#0A625E` | Actions, links, focus, an on switch, a chosen option |
 
 **Three layers, the same steps in every palette.** Ground, raised, selected.
-Against the canvas, the sidebar measures 1.13:1 and a card 1.25:1 in dark, 1.13:1
-each in light; a selected row measures 1.7:1 against the sidebar in dark and
-1.28:1 in light. `scripts/gen_palettes.py` solves every palette to these ratios,
+Against the canvas, the default sidebar measures 1.11:1 and a card 1.25:1 in dark, 1.13:1
+each in light; a selected row clears 1.5:1 against the sidebar in dark and 1.25:1
+in light. `scripts/gen_palettes.py` solves the other palettes to the same steps,
 custom colours use the same rule, and `palettes.test.ts` fails when a layer runs
 into the next. Raised things separate by fill. An outline means "type here",
 "press this" or "focused", and holds 3:1.
 
 **Text is slim; weight is for what stands out.** Labels, rows, buttons and table
 heads are `--fw-text` (400). `--fw-title` (500) is for headings, live numbers and the
-chosen or running row, and `--fw-strong` (600) for an unread chat and bold words.
+chosen, unread or running row, and `--fw-strong` (600) for bold words.
 Text of 13px and under gets 0.01em of letter spacing. Component CSS names these
 tokens, never a number, which `type.test.ts` checks. In the Arabic interface the
-two heavier steps move up one, since its system faces draw 500 as Regular.
+two heavier steps move up one, since its system faces draw 500 as Regular. The face
+is Source Sans 3, narrower and more open than most, so it is set a size larger:
+answers are 17.5px, a touch heavier in light (440) than in dark (380).
+
+**A name in a sentence is marked, not shouted.** A file, command or path keeps the
+sentence's own face and weight on a faint tint (`--code-chip`). Code blocks keep the
+mono face.
 
 **Colour is rare and says something.** Places in the sidebar are duotone icons
 in six hues of one lightness (`--hue-*`). A status is a ring, a word and a colour
@@ -135,28 +141,22 @@ At work, GAIA's eyes are the moving mark: one pair in a chat, and a small pair
 for each working chat or job in a list (`StatusEyes.tsx`), acting out its real
 step beside the word for it. Only setup's own steps use a turning ring.
 
-**Brass marks only what can be acted on.** Status keeps its own hues and nothing
-decorative is brass, so the eye learns that brass means "you can do this". The
-light value is a deep brass because the raw brass is too pale for text on the
-light canvas; `--accent-solid` is for marks that carry no text (a switch track, a
-native checkbox) and is held to the chrome floor.
+**Teal marks only what can be acted on.** It is the colour of GAIA's eyes. Status
+keeps its own hues and nothing decorative is teal, so the eye learns that it means
+"you can do this". File names, resting borders and the message box stay neutral.
+`--accent-solid` is for marks that carry no text (a switch track, a native checkbox)
+and is held to the chrome floor.
 
 **The primary action is the accent, the rest are quiet.** The one action a
 screen is asking for is filled with the accent and carries the canvas colour. A
-neutral wash marks every other button; the brass wash marks a chosen option or a
+neutral wash marks every other button; the teal wash marks a chosen option or a
 pressed toggle.
 
-**Warning amber and brass are neighbours.** In dark mode they measure 1.11:1
-apart, which breaks the "never let two roles share a hue family" rule if colour
-is all that tells them apart. So a warning in the Agent UI must carry its alert
-icon and a word, never colour alone, and brass never appears on a warning.
+**A warning is burnt orange, never yellow.** It sits near the failed red, so a warning
+carries its alert icon and a word, never colour alone.
 
-**The TUI keeps copper until a terminal-safe brass exists.** On a 256-colour
-terminal the light brass `#7A5A22` rounds to `#875F00`, the entry the TUI
-already uses for Warning and Selected, which is the collision the copper was
-chosen to avoid. The two surfaces carry different accents until that is solved;
-`website/src/design/cross-surface.test.ts` pins the TUI's copper on its own
-meanwhile.
+**The TUI keeps copper.** The two surfaces carry different accents;
+`website/src/design/cross-surface.test.ts` pins the TUI's copper on its own.
 
 **Depth is layered and answers interaction.** Raised surfaces carry a 1px light
 top rim, a hairline edge and stacked soft shadows (`--shadow-sm`, `-md`, `-lg`).

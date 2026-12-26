@@ -183,7 +183,7 @@ const CASES: Case[] = [
     ['--border-light', '--bg-card', 'chrome'],
     ['--border-recessed', '--bg-recessed', 'chrome'],
     ['--switch-knob', '--border', 'chrome'],
-    // Raw brass marks carry no text (an on switch track, a native checkbox),
+    // Raw accent marks carry no text (an on switch track, a native checkbox),
     // so they owe the chrome floor on the surfaces they sit on, and the knob
     // owes it against the track.
     ['--accent-solid', '--bg-primary', 'chrome'],
@@ -618,8 +618,8 @@ describe('the Electron windows mirror the dark theme rather than inventing one',
      * through.
      */
     const MIRRORED: Array<{ path: string; literal: string; token: string; why: string }> = [
-        { path: '/services/window-frame.cjs', literal: '#20201E', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
-        { path: '/services/window-frame.cjs', literal: '#F3F1EE', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#1D1C1B', token: '--bg-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
+        { path: '/services/window-frame.cjs', literal: '#EFEDEA', token: '--text-primary', why: 'titleBarOverlay colors are main-process options drawn by the OS, not CSS -- the window controls use these until the renderer sends the live tokens' },
     ];
 
     it('reads the Electron sources, not an empty set', () => {

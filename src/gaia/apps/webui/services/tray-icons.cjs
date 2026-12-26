@@ -21,11 +21,11 @@ const STATES = Object.freeze(["idle", "working", "waiting", "needs-you", "error"
 
 // Mid-tones that hold up on both light and dark taskbars.
 const BADGE_COLORS = Object.freeze({
-  working: [0xb0, 0x8d, 0x57], // brass
+  working: [0x2f, 0x9a, 0x93], // teal
   waiting: [0x94, 0x8a, 0x7c], // warm gray
-  "needs-you": [0xe5, 0xa1, 0x3a], // amber
+  "needs-you": [0xe0, 0x7a, 0x45], // burnt orange
   error: [0xd9, 0x49, 0x3f], // red
-  unread: [0xb0, 0x8d, 0x57],
+  unread: [0x2f, 0x9a, 0x93],
 });
 
 // The badge sits in a disc of this radius (fraction of the icon) ...

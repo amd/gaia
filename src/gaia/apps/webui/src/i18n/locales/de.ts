@@ -2417,6 +2417,7 @@ const messages: Messages = {
     'settings.chatIconsHint': 'GAIA gibt jedem Chat beim Benennen ein Symbol. Wenn aus, erscheinen nur selbst gewählte Symbole.',
     'settings.colors': 'Farben',
     'palette.default': 'Schiefer',
+    'palette.brass': 'Schiefer und Messing',
     'palette.stone': 'Stein und Tinte',
     'palette.marble': 'Blauer Marmor',
     'palette.glacier': 'Gletscher',

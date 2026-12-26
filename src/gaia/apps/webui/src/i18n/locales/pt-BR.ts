@@ -2677,6 +2677,7 @@ const messages: Messages = {
     'settings.chatIconsHint': 'O GAIA dá um ícone a cada conversa quando escolhe o nome. Desativado, só aparecem os ícones que você escolheu.',
     'settings.colors': 'Cores',
     'palette.default': 'Ardósia',
+    'palette.brass': 'Ardósia e latão',
     'palette.stone': 'Pedra e tinta',
     'palette.marble': 'Mármore azul',
     'palette.glacier': 'Geleira',
