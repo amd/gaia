@@ -8699,6 +8699,8 @@ for (const locale of ['ar', 'en']) {
         const report = page.locator('.msg-report');
         await expect(report.getByRole('button')).toHaveText(locale === 'ar' ? /حفظ تقرير لاستكشاف الأخطاء/ : /Save a troubleshooting report/);
         await expect(report.locator('.msg-report-hint')).toContainText(locale === 'ar' ? 'لا يُرسَل شيء' : 'nothing is sent');
+        // The same failure offers to tell the team in one click.
+        await expect(page.getByRole('button', { name: locale === 'ar' ? /الإبلاغ عن هذا/ : 'Report this' })).toBeVisible();
         await report.scrollIntoViewIfNeeded();
         await shot(page, `failed-answer-report-${locale}`);
         expect(await audit(page)).toEqual([]);
@@ -13242,6 +13244,110 @@ for (const locale of ['en', 'ar']) {
         if (locale === 'ar') await expect(notice).toContainText('config.json is not valid JSON');
         expect(await audit(page)).toEqual([]);
         await shot(page, `restore-config-error-${locale}`);
+    });
+}
+
+const FEEDBACK_DETAILS = { app_version: '0.28.2', os: 'Windows 11 (AMD64)', model: 'Qwen4-35B-A3B-GGUF', harness: 'gaiacpp', surface: 'desktop' };
+const FEEDBACK_CHAT = 'Chat: تقرير الربع الثالث\n\n--- user (2026-08-28 10:00:00)\nلخّص ~\\Documents\\report.pdf\n\n--- assistant (2026-08-28 10:00:05)\nThe report covers Q3 revenue.\n(tools used: read_file)';
+const FEEDBACK_SYSTEM = 'PC\n- OS: Windows 11 (10.0.26200), AMD64\n- Processor: AMD Ryzen AI Max+ 395, 32 logical cores\n- Memory: 64 GB\n- GPU: AMD Radeon 8060S, 48 GB\n- NPU: yes\n\nGAIA settings (config.json)\n{\n  "default_model": "Qwen4-35B-A3B-GGUF"\n}';
+
+async function withFeedback(page: Page, { status = 200, blocked = null as string | null } = {}): Promise<void> {
+    // Like the backend, the preview holds only what was asked for.
+    await page.route('**/api/feedback/preview', (route) => {
+        const asked = route.request().postDataJSON() as { message: string; leave_out: string[]; include_transcript: boolean; include_logs: boolean; include_system: boolean };
+        const payload: Record<string, unknown> = {
+            meta: Object.fromEntries(Object.entries(FEEDBACK_DETAILS).filter(([k]) => !asked.leave_out.includes(k))),
+        };
+        if (asked.message.trim()) payload.message = asked.message.trim();
+        if (asked.include_transcript) payload.transcript = FEEDBACK_CHAT;
+        if (asked.include_system) payload.system = FEEDBACK_SYSTEM;
+        if (asked.include_logs) payload.logs = 'Error shown:\nModel ran out of context\n\n--- gaia log (gaia.log), last 1 lines\n[2026-08-28 10:00:05] | ERROR | gaia.agent | turn failed';
+        return route.fulfill({ json: { destination: 'https://amd-gaia.ai/api/feedback', payload, details: FEEDBACK_DETAILS, blocked, token: asked.message.trim() ? 'preview-token' : null } });
+    });
+    await page.route('**/api/feedback', (route) => status === 200
+        ? route.fulfill({ json: { id: 1234, duplicate: false } })
+        : route.fulfill({ status, json: { detail: 'x' } }));
+}
+
+for (const locale of ['ar', 'en']) {
+    const L = locale === 'ar'
+        ? { open: 'إرسال ملاحظات', chat: 'هذه المحادثة', specs: 'مواصفات الجهاز والإعدادات', thanks: 'شكرًا! وصلت ملاحظاتك إلى فريق GAIA.' }
+        : { open: 'Send feedback', chat: 'This chat', specs: 'PC specs and settings', thanks: 'Thanks! The GAIA team has your feedback.' };
+    const start = async (page: Page, options?: Parameters<typeof withFeedback>[1], theme: 'light' | 'dark' = 'light') => {
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => withFeedback(p, options), theme);
+        const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
+        if (await sidebar.isVisible()) await sidebar.click();
+        await page.getByRole('button', { name: L.open }).click();
+        const dialog = page.getByRole('dialog', { name: L.open });
+        await expect(dialog.getByText('GAIA 0.28.2')).toBeVisible();
+        return { dialog, text: dialog.locator('textarea'), send: dialog.locator('.feedback-actions .btn-primary') };
+    };
+
+    for (const theme of ['light', 'dark'] as const) {
+        test(`send feedback with the chat and PC specs shown first (${locale}, ${theme})`, async ({ page }) => {
+            const { dialog, text, send } = await start(page, {}, theme);
+            await expect(text).toBeFocused();
+            await shot(page, `feedback-${locale}-${theme}-empty`);
+            expect(await audit(page)).toEqual([]);
+            await text.fill(locale === 'ar' ? 'توقفت الإجابة في منتصفها بعد أن أرفقت report.pdf' : 'The answer stopped halfway after I attached report.pdf');
+            await dialog.getByRole('button', { name: L.chat }).click();
+            await dialog.getByRole('button', { name: L.specs }).click();
+            await expect(dialog.locator('.feedback-part')).toHaveCount(2);
+            await expect(dialog.locator('.feedback-part').last()).toContainText('AMD Ryzen AI Max+ 395');
+            await expect(send).toBeEnabled();
+            // Attachments scroll above it; Send never does.
+            await expect(send).toBeInViewport({ ratio: 1 });
+            await shot(page, `feedback-${locale}-${theme}-attached`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+            await send.click();
+            await expect(page.getByText(L.thanks)).toBeVisible();
+            await expect(page.getByText('#1234')).toBeVisible();
+            await shot(page, `feedback-${locale}-${theme}-sent`);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+
+    for (const [name, options] of [['not-open', { status: 501 }], ['unreachable', { status: 502 }], ['local-only', { blocked: 'local_only' }]] as const) {
+        test(`feedback that can't be sent keeps the text and says why (${name}, ${locale})`, async ({ page }) => {
+            const { dialog, text, send } = await start(page, options);
+            await text.fill('It froze');
+            if ('blocked' in options) await expect(send).toBeDisabled();
+            else await send.click();
+            await expect(dialog.locator('.feedback-problem')).toBeVisible();
+            await expect(text).toHaveValue('It froze');
+            await shot(page, `feedback-${locale}-${name}`);
+            expect(await audit(page)).toEqual([]);
+            if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
+        });
+    }
+
+    test(`a long message at phone width stays inside the screen (${locale})`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        const { dialog, text, send } = await start(page);
+        await text.fill(`${'word '.repeat(900)}${'x'.repeat(700)}`);
+        await dialog.getByRole('button', { name: L.chat }).click();
+        await expect(dialog.locator('.feedback-part')).toBeVisible();
+        await expect(send).toBeDisabled();
+        await shot(page, `feedback-${locale}-phone`);
+        // The closed sidebar drawer waits off screen on a phone; judge the dialog.
+        expect((await audit(page)).filter((p) => /feedback|placeholder|scrolls sideways/.test(p))).toEqual([]);
+        const box = (await dialog.boundingBox())!;
+        expect(box.x >= 0 && box.x + box.width <= 391 && box.y >= 0 && box.y + box.height <= 845, 'the dialog fits the phone').toBe(true);
+        expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    });
+
+    test(`Report this opens a bug report with nothing attached (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => { await withFailureReport(p); await withFeedback(p); });
+        await page.getByRole('button', { name: locale === 'ar' ? /الإبلاغ عن هذا/ : 'Report this' }).click();
+        const dialog = page.getByRole('dialog');
+        await expect(dialog.getByRole('heading', { level: 2 })).toHaveText(locale === 'ar' ? /الإبلاغ عن هذه المشكلة/ : 'Report this problem');
+        await expect(dialog.locator('.feedback-kind[aria-pressed="true"]')).toHaveCount(1);
+        await expect(dialog.locator('.feedback-part')).toHaveCount(0);
+        await expect(dialog.locator('textarea')).toHaveValue('');
+        await shot(page, `feedback-${locale}-report`);
+        expect(await audit(page)).toEqual([]);
+        if (locale === 'ar') expect(await untranslated(page, '.feedback', 'bdi, pre, textarea')).toEqual([]);
     });
 }
 

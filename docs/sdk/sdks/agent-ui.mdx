@@ -4356,6 +4356,36 @@ input or output count is counted in `uncounted` rather than as zero.
   </Accordion>
 </AccordionGroup>
 
+### Feedback
+
+Send a message to the GAIA team. Nothing personal is attached unless the
+request asks for it, and attachments are redacted on this PC first. Both routes
+answer only the PC running GAIA (**403** from any other device).
+
+<AccordionGroup>
+  <Accordion title="POST /api/feedback/preview">
+    Build the exact submission without sending it. Body: `{"message", "kind",
+    "email", "session_id", "include_transcript", "include_logs",
+    "include_system", "leave_out", "error", "surface"}`; `kind` is `bug`,
+    `idea` or `comment`, the three `include_*` flags default to false, and
+    `leave_out` lists app details to drop. Returns `{"destination", "payload",
+    "details", "blocked", "token"}`: where it would go, the whole redacted
+    payload, every app detail available, the setting that blocks sending
+    (`offline`, `local_only`, `internet_off` or `null`), and a one-time `token`
+    naming that snapshot for 15 minutes (`null` while the message is empty).
+    **400** for an oversized message, **404** when the chat to include no
+    longer exists.
+  </Accordion>
+
+  <Accordion title="POST /api/feedback">
+    Send a previewed snapshot unchanged. Body: `{"token", "session_id"}`.
+    Returns `{"id", "duplicate"}`. **409** when a privacy setting blocks
+    sending, **410** when the snapshot was already sent or has expired, **429** when too
+    much was sent recently, **501** when the team's inbox is not open, **502**
+    when it could not be reached, **503** when it is not taking feedback.
+  </Accordion>
+</AccordionGroup>
+
 ### Hub
 
 Install and uninstall agents from the download server catalog. The app uses

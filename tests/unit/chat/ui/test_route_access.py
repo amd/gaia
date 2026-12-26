@@ -66,6 +66,8 @@ PC_ONLY = {
     "POST /api/devices/pairing",
     "POST /api/devices/pairing/reset",
     "POST /api/devices/{device_id}/allow",
+    "POST /api/feedback",
+    "POST /api/feedback/preview",
     "POST /api/gpu-memory/apply",
     "POST /api/gpu-memory/revert",
     "POST /api/messaging/discord/connect",

@@ -472,6 +472,11 @@ SECTIONS = (
     ),
     (
         "agent_ui",
+        "What you can do › The app itself › Tell the GAIA team",
+        "Send a bug or an idea from the button at the top of the sidebar. You see exactly what goes and can leave any of it out.\n\n**Good for:** getting something fixed without leaving the app. · Send feedback",
+    ),
+    (
+        "agent_ui",
         "What you can do › The app itself › Always there",
         "GAIA sits in the system tray and keeps working when you close the window. Its icon shows whether it is answering, waiting for you, or idle.\n\nThe tray icon",
     ),
@@ -1499,6 +1504,21 @@ SECTIONS = (
         "agent_ui",
         "The desktop app › Browser pane › Dev servers › For developers: who owns a server, and what stops it",
         "- **Servers start only this way.** A shell command or Python script that\n  starts a server (`python -m http.server`, `npm run dev`, `serve_forever()`)\n  is refused, because those tools wait for the command to finish and would\n  hang the turn. GAIA is told to use the dev server instead, or, outside the\n  desktop app, to ask you to run it in your own terminal. The browser does not\n  open `file://` pages; GAIA serves the file's folder instead.\n- **Servers belong to the app, not one chat.** Any chat's GAIA can use a\n  running server. **Dev servers** names the chat that started each one, and\n  deleting a chat stops the servers no other chat has asked for. GAIA in one\n  chat sees, stops and reads the logs of only the servers it started or reused\n  in that chat.\n- **Quitting GAIA stops every dev server.** If GAIA crashes, the next launch\n  stops the servers it left running, checking each process is still the one\n  it started.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Send feedback",
+        "Found a bug, or have an idea? Select the speech-bubble button at the top of the sidebar, write a line or two, and select **Send**. It goes to the GAIA team, with no account or ID attached. After an answer fails, **Report this** under it opens the same window as a bug report.",
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Send feedback › What is sent, and how to leave parts out",
+        '- **Your message goes with five details:** the GAIA version, your system, the\n  model, the agent program, and whether you use the desktop app or a browser.\n  They are listed under **Sent with your message**. Select one to leave it\n  out; select it again to add it back. A model you added yourself is sent as\n  "custom model".\n- **Nothing else goes unless you add it:** **This chat**, **Recent logs** (with\n  the full error, when you report one), and **PC specs and settings**. Each\n  appears word for word before you can send it.\n- **GAIA masks attachments on your PC first.** It takes out the keys it\n  recognizes, email addresses and your home folder. In the settings, web\n  addresses, accounts and file paths show only as "(set)". A chat or a log can\n  still name files or people, so read it before you send. Keys and your home\n  folder are taken out of your message too; if that changes it, GAIA shows the\n  result and waits for you to press **Send** again.\n- **Want a reply?** Add your email. The team\'s copy of your email and\n  attachments is deleted after 90 days. To have a report deleted sooner, email\n  gaia@amd.com with the reference number shown after\n  you send.\n- **Your internet address isn\'t kept with the report.** Like any website, the\n  server sees it. To limit abuse it keeps a one-way code made from it, apart\n  from the reports, and deletes it within two days.',
+    ),
+    (
+        "agent_ui",
+        "The desktop app › Send feedback › If it can't be sent",
+        "- **Your text stays** in the window until it is sent, even after you close\n  GAIA. Attachments are not kept, so you choose them again.\n- **Local only, Offline, or Internet off for the chat:** GAIA sends nothing and\n  says which one is on.\n- **The team's inbox isn't open, or it is paused:** GAIA says so. Select **Copy\n  text**, then **Report on GitHub** to file it as an issue there, which is\n  public.\n- **From another device:** you can send feedback only on the PC running GAIA.\n- **From a terminal:** use `gaia feedback`.",
     ),
     (
         "agent_ui",

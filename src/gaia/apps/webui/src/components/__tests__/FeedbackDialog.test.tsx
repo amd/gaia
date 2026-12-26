@@ -1,0 +1,330 @@
+// Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '../../services/api';
+import * as feedbackApi from '../../services/feedbackApi';
+import { useChatStore } from '../../stores/chatStore';
+import { EMPTY_DRAFT, useFeedbackStore } from '../../stores/feedbackStore';
+import type { FeedbackPreview, FeedbackRequest } from '../../types/api.gen';
+import { FeedbackDialog, MAX_FEEDBACK, PREVIEW_DELAY_MS } from '../FeedbackDialog';
+
+vi.mock('../../services/feedbackApi', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../../services/feedbackApi')>();
+    return { ...actual, sendFeedback: vi.fn(), previewFeedback: vi.fn() };
+});
+const mocked = vi.mocked(feedbackApi);
+
+const DETAILS = { app_version: '0.28.2', os: 'Windows 11 (AMD64)', harness: 'gaiacpp', surface: 'browser' };
+let tokens = 0;
+/** Like the backend: the preview holds only what was asked for. */
+const reply = (req: FeedbackRequest, extra: Partial<FeedbackPreview> = {}): FeedbackPreview => {
+    const meta = Object.fromEntries(Object.entries(DETAILS).filter(([k]) => !(req.leave_out as string[]).includes(k)));
+    const message = req.message.trim();
+    return {
+        destination: 'https://amd-gaia.ai/api/feedback',
+        payload: {
+            ...(message ? { message } : {}),
+            meta,
+            ...(req.include_transcript ? { transcript: '--- user\nhello' } : {}),
+            ...(req.include_logs ? { logs: `Error shown:\n${req.error ?? ''}` } : {}),
+            ...(req.include_system ? { system: 'PC\n- Memory: 64 GB' } : {}),
+        },
+        details: DETAILS,
+        blocked: null,
+        token: message ? `tok-${++tokens}` : null,
+        ...extra,
+    };
+};
+const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(PREVIEW_DELAY_MS + 10); });
+const open = async (sessionId: string | null = null) => {
+    act(() => {
+        useChatStore.setState({ currentSessionId: sessionId, draftInternet: true, locale: 'en' });
+        useFeedbackStore.setState({ open: true, error: null, draft: EMPTY_DRAFT });
+    });
+    const view = render(<FeedbackDialog />);
+    await settle();
+    return view;
+};
+const box = () => screen.getByRole('textbox', { name: 'Your feedback' });
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+const type = (text: string) => fireEvent.change(box(), { target: { value: text } });
+const press = async (name: string) => { await act(async () => { fireEvent.click(button(name)); }); };
+const lastAsked = () => mocked.previewFeedback.mock.lastCall![0];
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    localStorage.clear();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mocked.previewFeedback.mockImplementation(async (req) => reply(req));
+    mocked.sendFeedback.mockResolvedValue({ id: 42, duplicate: false });
+});
+afterEach(() => { vi.useRealTimers(); act(() => useFeedbackStore.setState({ open: false, draft: EMPTY_DRAFT, error: null })); });
+
+describe('FeedbackDialog', () => {
+    it('stays shut, and asks the backend nothing, until something opens it', async () => {
+        render(<FeedbackDialog />);
+        await settle();
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(mocked.previewFeedback).not.toHaveBeenCalled();
+    });
+
+    it('sends the previewed snapshot, says thanks with the reference, and clears the draft', async () => {
+        await open();
+        fireEvent.click(button('Bug'));
+        type('The answer stopped halfway');
+        fireEvent.change(screen.getByRole('textbox', { name: /Email/ }), { target: { value: ' me@example.com ' } });
+        await settle();
+        expect(lastAsked()).toMatchObject({ message: 'The answer stopped halfway', kind: 'bug', email: 'me@example.com' });
+        await press('Send');
+        expect(mocked.sendFeedback).toHaveBeenCalledExactlyOnceWith(`tok-${tokens}`, null);
+        expect(screen.getByText('Thanks! The GAIA team has your feedback.')).toBeInTheDocument();
+        expect(screen.getByText('#42')).toBeInTheDocument();
+        expect(useFeedbackStore.getState().draft).toEqual(EMPTY_DRAFT);
+    });
+
+    it('waits for words, and for a message within the limit', async () => {
+        await open();
+        expect(button('Send')).toBeDisabled();
+        type('   ');
+        expect(button('Send')).toBeDisabled();
+        // An emoji is one character, as the intake counts it.
+        type('😀'.repeat(MAX_FEEDBACK));
+        expect(button('Send')).toBeEnabled();
+        type('😀'.repeat(MAX_FEEDBACK) + 'ب');
+        expect(button('Send')).toBeDisabled();
+        expect(box()).toHaveAttribute('aria-invalid', 'true');
+        expect(screen.getByText('5,001 / 5,000')).toBeInTheDocument();
+    });
+
+    it('sends with Ctrl+Enter, once however often it is pressed', async () => {
+        mocked.sendFeedback.mockReturnValue(new Promise(() => {}));
+        await open();
+        type('Quick one');
+        await settle();
+        await act(async () => {
+            for (let i = 0; i < 3; i++) fireEvent.keyDown(box(), { key: 'Enter', ctrlKey: true });
+        });
+        fireEvent.click(button('Sending…'));
+        expect(mocked.sendFeedback).toHaveBeenCalledTimes(1);
+    });
+
+    describe('what goes with it', () => {
+        it('shows each app detail as sent and attaches nothing else', async () => {
+            await open('s-1');
+            for (const name of ['GAIA 0.28.2', 'Windows 11 (AMD64)', 'gaiacpp', 'Web browser']) expect(button(name)).toHaveAttribute('aria-pressed', 'true');
+            for (const name of ['This chat', 'Recent logs', 'PC specs and settings']) expect(button(name)).toHaveAttribute('aria-pressed', 'false');
+            expect(lastAsked()).toMatchObject({ include_transcript: false, include_logs: false, include_system: false, error: null });
+        });
+
+        it('leaves out a detail, and can add it back', async () => {
+            await open();
+            await press('Windows 11 (AMD64)');
+            await settle();
+            expect(lastAsked().leave_out).toEqual(['os']);
+            expect(button('Windows 11 (AMD64)')).toHaveAttribute('aria-pressed', 'false');
+            await press('Windows 11 (AMD64)');
+            await settle();
+            expect(lastAsked().leave_out).toEqual([]);
+        });
+
+        it('shows an attachment word for word, and holds Send until it has', async () => {
+            await open('s-1');
+            type('See the chat');
+            await settle();
+            expect(button('Send')).toBeEnabled();
+            await press('This chat');
+            expect(button('Send')).toBeDisabled();
+            await settle();
+            expect(screen.getByRole('region', { name: 'This chat' })).toHaveTextContent('--- user hello');
+            expect(button('Send')).toBeEnabled();
+        });
+
+        it('never carries an added chat over to a different one', async () => {
+            await open('chat-a');
+            await press('This chat');
+            act(() => useChatStore.setState({ currentSessionId: 'chat-b' }));
+            await settle();
+            expect(button('This chat')).toHaveAttribute('aria-pressed', 'false');
+            expect(lastAsked()).toMatchObject({ session_id: 'chat-b', include_transcript: false });
+        });
+
+        it('offers no chat when none is open', async () => {
+            await open(null);
+            expect(screen.queryByRole('button', { name: 'This chat' })).toBeNull();
+        });
+
+        it('shows a masked message before it can go', async () => {
+            const masked = (req: FeedbackRequest) => {
+                const p = reply(req);
+                return { ...p, payload: { ...p.payload, message: 'Key [redacted]' } };
+            };
+            await open();
+            mocked.previewFeedback.mockImplementation(async (req) => masked(req));
+            type('Key sk-secret');
+            await press('Send');
+            expect(mocked.sendFeedback).not.toHaveBeenCalled();
+            expect(screen.getByText('Look over what will be sent, then press Send again.')).toBeInTheDocument();
+            expect(screen.getByRole('region', { name: 'Your message, as it will be sent' })).toHaveTextContent('Key [redacted]');
+            await press('Send');
+            expect(mocked.sendFeedback).toHaveBeenCalledTimes(1);
+        });
+
+        it('shows markup as text', async () => {
+            const hostile = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+            mocked.previewFeedback.mockImplementation(async (req) => {
+                const p = reply(req);
+                return { ...p, payload: { ...p.payload, logs: hostile } };
+            });
+            await open();
+            await press('Recent logs');
+            await settle();
+            expect(screen.getByRole('region', { name: 'Recent logs' })).toHaveTextContent(hostile);
+            expect(document.querySelector('.feedback img, .feedback script')).toBeNull();
+        });
+
+        it('holds an attachment that could not be read, but not the words alone', async () => {
+            await open('s-1');
+            mocked.previewFeedback.mockImplementation(async (req) => {
+                if (req.include_transcript) throw new Error('That chat no longer exists');
+                return reply(req);
+            });
+            type('x');
+            await press('This chat');
+            await settle();
+            expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t gather the details: That chat no longer exists');
+            expect(button('Send')).toBeDisabled();
+            await press('This chat');
+            await settle();
+            expect(button('Send')).toBeEnabled();
+        });
+    });
+
+    describe('when it cannot be sent', () => {
+        const failWith = async (status: number, detail = 'x') => {
+            mocked.sendFeedback.mockRejectedValue(new ApiError(detail, status, detail, null));
+            await open();
+            type('Keep me 🙂');
+            await settle();
+            await press('Send');
+        };
+
+        it.each([
+            [429, 'You’ve sent a lot of feedback'],
+            [501, 'inbox isn’t open yet'],
+            [502, 'Couldn’t reach the GAIA team'],
+            [503, 'isn’t taking feedback right now'],
+            [400, 'Not sent: message is required'],
+        ])('says why for %i and keeps the text', async (status, words) => {
+            await failWith(status, 'message is required');
+            expect(screen.getByRole('alert')).toHaveTextContent(words);
+            expect(box()).toHaveValue('Keep me 🙂');
+            expect(button('Copy text')).toBeInTheDocument();
+            const github = screen.queryByRole('link', { name: 'Report on GitHub' });
+            expect(!!github).toBe(status === 501 || status === 503);
+            await settle();
+            expect(button('Send')).toBeEnabled();
+        });
+
+        it('keeps the text across a restart, but not what was attached', async () => {
+            await open('s-1');
+            type('Half written');
+            await press('Recent logs');
+            vi.resetModules();
+            const fresh = await import('../../stores/feedbackStore');
+            expect(fresh.useFeedbackStore.getState().draft).toEqual({ ...EMPTY_DRAFT, message: 'Half written' });
+        });
+
+        it.each([
+            ['local_only', 'Local only is on'],
+            ['offline', 'GAIA is set to Offline'],
+        ] as const)('names the %s setting and opens it', async (blocked, words) => {
+            mocked.previewFeedback.mockImplementation(async (req) => reply(req, { blocked }));
+            await open();
+            type('x');
+            await settle();
+            expect(screen.getByText(new RegExp(words))).toBeInTheDocument();
+            expect(button('Send')).toBeDisabled();
+            const openSettings = vi.fn();
+            act(() => useChatStore.setState({ openSettings }));
+            await press('Open Privacy settings');
+            expect(openSettings).toHaveBeenCalledWith('privacy');
+            expect(useFeedbackStore.getState().draft.message).toBe('x');
+        });
+
+        it('sends nothing from a new chat with Internet off', async () => {
+            await open();
+            act(() => useChatStore.setState({ draftInternet: false }));
+            type('x');
+            await settle();
+            // The chat isn't on the backend yet, so only the app knows.
+            expect(screen.getByText(/Internet is off for this chat/)).toBeInTheDocument();
+            expect(button('Send')).toBeDisabled();
+        });
+
+        it('asks to look again when the snapshot expired', async () => {
+            await failWith(410);
+            expect(screen.getByText('Look over what will be sent, then press Send again.')).toBeInTheDocument();
+        });
+
+        it('refuses a mistyped email before anything goes', async () => {
+            await open();
+            type('x');
+            fireEvent.change(screen.getByRole('textbox', { name: /Email/ }), { target: { value: 'me@' } });
+            await settle();
+            await press('Send');
+            expect(screen.getByRole('alert')).toHaveTextContent('doesn’t look like an email address');
+            expect(mocked.sendFeedback).not.toHaveBeenCalled();
+        });
+    });
+
+    it('says how a send ended after the window was closed', async () => {
+        let fail!: (e: unknown) => void;
+        mocked.sendFeedback.mockReturnValue(new Promise((_, reject) => { fail = reject; }));
+        await open();
+        type('Closing early');
+        await settle();
+        await press('Send');
+        fireEvent.click(within(screen.getByRole('dialog')).getAllByRole('button', { name: 'Close' })[0]);
+        expect(screen.queryByRole('dialog')).toBeNull();
+        await act(async () => { fail(new ApiError('x', 502, 'x', null)); });
+        expect(screen.getByRole('alert')).toHaveTextContent('Your feedback wasn’t sent. The text is kept.');
+        await press('Open it');
+        expect(box()).toHaveValue('Closing early');
+        expect(screen.getByRole('alert')).toHaveTextContent('Couldn’t reach the GAIA team');
+    });
+
+    describe('Report this', () => {
+        const report = async (error: string) => {
+            act(() => {
+                useChatStore.setState({ currentSessionId: null, draftInternet: true, locale: 'en' });
+                useFeedbackStore.getState().report(error);
+            });
+            render(<FeedbackDialog />);
+            await settle();
+        };
+
+        it('opens as a bug with nothing from the chat in it', async () => {
+            await report('Model ran out of context');
+            expect(screen.getByRole('heading', { name: 'Report this problem' })).toBeInTheDocument();
+            expect(button('Bug')).toHaveAttribute('aria-pressed', 'true');
+            expect(box()).toHaveValue('');
+            expect(button('Full error and logs')).toHaveAttribute('aria-pressed', 'false');
+            expect(lastAsked()).toMatchObject({ include_logs: false, error: null });
+        });
+
+        it('adds the full error only with the logs', async () => {
+            await report('Boom\nline 2');
+            await press('Full error and logs');
+            await settle();
+            expect(lastAsked()).toMatchObject({ include_logs: true, error: 'Boom\nline 2' });
+        });
+
+        it('keeps a message already being written', async () => {
+            act(() => useFeedbackStore.getState().edit({ message: 'Half written' }));
+            await report('Boom');
+            expect(box()).toHaveValue('Half written');
+        });
+    });
+});

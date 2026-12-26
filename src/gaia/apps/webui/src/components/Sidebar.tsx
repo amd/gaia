@@ -3,11 +3,13 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
+    BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MessageSquareText, MoreHorizontal, PanelLeft,
     Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
+import { useFeedbackStore } from '../stores/feedbackStore';
+import { canSendFeedback } from '../services/feedbackApi';
 import { ChatIcon, useIconArrival } from './ChatIcon';
 import { IconPicker } from './IconPicker';
 import { ModelStatusPill } from './ModelStatusPill';
@@ -755,6 +757,19 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         { key: 'skills', hue: 'rose', label: t('settings.section.skills'), icon: Sparkles, on: skillsOpen, onClick: () => { openSettings('skills'); closeOnMobile(); } },
     ];
 
+    const feedbackButton = canSendFeedback() && (
+        <button
+            type="button"
+            className="sb-icon-btn"
+            onClick={() => { useFeedbackStore.getState().show(); closeOnMobile(); }}
+            aria-label={t('feedback.open')}
+            aria-haspopup="dialog"
+            title={t('feedback.open')}
+        >
+            <MessageSquareText size={16} />
+        </button>
+    );
+
     return (
         <aside
             className={`sb${sidebarOpen ? ' is-open' : ''}${isCollapsed ? ' is-collapsed' : ''}${pane.resizing ? ' is-resizing' : ''}`}
@@ -768,6 +783,8 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     <img src={gaiaRobot} alt="" width={22} height={22} />
                     {!isCollapsed && <span>{APP_NAME}</span>}
                 </div>
+                {/* Up here, not in the footer, so the model pill there keeps its width. */}
+                {!isCollapsed && <span className="sb-top-actions">{feedbackButton}</span>}
                 <button
                     type="button"
                     className="sb-icon-btn"
@@ -957,6 +974,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             <TabletSmartphone size={16} />
                         </button>
                     )}
+                    {isCollapsed && feedbackButton}
                     <button type="button" className="sb-icon-btn" onClick={() => openSettings()} aria-label={t('sidebar.settings')} title={t.hint(t('sidebar.settings'), formatShortcut('Mod+,'))}>
                         <Settings size={16} />
                     </button>

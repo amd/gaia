@@ -2250,6 +2250,11 @@ def build_parser(argv=None):
 
     knowledge_cli.add_subparser(subparsers)
 
+    # Feedback command — see gaia.feedback_cli
+    from gaia import feedback_cli
+
+    feedback_cli.add_subparser(subparsers)
+
     # Add model download command
     download_parser = subparsers.add_parser(
         "download",
@@ -6560,6 +6565,13 @@ Let me know your answer!
         from gaia import cache_cli
 
         cache_cli.handle(args)
+        return
+
+    # Handle Feedback command — see gaia.feedback_cli
+    if args.action == "feedback":
+        from gaia import feedback_cli
+
+        feedback_cli.handle(args)
         return
 
     # Handle Knowledge command — see gaia.knowledge_cli

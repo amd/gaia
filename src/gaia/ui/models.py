@@ -281,6 +281,55 @@ class LogSourcesResponse(BaseModel):
     sources: List[LogSourceInfo]
 
 
+class FeedbackRequest(BaseModel):
+    """What the Send feedback dialog holds; the backend adds the app details."""
+
+    message: str = Field(..., max_length=20000)
+    kind: Optional[Literal["bug", "idea", "comment"]] = None
+    email: Optional[str] = Field(None, max_length=254)
+    #: The open chat, whose text goes only when ``include_transcript`` is true.
+    session_id: Optional[str] = Field(None, max_length=100)
+    include_transcript: bool = False
+    #: The newest lines of GAIA's logs, redacted.
+    include_logs: bool = False
+    #: This PC's specs and GAIA's settings (config.json), redacted.
+    include_system: bool = False
+    #: App details the user took out.
+    leave_out: List[Literal["app_version", "os", "model", "harness", "surface"]] = (
+        Field(default_factory=list)
+    )
+    #: The error the user is reporting, as the chat showed it; goes with the logs.
+    error: Optional[str] = Field(None, max_length=4000)
+    surface: Literal["desktop", "browser"] = "browser"
+
+
+class FeedbackPreview(BaseModel):
+    """Exactly what would be sent, so the user can check it first."""
+
+    destination: str
+    #: The submission as it would go: message, kind, email, meta, transcript, logs, system.
+    payload: Dict[str, Any]
+    #: Every app detail there is, the ones left out included, so each can be added back.
+    details: Dict[str, str]
+    #: The setting that keeps feedback on this PC now, if any.
+    blocked: Optional[Literal["offline", "local_only", "internet_off"]] = None
+    #: Sends this same snapshot; absent while the message is still empty.
+    token: Optional[str] = None
+
+
+class FeedbackSend(BaseModel):
+    """Send the snapshot a preview showed."""
+
+    token: str = Field(..., min_length=1, max_length=64)
+    #: The open chat: nothing is sent while its Internet switch is off.
+    session_id: Optional[str] = Field(None, max_length=100)
+
+
+class FeedbackSent(BaseModel):
+    id: int
+    duplicate: bool = False
+
+
 class ModelServerBackendRequest(BaseModel):
     """Choose the llama.cpp backend for chat models: ``auto`` or a backend name."""
 

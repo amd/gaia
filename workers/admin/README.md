@@ -1,6 +1,6 @@
 # gaia-admin (Cloudflare Worker)
 
-The GAIA admin dashboard at `amd-gaia.ai/admin`, in five pages:
+The GAIA admin dashboard at `amd-gaia.ai/admin`, in six pages:
 
 - **Users** (`/admin`): installs per release by OS and product, installs over time, PyPI and npm.
 - **Growth** (`/admin/growth`): how fast stars, forks, contributors and downloads grow,
@@ -21,13 +21,42 @@ The GAIA admin dashboard at `amd-gaia.ai/admin`, in five pages:
   or branch measured, kept apart per harness (gaiacpp or gaiapy) and agent model;
   per-category and per-scenario results with regressions; SWE-bench; whether each harness
   and model has a committed baseline; and the issues the evals found, with their fixes.
+- **Feedback** (`/admin/feedback`): what people send with **Send feedback** in the Agent UI
+  and `gaia feedback`: read each item, set its status (New, Triaged, Resolved, Won't fix,
+  Spam), add a note, link the GitHub issue it became, or delete it for good.
 
 Headline numbers are coloured green, amber or red against thresholds stated in each
 card's info text, and amber or red ones are listed at the top of the page.
 
 Plan: [`docs/plans/admin-console.md`](../../docs/plans/admin-console.md); issue:
 [#1821](https://github.com/amd/gaia/issues/1821). No client telemetry: everything comes
-from public APIs (GitHub Releases, Actions, issues, commits, stargazers; npm; PyPI).
+from public APIs (GitHub Releases, Actions, issues, commits, stargazers; npm; PyPI), except
+feedback, which a person writes and sends on purpose.
+
+### The feedback intake
+
+`POST amd-gaia.ai/api/feedback` is the only route outside Cloudflare Access. The GAIA backend
+sends JSON: `{"message", "kind"?: "bug"|"idea"|"comment", "email"?, "transcript"?, "logs"?,
+"system"?, "meta"?: {app_version, os, model, harness, surface}}`. `transcript` is the chat,
+`logs` the error being reported plus GAIA's newest log lines, and `system` the PC's specs with
+GAIA's `config.json`; the user adds each, and all three are redacted on their PC first. It
+answers `201 {"id"}`, or `200 {"id", "duplicate": true}` when the same sender repeats the same
+submission within the hour.
+
+- **Limits:** message 5,000 characters, transcript 200,000, logs 100,000, system 20,000, whole body
+  1.5 MB of UTF-8 (the app trims the oldest part of the chat to fit); unknown fields are
+  refused with 400 so a client and the Worker cannot drift apart silently.
+- **Abuse:** JSON only (a cross-site browser form cannot send it), 5 per sender per 10
+  minutes, 30 per sender per day, and for everyone together 2,000 items or 30 million
+  stored characters a day (429/503 with `Retry-After`). Also add a Cloudflare rate-limiting
+  rule on `/api/feedback` (Security → WAF → Rate limiting rules, for example 10 requests a
+  minute per IP) so a flood is stopped before it reaches the Worker.
+- **No identity:** a report's row holds nothing about its sender. Rate limiting keeps an HMAC of
+  the IPv4 address or IPv6 /64 network, under the `FEEDBACK_SALT` secret, in a separate table
+  and deletes it within two days; the address itself is never stored.
+- **Retention:** the reply email, transcript, logs and system details are deleted 90 days after
+  they arrive, by the nightly job; the message stays until someone deletes it on the Feedback
+  page.
 
 ## Run it locally
 
@@ -35,13 +64,16 @@ from public APIs (GitHub Releases, Actions, issues, commits, stargazers; npm; Py
 cd workers/admin
 npm install
 npm run migrate:local                      # creates the local D1 tables
-printf 'ADMIN_DEV_NO_AUTH=1\nGITHUB_TOKEN=%s\nMAINTAINER_LOGINS=<your-login>\n' "$(gh auth token)" > .dev.vars
+printf 'ADMIN_DEV_NO_AUTH=1\nGITHUB_TOKEN=%s\nMAINTAINER_LOGINS=<your-login>\nFEEDBACK_SALT=dev-only\n' "$(gh auth token)" > .dev.vars
 npm run dev                                # http://localhost:8787/admin
 curl -X POST -H "x-admin-action: collect" "http://localhost:8787/admin/api/collect?days=14&full=1"   # first fill
 ```
 
 - `ADMIN_DEV_NO_AUTH=1` skips Cloudflare Access and works for `localhost` only; the
   Worker refuses it on any other host.
+- To send feedback from a local GAIA to this Worker, start GAIA with
+  `GAIA_FEEDBACK_URL=http://127.0.0.1:8787/api/feedback` (with `localhost`, Windows tries
+  IPv6 first and each send waits 2 seconds for it to fail).
 - On a network that inspects TLS, start with `NODE_OPTIONS=--use-system-ca`.
 - `full=1` reads the whole issue, pull request, comment and commit history (a few minutes).
   Without it, issues, comments and commits are read from one day before their last successful
@@ -100,6 +132,15 @@ npx wrangler secret put GITHUB_TOKEN        # paste the token when asked
 npx wrangler secret put MAINTAINER_LOGINS   # comma-separated, + joins one person's accounts: alice+alice-amd,bob
 ```
 
+Then the secret keying the feedback sender hash (any long random string; changing it later
+only resets the rate-limit counts):
+
+```bash
+openssl rand -hex 32 | npx wrangler secret put FEEDBACK_SALT
+```
+
+Without it, the intake answers 503 "not configured" to every app.
+
 The core team drives the Developers page's "Hide maintainers" button, so the team's own work
 can be set aside to see outside contributions, and decides who counts as core (with GitHub
 organisation members and collaborators) on the Growth and Developers pages. It is kept out of
@@ -156,7 +197,8 @@ dashboard unauthenticated. Neither value is a secret.
 npx wrangler deploy
 ```
 
-This creates the `amd-gaia.ai/admin*` route and the nightly 03:17 UTC collection.
+Apply migrations `0013` to `0015` first (step 2's `migrations apply` runs them). This creates
+the `amd-gaia.ai/admin*` and `amd-gaia.ai/api/feedback` routes and the nightly 03:17 UTC collection.
 
 ### 6. Check the sign-in
 
@@ -165,7 +207,11 @@ This creates the `amd-gaia.ai/admin*` route and the nightly 03:17 UTC collection
   the dashboard opens.
 - Enter an address that is not on the list: it must be refused.
 - Without a session, `curl -i https://amd-gaia.ai/admin/api/status` must return a
-  redirect to the sign-in page (or 403), never data.
+  redirect to the sign-in page (or 403), never data. The same goes for
+  `https://amd-gaia.ai/admin/api/feedback`.
+- The intake must answer without a session:
+  `curl -i -X POST -H "content-type: application/json" -d '{"message":"deploy check"}' https://amd-gaia.ai/api/feedback`
+  returns 201; the item then shows on the Feedback page (mark it Spam or delete it).
 
 ### 7. Fill the history
 
@@ -228,6 +274,9 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
 | The page loads without asking to sign in | The Access application does not cover the path; check both `admin` and `admin/*` |
 | 403 "send the header 'x-admin-action: collect'" | The collect call is missing that header |
 | Collection fails with HTTP 403/429 from GitHub | `GITHUB_TOKEN` missing, expired, or lacking Actions read |
+| Apps say feedback is "not configured on the server" | `FEEDBACK_SALT` secret missing; step 3 |
+| `/api/feedback` returns the website's 404 page | The `amd-gaia.ai/api/feedback` route was not deployed with this Worker |
+| The Access sign-in page appears for `/api/feedback` | The Access application covers more than `admin` and `admin/*`; narrow it |
 
 ## Things to know
 

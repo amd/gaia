@@ -201,6 +201,8 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'POST /api/documents/{doc_id}/reindex': 'not_on_listener',
     'POST /api/environment/folders/check': 'not_on_listener',
     'POST /api/eval/scripted-user': 'not_on_listener',
+    'POST /api/feedback': 'pc',
+    'POST /api/feedback/preview': 'pc',
     'POST /api/files/open': 'not_on_listener',
     'POST /api/files/status': 'not_on_listener',
     'POST /api/files/upload': 'not_on_listener',

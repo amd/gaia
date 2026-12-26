@@ -5546,6 +5546,212 @@
     "title": "FeaturesUpdate",
     "type": "object"
   },
+  "FeedbackPreview": {
+    "description": "Exactly what would be sent, so the user can check it first.",
+    "properties": {
+      "blocked": {
+        "anyOf": [
+          {
+            "enum": [
+              "offline",
+              "local_only",
+              "internet_off"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Blocked"
+      },
+      "destination": {
+        "title": "Destination",
+        "type": "string"
+      },
+      "details": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Details",
+        "type": "object"
+      },
+      "payload": {
+        "additionalProperties": true,
+        "title": "Payload",
+        "type": "object"
+      },
+      "token": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Token"
+      }
+    },
+    "required": [
+      "destination",
+      "payload",
+      "details"
+    ],
+    "title": "FeedbackPreview",
+    "type": "object"
+  },
+  "FeedbackRequest": {
+    "description": "What the Send feedback dialog holds; the backend adds the app details.",
+    "properties": {
+      "email": {
+        "anyOf": [
+          {
+            "maxLength": 254,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Email"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "maxLength": 4000,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
+      "include_logs": {
+        "default": false,
+        "title": "Include Logs",
+        "type": "boolean"
+      },
+      "include_system": {
+        "default": false,
+        "title": "Include System",
+        "type": "boolean"
+      },
+      "include_transcript": {
+        "default": false,
+        "title": "Include Transcript",
+        "type": "boolean"
+      },
+      "kind": {
+        "anyOf": [
+          {
+            "enum": [
+              "bug",
+              "idea",
+              "comment"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Kind"
+      },
+      "leave_out": {
+        "items": {
+          "enum": [
+            "app_version",
+            "os",
+            "model",
+            "harness",
+            "surface"
+          ],
+          "type": "string"
+        },
+        "title": "Leave Out",
+        "type": "array"
+      },
+      "message": {
+        "maxLength": 20000,
+        "title": "Message",
+        "type": "string"
+      },
+      "session_id": {
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "surface": {
+        "default": "browser",
+        "enum": [
+          "desktop",
+          "browser"
+        ],
+        "title": "Surface",
+        "type": "string"
+      }
+    },
+    "required": [
+      "message"
+    ],
+    "title": "FeedbackRequest",
+    "type": "object"
+  },
+  "FeedbackSend": {
+    "description": "Send the snapshot a preview showed.",
+    "properties": {
+      "session_id": {
+        "anyOf": [
+          {
+            "maxLength": 100,
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Session Id"
+      },
+      "token": {
+        "maxLength": 64,
+        "minLength": 1,
+        "title": "Token",
+        "type": "string"
+      }
+    },
+    "required": [
+      "token"
+    ],
+    "title": "FeedbackSend",
+    "type": "object"
+  },
+  "FeedbackSent": {
+    "properties": {
+      "duplicate": {
+        "default": false,
+        "title": "Duplicate",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "FeedbackSent",
+    "type": "object"
+  },
   "FileDiff": {
     "additionalProperties": true,
     "properties": {

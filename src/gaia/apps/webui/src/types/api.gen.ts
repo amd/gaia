@@ -126,6 +126,10 @@ export interface ApiSchemas {
   ExperimentalBackendsRequest: ExperimentalBackendsRequest;
   FailedRedemption: FailedRedemption;
   FeaturesUpdate: FeaturesUpdate;
+  FeedbackPreview: FeedbackPreview;
+  FeedbackRequest: FeedbackRequest;
+  FeedbackSend: FeedbackSend;
+  FeedbackSent: FeedbackSent;
   FileDiff: FileDiff;
   FileEntry: FileEntry;
   FileListResponse: FileListResponse;
@@ -1866,6 +1870,46 @@ export interface FeaturesUpdate {
   overrides?: {
     [k: string]: boolean | undefined;
   };
+}
+/**
+ * Exactly what would be sent, so the user can check it first.
+ */
+export interface FeedbackPreview {
+  blocked?: ("offline" | "local_only" | "internet_off") | null;
+  destination: string;
+  details: {
+    [k: string]: string | undefined;
+  };
+  payload: {
+    [k: string]: unknown | undefined;
+  };
+  token?: string | null;
+}
+/**
+ * What the Send feedback dialog holds; the backend adds the app details.
+ */
+export interface FeedbackRequest {
+  email?: string | null;
+  error?: string | null;
+  include_logs?: boolean;
+  include_system?: boolean;
+  include_transcript?: boolean;
+  kind?: ("bug" | "idea" | "comment") | null;
+  leave_out?: ("app_version" | "os" | "model" | "harness" | "surface")[];
+  message: string;
+  session_id?: string | null;
+  surface?: "desktop" | "browser";
+}
+/**
+ * Send the snapshot a preview showed.
+ */
+export interface FeedbackSend {
+  session_id?: string | null;
+  token: string;
+}
+export interface FeedbackSent {
+  duplicate?: boolean;
+  id: number;
 }
 export interface FileDiff {
   after_size: number;

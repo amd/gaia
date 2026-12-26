@@ -1,0 +1,294 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+.feedback-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: var(--bg-modal-overlay);
+    animation: fadeIn var(--duration) var(--ease);
+}
+
+.feedback {
+    display: flex;
+    flex-direction: column;
+    inline-size: min(520px, 100%);
+    max-block-size: calc(100vh - 32px);
+    overflow: hidden;
+    padding-block: 20px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    background: var(--bg-primary);
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    animation: slideUp var(--duration) var(--ease);
+}
+
+.feedback p {
+    margin: 0;
+}
+
+.feedback-head,
+.feedback-body,
+.feedback-foot,
+.feedback-done {
+    padding-inline: 20px;
+}
+
+.feedback-body,
+.feedback-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.feedback-body {
+    min-block-size: 0;
+    overflow-y: auto;
+    padding-block: 12px;
+}
+
+.feedback-body > * {
+    flex: none;
+}
+
+.feedback-foot {
+    flex: none;
+    padding-block-start: 4px;
+}
+
+.feedback-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.feedback-title {
+    flex: 1;
+    font-size: var(--fs-title);
+}
+
+.feedback-x {
+    display: inline-grid;
+    place-items: center;
+    inline-size: 28px;
+    block-size: 28px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.feedback-x:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.feedback-kinds,
+.feedback-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.feedback-kind,
+.feedback-chip {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-full);
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    cursor: pointer;
+}
+
+.feedback-kind {
+    padding: 4px 12px;
+}
+
+.feedback-kind:hover:enabled,
+.feedback-chip:hover:enabled {
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+
+.feedback-kind[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-selection);
+    color: var(--text-primary);
+}
+
+/* What goes is filled in; what stays here is a dashed outline. */
+.feedback-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-inline-size: 100%;
+    padding: 2px 9px;
+    border-style: dashed;
+    font-size: var(--fs-label);
+    text-align: start;
+}
+
+.feedback-chip span {
+    min-inline-size: 0;
+    overflow-wrap: anywhere;
+}
+
+.feedback-chip svg {
+    flex: none;
+}
+
+.feedback-chip[aria-pressed="true"] {
+    border-style: solid;
+    border-color: transparent;
+    background: var(--bg-tertiary);
+    color: var(--text-primary);
+}
+
+.feedback-text,
+.feedback-email {
+    inline-size: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-input);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: var(--fs-body);
+}
+
+.feedback-text {
+    flex: none;
+    min-block-size: 110px;
+    max-block-size: 40vh;
+    resize: vertical;
+    line-height: 1.5;
+}
+
+.feedback-text[aria-invalid="true"] {
+    border-color: var(--danger);
+}
+
+.feedback-email {
+    padding-block: 7px;
+    font-size: var(--fs-ui);
+}
+
+/* An LTR field in an RTL page still lines its placeholder up with the page. */
+[dir="rtl"] .feedback-email:placeholder-shown {
+    direction: rtl;
+}
+
+.feedback-count {
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    text-align: end;
+}
+
+.feedback-count.is-invalid {
+    color: var(--danger);
+}
+
+.feedback-with {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.feedback-label {
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    font-weight: var(--fw-text);
+}
+
+.feedback-quiet {
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+    line-height: 1.5;
+}
+
+.feedback-part pre {
+    max-block-size: 180px;
+    overflow: auto;
+    margin: 4px 0 0;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-secondary);
+    font-family: var(--font-sans);
+    font-size: var(--fs-label);
+    /* A chat mixes languages line by line; each line takes its own direction. */
+    unicode-bidi: plaintext;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.feedback-part pre.is-mono {
+    font-family: var(--font-mono);
+}
+
+.feedback-problem {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md);
+    background: var(--bg-secondary);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.feedback-problem.is-error {
+    background: var(--danger-dim);
+}
+
+.feedback-ways {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+}
+
+.feedback-link {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
+.feedback-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.feedback-actions .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.feedback-done {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding-block: 12px;
+    text-align: center;
+}
+
+.feedback-done .feedback-title {
+    flex: none;
+}
+
+.feedback-done-icon {
+    color: var(--accent-green);
+}

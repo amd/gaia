@@ -3,7 +3,7 @@
 
 import React, { createContext, useCallback, useContext, useId, useLayoutEffect, useRef, useState, useEffect, useMemo } from 'react';
 import type { Components, Options as MarkdownOptions } from 'react-markdown';
-import { Copy, Check, AlertCircle, AlertTriangle, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Brain, Image as ImageIcon } from 'lucide-react';
+import { Copy, Check, AlertCircle, AlertTriangle, Bug, Trash2, RefreshCw, RotateCw, Play, Pencil, FolderOpen, Square, FileText, ScrollText, Settings, SquareTerminal, Brain, Image as ImageIcon } from 'lucide-react';
 import { useTerminalStore } from '../stores/terminalStore';
 import { offerCommand } from '../terminal/terminalActions';
 import { runnableCommand } from '../utils/shellCommand';
@@ -58,6 +58,8 @@ import { dateLocale, useT, type Translate } from '../i18n/useT';
 import type { MessageKey, MessageRef } from '../i18n/registry';
 import { useChatStore } from '../stores/chatStore';
 import { useLogsStore } from '../stores/logsStore';
+import { useFeedbackStore } from '../stores/feedbackStore';
+import { canSendFeedback } from '../services/feedbackApi';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { AutomationNote } from './AutomationNote';
@@ -750,6 +752,15 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                         <button type="button" className="msg-try-again" onClick={() => showServerLog('model_server')}>
                             <ScrollText size={12} aria-hidden="true" />
                             {t('logs.serverLog')}
+                        </button>
+                    )}
+                    {/* Not for a full disk or a damaged memory file: the answer already says how to fix those. */}
+                    {message.role === 'assistant' && !isStreaming && !message.stalled && canSendFeedback()
+                        && message.failure !== DISK_FULL && !diskFullRef(message.content) && failedTurn?.kind !== 'memoryDamaged'
+                        && (isError || endedBy || isModelFailure(message.content) || namesFailureRecord(message.content) || namesFailureRecord(message.failureText ?? '')) && (
+                        <button type="button" className="msg-try-again" onClick={() => useFeedbackStore.getState().report((message.failureText || endedBy || message.content).slice(0, 4000))}>
+                            <Bug size={12} aria-hidden="true" />
+                            {t('feedback.report')}
                         </button>
                     )}
                     {message.role === 'assistant' && !isStreaming && (namesFailureRecord(message.content) || namesFailureRecord(message.failureText ?? '')) && (
