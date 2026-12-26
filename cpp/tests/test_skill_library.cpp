@@ -8,6 +8,7 @@
 #include <gaia/browser_pane.h>
 #include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
+#include <gaia/skill_permissions.h>
 #include <gaia/tool_registry.h>
 
 #include <algorithm>
@@ -1196,7 +1197,20 @@ TEST(SkillLockTest, EachTierAllowsWhatPythonsCeilingAllows) {
             const bool expected = allowed.is_null() ||
                                   std::find(allowed.begin(), allowed.end(), grantName) != allowed.end();
             const std::string why = loadError(lib, "probe");
-            EXPECT_EQ(why.empty(), expected) << tier << " / " << declared << ": " << why;
+            const bool localCap = Permission::parse(declared, "probe").isLocalCapability();
+            if (localCap) {
+                // Local-capability grants fail at every tier, before the tier ceiling, so
+                // experimental/community skills never suggest upgrading to 'verified'.
+                EXPECT_EQ(why.find("ceiling"), std::string::npos)
+                    << tier << " / " << declared << ": " << why;
+                EXPECT_NE(why.find("local-capability"), std::string::npos)
+                    << tier << " / " << declared << ": " << why;
+            } else if (!expected) {
+                EXPECT_NE(why.find("above the '" + tier + "' ceiling"), std::string::npos)
+                    << tier << " / " << declared << ": " << why;
+            } else {
+                EXPECT_EQ(why, "") << tier << " / " << declared << ": " << why;
+            }
             ++checked;
         }
     }

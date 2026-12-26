@@ -5,12 +5,14 @@
 // gate, and MCP/network connector bridge — the C++ port of
 // src/gaia/skills/permissions.py (issue #2799).
 //
-// Rule: refuse, never warn. Callers pass parsed permissions through
-// refuseUnbridgedPermissions() before loading so un-enforced grants fail
-// loudly with SkillPermissionError. Note: wiring this gate into SkillLibrary /
-// gaiacpp load and install paths is a follow-up (shipped hub/skills/ such as
-// `automations` and `coding` declare `shell:execute:gaia`, `pytest`, `git`,
-// `python`, and `python3`, which do not yet have C++ command policies).
+// Rule: refuse, never warn. SkillLibrary::loadFull() and installFromFolder() /
+// installFromHub() enforce refuseLocalCapabilities() so local-capability grants
+// (`filesystem`, `database`, `desktop`, `env`) and bare `shell:execute` fail
+// loudly with SkillPermissionError before loading or copying files.
+// Enforcing refuseUnpolicedBinaries() at load time is a follow-up because
+// shipped hub/skills/ such as `automations` and `coding` declare
+// `shell:execute:gaia`, `pytest`, `git`, `python`, and `python3`, which do not
+// yet have C++ command policies.
 //
 // Parity notes:
 // - Whitespace trimming is ASCII-only (`text_util.h::trimAllSpace`), matching
@@ -19,6 +21,10 @@
 // - The MCPRegistry overload resolves `mcp:connect:<id>` against configured
 //   `mcp_servers.json` / `mcp.json` entries (per issue #2799), whereas Python
 //   checks its connector catalog.
+// - A malformed/unreadable MCP config or a disabled matching server refuses
+//   scoped `network:<level>:<scope>` with SkillPermissionError rather than
+//   silently degrading to the reserved `"network"` pseudo-connector; unscoped
+//   `network:<level>` does not consult the registry and still passes.
 
 #pragma once
 
@@ -127,9 +133,18 @@ GAIA_API void refuseUnpolicedBinaries(
     const std::string& skillName,
     const std::set<std::string>& policedBinaries = cppPolicedBinaries());
 
+/// Refuse local-capability domains (`filesystem`, `database`, `desktop`, `env`)
+/// and bare `shell:execute`, leaving scoped `shell:execute:<binary>` grants to
+/// refuseUnpolicedBinaries(). Enforced by SkillLibrary on load and install.
+/// @throws SkillPermissionError naming what failed, why, and what to do.
+GAIA_API void refuseLocalCapabilities(
+    const std::vector<Permission>& permissions,
+    const std::string& skillName,
+    const std::set<std::string>& policedBinaries = cppPolicedBinaries());
+
 /// Refuse a skill that asks for any capability this runtime cannot enforce:
-/// local-capability domains (`filesystem`, `database`, `desktop`, `env`),
-/// bare `shell:execute`, or unpoliced `shell:execute:<binary>`.
+/// unpoliced `shell:execute:<binary>`, local-capability domains (`filesystem`,
+/// `database`, `desktop`, `env`), or bare `shell:execute`.
 /// @throws SkillPermissionError naming what failed, why, and what to do.
 GAIA_API void refuseUnbridgedPermissions(
     const std::vector<Permission>& permissions,
@@ -160,7 +175,8 @@ GAIA_API std::optional<ConnectorRequirement> resolveConnectorRequirement(
 /// Never silently accepts an unresolvable `mcp:connect:<id>`:
 /// - bare `mcp:connect` or unknown id throws `SkillValidationError`;
 /// - registry failures (missing config, malformed JSON, disabled entry,
-///   unresolvable credentials) throw `SkillPermissionError`.
+///   unresolvable credentials) throw `SkillPermissionError` — both for
+///   `mcp:connect:<id>` and when verifying a scoped `network:<level>:<scope>`.
 GAIA_API std::optional<ConnectorRequirement> resolveConnectorRequirement(
     const Permission& permission,
     const std::string& skillName,

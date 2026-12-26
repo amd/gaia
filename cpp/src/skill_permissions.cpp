@@ -300,21 +300,21 @@ void refuseUnpolicedBinaries(const std::vector<Permission>& permissions,
 
     const std::string available =
         normalized.empty() ? "(none)" : sortedSetJoin(normalized);
+    const std::string what =
+        missing.size() == 1 ? pyRepr(missing[0].substr(sizeof("shell:execute:") - 1))
+                            : std::string("those binaries");
     throw SkillPermissionError(
         "Skill '" + skillName + "' declares " + detail::join(missing, ", ") +
-        ", but this runtime ships no command policy for " +
-        (missing.size() == 1 ? pyRepr(missing[0]) : std::string("those binaries")) +
+        ", but this runtime ships no command policy for " + what +
         ", so the grant cannot be enforced and the skill is refused rather than "
         "loaded unenforced. Declarable binaries: " + available +
-        ". To add one, contribute a command policy matching "
-        "src/gaia/skills/binaries.py. See " + FORMAT_DOCS_URL + "#permission-model");
+        ". To add one, contribute a C++ command policy (see gaia/gh_policy.h) and list "
+        "it in cppPolicedBinaries(). See " + FORMAT_DOCS_URL + "#permission-model");
 }
 
-void refuseUnbridgedPermissions(const std::vector<Permission>& permissions,
-                                const std::string& skillName,
-                                const std::set<std::string>& policedBinaries) {
-    refuseUnpolicedBinaries(permissions, skillName, policedBinaries);
-
+void refuseLocalCapabilities(const std::vector<Permission>& permissions,
+                             const std::string& skillName,
+                             const std::set<std::string>& policedBinaries) {
     std::vector<std::string> unbridged;
     bool hasShell = false;
     bool hasLocal = false;
@@ -369,6 +369,13 @@ void refuseUnbridgedPermissions(const std::vector<Permission>& permissions,
         "without enforcement. To load it now, drop those permissions and use the agent's "
         "own tools for local access, or wait for the permission sandbox. See " +
         FORMAT_DOCS_URL + "#permission-model and " + kPermissionIssuesUrl + ".");
+}
+
+void refuseUnbridgedPermissions(const std::vector<Permission>& permissions,
+                                const std::string& skillName,
+                                const std::set<std::string>& policedBinaries) {
+    refuseUnpolicedBinaries(permissions, skillName, policedBinaries);
+    refuseLocalCapabilities(permissions, skillName, policedBinaries);
 }
 
 bool ConnectorRequirement::operator==(const ConnectorRequirement& other) const {
@@ -540,6 +547,12 @@ std::string describePermission(const Permission& permission) {
     }
     if (domain == "shell") {
         if (!hasScope) return "Run any command on this PC";
+        if (detail::lowerAscii(*scope) == "gh") {
+            return "Run the '" + *scope +
+                   "' command: GitHub CLI — reads issues, pull requests, releases, "
+                   "and runs; comments, pull requests, and labels only with your "
+                   "per-command approval.";
+        }
         return "Run the '" + *scope + "' command on this PC";
     }
     if (domain == "program") {

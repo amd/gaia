@@ -7,6 +7,7 @@
 
 #include "gaia/mcp_registry.h"
 #include "gaia/skill.h"
+#include "gaia/skill_library.h"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -322,7 +323,7 @@ TEST(SkillPermissionsBridge, ResolvesAgainstMCPRegistryAndRefusesFailures) {
                      .has_value());
 }
 
-TEST(SkillPermissionsBridge, MissingAndMalformedRegistryRefuseMcpConnectButAllowNetwork) {
+TEST(SkillPermissionsBridge, MissingAndMalformedRegistryRefuseMcpConnectAndScopedNetwork) {
     TempDir missingDir("missing");
     MCPRegistry missingRegistry({(missingDir.path / "mcp_servers.json").string()});
 
@@ -351,6 +352,13 @@ TEST(SkillPermissionsBridge, MissingAndMalformedRegistryRefuseMcpConnectButAllow
             Permission::parse("network:read:*.example.com", "s"), "s", badRegistry);
     });
     EXPECT_THAT(badNetMsg, HasSubstr("network:read:*.example.com"));
+
+    // Unscoped network access does not consult the registry, so it still passes.
+    const auto unscopedNet = gaia::resolveConnectorRequirement(
+        Permission::parse("network:read", "s"), "s", badRegistry);
+    ASSERT_TRUE(unscopedNet.has_value());
+    EXPECT_EQ(unscopedNet->connectorId, gaia::NETWORK_CONNECTOR_ID);
+    EXPECT_EQ(unscopedNet->scopes, (std::vector<std::string>{"read:*"}));
 }
 
 TEST(SkillPermissionsBridge, VectorOverloadAndEmptyDirectScope) {
@@ -423,6 +431,8 @@ TEST(SkillPermissionsDescribe, CoversEveryDomainAndNone) {
     EXPECT_EQ(list[1].grant, "env:read");
     EXPECT_THAT(list[1].text, HasSubstr("passwords and keys"));
     EXPECT_THAT(list[2].text, HasSubstr("'gh' command"));
+    EXPECT_THAT(list[2].text, HasSubstr("reads issues, pull requests, releases, and runs"));
+    EXPECT_THAT(list[2].text, HasSubstr("per-command approval"));
     EXPECT_THAT(list[3].text, HasSubstr("under ./src"));
     EXPECT_THAT(list[4].text, HasSubstr("'app' database"));
     EXPECT_THAT(list[5].text, HasSubstr("any of your connectors"));
@@ -444,6 +454,59 @@ TEST(SkillPermissionsIntegration, ParseSkillValidatesGrammarGateRefusesLocalCapa
         "metadata:\n  gaia:\n    permissions:\n      - shell:execute:/usr/bin/gh\n---\n\nBody.\n";
     EXPECT_THAT(errorFrom<SkillValidationError>([&] { (void)gaia::parseSkill(badBinary); }),
                 HasSubstr("bare executable name"));
+}
+
+TEST(SkillPermissionsIntegration, SkillLibraryLoadFullAndInstallRefuseLocalAndBareShell) {
+    TempDir dir("library");
+    const auto writeSkill = [&](const fs::path& root, const std::string& name,
+                                const std::string& permission) {
+        const fs::path skillDir = root / name;
+        fs::create_directories(skillDir);
+        std::ofstream(skillDir / "SKILL.md", std::ios::binary)
+            << "---\nname: " << name << "\ndescription: Test skill.\n"
+            << "metadata:\n  gaia:\n    permissions:\n      - " << permission
+            << "\n---\n\nBody.\n";
+        return skillDir;
+    };
+
+    const fs::path userRoot = dir.path / "skills";
+    writeSkill(userRoot, "fs-writer", "filesystem:write:./**");
+    writeSkill(userRoot, "bare-shell", "shell:execute");
+    writeSkill(userRoot, "inert-fs", "filesystem:none");
+    writeSkill(userRoot, "gh-reader", "shell:execute:gh");
+    // Scoped binary grants without a C++ policy remain allowed in loadFull until
+    // shipped hub/skills/ binaries (gaia, pytest, git, python, python3) have policies.
+    writeSkill(userRoot, "git-helper", "shell:execute:git");
+
+    gaia::SkillLibrary lib({gaia::SkillRoot{"user", userRoot.string(), true, false}});
+
+    const std::string fsErr = errorFrom<SkillPermissionError>([&] {
+        (void)lib.loadFull("fs-writer");
+    });
+    EXPECT_THAT(fsErr, HasSubstr("fs-writer"));
+    EXPECT_THAT(fsErr, HasSubstr("filesystem:write:./**"));
+
+    const std::string shellErr = errorFrom<SkillPermissionError>([&] {
+        (void)lib.loadFull("bare-shell");
+    });
+    EXPECT_THAT(shellErr, HasSubstr("bare-shell"));
+    EXPECT_THAT(shellErr, HasSubstr("whole shell"));
+
+    EXPECT_NO_THROW((void)lib.loadFull("inert-fs"));
+    EXPECT_NO_THROW((void)lib.loadFull("gh-reader"));
+    EXPECT_NO_THROW((void)lib.loadFull("git-helper"));
+
+    // installFromFolder also refuses local-capability skills before copying anything.
+    const fs::path srcRoot = dir.path / "src";
+    const fs::path srcSkill = writeSkill(srcRoot, "env-reader", "env:read");
+    const fs::path destRoot = dir.path / "dest";
+    const std::string installErr = errorFrom<SkillPermissionError>([&] {
+        (void)gaia::SkillLibrary::installFromFolder(srcSkill.string(), destRoot.string(), true);
+    });
+    EXPECT_THAT(installErr, HasSubstr("env-reader"));
+    EXPECT_THAT(installErr, HasSubstr("env:read"));
+    EXPECT_FALSE(fs::exists(destRoot));
+    EXPECT_FALSE(fs::exists(destRoot / "env-reader"));
 }
 
 }  // namespace
