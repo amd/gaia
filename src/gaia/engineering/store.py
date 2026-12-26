@@ -16,6 +16,7 @@ from typing import Callable
 
 from gaia.credential_shapes import mask_private_keys
 from gaia.engineering.repository import repository_lock
+from gaia.home import gaia_home
 from gaia.utils.file_lock import replace_retrying
 from gaia.utils.win_acl import AclMessages, lock_down_to_current_user
 
@@ -28,11 +29,7 @@ _ID = re.compile(r"[a-f0-9]{32}\Z")
 def default_root() -> Path:
     """An explicit test/profile root never aliases the normal engineering store."""
     return (
-        Path(
-            os.environ.get(
-                "GAIA_ENGINEERING_HOME", Path.home() / ".gaia" / "engineering"
-            )
-        )
+        Path(os.environ.get("GAIA_ENGINEERING_HOME", gaia_home() / "engineering"))
         .expanduser()
         .resolve()
     )

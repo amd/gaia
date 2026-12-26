@@ -1115,6 +1115,8 @@ export interface ProviderModel {
     rank: number | null;
     note: string | null;
     evidence: string | null;
+    /** The provider still lists this model but last answered 404. Keep it selectable. */
+    provider_missing?: boolean;
     // Local models only (GET /api/providers/local/models).
     display_name?: string;
     recipe?: string | null;

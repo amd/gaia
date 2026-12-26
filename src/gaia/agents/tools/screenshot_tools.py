@@ -12,6 +12,7 @@ from gaia.agents.base.file_snapshots import before_change
 from gaia.agents.install_hints import missing_package_hint
 from gaia.agents.tools.path_access import write_access_error
 from gaia.agents.tools.workspace_paths import _workspace_target
+from gaia.home import gaia_home
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -62,7 +63,7 @@ class ScreenshotToolsMixin:
 
             Args:
                 output_path: File path to save the screenshot (PNG).
-                             If empty, saves to ~/.gaia/screenshots/screenshot_<timestamp>.png
+                             If empty, saves to screenshots/ in the GAIA folder
 
             Returns:
                 Dictionary with status, file_path, width, height
@@ -74,7 +75,7 @@ class ScreenshotToolsMixin:
         # Determine output path
         if not output_path:
             # GAIA's own output folder, not the user's files.
-            screenshots_dir = Path.home() / ".gaia" / "screenshots"
+            screenshots_dir = gaia_home() / "screenshots"
             screenshots_dir.mkdir(parents=True, exist_ok=True)
             prune_screenshots(screenshots_dir)
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")

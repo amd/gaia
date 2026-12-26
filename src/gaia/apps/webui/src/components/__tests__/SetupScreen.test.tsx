@@ -11,7 +11,7 @@ import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
 import type { LemonadeFound, LemonadeTarget, PreflightReport, SetupPlan, SetupRunStatus, SetupStep, SetupTest, StartScreen } from '../../types';
 import {
-    COLD_BIG, COMPONENTS, EMBED, FLM, GEMMA, GEMMA_CHAT, QWEN, QWEN_READS, WHISPER, gpuStatus, plan, progress, runStatus,
+    COLD_BIG, COMPONENTS, EMBED, FLM, GEMMA, GEMMA_CHAT, QWEN, QWEN_READS, WHISPER, entry, gpuStatus, plan, progress, runStatus,
 } from '../setup/__tests__/fixtures';
 import { AGENT_PROGRAMS, NO_BACKENDS, NO_GPU_SPLIT, SETTINGS, withoutGaiacpp } from '../../test/setupApiMocks';
 
@@ -1049,6 +1049,33 @@ describe('SetupScreen: warnings and confirmations', () => {
         fireEvent.click(within(sheet).getByRole('button', { name: 'Change models' }));
         expect(await screen.findByRole('heading', { name: 'Choose what runs each job' })).toBeInTheDocument();
         expect(mockedApi.startSetup).toHaveBeenCalledTimes(1);
+    });
+
+    it('shows the fixed agent, then chat and its device, with the testing options together', async () => {
+        const mine = entry({ id: 'mine', name: 'My model', downloaded: true, size_gb: 0, gaia_model: false, support: 'untested' });
+        const p = plan([QWEN_READS, mine, EMBED, FLM]);
+        mockedApi.getSetupPlan.mockResolvedValue(p);
+        mockedApi.getGpuMemory.mockResolvedValue(gpuStatus());
+        await open();
+        await toModels();
+        const agent = await screen.findByText(/^Agent: Fast and light/);
+        const chat = screen.getByRole('region', { name: 'Chat' });
+        const device = screen.getByRole('region', { name: 'Run on' });
+        expect(agent).toAppearBefore(chat);
+        expect(chat).toAppearBefore(device);
+        expect(device).toAppearBefore(screen.getByRole('button', { name: 'Change how memory is split' }));
+        const more = within(chat).getByText('Show untested models (1)').closest('details')!;
+        expect(more).not.toHaveAttribute('open');
+        const toggle = within(chat).getByRole('switch', { name: 'Experimental backends' });
+        expect(more.nextElementSibling).toContainElement(toggle);
+        fireEvent.click(toggle);
+        expect(mockedApi.setExperimentalBackends).not.toHaveBeenCalled();
+        mockedApi.setExperimentalBackends.mockResolvedValue({ ...NO_BACKENDS, experimental_backends: true });
+        mockedApi.getSetupPlan.mockResolvedValue({ ...p, experimental_backends: true });
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+        await waitFor(() => expect(toggle).toBeChecked());
+        expect(mockedApi.setExperimentalBackends).toHaveBeenCalledExactlyOnceWith(true);
+        expect(mockedApi.startSetup).not.toHaveBeenCalled();
     });
 
     it('lets an FLM-only user finish with their NPU model and nothing to download', async () => {
