@@ -56,6 +56,23 @@ def default_gaia_home() -> Path:
     return Path.home() / ".gaia"
 
 
+def older_copy(path: Path) -> Path:
+    """Where a version that ignored ``GAIA_HOME`` kept *path*, a file in the GAIA home."""
+    try:
+        return default_gaia_home() / path.relative_to(gaia_home())
+    except ValueError:
+        return path
+
+
+def carried_over(path: Path) -> Path:
+    """What to read for *path*: its older copy until the GAIA home has one.
+
+    Always write to *path* itself.
+    """
+    older = older_copy(path)
+    return older if older.exists() and not path.exists() else path
+
+
 def tui_home() -> Path:
     """The TUI's folder: ``control.json`` and chat ``history/``.
 

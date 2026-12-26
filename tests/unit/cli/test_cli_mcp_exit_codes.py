@@ -202,7 +202,10 @@ class TestFailuresExitOne:
 
     def test_stop_with_no_pid_file(self, monkeypatch, capsys, in_tmp):
         assert _run_main(monkeypatch, "mcp", "stop") == 1
-        assert "❌ No MCP bridge PID file found" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "❌ No MCP bridge PID file found" in out
+        # A bridge from before the file moved can still be stopped.
+        assert "gaia kill --port 8765" in out
 
     def test_stop_that_fails(self, monkeypatch, capsys, in_tmp):
         pid_file = in_tmp / "gaia-home" / "mcp.pid"

@@ -11192,8 +11192,12 @@ def handle_mcp_stop(_args):
         pid_file_path = _mcp_pid_path()
 
         if not os.path.exists(pid_file_path):
-            print("❌ No MCP bridge PID file found")
+            print(f"❌ No MCP bridge PID file found at {pid_file_path}")
             print("📋 Use 'gaia mcp status' to check if server is running")
+            print(
+                "📋 If it is, an older version started it. Stop it with "
+                f"'gaia kill --port {MCP_BRIDGE_PORT}', or the port you started it on"
+            )
             sys.exit(1)
 
         try:

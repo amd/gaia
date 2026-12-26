@@ -104,7 +104,7 @@ from gaia.agents.base.tool_outcome import (
 from gaia.agents.base.verification import check_was_executed
 from gaia.chat.sdk import AgentSDK, LLMCallCancelled
 from gaia.credential_shapes import TOKEN_SHAPES, redact_credentials
-from gaia.home import gaia_home
+from gaia.home import carried_over, gaia_home
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     EMBED_MAX_CHARS,
@@ -134,33 +134,33 @@ _MEMORY_SETTINGS_PATH = gaia_home() / "memory_settings.json"
 
 
 def _load_memory_settings() -> Dict:
-    """Read ~/.gaia/memory_settings.json, returning {} if it is unusable."""
+    """Read memory_settings.json, returning {} if it is unusable."""
+    path = carried_over(_MEMORY_SETTINGS_PATH)
     try:
-        loaded = json.loads(_MEMORY_SETTINGS_PATH.read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text(encoding="utf-8"))
         return loaded if isinstance(loaded, dict) else {}
     except FileNotFoundError:
         return {}
     except (OSError, json.JSONDecodeError) as exc:
-        logger.warning(
-            "failed to load memory settings from %s: %s", _MEMORY_SETTINGS_PATH, exc
-        )
+        logger.warning("failed to load memory settings from %s: %s", path, exc)
         return {}
 
 
 def _save_memory_settings(settings: Dict) -> None:
-    """Merge *settings* into ~/.gaia/memory_settings.json or raise on failure."""
+    """Merge *settings* into memory_settings.json or raise on failure."""
+    path = carried_over(_MEMORY_SETTINGS_PATH)
     try:
-        current = json.loads(_MEMORY_SETTINGS_PATH.read_text(encoding="utf-8"))
+        current = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         current = {}
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(
-            f"Could not read memory settings from {_MEMORY_SETTINGS_PATH}: {exc}"
+            f"Could not read memory settings from {path}: {exc}"
         ) from exc
 
     if not isinstance(current, dict):
         raise RuntimeError(
-            f"Could not read memory settings from {_MEMORY_SETTINGS_PATH}: "
+            f"Could not read memory settings from {path}: "
             "the JSON root must be an object"
         )
     current.update(settings)

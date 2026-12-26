@@ -33,7 +33,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from gaia.browser.errors import SessionStoreError
-from gaia.home import gaia_home
+from gaia.home import carried_over, gaia_home, older_copy
 from gaia.logger import get_logger
 from gaia.utils.file_lock import replace_retrying
 
@@ -206,7 +206,7 @@ def save(url: str, storage_state: Dict[str, Any]) -> str:
 def load(url: str) -> Optional[Dict[str, Any]]:
     """Return the stored session for ``url``'s origin, or ``None``."""
     origin = origin_of(url)
-    path = sessions_dir() / f"{_slug(origin)}.enc"
+    path = carried_over(sessions_dir() / f"{_slug(origin)}.enc")
     if not path.exists():
         return None
 
@@ -263,7 +263,7 @@ def _cookie_key(cookie: Dict[str, Any]) -> tuple:
 def has_saved(url: str) -> bool:
     """Whether a sign-in is saved for ``url``'s origin. Decrypts and creates nothing."""
     origin = origin_of(url)
-    return (_sessions_path() / f"{_slug(origin)}.enc").is_file()
+    return carried_over(_sessions_path() / f"{_slug(origin)}.enc").is_file()
 
 
 def forget(url: str) -> bool:
@@ -273,10 +273,11 @@ def forget(url: str) -> bool:
     d = sessions_dir()
     removed = False
     for suffix in (".enc", ".json"):
-        p = d / f"{slug}{suffix}"
-        if p.exists():
-            p.unlink()
-            removed = True
+        # The older copy goes too, or the site would be signed in again.
+        for p in {d / f"{slug}{suffix}", older_copy(d / f"{slug}{suffix}")}:
+            if p.exists():
+                p.unlink()
+                removed = True
     if removed:
         logger.info("Removed browser session for %s", origin)
     return removed
@@ -285,7 +286,10 @@ def forget(url: str) -> bool:
 def listing() -> List[Dict[str, Any]]:
     """Metadata for every stored session. Decrypts nothing."""
     out: List[Dict[str, Any]] = []
-    for meta_path in sorted(sessions_dir().glob("*.json")):
+    d = sessions_dir()
+    names = {p.name for folder in (d, older_copy(d)) for p in folder.glob("*.json")}
+    for name in sorted(names):
+        meta_path = carried_over(d / name)
         try:
             out.append(json.loads(meta_path.read_text(encoding="utf-8")))
         except (OSError, ValueError) as e:
