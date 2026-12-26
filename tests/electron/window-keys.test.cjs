@@ -3,6 +3,8 @@
 
 /** Tests for the menu-less window's keys (services/window-keys.cjs). */
 
+const fs = require("fs");
+const path = require("path");
 const {
   windowKeyAction,
   installWindowKeys,
@@ -94,4 +96,10 @@ describe("installWindowKeys", () => {
     expect(wc.reload).toHaveBeenCalledTimes(1);
     expect(wc.press(down("c", { control: true })).preventDefault).not.toHaveBeenCalled();
   });
+});
+
+test("main.cjs sends Ctrl+Q and Settings › Quit GAIA through app.quit(), where the quit guard asks", () => {
+  const main = fs.readFileSync(path.join(__dirname, "../../src/gaia/apps/webui/main.cjs"), "utf8");
+  expect(main).toContain("onQuit: () => app.quit()");
+  expect(main).toMatch(/ipcMain\.handle\("app:quit", \(\) => \{\s*app\.quit\(\);/);
 });
