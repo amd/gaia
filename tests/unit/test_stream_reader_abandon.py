@@ -124,12 +124,13 @@ def _readers():
     return [t for t in threading.enumerate() if t.name == "gaia-model-stream"]
 
 
-def _stream(port, activity, limits):
-    client = activity_http_client(activity, "http://127.0.0.1")
+def _stream(port, activity, limits, base=None):
+    base = base or f"http://127.0.0.1:{port}"
+    client = activity_http_client(activity, base)
 
     def produce():
         try:
-            with client.stream("POST", f"http://127.0.0.1:{port}/v1/x", json={}) as r:
+            with client.stream("POST", f"{base}/v1/x", json={}) as r:
                 for line in r.iter_lines():
                     if line:
                         yield line
@@ -262,6 +263,17 @@ def test_the_read_timeout_still_fires_when_nothing_aborts():
     assert 0.7 < took < 3, f"read timeout fired after {took:.1f}s"
 
 
+def test_a_stall_behind_a_proxy_ends_the_reader_and_its_socket(monkeypatch):
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    with SilentServer(half_a_chunk) as proxy:
+        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{proxy.port}")
+        activity = ByteActivity()
+        with pytest.raises(StreamStalledError):
+            list(_stream(proxy.port, activity, HOSTED, "http://models.example"))
+        _assert_clean(proxy)
+
+
 @pytest.mark.parametrize(
     "host, proxied", [("models.example", True), ("127.0.0.1", False)]
 )
@@ -288,9 +300,9 @@ def test_a_stream_uses_the_proxy_except_for_this_pc(monkeypatch, host, proxied):
         monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{port if proxied else 9}")
         url = f"http://{host}/v1" if proxied else f"http://{host}:{port}/v1"
         activity = ByteActivity()
-        seen = activity.last
+        activity.last = 0.0
         with activity_http_client(activity, url) as client:
             assert client.get(url, timeout=5).content == FRAME
 
     assert asked == [f"GET {url if proxied else '/v1'} HTTP/1.1"]
-    assert activity.last >= seen
+    assert activity.last > 0.0
