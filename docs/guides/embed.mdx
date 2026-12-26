@@ -110,7 +110,7 @@ Once it is listening it prints one JSON line on stdout, so the program that
 started it learns the address:
 
 ```json
-{"event": "ready", "url": "http://127.0.0.1:41733", "model": "…", "version": "0.1.0"}
+{"event": "ready", "url": "http://127.0.0.1:41733", "model": "…", "version": "0.28.2", "workers": 1, "max_queue": 0}
 ```
 
 ```python
@@ -134,7 +134,9 @@ reply = client.chat.completions.create(
   with `--allow-origin`, and answers `GET /health` without a key for readiness
   checks.
 - Each request carries its whole conversation; the server keeps nothing between
-  requests and runs one at a time (a second gets 409).
+  requests and runs one at a time by default (a second gets 409 `agent_busy`).
+  Pass `--workers N` (`1`–`64`) to run parallel workers and `--max-queue M`
+  (`0`–`256`) to queue extra requests before returning 429 `server_busy`.
 - With `stream: true`, steps and tool calls arrive as they happen. See
   [Server mode](/cpp/gaia-agent#server-mode) for every route.
 

@@ -169,6 +169,10 @@ struct Cli {
     std::string serveKeyEnv;
     std::vector<std::string> allowedOrigins;
     int port = 8200;
+    int workers = 1;
+    int maxQueue = 0;
+    bool workersGiven = false;
+    bool maxQueueGiven = false;
     int maxSteps = 0;
     int ctxSize = 0;
     int maxTokens = 0;
@@ -373,6 +377,10 @@ void printUsage() {
         "  --server-key-env VAR      Require 'Authorization: Bearer $VAR' from clients (required)\n"
         "  --allow-origin ORIGIN     Allow a browser origin (repeatable)\n"
         "  --expose-tool-routes      Enable POST /v1/tools/:name (direct tool runs)\n"
+        "  --workers N               Parallel agent workers (1-64, default 1; MCP servers start once\n"
+        "                            per worker)\n"
+        "  --max-queue M             Max queued requests when all workers are busy (0-256, default 0;\n"
+        "                            0 = return 409 immediately, > 0 = return 429 when full)\n"
         "Stdio (the terminal UI passes these):\n"
         "  --full-access             With --stdio: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
@@ -666,6 +674,21 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--server-key-env") cli.serveKeyEnv = need(i, a);
         else if (a == "--allow-origin") cli.allowedOrigins.push_back(need(i, a));
         else if (a == "--expose-tool-routes") cli.exposeToolRoutes = true;
+        else if (a == "--workers") {
+            const std::string v = need(i, a);
+            cli.workers = toInt(a, v);
+            cli.workersGiven = true;
+            if (cli.workers < 1 || cli.workers > 64) {
+                usageError("--workers needs a number from 1 to 64, got '" + v + "'");
+            }
+        } else if (a == "--max-queue") {
+            const std::string v = need(i, a);
+            cli.maxQueue = toInt(a, v);
+            cli.maxQueueGiven = true;
+            if (cli.maxQueue < 0 || cli.maxQueue > 256) {
+                usageError("--max-queue needs a number from 0 to 256, got '" + v + "'");
+            }
+        }
         else if (a == "--debug") cli.debug = true;
         else usageError("unknown argument '" + a + "'");
     }
@@ -712,6 +735,9 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--accept-edits goes with --stdio, acp or -p");
     }
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
+    if (cli.mode != Cli::Mode::Serve && (cli.workersGiven || cli.maxQueueGiven)) {
+        usageError("--workers and --max-queue go with serve");
+    }
     return cli;
 }
 
@@ -1428,7 +1454,8 @@ void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
 
 // The configured skill set, then the withheld tools: after the MCP servers connect, so their
 // tools can be named; one connected later can't add one back.
-void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& settings) {
+void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& settings,
+                       std::shared_ptr<gaia::ShellSession> shell = nullptr) {
     // What a skill load reports goes to stderr: stdout may be a -p run's answer.
     struct ToStderr {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
@@ -1440,7 +1467,10 @@ void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& s
     // The stdio server installs its own: there full access can change while it runs.
     if (agent.fullAccess() && cli.mode != Cli::Mode::Stdio) {
         agent.toolRegistry().setRunObserver(gaia::shellAuditObserver(
-            [] { return true; }, [] { return gaia::BashTools::defaultSession().cwd(); }));
+            [] { return true; },
+            [shell = std::move(shell)] {
+                return (shell ? *shell : gaia::BashTools::defaultSession()).cwd();
+            }));
     }
 }
 
@@ -1601,7 +1631,7 @@ bool stdoutHasReader() {
 
 // GAIA_STEP_LOG: one flushed line per model or tool call, so a turn that is killed still leaves a
 // record. Opened before the first turn, so a bad path fails at launch. `log` must outlive the agent's runs.
-void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
+void openStepLog(std::ofstream& log) {
     const std::string& path = startupEnv()[gaia::Setting::StepLog];
     if (path.empty()) return;
     log.open(fs::u8path(path), std::ios::app);
@@ -1609,6 +1639,11 @@ void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
         throw std::runtime_error("Cannot write the step log at " + path +
                                  ". Point GAIA_STEP_LOG at a writable file, or unset it.");
     }
+}
+
+void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
+    openStepLog(log);
+    if (!log.is_open()) return;
     agent.setStepLogger([&log](const gaia::json& step) {
         gaia::json line = step;
         line["schema"] = "gaiacpp.step/1";
@@ -2286,20 +2321,68 @@ int runServe(const Cli& cli) {
         usageError("serve needs --server-key-env VAR naming a variable that holds the clients' key, "
                    "for example: SERVE_KEY=$(openssl rand -hex 32) gaiacpp serve --server-key-env SERVE_KEY");
     }
+    // Validate the key before constructing workers or spawning MCP subprocesses.
+    const std::string apiKey = gaia::getEnvVar(cli.serveKeyEnv.c_str());
+    if (apiKey.empty()) {
+        usageError("--server-key-env names " + cli.serveKeyEnv + ", which is not set");
+    }
     const Settings settings = buildSettings(cli);
     gaia::AgentConfig cfg = settings.cfg;
     cfg.silentMode = true;
-    std::ofstream stepLog;  // before the agent, which writes to it
-    gaia::GaiaAgent agent(cfg, unattended(agentOptions(cli, settings)));
-    pinConfig(agent, cfg);
-    writeStepLog(agent, stepLog);
-    agent.setOutputHandler(std::make_unique<gaia::CleanConsole>());
-    // No person at the keyboard: the client that started the server owns safety.
-    agent.setToolConfirmCallback([](const std::string&, const gaia::json&) {
-        return gaia::ToolConfirmResult::ALLOW_ONCE;
-    });
-    if (!settings.mcpConfig.empty()) connectMcp(agent, settings.mcpConfig);
-    applyLaunchConfig(agent, cli, settings);
+    // Before the workers, which write to stepLog under stepLogMu.
+    std::ofstream stepLog;
+    std::mutex stepLogMu;
+    openStepLog(stepLog);
+    const size_t workerCount = static_cast<size_t>(cli.workers);
+    if (workerCount > 1 && (!cli.noMemory || !cli.noDocuments)) {
+        std::cerr << "gaiacpp: warning: --workers " << workerCount
+                  << " runs independent requests side by side; pass --no-memory --no-documents "
+                  << "if requests must not share memory.db or hit different in-memory document indexes\n";
+    }
+    std::vector<std::unique_ptr<gaia::GaiaAgent>> workerAgents;
+    workerAgents.reserve(workerCount);
+    std::vector<gaia::Agent*> workerPtrs;
+    workerPtrs.reserve(workerCount);
+    for (size_t i = 0; i < workerCount; ++i) {
+        if (stopAsked()) return 0;
+        auto options = unattended(agentOptions(cli, settings));
+        // Give each worker its own shell session and temp scratch directory so
+        // cwd, env, and spilled tool outputs never bleed across concurrent turns.
+        auto shell = gaia::BashTools::newSession();
+        options.shell = shell;
+        if (workerCount > 1) {
+            options.scratchScope = "worker-" + std::to_string(i);
+            // Multiple workers must not all pin llama.cpp id_slot=0 and thrash each other's cache.
+            options.pinConversationSlot = false;
+        }
+        auto agent = std::make_unique<gaia::GaiaAgent>(cfg, std::move(options));
+        pinConfig(*agent, cfg);
+        if (stepLog.is_open()) {
+            agent->setStepLogger([&stepLog, &stepLogMu, i, workerCount](const gaia::json& step) {
+                gaia::json line = step;
+                line["schema"] = "gaiacpp.step/1";
+                if (workerCount > 1) line["worker"] = i;
+                std::lock_guard<std::mutex> lock(stepLogMu);
+                stepLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+            });
+        }
+        agent->setOutputHandler(std::make_unique<gaia::CleanConsole>());
+        // No person at the keyboard: the client that started the server owns safety.
+        agent->setToolConfirmCallback([](const std::string&, const gaia::json&) {
+            return gaia::ToolConfirmResult::ALLOW_ONCE;
+        });
+        if (!settings.mcpConfig.empty()) {
+            // Keep stdout clean for the single JSON ready line.
+            struct ToStderr {
+                std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
+                ~ToStderr() { std::cout.rdbuf(saved); }
+            } redirect;
+            connectMcp(*agent, settings.mcpConfig);
+        }
+        applyLaunchConfig(*agent, cli, settings, shell);
+        workerPtrs.push_back(agent.get());
+        workerAgents.push_back(std::move(agent));
+    }
 
     gaia::ServerOptions opts;
     opts.host = cli.host;
@@ -2307,18 +2390,14 @@ int runServe(const Cli& cli) {
     opts.allowedOrigins = cli.allowedOrigins;
     opts.exposeToolRoutes = cli.exposeToolRoutes;
     opts.agentVersion = GAIACPP_VERSION;
+    opts.maxQueuedRequests = static_cast<size_t>(cli.maxQueue);
+    opts.apiKey = apiKey;
     if (cli.noVision) opts.imagesOffNotice = gaia::GaiaAgent::visionOffNotice();
-    if (!cli.serveKeyEnv.empty()) {
-        opts.apiKey = gaia::getEnvVar(cli.serveKeyEnv.c_str());
-        if (opts.apiKey.empty()) {
-            usageError("--server-key-env names " + cli.serveKeyEnv + ", which is not set");
-        }
-    }
     // No session store: each request carries its conversation, and the REPL's
     // saved chats must not be readable or deletable over HTTP.
-    gaia::ApiServer server(agent, opts);
+    gaia::ApiServer server(workerPtrs, opts);
     g_server = &server;
-    g_agent = &agent;
+    g_agent = nullptr;
     // One JSON line on stdout once bound, so a supervisor learns the real port.
     std::atomic<bool> failed{false};
     std::thread announce([&server, &cli, &cfg, &failed] {
@@ -2328,21 +2407,23 @@ int runServe(const Cli& cli) {
         if (!server.isRunning()) return;
         const std::string url = "http://" + cli.host + ":" + std::to_string(server.port());
         std::cout << gaia::json{{"event", "ready"}, {"url", url}, {"model", cfg.modelId},
-                                {"version", GAIACPP_VERSION}}.dump()
+                                {"version", GAIACPP_VERSION}, {"workers", cli.workers},
+                                {"max_queue", cli.maxQueue}}.dump()
                   << std::endl;
         std::cerr << "gaiacpp " GAIACPP_VERSION " serving " << cfg.modelId << " on " << url
-                  << " (Ctrl+C to stop)\n";
+                  << " (" << cli.workers << (cli.workers == 1 ? " worker" : " workers")
+                  << ", Ctrl+C to stop)\n";
     });
     try {
         server.run();
     } catch (...) {
         failed.store(true);
         announce.join();
+        g_server = nullptr;
         throw;
     }
     announce.join();
     g_server = nullptr;
-    g_agent = nullptr;
     return 0;
 }
 

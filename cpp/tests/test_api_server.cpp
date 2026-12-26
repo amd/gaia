@@ -1440,3 +1440,481 @@ TEST(ApiServerTest, ARequestSizeLimitOfZeroIsRefusedAtStart) {
         EXPECT_NE(std::string(e.what()).find("maxRequestBytes"), std::string::npos) << e.what();
     }
 }
+
+namespace {
+
+/// Mock Lemonade + N independent agents + ApiServer on a free port.
+struct PoolHarness {
+    bench::MockLlmServer mock;
+    std::vector<std::unique_ptr<ServedAgent>> agents;
+    std::unique_ptr<ApiServer> server;
+    std::thread thread;
+    std::string runError;
+
+    explicit PoolHarness(size_t workerCount, ServerOptions opts = {}, bool streaming = false) {
+        std::vector<Agent*> ptrs;
+        ptrs.reserve(workerCount);
+        for (size_t i = 0; i < workerCount; ++i) {
+            AgentConfig cfg;
+            cfg.baseUrl = mock.baseUrl();
+            cfg.modelId = "mock-model";
+            cfg.maxSteps = 3;
+            cfg.silentMode = true;
+            cfg.streaming = streaming;
+            auto a = std::make_unique<ServedAgent>(cfg);
+            ptrs.push_back(a.get());
+            agents.push_back(std::move(a));
+        }
+        opts.port = 0;
+        server = std::make_unique<ApiServer>(ptrs, opts);
+        thread = std::thread([this] {
+            try {
+                server->run();
+            } catch (const std::exception& e) {
+                runError = e.what();
+            }
+        });
+        if (!testsupport::waitUntil([this] { return server->isRunning() || !runError.empty(); }, "the API server to start") ||
+            !server->isRunning()) {
+            server->stop();
+            if (thread.joinable()) thread.join();
+            throw std::runtime_error("ApiServer did not start: " + runError);
+        }
+    }
+
+    ~PoolHarness() {
+        server->stop();
+        thread.join();
+    }
+
+    httplib::Client client() const {
+        httplib::Client c("127.0.0.1", server->port());
+        c.set_read_timeout(20);
+        return c;
+    }
+
+    json health() const {
+        auto res = client().Get("/health");
+        if (!res || res->status != 200) throw std::runtime_error("/health failed");
+        return json::parse(res->body);
+    }
+};
+
+struct PromiseGate {
+    std::promise<void> promise;
+    bool released = false;
+    std::shared_future<void> future() { return promise.get_future().share(); }
+    void release() {
+        if (!released) {
+            released = true;
+            promise.set_value();
+        }
+    }
+    ~PromiseGate() { release(); }
+};
+
+} // namespace
+
+TEST(ApiServerTest, WorkerPoolRunsCompletionsInParallel) {
+    PoolHarness h(2);
+    PromiseGate gate;
+    const auto fut = gate.future();
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("one")), "application/json");
+    });
+    auto second = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("two")), "application/json");
+    });
+
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 2; }, "both workers to hit the model"));
+    const json health = h.health();
+    EXPECT_EQ(health["workers"], 2);
+    EXPECT_EQ(health["busy_workers"], 2);
+    EXPECT_EQ(health["queued"], 0);
+    EXPECT_TRUE(health["busy"].get<bool>());
+    ASSERT_TRUE(health.contains("worker_stats"));
+    ASSERT_EQ(health["worker_stats"].size(), 2u);
+
+    gate.release();
+    auto r1 = first.get();
+    auto r2 = second.get();
+    ASSERT_TRUE(r1);
+    ASSERT_TRUE(r2);
+    ASSERT_EQ(r1->status, 200) << r1->body;
+    ASSERT_EQ(r2->status, 200) << r2->body;
+    const json j1 = json::parse(r1->body);
+    const json j2 = json::parse(r2->body);
+    EXPECT_NE(j1["gaia"]["worker"], j2["gaia"]["worker"]);
+    EXPECT_GE(j1["gaia"]["duration_ms"].get<int64_t>(), 0);
+    EXPECT_GE(j2["gaia"]["duration_ms"].get<int64_t>(), 0);
+
+    const json after = h.health();
+    EXPECT_EQ(after["busy_workers"], 0);
+    EXPECT_EQ(after["queued"], 0);
+    EXPECT_FALSE(after["busy"].get<bool>());
+    for (const auto& ws : after["worker_stats"]) {
+        EXPECT_FALSE(ws["busy"].get<bool>());
+        EXPECT_EQ(ws["requests"], 1);
+        EXPECT_EQ(ws["errors"], 0);
+        EXPECT_EQ(ws["total_tokens"], 18);
+        EXPECT_GE(ws["last_duration_ms"].get<int64_t>(), 0);
+    }
+}
+
+TEST(ApiServerTest, WorkerPoolRejectsExtraRequestWith409WhenQueueIsZero) {
+    PoolHarness h(2);
+    PromiseGate gate;
+    const auto fut = gate.future();
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("one")), "application/json");
+    });
+    auto second = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("two")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 2; }, "both workers to be busy"));
+
+    auto third = h.client().Post("/v1/chat/completions", chatBody(userOnly("three")), "application/json");
+    ASSERT_TRUE(third);
+    EXPECT_EQ(third->status, 409);
+    EXPECT_EQ(json::parse(third->body)["error"]["code"], "agent_busy");
+
+    gate.release();
+    ASSERT_TRUE(first.get());
+    ASSERT_TRUE(second.get());
+}
+
+TEST(ApiServerTest, WorkerPoolQueuesRequestsAndReturns429WhenFull) {
+    ServerOptions opts;
+    opts.maxQueuedRequests = 1;
+    PoolHarness h(1, opts);
+
+    PromiseGate gate;
+    h.mock.holdNextResponse(gate.future(), kAnswerWithUsage);
+    h.mock.pushResponse(kAnswerWithUsage);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("one")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "first request to start"));
+
+    auto second = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("two")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 1; }, "second request to queue"));
+
+    auto third = h.client().Post("/v1/chat/completions", chatBody(userOnly("three")), "application/json");
+    ASSERT_TRUE(third);
+    EXPECT_EQ(third->status, 429);
+    EXPECT_EQ(json::parse(third->body)["error"]["code"], "server_busy");
+
+    gate.release();
+    auto r1 = first.get();
+    auto r2 = second.get();
+    ASSERT_TRUE(r1);
+    ASSERT_TRUE(r2);
+    EXPECT_EQ(r1->status, 200) << r1->body;
+    EXPECT_EQ(r2->status, 200) << r2->body;
+    EXPECT_EQ(h.mock.requestCount(), 2);
+    const json after = h.health();
+    EXPECT_EQ(after["queued"], 0);
+    EXPECT_EQ(after["busy_workers"], 0);
+}
+
+TEST(ApiServerTest, WorkerPoolStopWakesQueuedRequestWith503) {
+    ServerOptions opts;
+    opts.maxQueuedRequests = 1;
+    PoolHarness h(1, opts);
+
+    PromiseGate gate;
+    h.mock.holdNextResponse(gate.future(), kAnswerWithUsage);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("one")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "first request to start"));
+
+    auto second = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("two")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 1; }, "second request to queue"));
+
+    h.server->stop();
+    auto r2 = second.get();
+    ASSERT_TRUE(r2);
+    EXPECT_EQ(r2->status, 503);
+    EXPECT_EQ(json::parse(r2->body)["error"]["code"], "shutting_down");
+
+    ASSERT_TRUE(testsupport::waitUntil(
+        [&] { return first.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready; },
+        "running worker to exit after stop"));
+    gate.release();
+    auto r1 = first.get();
+    ASSERT_TRUE(r1);
+    EXPECT_EQ(r1->status, 500);
+    EXPECT_EQ(json::parse(r1->body)["error"]["code"], "cancelled");
+}
+
+TEST(ApiServerTest, WorkerPoolDisconnectWhileQueuedSkipsExecution) {
+    ServerOptions opts;
+    opts.maxQueuedRequests = 1;
+    PoolHarness h(1, opts);
+
+    PromiseGate gate;
+    h.mock.holdNextResponse(gate.future(), kAnswerWithUsage);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("one")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "first request to start"));
+
+    {
+        RawConn cli(h.server->port());
+        const std::string body = chatBody(userOnly("queued-then-gone"));
+        const std::string raw =
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+            "\r\n\r\n" + body;
+        ASSERT_TRUE(cli.send(raw));
+        ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 1; }, "raw request to queue"));
+    }
+
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 0; }, "disconnected request to leave queue"));
+    gate.release();
+    auto r1 = first.get();
+    ASSERT_TRUE(r1);
+    EXPECT_EQ(r1->status, 200);
+    EXPECT_EQ(h.mock.requestCount(), 1);
+}
+
+TEST(ApiServerTest, PoolConstructorRejectsInvalidWorkerLists) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "mock-model";
+    cfg.silentMode = true;
+    ServedAgent agent(cfg);
+    ServerOptions opts;
+    opts.port = 0;
+
+    EXPECT_THROW(ApiServer({}, opts), std::invalid_argument);
+    EXPECT_THROW(ApiServer({nullptr}, opts), std::invalid_argument);
+    EXPECT_THROW(ApiServer({&agent, &agent}, opts), std::invalid_argument);
+}
+
+TEST(ApiServerTest, WorkerPoolRefusesExcessiveQueueAtStart) {
+    bench::MockLlmServer mock;
+    AgentConfig cfg;
+    cfg.baseUrl = mock.baseUrl();
+    cfg.modelId = "mock-model";
+    cfg.silentMode = true;
+    ServedAgent agent(cfg);
+    ServerOptions opts;
+    opts.port = 0;
+    opts.maxQueuedRequests = 257;
+    ApiServer server(agent, opts);
+    EXPECT_THROW(server.run(), std::runtime_error);
+}
+
+TEST(ApiServerTest, WorkerPoolServesQueuedRequestsInFifoOrder) {
+    ServerOptions opts;
+    opts.maxQueuedRequests = 2;
+    PoolHarness h(1, opts);
+
+    PromiseGate gate1;
+    PromiseGate gate2;
+    const std::string ans1 = R"({"choices":[{"message":{"content":"{\"thought\":\"t\",\"goal\":\"g\",\"answer\":\"first\"}"}}]})";
+    const std::string ans2 = R"({"choices":[{"message":{"content":"{\"thought\":\"t\",\"goal\":\"g\",\"answer\":\"second\"}"}}]})";
+    const std::string ans3 = R"({"choices":[{"message":{"content":"{\"thought\":\"t\",\"goal\":\"g\",\"answer\":\"third\"}"}}]})";
+    h.mock.holdNextResponse(gate1.future(), ans1);
+    h.mock.holdNextResponse(gate2.future(), ans2);
+    h.mock.pushResponse(ans3);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("1")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "first request to start"));
+
+    auto second = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("2")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 1; }, "second request to queue"));
+
+    auto third = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("3")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 2; }, "third request to queue"));
+
+    gate1.release();
+    auto r1 = first.get();
+    ASSERT_TRUE(r1);
+    ASSERT_EQ(r1->status, 200);
+    EXPECT_EQ(json::parse(r1->body)["choices"][0]["message"]["content"], "first");
+
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 2; }, "second request to start"));
+    EXPECT_EQ(h.health()["queued"], 1);
+
+    gate2.release();
+    auto r2 = second.get();
+    auto r3 = third.get();
+    ASSERT_TRUE(r2);
+    ASSERT_TRUE(r3);
+    ASSERT_EQ(r2->status, 200);
+    ASSERT_EQ(r3->status, 200);
+    EXPECT_EQ(json::parse(r2->body)["choices"][0]["message"]["content"], "second");
+    EXPECT_EQ(json::parse(r3->body)["choices"][0]["message"]["content"], "third");
+}
+
+TEST(ApiServerTest, WorkerPoolStreamsInParallelAndFreesSlotOnDisconnect) {
+    PoolHarness h(2, {}, true);
+    PromiseGate gate;
+    const auto fut = gate.future();
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+
+    auto s1 = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("s1"), true), "application/json");
+    });
+    auto s2 = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("s2"), true), "application/json");
+    });
+
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 2; }, "both streams to hit the model"));
+    EXPECT_EQ(h.health()["busy_workers"], 2);
+    EXPECT_TRUE(h.health()["busy"].get<bool>());
+
+    gate.release();
+    auto r1 = s1.get();
+    auto r2 = s2.get();
+    ASSERT_TRUE(r1);
+    ASSERT_TRUE(r2);
+    EXPECT_EQ(r1->status, 200);
+    EXPECT_EQ(r2->status, 200);
+    bool done1 = false;
+    bool done2 = false;
+    const auto c1 = parseSse(r1->body, done1);
+    const auto c2 = parseSse(r2->body, done2);
+    EXPECT_EQ(checkChunks(c1), "done");
+    EXPECT_EQ(checkChunks(c2), "done");
+    EXPECT_TRUE(done1);
+    EXPECT_TRUE(done2);
+
+    auto findStopGaia = [](const std::vector<json>& chunks) -> json {
+        for (const auto& c : chunks) {
+            if (!c["choices"].empty() && c["choices"][0]["finish_reason"] == "stop") {
+                return c.value("gaia", json());
+            }
+        }
+        return json();
+    };
+    const json g1 = findStopGaia(c1);
+    const json g2 = findStopGaia(c2);
+    ASSERT_TRUE(g1.is_object());
+    ASSERT_TRUE(g2.is_object());
+    EXPECT_NE(g1["worker"], g2["worker"]);
+    EXPECT_GE(g1["duration_ms"].get<int64_t>(), 0);
+    EXPECT_GE(g2["duration_ms"].get<int64_t>(), 0);
+
+    // Mid-stream disconnect must cancel and release the worker slot.
+    PromiseGate heldGate;
+    h.mock.holdNextResponse(heldGate.future(), kAnswerWithUsage);
+    {
+        RawConn cli(h.server->port());
+        const std::string body = chatBody(userOnly("drop-stream"), true);
+        const std::string raw =
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+            "\r\n\r\n" + body;
+        ASSERT_TRUE(cli.send(raw));
+        ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 3; }, "dropped stream to reach model"));
+    }
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["busy_workers"] == 0; }, "dropped stream to release slot"));
+    heldGate.release();
+}
+
+TEST(ApiServerTest, WorkerPoolToolRouteUsesIdleWorkerAndYieldsToQueue) {
+    ServerOptions opts;
+    opts.exposeToolRoutes = true;
+    opts.maxQueuedRequests = 1;
+    PoolHarness h(2, opts);
+
+    PromiseGate gate;
+    const auto fut = gate.future();
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+    h.mock.holdNextResponse(fut, kAnswerWithUsage);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("one")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "first worker busy"));
+
+    // Worker 1 is still idle, so POST /v1/tools/echo succeeds immediately.
+    auto toolOk = h.client().Post("/v1/tools/echo", R"({"message":"hi"})", "application/json");
+    ASSERT_TRUE(toolOk);
+    ASSERT_EQ(toolOk->status, 200) << toolOk->body;
+    EXPECT_EQ(json::parse(toolOk->body)["result"]["echoed"], "hi");
+
+    // Occupy worker 1 and queue a completion; direct tool route must not barge past it.
+    auto second = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("two")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 2; }, "second worker busy"));
+    auto third = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("three")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 1; }, "third request queued"));
+
+    auto toolBusy = h.client().Post("/v1/tools/echo", R"({"message":"blocked"})", "application/json");
+    ASSERT_TRUE(toolBusy);
+    EXPECT_EQ(toolBusy->status, 409);
+    EXPECT_EQ(json::parse(toolBusy->body)["error"]["code"], "agent_busy");
+
+    gate.release();
+    ASSERT_TRUE(first.get());
+    ASSERT_TRUE(second.get());
+    ASSERT_TRUE(third.get());
+}
+
+TEST(ApiServerTest, WorkerPoolRecordsErrorMetricsAndDrainsQueue) {
+    ServerOptions opts;
+    opts.maxQueuedRequests = 1;
+    PoolHarness h(1, opts);
+
+    PromiseGate gate;
+    h.mock.holdNextResponse(gate.future(), R"({"error":"boom"})");
+    h.mock.pushResponse(kAnswerWithUsage);
+
+    auto first = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("fail-me")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.mock.requestCount() >= 1; }, "first request to start"));
+
+    auto second = std::async(std::launch::async, [&] {
+        return h.client().Post("/v1/chat/completions", chatBody(userOnly("ok-after-fail")), "application/json");
+    });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return h.health()["queued"] == 1; }, "second request to queue"));
+
+    gate.release();
+    auto r1 = first.get();
+    auto r2 = second.get();
+    ASSERT_TRUE(r1);
+    ASSERT_TRUE(r2);
+    EXPECT_EQ(r1->status, 500);
+    const json j1 = json::parse(r1->body);
+    ASSERT_TRUE(j1.contains("gaia"));
+    EXPECT_EQ(j1["gaia"]["worker"], 0);
+    EXPECT_GE(j1["gaia"]["duration_ms"].get<int64_t>(), 0);
+    EXPECT_EQ(r2->status, 200) << r2->body;
+
+    const json health = h.health();
+    EXPECT_EQ(health["queued"], 0);
+    EXPECT_EQ(health["busy_workers"], 0);
+    EXPECT_EQ(health["worker_stats"][0]["requests"], 2);
+    EXPECT_EQ(health["worker_stats"][0]["errors"], 1);
+    EXPECT_EQ(health["worker_stats"][0]["total_tokens"], 18);
+}

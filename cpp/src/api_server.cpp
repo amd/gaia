@@ -16,10 +16,12 @@
 #include <functional>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 #include <httplib.h>
@@ -521,34 +523,184 @@ private:
 // body that was refused. kMaxWorkers is how many can wait at once.
 constexpr size_t kWorkers = 8;
 constexpr size_t kMaxWorkers = 128;
+constexpr size_t kMaxPoolWorkers = 64;
+constexpr size_t kMaxQueuedRequests = 256;
 constexpr std::chrono::seconds kReadTimeout{5};
 
 struct ApiServer::Impl {
-    Agent& agent;
+    struct WorkerSlot {
+        size_t id = 0;
+        Agent* agent = nullptr;
+        ServerOutputHandler* handler = nullptr;  // owned by the agent
+        std::atomic<bool> inUse{false};
+        std::atomic<uint64_t> requests{0};
+        std::atomic<uint64_t> errors{0};
+        std::atomic<uint64_t> totalTokens{0};
+        std::atomic<int64_t> lastDurationMs{0};
+    };
+
+    enum class AcquireStatus {
+        Acquired,
+        Busy,
+        QueueFull,
+        Stopping,
+        Disconnected,
+    };
+
+    std::vector<std::unique_ptr<WorkerSlot>> workers;
     ServerOptions opts;
     httplib::Server server;
     std::shared_ptr<SessionStore> sessionStore;
-    ServerOutputHandler* handler = nullptr;  // owned by the agent
-    std::atomic<bool> busy{false};
+    std::atomic<size_t> activeWorkers{0};
+    std::mutex poolMu;
+    std::condition_variable poolCv;
+    std::deque<uint64_t> waitQueue;
+    uint64_t nextTicket = 0;
     std::atomic<bool> stopping{false};
     std::atomic<int> boundPort{0};
     int64_t startedAt = unixTimestamp();
 
-    /// Holds the single-completion slot; releases on destruction.
-    struct BusySlot {
-        std::atomic<bool>& flag;
-        explicit BusySlot(std::atomic<bool>& f) : flag(f) {}
-        ~BusySlot() { flag.store(false); }
+    /// Holds one checked-out worker slot; releases it and wakes waiters on destruction.
+    struct SlotLease {
+        Impl& impl;
+        WorkerSlot* slot = nullptr;
+        SlotLease(Impl& i, WorkerSlot* s) : impl(i), slot(s) {}
+        SlotLease(const SlotLease&) = delete;
+        SlotLease& operator=(const SlotLease&) = delete;
+        ~SlotLease() {
+            if (!slot) return;
+            {
+                std::lock_guard<std::mutex> lk(impl.poolMu);
+                slot->inUse.store(false);
+                impl.activeWorkers.fetch_sub(1);
+            }
+            impl.poolCv.notify_all();
+        }
     };
 
-    Impl(Agent& a, ServerOptions o) : agent(a), opts(std::move(o)) {
-        auto h = std::make_unique<ServerOutputHandler>();
-        handler = h.get();
-        agent.setOutputHandler(std::move(h));
+    Impl(std::vector<Agent*> agents, ServerOptions o) : opts(std::move(o)) {
+        if (agents.empty()) {
+            throw std::invalid_argument("ApiServer needs at least one agent worker");
+        }
+        if (agents.size() > kMaxPoolWorkers) {
+            throw std::invalid_argument("ApiServer accepts at most " + std::to_string(kMaxPoolWorkers) +
+                                        " workers, got " + std::to_string(agents.size()));
+        }
+        std::unordered_set<Agent*> seen;
+        for (Agent* a : agents) {
+            if (!a) {
+                throw std::invalid_argument("ApiServer worker agent pointer must not be null");
+            }
+            if (!seen.insert(a).second) {
+                throw std::invalid_argument("ApiServer worker list contains duplicate agent pointers");
+            }
+        }
+        // Allocate all slots and handlers before mutating any agent.
+        std::vector<std::unique_ptr<WorkerSlot>> newSlots;
+        std::vector<std::unique_ptr<ServerOutputHandler>> newHandlers;
+        newSlots.reserve(agents.size());
+        newHandlers.reserve(agents.size());
+        for (size_t i = 0; i < agents.size(); ++i) {
+            auto slot = std::make_unique<WorkerSlot>();
+            slot->id = i;
+            slot->agent = agents[i];
+            auto h = std::make_unique<ServerOutputHandler>();
+            slot->handler = h.get();
+            newSlots.push_back(std::move(slot));
+            newHandlers.push_back(std::move(h));
+        }
+        for (size_t i = 0; i < agents.size(); ++i) {
+            agents[i]->setOutputHandler(std::move(newHandlers[i]));
+        }
+        workers = std::move(newSlots);
+    }
+
+    Agent& primaryAgent() const { return *workers.front()->agent; }
+
+    WorkerSlot* findFreeSlotLocked() {
+        for (const auto& w : workers) {
+            if (!w->inUse.load()) {
+                w->inUse.store(true);
+                activeWorkers.fetch_add(1);
+                return w.get();
+            }
+        }
+        return nullptr;
+    }
+
+    std::shared_ptr<SlotLease> makeLeaseLocked(WorkerSlot* s) {
+        try {
+            return std::make_shared<SlotLease>(*this, s);
+        } catch (...) {
+            s->inUse.store(false);
+            activeWorkers.fetch_sub(1);
+            throw;
+        }
+    }
+
+    std::shared_ptr<SlotLease> tryAcquireSlot() {
+        std::lock_guard<std::mutex> lk(poolMu);
+        if (stopping.load() || !waitQueue.empty()) return nullptr;
+        if (WorkerSlot* s = findFreeSlotLocked()) {
+            return makeLeaseLocked(s);
+        }
+        return nullptr;
+    }
+
+    AcquireStatus acquireSlot(const httplib::Request& req, std::shared_ptr<SlotLease>& out) {
+        std::unique_lock<std::mutex> lk(poolMu);
+        if (stopping.load()) return AcquireStatus::Stopping;
+        if (waitQueue.empty()) {
+            if (WorkerSlot* s = findFreeSlotLocked()) {
+                out = makeLeaseLocked(s);
+                return AcquireStatus::Acquired;
+            }
+        }
+        if (opts.maxQueuedRequests == 0) return AcquireStatus::Busy;
+        if (waitQueue.size() >= opts.maxQueuedRequests) return AcquireStatus::QueueFull;
+
+        const uint64_t ticket = nextTicket++;
+        waitQueue.push_back(ticket);
+        auto leaveQueue = [this, ticket] {
+            auto it = std::find(waitQueue.begin(), waitQueue.end(), ticket);
+            if (it != waitQueue.end()) waitQueue.erase(it);
+        };
+
+        for (;;) {
+            if (stopping.load()) {
+                leaveQueue();
+                poolCv.notify_all();
+                return AcquireStatus::Stopping;
+            }
+            if (!waitQueue.empty() && waitQueue.front() == ticket) {
+                if (WorkerSlot* s = findFreeSlotLocked()) {
+                    try {
+                        out = makeLeaseLocked(s);
+                    } catch (...) {
+                        leaveQueue();
+                        poolCv.notify_all();
+                        throw;
+                    }
+                    leaveQueue();
+                    poolCv.notify_all();
+                    return AcquireStatus::Acquired;
+                }
+            }
+            poolCv.wait_for(lk, std::chrono::milliseconds(50));
+            // Check disconnect outside poolMu so a slow poll/MSG_PEEK cannot stall other workers.
+            lk.unlock();
+            const bool closed = req.is_connection_closed();
+            lk.lock();
+            if (closed) {
+                leaveQueue();
+                poolCv.notify_all();
+                return AcquireStatus::Disconnected;
+            }
+        }
     }
 
     std::string modelName() const {
-        return opts.modelName.empty() ? agent.config().modelId : opts.modelName;
+        return opts.modelName.empty() ? primaryAgent().config().modelId : opts.modelName;
     }
 
     bool originAllowed(const std::string& origin) const {
@@ -629,7 +781,13 @@ struct ApiServer::Impl {
     // ---- Routes ----
 
     void setupRoutes() {
-        server.new_task_queue = [] { return new httplib::ThreadPool(kWorkers, kMaxWorkers); };
+        auto addSat = [](size_t a, size_t b) {
+            return a > (std::numeric_limits<size_t>::max)() - b ? (std::numeric_limits<size_t>::max)() : a + b;
+        };
+        const size_t clampedQueue = std::min(opts.maxQueuedRequests, kMaxQueuedRequests);
+        const size_t minThreads = std::max(kWorkers, std::min(kMaxWorkers, addSat(workers.size(), kWorkers)));
+        const size_t maxThreads = std::max(kMaxWorkers, addSat(addSat(workers.size(), clampedQueue), kWorkers));
+        server.new_task_queue = [minThreads, maxThreads] { return new httplib::ThreadPool(minThreads, maxThreads); };
         server.set_read_timeout(kReadTimeout);
         server.set_keep_alive_timeout(kReadTimeout);
         server.set_payload_max_length(opts.maxRequestBytes);
@@ -670,11 +828,32 @@ struct ApiServer::Impl {
                         }));
         }
         server.Get("/health", [this](const httplib::Request&, httplib::Response& res) {
+            size_t busyWorkers = 0;
+            size_t queued = 0;
+            json workerStats = json::array();
+            {
+                std::lock_guard<std::mutex> lk(poolMu);
+                busyWorkers = activeWorkers.load();
+                queued = waitQueue.size();
+                for (const auto& w : workers) {
+                    workerStats.push_back({{"id", w->id},
+                                           {"busy", w->inUse.load()},
+                                           {"requests", w->requests.load()},
+                                           {"errors", w->errors.load()},
+                                           {"total_tokens", w->totalTokens.load()},
+                                           {"last_duration_ms", w->lastDurationMs.load()}});
+                }
+            }
+            const size_t workerCount = workers.size();
             json body = {{"status", "ok"},
                          {"version", GAIA_CORE_VERSION},
                          {"model", modelName()},
-                         {"tools", static_cast<int>(agent.tools().allTools().size())},
-                         {"busy", busy.load()}};
+                         {"tools", static_cast<int>(primaryAgent().tools().allTools().size())},
+                         {"busy", busyWorkers >= workerCount},
+                         {"workers", workerCount},
+                         {"busy_workers", busyWorkers},
+                         {"queued", queued},
+                         {"worker_stats", std::move(workerStats)}};
             if (!opts.agentVersion.empty()) body["agent_version"] = opts.agentVersion;
             res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
         });
@@ -774,29 +953,48 @@ struct ApiServer::Impl {
             sendError(res, 503, "Server is shutting down", "server_error", "shutting_down");
             return;
         }
-        bool expected = false;
-        if (!busy.compare_exchange_strong(expected, true)) {
-            sendBusy(res);
-            return;
+        std::shared_ptr<SlotLease> lease;
+        switch (acquireSlot(req, lease)) {
+            case AcquireStatus::Acquired:
+                break;
+            case AcquireStatus::Busy:
+                sendBusy(res);
+                return;
+            case AcquireStatus::QueueFull:
+                sendQueueFull(res);
+                return;
+            case AcquireStatus::Stopping:
+                sendError(res, 503, "Server is shutting down", "server_error", "shutting_down");
+                return;
+            case AcquireStatus::Disconnected:
+                return;
         }
-        auto slot = std::make_shared<BusySlot>(busy);
 
         if (stream) {
-            startStream(res, std::move(conv), includeUsage, slot);
+            startStream(res, std::move(conv), includeUsage, std::move(lease));
         } else {
-            runNonStreaming(req, res, std::move(conv));
+            runNonStreaming(req, res, std::move(conv), *lease->slot);
         }
     }
 
     void sendBusy(httplib::Response& res) {
-        sendError(res, 409, "Agent is busy with another request; this server runs one "
-                            "completion at a time. Retry when it finishes.",
-                  "conflict", "agent_busy");
+        const std::string msg =
+            workers.size() == 1
+                ? "Agent is busy with another request; this server runs one completion at a time. Retry when it finishes."
+                : "All " + std::to_string(workers.size()) + " agent workers are busy. Retry when one finishes.";
+        sendError(res, 409, msg, "conflict", "agent_busy");
     }
 
-    json runAgent(Conversation& conv) {
-        agent.setHistory(std::move(conv.history));
-        return agent.processQuery(std::vector<Message>{std::move(conv.finalTurn)});
+    void sendQueueFull(httplib::Response& res) {
+        sendError(res, 429,
+                  "All " + std::to_string(workers.size()) + " agent workers are busy and the queue (" +
+                      std::to_string(opts.maxQueuedRequests) + ") is full. Retry later.",
+                  "rate_limit_error", "server_busy");
+    }
+
+    static json runAgent(WorkerSlot& slot, Conversation& conv) {
+        slot.agent->setHistory(std::move(conv.history));
+        return slot.agent->processQuery(std::vector<Message>{std::move(conv.finalTurn)});
     }
 
     static json usageOf(const json& result) {
@@ -804,40 +1002,82 @@ struct ApiServer::Impl {
         return UsageStats{}.toJson();
     }
 
-    void runNonStreaming(const httplib::Request& req, httplib::Response& res, Conversation conv) {
+    static int64_t durationMs(std::chrono::steady_clock::time_point started) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - started)
+            .count();
+    }
+
+    static void recordStats(WorkerSlot& slot, int64_t elapsedMs, bool isError, const json& usage) {
+        slot.requests.fetch_add(1);
+        if (isError) slot.errors.fetch_add(1);
+        slot.lastDurationMs.store(elapsedMs);
+        if (usage.is_object() && usage.contains("total_tokens") && usage["total_tokens"].is_number_integer()) {
+            const int64_t tok = usage["total_tokens"].get<int64_t>();
+            if (tok > 0) slot.totalTokens.fetch_add(static_cast<uint64_t>(tok));
+        }
+    }
+
+    void runNonStreaming(const httplib::Request& req, httplib::Response& res, Conversation conv, WorkerSlot& slot) {
+        if (stopping.load()) {
+            sendError(res, 503, "Server is shutting down", "server_error", "shutting_down");
+            return;
+        }
+        const auto started = std::chrono::steady_clock::now();
         json result;
         try {
-            auto run = std::async(std::launch::async, [this, &conv] { return runAgent(conv); });
+            auto run = std::async(std::launch::async, [&slot, &conv] { return runAgent(slot, conv); });
             while (run.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
                 // Re-assert every pass: processQuery clears the flag when it starts.
-                if (stopping.load() || req.is_connection_closed()) agent.requestCancel();
+                if (stopping.load() || req.is_connection_closed()) slot.agent->requestCancel();
             }
             result = run.get();
         } catch (const std::invalid_argument& e) {
-            sendError(res, 400, e.what(), "invalid_request_error");
+            recordStats(slot, durationMs(started), true, json::object());
+            json err = errorJson(e.what(), "invalid_request_error");
+            err["gaia"] = {{"status", "error"}, {"worker", slot.id}, {"duration_ms", durationMs(started)}};
+            res.status = 400;
+            res.set_content(err.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
             return;
         } catch (const std::runtime_error& e) {
             if (isAgentBusyError(e)) { sendBusy(res); return; }
-            sendError(res, 500, std::string("Agent error: ") + e.what(), "server_error");
+            const int64_t elapsed = durationMs(started);
+            recordStats(slot, elapsed, true, json::object());
+            json err = errorJson(std::string("Agent error: ") + e.what(), "server_error");
+            err["gaia"] = {{"status", "error"}, {"worker", slot.id}, {"duration_ms", elapsed}};
+            res.status = 500;
+            res.set_content(err.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
             return;
         } catch (const std::exception& e) {
-            sendError(res, 500, std::string("Internal error: ") + e.what(), "server_error");
+            const int64_t elapsed = durationMs(started);
+            recordStats(slot, elapsed, true, json::object());
+            json err = errorJson(std::string("Internal error: ") + e.what(), "server_error");
+            err["gaia"] = {{"status", "error"}, {"worker", slot.id}, {"duration_ms", elapsed}};
+            res.status = 500;
+            res.set_content(err.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
             return;
         }
+
+        const int64_t elapsedMs = durationMs(started);
+        const json usage = usageOf(result);
 
         // A run that failed, ran out of steps or was cancelled is not a completion.
         const std::string status = result.value("status", "success");
         if (status != "success") {
+            recordStats(slot, elapsedMs, true, usage);
             json err = errorJson(result.value("result", ""), "agent_error", status);
             err["gaia"] = {{"status", status},
+                           {"worker", slot.id},
+                           {"duration_ms", elapsedMs},
                            {"steps_taken", result.value("steps_taken", 0)},
-                           {"usage", usageOf(result)}};
+                           {"usage", usage}};
             res.status = 500;
             res.set_content(err.dump(-1, ' ', false, json::error_handler_t::replace),
                             "application/json");
             return;
         }
 
+        recordStats(slot, elapsedMs, false, usage);
         json response = {
             {"id", generateCompletionId()},
             {"object", "chat.completion"},
@@ -847,29 +1087,31 @@ struct ApiServer::Impl {
                                       {"message", {{"role", "assistant"},
                                                    {"content", result.value("result", "")}}},
                                       {"finish_reason", "stop"}}})},
-            {"usage", usageOf(result)},
+            {"usage", usage},
             {"gaia", {{"status", "success"},
+                      {"worker", slot.id},
+                      {"duration_ms", elapsedMs},
                       {"steps_taken", result.value("steps_taken", 0)},
                       {"steps_limit", result.value("steps_limit", 0)}}}};
         res.set_content(response.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
     }
 
     void startStream(httplib::Response& res, Conversation conv, bool includeUsage,
-                     std::shared_ptr<BusySlot> slot) {
+                     std::shared_ptr<SlotLease> lease) {
         auto session = std::make_shared<StreamSession>(generateCompletionId(), unixTimestamp(),
-                                                       modelName(), agent.reviewsAnswers());
+                                                       modelName(), lease->slot->agent->reviewsAnswers());
         auto convPtr = std::make_shared<Conversation>(std::move(conv));
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
         res.set_chunked_content_provider(
             "text/event-stream",
-            [this, session, convPtr, includeUsage, slot](size_t, httplib::DataSink& sink) {
-                return streamCompletion(sink, *session, *convPtr, includeUsage, session);
+            [this, session, convPtr, includeUsage, lease](size_t, httplib::DataSink& sink) {
+                return streamCompletion(sink, *session, *convPtr, includeUsage, session, *lease->slot);
             });
     }
 
     bool streamCompletion(httplib::DataSink& sink, StreamSession& s, Conversation& conv,
-                          bool includeUsage, const std::shared_ptr<StreamSession>& sp) {
+                          bool includeUsage, const std::shared_ptr<StreamSession>& sp, WorkerSlot& slot) {
         auto write = [&sink](const std::string& frame) {
             return sink.is_writable() && sink.write(frame.data(), frame.size());
         };
@@ -878,21 +1120,42 @@ struct ApiServer::Impl {
                                                   nullptr)));
         if (!connected) return false;
 
-        handler->attach(sp);
+        if (stopping.load()) {
+            json err = errorJson("Server is shutting down", "server_error", "shutting_down");
+            err["gaia"] = {{"status", "shutting_down"}, {"worker", slot.id}, {"duration_ms", 0}};
+            write(sseFrame(err));
+            sink.done();
+            return true;
+        }
+
+        const auto started = std::chrono::steady_clock::now();
+        slot.handler->attach(sp);
         json result;
         std::string error;
         std::string errorCode;
-        std::thread worker([&] {
-            try {
-                result = runAgent(conv);
-            } catch (const std::runtime_error& e) {
-                error = e.what();
-                if (isAgentBusyError(e)) errorCode = "agent_busy";
-            } catch (const std::exception& e) {
-                error = e.what();
-            }
-            s.finish();
-        });
+        std::thread worker;
+        try {
+            worker = std::thread([&] {
+                try {
+                    result = runAgent(slot, conv);
+                } catch (const std::runtime_error& e) {
+                    error = e.what();
+                    if (isAgentBusyError(e)) errorCode = "agent_busy";
+                } catch (const std::exception& e) {
+                    error = e.what();
+                }
+                s.finish();
+            });
+        } catch (const std::exception& e) {
+            slot.handler->detach();
+            const int64_t elapsedMs = durationMs(started);
+            recordStats(slot, elapsedMs, true, json::object());
+            json err = errorJson(std::string("Failed to start worker thread: ") + e.what(), "server_error");
+            err["gaia"] = {{"status", "error"}, {"worker", slot.id}, {"duration_ms", elapsedMs}};
+            write(sseFrame(err));
+            sink.done();
+            return true;
+        }
 
         for (;;) {
             bool finished = false;
@@ -902,42 +1165,63 @@ struct ApiServer::Impl {
             }
             if (connected && !sink.is_writable()) connected = false;
             // Re-assert every pass: processQuery clears the flag when it starts.
-            if (!connected || stopping.load()) agent.requestCancel();
+            if (!connected || stopping.load()) slot.agent->requestCancel();
             if (finished) break;
         }
         worker.join();
-        handler->detach();
+        slot.handler->detach();
 
-        if (!connected) return false;
+        const int64_t elapsedMs = durationMs(started);
+        if (!connected) {
+            recordStats(slot, elapsedMs, true, usageOf(result));
+            return false;
+        }
 
         if (!error.empty()) {
+            recordStats(slot, elapsedMs, true, json::object());
             json err = errorJson("Agent error: " + error, "server_error", errorCode);
+            err["gaia"] = {{"status", errorCode.empty() ? "error" : errorCode},
+                           {"worker", slot.id},
+                           {"duration_ms", elapsedMs}};
             write(sseFrame(err));
             sink.done();
             return true;
         }
 
+        const json usage = usageOf(result);
         const std::string status = result.value("status", "success");
         if (status != "success") {
+            recordStats(slot, elapsedMs, true, usage);
             json err = errorJson(result.value("result", ""), "agent_error", status);
-            err["gaia"] = {{"status", status}, {"steps_taken", result.value("steps_taken", 0)}};
+            err["gaia"] = {{"status", status},
+                           {"worker", slot.id},
+                           {"duration_ms", elapsedMs},
+                           {"steps_taken", result.value("steps_taken", 0)},
+                           {"usage", usage}};
             write(sseFrame(err));
             sink.done();
             return true;
         }
 
+        recordStats(slot, elapsedMs, false, usage);
         const std::string rest = s.reconcile(result.value("result", ""));
         if (!rest.empty()) {
             write(sseFrame(chunkJson(s.id(), s.created(), s.model(), {{"content", rest}}, nullptr)));
         }
-        write(sseFrame(chunkJson(s.id(), s.created(), s.model(), json::object(), "stop")));
+        json stopChunk = chunkJson(s.id(), s.created(), s.model(), json::object(), "stop");
+        stopChunk["gaia"] = {{"status", "success"},
+                             {"worker", slot.id},
+                             {"duration_ms", elapsedMs},
+                             {"steps_taken", result.value("steps_taken", 0)},
+                             {"steps_limit", result.value("steps_limit", 0)}};
+        write(sseFrame(stopChunk));
         if (includeUsage) {
             json u = {{"id", s.id()},
                       {"object", "chat.completion.chunk"},
                       {"created", s.created()},
                       {"model", s.model()},
                       {"choices", json::array()},
-                      {"usage", usageOf(result)}};
+                      {"usage", usage}};
             write(sseFrame(u));
         }
         write("data: [DONE]\n\n");
@@ -949,7 +1233,7 @@ struct ApiServer::Impl {
 
     void handleListTools(httplib::Response& res) {
         json tools = json::array();
-        for (const auto& [name, info] : agent.tools().allTools()) {
+        for (const auto& [name, info] : primaryAgent().tools().allTools()) {
             if (!info.enabled) continue;
             json params = json::array();
             for (const auto& p : info.parameters) {
@@ -979,28 +1263,37 @@ struct ApiServer::Impl {
                 return;
             }
         }
-        if (const std::string off = agent.tools().offNotice(toolName); !off.empty()) {
+        if (stopping.load()) {
+            sendError(res, 503, "Server is shutting down", "server_error", "shutting_down");
+            return;
+        }
+        // Each worker's tools and shell are one set: check out an idle worker and
+        // resolve/run against that same worker rather than racing another one.
+        auto lease = tryAcquireSlot();
+        if (!lease) {
+            if (stopping.load()) {
+                sendError(res, 503, "Server is shutting down", "server_error", "shutting_down");
+            } else {
+                sendBusy(res);
+            }
+            return;
+        }
+        Agent& target = *lease->slot->agent;
+        if (const std::string off = target.tools().offNotice(toolName); !off.empty()) {
             sendError(res, 403, off, "tool_off");
             return;
         }
-        if (!agent.tools().hasTool(toolName)) {
-            std::string resolved = agent.tools().resolveName(toolName);
+        if (!target.tools().hasTool(toolName)) {
+            std::string resolved = target.tools().resolveName(toolName);
             if (resolved.empty()) {
                 sendError(res, 404, "Tool not found: " + toolName, "not_found");
                 return;
             }
             toolName = resolved;
         }
-        // The agent's tools and shell are one set: not beside a completion that is using them.
-        bool expected = false;
-        if (!busy.compare_exchange_strong(expected, true)) {
-            sendBusy(res);
-            return;
-        }
-        const BusySlot slot(busy);
         json result;
         try {
-            result = agent.toolRegistry().executeTool(toolName, args);
+            result = target.toolRegistry().executeTool(toolName, args);
         } catch (const std::exception& e) {
             const auto why = detail::maskedToolError(e.what());
             sendError(res, 500, why ? "Tool execution error: " + *why : std::string(detail::kToolErrorWithheld),
@@ -1059,7 +1352,10 @@ struct ApiServer::Impl {
 // ---------------------------------------------------------------------------
 
 ApiServer::ApiServer(Agent& agent, ServerOptions options)
-    : impl_(std::make_unique<Impl>(agent, std::move(options))) {
+    : ApiServer(std::vector<Agent*>{&agent}, std::move(options)) {}
+
+ApiServer::ApiServer(std::vector<Agent*> workers, ServerOptions options)
+    : impl_(std::make_unique<Impl>(std::move(workers), std::move(options))) {
     impl_->setupRoutes();
 }
 
@@ -1091,6 +1387,11 @@ void ApiServer::run() {
             "ApiServer needs a request size limit: ServerOptions::maxRequestBytes is 0. "
             "Set it to the largest request body to accept, in bytes (the default is 32 MB).");
     }
+    if (o.maxQueuedRequests > kMaxQueuedRequests) {
+        throw std::runtime_error(
+            "ApiServer ServerOptions::maxQueuedRequests (" + std::to_string(o.maxQueuedRequests) +
+            ") exceeds the limit (" + std::to_string(kMaxQueuedRequests) + ").");
+    }
 
     int port = o.port;
     if (port == 0) {
@@ -1108,6 +1409,8 @@ void ApiServer::run() {
 
     std::cerr << "[ApiServer] Listening on http://" << o.host << ":" << port
               << (o.apiKey.empty() ? " (no API key)" : " (API key required)")
+              << ", workers=" << impl_->workers.size()
+              << (o.maxQueuedRequests > 0 ? ", max_queue=" + std::to_string(o.maxQueuedRequests) : "")
               << (o.exposeToolRoutes ? ", direct tool routes ON" : "") << std::endl;
 
     if (!impl_->server.listen_after_bind()) {
@@ -1118,8 +1421,9 @@ void ApiServer::run() {
 }
 
 void ApiServer::stop() {
+    // Only set an atomic and close the listening socket so stop() stays safe
+    // from a signal handler; running workers notice stopping and cancel.
     impl_->stopping.store(true);
-    if (impl_->busy.load()) impl_->agent.requestCancel();
     impl_->server.stop();
 }
 

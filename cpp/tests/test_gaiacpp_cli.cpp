@@ -4022,3 +4022,33 @@ TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
     const std::string plain = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 0, "");
     EXPECT_NE(plain.find("No memory with id"), std::string::npos) << "a plain run held the forget: " << plain;
 }
+
+TEST_F(GaiacppCli, ServeWorkerFlagsAreValidatedAndScopedToServe) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    auto env = isolated();
+    env["SERVE_KEY"] = "test-key";
+
+    const auto expectUsageError = [&](const std::string& args, const std::string& needle) {
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(bin + " " + args, 30000, dir_.string(), env);
+        EXPECT_EQ(r.exitCode, 2) << args << ": " << r.stderr_output;
+        EXPECT_NE(r.stderr_output.find(needle), std::string::npos) << args << ": " << r.stderr_output;
+    };
+
+    expectUsageError("serve --workers 0 --server-key-env SERVE_KEY", "--workers");
+    expectUsageError("serve --workers 65 --server-key-env SERVE_KEY", "--workers");
+    expectUsageError("serve --max-queue -1 --server-key-env SERVE_KEY", "--max-queue");
+    expectUsageError("serve --max-queue 257 --server-key-env SERVE_KEY", "--max-queue");
+    expectUsageError("-p hi --workers 2", "go with serve");
+    expectUsageError("-p hi --max-queue 1", "go with serve");
+    expectUsageError("--stdio --workers 2", "go with serve");
+    expectUsageError("acp --max-queue 1", "go with serve");
+    expectUsageError("--mcp --workers 2", "go with serve");
+
+    env.erase("SERVE_KEY");
+    const gaia::ProcessResult unset =
+        gaia::ProcessRunner::run(bin + " serve --workers 2 --server-key-env SERVE_KEY", 30000, dir_.string(), env);
+    EXPECT_EQ(unset.exitCode, 2) << unset.stderr_output;
+    EXPECT_NE(unset.stderr_output.find("which is not set"), std::string::npos) << unset.stderr_output;
+    EXPECT_EQ(unset.stderr_output.find("warning: --workers"), std::string::npos) << unset.stderr_output;
+}
