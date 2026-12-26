@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,12 @@ import pytest
 yaml = pytest.importorskip("yaml")
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "claude.yml"
+
+_needs_posix_bash = pytest.mark.skipif(
+    sys.platform == "win32"
+    or not (shutil.which("bash") and shutil.which("jq") and shutil.which("git")),
+    reason="runs the ubuntu-latest workflow steps via POSIX bash, git, and jq",
+)
 
 
 def _load_jobs() -> dict:
@@ -284,6 +292,7 @@ def _run(run_id: int, created_at: str, head_repo: str | None = "alice/gaia") -> 
     }
 
 
+@_needs_posix_bash
 @pytest.mark.parametrize("verdict", ["Approve", "Approve with suggestions", "clear"])
 def test_preflight_continues_to_git_for_skippable_verdicts(tmp_path, verdict):
     before = "a" * 40
@@ -300,6 +309,7 @@ def test_preflight_continues_to_git_for_skippable_verdicts(tmp_path, verdict):
     assert f"skippable verdict '{verdict}'" in stdout
 
 
+@_needs_posix_bash
 @pytest.mark.parametrize("verdict", ["Request changes", "", "Unknown"])
 def test_preflight_runs_rereview_for_blocking_or_unknown_verdict(tmp_path, verdict):
     before = "a" * 40
@@ -316,6 +326,7 @@ def test_preflight_runs_rereview_for_blocking_or_unknown_verdict(tmp_path, verdi
     assert "is not skippable" in stdout
 
 
+@_needs_posix_bash
 def test_preflight_handles_sha_mismatch_wrong_pr_bool_pr_expired_and_other_repo(
     tmp_path,
 ):
@@ -403,6 +414,7 @@ def test_preflight_handles_sha_mismatch_wrong_pr_bool_pr_expired_and_other_repo(
         assert "before/after SHA" in stdout
 
 
+@_needs_posix_bash
 def test_preflight_warns_and_fails_safe_on_gh_error(tmp_path):
     needs_git, stdout = _run_preflight(
         tmp_path,
@@ -417,6 +429,7 @@ def test_preflight_warns_and_fails_safe_on_gh_error(tmp_path):
     assert "::warning title=pr-rereview-gate preflight failed::" in stdout
 
 
+@_needs_posix_bash
 def test_pure_merge_of_main_with_shifted_lines_skips(tmp_path):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "feature")
@@ -440,6 +453,7 @@ def test_pure_merge_of_main_with_shifted_lines_skips(tmp_path):
     assert _run_check(work, tmp_path, before=before, after=after) == "true"
 
 
+@_needs_posix_bash
 def test_pure_merge_with_reversed_parent_order_skips(tmp_path):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "feature")
@@ -459,6 +473,7 @@ def test_pure_merge_with_reversed_parent_order_skips(tmp_path):
     assert _run_check(work, tmp_path, before=before, after=after) == "true"
 
 
+@_needs_posix_bash
 def test_merge_with_extra_edit_does_not_skip(tmp_path):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "feature")
@@ -478,6 +493,7 @@ def test_merge_with_extra_edit_does_not_skip(tmp_path):
     assert _run_check(work, tmp_path, before=before, after=after) == "false"
 
 
+@_needs_posix_bash
 @pytest.mark.parametrize(
     ("initial", "edited"),
     [
@@ -508,6 +524,7 @@ def test_merge_with_whitespace_or_eof_newline_edit_does_not_skip(
     assert _run_check(work, tmp_path, before=before, after=after) == "false"
 
 
+@_needs_posix_bash
 @pytest.mark.parametrize(
     "policy_file",
     ["REVIEW.md", "scripts/audit/missed_bug_classes.md"],
@@ -528,6 +545,7 @@ def test_merge_where_base_review_policy_changed_does_not_skip(tmp_path, policy_f
     assert _run_check(work, tmp_path, before=before, after=after) == "false"
 
 
+@_needs_posix_bash
 def test_merge_of_non_base_branch_does_not_skip(tmp_path):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "side")
@@ -548,6 +566,7 @@ def test_merge_of_non_base_branch_does_not_skip(tmp_path):
     assert _run_check(work, tmp_path, before=before, after=after) == "false"
 
 
+@_needs_posix_bash
 def test_octopus_merge_does_not_skip(tmp_path):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "side")
@@ -568,6 +587,7 @@ def test_octopus_merge_does_not_skip(tmp_path):
     assert _run_check(work, tmp_path, before=before, after=after) == "false"
 
 
+@_needs_posix_bash
 def test_merge_ours_does_not_skip(tmp_path):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "feature")
@@ -584,6 +604,7 @@ def test_merge_ours_does_not_skip(tmp_path):
     assert _run_check(work, tmp_path, before=before, after=after) == "false"
 
 
+@_needs_posix_bash
 def test_non_merge_commit_does_not_skip(tmp_path):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "feature")
