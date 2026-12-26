@@ -2099,7 +2099,7 @@ TEST_F(FileToolsTest, Largest_StoppedOrOutOfTimeSaysWhatItDidNotReach) {
     EXPECT_LT(cut.value("files", 0), 3001) << cut.dump();
     const std::string note = cut.value("note", "");
     EXPECT_NE(note.find("PARTIAL: the scan was stopped"), std::string::npos) << note;
-    EXPECT_NE(note.find("flat"), std::string::npos) << note;
+    EXPECT_NE(cut["not_fully_read"].dump().find("flat"), std::string::npos) << cut.dump();
     for (const auto& row : cut["largest_folders"]) {
         if (fs::u8path(row["path"].get<std::string>()).filename() == "flat") EXPECT_TRUE(row.value("at_least", false));
     }
@@ -2107,6 +2107,31 @@ TEST_F(FileToolsTest, Largest_StoppedOrOutOfTimeSaysWhatItDidNotReach) {
                             .callback({{"pattern", "*"}, {"path", tempDir_.u8string()}, {"largest", true}});
     EXPECT_NE(noTime.value("note", "").find("ran out of time"), std::string::npos) << noTime.dump();
     EXPECT_EQ(largestIn(tempDir_)["files"], 3001);
+}
+
+// A real drive's largest folder went unmentioned: a neighbour's many small files used up the time.
+TEST_F(FileToolsTest, Largest_ManySmallFilesDoNotHideALargerNeighbour) {
+    for (int a = 0; a < 20; ++a) {
+        for (int b = 0; b < 20; ++b) {
+            writeFile("many/m" + std::to_string(a) + "/n" + std::to_string(b) + "/d/e/f.txt", "xxxxxxxxxx");
+        }
+    }
+    writeFile("home/me/apps/data/models/large.bin", std::string(300000, 'x'));
+    const auto cutAfter = [&](int most) {
+        int checks = 0;
+        const CommandCancelScope stop([&] { return ++checks > most; });
+        return largestIn(tempDir_);
+    };
+    const json cut = cutAfter(100);
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    ASSERT_FALSE(cut["largest_files"].empty()) << cut.dump();
+    EXPECT_EQ(rowNames(cut["largest_files"]).front(), "large.bin") << cut.dump();
+    EXPECT_EQ(rowNames(cut["not_fully_read"]), std::vector<std::string>{"many"}) << cut.dump();
+    // Cut before it got that far, it still names the folder that may be the largest.
+    const json early = cutAfter(5);
+    const auto unread = rowNames(early["not_fully_read"]);
+    EXPECT_NE(std::find(unread.begin(), unread.end(), "home"), unread.end()) << early.dump();
+    EXPECT_NE(early.value("note", "").find("never the largest"), std::string::npos) << early.dump();
 }
 
 #ifdef _WIN32

@@ -3,7 +3,7 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <deque>
+#include <list>
 #include <memory>
 #include <set>
 #include <tuple>
@@ -79,15 +79,16 @@ bool listFolder(const fs::path& dir, const Each& each) {
 }
 
 struct Folder {
-    std::shared_ptr<Folder> up;  // null for the folder scanned
+    Folder* up = nullptr;  // null for the folder scanned
     Name name;
-    size_t open = 1;              // its own listing, and each subfolder not counted yet
+    bool listed = false;
+    std::list<std::unique_ptr<Folder>> open;  // subfolders not counted yet, the next one to read last
     Size bytes = 0, largest = 0;  // `largest` is its largest subfolder
     bool partial = false;
 
     fs::path under(const fs::path& root) const {
         std::vector<const Name*> names;
-        for (const Folder* f = this; f->up; f = f->up.get()) names.push_back(&f->name);
+        for (const Folder* f = this; f->up; f = f->up) names.push_back(&f->name);
         fs::path path = root;
         for (auto name = names.rbegin(); name != names.rend(); ++name) path /= **name;
         return path;
@@ -121,17 +122,19 @@ struct Largest : std::set<std::tuple<Size, std::string, bool>> {
 }  // namespace
 
 json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, std::chrono::milliseconds limit, size_t rows) {
-    constexpr size_t kWide = 20000, kMostWaiting = 300000, kNamed = 8;
+    constexpr size_t kFairLevels = 6, kWide = 20000, kMostWaiting = 300000, kNamed = 8, kUnread = 20;
     const auto deadline = std::chrono::steady_clock::now() + limit;
     fs::path opened = root;
 #ifdef _WIN32
     const Name native = fs::path(root).make_preferred().native();
     if (native.rfind(L"\\\\", 0) != 0) opened = L"\\\\?\\" + native;  // opens a path of any length
 #endif
-    std::deque<std::shared_ptr<Folder>> waiting = {std::make_shared<Folder>()};
+    Folder top;
+    size_t waiting = 1;
     Largest folders, files;
     Size total = 0, fileCount = 0, refused = 0, seen = 0;
-    std::set<std::string> left, refusedNames;
+    std::set<std::string> refusedNames;
+    std::vector<std::pair<Size, std::string>> cut;  // the parts of `root` not fully read, and what was counted of each
     bool stopped = false, late = false;
     const auto ended = [&] {
         if (!stopped && !late) stopped = CommandCancelScope::requested();
@@ -139,21 +142,27 @@ json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, st
         return stopped || late;
     };
 
-    while (!waiting.empty()) {
-        // Wide first, so each part of a drive gets looked at; deep first once many wait, which keeps the list short.
-        const bool wide = waiting.size() < kWide;
-        std::shared_ptr<Folder> folder = wide ? waiting.front() : waiting.back();
-        wide ? waiting.pop_front() : waiting.pop_back();
+    while (!top.listed || !top.open.empty()) {
+        // Neighbours take turns, so one branch full of small files can't hide a larger one. Once many wait, the
+        // deeper levels finish one folder at a time instead, which keeps the list short.
+        Folder* folder = &top;
+        for (size_t level = 0; folder->listed; ++level) {
+            auto& open = folder->open;
+            if (level < kFairLevels || waiting < kWide) open.splice(open.end(), open, open.begin());
+            folder = open.back().get();
+        }
+        folder->listed = true;
+        --waiting;
         const fs::path named = folder->under(root);
         const bool read = ended() || listFolder(folder->under(opened), [&](const Name& name, bool isFolder, Size bytes) {
             if (++seen % 512 == 0 && ended()) return false;
-            if (isFolder && waiting.size() >= kMostWaiting) {
+            if (isFolder && waiting >= kMostWaiting) {
                 folder->partial = true;
             } else if (isFolder) {
-                waiting.push_back(std::make_shared<Folder>());
-                waiting.back()->up = folder;
-                waiting.back()->name = name;
-                ++folder->open;
+                folder->open.push_back(std::make_unique<Folder>());
+                folder->open.back()->up = folder;
+                folder->open.back()->name = name;
+                ++waiting;
             } else if (pattern == "*" || globMatch(pattern, shown(name), {})) {
                 ++fileCount;
                 folder->bytes += bytes;
@@ -163,15 +172,11 @@ json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, st
         });
         if (!read && ++refused <= kNamed) refusedNames.insert(shown(named));
         folder->partial = folder->partial || stopped || late;
-        if (folder->partial && left.size() < kNamed) {
-            const Folder* top = folder.get();
-            while (top->up && top->up->up) top = top->up.get();
-            left.insert(shown(top->under(root)));
-        }
+        if (folder->partial && !folder->up) cut.push_back({folder->bytes, shown(root)});
         // Its last part counted, a folder counts towards the one above.
-        while (--folder->open == 0) {
+        while (folder->open.empty()) {
             total = folder->bytes;
-            const std::shared_ptr<Folder> up = folder->up;
+            Folder* const up = folder->up;
             if (!up) break;
             // Nearly all one subfolder: that row says it already.
             if (folder->largest / 9 <= folder->bytes / 10) {
@@ -179,7 +184,9 @@ json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, st
             }
             up->bytes += folder->bytes;
             up->largest = (std::max)(up->largest, folder->bytes);
+            if (folder->partial && !up->up) cut.push_back({folder->bytes, shown(folder->under(root))});
             up->partial = up->partial || folder->partial;
+            up->open.pop_back();
             folder = up;
         }
     }
@@ -191,11 +198,21 @@ json FileIOTools::diskUsage(const fs::path& root, const std::string& pattern, st
     };
     std::string note = "A folder's size includes its subfolders. Links, other drives and cloud files not stored here are not counted.";
     json result = {{"folder", shown(root)}, {"size", sizeText(total)}, {"files", fileCount}};
-    if (!left.empty()) {
+    std::error_code ec;
+    const fs::space_info drive = root == root.root_path() ? fs::space(root, ec) : fs::space_info{};
+    if (!ec && drive.capacity > drive.free) result["drive_used"] = sizeText(drive.capacity - drive.free);
+    if (!cut.empty()) {
         result["incomplete"] = true;
+        std::sort(cut.rbegin(), cut.rend());
+        json& unread = result["not_fully_read"] = json::array();
+        for (const auto& [bytes, path] : cut) {
+            if (unread.size() < kUnread) unread.push_back({{"path", path}, {"counted", sizeText(bytes)}});
+        }
+        if (cut.size() > kUnread) note += " " + std::to_string(cut.size() - kUnread) + " more were not fully read.";
         note += std::string(" PARTIAL: the scan ") + (stopped ? "was stopped" : "ran out of time or room") +
-                ", so the total and sizes marked at_least are only what was counted. Not fully read: " + joined(left) +
-                ". Tell the user this; scan one of those by itself to see more.";
+                ", so sizes marked at_least are only what was counted, and any folder in not_fully_read may be the "
+                "largest, whatever the order here. Tell the user that, how much was counted, and those folders' names. "
+                "Call the first ones the largest found so far, never the largest. Scan one by itself to see more.";
     }
     if (refused > 0) note += " " + std::to_string(refused) + " folder(s) could not be opened: " + joined(refusedNames) + ".";
     result["note"] = note;
