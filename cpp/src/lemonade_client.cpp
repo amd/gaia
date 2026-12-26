@@ -384,7 +384,15 @@ LemonadeClient::LemonadeClient(const std::string& baseUrl, bool debug)
 // ---------------------------------------------------------------------------
 
 void LemonadeClient::setBaseUrl(const std::string& url) {
-    baseUrl_ = normalizeUrl(url);
+    const std::string normalized = normalizeUrl(url);
+    if (normalized != baseUrl_) {
+        // A second server can serve the same model name with a different engine.
+        loadedRecipe_.clear();
+        recipeModel_.clear();
+        exactHistoryModel_.clear();
+        slotModel_.clear();
+        baseUrl_ = normalized;
+    }
     http_.setBaseUrl(baseUrl_);
 }
 

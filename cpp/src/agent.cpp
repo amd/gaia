@@ -400,6 +400,11 @@ void Agent::setConfig(const AgentConfig& newConfig) {
     const std::string key = keyIfSet(newConfig);
     {
         std::lock_guard<std::mutex> lock(configMutex_);
+        // processQuery has a snapshot, but changing the live transport from a
+        // turn callback would redirect that snapshot's private history.
+        if (inFlight_.load() && newConfig.baseUrl != config_.baseUrl) {
+            throw std::logic_error("Agent::setConfig: change the server between turns");
+        }
         config_ = newConfig;
         config_.apiKey = key;
         systemPromptDirty_ = true;
@@ -4712,9 +4717,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     for (const auto& msg : conversationHistory_) {
         messages.push_back(msg);
     }
-    // Kept for Loom: after a switch to another model it is neither sent nor counted against the window.
+    // A different Loom model or server must not inherit the previous one's reasoning,
+    // even when the app sends the same chat again. Discard it before counting tokens.
     if (std::any_of(messages.begin(), messages.end(), [](const Message& m) { return m.reasoning.has_value(); }) &&
-        !lemonade_.needsExactHistory(cfg.modelId)) {
+        (reasoningModel_ != cfg.modelId || reasoningEndpoint_ != lemonade_.baseUrl() ||
+         !lemonade_.needsExactHistory(cfg.modelId))) {
         dropOldReasoning(messages, 0);
     }
 
@@ -6664,6 +6671,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         appendReplyNote(messages, kFailedReplyNote);
     }
     conversationHistory_ = messages;
+    reasoningModel_ = keepsReasoning ? cfg.modelId : std::string();
+    reasoningEndpoint_ = keepsReasoning ? lemonade_.baseUrl() : std::string();
     eventTurn.shown = true;
 
     json result = {

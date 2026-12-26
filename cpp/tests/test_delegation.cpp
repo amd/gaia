@@ -598,6 +598,102 @@ TEST(ExactHistory, SwitchingAwayFromLoomLeavesTheReasoningBehind) {
     EXPECT_FALSE(has(text(server.bodies().back()), "a long thought"));
 }
 
+TEST(ExactHistory, SwitchingBetweenLoomModelsDoesNotSharePrivateReasoning) {
+    Workdir w;
+    RoutedServer server([](const json& body) {
+        return RoutedServer::Reply{body.value("model", "") == "mock-model" ? thoughtful("hello", "first private")
+                                                                          : thoughtful("hi", "second private")};
+    });
+    server.setHealth(healthFor("loom"));
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Hello", 4);
+    auto resent = agent.history();
+    ASSERT_FALSE(resent.empty());
+    ASSERT_TRUE(resent.back().reasoning.has_value());
+    for (auto& m : resent) m.reasoning.reset();
+    json health = json::parse(healthFor("loom"));
+    health["all_models_loaded"][0]["model_name"] = "other-model";
+    server.setHealth(health.dump());
+    agent.setModel("other-model");
+    agent.setHistory(resent);
+    agent.processQuery("Again", 4);
+    agent.processQuery("Once more", 4);
+    const auto turns = chatTurns(server);
+    ASSERT_EQ(turns.size(), 3u);
+    EXPECT_EQ(turns[1].value("model", ""), "other-model");
+    EXPECT_FALSE(has(text(turns[1]), "first private"));
+    EXPECT_FALSE(has(text(turns[2]), "first private"));
+    EXPECT_TRUE(has(text(turns[2]), "second private"));
+}
+
+TEST(ExactHistory, ChangingServersWithTheSameModelStartsFresh) {
+    for (const std::string recipe : {"loom", "llamacpp"}) {
+        Workdir w;
+        RoutedServer first([](const json&) { return RoutedServer::Reply{thoughtful("hello", "first private")}; });
+        RoutedServer second([](const json&) { return RoutedServer::Reply{thoughtful("hi", "second private")}; });
+        first.setHealth(healthFor("loom"));
+        second.setHealth(healthFor(recipe));
+        GaiaAgent agent(cfgFor(first.lemonadeUrl()), optionsFor(w));
+        agent.processQuery("Hello", 4);
+        ASSERT_FALSE(agent.history().empty());
+        ASSERT_TRUE(agent.history().back().reasoning.has_value());
+        AgentConfig cfg = agent.config();
+        cfg.baseUrl = second.lemonadeUrl();
+        agent.setConfig(cfg);
+        agent.processQuery("Again", 4);
+        cfg.baseUrl += "/";  // Still the same endpoint.
+        agent.setConfig(cfg);
+        agent.processQuery("Once more", 4);
+        const auto turns = chatTurns(second);
+        ASSERT_EQ(turns.size(), 2u) << recipe;
+        for (const auto& body : second.bodies()) EXPECT_FALSE(has(text(body), "first private")) << recipe;
+        EXPECT_EQ(has(text(turns.back()), "second private"), recipe == "loom") << recipe;
+    }
+}
+
+TEST(ExactHistory, ACallbackCannotRedirectPrivateHistoryMidTurn) {
+    struct ChangingServer : GaiaAgent {
+        using GaiaAgent::GaiaAgent;
+        std::string target;
+        bool attempted = false;
+        void onTurnStart() override {
+            GaiaAgent::onTurnStart();
+            if (target.empty()) return;
+            AgentConfig next = config();
+            next.baseUrl = target;
+            attempted = true;
+            EXPECT_THROW(setConfig(next), std::logic_error);
+        }
+    };
+    Workdir w;
+    RoutedServer first([](const json&) { return RoutedServer::Reply{thoughtful("hello", "private thought")}; });
+    RoutedServer other([](const json&) { return RoutedServer::Reply{answer("unexpected")}; });
+    first.setHealth(healthFor("loom"));
+    other.setHealth(healthFor("loom"));
+    ChangingServer agent(cfgFor(first.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("Hello", 4);
+    agent.target = other.lemonadeUrl();
+    agent.processQuery("Again", 4);
+    EXPECT_TRUE(agent.attempted);
+    EXPECT_TRUE(other.bodies().empty());
+    EXPECT_EQ(agent.config().baseUrl, first.lemonadeUrl());
+    const auto turns = chatTurns(first);
+    ASSERT_EQ(turns.size(), 2u);
+    EXPECT_TRUE(has(text(turns.back()), "private thought"));
+}
+
+TEST(ConversationSlot, SameModelOnAnotherServerHasItsOwnCapacity) {
+    RoutedServer multi([](const json&) { return RoutedServer::Reply{answer("unused")}; });
+    RoutedServer loom([](const json&) { return RoutedServer::Reply{answer("unused")}; });
+    loom.setHealth(healthFor("loom"));
+    LemonadeClient client(LemonadeClientConfig{multi.lemonadeUrl()});
+    EXPECT_EQ(client.conversationSlot("mock-model"), 0);
+    EXPECT_FALSE(client.needsExactHistory("mock-model"));
+    client.setBaseUrl(loom.lemonadeUrl());
+    EXPECT_EQ(client.conversationSlot("mock-model"), -1);
+    EXPECT_TRUE(client.needsExactHistory("mock-model"));
+}
+
 // Unsent reasoning counted against the window would clear results, or warn, for a request that fits.
 TEST(ExactHistory, ReasoningLeftBehindIsNotCountedAgainstTheNextModelsWindow) {
     Workdir w;

@@ -243,6 +243,8 @@ public:
     /// Clear conversation history (start a fresh topic).
     void clearHistory() {
         conversationHistory_.clear();
+        reasoningModel_.clear();
+        reasoningEndpoint_.clear();
         toldHistoryDropped_ = false;
         toldNoteNotPlaced_ = false;
         foldedPrefix_.reset();
@@ -524,6 +526,7 @@ public:
 
     /// Replace the entire config. Validates before applying; propagates to LemonadeClient.
     /// Throws std::invalid_argument if the config is invalid.
+    /// Change the server between turns. A different baseUrl during a query throws std::logic_error.
     /// Changes take effect on the next processQuery() call.
     void setConfig(const AgentConfig& newConfig);
 
@@ -1032,6 +1035,9 @@ private:
     // The latest streamed request: when it went out and when its first piece arrived.
     std::optional<std::chrono::steady_clock::time_point> requestSentAt_, firstPieceAt_;
     std::vector<Message> conversationHistory_;
+    // Private reasoning may continue only on the same model at the same server.
+    std::string reasoningModel_;
+    std::string reasoningEndpoint_;
 
     // Full text of recent tool outputs, by id, for read_tool_output.
     mutable std::mutex toolOutputsMutex_;
