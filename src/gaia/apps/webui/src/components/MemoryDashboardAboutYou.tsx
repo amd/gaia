@@ -4,6 +4,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pencil, Plus, Trash2, Undo2, Eye } from 'lucide-react';
 import * as memoryApi from '../services/memoryApi';
+import { ApiError } from '../services/apiErrors';
+import type { MemoryForgetSuggestion } from '../types/api.gen';
 import { MemoryDamaged, MemoryRepaired, type MemoryRepair } from './MemoryDamaged';
 import { ref } from '../i18n/registry';
 import { useT } from '../i18n/useT';
@@ -27,6 +29,7 @@ interface ForgottenEntry {
     item: AboutYouItem;
     count: number;
     copies: memoryApi.ForgottenCopy[];
+    suggestions: MemoryForgetSuggestion[];
 }
 
 interface Props {
@@ -60,6 +63,10 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
     const generation = useRef(0);
     // How many rows to show; a reload after an edit keeps the pages already open.
     const wanted = useRef(ABOUT_PAGE_SIZE);
+    const offers = useRef<Set<string>>(new Set());
+    useEffect(() => {
+        offers.current = new Set(forgotten.flatMap(entry => entry.suggestions.map(s => s.id)));
+    }, [forgotten]);
 
     const load = useCallback(async (want?: number) => {
         const mine = ++generation.current;
@@ -93,8 +100,30 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 // A short page is the end of what the store holds right now.
                 if (data.items.length < limit || rows.length >= Math.min(count, found)) break;
             }
+            // Suggestions come from the entire store. Check just the missing IDs
+            // so a partial refresh can also withdraw deleted, retired or private quotes.
+            const loaded = new Map(rows.map(row => [row.id, row]));
+            if (rows.length < found) {
+                for (const id of offers.current) {
+                    if (loaded.has(id)) continue;
+                    try {
+                        const row = await memoryApi.getKnowledgeItem(id);
+                        if (row.id === id && !row.superseded_by) loaded.set(id, row);
+                    } catch (err) {
+                        if (!(err instanceof ApiError && err.httpStatus === 404)) throw err;
+                    }
+                    if (mine !== generation.current) return;
+                }
+            }
             wanted.current = count;
             setItems(rows);
+            setForgotten(prev => prev.map(entry => ({
+                ...entry,
+                suggestions: entry.suggestions.filter(s => {
+                    const row = loaded.get(s.id);
+                    return row && !row.sensitive && row.content === s.content;
+                }),
+            })));
             setTotal(found);
             setLoadError(null);
         } catch (err) {
@@ -167,7 +196,11 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
             setItems(prev => (prev ?? []).filter(i => !gone.has(i.id)));
             setTotal(prev => Math.max(prev - gone.size, 0));
             const sensitive = item.sensitive || result.sensitive === true || shown.some(i => i.sensitive);
-            setForgotten(prev => [{ item: { ...item, sensitive }, count: gone.size, copies: result.copies ?? [] }, ...prev]);
+            const suggestions = sensitive ? [] : (result.suggestions ?? []);
+            setForgotten(prev => [
+                { item: { ...item, sensitive }, count: gone.size, copies: result.copies ?? [], suggestions },
+                ...prev.map(f => ({ ...f, suggestions: f.suggestions.filter(s => !gone.has(s.id)) })),
+            ]);
             onChanged();
         } catch (err) {
             log.system.error('Failed to forget memory', err);
@@ -176,6 +209,35 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
             setBusyId(null);
         }
     }, [items, onChanged, showToast, t]);
+
+    const forgetAlso = useCallback(async (entry: ForgottenEntry, suggestion: MemoryForgetSuggestion) => {
+        setBusyId(suggestion.id);
+        try {
+            const { copies } = await memoryApi.forgetSuggestion(suggestion);
+            generation.current++;
+            setItems(prev => (prev ?? []).filter(i => i.id !== suggestion.id));
+            setTotal(prev => Math.max(prev - 1, 0));
+            setForgotten(prev => prev.map(f => ({
+                ...f,
+                ...(f.item.id === entry.item.id ? { count: f.count + 1, copies: [...f.copies, ...copies] } : {}),
+                suggestions: f.suggestions.filter(s => s.id !== suggestion.id),
+            })));
+            onChanged();
+        } catch (err) {
+            if (err instanceof ApiError && err.httpStatus === 409) {
+                setForgotten(prev => prev.map(f => ({
+                    ...f, suggestions: f.suggestions.filter(s => s.id !== suggestion.id),
+                })));
+                showToast(t('mem.about.suggestionChanged'), 'info');
+                await load();
+            } else {
+                log.system.error('Failed to forget a suggested memory', err);
+                showToast(t('mem.about.forgetFailed', { error: errorText(err) }), 'error');
+            }
+        } finally {
+            setBusyId(null);
+        }
+    }, [load, onChanged, showToast, t]);
 
     const undoForget = useCallback(async ({ item, copies }: ForgottenEntry) => {
         setBusyId(item.id);
@@ -281,7 +343,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                 <button
                     className="btn-primary"
                     type="submit"
-                    disabled={!newText.trim() || (newCategory === 'reminder' && !newDue) || busyId === 'new'}
+                    disabled={!newText.trim() || (newCategory === 'reminder' && !newDue) || busyId !== null}
                 >
                     <Plus size={14} /> {t('mem.about.add')}
                 </button>
@@ -298,9 +360,27 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                     <span title={item.sensitive ? undefined : item.content}>{text}</span>
                     {/* No undo for a sensitive one: it could only come back as a new, plain copy. */}
                     {!item.sensitive && (
-                        <button className="mem-about-link" disabled={busyId === item.id} onClick={() => undoForget(entry)}>
+                        <button className="mem-about-link" disabled={busyId !== null} onClick={() => undoForget(entry)}>
                             <Undo2 size={12} /> {t('mem.about.undo')}
                         </button>
+                    )}
+                    {!loadError && entry.suggestions.length > 0 && (
+                        <div className="mem-about-suggestions">
+                            {t('mem.about.suggestions', { count: entry.suggestions.length })}
+                            {entry.suggestions.map(s => (
+                                <div key={s.id}>
+                                    <bdi>{s.content}</bdi>
+                                    <button
+                                        className="mem-about-link"
+                                        disabled={busyId !== null || editingId === s.id}
+                                        aria-label={t('mem.about.forgetTooAria', { name: s.content })}
+                                        onClick={() => forgetAlso(entry, s)}
+                                    >
+                                        {t('mem.about.forgetToo')}
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
                     )}
                 </div>
                 );
@@ -358,7 +438,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                                                     />
                                                 )}
                                                 <div className="mem-about-edit-actions">
-                                                    <button className="btn-primary" type="submit" disabled={busyId === item.id}>{t('mem.about.save')}</button>
+                                                    <button className="btn-primary" type="submit" disabled={busyId !== null}>{t('mem.about.save')}</button>
                                                     <button className="btn-secondary" type="button" onClick={() => setEditingId(null)}>{t('mem.about.cancel')}</button>
                                                 </div>
                                             </form>
@@ -393,7 +473,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                                                         className="mem-about-btn"
                                                         aria-label={t('mem.about.editAria', { name })}
                                                         title={t(hidden ? 'mem.about.editHidden' : 'mem.about.edit')}
-                                                        disabled={hidden}
+                                                        disabled={hidden || busyId !== null}
                                                         onClick={() => { setEditingId(item.id); setDraft(item.content); setDraftDue(dueInputValue(item.due_at)); }}
                                                     >
                                                         <Pencil size={14} />
@@ -402,7 +482,7 @@ export function MemoryDashboardAboutYou({ memoryEnabled, reloadKey, onChanged, o
                                                         className="mem-about-btn mem-about-btn-remove"
                                                         aria-label={t('mem.about.forgetAria', { name })}
                                                         title={t('mem.about.forget')}
-                                                        disabled={busyId === item.id}
+                                                        disabled={busyId !== null}
                                                         onClick={() => forget(item)}
                                                     >
                                                         <Trash2 size={14} /> {t('mem.about.forget')}

@@ -182,6 +182,7 @@ UNLISTED = {
     "DELETE /api/gpu-memory/pending",
     "DELETE /api/memory/all",
     "DELETE /api/memory/knowledge/{knowledge_id}",
+    "DELETE /api/memory/knowledge/{knowledge_id}/suggestion",
     "DELETE /api/providers/local/custom/{model_id}",
     "DELETE /api/providers/{provider}",
     "DELETE /api/schedules/{name:path}",

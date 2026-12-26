@@ -2742,6 +2742,14 @@ The Memory endpoints expose the agent's persistent knowledge system. See the [Me
 
   <Accordion title="DELETE /api/memory/knowledge/{knowledge_id}">
     Delete a knowledge entry. An entry about the user is recorded as forgotten, and current copies of it (the rows of its fact group, and the same fact about the same subject however it was worded or tagged, in any context; never a row that only contains the fact or shares its figure) are forgotten with it; the response then lists every erased id as `knowledge_ids`, and `sensitive` says whether any erased row was sensitive. When none was, `copies` holds the other erased rows (`content`, `category`, `domain`, `context`, `entity`, `due_at`) so **Undo** can restore all of them. The Memory page drops every listed row, says how many went when more than one did, and offers no **Undo** after a sensitive forget.
+
+    For a non-sensitive note, the response can also include up to five possible rewordings in `suggestions`. Each has an `id`, `content` and an opaque `revision`. These notes remain in memory until the user confirms each one.
+  </Accordion>
+
+  <Accordion title="DELETE /api/memory/knowledge/{knowledge_id}/suggestion">
+    Forget one suggestion after the user confirms its text. Use its `id` as `knowledge_id` and pass the returned `revision` as a required query parameter. This request leaves other suggestions and related notes alone.
+
+    A successful response includes `status` set to `deleted`, the `knowledge_id` and one entry in `copies` for **Undo**. If the note changed, was removed or can no longer be reviewed, the server returns HTTP 409 and deletes nothing. Refresh the list and ask the user to review the note again.
   </Accordion>
 
   <Accordion title="GET /api/memory/upcoming">

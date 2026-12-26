@@ -24,8 +24,10 @@ Features:
 - Dashboard aggregate queries
 """
 
+import hashlib
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -1110,6 +1112,90 @@ def _same_tag(a: Optional[str], b: Optional[str]) -> bool:
     if a is None or _is_user_tag(a):
         return b is None or _is_user_tag(b)
     return a == b
+
+
+def _review_words(text: str) -> Tuple[str, ...]:
+    """Equivalent phrasings for review only. Never used to group or erase rows."""
+    words = fact_words(re.sub(r"\bi['’]m\b", "I am", text, flags=re.IGNORECASE))
+    if words[:2] in {
+        ("live", "in"),
+        ("lives", "in"),
+        ("reside", "in"),
+        ("resides", "in"),
+        ("based", "in"),
+    }:
+        return ("live", *words[1:])
+    subject = words[1:] if words and words[0] in {"have", "has"} else words
+    if len(subject) >= 3 and subject[1] in {"called", "named"}:
+        return (subject[0], "name", *subject[2:])
+    return words
+
+
+def _with_region(text: str, other: Tuple[str, ...]) -> bool:
+    """A place can have a region after the comma, but not another clause."""
+    place, _, region = text.partition(",")
+    return (
+        _review_words(place) == other
+        and bool(re.fullmatch(r"[^\W\d_]+(?:[- ][^\W\d_]+){0,2}\.?", region.strip()))
+        and not set(_memory_tokens(region)) & (_FRAME_WORDS | _NEGATION_WORDS)
+    )
+
+
+def _review_match(first: Dict, other: Dict) -> bool:
+    """Whether two plain entries warrant asking the user about the second."""
+    a, b = first["content"], other["content"]
+    if not _same_tag(first["entity"], other["entity"]) or _apart(a, b):
+        return False
+    left, right = _fact_terms(a), _fact_terms(b)
+    if not left.key & right.key or left.talk or right.talk:
+        return False
+    tokens_a, tokens_b = set(_memory_tokens(a)), set(_memory_tokens(b))
+    if _has_symbol_conflict(tokens_a, tokens_b) or (
+        (tokens_a ^ tokens_b) & {"was", "were", "former", "formerly", "previously"}
+    ):
+        return False
+    x, y = _review_words(a), _review_words(b)
+    if x == y:
+        return True
+    if x[:2] == y[:2] == ("live", "in"):
+        return _with_region(a, y) or _with_region(b, x)
+
+    # A vector alone cannot tell a shared topic from a shared fact.
+    if (
+        len(left.key) < 2
+        or left.order != right.order
+        or len(x) != len(y)
+        or not _same_terms(left, right)
+    ):
+        return False
+    p, q = first["embedding"], other["embedding"]
+    if (
+        not isinstance(p, bytes)
+        or not isinstance(q, bytes)
+        or not p
+        or len(p) != len(q)
+        or len(p) % 4
+    ):
+        return False
+    u, v = memoryview(p).cast("f"), memoryview(q).cast("f")
+    norm = math.hypot(*u) * math.hypot(*v)
+    return bool(norm) and sum(i * j for i, j in zip(u, v)) / norm >= 0.85
+
+
+def _review_revision(row: Dict) -> str:
+    """Bind a click to the reviewed row without putting its text in a URL."""
+    fields = (
+        "id",
+        "content",
+        "category",
+        "context",
+        "entity",
+        "domain",
+        "due_at",
+        "source",
+        "updated_at",
+    )
+    return hashlib.sha256(json.dumps([row[key] for key in fields]).encode()).hexdigest()
 
 
 # ============================================================================
@@ -3110,10 +3196,25 @@ class MemoryStore:
         Returns the same shape as :meth:`_row_to_knowledge_dict` (17 fields,
         embedding excluded).
         """
-        sql = f"SELECT {self._KNOWLEDGE_COLS} FROM knowledge WHERE id = ?"
         with self._locked():
-            row = self._conn.execute(sql, (knowledge_id,)).fetchone()
-        return self._row_to_knowledge_dict(row) if row else None
+            return self._get_item_locked(knowledge_id)
+
+    def _get_item_locked(
+        self, knowledge_id: str, *, with_embedding: bool = False
+    ) -> Optional[Dict]:
+        cols = (
+            self._KNOWLEDGE_COLS_WITH_EMBEDDING
+            if with_embedding
+            else self._KNOWLEDGE_COLS
+        )
+        row = self._conn.execute(
+            f"SELECT {cols} FROM knowledge WHERE id = ?", (knowledge_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        if with_embedding:
+            return self._row_to_knowledge_dict_with_embedding(row)
+        return self._row_to_knowledge_dict(row)
 
     def get_upcoming(
         self,
@@ -3597,6 +3698,9 @@ class MemoryStore:
                 words
                 and _plain_fact_words(other) == words
                 and _same_tag(entity, other_entity)
+                and not _has_symbol_conflict(
+                    set(_memory_tokens(content)), set(_memory_tokens(other))
+                )
                 and (not (flagged or other_flagged) or _one_fact(content, other))
             ):
                 found.append(kid)
@@ -3619,16 +3723,30 @@ class MemoryStore:
         unflagged copy can't leave the fact's words in ``forgotten``.
         Returns None when *knowledge_id* is not found.
         """
+        return self._forget_group(knowledge_id, contexts, allow_privileged, False)[0]
+
+    def forget_for_review(
+        self, knowledge_id: str, *, allow_privileged: bool = False
+    ) -> Tuple[Optional[ForgetOutcome], List[Dict], List[Dict]]:
+        """Forget a row, returning its plain copies for Undo and possible rewordings."""
+        return self._forget_group(knowledge_id, None, allow_privileged, True)
+
+    def _forget_group(
+        self,
+        knowledge_id: str,
+        contexts: Optional[Tuple[str, ...]],
+        allow_privileged: bool,
+        review: bool,
+    ) -> Tuple[Optional[ForgetOutcome], List[Dict], List[Dict]]:
+        restore, suggestions = [], []
         with self._locked():
             if not self._conn.in_transaction:
                 self._conn.execute("BEGIN IMMEDIATE")
             try:
-                head = self._conn.execute(
-                    "SELECT content FROM knowledge WHERE id = ?", (knowledge_id,)
-                ).fetchone()
+                head = self._get_item_locked(knowledge_id, with_embedding=review)
                 if head is None:
                     self._conn.commit()
-                    return None
+                    return None, [], []
                 copies = self._copies_of_locked(knowledge_id, contexts)
                 group = (knowledge_id, *copies)
                 sensitive = (
@@ -3639,21 +3757,92 @@ class MemoryStore:
                     ).fetchone()
                     is not None
                 )
+                if review and not sensitive:
+                    restore = [
+                        row
+                        for kid in copies
+                        if (row := self._get_item_locked(kid)) is not None
+                    ]
                 forgot = [
                     self._forget_locked(
                         kid, allow_privileged and kid == knowledge_id, sensitive
                     )
                     for kid in group
                 ]
+                if review and not any(forgot):
+                    suggestions = self._suggestions_locked(head)
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
-        return ForgetOutcome(
+        gone = ForgetOutcome(
             ids=[kid for kid, flag in zip(group, forgot) if flag is not None],
-            content=head[0],
+            content=head["content"],
             sensitive=any(forgot),
         )
+        return gone, [] if gone.sensitive else restore, suggestions
+
+    @staticmethod
+    def _reviewable(row: Dict) -> bool:
+        return (
+            row["category"] in {"fact", "note", "preference"}
+            and not row["sensitive"]
+            and row["superseded_by"] is None
+            and is_about_user(row)
+            and redact_credentials(row["content"]) == row["content"]
+        )
+
+    def _suggestions_locked(self, head: Dict) -> List[Dict]:
+        if not self._reviewable(head):
+            return []
+        terms = _fact_terms(head["content"])
+        words = [
+            w for w in _review_words(head["content"]) if _singular(w)[:6] in terms.key
+        ]
+        query = _sanitize_fts5_query(" ".join(words), use_and=False)
+        if not query:
+            return []
+        rows = self._conn.execute(
+            f"SELECT {self._KNOWLEDGE_COLS_WITH_EMBEDDING} FROM knowledge k "
+            "WHERE rowid IN (SELECT rowid FROM knowledge_fts WHERE knowledge_fts MATCH ?) "
+            "AND context = ? AND sensitive = 0 AND superseded_by IS NULL "
+            "AND category IN ('fact','note','preference') "
+            "AND NOT EXISTS (SELECT 1 FROM knowledge WHERE superseded_by = k.id) "
+            "ORDER BY updated_at DESC, id LIMIT 200",
+            (f"content : ({query})", head["context"]),
+        )
+        suggestions = []
+        for raw in rows:
+            row = self._row_to_knowledge_dict_with_embedding(raw)
+            if self._reviewable(row) and _review_match(head, row):
+                suggestions.append(
+                    {
+                        "id": row["id"],
+                        "content": row["content"],
+                        "revision": _review_revision(row),
+                    }
+                )
+                if len(suggestions) == 5:
+                    break
+        return suggestions
+
+    def forget_suggestion(self, knowledge_id: str, revision: str) -> Optional[Dict]:
+        """Erase only the reviewed row, or nothing if it or its history changed."""
+        with self._locked(), self._conn:
+            if not self._conn.in_transaction:
+                self._conn.execute("BEGIN IMMEDIATE")
+            row = self._get_item_locked(knowledge_id)
+            if (
+                row is None
+                or not self._reviewable(row)
+                or _review_revision(row) != revision
+                or self._conn.execute(
+                    "SELECT 1 FROM knowledge WHERE superseded_by = ?", (knowledge_id,)
+                ).fetchone()
+            ):
+                return None
+            self._forget_locked(knowledge_id, allow_privileged=False, sensitive=False)
+            return row
 
     def _forgotten_rows(self, said_before: Optional[str]) -> List[tuple]:
         """``(content, sensitive)`` of what was forgotten, newest first.

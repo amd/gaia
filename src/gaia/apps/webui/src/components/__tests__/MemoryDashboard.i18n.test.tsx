@@ -137,6 +137,18 @@ describe('Memory dashboard in Arabic', () => {
         expect(leftoverEnglish()).toEqual([]);
     });
 
+    it('quotes possible rewordings in their own direction with an Arabic action', async () => {
+        const offer = { id: 'note', content: 'I am based in Calgary', revision: 'one' };
+        mockedApi.deleteKnowledge.mockResolvedValue({ status: 'deleted', suggestions: [offer] });
+        render(<MemoryDashboard />);
+        const item = await screen.findByText('Lives in Calgary');
+        fireEvent.click(within(item.closest('li')!).getByRole('button', { name: /نسيان/ }));
+        const banner = await screen.findByRole('status');
+        expect(within(banner).getByText(offer.content).tagName).toBe('BDI');
+        expect(within(banner).getByRole('button', { name: /نسيان هذا أيضًا/ })).toBeEnabled();
+        expect(leftoverEnglish(banner)).toEqual([]);
+    });
+
     it('About you: editing an item', async () => {
         render(<MemoryDashboard />);
         await screen.findByText('Lives in Calgary');
