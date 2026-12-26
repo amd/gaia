@@ -70,6 +70,10 @@ dependencies:
     installer/headless/fake_model_server.py: >-
       Same reason as conftest.py: the harness contract suite reads it, and
       test_distributed_seams.yml runs that suite on Linux and triggers on it.
+    src/gaia/llm/hybrid.py: >-
+      The request comparison identifies Python's classifier by its prompt.
+      test_distributed_seams.yml runs this comparison on a change to hybrid.py
+      using the packaged main binary, without rebuilding C++ on three platforms.
     src/gaia/ui/local_models.py: >-
       Same reason as installer/headless/fake_model_server.py.
     src/gaia/version.py: >-
