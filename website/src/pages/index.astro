@@ -29,7 +29,7 @@ import {
 } from '../data/github';
 // The page's copy lives in data/site.ts so the Markdown copy (/index.md) and
 // /llms.txt say the same thing.
-import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DOCS, LEDE, NATIVE_AGENT, SUMMARY } from '../data/site';
+import { ARCHITECTURE, AUDIENCES, CAPABILITIES, DEMOS, DOCS, LEDE, NATIVE_AGENT, SUMMARY } from '../data/site';
 
 const repoStats = await getRepoStats();
 const releaseStats = await getReleaseStats();
@@ -137,6 +137,29 @@ const TELEMETRY = [
       </ul>
     </section>
 
+    <!-- Two filmed jobs. No autoplay: nothing downloads until someone presses play. -->
+    <section id="demos" class="g-shell g-section scroll-mt-[66px] border-t border-g-border">
+      <p class="g-kicker g-reveal">See it work</p>
+      <h2 class="g-h-section g-reveal mt-4 max-w-[22ch] text-balance">{DEMOS.title}</h2>
+      <p class="g-lede-sm g-reveal mt-5 max-w-[640px]">{DEMOS.body}</p>
+
+      <div class="mt-10 grid gap-[18px] md:grid-cols-2">
+        {DEMOS.items.map((d) => (
+          <article class="g-card g-corner g-reveal bg-g-bg2 p-[14px]">
+            <video controls playsinline preload="none" poster={d.poster} width="1280" height="720" aria-label={`Video: ${d.title}`} class="block h-auto w-full bg-g-bg">
+              <source src={d.video} type="video/mp4" />
+              <a href={d.video}>Watch the video</a>
+            </video>
+            <div class="px-2 pb-2 pt-5 sm:px-4 sm:pb-4">
+              <h3 class="g-h-card">{d.title}</h3>
+              <p class="g-body mt-2">{d.body}</p>
+              <blockquote class="g-body mt-4 border-l border-g-border pl-4 text-[14px]">&ldquo;{d.prompt}&rdquo;</blockquote>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+
     <!-- The native agent's footprint: the figures are in data/site.ts with their sources. -->
     <section id="native-agent" class="scroll-mt-[66px] border-t border-g-border bg-g-bg2">
       <div class="g-shell py-16 sm:py-20">
@@ -164,7 +187,7 @@ const TELEMETRY = [
 
       <div class="mt-10 grid gap-[18px] md:grid-cols-2">
         {AUDIENCES.map((a) => (
-          <section id={a.id} aria-labelledby={`${a.id}-title`} class="g-card g-corner g-reveal scroll-mt-[86px] bg-g-bg2 p-[22px] sm:p-[30px]">
+          <section id={a.id} aria-labelledby={`${a.id}-title`} class="g-card g-corner g-reveal min-w-0 scroll-mt-[86px] bg-g-bg2 p-[22px] sm:p-[30px]">
             <h3 id={`${a.id}-title`} class="g-h-card">{a.title}</h3>
             <p class="g-body mt-2">{a.lede}</p>
 
