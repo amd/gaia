@@ -1720,7 +1720,8 @@ TEST(ShellSessionNulTest, GitBashLeavesNoFileNamedNul) {
     {
         ShellSession session(dir.u8string(), std::string("\"") + bash + "\"");
         for (const char* command : {"ls missing 2>nul", "ls missing > NUL", "exec 2>nul; ls missing"}) {
-            session.run(command, 30000);
+            const auto r = session.run(command, 30000);
+            EXPECT_FALSE(r.timedOut) << command;
             const std::wstring stray = L"\\\\?\\" + fs::absolute(dir).wstring() + L"\\nul";
             EXPECT_EQ(GetFileAttributesW(stray.c_str()), INVALID_FILE_ATTRIBUTES) << command;
         }
@@ -1740,5 +1741,400 @@ TEST(AppleToolStubTest, OnlyAppleSPlaceholdersCountAndOnlyWithoutTheTools) {
     EXPECT_FALSE(isAppleToolStub("/usr/bin/sub/git", false));
 #ifndef __APPLE__
     EXPECT_FALSE(appleToolStub("/usr/bin/git")) << "only a Mac has the placeholders";
+#endif
+}
+
+TEST_F(ShellSessionTest, PersistentShellReusesSameProcessAcrossCommands) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto first = session.run("echo $$", 10000);
+        const auto second = session.run("echo $$", 10000);
+        ASSERT_EQ(first.exitCode, 0) << shell << ": " << first.stderr_output;
+        ASSERT_EQ(second.exitCode, 0) << shell << ": " << second.stderr_output;
+        EXPECT_EQ(first.stdout_output, second.stdout_output) << shell;
+        EXPECT_FALSE(first.stdout_output.empty());
+        EXPECT_EQ(first.stdout_output.find("__GAIA_DONE_"), std::string::npos);
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellRecoversFromExitKeepingPriorState) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        ASSERT_EQ(session.run("export GAIA_SURVIVE=yes_42", 10000).exitCode, 0) << shell;
+        const auto before = session.run("echo $$", 10000);
+        ASSERT_EQ(before.exitCode, 0) << shell;
+
+        const auto exited = session.run("exit 7", 10000);
+        EXPECT_EQ(exited.exitCode, 7) << shell;
+
+        const auto after = session.run("echo \"$$:$GAIA_SURVIVE\"", 10000);
+        ASSERT_EQ(after.exitCode, 0) << shell << ": " << after.stderr_output;
+        EXPECT_NE(after.stdout_output.find(":yes_42"), std::string::npos) << after.stdout_output;
+        EXPECT_EQ(after.stdout_output.find(before.stdout_output.substr(0, before.stdout_output.find('\n')) + ":"),
+                  std::string::npos)
+            << "expected a fresh shell PID after exit";
+        EXPECT_NE(session.cwd().find("alpha_dir"), std::string::npos) << session.cwd();
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellResetsShellFlagsBetweenCommands) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto dirty = session.run("set -e; set -u; set -f; IFS=:; echo ok", 10000);
+        ASSERT_EQ(dirty.exitCode, 0) << shell << ": " << dirty.stderr_output;
+
+        const auto next = session.run("false; echo \"after_${GAIA_NEVER_SET_12345}\"", 10000);
+        EXPECT_EQ(next.exitCode, 0) << shell << ": " << next.stderr_output;
+        EXPECT_NE(next.stdout_output.find("after_"), std::string::npos) << next.stdout_output;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellPreservesExactOutputWithoutTrailingNewline) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto r = session.run("printf 'no-newline'", 10000);
+        EXPECT_EQ(r.exitCode, 0) << shell << ": " << r.stderr_output;
+        EXPECT_EQ(r.stdout_output, "no-newline") << shell;
+        EXPECT_EQ(r.stderr_output, "") << shell;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellBackgroundJobDoesNotBlockReturn) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto started = std::chrono::steady_clock::now();
+        const auto r = session.run("sleep 5 & echo bg_ok", 10000);
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        EXPECT_EQ(r.exitCode, 0) << shell << ": " << r.stderr_output;
+        EXPECT_NE(r.stdout_output.find("bg_ok"), std::string::npos) << r.stdout_output;
+        EXPECT_LT(elapsed, std::chrono::milliseconds(2500)) << "background job stalled persistent shell return";
+        session.reset();
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellStripsSentinelPastOutputCap) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const char* posixLarge = "seq 1 5000";
+        const size_t cap = 64;
+        const auto r = session.run(posixLarge, 30000, cap, 0);
+        EXPECT_EQ(r.exitCode, 0) << shell << ": " << r.stderr_output;
+        EXPECT_EQ(r.stdout_output.size(), cap) << shell;
+        EXPECT_TRUE(r.stdoutTail.empty()) << shell;
+        EXPECT_GT(r.stdoutDropped, 0u) << shell;
+        EXPECT_EQ(r.stdout_output.find("__GAIA_DONE_"), std::string::npos);
+        EXPECT_EQ(r.stderr_output.find("__GAIA_DONE_"), std::string::npos);
+
+        const auto tailed = session.run("seq 1 5000; echo TAIL_END_OK", 30000, cap, 128);
+        EXPECT_EQ(tailed.exitCode, 0) << shell << ": " << tailed.stderr_output;
+        EXPECT_EQ(tailed.stdout_output.size(), cap) << shell;
+        EXPECT_NE(tailed.stdoutTail.find("TAIL_END_OK"), std::string::npos) << tailed.stdoutTail;
+        EXPECT_EQ(tailed.stdoutTail.find("__GAIA_DONE_"), std::string::npos);
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellHandlesPermanentFdRedirects) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        for (const char* cmd : {"exec 2>/dev/null; echo ok_err_null",
+                                "exec 2>&-; echo ok_err_close",
+                                "exec 1>/dev/null; echo hidden_out",
+                                "exec 1>&2; echo moved_to_err"}) {
+            const auto started = std::chrono::steady_clock::now();
+            const auto r = session.run(cmd, 5000);
+            EXPECT_FALSE(r.timedOut) << cmd;
+            EXPECT_EQ(r.exitCode, 0) << cmd << ": " << r.stderr_output;
+            EXPECT_LT(std::chrono::steady_clock::now() - started, std::chrono::milliseconds(2500)) << cmd;
+
+            // Next command must run in a recycled shell with clean stdout/stderr.
+            const auto after = session.run("echo fresh_ok", 5000);
+            EXPECT_EQ(after.exitCode, 0) << cmd << ": " << after.stderr_output;
+            EXPECT_NE(after.stdout_output.find("fresh_ok"), std::string::npos) << cmd << ": " << after.stdout_output;
+        }
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellExitWithBackgroundChildReturnsPromptly) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto started = std::chrono::steady_clock::now();
+        const auto r = session.run("sleep 30 & exit 7", 5000);
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        EXPECT_FALSE(r.timedOut) << shell;
+        EXPECT_EQ(r.exitCode, 7) << shell << ": " << r.stderr_output;
+        EXPECT_LT(elapsed, std::chrono::milliseconds(2000)) << shell;
+
+        const auto after = session.run("echo back_ok", 5000);
+        EXPECT_EQ(after.exitCode, 0) << shell << ": " << after.stderr_output;
+        EXPECT_NE(after.stdout_output.find("back_ok"), std::string::npos) << after.stdout_output;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellKeepsSetEnvAcrossFailedInitialCd) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        const fs::path tempStart = freshDir("gaia-gone-start-");
+        ShellSession session(tempStart.u8string(), shell);
+        session.setEnv("GAIA_INIT_VAR", "kept_123");
+        std::error_code ec;
+        fs::remove_all(tempStart, ec);
+
+        const auto failed = session.run("echo never", 5000);
+        EXPECT_EQ(failed.exitCode, 127) << shell;
+        EXPECT_TRUE(session.setCwd(dirB_.u8string()));
+
+        const auto ok = session.run("echo \"[$GAIA_INIT_VAR]\"", 5000);
+        EXPECT_EQ(ok.exitCode, 0) << shell << ": " << ok.stderr_output;
+        EXPECT_EQ(ok.stdout_output, "[kept_123]\n") << shell;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellChildEnvScopePreservesInheritedVars) {
+    const std::string key = "GAIA_INHERITED_SCOPE_TEST";
+    testsupport::EnvGuard guard(key.c_str());
+    guard.set("orig_val");
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        {
+            const ChildEnvScope s1({{key, "scoped_1"}});
+            const auto r1 = session.run("printf '%s' \"$" + key + "\"", 5000);
+            EXPECT_EQ(r1.exitCode, 0);
+            EXPECT_EQ(r1.stdout_output, "scoped_1");
+        }
+        {
+            const ChildEnvScope s2({{key, "scoped_2"}});
+            const auto r2 = session.run("printf '%s' \"$" + key + "\"", 5000);
+            EXPECT_EQ(r2.exitCode, 0);
+            EXPECT_EQ(r2.stdout_output, "scoped_2");
+        }
+        const auto after = session.run("printf '%s' \"$" + key + "\"", 5000);
+        EXPECT_EQ(after.exitCode, 0);
+        EXPECT_EQ(after.stdout_output, "orig_val") << shell;
+        EXPECT_EQ(session.environment().count(key), 0u) << shell;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellStreamsWithoutLeakingSentinel) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        std::string streamed;
+        int ticks = 0;
+        {
+            CommandOutputScope scope([&](const std::string& chunk) {
+                if (chunk.empty()) ++ticks;
+                else streamed += chunk;
+            });
+            const auto r = session.run("echo part1; sleep 0.25; echo part2", 5000);
+            ASSERT_EQ(r.exitCode, 0) << shell << ": " << r.stderr_output;
+        }
+        EXPECT_NE(streamed.find("part1"), std::string::npos) << streamed;
+        EXPECT_NE(streamed.find("part2"), std::string::npos) << streamed;
+        EXPECT_EQ(streamed.find("__GAIA_DONE_"), std::string::npos) << streamed;
+        EXPECT_GE(ticks, 1);
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellAcceptsShellFlagsAndRelativeTmpdir) {
+    const std::string bash = BashTools::detectShell();
+    if (bash.empty()) GTEST_SKIP() << "needs a POSIX shell";
+    {
+        ShellSession session(dirA_.u8string(), bash + " --norc");
+        const auto r = session.run("echo flags_ok", 5000);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_NE(r.stdout_output.find("flags_ok"), std::string::npos);
+    }
+#ifndef _WIN32
+    {
+        testsupport::EnvGuard tmpGuard("TMPDIR");
+        const fs::path relDir = freshDir("gaia-rel-tmp-");
+        std::error_code ec;
+        const fs::path origCwd = fs::current_path(ec);
+        fs::current_path(relDir, ec);
+        fs::create_directories(relDir / "rtmp");
+        fs::create_directories(relDir / "sub");
+        tmpGuard.set("rtmp");
+        ShellSession session(relDir.u8string(), bash);
+        const auto moved = session.run("cd sub", 5000);
+        const auto r = session.run("echo rel_tmp_ok", 5000);
+        fs::current_path(origCwd, ec);
+        fs::remove_all(relDir, ec);
+        EXPECT_EQ(moved.exitCode, 0) << moved.stderr_output;
+        EXPECT_FALSE(r.timedOut);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        EXPECT_NE(r.stdout_output.find("rel_tmp_ok"), std::string::npos);
+    }
+#endif
+}
+
+TEST_F(ShellSessionTest, PersistentShellHandlesShadowedPrintfAndClosedStdin) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto shadowed = session.run("printf() { echo FAKE; }; export GAIA_ENV_OK=yes_env; echo real", 10000);
+        EXPECT_EQ(shadowed.exitCode, 0) << shell << ": " << shadowed.stderr_output;
+        EXPECT_NE(shadowed.stdout_output.find("real"), std::string::npos) << shadowed.stdout_output;
+        EXPECT_EQ(shadowed.stdout_output.find("FAKE"), std::string::npos) << shadowed.stdout_output;
+        EXPECT_EQ(session.environment().count("GAIA_ENV_OK"), 1u) << shell;
+
+        const auto closed = session.run("exec </dev/null; echo closed_ok", 10000);
+        EXPECT_EQ(closed.exitCode, 0) << shell << ": " << closed.stderr_output;
+        EXPECT_NE(closed.stdout_output.find("closed_ok"), std::string::npos) << closed.stdout_output;
+
+        const auto after = session.run("echo alive_again", 10000);
+        EXPECT_EQ(after.exitCode, 0) << shell << ": " << after.stderr_output;
+        EXPECT_NE(after.stdout_output.find("alive_again"), std::string::npos) << after.stdout_output;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellAppliesSetCwdSetEnvAndReset) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto pid1 = session.run("echo $$", 10000);
+        ASSERT_EQ(pid1.exitCode, 0) << shell;
+
+        ASSERT_TRUE(session.setCwd(dirB_.u8string()));
+        session.setEnv("GAIA_LIVE_SET", "live_val");
+        const auto live = session.run("echo \"$$:$GAIA_LIVE_SET:$(pwd)\"", 10000);
+        ASSERT_EQ(live.exitCode, 0) << shell << ": " << live.stderr_output;
+        const std::string pidStr = pid1.stdout_output.substr(0, pid1.stdout_output.find('\n'));
+        EXPECT_NE(live.stdout_output.find(pidStr + ":live_val:"), std::string::npos) << live.stdout_output;
+        EXPECT_NE(live.stdout_output.find("beta_dir"), std::string::npos) << live.stdout_output;
+
+        ASSERT_EQ(session.run("GAIA_LOCAL_ONLY=1", 10000).exitCode, 0);
+        session.reset();
+        const auto afterReset = session.run("echo \"$$:${GAIA_LOCAL_ONLY-unset}:${GAIA_LIVE_SET-unset}:$(pwd)\"", 10000);
+        ASSERT_EQ(afterReset.exitCode, 0) << shell << ": " << afterReset.stderr_output;
+        EXPECT_NE(afterReset.stdout_output.find(":unset:unset:"), std::string::npos) << afterReset.stdout_output;
+        EXPECT_NE(afterReset.stdout_output.find("alpha_dir"), std::string::npos) << afterReset.stdout_output;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellHandlesFakeSentinelPrefixAndBashShopt) {
+    const std::string bash = BashTools::detectShell();
+    if (bash.empty()) GTEST_SKIP() << "needs a POSIX shell";
+    ShellSession session(dirA_.u8string(), bash);
+    const auto p1 = session.run("echo $$", 10000);
+    const auto fake = session.run("printf '__GAIA_DONE_fake=0\\n__GAIA_DONE_'", 10000);
+    ASSERT_EQ(fake.exitCode, 0) << fake.stderr_output;
+    EXPECT_EQ(fake.stdout_output, "__GAIA_DONE_fake=0\n__GAIA_DONE_");
+
+    // A bash-only shopt enabled in one command must not break the next.
+    const auto opt = session.run("shopt -s nullglob failglob; echo ok", 10000);
+    ASSERT_EQ(opt.exitCode, 0) << opt.stderr_output;
+    const auto next = session.run("echo /gaia_no_such_glob_pattern_*; echo \"$$\"", 10000);
+    ASSERT_EQ(next.exitCode, 0) << next.stderr_output;
+    EXPECT_NE(next.stdout_output.find("/gaia_no_such_glob_pattern_*"), std::string::npos) << next.stdout_output;
+    EXPECT_NE(next.stdout_output.find(p1.stdout_output.substr(0, p1.stdout_output.find('\n'))), std::string::npos)
+        << "expected bash process to stay alive";
+}
+
+TEST_F(ShellSessionTest, PersistentShellDropsLateBackgroundOutputBeforeNextCommand) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto first = session.run("(sleep 0.15; echo LATE_BG_NOISE) & echo first_ok", 10000);
+        ASSERT_EQ(first.exitCode, 0) << first.stderr_output;
+        EXPECT_NE(first.stdout_output.find("first_ok"), std::string::npos);
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        const auto second = session.run("echo second_ok", 10000);
+        EXPECT_EQ(second.exitCode, 0) << second.stderr_output;
+        EXPECT_EQ(second.stdout_output.find("LATE_BG_NOISE"), std::string::npos) << second.stdout_output;
+        EXPECT_NE(second.stdout_output.find("second_ok"), std::string::npos) << second.stdout_output;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellSurvivesShadowedCommandAliasAndReadonlyVar) {
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        ShellSession session(dirA_.u8string(), shell);
+        const auto shadowed = session.run("command() { :; }; alias command='echo X #'; echo shadow_ok", 5000);
+        EXPECT_FALSE(shadowed.timedOut) << shell;
+        EXPECT_EQ(shadowed.exitCode, 0) << shell << ": " << shadowed.stderr_output;
+        EXPECT_NE(shadowed.stdout_output.find("shadow_ok"), std::string::npos) << shadowed.stdout_output;
+
+        const auto ro = session.run("readonly __gaia_shell_rc=99; echo ro_ok", 5000);
+        EXPECT_EQ(ro.exitCode, 0) << shell << ": " << ro.stderr_output;
+        EXPECT_NE(ro.stdout_output.find("ro_ok"), std::string::npos) << ro.stdout_output;
+
+        const auto after = session.run("echo after_ok", 5000);
+        EXPECT_EQ(after.exitCode, 0) << shell << ": " << after.stderr_output;
+        EXPECT_NE(after.stdout_output.find("after_ok"), std::string::npos) << after.stdout_output;
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellPicksUpParentPathAndEnvChanges) {
+    testsupport::EnvGuard pathGuard("PATH");
+    testsupport::EnvGuard dropGuard("GAIA_PARENT_DROP_TEST");
+    dropGuard.set("present_before");
+    const std::string origPath = std::getenv("PATH") ? std::getenv("PATH") : "";
+    const fs::path addedBin = dirB_ / "new_bin";
+    fs::create_directories(addedBin);
+    for (const std::string& shell : sessionShells()) {
+        if (!posixSyntax(shell)) continue;
+        dropGuard.set("present_before");
+        pathGuard.set(origPath);
+        ShellSession session(dirA_.u8string(), shell);
+        const auto pid1 = session.run("export GAIA_KEEP_ME=still_here; echo \"$$:$GAIA_PARENT_DROP_TEST\"", 5000);
+        ASSERT_EQ(pid1.exitCode, 0) << shell;
+        EXPECT_NE(pid1.stdout_output.find(":present_before"), std::string::npos);
+        const std::string firstPid = pid1.stdout_output.substr(0, pid1.stdout_output.find(':'));
+
+#ifdef _WIN32
+        const std::string sep = ";";
+#else
+        const std::string sep = ":";
+#endif
+        pathGuard.set(addedBin.string() + sep + origPath);
+        dropGuard.clear();
+
+        const auto after = session.run("echo \"$$:$GAIA_KEEP_ME:${GAIA_PARENT_DROP_TEST-gone}:$PATH\"", 5000);
+        ASSERT_EQ(after.exitCode, 0) << shell << ": " << after.stderr_output;
+        EXPECT_NE(after.stdout_output.find(":still_here:gone:"), std::string::npos) << after.stdout_output;
+        EXPECT_NE(after.stdout_output.find("new_bin"), std::string::npos) << after.stdout_output;
+        EXPECT_EQ(after.stdout_output.find(firstPid + ":"), std::string::npos)
+            << "expected respawn after parent env change";
+    }
+}
+
+TEST_F(ShellSessionTest, PersistentShellBadShellPathReportsError) {
+#ifndef _WIN32
+    ShellSession session(dirA_.u8string(), "/no/such/gaia_shell_xyz");
+    const auto r = session.run("echo hi", 5000);
+    EXPECT_EQ(r.exitCode, 127);
+    EXPECT_NE(r.stderr_output.find("failed to exec shell"), std::string::npos) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("/no/such/gaia_shell_xyz"), std::string::npos) << r.stderr_output;
+#else
+    GTEST_SKIP() << "POSIX exec error-reporting check";
+#endif
+}
+
+TEST_F(ShellSessionTest, PersistentShellTimeoutEndsEarlierBackgroundJob) {
+#ifndef _WIN32
+    ShellSession session(dirA_.u8string());
+    const auto started = session.run("sleep 60 >/dev/null 2>&1 & echo PID=$!", 5000);
+    ASSERT_EQ(started.exitCode, 0) << started.stderr_output;
+    const size_t pos = started.stdout_output.find("PID=");
+    ASSERT_NE(pos, std::string::npos) << started.stdout_output;
+    const pid_t bgPid = static_cast<pid_t>(std::atoi(started.stdout_output.c_str() + pos + 4));
+    ASSERT_GT(bgPid, 0);
+
+    const auto timedOut = session.run("sleep 60", 500);
+    EXPECT_TRUE(timedOut.timedOut);
+    EXPECT_TRUE(testsupport::waitUntil([&] { return kill(bgPid, 0) != 0; },
+                                       "earlier background job to end on later timeout"));
+#else
+    GTEST_SKIP() << "POSIX form of the shared-shell timeout contract";
 #endif
 }

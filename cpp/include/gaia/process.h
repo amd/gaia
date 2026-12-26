@@ -205,14 +205,29 @@ public:
 /// concurrently. Calls on the *same* session are serialized by an internal
 /// mutex, because they share one logical shell state.
 ///
-/// How the state round-trips: each call runs a small generated script that
-/// restores the session's cwd and variables, sources the command from its own
-/// file, then writes the resulting `pwd` and environment to a side file. The
-/// side file — rather than the command's own output — is what keeps the output
-/// cap honest and the captured stdout free of bookkeeping noise. A command
-/// that calls `exit` terminates the script before that bookkeeping runs, so
-/// cwd and environment changes from that one command are not captured; the
-/// session keeps its previous state instead of guessing.
+/// How the state round-trips: for a POSIX shell (including Git Bash or MSYS
+/// on Windows), the session keeps one shell process alive and sends it a
+/// small wrapper script per command that sources the command from its own file,
+/// resets shell options (`IFS`, `-e`, `-u`, `-f`, etc.), writes the resulting
+/// `pwd` and environment to a side file, and signals completion with unique
+/// stdout/stderr sentinels (stripped before returning output) plus a side exit
+/// code file so permanent fd redirections (`exec 2>/dev/null`) still finish and
+/// recycle the shell. The side file — rather than the command's own output — is
+/// what keeps the output cap honest and the captured stdout free of bookkeeping
+/// noise. A command that calls `exit`, times out, or is cancelled ends the shell
+/// before that bookkeeping runs; the session keeps its previous state and spawns
+/// a fresh shell on the next call. `reset()` also closes the live shell so
+/// functions, aliases and unexported variables are discarded. Windows without a
+/// POSIX shell still runs each command as a one-shot cmd.exe batch script.
+/// If the parent process updates its environment (for example after installing
+/// a CLI tool and refreshing `PATH`), the next `run()` respawns the shell so
+/// it inherits the change while keeping unaffected session overrides and `cwd`.
+/// Background jobs started with `&` share the live shell's process group
+/// (POSIX) or job (Windows), so a timeout or cancel on a later command ends
+/// them too. While idle, nobody reads the shell's output pipes, so a chatty
+/// background job should redirect its stdout/stderr to a file or `/dev/null`
+/// (otherwise it stalls once the pipe buffer fills, and up to 256 KB written
+/// while idle is discarded before the next command).
 ///
 /// Windows without a POSIX shell: commands run as a cmd.exe batch script,
 /// because keeping `cd` and `set` requires running in the same interpreter and

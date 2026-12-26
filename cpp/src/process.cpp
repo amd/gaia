@@ -18,6 +18,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -1155,6 +1156,8 @@ bool writeTempFile(const std::string& extension,
     std::error_code ec;
     sfs::path dir = sfs::temp_directory_path(ec);
     if (ec) dir = sfs::path("/tmp");
+    const sfs::path absDir = sfs::absolute(dir, ec);
+    if (!ec && !absDir.empty()) dir = absDir;
 
     // The pid is in the name so a later run can tell whose leftovers these are.
     std::string tmpl = (dir / (std::string(kTempPrefix) + std::to_string(getpid()) + "_XXXXXX")).string();
@@ -1271,7 +1274,718 @@ std::wstring reservedNulFile(const std::wstring& dir) {
     if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return L"";
     return file;
 }
+
+/// Escape one argument for Windows CreateProcessW (MSVCRT / MSYS argv rules).
+std::wstring quoteWinArg(const std::string& arg) {
+    const std::wstring w = widen(arg);
+    if (!w.empty() && w.find_first_of(L" \t\n\v\"") == std::wstring::npos) return w;
+    std::wstring out;
+    out.push_back(L'"');
+    size_t backslashes = 0;
+    for (wchar_t ch : w) {
+        if (ch == L'\\') {
+            ++backslashes;
+        } else if (ch == L'"') {
+            out.append(backslashes * 2 + 1, L'\\');
+            out.push_back(L'"');
+            backslashes = 0;
+        } else {
+            out.append(backslashes, L'\\');
+            out.push_back(ch);
+            backslashes = 0;
+        }
+    }
+    out.append(backslashes * 2, L'\\');
+    out.push_back(L'"');
+    return out;
+}
 #endif
+
+/// Unique token framing one command's end inside a persistent shell stream.
+std::string makeSentinelToken() {
+    static std::atomic<uint64_t> seq{0};
+    static std::mutex rngMu;
+    static std::mt19937_64 rng{[] {
+        std::random_device rd;
+        return (static_cast<uint64_t>(rd()) << 32) ^ static_cast<uint64_t>(rd());
+    }()};
+    uint64_t r = 0;
+    {
+        std::lock_guard<std::mutex> lock(rngMu);
+        r = rng();
+    }
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "__GAIA_DONE_%016llx_%llx__",
+                  static_cast<unsigned long long>(r),
+                  static_cast<unsigned long long>(seq.fetch_add(1, std::memory_order_relaxed)));
+    return buf;
+}
+
+/// Strips a per-command sentinel line from a streaming pipe while forwarding
+/// every preceding byte immediately to `capture` and `observer`.
+struct SentinelScanner {
+    std::string token;
+    bool withExitCode = false;
+    Capture& capture;
+    const OutputObserver* observer = nullptr;
+    std::string pending;
+    bool done = false;
+    bool hasExitCode = false;
+    int exitCode = -1;
+
+    void emit(const char* data, size_t n) {
+        if (n == 0) return;
+        observe(observer, data, n);
+        capture.add(data, n);
+    }
+
+    void feed(const char* data, size_t n) {
+        if (done || n == 0) return;
+        pending.append(data, n);
+        while (!done && !pending.empty()) {
+            const size_t pos = pending.find(token);
+            if (pos != std::string::npos) {
+                emit(pending.data(), pos);
+                const size_t after = pos + token.size();
+                const size_t nl = pending.find('\n', after);
+                if (nl == std::string::npos) {
+                    if (pending.size() - after > 32) {
+                        // Too long to be our sentinel terminator; emit through the token and keep scanning.
+                        emit(pending.data() + pos, token.size());
+                        pending.erase(0, after);
+                        continue;
+                    }
+                    pending.erase(0, pos);
+                    return;
+                }
+                std::string tail = pending.substr(after, nl - after);
+                if (!tail.empty() && tail.back() == '\r') tail.pop_back();
+                bool matched = false;
+                if (withExitCode) {
+                    if (tail.size() >= 2 && tail[0] == '=') {
+                        const size_t numStart = (tail[1] == '-') ? 2 : 1;
+                        if (numStart < tail.size() &&
+                            std::all_of(tail.begin() + static_cast<std::ptrdiff_t>(numStart), tail.end(),
+                                        [](unsigned char c) { return std::isdigit(c) != 0; })) {
+                            errno = 0;
+                            char* end = nullptr;
+                            const long rc = std::strtol(tail.c_str() + 1, &end, 10);
+                            if (errno == 0 && end == tail.c_str() + tail.size() &&
+                                rc >= -2147483647L && rc <= 2147483647L) {
+                                exitCode = static_cast<int>(rc);
+                                hasExitCode = true;
+                                matched = true;
+                            }
+                        }
+                    }
+                } else if (tail.empty()) {
+                    matched = true;
+                }
+                if (matched) {
+                    done = true;
+                    pending.clear();
+                    return;
+                }
+                emit(pending.data() + pos, token.size());
+                pending.erase(0, after);
+                continue;
+            }
+            // Hold back only the longest suffix matching a prefix of `token`.
+            size_t keep = std::min(pending.size(), token.size() - 1);
+            while (keep > 0 && pending.compare(pending.size() - keep, keep, token, 0, keep) != 0) {
+                --keep;
+            }
+            if (pending.size() > keep) {
+                emit(pending.data(), pending.size() - keep);
+                pending.erase(0, pending.size() - keep);
+            }
+            return;
+        }
+    }
+
+    void flushAtEof() {
+        if (!done && !pending.empty()) {
+            emit(pending.data(), pending.size());
+            pending.clear();
+        }
+    }
+};
+
+/// Bootstrap loop executed once by a persistent POSIX shell.
+/// Each line read from stdin is the path to a temporary wrapper script to source.
+const char* persistentShellBootstrap() {
+    return "__gaia_env() {\n"
+           "  if [ -n \"${BASH_VERSION:-}\" ]; then\n"
+           "    eval 'while IFS= read -r __gaia_k; do command printf \"%s=%s\\0\" \"$__gaia_k\" \"${!__gaia_k}\"; done <<< \"$(compgen -e)\"'\n"
+           "  else\n"
+           "    awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, ENVIRON[k], 0 }'\n"
+           "  fi\n"
+           "}\n"
+           "while IFS= read -r __gaia_job; do\n"
+           "  [ -n \"$__gaia_job\" ] || continue\n"
+           "  . \"$__gaia_job\"\n"
+           "done\n";
+}
+
+/// Read an integer exit code written to `rcFile` once the line is complete.
+bool readRcFile(const std::string& rcFile, int& outRc) {
+    if (rcFile.empty()) return false;
+    const std::string text = readFileContents(rcFile);
+    const size_t nl = text.find('\n');
+    if (nl == std::string::npos || nl == 0) return false;
+    std::string line = text.substr(0, nl);
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty()) return false;
+    const size_t numStart = (line[0] == '-') ? 1 : 0;
+    if (numStart >= line.size() ||
+        !std::all_of(line.begin() + static_cast<std::ptrdiff_t>(numStart), line.end(),
+                     [](unsigned char c) { return std::isdigit(c) != 0; })) {
+        return false;
+    }
+    errno = 0;
+    char* end = nullptr;
+    const long rc = std::strtol(line.c_str(), &end, 10);
+    if (errno != 0 || end != line.c_str() + line.size() || rc < -2147483647L || rc > 2147483647L) return false;
+    outRc = static_cast<int>(rc);
+    return true;
+}
+
+/// One long-lived POSIX shell process reused across commands in a ShellSession.
+/// Avoids paying shell start-up (especially Git Bash on Windows) per command.
+struct PersistentShell {
+#ifdef _WIN32
+    HANDLE job = nullptr;
+    HANDLE process = nullptr;
+    HANDLE thread = nullptr;
+    HANDLE stdinWrite = INVALID_HANDLE_VALUE;
+    HANDLE stdoutRead = INVALID_HANDLE_VALUE;
+    HANDLE stderrRead = INVALID_HANDLE_VALUE;
+#else
+    pid_t pid = -1;
+    int stdinFd = -1;
+    int stdoutFd = -1;
+    int stderrFd = -1;
+#endif
+
+    ~PersistentShell() { stop(false); }
+
+    bool alive() const {
+#ifdef _WIN32
+        return process != nullptr;
+#else
+        return pid > 0;
+#endif
+    }
+
+    void closeHandles() {
+#ifdef _WIN32
+        if (stdinWrite != INVALID_HANDLE_VALUE) { CloseHandle(stdinWrite); stdinWrite = INVALID_HANDLE_VALUE; }
+        if (stdoutRead != INVALID_HANDLE_VALUE) { CloseHandle(stdoutRead); stdoutRead = INVALID_HANDLE_VALUE; }
+        if (stderrRead != INVALID_HANDLE_VALUE) { CloseHandle(stderrRead); stderrRead = INVALID_HANDLE_VALUE; }
+        if (thread) { CloseHandle(thread); thread = nullptr; }
+        if (process) { CloseHandle(process); process = nullptr; }
+        if (job) { CloseHandle(job); job = nullptr; }
+#else
+        if (stdinFd >= 0) { close(stdinFd); stdinFd = -1; }
+        if (stdoutFd >= 0) { close(stdoutFd); stdoutFd = -1; }
+        if (stderrFd >= 0) { close(stderrFd); stderrFd = -1; }
+        pid = -1;
+#endif
+    }
+
+    void stop(bool forceKill) {
+#ifdef _WIN32
+        if (!process) { closeHandles(); return; }
+        if (stdinWrite != INVALID_HANDLE_VALUE) {
+            CloseHandle(stdinWrite);
+            stdinWrite = INVALID_HANDLE_VALUE;
+        }
+        if (forceKill || WaitForSingleObject(process, 100) == WAIT_TIMEOUT) {
+            if (job) TerminateJobObject(job, 1);
+            WaitForSingleObject(process, 5000);
+        }
+        closeHandles();
+#else
+        if (pid <= 0) { closeHandles(); return; }
+        if (stdinFd >= 0) {
+            close(stdinFd);
+            stdinFd = -1;
+        }
+        if (forceKill) {
+            killProcessTree(pid);
+            waitpid(pid, nullptr, 0);
+        } else {
+            // Give the shell a short chance to exit cleanly on stdin EOF.
+            bool reaped = false;
+            for (int i = 0; i < 100; ++i) {
+                const pid_t w = waitpid(pid, nullptr, WNOHANG);
+                if (w == pid || (w < 0 && errno == ECHILD)) {
+                    reaped = true;
+                    break;
+                }
+                usleep(1000);
+            }
+            if (!reaped) {
+                killProcessTree(pid);
+                waitpid(pid, nullptr, 0);
+            }
+        }
+        closeHandles();
+#endif
+    }
+
+    bool start(const std::string& shellPath, std::string& errOut) {
+        stop(false);
+        const char* bootstrap = persistentShellBootstrap();
+#ifdef _WIN32
+        SECURITY_ATTRIBUTES sa = {};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+
+        HANDLE stdinReadH = INVALID_HANDLE_VALUE, stdinWriteH = INVALID_HANDLE_VALUE;
+        HANDLE stdoutReadH = INVALID_HANDLE_VALUE, stdoutWriteH = INVALID_HANDLE_VALUE;
+        HANDLE stderrReadH = INVALID_HANDLE_VALUE, stderrWriteH = INVALID_HANDLE_VALUE;
+        if (!CreatePipe(&stdinReadH, &stdinWriteH, &sa, 0) ||
+            !CreatePipe(&stdoutReadH, &stdoutWriteH, &sa, 0) ||
+            !CreatePipe(&stderrReadH, &stderrWriteH, &sa, 0)) {
+            errOut = "ShellSession: failed to create pipes (Windows error " + std::to_string(GetLastError()) + ")";
+            for (HANDLE h : {stdinReadH, stdinWriteH, stdoutReadH, stdoutWriteH, stderrReadH, stderrWriteH}) {
+                if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+            }
+            return false;
+        }
+        SetHandleInformation(stdinWriteH, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(stdoutReadH, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(stderrReadH, HANDLE_FLAG_INHERIT, 0);
+
+        HANDLE jobH = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!jobH || !SetInformationJobObject(jobH, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) {
+            errOut = "ShellSession: could not create job object (Windows error " + std::to_string(GetLastError()) + ")";
+            if (jobH) CloseHandle(jobH);
+            for (HANDLE h : {stdinReadH, stdinWriteH, stdoutReadH, stdoutWriteH, stderrReadH, stderrWriteH}) {
+                CloseHandle(h);
+            }
+            return false;
+        }
+
+        // Only inherit the three stdio handles for the persistent shell — never host pipes or other sessions' fds.
+        STARTUPINFOEXW six = {};
+        STARTUPINFOW& si = six.StartupInfo;
+        si.cb = sizeof(six);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = stdinReadH;
+        si.hStdOutput = stdoutWriteH;
+        si.hStdError = stderrWriteH;
+
+        HANDLE inherited[3] = {stdinReadH, stdoutWriteH, stderrWriteH};
+        SIZE_T attrSize = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+        std::vector<char> attrBuf(attrSize);
+        six.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+        const BOOL attrInit = InitializeProcThreadAttributeList(six.lpAttributeList, 1, 0, &attrSize);
+        if (!attrInit ||
+            !UpdateProcThreadAttribute(six.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited,
+                                       sizeof(inherited), nullptr, nullptr)) {
+            const DWORD code = GetLastError();
+            if (attrInit) DeleteProcThreadAttributeList(six.lpAttributeList);
+            CloseHandle(jobH);
+            for (HANDLE h : {stdinReadH, stdinWriteH, stdoutReadH, stdoutWriteH, stderrReadH, stderrWriteH}) {
+                CloseHandle(h);
+            }
+            errOut = "ShellSession: failed to limit inherited handles (Windows error " + std::to_string(code) + ")";
+            return false;
+        }
+
+        // Split leading executable token (optionally double-quoted) from trailing flags (e.g. "bash.exe --norc").
+        std::string exeToken;
+        std::string extraArgs;
+        {
+            const size_t first = shellPath.find_first_not_of(" \t");
+            if (first != std::string::npos) {
+                if (shellPath[first] == '"') {
+                    const size_t closeQ = shellPath.find('"', first + 1);
+                    if (closeQ == std::string::npos) {
+                        exeToken = shellPath.substr(first + 1);
+                    } else {
+                        exeToken = shellPath.substr(first + 1, closeQ - first - 1);
+                        extraArgs = shellPath.substr(closeQ + 1);
+                    }
+                } else {
+                    const size_t endTok = shellPath.find_first_of(" \t", first);
+                    if (endTok == std::string::npos) {
+                        exeToken = shellPath.substr(first);
+                    } else {
+                        exeToken = shellPath.substr(first, endTok - first);
+                        extraArgs = shellPath.substr(endTok);
+                    }
+                }
+            }
+        }
+        // Resolve a bare executable name via PATH; fail loudly rather than letting CreateProcessW search parent CWD.
+        std::wstring appNameW;
+        const bool hasSep = exeToken.find_first_of("\\/") != std::string::npos;
+        if (!hasSep) {
+            const std::string resolved = exeToken.empty() ? std::string() : findProgramOnPath(exeToken);
+            if (resolved.empty()) {
+                DeleteProcThreadAttributeList(six.lpAttributeList);
+                CloseHandle(jobH);
+                for (HANDLE h : {stdinReadH, stdinWriteH, stdoutReadH, stdoutWriteH, stderrReadH, stderrWriteH}) {
+                    CloseHandle(h);
+                }
+                errOut = "ShellSession: shell executable not found on PATH: " + exeToken;
+                return false;
+            }
+            appNameW = widen(resolved);
+        } else {
+            appNameW = widen(exeToken);
+        }
+        std::wstring cmdLine = quoteWinArg(exeToken) + widen(extraArgs) + L" -c " + quoteWinArg(bootstrap);
+        PROCESS_INFORMATION pi = {};
+        const BOOL ok = CreateProcessW(appNameW.c_str(), cmdLine.data(),
+                                       nullptr, nullptr, TRUE,
+                                       CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                                       nullptr, nullptr, &si, &pi);
+        const DWORD createErr = GetLastError();
+        DeleteProcThreadAttributeList(six.lpAttributeList);
+        CloseHandle(stdinReadH);
+        CloseHandle(stdoutWriteH);
+        CloseHandle(stderrWriteH);
+        if (!ok) {
+            CloseHandle(jobH);
+            CloseHandle(stdinWriteH);
+            CloseHandle(stdoutReadH);
+            CloseHandle(stderrReadH);
+            errOut = "ShellSession: CreateProcess failed for " + shellPath +
+                     " (Windows error " + std::to_string(createErr) + ")";
+            return false;
+        }
+        if (!AssignProcessToJobObject(jobH, pi.hProcess)) {
+            const DWORD code = GetLastError();
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            CloseHandle(jobH);
+            CloseHandle(stdinWriteH);
+            CloseHandle(stdoutReadH);
+            CloseHandle(stderrReadH);
+            errOut = "ShellSession: could not place shell in a job (AssignProcessToJobObject, Windows error " +
+                     std::to_string(code) + ")";
+            return false;
+        }
+        ResumeThread(pi.hThread);
+        job = jobH;
+        process = pi.hProcess;
+        thread = pi.hThread;
+        stdinWrite = stdinWriteH;
+        stdoutRead = stdoutReadH;
+        stderrRead = stderrReadH;
+        return true;
+#else
+        int inPipe[2] = {-1, -1};
+        int outPipe[2] = {-1, -1};
+        int errPipe[2] = {-1, -1};
+        if (pipe(inPipe) != 0 || pipe(outPipe) != 0 || pipe(errPipe) != 0) {
+            errOut = "ShellSession: failed to create pipes: " + std::string(strerror(errno));
+            for (int fd : {inPipe[0], inPipe[1], outPipe[0], outPipe[1], errPipe[0], errPipe[1]}) {
+                if (fd >= 0) close(fd);
+            }
+            return false;
+        }
+        for (int fd : {inPipe[0], inPipe[1], outPipe[0], outPipe[1], errPipe[0], errPipe[1]}) {
+            fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        long maxFd = sysconf(_SC_OPEN_MAX);
+        if (maxFd < 0 || maxFd > 65536) maxFd = 65536;
+
+        // Build command and error message before fork(): the child may only make async-signal-safe calls.
+        const bool useShWrapper = shellPath.find_first_of(" \t") != std::string::npos;
+        const std::string execCmd =
+            useShWrapper ? ("exec " + shellPath + " -c " + posixQuote(bootstrap)) : std::string();
+        const std::string execErr = "ShellSession: failed to exec shell '" + shellPath + "'\n";
+
+        const pid_t child = fork();
+        if (child < 0) {
+            errOut = "ShellSession: fork failed: " + std::string(strerror(errno));
+            for (int fd : {inPipe[0], inPipe[1], outPipe[0], outPipe[1], errPipe[0], errPipe[1]}) close(fd);
+            return false;
+        }
+        if (child == 0) {
+            setpgid(0, 0);
+            close(inPipe[1]);
+            close(outPipe[0]);
+            close(errPipe[0]);
+            dup2(inPipe[0], STDIN_FILENO);
+            dup2(outPipe[1], STDOUT_FILENO);
+            dup2(errPipe[1], STDERR_FILENO);
+            close(inPipe[0]);
+            close(outPipe[1]);
+            close(errPipe[1]);
+            for (int fd = 3; fd < maxFd; ++fd) close(fd);
+
+            const auto execShell = [&] {
+                if (useShWrapper) {
+                    execl("/bin/sh", "sh", "-c", execCmd.c_str(), static_cast<char*>(nullptr));
+                } else {
+                    execlp(shellPath.c_str(), shellPath.c_str(), "-c", bootstrap, static_cast<char*>(nullptr));
+                }
+                const ssize_t ignored = write(STDERR_FILENO, execErr.data(), execErr.size());
+                (void)ignored;
+                _exit(127);
+            };
+#   ifdef __linux__
+            // Stay as the shell's parent to adopt orphans so killProcessTree() can stop detached children.
+            if (prctl(PR_SET_CHILD_SUBREAPER, 1) != 0) _exit(126);
+            const pid_t sh = fork();
+            if (sh < 0) _exit(126);
+            if (sh == 0) execShell();
+            for (;;) {
+                int status = 0;
+                const pid_t w = waitpid(-1, &status, 0);
+                if (w < 0 && errno == EINTR) continue;
+                if (w < 0) _exit(126);
+                if (w != sh) continue;
+                if (WIFEXITED(status)) _exit(WEXITSTATUS(status));
+                const int sig = WTERMSIG(status);
+                const struct rlimit noCore = {0, 0};
+                setrlimit(RLIMIT_CORE, &noCore);
+                signal(sig, SIG_DFL);
+                kill(getpid(), sig);
+                _exit(128 + sig);
+            }
+#   else
+            execShell();
+#   endif
+        }
+        setpgid(child, child);
+        close(inPipe[0]);
+        close(outPipe[1]);
+        close(errPipe[1]);
+        fcntl(outPipe[0], F_SETFL, O_NONBLOCK);
+        fcntl(errPipe[0], F_SETFL, O_NONBLOCK);
+        pid = child;
+        stdinFd = inPipe[1];
+        stdoutFd = outPipe[0];
+        stderrFd = errPipe[0];
+        return true;
+#endif
+    }
+
+    bool writeJobLine(const std::string& line) {
+#ifdef _WIN32
+        size_t off = 0;
+        while (off < line.size()) {
+            DWORD written = 0;
+            if (!WriteFile(stdinWrite, line.data() + off, static_cast<DWORD>(line.size() - off), &written, nullptr) ||
+                written == 0) {
+                return false;
+            }
+            off += written;
+        }
+        return true;
+#else
+        return writeAllNoSigpipe(stdinFd, line.data(), line.size());
+#endif
+    }
+
+    /// Discard stale bytes a previous command's background child wrote while idle.
+    void drainStaleOutput() {
+        std::array<char, 4096> buf;
+#ifdef _WIN32
+        for (HANDLE h : {stdoutRead, stderrRead}) {
+            if (h == INVALID_HANDLE_VALUE) continue;
+            for (int iter = 0; iter < 64; ++iter) {
+                DWORD avail = 0;
+                if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr) || avail == 0) break;
+                DWORD got = 0;
+                if (!ReadFile(h, buf.data(), static_cast<DWORD>(std::min<size_t>(avail, buf.size())), &got, nullptr) ||
+                    got == 0) {
+                    break;
+                }
+            }
+        }
+#else
+        for (int fd : {stdoutFd, stderrFd}) {
+            if (fd < 0) continue;
+            for (int iter = 0; iter < 64; ++iter) {
+                const ssize_t n = read(fd, buf.data(), buf.size());
+                if (n > 0) continue;
+                if (n < 0 && errno == EINTR) continue;
+                break;
+            }
+        }
+#endif
+    }
+
+    ProcessResult readUntilSentinel(const std::string& outToken, const std::string& errToken,
+                                    const std::string& rcFile,
+                                    int timeoutMs, size_t maxOutputBytes, size_t maxTailBytes) {
+        ProcessResult result;
+        Capture stdoutBuf(maxOutputBytes, maxTailBytes);
+        Capture stderrBuf(maxOutputBytes, maxTailBytes);
+        const OutputObserver* observer = t_output;
+        SentinelScanner outScan{outToken, true, stdoutBuf, observer, {}, false, false, -1};
+        SentinelScanner errScan{errToken, false, stderrBuf, observer, {}, false, false, -1};
+
+        std::array<char, 4096> buf;
+        const auto startTime = std::chrono::steady_clock::now();
+        auto lastTick = startTime;
+        auto lastRcPoll = startTime;
+        bool stdoutEof = false;
+        bool stderrEof = false;
+        bool exited = false;
+        int shellExitCode = -1;
+        bool haveRcFile = false;
+        int fileExitCode = -1;
+        auto rcSeenAt = startTime;
+
+        const auto pollPipe = [&](bool isStdout, bool& eof, SentinelScanner& scan) -> bool {
+            if (eof || scan.done) return false;
+            bool gotAny = false;
+            for (int iter = 0; iter < 16 && !scan.done; ++iter) {
+#ifdef _WIN32
+                HANDLE h = isStdout ? stdoutRead : stderrRead;
+                DWORD avail = 0;
+                if (!PeekNamedPipe(h, nullptr, 0, nullptr, &avail, nullptr)) {
+                    eof = true;
+                    break;
+                }
+                if (avail == 0) break;
+                const DWORD want = static_cast<DWORD>(std::min<size_t>(avail, buf.size()));
+                DWORD got = 0;
+                if (!ReadFile(h, buf.data(), want, &got, nullptr) || got == 0) {
+                    eof = true;
+                    break;
+                }
+                gotAny = true;
+                scan.feed(buf.data(), static_cast<size_t>(got));
+#else
+                const int fd = isStdout ? stdoutFd : stderrFd;
+                const ssize_t n = read(fd, buf.data(), buf.size());
+                if (n > 0) {
+                    gotAny = true;
+                    scan.feed(buf.data(), static_cast<size_t>(n));
+                } else if (n == 0) {
+                    eof = true;
+                    break;
+                } else if (errno == EINTR) {
+                    continue;
+                } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                    break;
+                } else {
+                    eof = true;
+                    break;
+                }
+#endif
+            }
+            return gotAny;
+        };
+
+        for (;;) {
+            const auto now = std::chrono::steady_clock::now();
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - startTime).count();
+            const bool cancelled = cancelRequestedHere();
+            if (cancelled || (timeoutMs > 0 && elapsed >= timeoutMs)) {
+                result.cancelled = cancelled;
+                result.timedOut = !cancelled;
+                result.exitCode = -1;
+                stop(true);
+                break;
+            }
+
+            const bool readOut = pollPipe(true, stdoutEof, outScan);
+            const bool readErr = pollPipe(false, stderrEof, errScan);
+            if (outScan.done && errScan.done) {
+                result.exitCode = outScan.hasExitCode ? outScan.exitCode : -1;
+                break;
+            }
+
+            if (!exited) {
+#ifdef _WIN32
+                if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {
+                    DWORD code = 0;
+                    GetExitCodeProcess(process, &code);
+                    shellExitCode = static_cast<int>(code);
+                    exited = true;
+                }
+#else
+                int status = 0;
+                const pid_t w = waitpid(pid, &status, WNOHANG);
+                if (w == pid) {
+                    // Clear pid immediately so stop() / ~PersistentShell() can never signal a recycled PID.
+                    pid = -1;
+                    exited = true;
+                    shellExitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+                } else if (w < 0 && errno == ECHILD) {
+                    pid = -1;
+                    exited = true;
+                    shellExitCode = -1;
+                }
+#endif
+            }
+
+            if (exited) {
+                // Bounded drain of buffered bytes even if a background child still holds a pipe open
+                // (capped so `yes & exit 7` cannot spin forever).
+                for (int d = 0; d < 16 && pollPipe(true, stdoutEof, outScan); ++d) {}
+                for (int d = 0; d < 16 && pollPipe(false, stderrEof, errScan); ++d) {}
+                closeHandles();
+                result.exitCode = (outScan.done && outScan.hasExitCode) ? outScan.exitCode : shellExitCode;
+                break;
+            }
+
+            // Detect completion when a command permanently redirected or closed fd 1 / fd 2
+            // (e.g. `exec 2>/dev/null` or `exec 2>&-`), so sentinels cannot both arrive.
+            if (!haveRcFile &&
+                (stdoutEof || stderrEof || now - lastRcPoll >= std::chrono::milliseconds(15))) {
+                lastRcPoll = now;
+                if (readRcFile(rcFile, fileExitCode)) {
+                    haveRcFile = true;
+                    rcSeenAt = now;
+                }
+            }
+            const auto grace = (stdoutEof || stderrEof) ? std::chrono::milliseconds(20)
+                                                        : std::chrono::milliseconds(500);
+            if (haveRcFile && !readOut && !readErr && now - rcSeenAt >= grace) {
+                // At least one sentinel never reached our pipe: recycle the shell so the next
+                // command gets clean stdout/stderr.
+                stop(true);
+                result.exitCode = (outScan.done && outScan.hasExitCode) ? outScan.exitCode : fileExitCode;
+                break;
+            }
+
+            if (!readOut && !readErr) {
+#ifdef _WIN32
+                Sleep(1);
+#else
+                usleep(1000);
+#endif
+            }
+            if (std::chrono::steady_clock::now() - lastTick >= kOutputTick) {
+                lastTick = std::chrono::steady_clock::now();
+                observe(observer, "", 0);
+            }
+        }
+
+        outScan.flushAtEof();
+        errScan.flushAtEof();
+        stdoutBuf.store(result.stdout_output, result.stdoutTail, result.stdoutDropped);
+        stderrBuf.store(result.stderr_output, result.stderrTail, result.stderrDropped);
+#ifdef _WIN32
+        result.stdout_output = foldCrLf(std::move(result.stdout_output));
+        result.stderr_output = foldCrLf(std::move(result.stderr_output));
+        const auto foldTail = [](std::string& tail, std::uint64_t& dropped) {
+            const size_t before = tail.size();
+            tail = foldCrLf(std::move(tail));
+            dropped -= before - tail.size();
+        };
+        foldTail(result.stdoutTail, result.stdoutDropped);
+        foldTail(result.stderrTail, result.stderrDropped);
+#endif
+        return result;
+    }
+};
 
 } // namespace
 
@@ -1284,6 +1998,7 @@ struct ShellSession::Impl {
     /// Windows when a bash/sh was detected). False means a cmd.exe batch file.
     bool posixScript = true;
     std::map<std::string, std::string> baselineEnv;
+    std::map<std::string, std::string> parentEnvAtStart;  ///< parent env the live shell inherited
     std::map<std::string, std::string> overrides;   ///< set or changed by the session
     std::set<std::string> unset;                    ///< removed by the session
     /// True once baselineEnv is the environment the shell itself starts with.
@@ -1291,6 +2006,114 @@ struct ShellSession::Impl {
     /// and measured against the process's own environment every command would
     /// seem to have changed those variables.
     bool baselineFromShell = false;
+
+    /// Long-lived POSIX shell process (unused for Windows cmd.exe batch mode).
+    PersistentShell shellProc;
+    bool shellInitialized = false;
+    bool cwdDirty = false;
+    std::set<std::string> pendingEnv;
+
+    void resetShellState() {
+        shellProc.stop(false);
+        shellInitialized = false;
+        cwdDirty = false;
+        pendingEnv.clear();
+    }
+
+    /// Generate the wrapper script sourced by the persistent POSIX shell loop.
+    std::string buildPersistentJob(const std::string& commandFile, const std::string& stateFile,
+                                   const std::string& baselineFile, const std::string& rcFile,
+                                   const std::string& outToken, const std::string& errToken,
+                                   bool needsInit) const {
+        const std::map<std::string, std::string>& scoped = ChildEnvScope::current();
+        std::ostringstream s;
+        const auto resetFlags = [&] {
+            s << "if [ -n \"${BASH_VERSION:-}\" ]; then "
+                 "\\trap - ERR DEBUG RETURN 2>/dev/null || true; "
+                 "\\set +E +T 2>/dev/null || true; "
+                 "\\set +o pipefail 2>/dev/null || true; "
+                 "\\shopt -u nullglob failglob expand_aliases extdebug 2>/dev/null || true; "
+                 "fi\n";
+            s << "\\unalias command 2>/dev/null || true\n";
+            s << "\\unset -f command 2>/dev/null || true\n";
+            s << "\\unset IFS 2>/dev/null || true\n";
+            s << "\\set +e +u +f +a +C +x +v 2>/dev/null || true\n";
+        };
+        const auto emitEnd = [&](const char* rcExpr) {
+            s << "\\command printf '%d\\n' " << rcExpr << " > " << posixQuote(genericPath(rcFile)) << " 2>/dev/null\n";
+            s << "\\command printf '%s=%d\\n' " << posixQuote(outToken) << " " << rcExpr << "\n";
+            s << "\\command printf '%s\\n' " << posixQuote(errToken) << " >&2\n";
+        };
+        const auto emitCdOrReturn = [&] {
+            s << "command cd " << posixQuote(genericPath(cwd)) << " || { ";
+            emitEnd("127");
+            s << "return 0; }\n";
+        };
+
+        resetFlags();
+        // Capture baseline and apply session env BEFORE cd so a failed cd never drops them.
+        if (needsInit) {
+            // Given to the shell, so `~` is the folder judgeShellCommand checked. PWD is the shell's own spelling of it.
+            if (const std::string home = shellHomeFallback(); !home.empty()) {
+                s << "export HOME=" << posixQuote(home)
+                  << "; command cd \"$HOME\" 2>/dev/null && HOME=$PWD && [ -n \"${OLDPWD:-}\" ] && command cd \"$OLDPWD\"\n";
+            }
+            if (!baselineFile.empty()) {
+                s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
+            }
+            for (const auto& name : unset) {
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
+                s << "command unset " << name << "\n";
+            }
+            for (const auto& kv : overrides) {
+                if (!isValidEnvName(kv.first) || scoped.count(kv.first)) continue;
+                s << kv.first << "=" << posixQuote(kv.second) << "; export " << kv.first << "\n";
+            }
+            emitCdOrReturn();
+        } else {
+            for (const auto& name : pendingEnv) {
+                if (!isValidEnvName(name) || scoped.count(name)) continue;
+                auto it = overrides.find(name);
+                if (it != overrides.end()) {
+                    s << name << "=" << posixQuote(it->second) << "; export " << name << "\n";
+                } else if (unset.count(name)) {
+                    s << "command unset " << name << "\n";
+                }
+            }
+            if (cwdDirty) emitCdOrReturn();
+        }
+        // Apply scoped vars for this command only (never kept by the session).
+        for (const auto& kv : scoped) {
+            if (!isValidEnvName(kv.first)) continue;
+            s << kv.first << "=" << posixQuote(kv.second) << "; export " << kv.first << "\n";
+        }
+        s << ". " << posixQuote(genericPath(commandFile)) << " < /dev/null\n";
+        // Store exit status in $1 (positional parameter): unlike a named variable, it cannot be made readonly.
+        s << "\\set -- $?\n";
+        resetFlags();
+#ifdef _WIN32
+        const char* where = "{ command pwd -W 2>/dev/null || command pwd; }";
+#else
+        const char* where = "command pwd";
+#endif
+        s << "{ " << where << "; command printf '%s\\n' " << posixQuote(kEnvMarker)
+          << "; __gaia_env; } > " << posixQuote(genericPath(stateFile)) << " 2>/dev/null\n";
+        // Undo scoped vars in the live shell so the next command never sees them.
+        for (const auto& kv : scoped) {
+            if (!isValidEnvName(kv.first)) continue;
+            auto ov = overrides.find(kv.first);
+            auto base = baselineEnv.find(kv.first);
+            if (ov != overrides.end()) {
+                s << kv.first << "=" << posixQuote(ov->second) << "; export " << kv.first << "\n";
+            } else if (base != baselineEnv.end() && !unset.count(kv.first)) {
+                s << kv.first << "=" << posixQuote(base->second) << "; export " << kv.first << "\n";
+            } else {
+                s << "command unset " << kv.first << "\n";
+            }
+        }
+        emitEnd("\"$1\"");
+        return s.str();
+    }
 
     /// Generate the per-command script that restores state, invokes the
     /// command file, and reports the resulting cwd + environment to
@@ -1460,6 +2283,7 @@ ShellSession::ShellSession(const std::string& startCwd, const std::string& shell
     impl_->cwd = start.u8string();
     impl_->startCwd = impl_->cwd;
     impl_->baselineEnv = captureProcessEnv();
+    impl_->parentEnvAtStart = impl_->baselineEnv;
 
 #ifdef _WIN32
     // A POSIX shell is used when one was named (gaiacpp detects Git
@@ -1570,10 +2394,6 @@ ProcessResult ShellSession::run(const std::string& command,
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::string droppedVars = impl_->dropUnsafeBatchValues();
-    const auto build = [this](const std::string& commandFile, const std::string& stateFile,
-                              const std::string& baselineFile) {
-        return impl_->buildScript(commandFile, stateFile, baselineFile);
-    };
 
     // The folder the session stands in can be deleted under it; every later command would fail before it starts.
     std::string movedNote;
@@ -1592,6 +2412,7 @@ ProcessResult ShellSession::run(const std::string& command,
             movedNote = "ShellSession: the folder this session was in (" + impl_->cwd +
                         ") no longer exists, so this command ran from " + impl_->startCwd + ".";
             impl_->cwd = impl_->startCwd;
+            impl_->cwdDirty = true;
         }
     }
 
@@ -1605,11 +2426,143 @@ ProcessResult ShellSession::run(const std::string& command,
     const bool nulBefore = !reservedNulFile(dirBefore).empty();
     if (impl_->posixScript) script = rewriteCmdNullRedirects(command);
 #endif
-    result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
-                              maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
+    if (impl_->posixScript) {
+        // Respawn if the parent process updated its environment (e.g. cli_setup refreshed PATH
+        // or dropForeignLemonadeKey removed a variable) so the live shell never keeps stale values.
+        const auto currentParentEnv = captureProcessEnv();
+        if (currentParentEnv != impl_->parentEnvAtStart) {
+            for (const auto& kv : currentParentEnv) {
+                auto it = impl_->parentEnvAtStart.find(kv.first);
+                if (it == impl_->parentEnvAtStart.end() || it->second != kv.second) {
+                    impl_->overrides.erase(kv.first);
+                    impl_->unset.erase(kv.first);
+                    impl_->pendingEnv.erase(kv.first);
+                }
+            }
+            for (const auto& kv : impl_->parentEnvAtStart) {
+                if (currentParentEnv.find(kv.first) == currentParentEnv.end()) {
+                    impl_->overrides.erase(kv.first);
+                    impl_->unset.erase(kv.first);
+                    impl_->pendingEnv.erase(kv.first);
+                }
+            }
+            impl_->parentEnvAtStart = currentParentEnv;
+            impl_->baselineEnv = currentParentEnv;
+            impl_->baselineFromShell = false;
+            if (impl_->shellProc.alive()) {
+                impl_->shellProc.stop(false);
+                impl_->shellInitialized = false;
+            }
+        }
+        const std::string tempError =
+            "ShellSession: could not create a temporary file in the system temp "
+            "directory. Check that it exists and is writable.";
+        TempFileSet temps;
+        std::string stateFile;
+        std::string commandFile;
+        std::string rcFile;
+        std::string baselineFile;
+        if (!writeTempFile(".state", "", stateFile) ||
+            !writeTempFile(".sh", script + "\n", commandFile) ||
+            !writeTempFile(".state", "", rcFile) ||
+            (!impl_->baselineFromShell && !writeTempFile(".state", "", baselineFile))) {
+            if (!stateFile.empty()) temps.add(stateFile);
+            if (!commandFile.empty()) temps.add(commandFile);
+            if (!rcFile.empty()) temps.add(rcFile);
+            if (!baselineFile.empty()) temps.add(baselineFile);
+            result.exitCode = -1;
+            result.stderr_output = tempError;
+            return result;
+        }
+        temps.add(stateFile);
+        temps.add(commandFile);
+        temps.add(rcFile);
+        if (!baselineFile.empty()) temps.add(baselineFile);
+
+        const std::string outToken = makeSentinelToken();
+        const std::string errToken = makeSentinelToken();
+        bool started = false;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const bool reused = impl_->shellProc.alive();
+            if (!reused) {
+                std::string startErr;
+                if (!impl_->shellProc.start(impl_->shell, startErr)) {
+                    result.exitCode = -1;
+                    result.stderr_output = startErr;
+                    return result;
+                }
+                impl_->shellInitialized = false;
+            }
+            const bool needsInit = !impl_->shellInitialized;
+            const std::string jobText =
+                impl_->buildPersistentJob(commandFile, stateFile, baselineFile, rcFile, outToken, errToken, needsInit);
+            std::string jobFile;
+            if (!writeTempFile(".sh", jobText, jobFile)) {
+                result.exitCode = -1;
+                result.stderr_output = tempError;
+                return result;
+            }
+            temps.add(jobFile);
+            const std::string jobPath = genericPath(jobFile);
+            if (jobPath.find('\n') != std::string::npos || jobPath.find('\r') != std::string::npos) {
+                result.exitCode = -1;
+                result.stderr_output = "ShellSession: temporary file path contains a line break.";
+                return result;
+            }
+            if (reused) impl_->shellProc.drainStaleOutput();
+            if (impl_->shellProc.writeJobLine(jobPath + "\n")) {
+                started = true;
+                break;
+            }
+            impl_->resetShellState();
+            if (!reused) break;
+        }
+        if (!started) {
+            result.exitCode = -1;
+            result.stderr_output = "ShellSession: failed to send command to shell process (" + impl_->shell + ").";
+            return result;
+        }
+
+        try {
+            result = impl_->shellProc.readUntilSentinel(outToken, errToken, rcFile, timeoutMs,
+                                                        maxOutputBytes, maxTailBytes);
+        } catch (...) {
+            // Observer callback threw mid-command: kill the shell so the next run never desyncs.
+            impl_->shellProc.stop(true);
+            impl_->shellInitialized = false;
+            impl_->cwdDirty = false;
+            impl_->pendingEnv.clear();
+            throw;
+        }
+        state = readFileContents(stateFile);
+        if (!baselineFile.empty()) baseline = readFileContents(baselineFile);
+        impl_->shellInitialized = impl_->shellProc.alive();
+        // If emitCdOrReturn() returned early, state is empty: keep cwdDirty/pendingEnv so the next
+        // command retries cd and reapplies any env skipped under ChildEnvScope (idempotent).
+        if (!impl_->shellProc.alive()) {
+            impl_->cwdDirty = false;
+            impl_->pendingEnv.clear();
+        } else if (state.empty()) {
+            impl_->cwdDirty = true;
+        } else {
+            impl_->cwdDirty = false;
+            impl_->pendingEnv.clear();
+        }
+    } else {
+        const auto build = [this](const std::string& commandFile, const std::string& stateFile,
+                                  const std::string& baselineFile) {
+            return impl_->buildScript(commandFile, stateFile, baselineFile);
+        };
+        result = runSessionScript(build, impl_->posixScript, impl_->shell, script, timeoutMs, maxOutputBytes,
+                                  maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
+    }
     if (!impl_->baselineFromShell) {
         auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
-        for (const auto& kv : ChildEnvScope::current()) own.erase(kv.first);
+        // On cmd.exe, ChildEnvScope was passed to the child process before baseline capture.
+        // On the persistent POSIX shell, baseline is captured before ChildEnvScope is applied.
+        if (!impl_->posixScript) {
+            for (const auto& kv : ChildEnvScope::current()) own.erase(kv.first);
+        }
         if (!own.empty()) {
             impl_->baselineEnv = own;
             impl_->baselineFromShell = true;
@@ -1717,6 +2670,7 @@ bool ShellSession::setCwd(const std::string& dir) {
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->cwd = resolved.u8string();
+    impl_->cwdDirty = true;
     return true;
 }
 
@@ -1729,6 +2683,7 @@ void ShellSession::setEnv(const std::string& name, const std::string& value) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->overrides[name] = value;
     impl_->unset.erase(name);
+    impl_->pendingEnv.insert(name);
 }
 
 void ShellSession::reset() {
@@ -1736,6 +2691,7 @@ void ShellSession::reset() {
     impl_->cwd = impl_->startCwd;
     impl_->overrides.clear();
     impl_->unset.clear();
+    impl_->resetShellState();
 }
 
 #ifdef _WIN32
