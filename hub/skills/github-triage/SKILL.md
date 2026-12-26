@@ -2,7 +2,7 @@
 name: github-triage
 description: Answer GitHub questions and triage GitHub work with the gh CLI — PRs, issues, commits, CI runs, releases, the notification inbox or a backlog. Links every item; posts a reply only once you approve it. Use for any request about a GitHub repo — how or where its code does something, its PRs, issues, commits, CI runs or releases — or to triage, check the inbox, see what needs attention or what you are blocking, comment on or label an issue, or decide what to fix first.
 license: MIT
-version: 2.5.2
+version: 2.5.3
 metadata:
   gaia:
     security_tier: community
@@ -10,6 +10,7 @@ metadata:
       - shell:execute:gh
     tools_required:
       - run_shell_command
+      - sign_in_cli
     provenance:
       source: starter-pack
 ---
