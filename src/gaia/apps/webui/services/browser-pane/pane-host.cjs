@@ -2552,10 +2552,10 @@ class PaneHost {
           nodeIntegration: false,
         },
       },
-      onBlocked: update((url, message) => {
+      onBlocked: update((url, message, source) => {
         s.notice = { kind: "blocked", url, message };
-        // GAIA's own click led there: tell it why nothing opened. A pop-up the page tried is not its doing.
-        if (tab.scope && tab.scope.acting && this.urlRefusal(url)) tab.scope.refused = new BridgeError("blocked_url", message, { url });
+        // A refused pop-up must not invite a retry of a click that already ran.
+        if (source === "navigation" && tab.scope?.acting) tab.scope.refused = new BridgeError("blocked_url", message, { url });
       }),
       // While an agent op runs, the page may not wander to a site the user didn't approve.
       stopsAgent: (url) => {

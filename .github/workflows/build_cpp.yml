@@ -102,10 +102,11 @@ on:
   merge_group:
   workflow_dispatch:
 
-# Cancel in-progress runs when a new run is triggered
+# A PR's new push cancels its old run. On main a started run finishes, so main
+# gets a result: GitHub keeps one pending run and drops older pending ones.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -143,6 +144,8 @@ jobs:
         run: |
           ./.github/scripts/tests/CppBuildTools.Tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "CppBuildTools unit tests failed" }
+          ./.github/scripts/tests/CppFailureKind.Tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "CppFailureKind unit tests failed" }
 
       # A pinned dependency added or bumped without its SBOM entry fails here.
       - name: Check cpp/SBOM.spdx.json matches pinned dependencies
@@ -306,7 +309,7 @@ jobs:
       - Windows
       - xsj-dispatch
       - strix-point
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
     # What kind of failure this was, so the summary can tell a broken runner from a
     # failing test (issue #9837).
     outputs:
@@ -334,7 +337,8 @@ jobs:
       - name: Ensure C++ build tools are available
         shell: powershell
         run: |
-          powershell -ExecutionPolicy Bypass -File .github\scripts\Ensure-CppBuildTools.ps1 -CMakeVersion 3.31.4 -W64DevkitVersion 2.5.0
+          powershell -ExecutionPolicy Bypass -File .github\scripts\Ensure-CppBuildTools.ps1 -CMakeVersion 3.31.4 -W64DevkitVersion 2.5.0 |
+              Tee-Object -FilePath cpp-integration-build.log
           if ($LASTEXITCODE -ne 0) { throw "C++ build tools setup failed" }
 
       - name: Restore FetchContent cache
@@ -355,14 +359,31 @@ jobs:
                   $gen = @("-G", "MinGW Makefiles")
               }
           }
+          # Starts the log over: only what this step says explains its failure.
+          # Under 'Stop', 2>&1 turns a tool's first stderr line into an exception.
+          $ErrorActionPreference = 'Continue'
           cmake -B cpp/build-integration -S cpp @gen `
                 -DCMAKE_BUILD_TYPE=Release `
                 -DGAIA_BUILD_INTEGRATION_TESTS=ON `
                 -DGAIA_BUILD_TESTS=OFF `
-                -DGAIA_BUILD_EXAMPLES=OFF
+                -DGAIA_BUILD_EXAMPLES=OFF 2>&1 |
+              ForEach-Object { "$_" } | Tee-Object -FilePath cpp-integration-build.log
           if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
-          cmake --build cpp/build-integration --config Release --parallel
+          cmake --build cpp/build-integration --config Release --parallel 2>&1 |
+              ForEach-Object { "$_" } | Tee-Object -FilePath cpp-integration-build.log -Append
           if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
+
+          # Start the unsigned test program once: a machine that blocks it otherwise
+          # fails minutes later, inside CTest, as "Result: unknown error".
+          $exe = Get-ChildItem cpp/build-integration -Recurse -Filter tests_integration.exe | Select-Object -First 1
+          if (-not $exe) { throw "The build made no tests_integration.exe" }
+          try {
+              & $exe.FullName --gtest_list_tests | Out-Null
+          } catch {
+              $_.Exception.Message | Tee-Object -FilePath cpp-integration-build.log -Append
+              throw
+          }
+          if ($LASTEXITCODE -ne 0) { throw "tests_integration.exe could not list its tests (exit $LASTEXITCODE)" }
 
       # CMake reports a try_compile that could not start its build program as a
       # bare "unknown error", which reads as a broken compiler and sends people
@@ -373,7 +394,7 @@ jobs:
         shell: powershell
         run: |
           Write-Host "Runner: $env:RUNNER_NAME"
-          foreach ($name in @('cc.exe', 'g++.exe', 'mingw32-make.exe')) {
+          foreach ($name in @('cc.exe', 'g++.exe', 'windres.exe', 'mingw32-make.exe')) {
               $cmd = Get-Command $name -ErrorAction SilentlyContinue
               if (-not $cmd) { Write-Host "$name : NOT ON PATH"; continue }
               $prev = $ErrorActionPreference
@@ -543,40 +564,28 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           BUILD_OUTCOME: ${{ steps.cpp_configure_build.outcome }}
         run: |
+          . ./.github/scripts/CppFailureKind.ps1
+          function Read-Log([string]$Path) {
+              if (Test-Path -LiteralPath $Path) { return (Get-Content -LiteralPath $Path -Raw) }
+              return ""
+          }
           $kind = "none"
           $detail = ""
-          $phase = if (Test-Path integration-phase.txt) { (Get-Content integration-phase.txt -Raw).Trim() } else { "" }
           if ($env:JOB_STATUS -ne "success") {
-              if ($env:BUILD_OUTCOME -eq "failure") {
-                  # A compile error in the change and a blocked toolchain both land here.
-                  $kind = "build"
-                  $detail = "could not build the integration tests: a compile error in this change, or a toolchain the runner blocks (see 'Attribute a C++ toolchain failure')"
-              } elseif ($phase -eq "") {
-                  $kind = "runner-setup"
-                  $detail = "failed while preparing Python, Lemonade or the build tools, before any test ran"
-              } elseif ($phase -eq "lemonade") {
-                  $kind = "runner-setup"
-                  $detail = "could not start Lemonade or load its first model, before any test ran"
-              } else {
-                  $log = if (Test-Path cpp-integration-ctest.log) { Get-Content cpp-integration-ctest.log -Raw } else { "" }
-                  $failed = @([regex]::Matches($log, '(?m)^\[  FAILED  \] (\w+\.\w+)\s*$') |
-                      ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
-                  $load = [regex]::Match($log, "Failed to load model '([^']+)': ([^`"\\]+)")
-                  if ($load.Success) {
-                      $kind = "runner-setup"
-                      $detail = "could not load $($load.Groups[1].Value) ($($load.Groups[2].Value.Trim())); failed tests: $($failed -join ', ')"
-                  } else {
-                      $kind = "tests"
-                      $detail = "failed tests: $(if ($failed) { $failed -join ', ' } else { 'see the job log' })"
-                  }
-              }
+              $failure = Get-CppFailure -BuildOutcome $env:BUILD_OUTCOME `
+                  -Phase "$(Read-Log integration-phase.txt)".Trim() `
+                  -BuildLog (Read-Log cpp-integration-build.log) `
+                  -TestLog (Read-Log cpp-integration-ctest.log) `
+                  -ServerLog (Read-Log lemonade-server.log)
+              $kind = $failure.Kind
+              $detail = $failure.Detail
           }
           Write-Host "Runner: $env:RUNNER_NAME"
           Write-Host "Failure kind: $kind"
           if ($detail) { Write-Host "Detail: $detail" }
           if ($kind -eq "runner-setup" -and (Test-Path lemonade-server.log)) {
               Write-Host "`n===== lemonade-server.log: llama-server lines (last 40) ====="
-              Select-String -Path lemonade-server.log -Pattern 'llama-server|LlamaCpp|ServerProcess' |
+              Select-String -Path lemonade-server.log -Pattern 'llama-server|LlamaCpp|ServerProcess|\[Error\]' |
                   Select-Object -Last 40 | ForEach-Object { $_.Line }
           }
           # Add-Content, never `>>`: Windows PowerShell 5.1 appends UTF-16.
@@ -594,6 +603,7 @@ jobs:
             lemonade-server-stderr.log
             lemonade-server.log
             cpp-integration-ctest.log
+            cpp-integration-build.log
 
   # Performance benchmarks (runs after build passes). Not on pull requests: they
   # only warn, and shared runners are too noisy for a PR to act on one; every

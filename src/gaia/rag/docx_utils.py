@@ -6,6 +6,8 @@
 import zipfile
 from pathlib import Path
 
+from gaia.rag.docx_math import MATH_TAGS, equation_text
+
 #: Uncompressed size above which a .docx is refused as a likely zip bomb.
 MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 
@@ -32,7 +34,8 @@ def extract_docx_text(docx_path: str) -> str:
     interleaved. Paragraph text is collected by walking the inline tree,
     so runs nested in hyperlinks, **content controls** (``w:sdt`` — the
     fields used by form/template documents), and textboxes are captured —
-    not just the direct runs that ``Paragraph.text`` exposes. Tabs and
+    not just the direct runs that ``Paragraph.text`` exposes. Equations are
+    written on one line (``(a+b)/c``, ``x^2``). Tabs and
     line/page breaks become whitespace so adjacent words don't glue
     together, and the ``mc:Fallback`` (VML) twin of a DrawingML textbox is
     skipped so shape text isn't emitted twice. So is the old place of text
@@ -127,6 +130,8 @@ def extract_docx_text(docx_path: str) -> str:
                 out.append("-")
             elif tag in (w_br, w_cr):
                 out.append("\n")
+            elif tag in MATH_TAGS:
+                out.append(equation_text(child))
             elif tag in (mc_fallback, w_move_from):
                 continue
             else:

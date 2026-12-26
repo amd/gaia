@@ -55,6 +55,12 @@ def test_freeze_bundles_the_webui_build_where_the_server_looks():
     )
 
 
+def test_freeze_bundles_the_page_policy_beside_the_server():
+    policy = SERVER.with_name("csp.json")
+    assert policy.is_file()
+    assert (policy, "gaia/ui") in freeze.PACKAGE_DATA
+
+
 def test_freeze_refuses_without_a_webui_build(tmp_path, monkeypatch):
     monkeypatch.setattr(freeze, "WEBUI_DIST", tmp_path / "dist")
     # Only the UI build is missing; the test env need not hold every bundled module.
