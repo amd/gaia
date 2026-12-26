@@ -1543,9 +1543,10 @@ constexpr SectionEntry kSections[] = {
          "In settings files (INI, CFG, CONF, TOML, YAML, `.properties`), GAIA tries to hide\n"
          "the values of settings whose names end in a word such as `password`, `secret`,\n"
          "`token` or `credential`, or in a key such as `api_key` or `private_key`, before it\n"
-         "indexes them. The setting's name stays searchable. A secret under another name, such\n"
-         "as `license_key`, isn't recognized, so keep files that hold real secrets out of the\n"
-         "library.",
+         "indexes them. That includes settings that are commented out and command-line flags\n"
+         "such as `--password`. The setting's name stays searchable. A secret under another name,\n"
+         "such as `license_key`, isn't recognized, so keep files that hold real secrets out of\n"
+         "the library.",
      "",
      ""},
     {"agent_ui",
