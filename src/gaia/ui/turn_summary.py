@@ -413,7 +413,8 @@ class TurnLedger:
         memories and schedules, for the session panel's Outputs (#5277)."""
         out: List[Dict[str, Any]] = []
         # Use the inputs at turn start. The library also attaches new indexes at the end.
-        seen_documents = {Path(os.path.normpath(p)) for p in attached_documents}
+        seen_documents = {Path(os.path.realpath(p)) for p in attached_documents}
+        documents_left = _MAX_FILES
         for call in self._finished():
             tool, args, data = call["tool"], call["args"], call["data"]
             status = data.get("status") if isinstance(data, dict) else None
@@ -477,13 +478,16 @@ class TurnLedger:
                     self._collect_indexed_result(data, indexed)
                 # The native tool accepts a folder and reports each file it indexed.
                 for path in indexed or (args.get(_INDEX_TOOLS[tool]),):
+                    if not documents_left:
+                        break
                     if not isinstance(path, str) or not path:
                         continue
                     path = os.path.expanduser(path)
-                    key = Path(os.path.normpath(path))
+                    key = Path(os.path.realpath(path))
                     if key in seen_documents:
                         continue
                     seen_documents.add(key)
+                    documents_left -= 1
                     out.append({"kind": "document", "name": key.name, "path": path})
             elif tool == "remember" and isinstance(args.get("fact"), str):
                 out.append(
@@ -522,7 +526,17 @@ class TurnLedger:
                             "detail": command[:200],
                         }
                     )
-        return out[:_MAX_FILES]
+        # A folder can fill the document allowance in one call. Preserve the
+        # order of the other results and give them their own allowance.
+        other_left = _MAX_FILES
+        kept = []
+        for item in out:
+            if item["kind"] != "document":
+                if not other_left:
+                    continue
+                other_left -= 1
+            kept.append(item)
+        return kept
 
     def live_data(self) -> Dict[str, int]:
         calls = [

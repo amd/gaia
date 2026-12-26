@@ -7,6 +7,8 @@ Each artifact appears once with the turn that made it, survives a reload
 Undo restores its turn.
 """
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -317,6 +319,65 @@ def test_native_folder_index_lists_every_new_document(tmp_path, names, expected)
     assert [item["path"] for item in summary["outputs"]] == [
         str(tmp_path / name) for name in expected
     ]
+
+
+def test_a_large_folder_does_not_hide_later_outputs(tmp_path):
+    files = [{"file": str(tmp_path / f"{n}.md"), "chunks": 1} for n in range(40)]
+    ledger = _ledger(
+        (
+            "index_document",
+            {"path": "."},
+            {"status": "success", "indexed": files},
+            True,
+        ),
+        (
+            "remember",
+            {"fact": "Uses metric units"},
+            {"status": "stored", "knowledge_id": "k1"},
+            True,
+        ),
+        (
+            "generate_image",
+            {"prompt": "a tree"},
+            {"status": "success", "image_path": str(tmp_path / "tree.png")},
+            True,
+        ),
+    )
+    outputs = ledger.summary(location=None)["outputs"]
+    assert [item["kind"] for item in outputs] == ["document"] * 30 + ["memory", "image"]
+    assert outputs[-1]["name"] == "tree.png"
+
+
+@pytest.mark.parametrize("twice", [False, True])
+def test_linked_folder_matches_the_real_undo_record(
+    client, session_id, tmp_path, monkeypatch, twice
+):
+    db = client.app.state.db
+    file = tmp_path / "notes.md"
+    alias = tmp_path / "linked" / file.name
+    with fs.recording_turn(session_id) as rec:
+        fs.before_change(file, "write_file")
+        file.write_text("new", encoding="utf-8")
+    mid = _answer(db, session_id, _summary(files=[alias, file] if twice else [alias]))
+    rec.link_message(mid)
+
+    # Exercise the same path mapping on Windows without symlink privileges.
+    resolve = os.path.realpath
+
+    def linked(path, *args, **kwargs):
+        return resolve(file if str(path) == str(alias) else path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", linked)
+    url = f"/api/sessions/{session_id}"
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["path"], item["change"], item["state"]) == (
+        str(file),
+        "created",
+        "present",
+    )
+    assert client.post(f"{url}/changes/{rec.turn_id}/undo", json={}).status_code == 200
+    (item,) = client.get(f"{url}/outputs").json()["items"]
+    assert (item["message_id"], item["state"]) == (mid, "undone")
 
 
 def test_indexing_a_written_file_keeps_its_actions(client, session_id, tmp_path):

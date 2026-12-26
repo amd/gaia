@@ -43,6 +43,9 @@ def _ts(value: Optional[str]) -> Optional[str]:
 
 
 def _key(path: str) -> str:
+    # Undo records the resolved path, including junctions on Windows.
+    if os.path.isabs(path):
+        path = os.path.realpath(path)
     return os.path.normcase(os.path.normpath(path))
 
 
@@ -105,9 +108,17 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
 
     items: List[Dict[str, Any]] = []
     newest_file: Dict[str, Dict[str, Any]] = {}
+    seen_writes = set()
 
     def add_file(path: str, message_id: Optional[int], at: Optional[str]) -> None:
-        recorded = changes.pop((message_id, _key(path)), None)
+        key = _key(path)
+        # Two spellings in one turn share one undo record.
+        if (message_id, key) in seen_writes:
+            return
+        seen_writes.add((message_id, key))
+        recorded = changes.pop((message_id, key), None)
+        if recorded:
+            path = recorded["path"]
         item = _item(
             _file_kind(path),
             Path(path).name,
@@ -117,9 +128,9 @@ def list_outputs(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
             change=recorded["change"] if recorded else None,
             undone=bool(recorded and recorded["undone"]),
         )
-        current = newest_file.get(_key(path))
+        current = newest_file.get(key)
         if current is None or _file_order(item) >= _file_order(current):
-            newest_file[_key(path)] = item
+            newest_file[key] = item
 
     for answer in db.get_turn_summaries(session_id):
         mid, at, summary = answer["id"], answer["created_at"], answer["summary"]
