@@ -305,7 +305,9 @@ class StepUnanswered(StepDone):
     """The step was sent and nobody said what came of it."""
 
     def __init__(self, detail: str) -> None:
-        super().__init__(detail, did="No answer came back, so it may have been done.")
+        super().__init__(
+            detail, did="The step was sent but not confirmed, so it may have been done."
+        )
 
     @property
     def advice(self) -> str:

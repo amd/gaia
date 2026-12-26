@@ -1403,7 +1403,7 @@ class BrowserUseToolsMixin:
                 except StepOutcome as e:
                     return f"{driver.where}\n" + _step_line(f"Clicked {ref}.", e)
             _seen(snap)
-            return f"{driver.where}\nClicked {ref}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Clicked {ref}.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_click(ref: str) -> str:
@@ -1424,7 +1424,7 @@ class BrowserUseToolsMixin:
                     return f"{driver.where}\n" + _step_line(f"Typed into {ref}.", e)
             _seen(snap)
             suffix = " and pressed Enter" if press_enter else ""
-            return f"{driver.where}\nTyped into {ref}{suffix}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Typed into {ref}{suffix}.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_type(ref: str, text: str, press_enter: bool = False) -> str:
@@ -1484,7 +1484,7 @@ class BrowserUseToolsMixin:
                     )
             _seen(snap)
             names = ", ".join(Path(p).name for p in resolved)
-            return f"{driver.where}\nUploaded {names} via {ref}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Uploaded {names} via {ref}.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_upload(ref: str, paths: List[str]) -> str:
@@ -1545,7 +1545,7 @@ class BrowserUseToolsMixin:
                 except StepOutcome as e:
                     return f"{driver.where}\n" + _step_line("Went back.", e)
             _seen(snap)
-            return f"{driver.where}\nWent back.\n\n" + render(snap)
+            return _step_page(driver.where, "Went back.", snap)
 
         @tool(atomic=True, registry=shared)
         def browser_back() -> str:
@@ -1735,7 +1735,7 @@ class BrowserUseToolsMixin:
                 except StepOutcome as e:
                     return f"{driver.where}\n" + _step_line(f"Pressed {key}{on}.", e)
             seen(snap)
-            return f"{driver.where}\nPressed {key}{on}.\n\n" + render(snap)
+            return _step_page(driver.where, f"Pressed {key}{on}.", snap)
 
         def browser_press(key: str, ref: str = "") -> str:
             return answer("browser_press", _press, key, ref)
@@ -1816,7 +1816,8 @@ class BrowserUseToolsMixin:
                 return (
                     f"{driver.where}\nThe script failed: "
                     + fence("web page", "The error the page's script raised.", text)
-                    + after
+                    + "\nThe script may have changed the page. Don't run it again unless "
+                    "the page shows nothing happened." + after
                 )
             cut = " (cut short)" if truncated else ""
             return (
@@ -1936,11 +1937,21 @@ class BrowserUseToolsMixin:
                     logger.error("browser_batch step %d (%s) failed: %s", n, name, e)
                     stop = f"Step {n} ({name}) failed, so the batch stopped: {e}"
                     break
-                done.append(f"{n}. {line}")
                 if read is not None:
                     snap, unread = read, False
                     seen(snap)
+                    if name == "browser_back" and snap.get("step_note"):
+                        if snap.get("step_incomplete"):
+                            line = "Requested the previous page."
+                        stop = (
+                            f"Step {n} ({name}) changed the plan, so the batch stopped."
+                        )
+                done.append(f"{n}. {line}")
+                if stop:
+                    break
+            read_error = ""
             if unread:
+                snap = None  # A previous snapshot does not describe the page after this action.
                 try:
                     with driver.scoped(
                         approved, mixin._granted_frames("browser_snapshot")
@@ -1948,10 +1959,12 @@ class BrowserUseToolsMixin:
                         snap = driver.snapshot()
                     seen(snap)
                 except Exception as e:  # noqa: BLE001 — reported in the result
-                    done.append(f"Could not read the page afterwards: {e}")
+                    read_error = f"Could not read the page afterwards: {e}"
             lines = [driver.where, f"Ran {len(done)} of {len(plan)} steps:", *done]
             if stop:
                 lines.append(stop)
+            if read_error:
+                lines.append(read_error)
             if snap is not None:
                 lines += ["", render(snap)]
             return "\n".join(lines)
@@ -2077,6 +2090,14 @@ class BrowserUseToolsMixin:
                 return fail(e)
 
         return {DEV_SERVER_TOOL: dev_server}
+
+
+def _step_page(where: str, line: str, snap: dict) -> str:
+    """Keep the current page, without claiming an unconfirmed or partial step finished."""
+    from gaia.browser.snapshot import render
+
+    heading = "" if snap.get("step_incomplete") else f"{line}\n\n"
+    return f"{where}\n{heading}" + render(snap)
 
 
 def _step_line(line: str, e: StepOutcome) -> str:

@@ -3642,6 +3642,10 @@ struct RefusalRig {
         bridge.Post("/v1/navigate", [this, reply](const httplib::Request& req, httplib::Response& res) {
             tabUrl = gaia::json::parse(req.body).value("to", "");
             ++loads;
+            if (tabUrl == "back" && dropActReply) {
+                res.set_content_provider(64, "application/json", [](size_t, size_t, httplib::DataSink&) { return false; });
+                return;
+            }
             reply(res, {{"tabId", "t"}, {"url", tabUrl}, {"title", ""}});
         });
         bridge.Post("/v1/origin", [this, reply](const httplib::Request&, httplib::Response& res) {
@@ -3770,9 +3774,9 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
          {}, false, "tried to go to", true},
         {"page moved while read", none, {"off_scope", "The page is on https://shop.example, which this call was not approved to read."},
          false, "a site the user hasn't approved", false},
-        {"page left while read", none,
-         {"blocked_navigation", "Stopped the page from going to https://shop.example; https://shop.example was not approved."},
-         false, "https://shop.example was not approved", false},
+        {"redirect while read", none, {"blocked_navigation", "The destination was not approved."},
+         false, "not approved", false},
+        {"input unconfirmed", {{"uncertain", true}}, {}, false, "may have been done", true},
         {"tab closed", none, {"no_such_tab", "That tab is gone."}, false, "That tab is gone.", false},
         {"element gone", none, {"element_not_found", "Gone."}, false, "Gone.", false},
         {"page too slow", none, {"timeout", "Took too long."}, false, "Took too long.", false},
@@ -3805,9 +3809,17 @@ TEST(BrowserPaneActOnceTest, TroubleAfterAStepIsNeverAPlainFailure) {
             EXPECT_EQ(res.value("status", ""), "ok") << res.dump();
             EXPECT_TRUE(res.value("acted", false)) << res.dump();
             EXPECT_EQ(res.value("page_read", true), t.pageRead) << res.dump();
-            const bool leaves = t.reply.contains("blockedUrl") || t.readError.first == "off_scope" || t.readError.first == "blocked_navigation";
-            EXPECT_EQ(res.value("approval_needed", false), leaves) << res.dump();
+            const bool approval = t.reply.contains("blockedUrl") || t.readError.first == "off_scope" ||
+                                  t.readError.first == "blocked_navigation";
+            EXPECT_EQ(res.value("approval_needed", false), approval) << res.dump();
+            const bool uncertain = t.dropped || t.reply.value("uncertain", false);
+            EXPECT_EQ(res.value("uncertain", false), uncertain) << res.dump();
+            EXPECT_EQ(res.value("partial", false), t.reply.contains("did")) << res.dump();
             const std::string message = res.value("message", "");
+            if (uncertain || t.reply.contains("did")) {
+                EXPECT_EQ(message.find("This step is done"), std::string::npos) << message;
+                EXPECT_EQ(message.find("Enter was pressed"), std::string::npos) << message;
+            }
             EXPECT_NE(message.find(t.says), std::string::npos) << message;
             EXPECT_NE(message.find("again"), std::string::npos) << message;
             EXPECT_EQ(message.find("Nothing was done"), std::string::npos) << message;
@@ -3863,6 +3875,17 @@ TEST(BrowserPaneActOnceTest, ABatchStopsAtAStepThatWasDoneAndSaysSo) {
     EXPECT_EQ(res["steps"].size(), 1u);
     EXPECT_NE(res.value("stopped_reason", "").find("don't do it again"), std::string::npos) << res.dump();
     EXPECT_EQ(res.value("blocked_url", ""), "https://shop.example/pay");
+    EXPECT_TRUE(res.value("approval_needed", false));
+}
+
+TEST(BrowserPaneActOnceTest, BackWithALostReplyDoesNotRetry) {
+    RefusalRig rig;
+    ASSERT_EQ(rig.run("browser_snapshot", gaia::json::object()).value("status", ""), "ok");
+    rig.dropActReply = true;
+    const auto res = rig.run("browser_back", gaia::json::object());
+    EXPECT_EQ(rig.loads, 1);
+    EXPECT_TRUE(res.value("uncertain", false)) << res.dump();
+    EXPECT_NE(res.value("message", "").find("may have been done"), std::string::npos) << res.dump();
 }
 
 TEST(BrowserPaneActOnceTest, AStepThatNeverReachedThePageIsStillAFailure) {

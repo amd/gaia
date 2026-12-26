@@ -897,25 +897,30 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
     }
 }
 
-json BrowserPaneSession::postAct(const json& action, const json& target, const std::vector<std::string>& origins) const {
+json BrowserPaneSession::postStep(const std::string& op, const json& body) const {
     try {
-        return postBridge("act", {
-            {"sessionId", requireSessionId()},
-            {"tabId", nullptr},
-            {"action", action},
-            {"target", target},
-            {"allowedOrigins", json(origins)},
-        });
+        const json reply = postBridge(op, body);
+        if (reply.is_object() && !reply.empty()) return reply;
     } catch (const BridgeHttpError& e) {
         if (!e.unanswered()) throw;
     } catch (const HttpCancelledError&) {
     } catch (const json::exception&) {
     }
-    return {{"unanswered", true}};
+    return {{"uncertain", true}};
+}
+
+json BrowserPaneSession::postAct(const json& action, const json& target, const std::vector<std::string>& origins) const {
+    return postStep("act", {
+        {"sessionId", requireSessionId()},
+        {"tabId", nullptr},
+        {"action", action},
+        {"target", target},
+        {"allowedOrigins", json(origins)},
+    });
 }
 
 json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did) {
-    const bool unanswered = reply.value("unanswered", false);
+    const bool uncertain = reply.value("uncertain", false);
     const std::string part = reply.value("did", "");
     std::string next;
     if (reply.contains("after") && reply["after"].is_array()) {
@@ -944,15 +949,17 @@ json BrowserPaneSession::readAfterStep(const json& reply, const std::string& did
             next += std::string(" GAIA could not read the page afterwards: ") + e.what();
         }
     }
-    if (!unanswered && part.empty() && next.empty()) return out;
+    if (!uncertain && part.empty() && next.empty() && !approvalNeeded) return out;
 
     if (!out.is_object()) out = {{"status", "ok"}, {"page_read", false}};
     out["acted"] = true;
+    if (uncertain) out["uncertain"] = true;
+    if (!part.empty()) out["partial"] = true;
     if (approvalNeeded) out["approval_needed"] = true;
     if (reply.contains("blockedUrl")) out["blocked_url"] = reply["blockedUrl"];
     out["message"] =
-        unanswered ? "GAIA desktop got this step but never said what came of it, so it may have been done. Don't do it "
-                     "again unless the page shows it wasn't." + next
+        uncertain ? "This step was sent but not confirmed, so it may have been done. Don't do it "
+                    "again unless the page shows it wasn't." + next
         : !part.empty() ? "Only part of this step was done. " + part + next +
                               " Don't start it again: read the page and do only what is missing."
                         : did + next + " This step is done; don't do it again.";
@@ -1595,13 +1602,13 @@ json BrowserPaneSession::back() {
         touched_ = true;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
     }
-    postBridge("navigate", {
+    const json reply = postStep("navigate", {
         {"sessionId", sid},
         {"tabId", nullptr},
         {"to", "back"},
         {"allowedOrigins", json(origins)},
     });
-    return readAfterStep(json::object(), "GAIA went back a page.");
+    return readAfterStep(reply, "GAIA went back a page.");
 }
 
 json BrowserPaneSession::tabs(const std::string& switchTo) {
@@ -2181,6 +2188,8 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
             }
             const bool acts = toolName == "click" || toolName == "type" || toolName == "scroll" || toolName == "back";
             if (acts && latestSnap.contains("message")) {
+                if (latestSnap.value("partial", false)) stepResults.back()["status"] = "partial";
+                if (latestSnap.value("uncertain", false)) stepResults.back()["status"] = "uncertain";
                 stoppedReason = latestSnap["message"].get<std::string>();
                 stoppedAt = static_cast<int>(i + 1);
                 break;
@@ -2208,6 +2217,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
         out["title"] = latestSnap.value("title", "");
         out["snapshot"] = latestSnap.value("snapshot", "");
         if (latestSnap.contains("blocked_url")) out["blocked_url"] = latestSnap["blocked_url"];
+        if (latestSnap.value("approval_needed", false)) out["approval_needed"] = true;
     }
     return out;
 }

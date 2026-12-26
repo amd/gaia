@@ -3,7 +3,12 @@
 
 """A step the page already got never comes back as a failure, or the model does it twice."""
 
+from unittest.mock import Mock
+
 import pytest
+
+from gaia.browser.driver import PlaywrightDriver
+from gaia.browser.errors import InteractionFailed, StepUnanswered
 
 from .browser_pane_fake import fixture
 from .test_browser_pane_boxes import (  # noqa: F401 — fixtures
@@ -96,6 +101,158 @@ def test_answering_a_box_counts_even_if_the_page_cannot_be_read(
 def test_a_step_the_page_never_got_is_still_a_failure(agent, bridge):  # noqa: F811
     bridge.replies["act"] = _error("not_actionable")
     assert "Nothing was done" in tool(agent, "browser_click")(ref="g1e2")
+
+
+def test_a_partial_edit_does_not_claim_enter_was_pressed(agent, bridge):  # noqa: F811
+    bridge.replies["act"] = {
+        **fixture("act.json"),
+        "did": "The edit was sent, but Enter was not pressed.",
+    }
+    out = tool(agent, "browser_type")(ref="g1e1", text="Ada", press_enter=True)
+    assert "Enter was not pressed" in out
+    assert "Typed into" not in out
+    assert "and pressed Enter" not in out
+
+
+@pytest.mark.parametrize("unread", [False, True])
+def test_an_unconfirmed_click_stays_unconfirmed(agent, bridge, unread):  # noqa: F811
+    bridge.replies["act"] = {**fixture("act.json"), "uncertain": True}
+    if unread:
+        bridge.replies["evaluate"] = _error("timeout")
+    out = tool(agent, "browser_click")(ref="g1e2")
+    assert "Clicked g1e2" not in out
+    assert "may have been done" in out
+    assert "Don't do it again unless" in out
+    assert ("could not be read afterwards" in out) == unread
+
+
+def test_a_picker_click_is_not_an_upload(agent, bridge, tmp_path):  # noqa: F811
+    doc = tmp_path / "sample.txt"
+    doc.write_text("example")
+    agent.path_validator = Mock()
+    agent.path_validator.validate_read.return_value = True, ""
+    bridge.replies["act"] = {
+        **fixture("act.json"),
+        "did": "The upload button was clicked, but no file was attached.",
+        "after": ["The picker accepts only one file."],
+    }
+    out = tool(agent, "browser_upload")(ref="g1e1", paths=[str(doc)])
+    assert "Uploaded" not in out
+    assert "no file was attached" in out
+    assert "accepts only one file" in out
+
+
+def test_a_failed_read_is_not_another_batch_step(agent, bridge):  # noqa: F811
+    bridge.replies["act"] = fixture("act_after.json")
+    bridge.replies["evaluate"] = _error("timeout")
+    step = {"tool": "browser_type", "ref": "g1e1", "text": "Ada"}
+    out = tool(agent, "browser_batch")(steps=[step, step])
+    assert "Ran 1 of 2 steps:" in out
+    assert "Could not read the page afterwards" in out
+    assert bridge.ops().count("act") == 1
+
+
+@pytest.mark.parametrize("reply", [_no_reply, {"uncertain": True}, {}])
+def test_a_lost_back_reply_is_not_a_failed_navigation(
+    agent, bridge, reply  # noqa: F811
+):
+    bridge.replies["navigate"] = reply
+    out = tool(agent, "browser_back")()
+    assert "may have been done" in out
+    assert "Went back." not in out
+    assert bridge.ops().count("navigate") == 1
+
+
+def test_a_batch_stops_when_back_is_not_confirmed(agent, bridge):  # noqa: F811
+    bridge.replies["navigate"] = {"uncertain": True}
+    step = {"tool": "browser_back"}
+    out = tool(agent, "browser_batch")(steps=[step, step])
+    assert "Ran 1 of 2 steps:" in out
+    assert "may have been done" in out
+    assert "Went back." not in out
+    assert bridge.ops().count("navigate") == 1
+
+
+@pytest.fixture
+def mock_driver():
+    driver = PlaywrightDriver(headless=True)
+    driver._submit = lambda fn, **_: fn()
+    driver._page = Mock()
+    driver._open_pages = Mock(return_value=[driver._page])
+    driver._locator_for = Mock()
+    return driver
+
+
+@pytest.mark.parametrize(
+    "log",
+    ["reply lost", "waiting for scheduled navigations", "performing click action"],
+)
+def test_a_lost_click_reply_must_not_trigger_a_retry(mock_driver, log):
+    mock_driver._locator_for.return_value.first.click.side_effect = TimeoutError(log)
+    mock_driver._covering_element = Mock(return_value="a confirmation")
+    with pytest.raises(StepUnanswered):
+        mock_driver.click("g1e1")
+    mock_driver._covering_element.assert_not_called()
+
+
+def test_a_blocked_click_was_not_dispatched(mock_driver):
+    target = mock_driver._locator_for.return_value.first
+    target.click.side_effect = TimeoutError("a banner intercepts pointer events")
+    mock_driver._covering_element = Mock(return_value="a banner")
+    with pytest.raises(InteractionFailed, match="covered by a banner"):
+        mock_driver.click("g1e1")
+
+
+@pytest.mark.parametrize(
+    "tag,method,detail",
+    [
+        (
+            "button",
+            "fill",
+            "Element is not an <input>, <textarea> or [contenteditable] element",
+        ),
+        ("input", "fill", 'Input of type "button" cannot be filled'),
+        (
+            "select",
+            "select_option",
+            "Timeout 30000ms exceeded.\n  - did not find some options",
+        ),
+    ],
+)
+def test_a_refused_edit_has_not_been_sent(mock_driver, tag, method, detail):
+    target = mock_driver._locator_for.return_value.first
+    target.evaluate.return_value = tag
+    getattr(target, method).side_effect = TimeoutError(detail)
+    with pytest.raises(InteractionFailed) as error:
+        mock_driver.type_text("g1e1", "Ada", press_enter=True)
+    reason = "did not find some options" if tag == "select" else detail
+    assert reason in str(error.value)
+    mock_driver._page.keyboard.press.assert_not_called()
+
+
+@pytest.mark.parametrize("tag,method", [("input", "fill"), ("select", "select_option")])
+def test_edit_timeout_can_follow_a_change_event(mock_driver, tag, method):
+    target = mock_driver._locator_for.return_value.first
+    target.evaluate.return_value = tag
+    getattr(target, method).side_effect = TimeoutError("reply lost")
+    with pytest.raises(StepUnanswered, match="reply lost") as result:
+        mock_driver.type_text("g1e1", "Ada", press_enter=True)
+    if tag == "input":
+        assert "Enter was not pressed" in str(result.value)
+    mock_driver._page.keyboard.press.assert_not_called()
+
+
+def test_back_does_not_run_after_expiring_in_the_queue():
+    driver = PlaywrightDriver(headless=True, op_timeout_s=0.001)
+    driver._thread = Mock()
+    driver._page = Mock()
+    driver._open_pages = Mock(return_value=[driver._page])
+    with pytest.raises(InteractionFailed):
+        driver.back()
+    queued, _ = driver._jobs.get_nowait()
+    with pytest.raises(InteractionFailed):
+        queued()
+    driver._page.go_back.assert_not_called()
 
 
 TABLE_STEPS = {

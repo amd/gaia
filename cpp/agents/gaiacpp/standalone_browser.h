@@ -55,8 +55,9 @@ inline std::function<void()> registerStandaloneBrowser(ToolRegistry& registry,
                 return {{"status", "error"}, {"error", anonymousOnly ? "Sign-in requires an interactive chat"
                                                                     : "Sign in by hand with browser_login"}};
             const auto unanswered = [&name](const std::string& why) -> json {
-                if (name != "browser_click" && name != "browser_type") return {{"status", "error"}, {"error", why}};
-                return {{"status", "success"}, {"page_read", false},
+                if (name != "browser_click" && name != "browser_type" && name != "browser_back")
+                    return {{"status", "error"}, {"error", why}};
+                return {{"status", "success"}, {"page_read", false}, {"uncertain", true},
                         {"message", "This step was sent but no answer came back, so it may have been done. Don't do it "
                                     "again unless the page, opened again, shows it wasn't. " + why}};
             };

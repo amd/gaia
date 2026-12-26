@@ -435,18 +435,19 @@ const windowHiddenError = () =>
 
 async function clickAt(ctx, { x, y }, did, whole) {
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-  markSent(ctx, "The mouse button was pressed but not released, so the click may not have counted.", false);
+  // A mousedown handler can open a dialog or hang before we send mouseup.
+  markSent(ctx, "The mouse press was sent without a release, so the click may not have counted.", false);
   await ctx.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", buttons: 1, clickCount: 1 });
   markSent(ctx, did, whole);
   await ctx.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", buttons: 0, clickCount: 1 });
 }
 
-async function pressKey(ctx, name, did = `${name} was pressed.`, before = "") {
+async function pressKey(ctx, name, did = `${name} was pressed.`, { before = "", whole = true } = {}) {
   const def = keyFor(name);
   markSent(ctx, `${before}${name} was pressed but not released, so it may not have counted.`, false);
   const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.keyCode, nativeVirtualKeyCode: def.keyCode };
   await ctx.send("Input.dispatchKeyEvent", def.text ? { type: "keyDown", ...base, text: def.text, unmodifiedText: def.text } : { type: "rawKeyDown", ...base });
-  markSent(ctx, did);
+  markSent(ctx, did, whole);
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
@@ -479,13 +480,14 @@ async function fill(ctx, frame, selector, text, pressEnter, label = "Typing") {
   await clickIn(ctx, frame, at, label, "The field was clicked, but nothing was typed into it.", false);
   await ctx.exec(frame, call(SELECT_TEXT_JS, selector));
   const typed = text ? "The text was typed" : "The field was emptied";
+  // A timeout during the edit stops the action before it can submit the form.
+  const editing = pressEnter ? "The edit was sent, but Enter was not pressed." : `${typed}.`;
   if (text) {
-    markSent(ctx, pressEnter ? `${typed}, but Enter was not pressed.` : `${typed}.`, !pressEnter);
+    markSent(ctx, editing, !pressEnter);
     await ctx.send("Input.insertText", { text });
-  } else await pressKey(ctx, "Backspace", `${typed}.`);
+  } else await pressKey(ctx, "Backspace", editing, { whole: !pressEnter });
   if (pressEnter) {
-    markSent(ctx, `${typed}, but Enter was not pressed.`, false);
-    await pressKey(ctx, "Enter", `${typed} and Enter was pressed.`, `${typed}. `);
+    await pressKey(ctx, "Enter", `${typed} and Enter was pressed.`, { before: `${typed}. ` });
   }
 }
 
