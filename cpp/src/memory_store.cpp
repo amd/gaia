@@ -18,6 +18,7 @@
 #include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/types.h"
+#include "gaia/visible_text.h"
 #include "gaia/security.h"
 #include "path_utils.h"
 #include "text_regex.h"
@@ -753,6 +754,17 @@ std::vector<std::string> plainFactWords(const std::string& text) {
                 continue;
             }
         }
+        if (static_cast<unsigned char>(text[i]) >= 0x80) {
+            // Curly quotes, dashes and typographic spaces separate words just
+            // like their ASCII forms. Keep the letters and marks in names.
+            const auto [cp, len] = decodeUtf8At(text, i);
+            if (cp == 0xA0 || cp == 0xAB || cp == 0xBB || (cp >= 0x2000 && cp <= 0x206F) ||
+                cp == 0x3000 || cp == 0x3001 || cp == 0x3002 || cp == 0x2212) {
+                stripped.push_back(cp == 0x2212 ? '-' : ' ');
+                i += len;
+                continue;
+            }
+        }
         stripped.push_back(text[i++]);
     }
     const std::string low = gaia::detail::lowerAscii(stripped);
@@ -781,13 +793,26 @@ std::vector<std::string> plainFactWords(const std::string& text) {
                 i = w;
                 continue;
             }
-            out.push_back(low.substr(i, end - i));
+            const bool signedValue = i && (low[i - 1] == '-' || low[i - 1] == '+') &&
+                                     (i == 1 || !wordChar(static_cast<unsigned char>(low[i - 2])));
+            const size_t start = signedValue ? i - 1 : i;
+            out.push_back(low.substr(start, end - start));
             i = end;
         } else if (wordChar(c)) {
             size_t j = i + 1;
             while (j < low.size() && wordChar(static_cast<unsigned char>(low[j]))) ++j;
+            // The suffix in C++ or C# is part of the name.
+            if (c >= 'a' && c <= 'z') {
+                while (j < low.size() && (low[j] == '+' || low[j] == '#')) ++j;
+            }
             const std::string word = low.substr(i, j - i);
-            const bool morning = word == "am" && !out.empty() && digit(out.back().back());
+            // Check the actual preceding text, before filler words are dropped:
+            // "8 am" is a time, "Since 2020 I am vegetarian" is not.
+            bool morning = false;
+            if (word == "am" && i > 0) {
+                const size_t previous = low.find_last_not_of(" \t\r\n", i - 1);
+                morning = previous != std::string::npos && digit(low[previous]);
+            }
             if (morning || !filler.count(word)) out.push_back(word);
             i = j;
         } else {
@@ -805,7 +830,8 @@ std::string copyQualifiers(const std::string& text, const std::vector<std::strin
         qualifiers += (*it)[1].str();
     }
     for (const auto& word : words) {
-        if (std::any_of(word.begin(), word.end(), [](unsigned char c) { return c >= 0x80; })) {
+        if (word.front() == '-' || word.front() == '+' || word.back() == '+' || word.back() == '#' ||
+            std::any_of(word.begin(), word.end(), [](unsigned char c) { return c >= 0x80; })) {
             qualifiers += " " + word;
         }
     }
