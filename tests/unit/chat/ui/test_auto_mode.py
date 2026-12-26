@@ -546,6 +546,55 @@ class _DecisionProxy:
         return {"run_id": run_id, "decision": decision, "delivered": True}
 
 
+class _SwitchingReviewer(FixedReviewer):
+    """Clears the call after the person picked another mode."""
+
+    def __init__(self, mode):
+        super().__init__(Verdict(True, checked=True))
+        self.mode, self.perms = mode, permissions.SessionPermissions()
+
+    def review(self, *args, **kwargs):
+        self.perms.set_mode(self.mode)
+        return super().review(*args, **kwargs)
+
+
+def switching_handler(mode):
+    reviewer = _SwitchingReviewer(mode)
+    handler = auto_handler(reviewer.verdict)
+    reviewer.perms.set_mode(permissions.MODE_AUTO)
+    reviewer.perms.attach(handler)
+    handler.auto_reviewer = reviewer
+    return handler
+
+
+class TestAModeChangeDuringTheCheck:
+    """A mode change takes effect for a call still being checked."""
+
+    def _relay(self, mode):
+        handler = switching_handler(mode)
+        return TestRelayedGate()._dispatch(handler)
+
+    def test_a_relayed_call_asks_once_the_chat_is_back_in_ask(self):
+        decisions, events = self._relay(permissions.MODE_ASK)
+        assert decisions == []
+        asked = [e for e in events if e["type"] == "permission_request"]
+        assert len(asked) == 1 and "auto_reason" not in asked[0]
+        assert not [e for e in events if AUTO_RAN in str(e.get("message"))]
+
+    def test_an_in_process_call_asks_once_the_chat_is_back_in_ask(self):
+        handler = switching_handler(permissions.MODE_ASK)
+        handler.confirm_timeout_seconds = 0.2
+        assert not handler.confirm_tool_execution(
+            "run_shell_command", {"command": "pytest"}
+        )
+        assert [e for e in _events(handler) if e["type"] == "permission_request"]
+
+    def test_full_access_picked_meanwhile_adds_no_question(self):
+        decisions, events = self._relay(permissions.MODE_FULL_ACCESS)
+        assert decisions == [("r1", "allow", "c-1")]
+        assert not [e for e in events if e["type"] == "permission_request"]
+
+
 class TestRelayedGate:
     def _dispatch(self, handler, **event):
         from gaia.ui.sidecar import relay
