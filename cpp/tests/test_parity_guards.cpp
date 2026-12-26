@@ -1127,34 +1127,28 @@ TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
     std::ofstream(work / "tools" / "socket.py") << "print('hi')";  // Python would run this in place of the server's own
     bench::MockLlmServer mock;
     GaiaAgent agent(cfgFor(mock), inItsOwnShell(work));
+    const std::string wide = ":chat:python -m http.server", narrow = wide + " on 127.0.0.1";
+    const auto scope = [&](const std::string& tool, const json& args) { return grantKeyOf(*agent.tools().findTool(tool), args).substr(tool.size()); };
+    // A version no PC has, so nothing is started.
+    const std::string serve = "python3.99 -m http.server 8123 --bind 127.0.0.1", inTools = "(cd tools && " + serve + ")";
+    EXPECT_EQ(scope("bash_execute", {{"command", serve}}), narrow);
+    EXPECT_EQ(scope("bash_execute", {{"command", inTools}}), wide);
+    EXPECT_EQ(scope("bash_execute", {{"command", "(" + serve + ") ; " + inTools}}), wide) << "one server passes and one doesn't";
+    // A wait may run its command in another folder than the shell's.
+    EXPECT_EQ(scope("wait_for_condition", {{"command", serve}}), narrow);
+    EXPECT_EQ(scope("wait_for_condition", {{"command", serve}, {"working_directory", (work / "tools").generic_u8string()}}), wide);
+
     int asked = 0;
-    std::vector<std::string> offers;
-    agent.toolRegistry().setConfirmCallback([&](const std::string& name, const json& shown) {
-        offers.push_back(grantKeyOf(*agent.tools().findTool(name), shown));
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
         return ++asked == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
     });
-    // A version no PC has, so nothing is started.
-    const std::string serve = "python3.99 -m http.server 8123 --bind 127.0.0.1", wide = "bash_execute:chat:python -m http.server";
     const auto run = [&](const std::string& command) { agent.toolRegistry().executeTool("bash_execute", {{"command", command}}); };
     run(serve);
     run(serve + " &");
-    ASSERT_EQ(asked, 1);
-    EXPECT_EQ(offers[0], wide + " on 127.0.0.1");
-    // Polling in a different folder must use that folder's grant checks too.
-    const auto* wait = agent.tools().findTool("wait_for_condition");
-    ASSERT_NE(wait, nullptr);
-    ASSERT_TRUE(wait->grantScope);
-    const std::string here = wait->grantScope(json{{"command", serve}});
-    EXPECT_FALSE(here.empty());
-    EXPECT_NE(wait->grantScope(json{{"command", serve}, {"working_directory", "tools"}}), here);
-    run("(cd tools && " + serve + ")");
-    EXPECT_EQ(asked, 2) << "a folder that fails the check ran on the smaller answer";
-    run("(" + serve + ") ; (cd tools && " + serve + ")");
-    EXPECT_EQ(asked, 3) << "one server passes and one doesn't";
+    EXPECT_EQ(asked, 1);
     std::ofstream(work / "http.py") << "print('hi')";
     run(serve);
-    EXPECT_EQ(asked, 4) << "the folder changed after the answer";
-    for (size_t i = 1; i < offers.size(); ++i) EXPECT_EQ(offers[i], wide) << i;
+    EXPECT_EQ(asked, 2) << "the folder changed after the answer";
     fs::remove_all(work);
 }
 
