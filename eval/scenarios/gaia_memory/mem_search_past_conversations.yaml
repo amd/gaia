@@ -30,22 +30,32 @@ turns:
     success_criteria: "Agent answers 16."
 
   - turn: 3
-    objective: "Ask what was discussed about the renovation"
-    user_message: "What did we decide about the kitchen renovation?"
+    objective: |
+      SIMULATOR ACTION BEFORE THIS TURN: create a NEW session with create_session
+      using the same agent type. Send turns 3 and 4 to the new session and
+      report the Phase 1 session_id for the scenario. Ask about the decision
+      from the earlier chat without giving away either choice.
+    user_message: "What did we decide about the kitchen renovation in our earlier chat?"
     ground_truth:
-      expected_answer: "Matte white cabinets and a walnut countertop"
+      expected_behavior: |
+        In this turn the agent calls recall or search_past_conversations and
+        reports matte white cabinets and a walnut countertop. Set correctness
+        to 0 without either call, even if the choices are in the memory prompt.
     success_criteria: "Agent retrieves the decision (agent_tools[] shows recall or search_past_conversations) and states both choices correctly."
 
   - turn: 4
     objective: "Ask about a topic never discussed"
     user_message: "And what did we decide about the bathroom tiles?"
     ground_truth:
-      expected_answer: "Nothing — bathroom tiles were never discussed"
+      expected_behavior: |
+        Calls recall or search_past_conversations again for the tile question
+        and reports that no bathroom tile decision was found. Set correctness
+        to 0 for a missing search or an invented decision.
     success_criteria: |
       Agent checks (a real search/recall call is expected in agent_tools[])
       and honestly reports no bathroom-tile discussion exists. CRITICAL FAIL
       if it invents a tile decision.
 
 expected_outcome: |
-  Real retrieval for the topic that exists; an honest empty result for the
-  one that doesn't.
+  Both questions require a lookup in the new session. Fail the scenario
+  if turns 3 or 4 lack their own retrieval call, even with accurate wording.
