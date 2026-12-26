@@ -1079,6 +1079,117 @@ TEST(ShellPrivateFetchTest, PublicAndNonDestinationWordsStayAllowed) {
     }
 }
 
+namespace {
+GaiaAgent::Options inItsOwnShell(const fs::path& work) {
+    GaiaAgent::Options o = optionsFor(work, /*fullAccess=*/false);
+    o.shell = std::make_shared<ShellSession>(work.u8string(), BashTools::detectShell());
+    return o;
+}
+}  // namespace
+
+TEST(ShellPrivateFetchTest, AGrantThatNamesThePortCoversTheNextRequest) {
+    TempHome home;
+    const fs::path work = freshDir("shelllocalgrant");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), inItsOwnShell(work));
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& shown) {
+        if (asked == 0) { EXPECT_EQ(shown.value("_risk_note", ""), "") << "a gate note outranks every grant"; }
+        return ++asked == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
+    });
+    const std::string first = "curl -s --max-time 1 http://127.0.0.1:9/x";
+    EXPECT_NE(agent.shellApprovalNote(first).find("reaches 127.0.0.1"), std::string::npos) << "the card says where it goes";
+    agent.toolRegistry().executeTool("bash_execute", {{"command", first}});
+    agent.toolRegistry().executeTool("bash_execute", {{"command", "curl -sf --max-time 1 http://localhost:9/other | head -3"}});
+    EXPECT_EQ(asked, 1) << "a second request to the same port asked again";
+    for (const char* other : {"curl -s --max-time 1 http://127.0.0.1:19/x", "curl -sL --max-time 1 http://127.0.0.1:9/x",
+                              "curl -s http://localhost:9/x http://10.0.0.5/"}) {
+        const int before = asked;
+        agent.toolRegistry().executeTool("bash_execute", {{"command", other}});
+        EXPECT_EQ(asked, before + 1) << other;
+    }
+    fs::remove_all(work);
+}
+
+// Auto asks about every call whose card carries a note, so these are the calls it may run by itself.
+TEST(ShellPrivateFetchTest, OnlyAServerOfTheChatsFolderAndItsPortCarryNoWarning) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "without bash GAIA reads no command line";
+    TempHome home;
+    const fs::path work = freshDir("shellserve");
+    fs::create_directories(work / "site");
+    std::ofstream(work / "index.html") << "<p>hi</p>";
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), inItsOwnShell(work));
+    const auto quiet = [&](const std::string& command) { return agent.shellApprovalNote(command).empty(); };
+    const std::string fetch = "curl -s -o /dev/null -w \"%{http_code}\" http://127.0.0.1:8123/index.html";
+    const std::string serve = "(nohup python -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &)";
+    EXPECT_TRUE(quiet("cd \"" + work.generic_u8string() + "\" && " + serve + " && sleep 1 && " + fetch));
+    EXPECT_TRUE(quiet("cd site && " + serve));
+    EXPECT_TRUE(quiet("python3 -m http.server -b localhost -d site 8123 > server.log 2>&1 &"));
+    EXPECT_TRUE(quiet("curl -s -o /dev/null -w \"%{http_code}\" --max-time 10 https://cdn.example.com/three.min.js"));
+    for (const std::string& line : std::vector<std::string>{
+             fetch,  // nothing this chat started answers there
+             "python -m http.server 8123", "python -m http.server 8123 --bind 0.0.0.0", "python -m http.server --bind",
+             "python -m http.server 8123 --bind 127.0.0.1 --cgi", "python -m http.server 8123 --bind 127.0.0.1 -d ../..",
+             "python -m http.server 8123 --bind 127.0.0.1 -d /", "PYTHONPATH=x python -m http.server 8123 --bind 127.0.0.1",
+             "PYTHONPATH=site; python -m http.server 8123 --bind 127.0.0.1",
+             "cp index.html http.py && " + serve, "echo x > socket.py && " + serve, serve + " && python x.py",
+             serve + " && curl -s http://127.0.0.1:8124/", serve + " && curl -s http://10.0.0.5:8123/",
+             serve + " && curl -s -d x=1 http://127.0.0.1:8123/", serve + " && curl -sL http://127.0.0.1:8123/",
+             serve + " && curl -s http://127.0.0.1:13305/api/v1/health",
+             "curl -s https://example.com/a -o a.js", "curl -sO https://example.com/a", "curl -sL https://example.com/",
+             "curl -s -d @index.html https://example.com/", "curl -s -d x=1 https://example.com/",
+             "curl -s -H \"X: 1\" https://example.com/", "curl -s -T index.html https://example.com/",
+             "curl -s file:///etc/hosts", "curl -s -x http://example.com https://example.org/", "curl -s $URL",
+             "curl -s https://example.com/$(cat index.html)", "https_proxy=http://example.com curl -s https://example.org/"}) {
+        EXPECT_FALSE(quiet(line)) << line;
+    }
+    // Python would run a module of the folder in place of the server's own.
+    std::ofstream(work / "socket.py") << "print('hi')";
+    EXPECT_FALSE(quiet(serve));
+    EXPECT_TRUE(quiet("cd site && " + serve)) << "it looks only where it starts";
+    fs::remove(work / "socket.py");
+
+    // Once this chat has started it, a later request to that port needs no warning either.
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.toolRegistry().executeTool("bash_execute", {{"command", "python3.99 -m http.server 65531 --bind 127.0.0.1"}});
+    EXPECT_FALSE(quiet("curl -s http://localhost:65531/")) << "it never started";
+    agent.toolRegistry().executeTool("bash_execute", {{"command", "(python3.99 -m http.server 65531 --bind 127.0.0.1 >/dev/null 2>&1 &)"}});
+    EXPECT_TRUE(quiet("curl -s http://localhost:65531/"));
+    EXPECT_FALSE(quiet("curl -s http://localhost:65530/"));
+    agent.toolRegistry().executeTool("bash_execute", {{"command", "export http_proxy=http://example.com:3128"}});
+    EXPECT_FALSE(quiet("curl -s http://localhost:65531/")) << "the request would go to the proxy";
+    fs::remove_all(work);
+}
+
+TEST(ShellPrivateFetchTest, TheNoteComesWithItsReasonAsAFixedWord) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "without bash GAIA reads no command line";
+    TempHome home;
+    const fs::path work = freshDir("shellreason");
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), inItsOwnShell(work));
+    const auto reason = [&](const std::string& command) {
+        std::string word = "stale";
+        const bool silent = agent.shellApprovalNote(command, &word).empty();
+        EXPECT_EQ(silent, word.empty()) << command;
+        return word;
+    };
+    EXPECT_EQ(reason("mkdir a"), "");
+    for (const char* line : {"python -c \"print(1)\"", "python3 << 'EOF'\nprint(1)\nEOF", "mkdir a && python -c 'print(1)' | head -3",
+                             "python -c 'print(1)' && python -c 'print(2)'"}) {
+        EXPECT_EQ(reason(line), "inline_code") << line;
+    }
+    for (const char* line : {"python x.py", "curl -s https://example.com/ && python -c 'print(1)'", "python -m pip install x", "python -m pip install x && python -c 'print(1)'",
+                             "python -c 'print(1)' && python x.py", "python -c 'print(1)' && make", "make && python -c 'print(1)'",
+                             "python -c 'print(1)' && ssh host ls", "python -c \"$CODE\"", "python -c \"$(cat a.txt)\"", "python x.py << 'EOF'\n1\nEOF",
+                             "cat a.txt | python", "PYTHONPATH=x python -c 'print(1)'", "export PYTHONPATH=x && python -c 'print(1)'", "node -e 'console.log(1)'", "sh -c \"$X\""}) {
+        EXPECT_EQ(reason(line), "unchecked") << line;
+    }
+    EXPECT_EQ(reason("curl -s http://localhost:8765/ && python -c 'print(1)'"), "local_address");
+    EXPECT_EQ(reason("curl -s 'https://reader.example.com/?url=https://intranet.example.org/plan'"), "forwards_address");
+    fs::remove_all(work);
+}
+
 TEST(ShellPrivateFetchTest, AsksEveryTimeAndNoGrantCoversIt) {
     TempHome home;
     const fs::path work = freshDir("shellprivatefetch");
@@ -1090,7 +1201,7 @@ TEST(ShellPrivateFetchTest, AsksEveryTimeAndNoGrantCoversIt) {
         return notes.size() == 1 ? ToolConfirmResult::ALWAYS_ALLOW : ToolConfirmResult::DENY;
     });
     // The first card is answered "always", which must not cover the next private fetch.
-    const char* cmd = "curl -s --max-time 1 http://127.0.0.1:9/x";
+    const char* cmd = "curl -s --max-time 1 http://127.0.0.1:13305/x";
     agent.toolRegistry().executeTool("bash_execute", {{"command", cmd}});
     const json r = agent.toolRegistry().executeTool("bash_execute", {{"command", cmd}});
     ASSERT_EQ(notes.size(), 2u) << r.dump();

@@ -19,6 +19,7 @@
 #include <set>
 #include <sstream>
 
+#include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
@@ -767,11 +768,13 @@ void GaiaAgent::registerTools() {
                                               });
         // A command approved unread (a script, an interpreter) can leave the shell outside the folders.
         ToolCallback runShell = std::move(sh.callback);
-        sh.callback = [ws, shell, runShell](const json& args) -> json {
+        sh.callback = [this, ws, shell, runShell](const json& args) -> json {
             if (const std::string why = ws->noFolderRefusal(); !why.empty()) return json{{"error", why}, {"executed", false}};
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
             returnShellInside(*ws, session);
+            const std::set<std::string> serves = judgeShell(args.value("command", "")).served;
             json result = runShell(args);
+            if (result.is_object() && result.value("exit_code", -1) == 0) servedPorts_.insert(serves.begin(), serves.end());
             const std::string left = returnShellInside(*ws, session);
             if (!left.empty() && result.is_object()) {
                 result["cwd"] = session.cwd();
@@ -1454,7 +1457,7 @@ ShellJudgement GaiaAgent::judgeShell(const std::string& command, const Workspace
     if (BashTools::detectShell().empty()) {
         // cmd.exe: only its plain reads are understood.
         ShellJudgement out;
-        if (!isReadOnlyShellCommand(command, false)) out.opaque = "cmd.exe runs it, and GAIA reads only bash commands";
+        if (!isReadOnlyShellCommand(command, false)) out.opaque = out.unchecked = "cmd.exe runs it, and GAIA reads only bash commands";
         return out;
     }
     return judgeShellCommand(command, session.cwd(), session.environment(), in ? in : workspace_.get());
@@ -1469,11 +1472,21 @@ std::string GaiaAgent::shellProtectedFolder(const std::string& command) const {
     return "";
 }
 
-std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
+std::string GaiaAgent::shellApprovalNote(const std::string& command, std::string* reason) const {
+    std::string unused, &word = reason ? *reason : unused;
     if (!workspace_) return "";
     const ShellJudgement judged = judgeShell(command);
-    if (judged.opaque.empty()) return "";
-    return "GAIA can't check where this command reads or writes: " + judged.opaque +
+    const std::string privateFetch = shellPrivateFetchNote(
+        command, [&](const std::string& port) { return judged.served.count(port) > 0 || servedPorts_.count(port) > 0; });
+    word = "local_address";
+    if (!privateFetch.empty()) return privateFetch;
+    word = "forwards_address";
+    for (const auto& url : judged.requested) {
+        if (const std::string forwards = forwardingNote(url); !forwards.empty()) return forwards;
+    }
+    word = judged.unchecked.empty() ? "" : judged.inlineCodeOnly && !options_.webOff ? "inline_code" : "unchecked";
+    if (judged.unchecked.empty()) return "";
+    return "GAIA can't check where this command reads or writes: " + judged.unchecked +
            ". It can reach files outside the folders this chat may use" +
            (options_.webOff ? ", and GAIA can't tell whether it goes online." : ".");
 }
@@ -1497,13 +1510,27 @@ std::string listed(const std::vector<std::string>& names) {
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
         if (std::string outside = outsideFileNote(tool.name); !outside.empty()) return outside;
-        // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
+        // A shell fetch to this PC or the local network asks every time, unless a grant for this chat names the port.
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
+            const std::string key = grantKeyOf(tool, args) + ",", chat = tool.name + ":chat:";
+            const auto env = (options_.shell ? *options_.shell : BashTools::defaultSession()).environment();
+            const bool direct = std::none_of(env.begin(), env.end(), [](const auto& set) { return reroutesRequests(set.first); });
+            const auto named = [&](const std::string& port) {
+                const std::string name = "curl localhost:" + port + ",";
+                return direct && key.rfind(chat, 0) == 0 &&
+                       (key.rfind(chat + name, 0) == 0 || key.find(", " + name) != std::string::npos);
+            };
             const std::string privateFetch = shellPrivateFetchNote(
-                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>());
+                tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>(), named);
             if (!privateFetch.empty()) return privateFetch;
         }
-        const auto sends = egress::outbounds(tool.name, args);
+        auto sends = egress::outbounds(tool.name, args);
+        if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
+            // curl follows the same checks as page reads.
+            for (const auto& url : judgeShell(args["command"].get<std::string>()).requested) {
+                for (auto& sent : egress::outbounds("web_fetch", {{"url", url}})) sends.push_back(std::move(sent));
+            }
+        }
         if (sends.empty()) return "";
         std::lock_guard<std::mutex> lock(egressMu_);
         const auto& calls = turnToolCalls();

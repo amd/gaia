@@ -126,9 +126,14 @@ std::string codeFamily(const ShellPart& part, const std::string& language) {
 }
 
 // The name one command's grant goes by, or "" for one approved only as written. Sets `chatOnly` for a
-// program that can do anything the user can.
+// program that can do anything the user can, or that uses this PC's own ports.
 std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     if (part.words.empty() || part.words[0].empty()) return "";
+    if (part.words[0] == "nohup" && part.words.size() > 1 && part.words[1][0] != '-') {
+        ShellPart run = part;
+        run.words.erase(run.words.begin());
+        return oneCommandFamily(run, chatOnly);
+    }
     std::string program = part.words[0], sub;
 #ifdef _WIN32
     program = detail::lowerAscii(program);
@@ -142,10 +147,17 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     const auto runs = code.find(program.substr(0, program.find_last_not_of("0123456789.") + 1));
     if (runs != code.end() && program.back() != '.') {
         chatOnly = true;
+        // One that only this PC can reach is a smaller yes than any server.
+        if (!part.expands && !loopbackServerPort(part.words).empty()) return "python -m http.server on 127.0.0.1";
         return codeFamily(part, runs->second);
     }
     if (part.redirects || part.expands) return "";
     const auto& given = part.words;
+    if (program == "curl") {
+        const std::string port = loopbackPort(given);
+        if (!port.empty()) chatOnly = true;
+        return port.empty() ? "" : "curl localhost:" + port;
+    }
     // Programs that do one thing, whatever their arguments.
     static const std::set<std::string> plain = {
         "ls", "dir", "cat", "type", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "cd", "which",

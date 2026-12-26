@@ -5,6 +5,7 @@
 // program that calls shellPrivateFetchNote (gaiacpp), not for every user of the security checks.
 
 #include "gaia/security.h"
+#include "gaia/shell_guard.h"
 #include "gaia/web_tools.h"
 
 #include <algorithm>
@@ -474,7 +475,7 @@ std::string privateHostAmong(const std::string& program, const std::vector<std::
 }
 }  // namespace
 
-std::string shellPrivateFetchNote(const std::string& command) {
+std::string shellPrivateFetchNote(const std::string& command, const std::function<bool(const std::string& port)>& allowed) {
     // The web tools refuse these targets, so the shell asks the user before reaching them.
     for (const auto& segment : fetchWords(command)) {
         for (size_t i = 0; i < segment.size(); ++i) {
@@ -493,6 +494,12 @@ std::string shellPrivateFetchNote(const std::string& command) {
             operands.insert(operands.end(), segment.begin() + static_cast<long>(i) + 1, segment.end());
             const std::string host = privateHostAmong(program, operands);
             if (host.empty()) break;
+            if (allowed) {
+                std::vector<std::string> words = operands;
+                words.insert(words.begin(), program);
+                const std::string port = loopbackPort(words);
+                if (!port.empty() && allowed(port)) break;
+            }
             return "This command reaches " + host +
                    ", a local or private address GAIA's web tools don't fetch. Allow it only if you meant it "
                    "to reach a service on this PC or your network.";

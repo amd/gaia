@@ -1286,7 +1286,8 @@ private:
         if (!run) return ToolConfirmResult::UNATTENDED;
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
-        const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
+        std::string riskReason;
+        const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", ""), &riskReason) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
         if (run->skipPermissions && tool != kPathAccessPrompt && !card.outside && !needsPersonToApprove(tool)) {
             return ToolConfirmResult::ALLOW_ONCE;
@@ -1396,8 +1397,13 @@ private:
         if (tool == "web_fetch") {
             const std::string note = forwardingNote(args.value("url", ""));
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
+            if (!note.empty()) riskReason = "forwards_address";
         }
-        if (!riskNote.empty()) ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
+        if (!riskNote.empty()) {
+            ev["prompt_context"]["risk_note"] = visible(riskNote, Shown::Line);
+            riskReason = "gate";
+        }
+        if (!riskReason.empty()) ev["prompt_context"]["risk_reason"] = riskReason;
         run->push(ev);
         // Other chats may run while this one waits for its user.
         if (s.agent) s.agent->releaseNpu();

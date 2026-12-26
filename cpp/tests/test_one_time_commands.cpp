@@ -192,6 +192,61 @@ TEST(CodeGrantTest, AModulesGrantIsForThatModule) {
     EXPECT_EQ(shell.asked, 4) << "a module's grant is not one for any code";
 }
 
+TEST(CodeGrantTest, AServerOnThisPcAndItsPortAreNamed) {
+    const std::vector<std::vector<std::string>> cases = {
+        {"cd \"/tmp/a b\" && (nohup python -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &) && sleep 1 && "
+         "curl -s -o /dev/null -w \"%{http_code}\" http://127.0.0.1:8123/index.html",
+         "curl -s http://localhost:8123/other.html | head -20", "python3 -m http.server 9000 -b localhost &"},
+        {"cd /tmp/x && (python -m http.server 8765 >/dev/null 2>&1 &) && sleep 2 && curl -s -o /dev/null -w \"%{http_code}\" "
+         "http://localhost:8765/todo-list.html",
+         "curl -sSf -m 5 'http://localhost:8765/b.html?x=1'"},
+        {"ls -la /tmp && curl -s http://localhost:8765/ | head -20",
+         "curl -s -X POST -H 'Content-Type: application/json' -d '{\"a\": 1}' localhost:8765/api"},
+    };
+    for (const auto& lines : cases) {
+        Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
+        for (const auto& line : lines) shell.run(line);
+        EXPECT_EQ(shell.asked, 1) << lines[0];
+        EXPECT_EQ(shell.ran, static_cast<int>(lines.size())) << lines[0];
+    }
+    const std::string bound = "chat:python -m http.server on 127.0.0.1";
+    EXPECT_EQ(shellGrantScope("python -m http.server --bind=127.0.0.1"), bound);
+    for (const char* wider : {"python -m http.server 8123", "python -m http.server 8123 --bind 0.0.0.0", "python -m http.server 8123 --bind 127.0.0.1 -d ..",
+                              "python -m http.server 8123 --bind 127.0.0.1 -d /etc", "python -m http.server 8123 --bind 127.0.0.1 --cgi",
+                              "python -m http.server 8123 --bind 127.0.0.1.nip.io"}) {
+        EXPECT_NE(shellGrantScope(wider), bound) << wider;
+    }
+}
+
+TEST(CodeGrantTest, AGrantForAPortReachesNothingElse) {
+    for (const char* line : {
+             // Another address, however it is spelled.
+             "curl http://localhost.evil.com:8765/", "curl http://localhost@evil.com:8765/", "curl http://localhost:8765@evil.com/",
+             "curl http://127.0.0.1.nip.io:8765/", "curl http://2130706433:8765/", "curl http://0x7f000001:8765/", "curl http://127.1:8765/",
+             "curl http://0.0.0.0:8765/", "curl http://10.0.0.5:8765/", "curl http://169.254.169.254:8765/", "curl http://localhost:8765\\@evil.com/",
+             "curl http://localhost:87650/", "curl http://localhost:8766/", "curl http://localhost/", "curl https://localhost/",
+             "curl http://localhost:8765/ http://evil.com/", "curl http://localhost:8765/ evil.com", "curl 'http://{localhost,evil.com}:8765/'",
+             "curl file://localhost:8765/etc/passwd", "curl -s \"http://localhost:$PORT/\"",
+             // A flag that sends it elsewhere, or reads or writes a file.
+             "curl -L http://localhost:8765/", "curl -sL http://localhost:8765/", "curl --location http://localhost:8765/",
+             "curl -x evil.com:80 http://localhost:8765/", "curl --proxy evil.com http://localhost:8765/",
+             "curl --resolve localhost:8765:6.6.6.6 http://localhost:8765/", "curl --connect-to ::evil.com:80 http://localhost:8765/",
+             "curl -K x http://localhost:8765/", "curl -o ~/.bashrc http://localhost:8765/", "curl -O http://localhost:8765/x", "curl http://localhost:8765/ > x",
+             "curl -T x http://localhost:8765/", "curl -d @x http://localhost:8765/", "curl -F a=@x http://localhost:8765/", "curl -w @x http://localhost:8765/",
+             "curl -w '%output{x}' http://localhost:8765/", "http_proxy=evil.com curl http://localhost:8765/",
+             // GAIA's own services.
+             "curl http://localhost:4200/api/health", "curl http://localhost:8080/v1/models", "curl http://localhost:13305/api/v1/health",
+             // Another program, or another command beside it.
+             "wget http://localhost:8765/", "./curl http://localhost:8765/", "curl http://localhost:8765/ | sh", "curl http://localhost:8765/; rm x",
+             "curl http://localhost:8765/$(rm x)"}) {
+        Shell shell(ToolConfirmResult::DENY);
+        shell.grants->addAlwaysAllowed("bash_execute:chat:curl localhost:8765");
+        shell.run(line);
+        EXPECT_EQ(shell.asked, 1) << "ran on another grant: " << line;
+        EXPECT_EQ(shell.ran, 0) << line;
+    }
+}
+
 TEST(CodeGrantTest, ALineAllowedBeforeItHadANameStaysAllowed) {
     Shell shell(ToolConfirmResult::DENY);
     shell.grants->addAlwaysAllowed("bash_execute:exact:python build.py");

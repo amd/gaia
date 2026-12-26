@@ -700,6 +700,25 @@ bool isLocalHost(std::string host) {
     return host == "localhost" || host == "::1" || host == "0.0.0.0" || host.rfind("127.", 0) == 0;
 }
 
+bool isModuleFile(const fs::path& file) {
+    static const Names endings = {".py", ".pyc", ".pyd", ".so", ".pyw"};
+    return endings.count(gaia::detail::lowerAscii(file.extension().u8string())) > 0;
+}
+
+// True when Python started in `folder` could import something from it; also when that can't be read.
+bool holdsModules(const std::string& folder) {
+    std::error_code ec, ignored;
+    fs::directory_iterator it(fs::u8path(folder), ec), end;
+    for (int seen = 0; !ec && it != end; it.increment(ec)) {
+        if (++seen > 2000 || isModuleFile(it->path())) return true;
+        if (it->is_directory(ignored) && (fs::exists(it->path() / "__init__.py", ignored) ||
+                                          fs::exists(it->path() / "__init__.pyc", ignored))) {
+            return true;
+        }
+    }
+    return static_cast<bool>(ec);
+}
+
 // True for sed commands that only edit the text: no w, r or e, which write, read or run something else.
 bool sedScriptIsPlain(const std::string& script) {
     size_t i = 0;
@@ -954,8 +973,13 @@ public:
 private:
     // --- findings ---------------------------------------------------------
 
-    void opaque(const std::string& why) {
+    // Routine: what the command does is known, though not by the paths it names.
+    enum class Unread { Other, InlineCode, Routine };
+    void opaque(const std::string& why, Unread kind = Unread::Other) {
         out_.writes.complete = false;
+        if (kind == Unread::InlineCode) out_.inlineCodeOnly = out_.unchecked.empty() || out_.inlineCodeOnly;
+        if (kind == Unread::Other) out_.inlineCodeOnly = false;
+        if (kind != Unread::Routine && out_.unchecked.empty()) out_.unchecked = why;
         if (!out_.opaque.empty()) return;
         out_.opaque = why;
         out_.opaqueAt = current_;
@@ -2018,7 +2042,7 @@ private:
                 network(name);
             }
             if (info && name != "rsync") return;  // curl --version prints and exits
-            opaque(name + " can copy files to and from another computer");
+            opaque(name + " can copy files to and from another computer", onlyAsks(fields, from, st, call) ? Unread::Routine : Unread::Other);
             looseOperands(fields, from + 1, st);
             return;
         }
@@ -2034,6 +2058,54 @@ private:
         }
         opaque(why);
         looseOperands(fields, from + 1, st);
+    }
+
+    // A command's words, or nothing when one is worked out while it runs or its settings steer it.
+    std::vector<std::string> knownWords(const std::vector<Field>& fields, size_t from, const Call& call) const {
+        std::vector<std::string> words;
+        if (!call.prefixEnv.empty()) return words;
+        for (size_t i = from; i < fields.size(); ++i) {
+            if (fields[i].unknown) return {};
+            words.push_back(fields[i].text());
+        }
+        return words;
+    }
+
+    // A plain web request to addresses written out in full.
+    bool onlyAsks(const std::vector<Field>& fields, size_t from, const State& st, const Call& call) {
+        const auto request = plainRequest(knownWords(fields, from, call));
+        if (!request || request->sends) return false;
+        for (const auto& [name, value] : env_) {
+            if (reroutesRequests(name)) return false;
+        }
+        for (const auto& [name, value] : st.vars) {
+            if (reroutesRequests(name)) return false;
+        }
+        for (const std::string& url : request->urls) {
+            const size_t host = url.rfind("http://", 0) == 0 ? 7 : url.rfind("https://", 0) == 0 ? 8 : 0;
+            if (host == 0 || url.substr(host, url.find_first_of("/?#", host) - host).find_first_of("@{}") != std::string::npos) return false;
+        }
+        out_.requested.insert(out_.requested.end(), request->urls.begin(), request->urls.end());
+        return true;
+    }
+
+    // Python was told where to find its modules, or how to run.
+    bool steersPython(const State& st) const {
+        const auto python = [](const auto& set) { return set.first.rfind("PYTHON", 0) == 0; };
+        return std::any_of(env_.begin(), env_.end(), python) || std::any_of(st.vars.begin(), st.vars.end(), python);
+    }
+
+    // A server of a workspace folder that only this PC can reach. Python looks for modules in the
+    // folder it starts in, so one holding modules could run them in place of the server.
+    bool servesFolder(const std::vector<Field>& fields, size_t from, const State& st, const Call& call) {
+        const std::vector<std::string> words = knownWords(fields, from, call);
+        const std::string port = loopbackServerPort(words);
+        if (port.empty() || !ws_ || st.folderUnknown || steersPython(st)) return false;
+        for (const auto& folder : st.folders) {
+            if (!ws_->locate(folder, "").allowed || holdsModules(folder)) return false;
+        }
+        out_.served.insert(port);
+        return true;
     }
 
     void noteScript(const std::string& language, const Field& file, const State& st) {
@@ -2101,7 +2173,11 @@ private:
 
     void interpreter(const std::vector<Field>& fields, size_t from, const State& st, const Call& call,
                      const std::string& name, const std::string& language) {
-        opaque(name + " runs code, which can read and write anywhere you can");
+        const std::string why = name + " runs code, which can read and write anywhere you can";
+        const bool python = language == "python";
+        opaque(why, python && servesFolder(fields, from, st, call) ? Unread::Routine
+                    : python && call.prefixEnv.empty() && !steersPython(st) ? Unread::InlineCode
+                                                                            : Unread::Other);
         bool codeGiven = false, fileGiven = false;
         bool moduleGiven = false;  // python -m: what follows is the module's to read, not a script to run
         for (size_t i = from + 1; i < fields.size(); ++i) {
@@ -2126,6 +2202,7 @@ private:
                         if (language == "applescript") shellInAppleScript(code.text(), st);
                     }
                 } else if (t == "-m" && language == "python" && i + 1 < fields.size()) {
+                    out_.inlineCodeOnly = false;
                     // Standard modules that are a network client when run as a program.
                     static const Names clients = {"webbrowser", "urllib.request", "http.client", "ftplib", "telnetlib",
                                                   "smtplib", "poplib", "imaplib", "nntplib", "xmlrpc.client"};
@@ -2157,6 +2234,8 @@ private:
             if (t.find_first_of(" \t\n;()'\"") != std::string::npos) pathsInCode(t, st);
             else pathIfLikely(t, st);
         }
+        // A file's code, or none that can be seen, is not on the line.
+        if (!codeGiven && (fileGiven || !call.stdinText)) out_.inlineCodeOnly = false;
         if (codeGiven || fileGiven || language == "powershell") return;
         if (call.stdinText) {
             pathsInCode(*call.stdinText, st);
@@ -3052,7 +3131,7 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
                                  const std::map<std::string, std::string>& env, const Workspace* ws) {
     ShellJudgement out;
     if (command.size() > kMaxCommandBytes) {
-        out.opaque = out.hidden = "it is too long to check";
+        out.opaque = out.unchecked = out.hidden = "it is too long to check";
         return out;
     }
     State st;
@@ -3074,7 +3153,7 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         return out;
     }
     for (const auto& [name, value] : env) {
-        if (steers(name)) out.opaque = "an earlier command changed " + named(name) + ", which decides what later commands do";
+        if (steers(name)) out.opaque = out.unchecked = "an earlier command changed " + named(name) + ", which decides what later commands do";
         (void)value;
     }
     Judge judge(ws, env, out);
@@ -3086,12 +3165,136 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
     // Which branch runs, and what each round of a loop names, is not known here.
     if (judge.branches()) out.writes.complete = false;
     // A link that appears part-way through a line can't be followed by a check made before the line runs.
-    if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.opaque.empty()) {
-        out.opaque = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"
-                                    : "it moves a link and then runs more commands";
+    if (out.compound && (judge.unpacks_ || judge.movesLinks_) && out.unchecked.empty()) {
+        out.opaque = out.unchecked = judge.unpacks_ ? "it unpacks an archive, and the archive may hold links: run the unpack as its own command"
+                                                    : "it moves a link and then runs more commands";
         out.opaqueAt = judge.unpacks_ ? judge.unpackAt_ : judge.linkAt_;
     }
+    out.inlineCodeOnly = out.inlineCodeOnly && !judge.unpacks_ && !judge.movesLinks_ && out.hidden.empty() &&
+                         out.network.empty() && out.requested.empty() && out.outsideWord.empty();
+    // A command beside the server could put a module in its folder first.
+    if (!out.served.empty()) {
+        static const Names quiet = {"cd", "sleep", "true", "wait", ":", "echo", "curl", "head", "tail", "grep", "wc", "cat", "ls"};
+        const bool alone = std::all_of(out.commands.begin(), out.commands.end(), [](const ShellPart& part) {
+            const size_t at = part.words.size() > 1 && part.words[0] == "nohup" ? 1 : 0;
+            return part.words.empty() || quiet.count(part.words[at]) || interpreterLanguage(part.words[at]) == "python";
+        });
+        if (!alone || std::any_of(out.written.begin(), out.written.end(), [](const std::string& f) { return isModuleFile(fs::u8path(f)); })) {
+            out.served.clear();
+            out.inlineCodeOnly = false;
+            if (out.unchecked.empty()) out.unchecked = out.opaque;
+        }
+    }
     return out;
+}
+
+std::optional<PlainRequest> plainRequest(const std::vector<std::string>& words) {
+    if (words.empty() || words[0] != "curl") return std::nullopt;
+    // Left out on purpose: -L, -x, --resolve and -K, which send the request elsewhere.
+    static const Names plain = {"--silent", "--show-error", "--fail", "--fail-with-body", "--include", "--head",
+                                "--verbose", "--compressed", "--no-buffer", "--retry-connrefused"};
+    static const Names valued = {"-m", "--max-time", "--connect-timeout", "--retry", "--retry-delay", "-w", "--write-out"};
+    static const Names sent = {"-X", "--request", "-H", "--header", "-d", "--data", "--json"};
+    PlainRequest out;
+    for (size_t i = 1; i < words.size(); ++i) {
+        std::string flag = words[i], value;
+        if (flag.empty()) return std::nullopt;
+        if (flag[0] != '-') {
+            out.urls.push_back(flag);
+            continue;
+        }
+        if (plain.count(flag)) continue;
+        // -sSo /dev/null: letters that take nothing, then perhaps one that takes a value.
+        const size_t at = flag.size() > 1 && flag[1] != '-' ? flag.find_first_not_of("sSfiIvN", 1) : 0;
+        if (at == std::string::npos) continue;
+        if (at > 0) {
+            value = flag.substr(at + 1);
+            flag = std::string("-") + flag[at];
+        }
+        if (value.empty()) {
+            if (++i >= words.size()) return std::nullopt;
+            value = words[i];
+        }
+        if (flag == "-o" || flag == "--output") {
+            if (value != "/dev/null" && value != "-") return std::nullopt;
+            continue;
+        }
+        // @file reads a file, and %output{file} writes one.
+        const bool body = sent.count(flag) > 0;
+        if ((!body && !valued.count(flag)) || value.empty() || value[0] == '@' || value.find("%output{") != std::string::npos) {
+            return std::nullopt;
+        }
+        out.sends = out.sends || body;
+    }
+    return out.urls.empty() ? std::nullopt : std::optional<PlainRequest>(out);
+}
+
+std::string loopbackServerPort(const std::vector<std::string>& words) {
+    if (words.size() < 4 || interpreterLanguage(words[0]) != "python") return "";
+    const size_t module = words[1] == "-u" ? 2 : 1;
+    if (words[module] != "-m" || words[module + 1] != "http.server") return "";
+    static const Names here = {"127.0.0.1", "localhost", "::1"};
+    std::string port;
+    bool bound = false;
+    for (size_t i = module + 2; i < words.size(); ++i) {
+        const std::string& w = words[i];
+        const size_t eq = w.rfind("--", 0) == 0 ? w.find('=') : std::string::npos;
+        const std::string flag = w.substr(0, eq);
+        if (flag == "--bind" || flag == "-b" || flag == "--directory" || flag == "-d") {
+            if (eq == std::string::npos && i + 1 >= words.size()) return "";
+            const std::string value = eq == std::string::npos ? words[++i] : w.substr(eq + 1);
+            if (flag == "--bind" || flag == "-b") {
+                if (!here.count(value)) return "";
+                bound = true;
+            } else if (value.empty() || value[0] == '/' || value[0] == '~' || value.find("..") != std::string::npos ||
+                       value.find_first_of(":\\$") != std::string::npos) {
+                return "";
+            }
+        } else if (port.empty() && !w.empty() && w.size() <= 5 && w[0] != '0' && w.find_first_not_of("0123456789") == std::string::npos) {
+            port = w;
+        } else {
+            return "";
+        }
+    }
+    return !bound ? "" : port.empty() ? "8000" : port;
+}
+
+std::string loopbackPort(const std::vector<std::string>& words) {
+    const auto request = plainRequest(words);
+    if (!request) return "";
+    std::string port;
+    for (std::string url : request->urls) {
+        url = detail::lowerAscii(url);
+        std::string at = "80";
+        if (url.rfind("http://", 0) == 0) url.erase(0, 7);
+        else if (url.rfind("https://", 0) == 0) url.erase(0, 8), at = "443";
+        // This PC's own spellings only; a name or number that could mean another address is none of them.
+        size_t end = 0;
+        for (const std::string name : {"localhost", "127.0.0.1", "[::1]"}) {
+            if (url.rfind(name, 0) == 0) end = name.size();
+        }
+        if (end == 0) return "";
+        if (url[end] == ':') {
+            const size_t stop = url.find_first_not_of("0123456789", end + 1);
+            at = url.substr(end + 1, stop == std::string::npos ? stop : stop - end - 1);
+            end = std::min(stop, url.size());
+            if (at.empty() || at.size() > 5 || at[0] == '0') return "";
+        }
+        if (end < url.size() && url[end] != '/' && url[end] != '?') return "";
+        if (!port.empty() && port != at) return "";
+        port = at;
+    }
+    // The Agent UI, its API server, Lemonade, and those this process was told of.
+    bool gaias = port == "4200" || port == "8080" || port == "13305";
+    for (const char* name : {"LEMONADE_BASE_URL", "GAIA_BASE_URL", "GAIA_MODEL_BROKER_URL", "GAIA_HOST_CUSTODY_URL"}) {
+        gaias = gaias || (getEnvVar(name) + "/").find(":" + port + "/") != std::string::npos;
+    }
+    return gaias ? "" : port;
+}
+
+bool reroutesRequests(const std::string& variable) {
+    const std::string name = detail::lowerAscii(variable);
+    return name == "curl_home" || (name.size() >= 6 && name.compare(name.size() - 6, 6, "_proxy") == 0);
 }
 
 }  // namespace gaia

@@ -10294,10 +10294,32 @@ for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light'],
         await expect(always).not.toContainText('import csv');
         await expect(page.locator('.perm-card-command')).toContainText('import csv');
         await expect(page.getByTestId('perm-everywhere')).toHaveCount(0);
-        await expect(page.getByTestId('perm-code-reach')).toBeVisible();
+        await expect(page.getByTestId('perm-always-note')).toBeVisible();
         await expect(page.locator('.perm-card-timer')).toBeVisible();
         expect(await audit(page)).toEqual([]);
         await shot(page, `permission-inline-code-${theme}-${locale}`);
+    });
+}
+
+// Showing a page on this PC: the button names the server and its port, and the card claims no wider reach.
+const SERVE = '(nohup python -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &) && sleep 1 && curl -s http://127.0.0.1:8123/index.html';
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['de', 'light'], ['ar', 'light']] as const) {
+    test(`a permission card for a local server (${theme}, ${locale})`, async ({ page }) => {
+        await page.addInitScript(streamThenWait, [{
+            type: 'permission_request', tool: 'run_shell_command', tool_label: 'Running a shell command', confirm_id: 'c-serve',
+            timeout_seconds: 600, args: { command: SERVE },
+            always_scope: 'bash_execute:chat:python -m http.server on 127.0.0.1, curl localhost:8123',
+        }]);
+        await open(page, `#${ANSWER_SESSION}`, locale, undefined, theme);
+        await page.locator('textarea').first().fill('show me the page');
+        await page.keyboard.press('Enter');
+        await expect(page.locator('.perm-card-timer')).toBeVisible();
+        await expect(page.getByTestId('perm-always')).toContainText('curl localhost:8123');
+        await expect(page.getByTestId('perm-always-note')).toHaveCount(0);
+        await expect(page.getByTestId('perm-everywhere')).toHaveCount(0);
+        expect(await audit(page)).toEqual([]);
+        await shot(page, `permission-local-server-${theme}-${locale}`);
     });
 }
 

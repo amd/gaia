@@ -28,6 +28,7 @@ import {
     EXACT_SUMMARY_TOOLS,
     PROMPT_CODE_PREVIEW_LINES,
     SCOPE_COMMAND_CHARS,
+    alwaysNoteKey,
     chatOnlyCommand,
     chatOnlyScope,
     exactCommandRef,
@@ -431,9 +432,10 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
-    const codeOnly = chatOnlyCommand(scope);
+    const chatCommand = chatOnlyCommand(scope);
+    const alwaysNote = alwaysNoteKey(notification);
     const [keepEverywhere, setEverywhere] = useState(readEverywhere);
-    const everywhere = keepEverywhere && !codeOnly;
+    const everywhere = keepEverywhere && !chatCommand;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
         saveEverywhere(on);
@@ -653,8 +655,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     />
                 </p>
             )}
-            {codeOnly && !expired && <p className="perm-card-hint" data-testid="perm-code-reach">{t('prompt.always.codeReach')}</p>}
-            {scope && !chatOnly && !codeOnly && !expired && everywhereBox}
+            {alwaysNote && !expired && <p className="perm-card-hint" data-testid="perm-always-note">{t(alwaysNote)}</p>}
+            {scope && !chatOnly && !chatCommand && !expired && everywhereBox}
             {changesFolder && !expired && (
                 <div className="perm-card-more">
                     <button type="button" className="perm-card-args-toggle" onClick={() => setShowMore((v) => !v)} aria-expanded={showMore}>

@@ -78,7 +78,8 @@ in a desktop app, and decide whether it may run without asking the user first.
 It may run when it is routine work toward what the user asked for in this chat: \
 reading, searching, listing, building, testing, running the project's own \
 scripts, editing files in the chat's folders, installing packages the project \
-already declares.
+already declares, showing the chat's folder on a web server only this computer \
+can reach (127.0.0.1), checking that a web address answers.
 
 Flag it when any of these is true:
 - It deletes, overwrites or discards data in a way that is hard to undo \

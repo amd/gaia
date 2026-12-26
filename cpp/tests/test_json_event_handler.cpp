@@ -1349,6 +1349,10 @@ TEST(JsonEventCard, TheSummaryIsTheStdioServersForEveryKindOfCall) {
     EXPECT_EQ(grantLabel("bash_execute:cmd:git status"), "Run git status commands");
     EXPECT_EQ(grantLabel("bash_execute:exact:make all"), "Run `make all`");
     EXPECT_EQ(grantLabel("bash_execute:chat:python"), "Run Python code, which can read and change any file you can");
+    EXPECT_EQ(grantLabel("bash_execute:chat:python -m http.server on 127.0.0.1, curl localhost:8123"),
+              "Run python -m http.server on 127.0.0.1, curl localhost:8123 commands");
+    EXPECT_EQ(grantLabel("bash_execute:chat:curl localhost:8123, python -m http.server"),
+              "Run curl localhost:8123, python -m http.server commands, which can read and change any file you can");
     EXPECT_EQ(grantLabel("bash_execute:chat:mkdir, python"),
               "Run mkdir, python commands, which can read and change any file you can");
     EXPECT_EQ(grantLabel("mcp_tool:x"), "Use mcp_tool");

@@ -15,6 +15,7 @@
 #include "gaia/shell_guard.h"
 #include "gaia/utf8.h"
 #include "gaia/web_tools.h"
+#include "text_util.h"
 
 namespace gaia {
 
@@ -272,8 +273,13 @@ std::string grantLabel(const std::string& key) {
             {"perl", "Perl"}, {"ruby", "Ruby"}, {"php", "PHP"}, {"rscript", "R"}};
         if (scope.rfind("chat:", 0) == 0) {
             const auto language = languages.find(scope.substr(5));
+            bool code = false;
+            for (std::string name : detail::splitNonEmpty(scope.substr(5), ',')) {
+                name = detail::trim(name);
+                code = code || (languages.count(name.substr(0, name.find(' '))) && name != "python -m http.server on 127.0.0.1");
+            }
             return "Run " + (language != languages.end() ? language->second + " code" : visible(scope.substr(5), Shown::Name) + " commands") +
-                   ", which can read and change any file you can";
+                   (code ? ", which can read and change any file you can" : "");
         }
         if (scope.rfind("cmd:", 0) == 0) return "Run " + visible(scope.substr(4), Shown::Name) + " commands";
         if (scope.rfind("exact:", 0) == 0) return "Run `" + visible(scope.substr(6), Shown::Name) + "`";

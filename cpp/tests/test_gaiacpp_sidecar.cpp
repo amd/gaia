@@ -2361,6 +2361,36 @@ TEST_F(GaiacppSidecar, AlwaysOnPythonCodeCoversTheNextDifferentScript) {
     EXPECT_FALSE(fs::exists(work_ / "later.txt"));
 }
 
+// Serving the chat's folder to this PC and checking the page: one question, with an "always" that holds.
+TEST_F(GaiacppSidecar, AlwaysOnALocalServerCoversTheNextRequestToIt) {
+    // A version no PC has: nothing is left serving once the test ends.
+    const std::string line = "(nohup python3.99 -m http.server 8123 --bind 127.0.0.1 >/dev/null 2>&1 &) && sleep 1 && "
+                             "curl -s -m 1 -o /dev/null -w \"%{http_code}\" http://127.0.0.1:8123/index.html";
+    for (const std::string& command : {line, std::string("curl -s -m 1 http://localhost:8123/b.html | head -5"), line + " && rm -rf z",
+                                       std::string("curl -s -m 1 http://localhost:13305/x")}) {
+        mock().pushResponse(toolReply("bash_execute", {{"command", command}}));
+        mock().pushResponse(answerReply("ok"));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+
+    auto card = runTurn(*this, port_, "run-web1", "chat-web", allowed, "always");
+    ASSERT_TRUE(card);
+    EXPECT_EQ((*card)["always_scope"], "bash_execute:chat:python -m http.server on 127.0.0.1, curl localhost:8123") << card->dump();
+    if (!BashTools::detectShell().empty()) {
+        EXPECT_FALSE((*card)["prompt_context"].contains("risk_note")) << "Auto would ask about it every time: " << card->dump();
+    }
+    EXPECT_FALSE(runTurn(*this, port_, "run-web2", "chat-web", allowed, "")) << "a second, different request asked again";
+
+    card = runTurn(*this, port_, "run-web3", "chat-web", allowed, "deny");
+    ASSERT_TRUE(card) << "a delete ran on the server's grant";
+    EXPECT_FALSE(card->contains("always_scope"));
+    card = runTurn(*this, port_, "run-web4", "chat-web", allowed, "deny");
+    ASSERT_TRUE(card) << "GAIA's own service was reached unasked";
+    EXPECT_FALSE(card->contains("always_scope")) << card->dump();
+    EXPECT_EQ((*card)["prompt_context"]["risk_reason"], "gate");
+}
+
 // A command the check can't read carries that warning as the card's risk note.
 TEST_F(GaiacppSidecar, AnUncheckedShellCommandCarriesARiskNote) {
     mock().pushResponse(toolReply("bash_execute", {{"command", "python3 report.py"}}));
