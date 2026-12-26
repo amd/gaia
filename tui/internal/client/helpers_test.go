@@ -14,8 +14,9 @@ func TestBundledHelpersUseOnlyTheTerminalInstall(t *testing.T) {
 	for _, layout := range []struct{ terminal, core string }{
 		{"gaia-cli.exe", "gaia.exe"},
 		{"bin/gaia-cli", "lib/gaia/gaia"},
+		{"bin/gaia-cli", "core/gaia"},
 	} {
-		t.Run(layout.terminal, func(t *testing.T) {
+		t.Run(layout.core, func(t *testing.T) {
 			root := t.TempDir()
 			terminal, core := filepath.Join(root, layout.terminal), filepath.Join(root, layout.core)
 			for _, file := range []string{terminal, core} {

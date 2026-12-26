@@ -6,6 +6,7 @@ package client
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -20,26 +21,27 @@ func withBundledHelpers(env []string, self string) []string {
 		return env
 	}
 	dir := filepath.Dir(resolved)
-	var core string
+	var cores []string
 	switch strings.ToLower(filepath.Base(resolved)) {
 	case "gaia-cli.exe":
-		core = filepath.Join(dir, "gaia.exe")
+		cores = []string{filepath.Join(dir, "gaia.exe")}
 	case "gaia-cli":
 		if filepath.Base(dir) != "bin" {
 			return env
 		}
-		core = filepath.Join(filepath.Dir(dir), "lib", "gaia", "gaia")
+		// The Linux and Mac packages, then install.sh (~/.gaia/bin beside ~/.gaia/core).
+		cores = []string{
+			filepath.Join(filepath.Dir(dir), "lib", "gaia", "gaia"),
+			filepath.Join(filepath.Dir(dir), "core", "gaia"),
+		}
 	default:
 		return env
 	}
-	file, err := os.Lstat(core)
-	if err != nil || !file.Mode().IsRegular() {
+	i := slices.IndexFunc(cores, isFrozenCore)
+	if i < 0 {
 		return env
 	}
-	bundle, err := os.Lstat(filepath.Join(filepath.Dir(core), "_internal"))
-	if err != nil || !bundle.IsDir() {
-		return env
-	}
+	core := cores[i]
 	for _, key := range []string{"GAIA_DATA_PYTHON", "GAIA_MAIL_PYTHON", "GAIA_MEDIA_PYTHON", "GAIA_SKILL_PYTHON"} {
 		configured := false
 		for _, item := range env {
@@ -54,4 +56,13 @@ func withBundledHelpers(env []string, self string) []string {
 		}
 	}
 	return env
+}
+
+func isFrozenCore(core string) bool {
+	file, err := os.Lstat(core)
+	if err != nil || !file.Mode().IsRegular() {
+		return false
+	}
+	bundle, err := os.Lstat(filepath.Join(filepath.Dir(core), "_internal"))
+	return err == nil && bundle.IsDir()
 }
