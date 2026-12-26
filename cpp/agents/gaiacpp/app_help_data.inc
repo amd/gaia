@@ -697,7 +697,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Find anything on your PC",
-     "No more digging through folders. Describe the file and GAIA finds it.\n"
+     "Describe the file and tell GAIA which folder to search.\n"
          "\n"
          "**Try:** *\"Show me the largest files on my Desktop.\"* \302\267 Find anything",
      "",
@@ -1657,7 +1657,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Find anything on your PC",
-     "Ask GAIA to find files across your drives by name, type, content or date.\n"
+     "Ask GAIA to find files by name, type, content or date. Name the folder to\n"
+         "search, or use the chat's working folder. Use **Add a folder** in the **+**\n"
+         "menu to give the chat access to another folder.\n"
          "\n"
          "> *\"Find all Python files in my Downloads folder\"*\n"
          ">\n"
@@ -1665,7 +1667,9 @@ constexpr SectionEntry kSections[] = {
          ">\n"
          "> *\"Search my project for files that import pandas\"*\n"
          "\n"
-         "GAIA searches your common folders first, then offers a deep search across all drives if nothing turns up.",
+         "If nothing matches, the search stops at that folder. In **Ask** mode, GAIA\n"
+         "asks about each additional folder before searching it. Choosing **Deny**\n"
+         "keeps that folder out of the search. You can ask again in a later message.",
      "",
      ""},
     {"agent_ui",

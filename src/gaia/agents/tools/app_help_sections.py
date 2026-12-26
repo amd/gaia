@@ -348,7 +348,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Work with your files › Find anything on your PC",
-        'No more digging through folders. Describe the file and GAIA finds it.\n\n**Try:** *"Show me the largest files on my Desktop."* · Find anything',
+        'Describe the file and tell GAIA which folder to search.\n\n**Try:** *"Show me the largest files on my Desktop."* · Find anything',
     ),
     (
         "agent_ui",
@@ -783,7 +783,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Find anything on your PC",
-        'Ask GAIA to find files across your drives by name, type, content or date.\n\n> *"Find all Python files in my Downloads folder"*\n>\n> *"Show me the largest files on my Desktop"*\n>\n> *"Search my project for files that import pandas"*\n\nGAIA searches your common folders first, then offers a deep search across all drives if nothing turns up.',
+        'Ask GAIA to find files by name, type, content or date. Name the folder to\nsearch, or use the chat\'s working folder. Use **Add a folder** in the **+**\nmenu to give the chat access to another folder.\n\n> *"Find all Python files in my Downloads folder"*\n>\n> *"Show me the largest files on my Desktop"*\n>\n> *"Search my project for files that import pandas"*\n\nIf nothing matches, the search stops at that folder. In **Ask** mode, GAIA\nasks about each additional folder before searching it. Choosing **Deny**\nkeeps that folder out of the search. You can ask again in a later message.',
     ),
     (
         "agent_ui",
