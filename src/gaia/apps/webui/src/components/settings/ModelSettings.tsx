@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { formatFitGb } from '../setup/format';
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Cloud, Cpu, Loader2, Plus, RotateCw, Trash2 } from 'lucide-react';
@@ -40,7 +41,8 @@ function maskedKey(p: ProviderInfo, t: Translate): string {
 }
 
 function memoryText(r: ProviderModelsResponse): string | null {
-    return r.memory_gb ? `${r.memory_gb} GB (${r.memory_source})` : r.capacity_error ?? null;
+    const budget = r.capacity_gb ?? r.memory_gb;
+    return budget != null ? `${formatFitGb(budget)} (${r.memory_source})` : r.capacity_error ?? null;
 }
 
 /** Local, Fireworks AI, the AMD LLM Gateway or an added provider; keys and the model list — the TUI's /provider. */

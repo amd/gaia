@@ -2792,7 +2792,7 @@ const messages: Messages = {
     'setup.plan.why.privateRemote': 'يعمل على خادم النماذج الخاص بك، لا في السحابة. تصل المحادثات إليه عبر شبكتك.',
     'setup.plan.why.bigger': '{name} نموذج أكبر يجيب بشكل أفضل، لكنه يحتاج إلى نحو {need} من الذاكرة ولدى هذا الجهاز {have}.',
     'setup.plan.why.biggerRemote': '{name} نموذج أكبر يجيب بشكل أفضل، لكنه يحتاج إلى نحو {need} من الذاكرة ولدى خادم النماذج لديك {have}.',
-    'setup.plan.why.headroom': 'يترك {left} من الذاكرة لتطبيقاتك الأخرى، فيبقى جهازك سريعًا أثناء عمل GAIA.',
+    'setup.plan.why.headroom': 'يترك {left} من الذاكرة لتطبيقاتك الأخرى.',
     'setup.plan.start': 'تنزيل وبدء',
     'setup.plan.startNoDownload': 'اختبار وبدء',
     'setup.plan.customize': 'تخصيص',

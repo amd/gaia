@@ -189,13 +189,15 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 First-time setup \342\200\272 Your setup",
      "A model is the part of GAIA that answers you. Choose where it runs:\n"
          "\n"
-         "- **On this PC**, marked **Recommended for this PC** and already picked. Private, and works offline.\n"
+         "- **On this PC** is selected first. It keeps your messages private and works offline. Look for **Recommended for this PC** when the model leaves enough memory for your other apps.\n"
          "- **Use a cloud model**. No big download, but you need an API key (a password from the provider, who charges for use), and each message goes to the provider.\n"
          "- **Use the AMD LLM Gateway**, shown only on AMD's network or VPN. Models AMD hosts for its employees; messages go to AMD's gateway, not a third party.\n"
          "\n"
          "Each card shows the essentials; **More about this** opens the rest.\n"
          "\n"
-         "Not sure\? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.\n"
+         "Press **Download and start** to use the local model. **Customize** lets you pick the models yourself.\n"
+         "\n"
+         "If even the smallest model would leave your other apps little memory, GAIA warns you and asks before downloading. Choose **Use it anyway** to stay local, or **Change models** to go back and select **Use a cloud model**.\n"
          "\n"
          "With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See Connect a cloud model.",
      "",
@@ -317,8 +319,9 @@ constexpr SectionEntry kSections[] = {
          "and keeps its own copy of each model, or **Use the one I have**, which\n"
          "keeps one copy of each model. **Continue** saves that choice and opens\n"
          "**Your setup**, unless GAIA's own server still has to be installed: that runs first. **Your setup** offers two cards of equal\n"
-         "weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its\n"
-         "download size and the reasons for that recommendation, and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.\n"
+         "weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them.\n"
+         "The local card shows the download size and warns if the model would leave your other apps little memory.\n"
+         "**Use a cloud model** downloads no chat model, needs an API key and sends each message to the provider.\n"
          "**Download and start** takes the local setup; with the cloud or gateway card picked,\n"
          "**Continue** opens that card's connect screen. Each step's main action is at the\n"
          "bottom right, and the language can be changed from the first screen.",
