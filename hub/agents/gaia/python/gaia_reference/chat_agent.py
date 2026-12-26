@@ -1320,7 +1320,9 @@ class ChatAgent(
             # sidecar gets the same path, so cleanup deletes it only when the
             # last of them lets go.
             self._scratch_held = self._acquire_scratch(config)
-            self.path_validator.set_scratch_dir(str(self._scratch_held))
+            self.path_validator.set_scratch_dir(
+                str(self._scratch_held), must_exist=False
+            )
             self.scratch_dir = self.path_validator.scratch_dir
             # A prompt cached during init predates the scratch line.
             self.__dict__.pop("_system_prompt_cache", None)

@@ -65,6 +65,55 @@ class TestScratchHolders:
         with pytest.raises(OSError):
             ensure_scratch_dir(path)
 
+    @pytest.mark.parametrize("step", ["mkdir", "lstat", "utime"])
+    def test_deleted_by_another_process_while_it_is_being_set_up(
+        self, tmp_path, monkeypatch, step
+    ):
+        """Another GAIA process on the project may close at any moment."""
+        monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+        deletions = []
+
+        def delete_first(real):
+            def wrapped(target, *args, **kwargs):
+                result_first = step == "mkdir"
+                result = real(target, *args, **kwargs) if result_first else None
+                if "gaia-scratch-" in str(target) and len(deletions) < 3:
+                    deletions.append(step)
+                    os.rmdir(target)
+                return result if result_first else real(target, *args, **kwargs)
+
+            return wrapped
+
+        owner = os if step == "utime" else Path
+        monkeypatch.setattr(owner, step, delete_first(getattr(owner, step)))
+        path = acquire_scratch_dir(str(tmp_path / "proj"))
+        try:
+            assert len(deletions) == 3
+            assert path.is_dir()
+            again = acquire_scratch_dir(str(tmp_path / "proj"))
+            assert again == path, "a random fallback changes the system prompt"
+            release_scratch_dir(again)
+        finally:
+            release_scratch_dir(path)
+
+    def test_a_chat_folder_scratch_deleted_before_it_is_marked(
+        self, tmp_path, monkeypatch
+    ):
+        real = Path.write_text
+        deletions = []
+
+        def write_text(target, *args, **kwargs):
+            if not deletions:
+                deletions.append(target)
+                os.rmdir(target.parent)
+            return real(target, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", write_text)
+        path = acquire_folder_scratch_dir(str(tmp_path))
+        release_scratch_dir(path)
+        assert deletions
+        assert is_scratch_path(path / "x.py"), "the marker is missing"
+
 
 pytest.importorskip("gaiapy")
 
@@ -132,6 +181,22 @@ class TestRunPythonSurvivesADeletedScratchDir:
         result = run_python(code="import os; print(os.getcwd())")
         assert _cwd_of(result) == scratch.resolve()
         assert scratch.is_dir()
+
+    def test_deleted_by_another_process_while_the_chat_starts(
+        self, make_agent, sidecar_cwd, monkeypatch
+    ):
+        acquire = ChatAgent._acquire_scratch
+
+        def acquire_then_lose_it(agent, config):
+            path = acquire(agent, config)
+            shutil.rmtree(path)
+            return path
+
+        monkeypatch.setattr(ChatAgent, "_acquire_scratch", acquire_then_lose_it)
+        agent, run_python = make_agent(sidecar_cwd)
+        assert not Path(agent.scratch_dir).exists()
+        result = run_python(code="print('still works')")
+        assert "still works" in str(result), result
 
     def test_two_chats_in_one_sidecar(self, make_agent, sidecar_cwd):
         first, _ = make_agent(sidecar_cwd)

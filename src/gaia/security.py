@@ -746,13 +746,44 @@ def _system_temp_roots() -> Set[str]:
     return {tempfile.gettempdir(), "/tmp", "/var/tmp"}
 
 
-def _make_private_dir(path: Path) -> None:
+#: Tries at making a scratch directory that others keep deleting.
+_PRIVATE_DIR_TRIES = 20
+
+
+def _make_private_dir(path: Path, marker: Optional[str] = None) -> None:
     """Create *path* private, or confirm the existing one is ours to use.
+
+    It is also marked as just used, so another process's stale sweep keeps it,
+    and *marker*, if given, becomes its ``.gitignore``. Another GAIA process on
+    the same project may delete the directory between any two steps; it is then
+    made again.
 
     Raises:
         OSError: If *path* exists but is a link, not a directory, or (POSIX)
             owned by another user, or cannot be created.
     """
+    for attempt in range(1, _PRIVATE_DIR_TRIES + 1):
+        try:
+            _claim_private_dir(path)
+            if marker is not None:
+                (path / ".gitignore").write_text(marker, encoding="utf-8")
+            os.utime(path)
+            return
+        except (FileNotFoundError, FileExistsError):
+            # A missing parent, or a file in its place, is not such a deletion.
+            try:
+                in_its_place = stat.S_IFMT(os.lstat(path).st_mode)
+            except FileNotFoundError:
+                in_its_place = None
+            if (
+                attempt == _PRIVATE_DIR_TRIES
+                or in_its_place not in (None, stat.S_IFDIR)
+                or not path.parent.is_dir()
+            ):
+                raise
+
+
+def _claim_private_dir(path: Path) -> None:
     path.mkdir(mode=0o700, exist_ok=True)
     info = path.lstat()
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
@@ -921,8 +952,6 @@ def acquire_scratch_dir(anchor: str) -> Path:
     """
     global _scratch_swept, _scratch_sweeper
     path = stable_scratch_dir(anchor)
-    # A folder in use must not look stale to another process's sweep.
-    os.utime(path)
     with _scratch_lock:
         key = _scratch_key(path)
         _scratch_holders[key] = _scratch_holders.get(key, 0) + 1
@@ -956,10 +985,6 @@ def _made_by_gaia(path: Path) -> bool:
     return marker == _FOLDER_SCRATCH_MARKER
 
 
-def _mark_as_gaias(path: Path) -> None:
-    (path / ".gitignore").write_text(_FOLDER_SCRATCH_MARKER, encoding="utf-8")
-
-
 def acquire_folder_scratch_dir(folder: str) -> Path:
     """A scratch directory inside *folder*, counted as held like the temp one.
 
@@ -976,8 +1001,7 @@ def acquire_folder_scratch_dir(folder: str) -> Path:
     # It is deleted on close, so one GAIA didn't make is never taken over.
     if (path.exists() or path.is_symlink()) and not _made_by_gaia(path):
         raise OSError(f"{path} already exists and was not made by GAIA")
-    _make_private_dir(path)
-    _mark_as_gaias(path)
+    _make_private_dir(path, marker=_FOLDER_SCRATCH_MARKER)
     with _scratch_lock:
         key = _scratch_key(path)
         _scratch_holders[key] = _scratch_holders.get(key, 0) + 1
@@ -1019,9 +1043,10 @@ def ensure_scratch_dir(path: Path) -> bool:
     path = Path(path)
     if path.is_dir() and not path.is_symlink():
         return False
-    _make_private_dir(path)
-    if path.name == FOLDER_SCRATCH_NAME:
-        _mark_as_gaias(path)
+    _make_private_dir(
+        path,
+        marker=_FOLDER_SCRATCH_MARKER if path.name == FOLDER_SCRATCH_NAME else None,
+    )
     logger.warning("Scratch directory %s had been deleted; re-created it", path)
     return True
 
@@ -1784,7 +1809,7 @@ class PathValidator:
             return True
         return bool(self._interactive_check())
 
-    def set_scratch_dir(self, path: str) -> None:
+    def set_scratch_dir(self, path: str, must_exist: bool = True) -> None:
         """Grant the agent's own scratch directory, and only that directory.
 
         The system temp dir stays out of scope; denials for paths inside it
@@ -1792,12 +1817,22 @@ class PathValidator:
 
         Args:
             path: An existing directory the agent owns for throwaway files.
+            must_exist: False for one from :func:`acquire_scratch_dir`: another
+                GAIA process can delete it at any time, and
+                :func:`ensure_scratch_dir` makes it again before each use.
 
         Raises:
-            NotADirectoryError: If *path* is not an existing directory.
+            NotADirectoryError: If *path* is not a directory, or is missing
+                when it must exist.
         """
         resolved = Path(path).resolve()
-        if not resolved.is_dir():
+        # A peer can recreate a missing directory between is_dir() and exists().
+        # Decide from one observation so a fresh directory is never mistaken for a file.
+        try:
+            valid = stat.S_ISDIR(resolved.stat().st_mode)
+        except FileNotFoundError:
+            valid = not must_exist
+        if not valid:
             raise NotADirectoryError(
                 f"Scratch directory '{resolved}' does not exist. Create it "
                 f"(e.g. tempfile.mkdtemp()) before handing it to PathValidator."

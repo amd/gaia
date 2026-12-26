@@ -61,6 +61,34 @@ class TestScratchDirectoryGrant:
         )
         assert not allowed
 
+    def test_shared_scratch_recreated_during_the_grant(self, tmp_path, monkeypatch):
+        """A peer can recreate the directory as soon as stat reports it missing."""
+        validator = PathValidator(allowed_paths=[])
+        path = tmp_path.resolve() / "gaia-scratch-shared"
+        real_stat = Path.stat
+
+        def stat_then_recreate(target, *args, **kwargs):
+            try:
+                return real_stat(target, *args, **kwargs)
+            except FileNotFoundError:
+                if target is path:
+                    path.mkdir()
+                raise
+
+        monkeypatch.setattr(Path, "stat", stat_then_recreate)
+        with patch.object(Path, "resolve", return_value=path):
+            validator.set_scratch_dir(str(path), must_exist=False)
+        assert path.is_dir()
+        assert validator.allowed_paths == {path}
+
+    def test_shared_scratch_refuses_a_file(self, tmp_path):
+        validator = PathValidator(allowed_paths=[])
+        path = tmp_path / "gaia-scratch-shared"
+        path.touch()
+        with pytest.raises(NotADirectoryError):
+            validator.set_scratch_dir(str(path), must_exist=False)
+        assert validator.allowed_paths == set()
+
     def test_a_missing_scratch_dir_is_refused(self, tmp_path):
         v = PathValidator(allowed_paths=[])
         with pytest.raises(NotADirectoryError):
