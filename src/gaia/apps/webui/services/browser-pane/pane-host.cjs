@@ -22,7 +22,7 @@
 "use strict";
 
 const { WebContentsView, nativeImage } = require("electron");
-const { attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
+const { appServiceMessage, attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, portOf, reachesAppService } = require("./navigation-policy.cjs");
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
@@ -1386,10 +1386,11 @@ class PaneHost {
       clearTimeout(tab.actTimer);
       tab.state.agentActing = true;
     }
-    tab.scope = { allowed: allowedOrigins, blocked: null };
+    tab.scope = { allowed: allowedOrigins, blocked: null, acting };
     this.publish();
     try {
       const result = await fn();
+      if (tab.scope.refused) throw tab.scope.refused;
       if (tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       return result;
     } finally {
@@ -1554,8 +1555,14 @@ class PaneHost {
     const ports = this.deps.blockedPorts();
     if (!ports.includes(portOf(parsed))) return null;
     return reachesAppService(parsed, ports, this.deps.lookup).then((reaches) => {
-      if (reaches) throw new BridgeError("blocked_url", "The browser pane can't open GAIA's own service.", { url });
+      if (reaches) throw new BridgeError("blocked_url", appServiceMessage(parsed), { url });
     });
+  }
+
+  /** Why the pane would refuse `url` whatever the user approves, or "". Never looks a name up: nobody approved it yet. */
+  urlRefusal(url) {
+    const verdict = classifyNavigation(url, { blockedPorts: this.deps.blockedPorts() });
+    return verdict.allowed ? "" : verdict.message;
   }
 
   checkAgentUrl(url, allowedOrigins) {
@@ -2525,6 +2532,8 @@ class PaneHost {
       },
       onBlocked: update((url, message) => {
         s.notice = { kind: "blocked", url, message };
+        // GAIA's own click led there: tell it why nothing opened. A pop-up the page tried is not its doing.
+        if (tab.scope && tab.scope.acting && this.urlRefusal(url)) tab.scope.refused = new BridgeError("blocked_url", message, { url });
       }),
       // While an agent op runs, the page may not wander to a site the user didn't approve.
       stopsAgent: (url) => {
