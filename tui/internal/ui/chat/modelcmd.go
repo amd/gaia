@@ -130,7 +130,10 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 // openModelPicker opens the provider panel, which lists only tested models and
 // labels them, in place of an agent's raw model list.
 func (m ChatModel) openModelPicker() (tea.Model, tea.Cmd) {
-	panel := providers.New(m.lemonadeBaseURL, m.width, m.height).WithCurrent(providerOfBackend(m.modelBackend)).WithCurrentModel(m.modelID)
+	panel := providers.New(m.lemonadeBaseURL, m.width, m.height).
+		WithCurrent(providerOfBackend(m.modelBackend)).
+		WithCurrentModel(m.modelID).
+		WithMissingModels(m.missingModels)
 	m.providerPanel = &panel
 	m.palette.open = false
 	return m, panel.Init()

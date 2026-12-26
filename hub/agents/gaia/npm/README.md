@@ -377,6 +377,10 @@ no such line, and neither has an answer that itself reports failed tests and
 claims no success. It is part of `final.answer`, so show it to the user rather than
 trimming it. Details in [`SPEC.md` §5.1](./SPEC.md#51-endpoints).
 
+For a provider refusal inside a stream, a failed `gaiacpp` turn can include
+`final.provider_error` with the model ID and provider status. Keep showing
+`final.answer` for the explanation.
+
 Every failure throws a typed error (`IntegrityError`, `PlatformError`,
 `HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `ConfigError`) with a message
 that names what failed and what to do about it.

@@ -2,10 +2,17 @@
 // SPDX-License-Identifier: MIT
 
 import { useT } from '../i18n/useT';
+import { useModelStore } from '../stores/modelStore';
 import type { ProviderModel } from '../types';
 import { ExperimentalTag } from './ExperimentalTag';
 import { UntestedBackendTag } from './UntestedBackendTag';
 import './setup/setup.css';
+
+export function ProviderModelWarning({ model }: { model: string }) {
+    const t = useT();
+    const missing = useModelStore((s) => s.providerReplies.get(model)?.missing);
+    return missing ? <span className="mc-chip is-untested">{t('modelMenu.providerUnavailable')}</span> : null;
+}
 
 /**
  * Setup's Verified / Untested tag; Experimental in place of Verified for a model that may crash.

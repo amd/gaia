@@ -816,6 +816,13 @@ answer without it can drop the line that starts `I haven't confirmed this works`
 `strip_verification_scope` from `gaia.agents.base.verification` to its own
 history.
 
+#### Provider refusals
+
+On `gaiacpp`, a provider refusal inside a stream can include
+`final.provider_error` with `model` (the full provider-qualified ID) and
+`status_code` (404 for a missing model, 403 for a refused request or 429
+for a rate limit). Only a 404 warrants marking that model unavailable.
+
 ### 5.2 `session_id` and agent retention
 
 `POST /v1/gaia/query` accepts an optional `session_id` in the request body.

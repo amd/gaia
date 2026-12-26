@@ -100,6 +100,68 @@ def test_relayed_failed_final_records_failure_bundle(tmp_path, monkeypatch):
     assert "nonexistent-model-xyz" in saved["error"]["message"]
 
 
+@pytest.mark.failure_records
+@pytest.mark.parametrize(
+    "status, cause, retryable",
+    [
+        (404, "provider_model_missing", False),
+        (403, "provider_refused", False),
+        (429, "provider_rate_limited", True),
+    ],
+)
+def test_relayed_provider_refusal_keeps_the_model_and_reason(
+    status, cause, retryable, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:1")
+    handler = _RecordingHandler()
+    answer = "Provider explanation."
+    model = "fireworks.gpt-oss-120b"
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "final",
+            "answer": answer,
+            "failed": True,
+            "failure": "Provider explanation.",
+            "provider_error": {"status_code": status, "model": model},
+        },
+        GAIA_PROFILE,
+        model_id="some-other-selection",
+    )
+    (event,) = handler.events
+    assert event["content"].startswith(answer)
+    record = RECORD_ID_RE.search(event["content"])
+    assert record
+    path = tmp_path / "failures" / f"{record.group(0)}.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["model"]["id"] == model
+    assert event["provider_model"] == model
+    assert helpers._turn_failure_kind(event, None) == cause
+    assert helpers._turn_retryable(event, None, answer) is retryable
+    assert helpers._failed_turn_program("gaia", cause) is None
+
+
+@pytest.mark.parametrize("refusal", [None, 404, {}, {"status_code": [], "model": "m"}])
+def test_untyped_failure_keeps_the_sidecars_words(refusal):
+    handler = _RecordingHandler()
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "final",
+            "answer": "Unavailable. GF-20261207-102853-eaee",
+            "failed": True,
+            "failure": "Unavailable.",
+            "provider_error": refusal,
+        },
+        GAIA_PROFILE,
+    )
+    (event,) = handler.events
+    assert event["failure"] == "Unavailable."
+    assert "provider_model" not in event
+    assert "retryable" not in event
+
+
 def test_relayed_failed_final_keeps_existing_record_without_duplicating(monkeypatch):
     """A Python sidecar's failed final already carrying a GF-* id is not recorded twice."""
     existing_id = "GF-20261207-102853-eaee"
@@ -277,8 +339,28 @@ async def test_stream_scrubs_tui_wording_in_answer_failure_field():
 
 
 @pytest.mark.asyncio
-async def test_stream_preserves_symbolic_failure_code():
-    """Named failure codes like model_server_down are preserved unchanged."""
+@pytest.mark.parametrize("cause", ["model_server_down", "provider_model_missing"])
+async def test_stream_preserves_symbolic_failure_code(cause):
+    """The live event and reloaded turn agree, even if a different model was selected."""
+    model = "fireworks.gpt-oss-120b"
+    if cause == "provider_model_missing":
+        handler = _RecordingHandler()
+        text = "Fireworks AI no longer offers gpt-oss-120b. GF-20261207-102853-eaee"
+        relay._dispatch_one(
+            handler,
+            {
+                "type": "final",
+                "answer": text,
+                "failed": True,
+                "failure": text,
+                "provider_error": {"status_code": 404, "model": model},
+            },
+            GAIA_PROFILE,
+        )
+        (event,) = handler.events
+    else:
+        text = "GAIA's model server isn't running."
+        event = {"type": "answer", "content": text, "failed": True, "failure": cause}
     db = ChatDatabase(":memory:")
     helpers._agent_cache.clear()
     try:
@@ -289,17 +371,7 @@ async def test_stream_preserves_symbolic_failure_code():
             patch.object(helpers, "_maybe_update_session_title", AsyncMock()),
         ):
             session = db.create_session(model="M-GGUF", agent_type="chat")
-            agent = _ScriptedAgent(
-                [
-                    {
-                        "type": "answer",
-                        "content": "GAIA's model server isn't running.",
-                        "failed": True,
-                        "failure": "model_server_down",
-                    }
-                ],
-                {"result": "GAIA's model server isn't running.", "model_failed": True},
-            )
+            agent = _ScriptedAgent([event], {"result": text, "model_failed": True})
             agent._session_id = session["id"]
             helpers._store_agent(session["id"], "M-GGUF", [], agent, "chat")
             request = ChatRequest(
@@ -316,8 +388,14 @@ async def test_stream_preserves_symbolic_failure_code():
             await asyncio.wait_for(consume(), timeout=15)
             (done,) = [e for e in events if e.get("type") == "done"]
             saved = db.get_messages(session["id"])[-1]
-            assert done["failure"] == "model_server_down"
-            assert saved["failure"] == "model_server_down"
+            assert done["failure"] == saved["failure"] == cause
+            if cause == "provider_model_missing":
+                assert (
+                    done["stats"]["model"] == saved["inference_stats"]["model"] == model
+                )
+                assert done["retryable"] is False
+                assert saved["retryable"] == 0
+                assert "GF-20261207-102853-eaee" in saved["content"]
     finally:
         helpers._agent_cache.clear()
         db.close()

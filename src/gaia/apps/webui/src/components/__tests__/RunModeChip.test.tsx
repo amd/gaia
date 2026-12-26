@@ -5,11 +5,12 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { RunModeChip } from '../RunModeChip';
+import { MessageBubble } from '../MessageBubble';
 import { useModelStore } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
 import * as providersApi from '../../services/providersApi';
-import type { ActiveModel, ProviderInfo, ProviderModel, Session } from '../../types';
+import type { ActiveModel, Message, ProviderInfo, ProviderModel, Session } from '../../types';
 
 import { openModeMenu, runModesView } from '../../test/runModes';
 import { ApiError } from '../../services/apiErrors';
@@ -49,7 +50,7 @@ function model(id: string, over: Partial<ProviderModel> = {}): ProviderModel {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    useModelStore.setState({ active: LOCAL_ACTIVE, error: null, restoreNotice: null });
+    useModelStore.setState({ active: LOCAL_ACTIVE, error: null, restoreNotice: null, providerReplies: new Map() });
     useChatStore.setState({ settingsSection: null, settingsProvider: null, sessions: [SESSION], currentSessionId: SESSION.id });
     mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, FIREWORKS, AMD_UNCONNECTED], active: LOCAL_ACTIVE, lemonade_error: null });
     mockedApi.listProviderModels.mockImplementation(async (id) => ({
@@ -61,6 +62,33 @@ beforeEach(() => {
     mockedApi.selectModel.mockResolvedValue(CLOUD_ACTIVE);
     mockedApi.listSessions.mockResolvedValue({ sessions: [SESSION], total: 1 });
     mockedApi.getRunModes.mockResolvedValue(runModesView('local'));
+});
+
+it('opens the actual model menu, marks only the refused id, and clears it on a newer successful answer', async () => {
+    const modelId = 'fireworks.accounts/fireworks/models/kimi-k2';
+    const failure: Message = {
+        id: 10, role: 'assistant', session_id: SESSION.id, created_at: '', rag_sources: null,
+        failed: true, failure: 'provider_model_missing',
+        content: "Fireworks AI doesn't offer accounts/fireworks/models/kimi-k2 any more.",
+        stats: { model: modelId, input_tokens: 0, output_tokens: 0, time_to_first_token: 0 },
+    };
+    const { setMessages } = useChatStore.getState();
+    setMessages([failure]);
+    onTestFinished(() => setMessages([]));
+    render(<><MessageBubble message={failure} /><RunModeChip /></>);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another model' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
+    fireEvent.change(await within(dialog).findByRole('searchbox'), { target: { value: 'kimi' } });
+    expect(await within(dialog).findByRole('option', { name: /kimi-k2.*Unavailable/ })).toBeEnabled();
+    expect(useChatStore.getState().settingsSection).toBeNull();
+    setMessages([{ ...failure, id: 11, failed: false, failure: undefined, content: 'Hello.' }]);
+    await waitFor(() => expect(within(dialog).queryByText('Unavailable')).toBeNull());
+    setMessages([failure]);
+    expect(useModelStore.getState().providerReplies.get(modelId)?.missing).toBe(false);
+    for (const cause of ['provider_refused', 'provider_rate_limited', 'model_unavailable']) {
+        setMessages([{ ...failure, id: 12, failure: cause }]);
+        expect(useModelStore.getState().providerReplies.get(modelId)?.missing).toBe(false);
+    }
 });
 
 async function openPicker() {

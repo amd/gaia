@@ -4907,7 +4907,9 @@ def _failed_turn_program(
     """
     from gaia.daemon.sidecars import fetch
 
-    if failure in _NOT_THE_AGENTS_FAULT:
+    from .sidecar.relay import PROVIDER_FAILURES
+
+    if failure in _NOT_THE_AGENTS_FAULT or failure in PROVIDER_FAILURES.values():
         return None
     if _turn_program(agent_type) != fetch.NATIVE_FLAGSHIP:
         return None
@@ -7253,7 +7255,11 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                 inference_stats["measured_model"] = ran_on
             # The model that wrote this answer, so a later model switch can't relabel it.
             # A relayed turn has no agent here, but ran on the model it sent.
-            answered_by = result_holder.get("model") or model_id
+            answered_by = (
+                (answer_event or {}).get("provider_model")
+                or result_holder.get("model")
+                or model_id
+            )
             if answered_by:
                 inference_stats = {**(inference_stats or {}), "model": answered_by}
             # The side rail prices the same totals the footer shows, including
