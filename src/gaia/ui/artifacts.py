@@ -11,6 +11,10 @@ pane somewhere other than where it was written. A save names the version it
 started from and is refused when the file has moved on, so the user and the
 agent never overwrite each other unseen.
 
+Every other kind of file the chat wrote is named here too, for the cards under
+an answer, and its pictures are served; both pass the same checks. A picture is
+only ever an image to the page: an SVG is markup, so it is never sent as text.
+
 The user may save while a turn is running: the document is shared. Such a
 save is noted beside the chat's undo history, because the turn records the
 file as it stands when the turn ends and would otherwise take the user's
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import codecs
 import hashlib
+import io
 import json
 import os
 import stat
@@ -37,6 +42,7 @@ from gaia.utils.text_decoding import detect_encoding
 
 from . import session_environment, session_outputs
 from .database import ChatDatabase
+from .turn_summary import is_openable
 from .utils import document_roots
 
 logger = get_logger(__name__)
@@ -46,6 +52,26 @@ TEXT_SUFFIXES = frozenset({".txt"})
 
 #: Past this a document is opened in its own app, not held in the page.
 MAX_BYTES = 1_000_000
+
+#: Pictures shown as themselves, by the media type they are served as.
+IMAGE_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".avif": "image/avif",
+    ".svg": "image/svg+xml",
+}
+#: A phone's photo is often a multi-picture JPEG, which any browser draws.
+_SAME_TYPE = {"image/mpo": "image/jpeg"}
+MAX_IMAGE_BYTES = 20_000_000
+#: An SVG is drawn from its markup, so a large one costs far more than its bytes.
+MAX_SVG_BYTES = 2_000_000
+#: A small file can unpack to a huge picture; past this the page never decodes it.
+MAX_IMAGE_PIXELS = 50_000_000
 
 #: How much of each file a preview reads, and how many files one request names.
 PREVIEW_BYTES = 2_048
@@ -86,7 +112,7 @@ def kind_of(path: str) -> Optional[str]:
     return None
 
 
-def _key(path: str) -> str:
+def path_key(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
@@ -105,8 +131,8 @@ def stamp_of(path: Path) -> Optional[Stamp]:
     return st.st_mtime_ns, st.st_size
 
 
-def _written_keys(db: ChatDatabase, session_id: str) -> set:
-    """Every file the chat's turns changed, as :func:`_key` keys.
+def written_keys(db: ChatDatabase, session_id: str) -> set:
+    """Every file the chat's turns changed, as :func:`path_key` keys.
 
     A snapshot taken before a change that hasn't happened, or never did, is
     not a write: a script run snapshots files it may leave alone.
@@ -116,34 +142,39 @@ def _written_keys(db: ChatDatabase, session_id: str) -> set:
     keys = set()
     for answer in db.get_turn_summaries(session_id):
         for f in answer["summary"].get("files") or []:
-            keys.add(_key(f["path"]))
+            keys.add(path_key(f["path"]))
     for turn in file_snapshots.list_turns(session_id):
         for f in turn["files"]:
             if f["change"] in ("created", "edited"):
-                keys.add(_key(f["path"]))
-    keys.update(_key(path) for path in active_turn_written_files(session_id))
+                keys.add(path_key(f["path"]))
+    keys.update(path_key(path) for path in active_turn_written_files(session_id))
     return keys
 
 
-def _recorded_documents(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
-    """The documents this chat wrote that are still on disk, newest first."""
-    written = _written_keys(db, session_id)
+def _recorded_files(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
+    """Every file this chat wrote that is still on disk, newest first.
+
+    ``kind`` is None for one the pane doesn't show.
+    """
+    written = written_keys(db, session_id)
     items = []
+    seen = set()
     for out in session_outputs.list_outputs(db, session_id)["items"]:
         path = out.get("path")
-        if out["kind"] != "file" or not path or out.get("change") == "deleted":
+        if out["kind"] not in ("file", "export", "image") or not path:
             continue
-        if _key(path) not in written:
+        key = path_key(path)
+        if out.get("change") == "deleted" or key not in written or key in seen:
             continue
-        kind = kind_of(path)
-        # Undoing a later edit leaves the earlier version on disk: still a document.
-        if kind is None or not os.path.isfile(path):
+        # Undoing a later edit leaves the earlier version on disk: still a file.
+        if not os.path.isfile(path):
             continue
+        seen.add(key)
         items.append(
             {
                 "path": path,
                 "name": out["name"],
-                "kind": kind,
+                "kind": kind_of(path),
                 "message_id": out["message_id"],
                 "change": out["change"],
                 "created_at": out["created_at"],
@@ -152,7 +183,12 @@ def _recorded_documents(db: ChatDatabase, session_id: str) -> List[Dict[str, Any
     return items
 
 
-def _granted_folders(db: ChatDatabase, session_id: str) -> List[str]:
+def _recorded_documents(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
+    """The documents this chat wrote that are still on disk, newest first."""
+    return [f for f in _recorded_files(db, session_id) if f["kind"] is not None]
+
+
+def granted_folders(db: ChatDatabase, session_id: str) -> List[str]:
     """The folders this chat was given, home or not."""
     session = db.get_session(session_id)
     if session is None:
@@ -184,7 +220,7 @@ def _linked(raw: Path) -> bool:
     return any(_is_link(str(folder)) for folder in (parent, *parent.parents))
 
 
-def _checked(raw: Path, folders: List[str]) -> Path:
+def checked(raw: Path, folders: List[str]) -> Path:
     """*raw* resolved, once it is safe to show; raises :class:`ArtifactError`.
 
     Inside the document roots or a folder the chat was given, the resolved
@@ -212,30 +248,33 @@ def _checked(raw: Path, folders: List[str]) -> Path:
 
 
 def list_artifacts(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
-    """The chat's documents the pane can show, newest first.
+    """Every file the chat wrote, newest first; ``kind`` is None for one the
+    pane doesn't show.
 
-    A document the pane would refuse is left out, so it is never opened by
-    itself only to say it can't be shown.
+    A file the pane would refuse is left out, so it is never opened by itself
+    only to say it can't be shown.
     """
-    folders = _granted_folders(db, session_id)
+    folders = granted_folders(db, session_id)
     items = []
-    for item in _recorded_documents(db, session_id):
+    for item in _recorded_files(db, session_id):
         try:
-            _checked(Path(item["path"]), folders)
+            checked(Path(item["path"]), folders)
         except ArtifactError as e:
-            logger.debug("Not offering %s in the document pane: %s", item["path"], e)
+            logger.debug("Not offering %s: %s", item["path"], e)
             continue
         items.append(item)
     return items
 
 
-def _locate(db: ChatDatabase, session_id: str, path: str) -> Path:
-    """*path* as one of the chat's documents, checked before it is opened."""
+def _locate(
+    db: ChatDatabase, session_id: str, path: str, recorded=_recorded_documents
+) -> Path:
+    """*path* as one of the files *recorded* lists, checked before it is opened."""
     if not path or "\x00" in path:
         raise ArtifactError(400, "bad_path", "A document path is required.")
-    wanted = _key(path)
+    wanted = path_key(path)
     known = next(
-        (a for a in _recorded_documents(db, session_id) if _key(a["path"]) == wanted),
+        (a for a in recorded(db, session_id) if path_key(a["path"]) == wanted),
         None,
     )
     if known is None:
@@ -245,20 +284,22 @@ def _locate(db: ChatDatabase, session_id: str, path: str) -> Path:
             "This chat has not written that document, or it is no longer on disk, "
             "so it can't be opened here.",
         )
-    return _checked(Path(known["path"]), _granted_folders(db, session_id))
+    return checked(Path(known["path"]), granted_folders(db, session_id))
 
 
-def _gone(resolved: Path) -> ArtifactError:
+def gone(resolved: Path) -> ArtifactError:
     return ArtifactError(404, "gone", f"{resolved.name} is no longer on disk.")
 
 
-def _open_fd(resolved: Path) -> int:
+def open_fd(resolved: Path) -> int:
     """The file opened for reading, never through a link swapped in for it."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    # A named pipe would otherwise hold this thread until something writes to it.
+    flags |= getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(resolved, flags)
     except (FileNotFoundError, NotADirectoryError) as e:
-        raise _gone(resolved) from e
+        raise gone(resolved) from e
     except PermissionError as e:
         raise ArtifactError(
             403,
@@ -272,22 +313,25 @@ def _open_fd(resolved: Path) -> int:
     return fd
 
 
-def _read_bytes(resolved: Path) -> Tuple[bytes, os.stat_result]:
+def _read_bytes(
+    resolved: Path, limit: Optional[int] = None
+) -> Tuple[bytes, os.stat_result]:
     """The file's bytes and the stat of the very file they were read from."""
-    fd = _open_fd(resolved)
+    limit = MAX_BYTES if limit is None else limit
+    fd = open_fd(resolved)
     with os.fdopen(fd, "rb") as stream:
         st = os.fstat(stream.fileno())
         if not stat.S_ISREG(st.st_mode):
-            raise _gone(resolved)
-        if st.st_size > MAX_BYTES:
+            raise gone(resolved)
+        if st.st_size > limit:
             raise ArtifactError(
                 413,
                 "too_large",
                 f"{resolved.name} is too large to show here ({st.st_size:,} bytes; "
-                f"the limit is {MAX_BYTES:,}). Open it in its own app.",
+                f"the limit is {limit:,}). Open it in its own app.",
             )
-        data = stream.read(MAX_BYTES + 1)
-    if len(data) > MAX_BYTES:  # grew while it was read
+        data = stream.read(limit + 1)
+    if len(data) > limit:  # grew while it was read
         raise ArtifactError(
             413, "too_large", f"{resolved.name} is too large to show here."
         )
@@ -295,14 +339,14 @@ def _read_bytes(resolved: Path) -> Tuple[bytes, os.stat_result]:
 
 
 def _decode(resolved: Path, data: bytes) -> Tuple[str, str]:
-    encoding = text_encoding(resolved)
     try:
+        encoding = text_encoding(resolved)
         text = data.decode(encoding)
     except UnicodeDecodeError as e:
         raise ArtifactError(
             415,
             "not_text",
-            f"{resolved.name} is not text GAIA can read ({encoding}: {e.reason}).",
+            f"{resolved.name} is not text GAIA can read ({e.reason}).",
         ) from e
     if "\x00" in text:
         raise ArtifactError(415, "not_text", f"{resolved.name} is not a text file.")
@@ -337,11 +381,58 @@ def read_artifact(db: ChatDatabase, session_id: str, path: str) -> Dict[str, Any
     }
 
 
+def _image_limit(path: str) -> int:
+    """The largest file served as a picture; 0 for a type that isn't one."""
+    suffix = Path(path).suffix.lower()
+    if suffix not in IMAGE_TYPES:
+        return 0
+    return MAX_SVG_BYTES if suffix == ".svg" else MAX_IMAGE_BYTES
+
+
+def _check_picture(resolved: Path, data: bytes, media_type: str) -> None:
+    """Refuse bytes that aren't the picture their name says, or unpack too large."""
+    from PIL import Image
+
+    try:
+        # Reads the header only; the pixels are never decoded here.
+        with Image.open(io.BytesIO(data)) as image:
+            found, (width, height) = Image.MIME.get(image.format), image.size
+            found = _SAME_TYPE.get(found, found)
+    except Image.DecompressionBombError:
+        found, width, height = media_type, MAX_IMAGE_PIXELS, 2
+    except (OSError, ValueError, SyntaxError) as e:
+        raise ArtifactError(
+            415, "not_image", f"{resolved.name} is not a picture GAIA can read."
+        ) from e
+    if found != media_type:
+        raise ArtifactError(
+            415, "not_image", f"{resolved.name} is not the picture its name says."
+        )
+    if width * height > MAX_IMAGE_PIXELS:
+        raise ArtifactError(
+            413,
+            "too_large",
+            f"{resolved.name} has too many pixels to show here. Open it in its own app.",
+        )
+
+
+def read_image(resolved: Path) -> Tuple[bytes, str]:
+    """A located picture, as its bytes and media type."""
+    limit = _image_limit(str(resolved))
+    if not limit:
+        raise ArtifactError(415, "not_image", f"{resolved.name} is not a picture.")
+    media_type = IMAGE_TYPES[resolved.suffix.lower()]
+    data, _ = _read_bytes(resolved, limit)
+    if media_type != "image/svg+xml":
+        _check_picture(resolved, data, media_type)
+    return data, media_type
+
+
 def _read_head(resolved: Path) -> str:
     """The start of the file as text, reading no more than ``PREVIEW_BYTES``."""
-    with os.fdopen(_open_fd(resolved), "rb") as stream:
+    with os.fdopen(open_fd(resolved), "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            raise _gone(resolved)
+            raise gone(resolved)
         data = stream.read(PREVIEW_BYTES)
     cut = len(data) == PREVIEW_BYTES
     try:
@@ -360,35 +451,43 @@ def _read_head(resolved: Path) -> str:
 def preview_artifacts(
     db: ChatDatabase, session_id: str, paths: List[str]
 ) -> List[Dict[str, Any]]:
-    """The first lines of each of *paths*, or why there are none.
+    """What a card says of each of *paths*: a document's first lines, any file's size.
 
     One file that can't be shown never fails the others: its ``status`` is the
     code :func:`read_artifact` would refuse it with.
     """
     if len(paths) > MAX_PREVIEWS:
         raise ArtifactError(
-            400, "bad_path", f"Ask for at most {MAX_PREVIEWS} documents at a time."
+            400, "bad_path", f"Ask for at most {MAX_PREVIEWS} files at a time."
         )
-    known = {_key(a["path"]): a["path"] for a in _recorded_documents(db, session_id)}
-    written = _written_keys(db, session_id)
-    folders = _granted_folders(db, session_id)
+    known = {path_key(a["path"]): a["path"] for a in _recorded_files(db, session_id)}
+    written = written_keys(db, session_id)
+    folders = granted_folders(db, session_id)
     items = []
     for path in paths:
-        status, text = "ok", ""
+        item: Dict[str, Any] = {"path": path, "status": "ok", "text": ""}
         try:
             if not path or "\x00" in path:
                 raise ArtifactError(400, "bad_path", "A document path is required.")
-            recorded = known.get(_key(path))
+            recorded = known.get(path_key(path))
             if recorded is not None:
-                text = _read_head(_checked(Path(recorded), folders))
-            elif _key(path) in written and not os.path.lexists(path):
-                status = "gone"
+                resolved = checked(Path(recorded), folders)
+                stamp = stamp_of(resolved)
+                if stamp is None:
+                    raise gone(resolved)
+                item["modified"], item["size"] = stamp[0] / 1e9, stamp[1]
+                item["openable"] = is_openable(str(resolved))
+                item["picture"] = stamp[1] <= _image_limit(str(resolved))
+                if kind_of(str(resolved)) is not None:
+                    item["text"] = _read_head(resolved)
+            elif path_key(path) in written and not os.path.lexists(path):
+                item["status"] = "gone"
             else:
-                status = "not_in_chat"
+                item["status"] = "not_in_chat"
         except ArtifactError as e:
             logger.debug("No preview of %s: %s", path, e)
-            status = e.code
-        items.append({"path": path, "status": status, "text": text})
+            item["status"] = e.code
+        items.append(item)
     return items
 
 
@@ -450,7 +549,7 @@ def write_artifact(
         # moment after it was saved is "gone", not an unhandled 500.
         modified = os.stat(resolved).st_mtime
     except FileNotFoundError as e:
-        raise _gone(resolved) from e
+        raise gone(resolved) from e
     except PermissionError as e:
         raise ArtifactError(
             423,

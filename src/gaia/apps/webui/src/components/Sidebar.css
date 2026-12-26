@@ -638,15 +638,6 @@ html[dir='rtl'] .sb-row-menu-id {
     color: var(--danger);
 }
 
-.sb-context-menu {
-    position: fixed;
-    z-index: 100;
-    min-width: 210px;
-    max-width: min(270px, calc(100vw - 16px));
-    border: 1px solid var(--border-light);
-    user-select: none;
-}
-
 .sb-row-menu.is-context .popover-item {
     min-height: 30px;
     padding: 6px 8px;

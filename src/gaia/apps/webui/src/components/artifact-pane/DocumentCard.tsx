@@ -2,16 +2,23 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * One document an answer wrote, as a small page showing its first lines over its
- * name. Selecting it opens the document in the pane beside the chat.
+ * One file an answer wrote, over its name: a document as a small page with its
+ * first lines, a picture as itself, anything else as an icon for its type. It
+ * opens in the pane beside the chat; a right click has the file's other actions.
  */
 
 import { memo, useEffect, useId, useMemo, useState, type RefObject } from 'react';
-import { FileText } from 'lucide-react';
-import { documentName, samePath, useArtifactStore, type TurnDocument } from '../../stores/artifactStore';
+import {
+    FileArchive, FileAudio, FileBraces, FileCode, FileImage, FileSpreadsheet, FileText, FileType, FileVideo, File as FileIcon, Presentation,
+    type LucideIcon,
+} from 'lucide-react';
+import { documentName, isDocumentPath, samePath, useArtifactStore, type TurnDocument } from '../../stores/artifactStore';
 import { useDocumentGroupStore } from '../../stores/documentGroupStore';
 import { useUndoEvents } from '../../utils/undoEvents';
 import { previewBlocks } from '../../utils/documentPreview';
+import { fileKind, type FileKind } from '../../utils/fileKind';
+import { formatSize } from '../../utils/format';
+import { documentImageUrl } from '../../services/artifactApi';
 import { visibleName } from '../CalendarApproval';
 import { useT } from '../../i18n/useT';
 
@@ -30,7 +37,38 @@ export interface ShownDocument {
     current: boolean;
     /** Its first lines; null while unread, undefined when they can't be shown. */
     text: string | null | undefined;
+    kind: FileKind;
+    /** Bytes on disk, once read. */
+    size?: number;
+    /** Where the page loads it from, for a picture small enough to show. */
+    picture?: string;
+    /** Its own app may open it. */
+    openable: boolean;
 }
+
+export const KIND_ICON: Record<FileKind, LucideIcon> = {
+    text: FileText,
+    image: FileImage,
+    sheet: FileSpreadsheet,
+    slides: Presentation,
+    word: FileText,
+    pdf: FileType,
+    code: FileCode,
+    data: FileBraces,
+    audio: FileAudio,
+    video: FileVideo,
+    archive: FileArchive,
+    file: FileIcon,
+};
+
+/** Five families in the place hues (status.css); an unknown type stays neutral. The card's words say the type. */
+const KIND_HUE: Partial<Record<FileKind, string>> = {
+    sheet: 'teal', data: 'teal',
+    text: 'coral', word: 'coral', pdf: 'coral',
+    slides: 'violet',
+    code: 'sky',
+    image: 'moss', audio: 'moss', video: 'moss', archive: 'moss',
+};
 
 const META = {
     writing: 'docPane.card.writing',
@@ -40,15 +78,35 @@ const META = {
     gone: 'docPane.card.gone',
 } as const;
 
-export const Page = memo(function Page({ path, text }: { path: string; text: string | null | undefined }) {
+interface PageProps {
+    path: string;
+    text: string | null | undefined;
+    picture?: string;
+}
+
+export const Page = memo(function Page({ path, text, picture }: PageProps) {
     const blocks = useMemo(() => (text ? previewBlocks(text, !/\.txt$/i.test(path)) : []), [path, text]);
+    const [broken, setBroken] = useState<string | null>(null);
+    const kind = fileKind(path);
+    const Icon = KIND_ICON[kind];
     return (
-        <span className="doc-page" aria-hidden="true">
-            {blocks.length > 0 ? (
+        <span className={`doc-page is-${kind}`} aria-hidden="true">
+            {/* Only ever an <img>: an SVG drawn this way runs no script and loads nothing. */}
+            {picture && broken !== picture ? (
+                <img
+                    className="doc-page-picture"
+                    src={picture}
+                    alt=""
+                    loading="lazy"
+                    decoding="async"
+                    draggable={false}
+                    onError={() => setBroken(picture)}
+                />
+            ) : blocks.length > 0 ? (
                 <span className="doc-page-body">
                     {blocks.map((block, i) => <span key={i} className={`doc-page-${block.kind}`} dir="auto">{block.text}</span>)}
                 </span>
-            ) : text !== null && <FileText className="doc-page-icon" />}
+            ) : text !== null && <Icon className={`doc-page-icon${KIND_HUE[kind] ? ' duo' : ''}`} data-hue={KIND_HUE[kind]} />}
         </span>
     );
 });
@@ -65,7 +123,7 @@ function useNearScreen(ref: RefObject<HTMLElement | null>): boolean {
     return near;
 }
 
-/** The documents with their first lines and whether they are still on disk, read once the group is near the screen. */
+/** The files with what their cards show and whether they are still on disk, read once the group is near the screen. */
 export function useShownDocuments(chat: string, cards: readonly TurnDocument[], shown: string | null, ref: RefObject<HTMLElement | null>): ShownDocument[] {
     const near = useNearScreen(ref);
     const previews = useDocumentGroupStore((s) => (s.chat === chat ? s.previews : null));
@@ -87,39 +145,66 @@ export function useShownDocuments(chat: string, cards: readonly TurnDocument[], 
 
     return cards.map(({ path, status }) => {
         const preview = previews?.[path];
-        const drafted = status !== 'ready' && draft && samePath(draft.path, path) ? draft.text.slice(0, DRAFT_CHARS) : null;
+        const document = isDocumentPath(path);
+        const kind = fileKind(path);
+        const read = status === 'ready' && preview?.status === 'ok' ? preview : undefined;
+        const drafted = document && status !== 'ready' && draft && samePath(draft.path, path) ? draft.text.slice(0, DRAFT_CHARS) : null;
         return {
             path,
             name: visibleName(documentName(path)),
             status: status === 'ready' && preview?.status === 'gone' ? 'gone' : status,
             current: shown !== null && samePath(shown, path),
-            text: drafted ?? (preview ? (preview.status === 'ok' ? preview.text : undefined) : null),
+            // Only a picture waits blank for its preview; any other type is known from its name.
+            text: drafted ?? (preview ? (preview.status === 'ok' && document ? preview.text : undefined) : document || (kind === 'image' && status === 'ready') ? null : undefined),
+            kind,
+            size: read?.size ?? undefined,
+            picture: read?.picture ? documentImageUrl(chat, path, `${read.modified ?? ''}-${read.size ?? ''}`) : undefined,
+            openable: read?.openable === true,
         };
     });
 }
 
-/** *quiet* drops the line that only says it is a document to open: a group's header says that once for all. */
-export function DocumentCard({ chat, doc, quiet = false }: { chat: string; doc: ShownDocument; quiet?: boolean }) {
+interface DocumentCardProps {
+    chat: string;
+    doc: ShownDocument;
+    /** In a group, whose header already says these are documents to open. */
+    quiet?: boolean;
+    onMenu: (doc: ShownDocument, card: HTMLElement) => void;
+}
+
+export function DocumentCard({ chat, doc, quiet = false, onMenu }: DocumentCardProps) {
     const t = useT();
     const metaId = useId();
+    const document = isDocumentPath(doc.path);
     const shown = doc.current && doc.status === 'ready';
-    const meta = !quiet || shown || doc.status !== 'ready';
+    const facts = !document && doc.status === 'ready';
+    const meta = facts || !quiet || shown || doc.status !== 'ready';
     return (
         <button
             type="button"
             className={`doc-card is-${doc.status}`}
-            // A draft that never reached the disk has nothing to open.
-            disabled={doc.status === 'stopped' || doc.status === 'declined'}
+            // A draft that never reached the disk has nothing to open; the pane still says what became of a document.
+            disabled={doc.status === 'stopped' || doc.status === 'declined' || (!document && doc.status !== 'ready')}
             aria-current={doc.current ? 'true' : undefined}
             aria-label={t('docPane.card.open', { name: doc.name })}
             aria-describedby={meta ? metaId : undefined}
             title={visibleName(doc.path)}
             onClick={() => useArtifactStore.getState().show(chat, doc.path)}
+            onContextMenu={(e) => { e.preventDefault(); if (doc.status === 'ready') onMenu(doc, e.currentTarget); }}
         >
-            <Page path={doc.path} text={doc.text} />
+            <Page path={doc.path} text={doc.text} picture={doc.picture} />
             <span className="doc-card-label">
                 <span className="doc-card-name" dir="ltr">{doc.name}</span>
-                {meta && <span id={metaId} className="doc-card-meta">{t(shown ? 'docPane.card.shown' : META[doc.status])}</span>}
+                {meta && (
+                    <span id={metaId} className="doc-card-meta">
+                        {facts ? (
+                            <>
+                                {t(`fileKind.${doc.kind}`)}
+                                {doc.size !== undefined && <> · <bdi dir="ltr">{formatSize(doc.size)}</bdi></>}
+                            </>
+                        ) : t(shown ? 'docPane.card.shown' : META[doc.status])}
+                    </span>
+                )}
             </span>
         </button>
     );

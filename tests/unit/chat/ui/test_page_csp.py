@@ -49,6 +49,7 @@ def test_page_talks_only_to_its_own_server(client):
     policy = _policy(client.get("/"))
     assert policy["connect-src"] == ["'self'"]
     assert policy["object-src"] == ["'none'"]
+    assert policy["frame-src"] == ["'none'"]
     assert policy["frame-ancestors"] == ["'none'"]
     assert policy["base-uri"] == ["'self'"]
 

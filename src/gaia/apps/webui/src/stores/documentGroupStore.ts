@@ -44,8 +44,10 @@ export const useDocumentGroupStore = create<DocumentGroupState>((set) => ({
                     previews: { ...(s.chat === chat ? s.previews : {}), ...Object.fromEntries(items.map((item) => [item.path, item])) },
                 }));
             } catch (err) {
-                // The cards still open their documents; they only lack the picture.
-                log.ui.error(`Could not read the first lines of chat ${chat}'s documents`, err);
+                // The cards still open their files; they only lack the preview.
+                log.ui.error(`Could not read previews of the files chat ${chat} wrote`, err);
+                const unread = paths.slice(at).map((path) => [path, { path, status: 'unread', text: '' }]);
+                set((s) => ({ chat, previews: { ...Object.fromEntries(unread), ...(s.chat === chat ? s.previews : {}) } }));
                 return;
             }
         }

@@ -454,9 +454,9 @@ describe('ArtifactPane: an edit and a change to the file never overwrite each ot
 });
 
 describe('DocumentCards', () => {
-    it('makes a card for each document an answer wrote, and none for other files', () => {
-        render(<DocumentCards files={[PLAN, '/home/me/build.py', '/home/me/notes.txt']} />);
-        expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Open plan.md', 'Open notes.txt']);
+    it('makes a card for every file an answer wrote, and names the ones the pane opens as such', () => {
+        render(<DocumentCards files={[PLAN, '/home/me/build.py']} />);
+        expect(screen.getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual(['Open plan.md', 'Open build.py']);
     });
 
     it('opens the document beside the chat and marks the card as the one shown', () => {

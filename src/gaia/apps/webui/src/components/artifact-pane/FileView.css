@@ -1,0 +1,117 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* What the pane beside the chat shows for a file it doesn't edit. */
+
+.fv-meta { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+
+/* ── Pictures, sound, video ─────────────────────────────────────────── */
+
+.fv-stage {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+    padding: 20px;
+}
+
+/* On paper, as on its card: dark strokes stay visible on the dark theme. */
+.fv-picture {
+    box-sizing: border-box;
+    max-width: 100%;
+    max-height: 100%;
+    padding: 16px;
+    object-fit: contain;
+    background: var(--paper-bg);
+    border-radius: var(--radius-lg);
+    box-shadow: 0 0 0 1px var(--paper-edge);
+    animation: fv-appear var(--duration) var(--ease);
+}
+/* A drawing has no size of its own. */
+.fv-picture.is-drawing { width: min(100%, 480px); aspect-ratio: 1; }
+@keyframes fv-appear { from { opacity: 0; } }
+/* Most files are here before this would be read; stepping through them shouldn't flash it. */
+.fv-wait { animation: fv-appear var(--duration) var(--ease) var(--duration) backwards; }
+
+.fv-audio { width: min(100%, 520px); }
+.fv-video { max-width: 100%; max-height: 100%; border-radius: var(--radius-lg); }
+
+/* ── PDF pages ──────────────────────────────────────────────────────── */
+
+.fv-pdf {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    background: var(--bg-secondary);
+}
+.fv-pdf-page {
+    width: 100%;
+    height: auto;
+    background: var(--paper-bg);
+    box-shadow: 0 0 0 1px var(--paper-edge);
+}
+
+/* ── Code ───────────────────────────────────────────────────────────── */
+
+.fv-code {
+    display: flex;
+    flex: 1 0 auto;
+    align-items: flex-start;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.6;
+}
+.fv-code > pre { margin: 0; padding-block: 16px 32px; font: inherit; tab-size: 4; }
+.fv-lines {
+    flex-shrink: 0;
+    padding-inline: 16px 12px;
+    text-align: end;
+    color: var(--text-muted);
+    opacity: 0.6;
+    user-select: none;
+}
+.fv-source { flex: 1; min-width: 0; padding-inline-end: 16px; overflow-x: auto; }
+.fv-source code { font: inherit; }
+
+
+/* ── Tables ─────────────────────────────────────────────────────────── */
+
+.fv-sheets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 6px 12px;
+    background: var(--bg-tertiary);
+}
+.fv-table-wrap { flex: 1; min-height: 0; overflow: auto; }
+.fv-table { border-collapse: separate; border-spacing: 0; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.fv-table :is(th, td) {
+    max-width: 320px;
+    padding: 6px 12px;
+    border-block-end: 1px solid var(--border-light);
+    text-align: start;
+    vertical-align: top;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+}
+.fv-table th {
+    position: sticky;
+    inset-block-start: 0;
+    background: var(--bg-secondary);
+    font-weight: var(--fw-title);
+}
+
+/* ── Text of Office files, web pages ────────────────────────────────── */
+
+.fv-text { margin: 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fv-slide + .fv-slide { margin-block-start: 20px; padding-block-start: 20px; border-block-start: 1px solid var(--border-light); }
+.fv-slide-number { margin: 0 0 6px; font-size: 12px; font-weight: var(--fw-text); color: var(--text-muted); }
+
+/* A web page expects a white sheet, whatever the app's theme. */
+.fv-frame { flex: 1; width: 100%; min-height: 0; border: 0; background: var(--slide-paper); color-scheme: light; }
+
+@media (prefers-reduced-motion: reduce) {
+    .fv-picture { animation: none; }
+}

@@ -106,7 +106,9 @@ OPENABLE_SUFFIXES = frozenset(
 
 _MAX_PAGES = 12
 _MAX_DOCUMENTS = 12
-_MAX_FILES = 30
+_MAX_OUTPUTS = 30
+#: High enough that the files an answer made are counted, not cut to a round number.
+_MAX_FILES = 500
 _PAGE_TITLE_RE = re.compile(r"^Page:\s*(?P<title>.+)$", re.MULTILINE)
 _SEARCH_HIT_RE = re.compile(
     r"^\d+\.\s+(?P<title>.+)\n\s+(?P<url>https?://\S+)", re.MULTILINE
@@ -489,7 +491,7 @@ class TurnLedger:
                             "detail": command[:200],
                         }
                     )
-        return out[:_MAX_FILES]
+        return out[:_MAX_OUTPUTS]
 
     def live_data(self) -> Dict[str, int]:
         calls = [

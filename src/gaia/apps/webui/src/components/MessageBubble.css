@@ -477,7 +477,7 @@
 
 /* Inline code and file paths: one soft chip. Inline-block keeps it one box: it moves to the
    next line whole, and one longer than the line wraps inside its own box. */
-:is(.inline-code, .file-path-link, .flow-note :not(pre) > code) {
+:is(.inline-code, .file-path-chip, .flow-note :not(pre) > code) {
     display: inline-block;
     /* Room for the full stop after it, which would otherwise start the next line alone. */
     max-width: calc(100% - 0.8em);
@@ -494,7 +494,7 @@
     /* `anywhere` (not break-word) shrinks min-content, so a long unbroken span can't widen the column. */
     overflow-wrap: anywhere;
 }
-:is(h2, h3, h4, h5, h6) > :is(.inline-code, .file-path-link) {
+:is(h2, h3, h4, h5, h6) > :is(.inline-code, .file-path-chip) {
     letter-spacing: 0;
 }
 
@@ -526,6 +526,67 @@
     max-width: none;
 }
 
+/* ── Only in a Markdown file ──────────────────────────────────── */
+.md-content .md-fields {
+    margin: 0 0 1.2em;
+    border: 0;
+}
+.md-content .md-fields > summary {
+    width: fit-content;
+    padding: 0;
+    background: none;
+    font-family: inherit;
+    color: var(--text-muted);
+}
+.md-content .md-fields > summary:hover {
+    color: var(--text-primary);
+}
+.md-fields[open] > summary {
+    margin-bottom: 0.6em;
+}
+.md-fields pre {
+    margin: 0;
+    padding-inline-start: 1em;
+    border-inline-start: 2px solid var(--border-light);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.md-as-written {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.md-fields + * {
+    margin-top: 0;
+}
+/* The next piece of a long file; one out of view costs nothing to lay out. */
+.dp-page > .md-content + .md-content {
+    margin-block-start: 1.75em;
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 4000px;
+}
+.md-centred {
+    max-width: var(--read-measure);
+    text-align: center;
+}
+.md-image-missing {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--text-muted);
+}
+.md-link-dead {
+    color: inherit;
+}
+.md-content [data-anchor] {
+    scroll-margin-block-start: 12px;
+}
+
 /* ── File Path Links ─────────────────────────────────────────── */
 .file-path-link {
     overflow-wrap: anywhere;
@@ -535,15 +596,24 @@
     /* A path's double spaces are part of its name. */
     white-space: pre-wrap;
 }
-.file-path-link:hover {
+.file-path-chip.file-path-link:hover,
+.file-path-chip:has(> .file-path-link:hover) {
     background: var(--bg-active);
 }
+.file-path-reveal {
+    /* A bigger target than the icon, without moving the words beside it. */
+    padding: 4px;
+    margin: -4px;
+    color: var(--accent);
+    line-height: 1;
+}
+.file-name-link { cursor: pointer; }
 .file-path-icon {
     margin-inline-end: 4px;
     vertical-align: -1px;
     opacity: 0.7;
 }
-.file-path-link:hover .file-path-icon {
+:is(.file-path-link, .file-path-reveal):hover .file-path-icon {
     opacity: 1;
 }
 
@@ -649,6 +719,22 @@
         scrollbar-color: var(--thumb) transparent;
     }
 }
+
+/* ── Code colours, shared with file previews ──────────────────── */
+:root {
+    --tok-ink: var(--text-primary);
+    --tok-quiet: var(--text-muted);
+}
+/* A code block is dark in both themes. */
+.code-block {
+    --tok-ink: var(--text-code);
+    --tok-quiet: var(--text-code-dim);
+}
+.tok-comment { color: var(--tok-quiet); font-style: italic; }
+.tok-string { color: color-mix(in srgb, var(--hue-moss) 45%, var(--tok-ink)); }
+.tok-number { color: color-mix(in srgb, var(--hue-coral) 45%, var(--tok-ink)); }
+.tok-keyword,
+.tok-tag { color: color-mix(in srgb, var(--hue-sky) 45%, var(--tok-ink)); }
 
 /* ── Maths ───────────────────────────────────────────────────── */
 .md-math math { font-size: 1.05em; }

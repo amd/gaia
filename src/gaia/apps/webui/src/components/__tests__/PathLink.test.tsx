@@ -3,7 +3,7 @@
 
 /** A path that can't be opened says so where it was clicked, in the answer and in a step's result. */
 
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { linkifyPaths } from '../AgentActivity';
 import { MessageBubble } from '../MessageBubble';
@@ -30,5 +30,5 @@ it.each([
 
     mockedApi.openFileOrFolder.mockResolvedValue({ status: 'ok', path: PATH });
     fireEvent.keyDown(link, { key: 'Enter' });
-    expect(screen.queryByRole('alert')).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
 });

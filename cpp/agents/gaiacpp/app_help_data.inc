@@ -738,6 +738,13 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "What you can do \342\200\272 Work with your files \342\200\272 Preview a file beside the chat",
+     "Select a file's name in an answer and it opens on the right: pictures, PDFs, code, spreadsheets, Word and PowerPoint text, web pages, audio and video. Step through the rest of the answer's files with the arrows.\n"
+         "\n"
+         "**Try:** *\"Draw eight small SVG weather icons.\"* \302\267 Preview a file",
+     "",
+     ""},
+    {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Watch a document being written",
      "When GAIA writes a document, it opens in a pane beside the chat and fills in as it's written. You can edit it right there.\n"
          "\n"
@@ -746,9 +753,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 See what an answer made",
-     "Documents an answer wrote sit under it as small pages with their first lines. Three or more fold into one stack that opens into a grid.\n"
+     "Every file an answer made sits under it as a card: pictures as themselves, documents with their first lines, workbooks and the rest with an icon and their size. Three or more fold into one stack, such as **8 images**, that opens into a grid.\n"
          "\n"
-         "**Try:** *\"Write a one-page brief for each of our four projects.\"* \302\267 The document pane",
+         "**Try:** *\"Draw eight small SVG weather icons.\"* \302\267 The document pane",
      "",
      ""},
     {"agent_ui",
@@ -1604,8 +1611,9 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "When an answer names a document from your library, the name is a link that\n"
          "opens the document. For a PDF, each page it cites (\"pages 175 and 205\",\n"
-         "\"\330\247\331\204\330\265\331\201\330\255\330\252\330\247\331\206 6\342\200\2237\") opens that page; other formats open at the start. In the\n"
-         "desktop app they open in your web browser.\n"
+         "\"\330\247\331\204\330\265\331\201\330\255\330\252\330\247\331\206 6\342\200\2237\") opens that page; other formats open at the start. The document\n"
+         "opens beside the chat; Ctrl+click (Cmd+click\n"
+         "on a Mac) opens it in your web browser instead.\n"
          "When two documents share a name, each link shows the folder that tells them\n"
          "apart (`2023/report.pdf`), and a bare shared name stays plain text rather than\n"
          "opening the wrong one.",
@@ -1850,7 +1858,8 @@ constexpr SectionEntry kSections[] = {
          "or changed, exports (PDF, Word, Excel, CSV and similar), images, generated\n"
          "music and sound effects, documents indexed, scheduled tasks and memories\n"
          "saved. Each shows when it was made and\n"
-         "**Go to turn** scrolls to the answer that made it. Files have **Open** and\n"
+         "**Go to turn** scrolls to the answer that made it. Files have **Open here**,\n"
+         "which previews them beside the chat, **Open** and\n"
          "**Show in folder**, with the same rule as above for scripts and web pages.\n"
          "Items an undo removed show as **Undone**.",
      "",
@@ -1893,6 +1902,74 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Documents, files and history \342\200\272 Preview a file beside the chat",
+     "Select a file's name in an answer, in the text, a table or a list, and the file opens in a pane on the right, next to the chat. When the answer made several files, **\342\200\271 1 of 8 \342\200\272** at the top steps through them.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Preview a file beside the chat \342\200\272 Which files have a preview",
+     "| File | What you see |\n"
+         "| --- | --- |\n"
+         "| Pictures: SVG, PNG, JPG, GIF, WebP, BMP, ICO, AVIF | The picture; **View full size** fills the window |\n"
+         "| PDF | Its pages. To select text or fill in a form, use **Open** |\n"
+         "| Markdown | Formatted like GAIA's answers, with **Edit** when this chat wrote it, else **Source** |\n"
+         "| Text | As it is, with **Edit** when this chat wrote it |\n"
+         "| Code, logs, JSON and other text | The text with line numbers and colours; JSON on one line is laid out |\n"
+         "| CSV, TSV, Excel | A table, a sheet at a time |\n"
+         "| Word, PowerPoint | The words only. Use **Open** to see the layout and pictures |\n"
+         "| Web pages (HTML) | The page, with scripts and internet access off; **Source** shows its code |\n"
+         "| Audio and video | A player, for the formats the app can play |\n"
+         "| Anything else | **No preview for this type of file**, with **Show in folder** and, where it's safe, **Open** |",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Preview a file beside the chat \342\200\272 Markdown files",
+     "- A Markdown file looks the way GAIA's answers do: headings, lists, tables,\n"
+         "  code with colours and **Copy**, and formulas. **Edit** or **Source** shows its text.\n"
+         "- Fields at the top of the file (front matter) are folded under **Document details**.\n"
+         "- Links to headings jump there. Links to other files, and pictures kept beside the\n"
+         "  file, open here too, when the chat may show them.\n"
+         "- A picture on a website is a link, not loaded, so nobody learns you opened the file.\n"
+         "- HTML in the file keeps its layout, but scripts, styles, forms and frames are left out.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Preview a file beside the chat \342\200\272 Buttons and keys",
+     "- **Copy path**, **Open** and **Show in folder** are at the top of the pane.\n"
+         "  Scripts, web pages, SVG, video and a few other types have no **Open**, because\n"
+         "  their own app could run code in them or isn't known to be safe.\n"
+         "- The folder icon in front of a file name in an answer shows the file in its folder.\n"
+         "- Left and right arrows step through the answer's files. Esc closes the pane and\n"
+         "  puts you back where you were. Inside a web page preview, click the pane's top\n"
+         "  bar first.\n"
+         "- Drag the pane's edge to resize it.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Preview a file beside the chat \342\200\272 Large, changed, missing and damaged files",
+     "- **Large files show their start,** and say so: the first 512 KB of text or code,\n"
+         "  2 MB of a web page, 500 rows and 50 columns of a table, and 500 pages of a PDF.\n"
+         "- **The preview follows the file.** When GAIA or another app changes it, the pane\n"
+         "  shows the new version. If it is moved or deleted, the pane says so.\n"
+         "- **A picture too large to show** (over 20 MB, 2 MB for an SVG, or 50 megapixels),\n"
+         "  a damaged file, one with a password, or a PDF or Office file that takes too much\n"
+         "  time or memory to read says what is wrong instead.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Preview a file beside the chat \342\200\272 Which files can be previewed, and what a file can do",
+     "A chat previews the files it wrote, the documents its answers used, and files in\n"
+         "the folders you gave it. Selecting the name of any other file shows it in its folder, as\n"
+         "before. Files in credentials and system folders, at network addresses such as\n"
+         "`\\\\server\\share`, or reached through a link that leads out of those folders are refused.\n"
+         "\n"
+         "A previewed file can't act. Scripts never run, and nothing in it can reach the\n"
+         "internet, GAIA or your other files.\n"
+         "\n"
+         "Over mobile access, only files the chat wrote or its answers used are shown.",
+     "",
+     ""},
+    {"agent_ui",
      "Documents, files and history \342\200\272 The document pane",
      "When GAIA writes a Markdown or text document, it opens in a pane beside the chat so you read it formatted. A small page under the answer shows its first lines; select it, or **Open here** under **Outputs**, to reopen the document. Switch from **Preview** to **Edit** to change it.",
      "",
@@ -1903,7 +1980,8 @@ constexpr SectionEntry kSections[] = {
          "  model is still writing it, with either agent. Otherwise the pane opens as\n"
          "  soon as the file is saved.\n"
          "- **A page under the answer reopens it.** Each document an answer wrote gets a\n"
-         "  small page with its first lines. The document button in the chat's title bar\n"
+         "  small page with its first lines, as in\n"
+         "  Files under an answer. The document button in the chat's title bar\n"
          "  and **Open here** under **Outputs** in the session panel do the same.\n"
          "- **You can edit it.** Switch from **Preview** to **Edit**, type, and the\n"
          "  change saves itself a moment after you stop. Ctrl+S (Cmd+S on a Mac) saves at\n"
@@ -1923,22 +2001,36 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
-     "Documents, files and history \342\200\272 The document pane \342\200\272 When an answer writes three or more documents",
-     "Three or more documents fold into one stack under the answer, such as\n"
-         "**8 documents**, with the first names beside it. Select it, or press Enter or\n"
-         "Space, to spread the pages into a grid; select it again to fold them. It stays\n"
-         "the way you left it until you close GAIA.\n"
+     "Documents, files and history \342\200\272 The document pane \342\200\272 Files under an answer: pictures, workbooks and everything else",
+     "Every file an answer creates or changes gets a card under it. Markdown and text\n"
+         "cards show the first lines, pictures show themselves, and other types show an icon\n"
+         "and their size. Selecting a card\n"
+         "opens the file beside the chat. Right-click it\n"
+         "for **Show in folder** and, for types that can't run code, **Open**.\n"
          "\n"
-         "- **Folded, it still tells you what matters:** which document GAIA is writing and\n"
+         "- **A file that was deleted** since then says **No longer on disk**.\n"
+         "- **A picture too large to show** (over 20 MB, 2 MB for an SVG, or 50 megapixels)\n"
+         "  gets the icon and **Show in folder** instead.\n"
+         "- **A file made by a command or script** GAIA ran may have no card. Ask GAIA where\n"
+         "  it was saved.\n"
+         "- **A picture or track GAIA generated** is already shown in the answer, so it\n"
+         "  isn't repeated as a card.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 The document pane \342\200\272 When an answer makes three or more files",
+     "Three or more files fold into one stack under the answer, such as **8 images**,\n"
+         "**5 documents**, or **8 files** when they are mixed, with the first names beside\n"
+         "it. Select it, or press Enter or Space, to spread the cards into a grid; select it\n"
+         "again to fold them. It stays the way you left it until you close GAIA.\n"
+         "\n"
+         "- **Folded, it still tells you what matters:** which file GAIA is writing and\n"
          "  how many are ready, that **One is open beside the chat**, and how many were\n"
          "  deleted, declined or not finished.\n"
          "- **Long names fade at the end.** Point at a page to see the full path.\n"
-         "- **Many documents scroll inside the group,** so the chat stays short.\n"
-         "- **Pages show plain text.** GAIA reads only the start of each file for them, and\n"
-         "  nothing in a file is run.\n"
-         "\n"
-         "Other files, such as code, pictures and sound, aren't in the stack. Open them from\n"
-         "the links in the answer or from **Outputs**.",
+         "- **Many files scroll inside the group,** so the chat stays short.\n"
+         "- **Nothing in a file is run.** A document's page shows plain text from the start\n"
+         "  of the file, and an SVG is only ever drawn as a picture.",
      "",
      ""},
     {"agent_ui",
@@ -1949,11 +2041,11 @@ constexpr SectionEntry kSections[] = {
          "after you have closed it in that chat; the cursor stays in the message box. On\n"
          "a narrow window, select its page under the answer to open the document on top of the chat.\n"
          "\n"
-         "It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself\n"
+         "You can edit `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself\n"
          "wrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with\n"
          "Full access or for this chat only. Taking that folder away from the chat later\n"
-         "doesn't hide what it already wrote there. Files the chat didn't change, and\n"
-         "files in a credentials or system folder, aren't shown. Other files open in their own app from **Outputs**. A file\n"
+         "doesn't hide what it already wrote there. Other files open in the same place to\n"
+         "look at, not to edit. A file\n"
          "that isn't saved as UTF-8 can be read here but not edited. Editing works on the\n"
          "PC running GAIA, not over mobile access.",
      "",

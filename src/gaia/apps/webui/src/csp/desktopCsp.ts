@@ -47,6 +47,8 @@ export function desktopContentSecurityPolicy(html: string): string {
         "worker-src 'self'",
         "manifest-src 'self'",
         "object-src 'none'",
+        // A previewed web page is an inline frame, which needs no source.
+        "frame-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",
     ].join('; ');

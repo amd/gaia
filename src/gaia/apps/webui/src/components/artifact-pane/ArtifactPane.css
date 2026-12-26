@@ -23,6 +23,9 @@
     color: var(--text-primary);
 }
 
+/* It takes focus so its keys work; the ring belongs on its controls. */
+.document-pane:focus-visible { outline-offset: -2px; }
+
 .document-pane.is-docked {
     /* Gives way when the window narrows, so the chat column keeps its minimum. */
     flex: 0 1 auto;
@@ -189,6 +192,7 @@
 
 .dp-bar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     padding-block: 6px;
@@ -198,6 +202,13 @@
 }
 
 .dp-bar-space { flex: 1; }
+@media (max-width: 768px) {
+    .document-pane.is-overlay .dp-header { padding-inline-start: var(--sidebar-toggle-clearance); }
+    .document-pane.is-overlay .dp-bar { gap: 0; padding-inline: 4px; }
+}
+
+.dp-steps { display: inline-flex; align-items: center; gap: 2px; }
+.dp-steps-count { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-muted); white-space: nowrap; }
 
 .dp-status {
     display: inline-flex;
@@ -523,7 +534,22 @@
     height: 20cqi;
     margin-block-start: calc(31.25cqi - 10cqi);
     margin-inline-start: 40cqi;
-    color: var(--paper-ink-soft);
+}
+.doc-page-icon:not(.duo) { color: var(--paper-ink-soft); }
+/* Paper stays light on the dark theme, whose hues are made for a dark ground: the same hue, darker. */
+[data-theme="dark"] .doc-page-icon.duo {
+    color: oklch(from var(--duo) min(l, 0.47) c h);
+    fill: color-mix(in srgb, currentColor 24%, transparent);
+}
+
+/* The whole picture on the page, never cropped: an icon cut at its edge says the wrong thing. */
+.doc-page-picture {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    padding: 5cqi;
+    object-fit: contain;
 }
 
 .doc-stack-sheet.is-current .doc-page,

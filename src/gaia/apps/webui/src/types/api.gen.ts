@@ -29,6 +29,7 @@ export interface ApiSchemas {
   AgentTool: AgentTool;
   AgentUiHealthResponse: AgentUiHealthResponse;
   ArtifactContent: ArtifactContent;
+  ArtifactFile: ArtifactFile;
   ArtifactItem: ArtifactItem;
   ArtifactList: ArtifactList;
   ArtifactPreview: ArtifactPreview;
@@ -266,6 +267,9 @@ export interface ApiSchemas {
   PolicyNotice: PolicyNotice;
   PowerUsage: PowerUsage;
   PreflightReport: PreflightReport;
+  PreviewContent: PreviewContent;
+  PreviewInfo: PreviewInfo;
+  PreviewTable: PreviewTable;
   PriceCard: PriceCard;
   PriceListEntry: PriceListEntry;
   PriceListResponse: PriceListResponse;
@@ -774,6 +778,13 @@ export interface ArtifactContent {
    */
   version: string;
 }
+export interface ArtifactFile {
+  change?: string | null;
+  created_at?: string | null;
+  message_id?: number | null;
+  name: string;
+  path: string;
+}
 export interface ArtifactItem {
   change?: string | null;
   created_at?: string | null;
@@ -786,17 +797,34 @@ export interface ArtifactItem {
   path: string;
 }
 export interface ArtifactList {
+  /**
+   * The other files this chat wrote, which the pane doesn't show.
+   */
+  files?: ArtifactFile[];
   items: ArtifactItem[];
   session_id: string;
 }
 export interface ArtifactPreview {
+  modified?: number | null;
+  /**
+   * Its own app may open it: not a script or web page.
+   */
+  openable?: boolean;
   path: string;
   /**
-   * 'ok', or why there is no text.
+   * The image route serves it.
+   */
+  picture?: boolean;
+  /**
+   * Bytes on disk.
+   */
+  size?: number | null;
+  /**
+   * 'ok', or why the file can't be shown.
    */
   status: string;
   /**
-   * The file's first lines.
+   * A document's first lines.
    */
   text?: string;
 }
@@ -3380,6 +3408,62 @@ export interface PreflightReport {
   required_memory_gb?: number;
   tier?: string;
   warnings?: string[];
+}
+export interface PreviewContent {
+  format: "text" | "slides" | "tables" | "pages";
+  page_count?: number;
+  /**
+   * A PDF's page sizes, in points.
+   */
+  pages?: [unknown, unknown][];
+  tables?: PreviewTable[];
+  /**
+   * Slides are separated by a form feed.
+   */
+  text?: string;
+  /**
+   * Only the start of the file is here.
+   */
+  truncated?: boolean;
+}
+export interface PreviewTable {
+  more_columns: boolean;
+  more_rows: boolean;
+  /**
+   * The sheet's name; empty for a CSV.
+   */
+  name: string;
+  rows: string[][];
+}
+export interface PreviewInfo {
+  modified: number;
+  name: string;
+  /**
+   * Its own app may open it.
+   */
+  openable: boolean;
+  path: string;
+  size: number;
+  /**
+   * Changes whenever the file does.
+   */
+  version: string;
+  /**
+   * How to show it; 'none' has no preview.
+   */
+  viewer:
+    | "image"
+    | "pdf"
+    | "markdown"
+    | "text"
+    | "json"
+    | "table"
+    | "html"
+    | "audio"
+    | "video"
+    | "document"
+    | "empty"
+    | "none";
 }
 /**
  * List price in dollars per million tokens, with where it comes from.

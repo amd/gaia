@@ -34,9 +34,14 @@ const DOCUMENT_SUFFIX = /\.(md|markdown|mdx|txt)$/i;
 /** A tool whose result may have put a document on disk. */
 const WRITES_FILES = /write|edit|append|replace|create|update|save/i;
 
-/** Whether the pane shows *path*: the backend's document types, by suffix. */
+/** Whether the pane edits *path*: the backend's document types, by suffix. It only shows any other. */
 export function isDocumentPath(path: string | null | undefined): path is string {
     return !!path && DOCUMENT_SUFFIX.test(path);
+}
+
+/** Whether *path* is a whole path rather than one a model wrote relative to its folder. */
+function isAbsolute(path: string): boolean {
+    return /^([A-Za-z]:)?[\\/]/.test(path);
 }
 
 export function documentName(path: string): string {
@@ -68,7 +73,7 @@ export interface LiveDocument {
     append?: boolean;
 }
 
-/** A document the running turn has touched, for the cards under its answer. */
+/** A file the running turn has written or is writing, for the cards under its answer. */
 export interface TurnDocument {
     path: string;
     status: 'writing' | 'ready' | 'stopped' | 'declined';
@@ -137,8 +142,12 @@ interface ArtifactState {
     refresh: number;
     /** Bumped when unsaved text should reach the disk now: a message was just sent. */
     flush: number;
+    /** Bumped when the user asks for a file, so the pane can take the keyboard. */
+    asked: number;
+    /** The PDF page the last file was asked for at. */
+    page: { path: string; page: number } | null;
     /** Show *path* in the chat's pane because the user asked. */
-    show: (chat: string, path: string) => void;
+    show: (chat: string, path: string, page?: number) => void;
     /** Show *path* because GAIA is writing it; honours every reason not to. */
     autoShow: (chat: string, path: string) => void;
     /** The user closed the pane. */
@@ -176,9 +185,11 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
     const withTab = (chat: string, path: string, activate: boolean): ChatDocuments => {
         const cur = get().chats[chat] ?? EMPTY;
         const known = cur.tabs.find((p) => samePath(p, path));
+        // Files the pane only shows take turns in one tab, so eight icons are not eight tabs.
+        const spare = isDocumentPath(path) ? -1 : cur.tabs.findIndex((p) => !isDocumentPath(p));
         return {
             ...cur,
-            tabs: known ? cur.tabs : [...cur.tabs, path],
+            tabs: known ? cur.tabs : spare === -1 ? [...cur.tabs, path] : cur.tabs.map((p, i) => (i === spare ? path : p)),
             active: activate || cur.active === null ? known ?? path : cur.active,
         };
     };
@@ -194,7 +205,10 @@ export const useArtifactStore = create<ArtifactState>((set, get) => {
         turn: {},
         refresh: 0,
         flush: 0,
-        show: (chat, path) => {
+        asked: 0,
+        page: null,
+        show: (chat, path, page) => {
+            set({ asked: get().asked + 1, page: page ? { path, page } : null });
             if (narrowWindow()) {
                 save(chat, withTab(chat, path, true));
                 set({ overlayOpen: true });
@@ -287,25 +301,56 @@ function setTurnDocument(chat: string, path: string, status: TurnDocument['statu
 }
 
 const lastTool: Record<string, string | undefined> = {};
+/** The file the running call names. */
+const lastPath: Record<string, string | undefined> = {};
+
+function namedPath(args: unknown): string | undefined {
+    const { file_path, path } = (args ?? {}) as { file_path?: unknown; path?: unknown };
+    return [file_path, path].find((p): p is string => typeof p === 'string' && p !== '');
+}
 
 /**
- * After a tool wrote files: learn which documents the running turn has on disk.
- * *drafted* is where the draft said the file would go; the tool has the last word.
+ * The drafted file a finished call was writing. A model drafts several files in
+ * one reply and their calls end one by one afterwards, so the call's own path decides.
+ * `at` is where the file really went, when the draft named it relative to a folder.
  */
-function readTurnDocuments(chat: string, drafted: string | undefined, replay: boolean): void {
+function draftedBy(chat: string, event: StreamEvent, tool: string): { path: string; at?: string } | undefined {
+    const writing = (useArtifactStore.getState().turn[chat] ?? []).filter((d) => d.status === 'writing').map((d) => d.path);
+    const named = namedPath(event.data) ?? lastPath[chat];
+    if (named) {
+        const slashed = named.replace(/\\/g, '/');
+        if (writing.some((p) => samePath(p, named))) return { path: named };
+        const tail = writing.find((p) => !isAbsolute(p) && slashed.endsWith(`/${p.replace(/\\/g, '/').replace(/^\.\//, '')}`));
+        if (tail) return { path: tail, at: named };
+        if (writing.length > 1 || !WRITES_FILES.test(tool)) return undefined;
+    }
+    return writing.length > 0 ? { path: writing[writing.length - 1] } : undefined;
+}
+
+/**
+ * After a tool wrote files: learn which files the running turn has on disk.
+ * *drafted* is where the draft said the file would go; the tool has the last word,
+ * and *at* is that word when it named the same file in full.
+ */
+function readTurnDocuments(chat: string, drafted: string | undefined, replay: boolean, at?: string): void {
     documents.listDocuments(chat)
-        .then(({ items }) => {
+        .then(({ items, files = [] }) => {
             const before = useArtifactStore.getState().turn[chat] ?? [];
-            let elsewhere = false;
+            let elsewhere = !!at && items.some((item) => samePath(item.path, at));
             for (const item of items) {
                 if (item.message_id !== null) continue;
                 if (!before.some((d) => samePath(d.path, item.path))) elsewhere = true;
                 setTurnDocument(chat, item.path, 'ready');
                 if (!replay) useArtifactStore.getState().autoShow(chat, item.path);
             }
-            // The tool wrote a document the draft did not name: the pane moves to it.
+            for (const file of files) {
+                if (file.message_id !== null) continue;
+                if (!before.some((d) => samePath(d.path, file.path))) elsewhere = true;
+                setTurnDocument(chat, file.path, 'ready');
+            }
+            // The tool wrote a file the draft did not name: the pane moves to it.
             // A list that simply lacks the drafted file proves nothing, so that tab stays.
-            if (drafted && elsewhere && !items.some((item) => samePath(item.path, drafted))) {
+            if (drafted && elsewhere && ![...items, ...files].some((item) => samePath(item.path, drafted))) {
                 useArtifactStore.getState().closeTab(chat, drafted);
                 useArtifactStore.setState((s) => ({ turn: { ...s.turn, [chat]: s.turn[chat]?.filter((d) => !samePath(d.path, drafted)) } }));
             }
@@ -336,27 +381,39 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
             }));
             setTurnDocument(chat, path, 'writing');
             if (!replay) useArtifactStore.getState().autoShow(chat, path);
+        } else if (event.target && typeof event.text === 'string' && event.text.trim()) {
+            // The pane shows no other kind of file, but its card counts from its first words too.
+            setTurnDocument(chat, event.target, 'writing');
         }
         return true;
     }
     if (event.type === 'tool_start') {
         lastTool[chat] = event.tool;
+        lastPath[chat] = undefined;
+        return false;
+    }
+    if (event.type === 'tool_args') {
+        lastPath[chat] = namedPath(event.args);
         return false;
     }
     if (event.type !== 'tool_result') return false;
     const tool = event.tool ?? lastTool[chat] ?? '';
     const live = useArtifactStore.getState().live[chat];
     const failed = event.success === false;
-    if (live?.status === 'writing') {
-        // The draft was this call's: it is on disk now, or it never will be.
-        const ended = denial(event) === 'declined' ? 'declined' : 'stopped';
-        setTurnDocument(chat, live.path, failed ? ended : 'ready');
+    const { path: drafted, at } = draftedBy(chat, event, tool) ?? {};
+    const ended = denial(event) === 'declined' ? 'declined' : 'stopped';
+    // The draft was this call's: it is on disk now, or it never will be.
+    if (drafted) setTurnDocument(chat, drafted, failed ? ended : 'ready');
+    if (drafted && live?.status === 'writing' && samePath(live.path, drafted)) {
         useArtifactStore.setState((s) => ({
             live: { ...s.live, [chat]: failed ? { ...live, status: ended } : undefined },
             refresh: s.refresh + 1,
         }));
     }
-    if (!failed && WRITES_FILES.test(tool)) readTurnDocuments(chat, live?.status === 'writing' ? live.path : undefined, replay);
+    if (!failed && drafted && at) {
+        useArtifactStore.setState((s) => ({ turn: { ...s.turn, [chat]: s.turn[chat]?.map((d) => (d.path === drafted ? { ...d, path: at } : d)) } }));
+    }
+    if (!failed && WRITES_FILES.test(tool)) readTurnDocuments(chat, drafted, replay, at);
     return false;
 }
 
@@ -366,6 +423,7 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
  */
 export function beginDocumentTurn(chat: string): void {
     lastTool[chat] = undefined;
+    lastPath[chat] = undefined;
     useDocumentGroupStore.getState().setOpen(groupKey(chat, null), false);
     useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined }, flush: s.flush + 1 }));
 }
@@ -402,6 +460,7 @@ export function dropUnsavedDocument(chat: string, path: string): void {
  */
 export function leaveDocumentTurn(chat: string): void {
     lastTool[chat] = undefined;
+    lastPath[chat] = undefined;
     useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: undefined }, turn: { ...s.turn, [chat]: undefined } }));
 }
 
