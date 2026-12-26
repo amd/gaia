@@ -12,6 +12,7 @@
 #include "pdf_text.h"
 
 using gaia::detail::inflate;
+using gaia::detail::pdfReaderError;
 using gaia::detail::pdfText;
 namespace fs = std::filesystem;
 
@@ -96,6 +97,51 @@ TEST(InflateTest, CorruptOrOversizedDataFailsLoudly) {
         "\x52\x70\x0d\x01\x00\x7a\xae\x0f\x80",
         63);
     EXPECT_THROW(inflate(fixed, 10), std::runtime_error) << "a size cap stops a decompression bomb";
+}
+
+TEST(PdfTextTest, ReaderTimeoutAndCancellationExplainWhyReadingStopped) {
+    gaia::ProcessResult result;
+    result.timedOut = true;
+    result.stderr_output = "Syntax Error: file ended early";
+    const auto timeout = pdfReaderError("the macOS PDF reader", result);
+    EXPECT_NE(timeout.find("macOS PDF reader timed out after 2 minutes"), std::string::npos) << timeout;
+    EXPECT_NE(timeout.find("Split"), std::string::npos) << timeout;
+    EXPECT_EQ(timeout.find("exit code"), std::string::npos) << timeout;
+
+    result.timedOut = false;
+    result.cancelled = true;
+    const auto stopped = pdfReaderError("pdftotext", result);
+    EXPECT_NE(stopped.find("cancelled"), std::string::npos) << stopped;
+    EXPECT_EQ(stopped.find("damaged"), std::string::npos) << stopped;
+    EXPECT_EQ(stopped.find("exit code"), std::string::npos) << stopped;
+}
+
+TEST(PdfTextTest, AQuietReaderFailureHasAnExitCodeAndNextStep) {
+    gaia::ProcessResult result;
+    result.exitCode = 17;
+    const auto quiet = pdfReaderError("pdftotext", result);
+    EXPECT_NE(quiet.find("pdftotext"), std::string::npos) << quiet;
+    EXPECT_NE(quiet.find("exit code 17"), std::string::npos) << quiet;
+    EXPECT_NE(quiet.find("save a new copy"), std::string::npos) << quiet;
+    result.stderr_output = "unrecognized data at /private/report.pdf";
+    EXPECT_EQ(pdfReaderError("pdftotext", result), quiet);
+    result.exitCode = static_cast<int>(0xC0000374u);
+    const auto crash = pdfReaderError("pdftotext", result);
+    EXPECT_NE(crash.find("crashed"), std::string::npos) << crash;
+    EXPECT_NE(crash.find("0xC0000374"), std::string::npos) << crash;
+}
+
+TEST(PdfTextTest, APasswordAfterLongSyntaxWarningsStillWins) {
+    gaia::ProcessResult result;
+    result.exitCode = 1;
+    for (int i = 0; i < 12; ++i) result.stderr_output += "Syntax Error: Couldn't read xref table\r\n";
+    const auto damaged = pdfReaderError("pdftotext", result);
+    EXPECT_NE(damaged.find("damaged"), std::string::npos) << damaged;
+    EXPECT_NE(damaged.find("fresh copy"), std::string::npos) << damaged;
+    EXPECT_EQ(damaged.find("xref"), std::string::npos) << damaged;
+    EXPECT_EQ(damaged.find('\n'), std::string::npos) << damaged;
+    result.stderr_output += "Command Line Error: Incorrect password";
+    EXPECT_EQ(pdfReaderError("pdftotext", result), gaia::detail::pdfPasswordProtectedMessage());
 }
 
 TEST(PdfTextTest, ReadsEveryPageOfAGeneratedReport) {
