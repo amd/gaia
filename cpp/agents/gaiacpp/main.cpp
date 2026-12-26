@@ -2261,17 +2261,26 @@ std::vector<std::string> schemaProblems(const std::string& answer, const gaia::j
     return gaia::resultSchemaErrors(value, schema);
 }
 
-// Worded as the Python agent's -p words it, so a script reads one message from either.
 std::string unattendedRefusal(const std::string& tool, bool denyGated) {
+    const std::string stopped = "I stopped before running '" + tool +
+                                "' because it needs your approval, and this run has nobody to ask. ";
+    if (gaia::isShellTool(tool)) {
+        const std::string mode = denyGated ? "--deny-gated" : "--accept-edits";
+        const std::string review = stopped + "Review the command in an interactive session. ";
+        if (gaia::envAllowedPaths()) {
+            return review + "This run uses " + mode + " and GAIA_ALLOWED_PATHS rules out --full-access.";
+        }
+        return review + "Replacing " + mode + " with --full-access lifts folder limits and shell guardrails. "
+                        "Only do that for a task you trust.";
+    }
     const std::string remedy =
         tool == "allow_path_access"
             ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
               "turns the shell guardrails off)."
-            : denyGated ? "Re-run with --dangerously-skip-permissions only if you trust the task."
+            : denyGated ? "Only for a trusted task, replace --deny-gated with --dangerously-skip-permissions."
             : "Re-run without --accept-edits to let this run use gated tools "
               "without asking, or with --full-access to also turn the shell guardrails off.";
-    return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
-           "nobody to ask. " + remedy;
+    return stopped + remedy;
 }
 
 // The -p record's error_kind: why the run failed, in words a caller can branch on; null when it didn't.
@@ -2395,23 +2404,27 @@ int runPrint(const Cli& cli) {
     if (approved && cli.allowDirs.empty() && !gaia::envAllowedPaths()) options.fullAccess = true;
     if (!gaia::detail::trim(appendSystemPrompt).empty()) options.appendSystemPrompt = appendSystemPrompt;
     if (resultSchema) options.answerSchema = resultSchema->dump(2);
+    std::string refusedTool;
+    const auto stopOnRefusal = [&refusedTool, &cli](const std::string& tool) {
+        if (refusedTool.empty()) refusedTool = tool;
+        if (!cli.quiet) {
+            std::cerr << "[gaiacpp] denied " << tool
+                      << " (headless run started with " << (cli.acceptEdits ? "--accept-edits" : "--deny-gated") << ")\n";
+        }
+    };
+    options.onShellApprovalRefused = stopOnRefusal;
     gaia::GaiaAgent agent(cfg, options);
     pinConfig(agent, cfg);
     if (!session.history.empty()) agent.setHistory(std::move(session.history));
     agent.setOutputHandler(std::make_unique<HeadlessConsole>());
-    // As the Python agent's -p does: the first gated tool nobody can approve ends the run, failed.
-    std::string refusedTool;
     // Capture the real directory once, just as stdio does. A Windows short
     // name is not the canonical grant, and resolving it again at approval
     // time could follow a replaced directory to a different target.
     const auto editRoot = cli.acceptEdits ? gaia::workspaceGrantRoot(folder) : std::string();
-    agent.setToolConfirmCallback([skip = approved, acceptEdits = cli.acceptEdits, editRoot,
-                                  &refusedTool](const std::string& tool, const gaia::json& args) {
+    agent.setToolConfirmCallback([skip = approved, editRoot, stopOnRefusal](const std::string& tool, const gaia::json& args) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
         if (!editRoot.empty() && gaia::acceptsEdit(tool, args, {editRoot})) return gaia::ToolConfirmResult::ALLOW_ONCE;
-        std::cerr << "[gaiacpp] denied " << tool
-                  << " (headless run started with " << (acceptEdits ? "--accept-edits" : "--deny-gated") << ")\n";
-        if (refusedTool.empty()) refusedTool = tool;
+        stopOnRefusal(tool);
         return gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });

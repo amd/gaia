@@ -1021,7 +1021,14 @@ void GaiaAgent::registerTools() {
             fs::u8path(options_.workspaceRoots[0]).filename() == "gaiacpp-no-folders";
         ws = std::make_shared<Workspace>(options_.workspaceRoots);
         // The prompt lists the folders the tools really accept.
-        if (envAllowedPaths()) options_.workspaceRoots = ws->roots();
+        const bool limited = envAllowedPaths().has_value();
+        if (limited) options_.workspaceRoots = ws->roots();
+        if (options_.unattended && config().headless) {
+            std::string remedy = "Nobody can be asked for access in this run. Say which folder was needed. ";
+            remedy += limited ? "--allow-dir cannot extend GAIA_ALLOWED_PATHS."
+                              : "The user can include it on a later run with --allow-dir <folder>.";
+            ws->setRemedy(std::move(remedy));
+        }
         // Private, user-owned scratch folder in temp (mirroring gaiapy's gaia-scratch-<hash>),
         // skipped for no-folder chats and still capped by GAIA_ALLOWED_PATHS via Workspace::addRoot().
         if (options_.scratchDir && !isNoFolderChat) {
@@ -1884,6 +1891,12 @@ void GaiaAgent::registerTools() {
                     if (why.empty() && !judged.opaque.empty() && options_.unattended &&
                         !options_.operatorApproved &&
                         (options_.uncheckedNeedsFullAccess || !preApprovalActive())) {
+                        if (options_.onShellApprovalRefused) {
+                            options_.onShellApprovalRefused(tool.name);
+                            return json{{"status", "error"}, {"executed", false},
+                                        {"error", "Not run: " + judged.opaque +
+                                                      ". This command needs approval and nobody can give it in this run."}};
+                        }
                         // The part that can't be checked: a leading cd is not what was refused.
                         const std::string command =
                             judged.opaqueAt.empty() ? args["command"].get<std::string>() : judged.opaqueAt;
@@ -4080,6 +4093,11 @@ std::string GaiaAgent::systemContext() const {
 
 std::string GaiaAgent::runInstructions() const {
     std::ostringstream out;
+    if (options_.unattended && config().headless) {
+        out << "\nNobody can answer questions in this run. Where told to ask, choose and state a safe default "
+               "only for minor preferences. Never guess facts, targets or permission. Say what you couldn't "
+               "do and why.\n";
+    }
     if (!options_.appendSystemPrompt.empty()) {
         out << "\n## Instructions for this run\nThe program that started this run adds these. Follow them "
                "together with everything above; the task is in the user's message.\n\n"

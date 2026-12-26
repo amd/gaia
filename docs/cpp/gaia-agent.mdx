@@ -82,7 +82,7 @@ A headless run uses tools that change things (shell commands that change somethi
 
 Use `-p --output-format json --verbose` to include conversation messages and tool results in stdout. The turn log omits this extra field. Treat verbose output as sensitive.
 
-`--accept-edits` allows file edits inside the working folder. `--deny-gated` refuses those edits too. Both modes stop at the first approval the run cannot give, with exit code 1 and `error_kind: refused`. The `gaiapy -p` and `gaia -p --harness gaiapy` compatibility commands use `--deny-gated` by default.
+`--accept-edits` allows file edits inside the working folder. `--deny-gated` refuses those edits too. Both modes stop at the first approval the run cannot give, with exit code 1 and `error_kind: refused`. This includes commands GAIA cannot check, such as a shell script. The `gaiapy -p` and `gaia -p --harness gaiapy` compatibility commands use `--deny-gated` by default.
 
 Use `--index PATH` to read a document or folder before the first question, or `--watch DIR` to update the index before every turn. Both options can be repeated in interactive and print mode. Add a folder with `--allow-dir` if it lies outside the current file scope. A watch lasts for the process lifetime.
 

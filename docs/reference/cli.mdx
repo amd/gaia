@@ -103,6 +103,13 @@ answer, so it can be piped or captured; progress, warnings and logs go to
 stderr. GAIA starts Lemonade Server through the daemon if it is not running, so
 there is nothing to launch first.
 
+While working on the prompt, GAIA has no way to get a reply. It is told to
+state safe assumptions for minor preferences and report missing facts or
+permissions. You can include a folder on a later run with `--allow-dir`,
+within the limits of `GAIA_ALLOWED_PATHS`. If a shell command needs approval
+under `--deny-gated` or `--accept-edits`, the run stops with exit code 1.
+This includes scripts whose actions GAIA cannot check.
+
 **Another model server.** On `gaiacpp`, a run that names a model server other
 than GAIA's own starts nothing of GAIA's: no background service, and no check
 of the address. That is a `--base-url` that isn't GAIA's own server,

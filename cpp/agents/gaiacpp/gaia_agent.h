@@ -127,6 +127,8 @@ public:
         std::string answerSchema;
         std::string sessionId;           // desktop chat session id for GAIA Browser pane
         bool enableImageEditing = false;
+        // An unchecked command can be refused before the ordinary confirmation callback.
+        std::function<void(const std::string& tool)> onShellApprovalRefused;
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
