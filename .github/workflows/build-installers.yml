@@ -278,7 +278,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           fetch-depth: 0  # full history for any version calculations
-          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+          ref: ${{ inputs.ref || inputs.tag || github.sha }}
 
       # A vX.Y.Z-rcN tag builds X.Y.Z-rc.N installers (and an X.Y.ZrcN wheel)
       # from a tree committed at X.Y.Z. Never runs for a final or a PR build.
