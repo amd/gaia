@@ -1464,6 +1464,36 @@ GaiaAgent::CallSeen shellRunIn(const std::string& cwd, const std::string& comman
 }
 }  // namespace
 
+// Standing in a repository says nothing about the rest of its drive.
+TEST(GaiaAgentTest, ATestsPassClaimIsNotBackedByAnotherFolderWhenGaiaRunsInARepository) {
+    struct Standing {
+        fs::path was = fs::current_path();
+        fs::path repo = fs::temp_directory_path() / testsupport::perProcess("gaia_stands_in_repo");
+        Standing() {
+            fs::create_directories(repo / ".git");
+            fs::current_path(repo);
+        }
+        ~Standing() {
+            std::error_code ec;
+            fs::current_path(was, ec);
+            fs::remove_all(repo, ec);
+        }
+    } standing;
+    const std::string pytestOk = "....\n4 passed in 0.02s\n";
+    // The drive the repository is on, whichever that is; "/" elsewhere.
+    const std::string root = fs::current_path().root_path().u8string();
+    const auto claim = [&](const std::string& changed, const std::string& ranIn) {
+        return why(GaiaAgent::unsupportedTestClaim("All 4 tests pass.",
+                                                   {edit(changed), shellRunIn(ranIn, "pytest", 0, pytestOk)}));
+    };
+    const std::string elsewhere = "the tests that passed ran in a different folder from the last change";
+    EXPECT_EQ(claim(root + "no-such-project/stats.py", root + "no-such-scratch"), elsewhere);
+    // The repository itself still counts as one place, and so does a run at the root above the file.
+    const std::string here = fs::current_path().u8string();
+    EXPECT_EQ(claim(here + "/src/stats.py", here + "/build"), "");
+    EXPECT_EQ(claim(root + "no-such-project/stats.py", root), "");
+}
+
 TEST(GaiaAgentTest, ATestsPassClaimIsNotBackedByInstallsProbesPrintedSummariesOrOtherFolders) {
     const std::string none = "no tests were run this turn";
     const std::string failed = "the tests run this turn didn't pass";

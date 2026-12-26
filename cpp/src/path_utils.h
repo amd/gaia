@@ -80,6 +80,30 @@ inline std::string fromShellPath(std::string p) {
     return p;
 }
 
+/// The folder that holds `path`, cut as text, or "" when `path` is a root or a bare name, so a climb
+/// ends there. A drive root keeps its slash: "c:" means the current folder on that drive. The root
+/// of \\server\share is the share. Never touches the disk.
+inline std::string parentFolder(const std::string& path) {
+    const auto slash = [](char c) { return c == '/' || c == '\\'; };
+    std::string::size_type root = 0;
+    if (path.size() >= 2 && slash(path[0]) && slash(path[1])) {
+        const std::string::size_type share = path.find_first_of("/\\", 2);
+        root = share == std::string::npos ? share : path.find_first_of("/\\", share + 1);
+        if (root == std::string::npos) return "";
+    } else if (path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') {
+        if (path.size() == 2 || !slash(path[2])) return "";
+        root = 3;
+    } else if (!path.empty() && slash(path[0])) {
+        root = 1;
+    }
+    std::string::size_type end = path.size();
+    while (end > root && slash(path[end - 1])) --end;
+    if (end <= root) return "";
+    while (end > root && !slash(path[end - 1])) --end;
+    while (end > root && slash(path[end - 1])) --end;
+    return path.substr(0, end);
+}
+
 /// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass, by the rules of
 /// os.path.expandvars: a variable that is not set keeps its original text. On
 /// Windows a name may hold '-', "$$" and "%%" are one character, and

@@ -6353,7 +6353,8 @@ bool changesCode(const GaiaAgent::CallSeen& c) {
 
 std::string comparablePath(std::string p) {
     std::replace(p.begin(), p.end(), '\\', '/');
-    while (p.size() > 1 && p.back() == '/') p.pop_back();
+    // "c:/" keeps its slash: "c:" is the current folder on that drive.
+    while (p.size() > 1 && p.back() == '/' && !(p.size() == 3 && p[1] == ':')) p.pop_back();
 #ifdef _WIN32
     p = detail::lowerAscii(std::move(p));
     // Git Bash and Cygwin report C:\x as /c/x or /cygdrive/c/x.
@@ -6381,12 +6382,6 @@ bool isUnder(const std::string& path, const std::string& folder) {
     return path.compare(0, prefix.size(), prefix) == 0;
 }
 
-std::string parentOf(const std::string& p) {
-    const size_t slash = p.find_last_of('/');
-    if (slash == std::string::npos) return "";
-    return slash == 0 ? "/" : p.substr(0, slash);
-}
-
 // Whether a run in `cwd` could have tested `changed`: the file is under the run's folder, or
 // in the project a tests folder (or a folder inside one) the run was in sits in, or the run is
 // under the file's folder. Unknown: yes.
@@ -6394,10 +6389,10 @@ bool runCovers(const std::string& cwd, const std::string& changed) {
     if (cwd.empty() || changed.empty() || !isAbsolutePath(changed) || !isAbsolutePath(cwd)) return true;
     const std::string file = comparablePath(changed);
     const std::string dir = comparablePath(cwd);
-    if (isUnder(file, dir) || isUnder(dir, parentOf(file))) return true;
+    if (isUnder(file, dir) || isUnder(dir, paths::parentFolder(file))) return true;
     // Anywhere in the same repository: `cd build && ctest`, a tests package beside the source.
     std::error_code ec;
-    for (std::string up = parentOf(file); !up.empty() && up != parentOf(up); up = parentOf(up)) {
+    for (std::string up = paths::parentFolder(file); !up.empty(); up = paths::parentFolder(up)) {
         if (std::filesystem::exists(std::filesystem::u8path(up) / ".git", ec)) return isUnder(dir, up);
     }
     static const std::regex testsFolder(R"(^(.*)/(?:tests?|specs?|__tests__|testing)(?:/|$))", std::regex::icase);

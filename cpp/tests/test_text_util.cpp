@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "path_utils.h"
 #include "text_util.h"
 
 using gaia::detail::endsWith;
@@ -183,4 +184,28 @@ TEST(TextUtilProgramName, KeepsANameThatIsOnlyASuffix) {
     EXPECT_EQ(programName("bin/"), "");
     EXPECT_EQ(programName(".exe"), ".exe");
     EXPECT_EQ(programName("a.exe"), "a");
+}
+
+TEST(PathUtils, ParentFolderStopsAtARootAndKeepsADrivesSlash) {
+    const std::vector<std::pair<std::string, std::vector<std::string>>> climbs = {
+        {"C:\\work\\proj\\stats.py", {"C:\\work\\proj", "C:\\work", "C:\\"}},
+        {"c:/work/proj/", {"c:/work", "c:/"}},
+        {"c:/x", {"c:/"}},
+        {"c://x//y", {"c://x", "c:/"}},
+        {"/work/proj", {"/work", "/"}},
+        {"\\\\server\\share\\a\\b", {"\\\\server\\share\\a", "\\\\server\\share"}},
+        {"//server/share/a", {"//server/share"}},
+        {"a/b/c", {"a/b", "a"}},
+        // Roots, bare names, and paths relative to a drive's current folder have no parent to name.
+        {"C:\\", {}}, {"c:/", {}}, {"c:", {}}, {"c:notes/a", {}}, {"/", {}}, {"", {}}, {"a", {}},
+        {"\\\\server\\share\\", {}}, {"\\\\server\\share", {}}, {"\\\\server", {}}, {"//", {}},
+    };
+    for (const auto& [path, want] : climbs) {
+        std::vector<std::string> got;
+        for (std::string up = gaia::paths::parentFolder(path); !up.empty() && got.size() < 9;
+             up = gaia::paths::parentFolder(up)) {
+            got.push_back(up);
+        }
+        EXPECT_EQ(got, want) << path;
+    }
 }
