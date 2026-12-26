@@ -863,6 +863,41 @@ const char* kTwoStageGate = R"({"id":"gate-1","object":"chat.completion","choice
     "content":"{\"stages\":[\"Open TradingView\",\"Draw the boxes\"]}"},"finish_reason":"stop"}]})";
 }  // namespace
 
+TEST(NativeToolCallsTest, TheThinkingSettingStaysLocalOnTheStageCheckToo) {
+    for (const std::string model : {"accounts/fireworks/models/example", "proxy-alias"}) {
+        SCOPED_TRACE(model);
+        bench::MockLlmServer mock;
+        mock.passStageGateToQueue(true);
+        mock.pushResponse(kPlainAnswer);
+        mock.pushResponse(kPlainAnswer);
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.thinking = "off";
+        cfg.reasoningEffort = "high";
+        if (model == "proxy-alias") cfg.hostedTarget.emplace(cfg.baseUrl, cfg.modelId);
+        std::vector<json> plans;
+        StageAgent agent(cfg, &plans);
+        agent.initForTest();
+        agent.processQuery("What is the capital of France?", 5);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 1u) << "this provider has no local switch for the planning request";
+        const auto request = json::parse(bodies.front());
+        EXPECT_FALSE(request.contains("chat_template_kwargs"));
+        EXPECT_EQ(request.value("reasoning_effort", ""), "high");
+    }
+}
+
+TEST(NativeToolCallsTest, TheThinkingSettingDoesNotTreatOtherModelsOrEndpointsAsHosted) {
+    AgentConfig cfg = makeCfg("http://127.0.0.1:1", "alias");
+    cfg.hostedTarget.emplace(cfg.baseUrl, cfg.modelId);
+    EXPECT_TRUE(cfg.matchesHostedTarget());
+    cfg.modelId = "local";
+    EXPECT_FALSE(cfg.matchesHostedTarget());
+    cfg.modelId = "alias";
+    cfg.baseUrl = "http://127.0.0.1:2";
+    EXPECT_FALSE(cfg.matchesHostedTarget());
+    EXPECT_FALSE(cfg.toJson().contains("hostedTarget"));
+}
+
 TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
     bench::MockLlmServer mock;
     mock.passStageGateToQueue(true);

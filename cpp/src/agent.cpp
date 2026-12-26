@@ -3119,7 +3119,8 @@ bool Agent::reviewsAnswers() const {
 }
 
 bool Agent::runsOnHostedProvider(const AgentConfig& cfg) const {
-    return cfg.modelId.rfind("fireworks.", 0) == 0 || cfg.modelId.rfind("amd.", 0) == 0 ||
+    return cfg.matchesHostedTarget() || cfg.modelId.rfind("fireworks.", 0) == 0 ||
+           cfg.modelId.rfind("amd.", 0) == 0 ||
            lemonade_.recipeOf(cfg.modelId) == "cloud" || !cachedCloudProvider(cfg).empty();
 }
 
@@ -5068,7 +5069,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     // Only where thinking can be turned off: elsewhere a reasoning model can spend the 140 tokens thinking.
     const auto stageCheckFits = [&] {
         const std::string provider = resolveCloudProvider(cfg);
-        return provider.empty() || provider == "venice";
+        return provider == "venice" || !hostedRequest(cfg);
     };
     if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&

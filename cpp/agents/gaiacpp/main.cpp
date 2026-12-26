@@ -1338,7 +1338,16 @@ Settings buildSettings(const Cli& cli) {
         gaia::LemonadeClient catalogue(
             gaia::LemonadeClientConfig{s.cfg.baseUrl, s.cfg.modelId, s.cfg.contextSize, s.cfg.debug});
         catalogue.setApiKey(gaia::resolveApiKey(s.cfg), s.cfg.apiKeyHeader);
-        if (s.cfg.thinking != "auto" && hostedModel(catalogue, s.cfg, provider)) {
+        // A proxy can use an ordinary model name and a custom URL. Preserve what
+        // this launch knows even when neither string identifies the provider.
+        const auto hosted = [&] {
+            if (s.cfg.matchesHostedTarget()) return true;
+            if (!hostedModel(catalogue, s.cfg, provider)) return false;
+            s.cfg.hostedTarget.emplace(s.cfg.baseUrl, s.cfg.modelId);
+            return true;
+        };
+        if (provider == "fireworks") s.cfg.hostedTarget.emplace(s.cfg.baseUrl, s.cfg.modelId);
+        if (s.cfg.thinking != "auto" && hosted()) {
             if (!cli.thinking.empty()) {
                 usageError("--thinking applies to local models, and " + s.cfg.modelId +
                            " is a hosted one: set how much it reasons with --effort instead");
@@ -1355,7 +1364,7 @@ Settings buildSettings(const Cli& cli) {
             }
             if (!appChild && s.cfg.reasoningEffort.empty()) {
                 const std::string effort = gaia::savedCloudEffort(s.cfg.modelId);
-                if (!effort.empty() && hostedModel(catalogue, s.cfg, provider)) {
+                if (!effort.empty() && hosted()) {
                     s.cfg.reasoningEffort = effort;
                     s.cfg.reasoningEffortOptional = true;
                 }
