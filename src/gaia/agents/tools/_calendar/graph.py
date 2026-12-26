@@ -31,6 +31,7 @@ from gaia.agents.tools._calendar.model import (
     parse_instant,
 )
 from gaia.agents.tools._calendar.scopes import MICROSOFT_CONNECTOR_ID
+from gaia.agents.tools.provider_change import send_change
 
 GRAPH_API_BASE = "https://graph.microsoft.com/v1.0"
 
@@ -259,23 +260,33 @@ class GraphCalendarBackend:
         body: Optional[Dict[str, Any]] = None,
     ) -> httpx.Response:
         where = f"{method} {url.split('?', 1)[0].removeprefix(GRAPH_API_BASE)}"
-        try:
-            response = self._client.request(
+        request: Dict[str, Any] = {
+            "headers": {
+                "Authorization": f"Bearer {self._access_token_fn()}",
+                "Prefer": _PREFER_UTC,
+            },
+            "params": params,
+            "json": body,
+        }
+        if method != "GET":
+            response = send_change(
+                self._client,
                 method,
                 url,
-                headers={
-                    "Authorization": f"Bearer {self._access_token_fn()}",
-                    "Prefer": _PREFER_UTC,
-                },
-                params=params,
-                json=body,
+                provider="Microsoft Graph",
+                where=where,
+                check="the calendar",
+                failed=CalendarError,
+                unknown=CalendarError,
+                **request,
             )
-        except httpx.HTTPError as exc:
-            raise CalendarError(
-                f"Couldn't reach Microsoft Graph ({type(exc).__name__}) on {where}. "
-                "If this was a change, check the calendar before retrying: it may "
-                "have gone through."
-            ) from exc
+        else:
+            try:
+                response = self._client.request(method, url, **request)
+            except httpx.HTTPError as exc:
+                raise CalendarError(
+                    f"Couldn't reach Microsoft Graph ({type(exc).__name__}) on {where}."
+                ) from exc
         if response.status_code >= 300:
             self._raise(response, where)
         return response

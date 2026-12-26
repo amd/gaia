@@ -26,6 +26,7 @@ from gaia.agents.tools._calendar.model import (
     event_path_segment,
 )
 from gaia.agents.tools._calendar.scopes import GOOGLE_CONNECTOR_ID
+from gaia.agents.tools.provider_change import send_change
 
 GOOGLE_CALENDAR_API_BASE = "https://www.googleapis.com/calendar/v3"
 _EVENTS_PATH = "/calendars/primary/events"
@@ -179,20 +180,31 @@ class GoogleCalendarBackend:
         body: Optional[Dict[str, Any]] = None,
     ) -> httpx.Response:
         where = f"{method} {path}"
-        try:
-            response = self._client.request(
+        request: Dict[str, Any] = {
+            "headers": {"Authorization": f"Bearer {self._access_token_fn()}"},
+            "params": params,
+            "json": body,
+        }
+        url = f"{GOOGLE_CALENDAR_API_BASE}{path}"
+        if method != "GET":
+            response = send_change(
+                self._client,
                 method,
-                f"{GOOGLE_CALENDAR_API_BASE}{path}",
-                headers={"Authorization": f"Bearer {self._access_token_fn()}"},
-                params=params,
-                json=body,
+                url,
+                provider="Google Calendar",
+                where=where,
+                check="the calendar",
+                failed=CalendarError,
+                unknown=CalendarError,
+                **request,
             )
-        except httpx.HTTPError as exc:
-            raise CalendarError(
-                f"Couldn't reach Google Calendar ({type(exc).__name__}) on {where}. "
-                "If this was a change, check the calendar before retrying: it may "
-                "have gone through."
-            ) from exc
+        else:
+            try:
+                response = self._client.request(method, url, **request)
+            except httpx.HTTPError as exc:
+                raise CalendarError(
+                    f"Couldn't reach Google Calendar ({type(exc).__name__}) on {where}."
+                ) from exc
         if response.status_code >= 300:
             self._raise(response, where)
         return response

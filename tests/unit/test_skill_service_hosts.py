@@ -430,22 +430,102 @@ def test_sending_from_a_real_mailbox_needs_a_person(service, monkeypatch):
     assert len(sent) == 1
 
 
+def _answer(monkeypatch, outcome):
+    """Google answers every change with *outcome*: a status code or an exception."""
+    from gaia.agents.tools._calendar import GoogleCalendarBackend
+    from gaia.agents.tools._email.gmail import GmailWriteBackend
+
+    def handler(request):
+        if request.method == "GET":
+            return _google(request)
+        if isinstance(outcome, int):
+            return httpx.Response(outcome, json={"error": {"message": "no"}})
+        raise outcome
+
+    def client():
+        return httpx.Client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr(
+        _SkillHost,
+        "_calendar_backend",
+        GoogleCalendarBackend(lambda: "tok", http_client=client()),
+        raising=False,
+    )
+    gmail = GmailWriteBackend(lambda: "tok", http_client=client())
+    monkeypatch.setattr(_SkillHost, "_email_writer", lambda *_: gmail)
+
+
+CHANGES = {
+    "calendar/create_calendar_event": CALLS["calendar/create_calendar_event"],
+    "calendar/update_calendar_event": CALLS["calendar/update_calendar_event"],
+    "send-email/create_draft": MAIL,
+}
+
+
+@pytest.mark.parametrize("qualified", sorted(CHANGES))
+@pytest.mark.parametrize(
+    "outcome, unknown",
+    [
+        (400, False),
+        (401, False),
+        (403, False),
+        (404, False),
+        (409, False),
+        (429, False),
+        (httpx.ConnectError("offline"), False),
+        (503, True),
+        (httpx.ReadTimeout("no answer"), True),
+        (httpx.RemoteProtocolError("dropped"), True),
+    ],
+)
+def test_only_a_lost_answer_leaves_a_change_uncertain(
+    service, mailbox, monkeypatch, qualified, outcome, unknown
+):
+    _answer(monkeypatch, outcome)
+    _, reply = _call(service, qualified, CHANGES[qualified])
+    assert reply["status"] == "error", reply
+    assert reply.get("may_have_acted", False) is unknown, reply
+
+
+@pytest.mark.parametrize("qualified", sorted(CHANGES))
+def test_not_signed_in_changes_nothing(service, mailbox, monkeypatch, qualified):
+    from gaia.connectors.errors import ConnectorsError
+
+    _answer(monkeypatch, 200)
+
+    def signed_out():
+        raise ConnectorsError("Sign in to Google first.")
+
+    writer = _SkillHost._email_writer(None)
+    monkeypatch.setattr(writer, "_access_token_fn", signed_out)
+    monkeypatch.setattr(_SkillHost._calendar_backend, "_access_token_fn", signed_out)
+    _, reply = _call(service, qualified, CHANGES[qualified])
+    assert reply["status"] == "error" and "may_have_acted" not in reply
+
+
+def test_a_file_tool_that_fails_is_uncertain_only_once_it_may_write(
+    service, monkeypatch
+):
+    pytest.importorskip("pptx")
+    _, bad = _call(service, "slide-decks/build_deck", {"outline": {}})
+    assert bad["status"] == "error" and "may_have_acted" not in bad, bad
+
+    def full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("pptx.presentation.Presentation.save", full)
+    _, broke = _call(service, "slide-decks/build_deck", CALLS["slide-decks/build_deck"])
+    assert broke["status"] == "error" and broke["may_have_acted"] is True, broke
+
+
 def test_an_unknown_send_is_that_calls_alone(service, mailbox, monkeypatch):
-    from gaia.agents.tools._email.errors import MailboxError, MailboxOutcomeUnknown
-
-    def send(exc):
-        def raises(*_args, **_kwargs):
-            raise exc
-
-        monkeypatch.setattr(type(mailbox), "_write", raises)
-
-    send(MailboxOutcomeUnknown("no answer"))
+    _answer(monkeypatch, httpx.ReadTimeout("no answer"))
     _, lost = _call(service, "send-email/send_now", MAIL)
     assert lost["status"] == "error" and lost["may_have_acted"] is True
     asked_before = lost["uncertain"]
     assert asked_before
 
-    send(MailboxError("the request never went out"))
+    _answer(monkeypatch, httpx.ConnectError("offline"))
     _, unsent = _call(service, "send-email/send_now", MAIL, uncertain=asked_before)
     assert unsent["status"] == "error" and "may_have_acted" not in unsent
     assert unsent["uncertain"] == asked_before
@@ -454,11 +534,6 @@ def test_an_unknown_send_is_that_calls_alone(service, mailbox, monkeypatch):
         service, "send-email/send_now", {**MAIL, "to": "nobody"}, uncertain=asked_before
     )
     assert "may_have_acted" not in refused
-
-    # A draft or event whose save broke off is as unknown as a send.
-    send(MailboxOutcomeUnknown("no answer"))
-    _, draft = _call(service, "send-email/create_draft", MAIL)
-    assert draft["may_have_acted"] is True
 
 
 def test_a_bad_address_is_refused_before_anyone_is_asked(service, mailbox):

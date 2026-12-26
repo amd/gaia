@@ -41,6 +41,7 @@ from gaia.agents.tools._email.outgoing import (
     SourceMessage,
 )
 from gaia.agents.tools._email.scopes import GOOGLE_CONNECTOR_ID
+from gaia.agents.tools.provider_change import send_change
 
 logger = logging.getLogger(__name__)
 
@@ -700,24 +701,18 @@ class GmailWriteBackend(GmailReadBackend):
     ) -> Dict[str, Any]:
         where = f"{method} {path}"
         token = self._access_token_fn()
-        try:
-            resp = self._client.request(
-                method,
-                f"{GMAIL_API_BASE}{path}",
-                headers={"Authorization": f"Bearer {token}"},
-                json=payload,
-            )
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise MailboxError(
-                f"Could not reach Gmail for {where} ({type(exc).__name__}), so the "
-                "request never went out. Check network connectivity, then retry."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise MailboxOutcomeUnknown(
-                f"The connection to Gmail failed during {where} "
-                f"({type(exc).__name__}), so GAIA can't tell whether it took "
-                "effect. Check Sent and Drafts in Gmail before trying again."
-            ) from exc
+        resp = send_change(
+            self._client,
+            method,
+            f"{GMAIL_API_BASE}{path}",
+            provider="Gmail",
+            where=where,
+            check="Sent and Drafts in Gmail",
+            failed=MailboxError,
+            unknown=MailboxOutcomeUnknown,
+            headers={"Authorization": f"Bearer {token}"},
+            json=payload,
+        )
         if resp.status_code == 403:
             reason, _ = _error_detail(resp)
             if reason in ("insufficientPermissions", "PERMISSION_DENIED"):
@@ -726,12 +721,6 @@ class GmailWriteBackend(GmailReadBackend):
                     "(403). Reconnect Google in Settings -> Connectors and approve "
                     f"reading, composing and sending. (request: {where})"
                 )
-        if resp.status_code >= 500:
-            raise MailboxOutcomeUnknown(
-                f"Gmail answered {resp.status_code} during {where}, so GAIA can't "
-                "tell whether it took effect. Check Sent and Drafts in Gmail before "
-                "trying again."
-            )
         if resp.status_code not in (200, 204):
             self._raise(resp, where)
         try:

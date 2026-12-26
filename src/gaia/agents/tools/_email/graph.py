@@ -28,6 +28,7 @@ from gaia.agents.tools._email.outgoing import (
     SourceMessage,
 )
 from gaia.agents.tools._email.scopes import MICROSOFT_CONNECTOR_ID
+from gaia.agents.tools.provider_change import send_change
 
 logger = logging.getLogger(__name__)
 
@@ -529,37 +530,24 @@ class OutlookWriteBackend(OutlookReadBackend):
     ) -> Dict[str, Any]:
         where = f"{method} {path}"
         headers = self._headers()
-        try:
-            resp = self._client.request(
-                method,
-                f"{GRAPH_API_BASE}{path}",
-                headers=headers,
-                json=payload,
-            )
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise MailboxError(
-                f"Could not reach Microsoft Graph for {where} "
-                f"({type(exc).__name__}), so the request never went out. Check "
-                "network connectivity, then retry."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise MailboxOutcomeUnknown(
-                f"The connection to Microsoft Graph failed during {where} "
-                f"({type(exc).__name__}), so GAIA can't tell whether it took "
-                "effect. Check Sent Items and Drafts before trying again."
-            ) from exc
+        resp = send_change(
+            self._client,
+            method,
+            f"{GRAPH_API_BASE}{path}",
+            provider="Microsoft Graph",
+            where=where,
+            check="Sent Items and Drafts",
+            failed=MailboxError,
+            unknown=MailboxOutcomeUnknown,
+            headers=headers,
+            json=payload,
+        )
         if resp.status_code == 403:
             raise MailboxAuthError(
                 "Microsoft Graph refused this because the connection can't write "
                 "mail (403). Reconnect Microsoft in Settings -> Connectors and "
                 "approve reading and sending mail. (request: "
                 f"{where}; code: {_error_detail(resp) or 'forbidden'})"
-            )
-        if resp.status_code >= 500:
-            raise MailboxOutcomeUnknown(
-                f"Microsoft Graph answered {resp.status_code} during {where}, so "
-                "GAIA can't tell whether it took effect. Check Sent Items and Drafts "
-                "before trying again."
             )
         if resp.status_code not in (200, 201, 202, 204):
             self._raise(resp, where)

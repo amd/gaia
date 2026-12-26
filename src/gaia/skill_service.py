@@ -22,6 +22,7 @@ from gaia.agents.base.tool_outcome import (
     tool_result_dict,
     tool_result_error_fields,
     tool_result_failed,
+    watch_changes,
 )
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.agents.tools.email_tools import EmailToolsMixin
@@ -364,15 +365,23 @@ class _SkillCall:
                 )
         self._host.browser_call_failed = False
         self._host.browser_call_refused = False
-        result = self._call.wrap(self._entry["function"])(**self._kwargs)
+        with watch_changes() as changed:
+            result = self._call.wrap(self._entry["function"])(**self._kwargs)
         # Materialize before replying so invalid tool results become RPC errors.
         json.dumps(result, allow_nan=False)
         failed = self._host.browser_call_failed or tool_result_failed(
             result, FAILED_STATUSES
         )
-        return self._reply(result, failed=failed, ran=True)
+        # A shipped tool's failure means nothing happened unless it recorded a change.
+        # Another tool only counts as harmless when it says so.
+        host = self._host
+        may_have_acted = bool(changed) or (
+            not host.browser_call_refused
+            and (host.browser_call_failed or "starter" not in self._params)
+        )
+        return self._reply(result, failed=failed, may_have_acted=may_have_acted)
 
-    def _reply(self, result, *, failed, ran=False):
+    def _reply(self, result, *, failed, may_have_acted=False):
         parsed = tool_result_dict(result)
         result = result if parsed is None else parsed
         reply = {
@@ -382,10 +391,10 @@ class _SkillCall:
             "uncertain": sorted(self._host._email_uncertain_sends),
         }
         if failed:
-            # A change that failed may have gone through, unless the tool says it didn't.
-            if ran and self._changes and not self._host.browser_call_refused:
-                if parsed is None or parsed.get("sent") is not False:
-                    reply["may_have_acted"] = True
+            # An unsent message is no change, whatever draft it left.
+            unsent = parsed is not None and parsed.get("sent") is False
+            if self._changes and may_have_acted and not unsent:
+                reply["may_have_acted"] = True
             fields = tool_result_error_fields(result)
             reply["error"] = str(
                 fields.get("error") or fields.get("message") or "Skill tool failed"
