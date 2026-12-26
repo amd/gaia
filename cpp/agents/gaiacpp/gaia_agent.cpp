@@ -3862,10 +3862,10 @@ bool GaiaAgent::savedPreferenceWantsShort() const {
 std::string GaiaAgent::capabilityNote() const {
     // A general introduction needs live access facts. A task or a quoted question does not.
     static const std::regex question(
-        R"(\s*(?:(?:hi|hello|hey)\b[\s,.!]+(?:gaia[\s,.!]+)?)?)"
-        R"((?:what can you (?:do(?: for me)?|help(?: me)? with)|how can you help(?: me)?|)"
+        R"(\s*(?:(?:hi|hello|hey)(?: there)?[\s,.!]+)?(?:gaia[\s,.!]+)?)"
+        R"((?:what (?:else )?can you (?:do(?: for me)?|help(?: me)? with)|how can you help(?: me)?|)"
         R"(what are your (?:abilities|capabilities)|what are you capable of))"
-        R"((?: (?:here|now|right now|in this chat))?[\s?!.]*)", std::regex::icase);
+        R"((?: (?:here|now|right now|today|in this chat))?[\s?!.]*)", std::regex::icase);
     const auto request = history_summary::userWords(turnRequest());
     if (request.size() > 512 || !std::regex_match(request, question)) return {};
 
@@ -3879,10 +3879,14 @@ std::string GaiaAgent::capabilityNote() const {
                 note += " Include reading the connected inbox. This verifies read access only.";
             } else {
                 note += " Do not offer inbox access. It requires a connected mailbox with a read grant.";
-                note += appSurface() == "agent_ui" || appSurface() == "tui"
-                    ? " If asked about setup, use Settings > Connectors."
-                    : " If asked about setup, use `gaia connectors connect google --grant-agent installed:gaia` or "
-                      "`gaia connectors connect microsoft --grant-agent installed:gaia`.";
+                if (appSurface() == "agent_ui") {
+                    note += " If asked about setup, use Settings > Connectors.";
+                } else if (appSurface() == "tui") {
+                    note += " If asked about setup, use Settings > Connectors in the GAIA desktop app.";
+                } else {
+                    note += " If asked about setup, use `gaia connectors connect google --grant-agent installed:gaia` or "
+                            "`gaia connectors connect microsoft --grant-agent installed:gaia`.";
+                }
             }
         } catch (const std::exception& e) {
             std::cerr << "gaiacpp: could not check mailbox access: " << e.what() << std::endl;

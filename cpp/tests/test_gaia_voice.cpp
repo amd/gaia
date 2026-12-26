@@ -220,6 +220,7 @@ TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone
     const auto clean = ask("[This chat is working in the folder /work.]\n\nhi, what can you do?");
     EXPECT_NE(clean.find("Do not offer inbox access"), std::string::npos);
     EXPECT_NE(clean.find("Settings > Connectors"), std::string::npos);
+    EXPECT_EQ(clean.find("in the GAIA desktop app"), std::string::npos);
     EXPECT_EQ(clean.find("gaia connectors connect"), std::string::npos);
     EXPECT_NE(clean.find("Do not offer price tracking"), std::string::npos);
     const auto dir = home.path / "skills" / "price-watch";
@@ -228,6 +229,16 @@ TEST(GaiaVoiceTest, CapabilityQuestionsFollowSkillChangesAndLeaveOtherTurnsAlone
     EXPECT_NE(ask("What can you help me with?").find("Price tracking is available"), std::string::npos);
     fs::remove(dir / "SKILL.md");
     EXPECT_NE(ask("What are your capabilities?").find("Do not offer price tracking"), std::string::npos);
+    agent.setAppSurface("tui");
+    for (const char* question : {"Hey there, what can you do?", "GAIA, what can you do?",
+                                 "What can you do for me today?", "What else can you do?"}) {
+        SCOPED_TRACE(question);
+        const auto tui = ask(question);
+        EXPECT_NE(tui.find("Do not offer inbox access"), std::string::npos);
+        EXPECT_NE(tui.find("Do not offer price tracking"), std::string::npos);
+        EXPECT_NE(tui.find("Settings > Connectors in the GAIA desktop app"), std::string::npos);
+        EXPECT_EQ(tui.find("gaia connectors connect"), std::string::npos);
+    }
     EXPECT_EQ(ask("What can you do about this error?").find("inbox access"), std::string::npos);
     EXPECT_EQ(ask("Translate 'What can you do?'").find("inbox access"), std::string::npos);
     EXPECT_EQ(ask("Translate this:\nWhat can you do?").find("inbox access"), std::string::npos);

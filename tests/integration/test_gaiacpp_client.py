@@ -3197,21 +3197,30 @@ def service_python(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "connected, flags, mail, prices",
+    "connected, flags, memory_disabled, mail, prices",
     [
-        (False, [], False, True),
-        (True, [], True, True),
-        (True, ["--no-skills"], True, False),
-        (True, ["--no-memory"], True, False),
-        (True, ["--no-web"], False, False),
-        (True, ["--disallowed-tools", "list_inbox"], False, True),
+        (False, [], False, False, True),
+        (True, [], False, True, True),
+        (True, ["--no-skills"], False, True, False),
+        (True, ["--no-memory"], False, True, False),
+        (True, [], True, True, False),
+        (True, ["--no-web"], False, False, False),
+        (True, ["--disallowed-tools", "list_inbox"], False, False, True),
     ],
 )
 def test_native_capability_summary_uses_this_chats_access(
-    pc, service_python, connected, flags, mail, prices
+    pc, service_python, connected, flags, memory_disabled, mail, prices
 ):
     work, common = pc
-    env = dict(os.environ, **common["env"], GAIA_MAIL_PYTHON=service_python)
+    # The binary workflow disables memory for every process. Exercise both
+    # policies explicitly, with any saved facts confined to this test home.
+    env = dict(
+        os.environ,
+        **common["env"],
+        GAIA_MAIL_PYTHON=service_python,
+        GAIA_MEMORY_DISABLED="1" if memory_disabled else "0",
+        GAIA_MEMORY_DB=str(Path(common["env"]["GAIA_HOME"]) / "memory.db"),
+    )
     env.pop("GAIA_EVAL_MAILBOX", None)
     if connected:
         fixture = work / "example.mbox"
