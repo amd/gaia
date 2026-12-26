@@ -533,7 +533,7 @@ gaia eval agent --corpus-dir ~/my-project/eval-corpus
     - Run the full benchmark (all scenarios) on every commit
     - Skip `--compare` -- regressions are the whole point
     - Use `--fix` in CI (patches should be reviewed by humans)
-    - Don't treat `BLOCKED_BY_ARCHITECTURE` as skipped in JUnit output -- track these as known issues
+    - Ignore `BLOCKED_BY_ARCHITECTURE` -- track these as known issues
     - Set budget too low ($0.50) -- scenarios may hit `BUDGET_EXCEEDED`
     - Give the Agent UI backend your Claude credentials -- start it in its own step, without them
     - Upload `traces/` or backend logs -- artifacts are not secret-masked
