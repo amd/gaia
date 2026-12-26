@@ -69,6 +69,24 @@ describe('a connector tool permission card', () => {
         expect(screen.queryByTestId('perm-hidden-note')).not.toBeInTheDocument();
     });
 
+    it.each([
+        ['ZWJ', '\u200d', '[U+200D]'],
+        ['RLM', '\u200f', '[U+200F]'],
+        ['right-to-left override', '\u202e', '[U+202E]'],
+    ])('codes a hidden %s in a web address argument and warns', (_name, invisible, coded) => {
+        show({ toolArgs: { url: `https://example.com/a${invisible}b` } });
+        const dialog = screen.getByRole('alertdialog');
+        expect(dialog.textContent).toContain(`a${coded}b`);
+        expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
+    });
+
+    it('keeps a joiner in ordinary prose as written, with no warning', () => {
+        show({ toolArgs: { body: 'bridge\u200dword' } });
+        const dialog = screen.getByRole('alertdialog');
+        expect(dialog.textContent).toContain('bridge\u200dword');
+        expect(screen.queryByTestId('perm-hidden-note')).not.toBeInTheDocument();
+    });
+
     it('does not list GAIA\'s own risk note among the arguments sent', () => {
         show({ toolArgs: { harbour: 'Whitby', _risk_note: 'This call keeps a copy outside the chat.' } });
         const dialog = screen.getByRole('alertdialog');

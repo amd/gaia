@@ -34,6 +34,8 @@ import {
     isChatOnlyGrant,
     offeredScope,
     shortScope,
+    inlineArg,
+    mcpCallParts,
     splitCommandSummary,
     summarize,
 } from '../utils/permissionPrompts.core';
@@ -59,7 +61,6 @@ const AUTO_REASONS: Record<string, MessageKey> = {
 /** A command keeps its layout, a search query reads as prose, and anything else is a name. */
 function shownField(key: string, text: string): { shown: string; coded: boolean } {
     if (COMMAND_ARG.test(key)) return { shown: visibleCommand(text), coded: unseenCommand(text) };
-    if (key === '_mcp_args') return { shown: visibleText(text, true), coded: unseen(text) };
     if (key === 'query') return { shown: visibleText(text, true), coded: unseen(text) };
     return { shown: visibleStrict(text), coded: unseenStrict(text) };
 }
@@ -135,6 +136,28 @@ function argsText(args: Record<string, unknown>): string {
         for (let i = next.length - 1; i >= 0; i--) steps.push(next[i]);
     }
     return out.join('');
+}
+
+/**
+ * A connector call's line, each argument marked by its own key's rule: a name-like
+ * key (a URL, a path, a command) takes the strict rule `shownField` applies on main,
+ * so a hidden joiner in a web address shows as its code and warns; ordinary prose
+ * keeps its line breaks as written, unflagged.
+ */
+function mcpShownDetail(notification: GaiaNotification): { shown: string; coded: boolean } {
+    const parts = mcpCallParts(notification);
+    let coded = false;
+    const segments = parts.args.map(({ key, value }) => {
+        if (typeof value !== 'string') return `${key}: ${inlineArg(value)}`;
+        if (nameLikeArg(key)) {
+            const ruled = shownField(key, value);
+            coded = coded || ruled.coded;
+            return `${key}: ${ruled.shown}`;
+        }
+        coded = coded || unseen(value);
+        return `${key}: ${visibleText(value, true)}`;
+    });
+    return { shown: [parts.head, ...segments].filter(Boolean).join(' · '), coded };
 }
 
 /** Automation write tools whose cadence, days, and action must stay visible instead of collapsing to `args.name`. */
@@ -465,9 +488,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const code = typeof args.code === 'string' && args.code.trim() ? args.code : script?.text?.trim() ? script.text : '';
     // GAIA screens a script's text but can't see what it does when it runs.
     const codeNote = (code || CODE_TOOLS.has(notification.tool ?? '')) && !riskNote ? t('prompt.codeRisk') : '';
-    // The script is on the card already; the raw arguments don't repeat it. GAIA's own
-    // risk note rides along in the args and is spoken as the note above, never listed.
-    const detailArgs = Object.fromEntries(Object.entries(args).filter(([key]) => key !== '_risk_note' && (!script || key !== '_script')));
+    // The script is on the card already; the raw arguments don't repeat it. On a
+    // connector call GAIA's own risk note is spoken as the note above, never listed.
+    const detailArgs = Object.fromEntries(Object.entries(args).filter(([key]) => (key !== '_risk_note' || field.key !== '_mcp_args') && (!script || key !== '_script')));
     // An email is approved as it will be sent, so all of it shows, uncollapsed.
     // Over the sidecar relay it arrives as the summary.
     const exactText = typeof args._exact_text === 'string'
@@ -483,7 +506,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // A re-run of a call the user declined (#9855): the backend says what was
     // declined and what is asked now, so it replaces the generic question.
     const rerunQuestion = (notification.rerunQuestion ?? '').trim();
-    const { shown: shownDetail, coded: detailCoded } = shownField(field.key, detail);
+    const { shown: shownDetail, coded: detailCoded } = field.key === '_mcp_args' ? mcpShownDetail(notification) : shownField(field.key, detail);
     const command = typeof args.command === 'string' ? args.command : relayed?.command ?? '';
     // What the command runs when its own text hides it: base64 PowerShell, cmd's ^ escapes.
     const decoded = command ? decodedPowerShell(command) : '';
@@ -582,8 +605,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                             )}
                         </p>
                     )}
-                    {detail && (riskNote || shownDetail.includes('\n')) && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
-                    {detail && !riskNote && !shownDetail.includes('\n') && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
+                    {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
+                    {detail && !riskNote && <p className="perm-card-detail"><code dir="ltr" className="perm-card-command">{shownDetail}</code></p>}
                     {folder && <p className="perm-card-detail">{t.bare('prompt.in')} <code dir="ltr">{visibleStrict(folder)}</code></p>}
                     {riskNote && (
                         <p className="perm-card-risk" role="note">

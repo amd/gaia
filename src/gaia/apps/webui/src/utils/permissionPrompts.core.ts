@@ -366,7 +366,7 @@ const MAX_ARG_DEPTH = 64;
  * *value* as one line of JSON, built with a stack and a depth cap, never recursion:
  * an argument nested deeply enough to overflow `JSON.stringify` still renders.
  */
-function inlineArg(value: unknown): string {
+export function inlineArg(value: unknown): string {
   type Step = { text: string } | { value: unknown; depth: number };
   const out: string[] = [];
   const steps: Step[] = [{ value, depth: 0 }];
@@ -402,12 +402,27 @@ function inlineArg(value: unknown): string {
   return out.join('');
 }
 
-/** A connector call's arguments on one line, e.g. `harbour: Whitby`. GAIA's own risk note rides along in the args for the relay to speak; it is not sent to the server, so it is not listed as an argument. */
-function mcpArgsLine(args: Record<string, unknown>): string {
+/** A connector call's arguments as entries. GAIA's own risk note rides along in the args for the relay to speak; it is not sent to the server, so it is never an entry. */
+function mcpArgEntries(args: Record<string, unknown>): Array<{ key: string; value: unknown }> {
   return Object.entries(args)
     .filter(([key, value]) => value !== undefined && key !== '_risk_note')
-    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : inlineArg(value)}`)
+    .map(([key, value]) => ({ key, value }));
+}
+
+/** A connector call's arguments on one line, e.g. `harbour: Whitby`. */
+function mcpArgsLine(args: Record<string, unknown>): string {
+  return mcpArgEntries(args)
+    .map(({ key, value }) => `${key}: ${typeof value === 'string' ? value : inlineArg(value)}`)
     .join(' · ');
+}
+
+/** A connector call split for the card to mark up: its tool in words, and each argument the server gets. */
+export function mcpCallParts(n: GaiaNotification): { head: string; args: Array<{ key: string; value: unknown }> } {
+  const call = mcpCall(n);
+  return {
+    head: call?.tool ? mcpToolWords(call.tool) : '',
+    args: mcpArgEntries(n.toolArgs ?? {}),
+  };
 }
 
 /** A connector call in one line: its tool, then the arguments sent, e.g. `tide height · harbour: Whitby`. */
