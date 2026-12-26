@@ -77,6 +77,37 @@ const fs::path kNorthwind =
 
 }  // namespace
 
+TEST(DocumentIndexTest, SettingsSecretsNeverReachEmbeddingsOrSearchResults) {
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "config_secret_cases.json");
+    ASSERT_TRUE(in);
+    const json fixture = json::parse(in);
+    TempDir d;
+    for (const auto& suffix : fixture.at("extensions")) {
+        const std::string file = d.write("app" + suffix.get<std::string>(),
+                                         "server.port=8443\ndb.password=fixture-blue\n"
+                                         "password:\n  fixture:blue\npassword:\n  Zml4dHVyZQ==\n"
+                                         "- {name: DB_PASSWORD, kind: text, value: fixture-green}\n");
+        SCOPED_TRACE(file);
+        std::vector<std::string> sent;
+        DocumentIndex idx([&sent](const std::vector<std::string>& texts) {
+            sent.insert(sent.end(), texts.begin(), texts.end());
+            return letterEmbed(texts);
+        }, "letters");
+        ASSERT_GT(idx.indexFile(file), 0u);
+        ASSERT_FALSE(sent.empty());
+        for (const auto& text : sent) {
+            for (const auto* secret : {"fixture-blue", "fixture:blue", "Zml4dHVyZQ==", "fixture-green"}) {
+                EXPECT_EQ(text.find(secret), std::string::npos);
+            }
+        }
+        const auto hits = idx.query("password", 1);
+        ASSERT_EQ(hits.size(), 1u);
+        EXPECT_NE(hits[0].chunk.text.find("db.password=[redacted]"), std::string::npos);
+        EXPECT_NE(hits[0].chunk.text.find("8443"), std::string::npos);
+        EXPECT_EQ(hits[0].chunk.text.find("fixture-blue"), std::string::npos);
+    }
+}
+
 TEST(DocumentIndexTest, WatchedFolderTracksChangesAndEnforcesReadScope) {
     TempDir d;
     d.write("lease.txt", "twenty");
@@ -2083,6 +2114,123 @@ TEST(DocxTextTest, UnmatchedMoveMarkersRejectTheDocumentWithoutPartialText) {
     const auto deep = docxBodyFile(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom");
     EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+}
+
+std::string mathRun(const std::string& text) { return "<m:r><m:t>" + text + "</m:t></m:r>"; }
+
+std::string mathArg(const std::string& tag, const std::string& text) {
+    return "<m:" + tag + ">" + mathRun(text) + "</m:" + tag + ">";
+}
+
+// The same equations as tests/unit/rag/test_docx_extraction.py, and three more.
+TEST(DocxTextTest, AnEquationIsPartOfItsSentence) {
+    TempDir d;
+    const std::string limit =
+        "<m:limLow>" + mathArg("e", "lim") + mathArg("lim", u8"x\u2192" "0") + "</m:limLow>";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {mathRun("D=5 mg"), "D=5 mg"},
+        {"<m:f>" + mathArg("num", "a+b") + mathArg("den", "c") + "</m:f>", "(a+b)/c"},
+        {"<m:sSup>" + mathArg("e", "x") + mathArg("sup", "2") + "</m:sSup>", "x^2"},
+        {"<m:sSup>" + mathArg("e", "x") + mathArg("sup", "2a") + "</m:sSup>", "x^(2a)"},
+        {"<m:sSup>" + mathArg("e", "(a+b)") + mathArg("sup", "2") + "</m:sSup>", "(a+b)^2"},
+        {"<m:sSup>" + mathArg("e", "(a)+(b)") + mathArg("sup", "2") + "</m:sSup>", "((a)+(b))^2"},
+        {"<m:func><m:fName>" + limit + "</m:fName>" + mathArg("e", "f") + "</m:func>", u8"lim_(x\u2192" "0)(f)"},
+        {"<m:limUpp>" + mathArg("e", "x") + mathArg("lim", "n") + "</m:limUpp>", "x^n"},
+        {"<m:sSub>" + mathArg("e", "x") + mathArg("sub", "i+1") + "</m:sSub>", "x_(i+1)"},
+        {"<m:rad><m:deg/>" + mathArg("e", "x") + "</m:rad>", u8"\u221A(x)"},
+        {"<m:rad>" + mathArg("deg", "3") + mathArg("e", "x") + "</m:rad>", "root 3 of (x)"},
+        {u8"<m:nary><m:naryPr><m:chr m:val='\u2211'/></m:naryPr>" + mathArg("sub", "i=1") + mathArg("sup", "n") +
+             mathArg("e", "i") + "</m:nary>",
+         u8"\u2211_(i=1)^n i"},
+        {"<m:d>" + mathArg("e", "a") + mathArg("e", "b") + "</m:d>", "(a|b)"},
+        {"<m:d><m:dPr><m:begChr m:val='['/><m:endChr m:val=''/></m:dPr>" + mathArg("e", "a") + "</m:d>", "[a"},
+        {"<m:func>" + mathArg("fName", "sin") + mathArg("e", "x") + "</m:func>", "sin(x)"},
+        {"<m:m><m:mr>" + mathArg("e", "1") + mathArg("e", "2") + "</m:mr><m:mr>" + mathArg("e", "3") +
+             mathArg("e", "4") + "</m:mr></m:m>",
+         "[1, 2; 3, 4]"},
+        {"<w:del w:id='1' w:author='me'>" + mathRun("9") + "</w:del>" + mathRun("8"), "8"},
+        {"<m:sSup>" + mathArg("e", u8"\u03B1") + mathArg("sup", u8"\u00E9") + "</m:sSup>", u8"\u03B1^\u00E9"},
+        {"<m:nary>" + mathArg("e", "x") + "</m:nary>", u8"\u222B x"},
+        {mathRun("a &lt; b &amp;amp; c"), "a < b &amp; c"},
+    };
+    for (const auto& [omml, expected] : cases) {
+        EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Dose </w:t></w:r><m:oMath>" + omml +
+                                      "</m:oMath><w:r><w:t> per day</w:t></w:r></w:p>"),
+                  "Dose " + expected + " per day")
+            << omml;
+    }
+}
+
+TEST(DocxTextTest, OnlyTheLiveSideOfATrackedEquationIsRead) {
+    TempDir d;
+    const auto tracked = [](const std::string& tag, const std::string& text) {
+        return "<w:" + tag + " w:id='1' w:author='me'><m:oMath>" + mathRun(text) + "</m:oMath></w:" + tag + ">";
+    };
+    const auto word = [](const std::string& text) { return "<w:r><w:t>" + text + "</w:t></w:r>"; };
+    const auto row = [](const std::string& properties, const std::string& text) {
+        return "<w:tr>" + properties + "<w:tc><w:p><m:oMath>" + mathRun(text) + "</m:oMath></w:p></w:tc></w:tr>";
+    };
+    EXPECT_EQ(docxBodyText(d, "<w:p>" + word("Dose ") + tracked("del", "D=5") + tracked("ins", "D=10") + "</w:p>"),
+              "Dose D=10");
+    EXPECT_EQ(docxBodyText(d, "<w:p>" + word("A ") + tracked("moveFrom", "x=1") + "</w:p><w:p>" + word("B ") +
+                                  tracked("moveTo", "x=1") + "</w:p>"),
+              "A\nB x=1");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:pPr><w:rPr><w:del w:id='2'/></w:rPr></w:pPr>" + tracked("del", "x=1") +
+                                  "</w:p><w:p>" + word("B") + "</w:p>"),
+              "B");
+    EXPECT_EQ(docxBodyText(d, "<w:tbl>" + row("<w:trPr><w:del w:id='2'/></w:trPr>", "x=1") + row("", "y=2") +
+                                  "</w:tbl>"),
+              "y=2");
+    EXPECT_EQ(docxBodyText(d, "<w:p><m:oMath>" + mathRun("a") +
+                                  "<m:f><m:fPr><m:ctrlPr><w:del w:id='2'/></m:ctrlPr></m:fPr><m:num><w:del w:id='3'>" +
+                                  mathRun("b") + "</w:del></m:num><m:den><w:del w:id='4'>" + mathRun("c") +
+                                  "</w:del></m:den></m:f></m:oMath></w:p>"),
+              "a");
+}
+
+TEST(DocxTextTest, DisplayEquationsAreOnePerLine) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><m:oMathPara><m:oMath><m:r><m:t>a=1</m:t></m:r></m:oMath><m:oMath><m:r>"
+                              "<m:t>b=2</m:t></m:r></m:oMath></m:oMathPara></w:p>"),
+              "a=1\nb=2");
+}
+
+TEST(DocxTextTest, WordTextInsideAnEquationStaysInPlaceAfterAnEdit) {
+    TempDir d;
+    EXPECT_EQ(docxBodyText(d, "<w:p><m:oMath>" + mathRun("x=") +
+                                  "<w:del><w:r><w:t>2</w:t></w:r></w:del>"
+                                  "<w:ins><w:r><w:t>5</w:t></w:r></w:ins>"
+                                  "<mc:Fallback><w:r><w:t>fallback</w:t></w:r></mc:Fallback>"
+                                  "<w:t xmlns:w='urn:other'>foreign</w:t>" + mathRun("+y") + "</m:oMath></w:p>"),
+              "x=5+y");
+}
+
+TEST(DocxTextTest, EquationsFollowScopedNamespacesAndTableCells) {
+    TempDir d;
+    const std::string math = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    EXPECT_EQ(docxBodyText(d, "<w:tbl><w:tr><w:tc><w:p><w:r><w:t>Length</w:t></w:r></w:p></w:tc>"
+                              "<w:tc><w:p><eq:oMath xmlns:eq='" + math + "'><eq:sSup><eq:e><eq:r><eq:t>x</eq:t>"
+                              "</eq:r></eq:e><eq:sup><eq:r><eq:t>2</eq:t></eq:r></eq:sup></eq:sSup></eq:oMath>"
+                              "<m:oMath xmlns:m='urn:other'><m:r><m:t>foreign</m:t></m:r></m:oMath>"
+                              "<m:oMath><m:r><m:t>+y</m:t></m:r></m:oMath></w:p></w:tc></w:tr></w:tbl>"),
+              "Length | x^2+y");
+    EXPECT_EQ(docxBodyText(d, "<w:p><eq:oMath xmlns:eq='" + math + "'><eq:d><eq:dPr><eq:begChr eq:val='['/>"
+                              "<eq:endChr eq:val=']'/></eq:dPr><eq:e><eq:r><eq:t>a</eq:t></eq:r></eq:e>"
+                              "</eq:d></eq:oMath></w:p>"),
+              "[a]");
+}
+
+TEST(DocxTextTest, DamagedOrExcessivelyNestedEquationsRejectTheDocument) {
+    TempDir d;
+    const auto broken = docxBodyFile(d, "<w:p><m:oMath><m:f></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>");
+    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
+    std::string open, close;
+    for (int i = 0; i < 128; ++i) {
+        open += "<m:d><m:e>";
+        close += "</m:e></m:d>";
+    }
+    const auto deep = docxBodyFile(d, "<w:p><m:oMath>" + open + mathRun("x") + close + "</m:oMath></w:p>");
+    EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
 }
 
 TEST(DocxTextTest, LineBreaksBecomeNewlines) {

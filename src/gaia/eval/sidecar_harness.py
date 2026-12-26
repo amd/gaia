@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from gaia.home import default_gaia_home
 from gaia.logger import get_logger
 from gaia.this_pc import proxies_for
 
@@ -94,9 +95,10 @@ CANONICAL_EVENT_TYPES: "frozenset[str]" = frozenset(
 #: The two event types that terminate a ``/query`` stream (exactly one ends it).
 TERMINAL_TYPES: "frozenset[str]" = frozenset({"final", "error"})
 
-#: Where the live harness takes its cross-process serial lock. Overridable via
+#: The live harness's cross-process serial lock, one per user even when runs use
+#: their own ``GAIA_HOME``: they still share one Lemonade. Overridable via
 #: ``GAIA_EVAL_LOCK_PATH`` so an isolated test run never contends with a real one.
-DEFAULT_LOCK_PATH = Path.home() / ".gaia" / "eval" / ".sidecar-eval.lock"
+DEFAULT_LOCK_PATH = default_gaia_home() / "eval" / ".sidecar-eval.lock"
 
 
 # ---------------------------------------------------------------------------

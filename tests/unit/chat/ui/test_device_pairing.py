@@ -301,6 +301,7 @@ def test_diagnostics_bundle_excludes_phone_secrets(tmp_path, monkeypatch):
     gaia_dir = tmp_path / ".gaia"
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setenv("GAIA_HOME", str(gaia_dir))
+    monkeypatch.delenv("GAIA_LOG_FILE", raising=False)
     monkeypatch.setenv("GAIA_DAEMON_HOME", str(tmp_path / "daemon-home"))
     monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
     monkeypatch.setattr(

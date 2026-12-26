@@ -232,6 +232,10 @@ with `failed: true` reports a failed turn even when HTTP returned 200. See
   [request reference](./SPEC.md#query-request-body) lists the meanings
   and constraints of these fields.
 
+For a provider refusal inside a stream, a failed `gaiacpp` turn can include
+`final.provider_error` with the model ID and provider status. Keep showing
+`final.answer` for the explanation.
+
 Every failure throws a typed error (`IntegrityError`, `PlatformError`,
 `HealthTimeoutError`, `VersionMismatchError`, `BinaryNotFoundError`, `ConfigError`) with a message
 that names what failed and what to do about it.
