@@ -6,6 +6,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
+
 ### Fixed
 
 - **Follow-ups on Loom no longer re-read the whole chat.** `gaiacpp` now sends
