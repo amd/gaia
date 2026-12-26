@@ -2601,8 +2601,9 @@ def test_a_retest_keeps_setup_failed_when_final_verification_fails(
 
     runner.download_model(_NoPullClient(), VOICE)
 
-    assert _wait_until(lambda: runner.status()["state"] == "failed")
-    assert "got no answer" in runner.status()["error"]
+    # The run was already "failed" before the retest, so wait for the new reason.
+    assert _wait_until(lambda: "got no answer" in (runner.status()["error"] or ""))
+    assert runner.status()["state"] == "failed"
     assert not (gaia_home / "chat" / "initialized").exists()
 
 
