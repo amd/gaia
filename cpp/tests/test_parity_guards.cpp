@@ -1140,6 +1140,13 @@ TEST(CodeGrantTest, TheServerGrantIsForThisChatsFoldersOnly) {
     run(serve + " &");
     ASSERT_EQ(asked, 1);
     EXPECT_EQ(offers[0], wide + " on 127.0.0.1");
+    // Polling in a different folder must use that folder's grant checks too.
+    const auto* wait = agent.tools().findTool("wait_for_condition");
+    ASSERT_NE(wait, nullptr);
+    ASSERT_TRUE(wait->grantScope);
+    const std::string here = wait->grantScope(json{{"command", serve}});
+    EXPECT_FALSE(here.empty());
+    EXPECT_NE(wait->grantScope(json{{"command", serve}, {"working_directory", "tools"}}), here);
     run("(cd tools && " + serve + ")");
     EXPECT_EQ(asked, 2) << "a folder that fails the check ran on the smaller answer";
     run("(" + serve + ") ; (cd tools && " + serve + ")");
