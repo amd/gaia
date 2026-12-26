@@ -33,6 +33,10 @@ With --script FILE the chat endpoint plays a model that calls tools. The file
 is JSON, read on every request so a test can rewrite it between turns: a list
 of rules; a rule applies to the conversation whose user message contains its
 ``when`` text, so give each turn a text of its own.
+Set ``error`` to return its text as an HTTP 400. Two rules with ``pair`` set
+to true wait for one another before answering, to test overlapping chats.
+``requires`` rejects the turn if the agent never supplied the specified
+text anywhere in the messages, such as the instructions for a command.
 
     [{"when": "write the note",
       "tool_calls": [{"name": "write_file", "arguments": {"path": "a.txt"}}],
@@ -79,6 +83,10 @@ labelled vision accepts an image. Environment:
     FAKE_LEMONADE_LOG_SYSTEM      1: the request log also keeps each chat request's
                                    system prompt, so a test can read what the agent
                                    put there (its saved memories, say)
+    FAKE_LEMONADE_LOG_OPTIONS     1: keep the model, load and thinking options from
+                                   /load and /chat/completions for contract tests
+    FAKE_LEMONADE_PARALLEL        number of independent requests each loaded model
+                                   reports it can serve at once in /health
 
 A model whose id ends in -FLM is a FastFlowLM one: recipe flm, on the NPU.
 
@@ -205,6 +213,7 @@ _lock = threading.Lock()
 _loaded: Dict[str, int] = {}  # model id -> ctx_size
 _log_path: Optional[Path] = None
 _lemonade_version = "0.0.0"
+_chat_pair = threading.Barrier(2, timeout=20)
 #: What --catalog lists; empty means every model id counts as downloaded.
 _catalog: Dict[str, Dict[str, Any]] = {}
 _downloaded: Dict[str, bool] = {}
@@ -566,6 +575,24 @@ def _system(body: Dict[str, Any]) -> str:
     )
 
 
+def _request_options(body: dict[str, Any]) -> dict[str, Any]:
+    """Keep absent, false and null distinct without logging prompts or tool results."""
+    keys = (
+        "model",
+        "model_name",
+        "llamacpp_args",
+        "llamacpp_backend",
+        "ctx_size",
+        "reasoning_effort",
+        "enable_thinking",
+    )
+    options = {key: body[key] for key in keys if key in body}
+    kwargs = body.get("chat_template_kwargs")
+    if isinstance(kwargs, dict) and "enable_thinking" in kwargs:
+        options["chat_template_kwargs"] = {"enable_thinking": kwargs["enable_thinking"]}
+    return options
+
+
 def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """The --script reply to this chat request: ``content`` or ``tool_calls``."""
     if _script_path is None or not _script_path.is_file():
@@ -585,6 +612,17 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             break
     if rule is None:
         return None
+    if rule.get("error"):
+        return {"error": rule["error"]}
+    if rule.get("requires") and not any(
+        rule["requires"] in _text(m.get("content")) for m in messages
+    ):
+        return {"error": "The message is missing required instructions"}
+    if rule.get("pair"):
+        try:
+            _chat_pair.wait()
+        except threading.BrokenBarrierError:
+            return {"error": "Two chats did not reach the model server together"}
     results = [
         _text(m.get("content"))
         for m in messages[asked + 1 :]
@@ -714,6 +752,13 @@ class Handler(BaseHTTPRequestHandler):
                 "body_keys": sorted(body) if body else [],
                 "model": (body or {}).get("model") or (body or {}).get("model_name"),
                 **(
+                    {"options": _request_options(body)}
+                    if body is not None
+                    and self._path() in ("/load", "/chat/completions")
+                    and os.environ.get("FAKE_LEMONADE_LOG_OPTIONS") == "1"
+                    else {}
+                ),
+                **(
                     {"opening": _opening(body)} if body and body.get("messages") else {}
                 ),
                 **(
@@ -764,6 +809,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             with _lock:
                 models = sorted(_loaded)
+            parallel = int(os.environ.get("FAKE_LEMONADE_PARALLEL", "0"))
             payload = {
                 "status": "ok",
                 "version": _lemonade_version,
@@ -776,6 +822,11 @@ class Handler(BaseHTTPRequestHandler):
                         "device": "npu" if _recipe(m) == "flm" else "gpu",
                         "recipe": _recipe(m),
                         "recipe_options": {"ctx_size": _loaded[m]},
+                        **(
+                            {"parallel": {"requests": parallel, "kv": "per_request"}}
+                            if parallel
+                            else {}
+                        ),
                         "backend_url": "http://127.0.0.1:0",
                     }
                     for m in models
@@ -1076,6 +1127,9 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 12, "completion_tokens": 12, "total_tokens": 24}
         answer = VISION_ANSWER if _has_image(body) else ANSWER
         scripted = _scripted(body) or {}
+        if "error" in scripted:
+            self._refuse(400, scripted["error"], body)
+            return
         time.sleep(scripted.get("delay", 0))
         answer = scripted.get("content", answer)
         calls = scripted.get("tool_calls")
