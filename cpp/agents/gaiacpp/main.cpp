@@ -39,6 +39,7 @@
 #include <gaia/console.h>
 #include <gaia/history_summary.h>
 #include <gaia/http_client.h>
+#include <gaia/local_only.h>
 #include <gaia/mcp_stdio_server.h>
 #include <gaia/model_registry.h>
 #include <gaia/repl.h>
@@ -1013,7 +1014,8 @@ constexpr int kUnsetWindow = 32768;
 
 // Whether a provider runs the model, asking the server only when its name doesn't say.
 bool hostedModel(gaia::LemonadeClient& client, const gaia::AgentConfig& cfg, const std::string& provider) {
-    if (provider == "fireworks" || gaia::isHostedModel(cfg.modelId, cfg.baseUrl)) return true;
+    if (provider == "fireworks" || gaia::isHostedModel(cfg.modelId, cfg.baseUrl) ||
+        !gaia::cloudServerName(cfg.baseUrl).empty()) return true;
     const std::optional<gaia::json> entry = gaia::catalogEntry(client, cfg.modelId);  // any other cloud provider
     return entry && entry->is_object() && entry->value("recipe", "") == "cloud";
 }
@@ -1260,16 +1262,6 @@ Settings buildSettings(const Cli& cli) {
         s.cfg.historyCompaction = explicitTarget ? gaia::history_summary::envOverride().value_or(true)
                                                  : gaia::historyCompactionEnabled();
     }
-    if (s.cfg.thinking != "auto" && gaia::isHostedModel(s.cfg.modelId, s.cfg.baseUrl)) {
-        if (!cli.thinking.empty()) {
-            usageError("--thinking applies to local models, and " + s.cfg.modelId +
-                       " is a hosted one: set how much it reasons with --effort instead");
-        }
-        // A shared file can also serve local models. Keep it usable and explain
-        // why this run cannot honor the saved template switch.
-        std::cerr << "gaiacpp: warning: " << settingsFrom << ": thinking applies to local models. "
-                  << "For the hosted model " << s.cfg.modelId << ", use --effort instead.\n";
-    }
     // With no limit given anywhere, the reply limit follows the loaded window.
     if (!merged.contains("maxTokens")) {
         s.cfg.maxTokensFromWindow = true;
@@ -1346,6 +1338,16 @@ Settings buildSettings(const Cli& cli) {
         gaia::LemonadeClient catalogue(
             gaia::LemonadeClientConfig{s.cfg.baseUrl, s.cfg.modelId, s.cfg.contextSize, s.cfg.debug});
         catalogue.setApiKey(gaia::resolveApiKey(s.cfg), s.cfg.apiKeyHeader);
+        if (s.cfg.thinking != "auto" && hostedModel(catalogue, s.cfg, provider)) {
+            if (!cli.thinking.empty()) {
+                usageError("--thinking applies to local models, and " + s.cfg.modelId +
+                           " is a hosted one: set how much it reasons with --effort instead");
+            }
+            // A shared file can also serve local models. Keep it usable and explain
+            // why this run cannot honor the saved template switch.
+            std::cerr << "gaiacpp: warning: " << settingsFrom << ": thinking applies to local models. "
+                      << "For the hosted model " << s.cfg.modelId << ", use --effort instead.\n";
+        }
         if (hostedUnset) s.cfg.contextSize = gaia::hostedContextWindow(catalogue, s.cfg.modelId);
         try {
             if (!windowGiven && !hostedUnset) {

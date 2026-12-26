@@ -1306,12 +1306,21 @@ TEST_F(GaiacppCli, ThinkingIsRefusedWhereItCannotWork) {
     EXPECT_NE(daemon.stderr_output.find("Settings > Models > Agent"), std::string::npos) << daemon.stderr_output;
 }
 
+TEST_F(GaiacppCli, ThinkingIsRefusedForAProviderIdentifiedByTheCatalogue) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"venice.some-model","recipe":"cloud","cloud_provider":"venice"}]})");
+    const auto r = run(mock, "", " -m venice.some-model --thinking on --ctx-size 16384");
+    EXPECT_EQ(r.exitCode, 2) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("--thinking applies to local models"), std::string::npos) << r.stderr_output;
+    EXPECT_EQ(mock.requestCount(), 0);
+}
+
 TEST_F(GaiacppCli, SavedThinkingWarnsOnHostedModelsUnlessOverridden) {
     std::ofstream(dir_ / "work" / "settings.json") << json{{"thinking", "off"}}.dump();
     for (bool overrideWithAuto : {false, true}) {
         bench::MockLlmServer mock;
         mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
-        std::string args = " -m fireworks.some-model --config settings.json";
+        std::string args = " -m accounts/fireworks/models/example --config settings.json --effort high";
         if (overrideWithAuto) args += " --thinking auto";
         const auto r = run(mock, "", args);
         ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
@@ -1320,7 +1329,9 @@ TEST_F(GaiacppCli, SavedThinkingWarnsOnHostedModelsUnlessOverridden) {
         if (!overrideWithAuto) EXPECT_NE(r.stderr_output.find("--effort"), std::string::npos);
         const auto bodies = mock.receivedBodies();
         ASSERT_FALSE(bodies.empty());
-        EXPECT_FALSE(json::parse(bodies.back()).contains("chat_template_kwargs"));
+        const auto req = json::parse(bodies.back());
+        EXPECT_FALSE(req.contains("chat_template_kwargs"));
+        EXPECT_EQ(req.value("reasoning_effort", ""), "high");
         EXPECT_TRUE(json::parse(r.stdout_output).is_object());
     }
 }

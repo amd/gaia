@@ -472,7 +472,7 @@ TEST(ModelRegistryTest, KnownThinkingAndSamplingFollowReasoningEffort) {
 
 TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
     bench::MockLlmServer mock;
-    for (int i = 0; i < 5; ++i) mock.pushResponse(kPlainAnswer);
+    for (int i = 0; i < 6; ++i) mock.pushResponse(kPlainAnswer);
     ToolAgent agent(makeCfg(mock.baseUrl(), "user.Some-Hybrid-3B-GGUF"));
     agent.initForTest();
     const auto run = [&](const std::string& model, const std::string& thinking, const std::string& effort) {
@@ -493,9 +493,12 @@ TEST(NativeToolCallsTest, TheThinkingSettingWorksOnAModelGaiaDoesNotList) {
     EXPECT_EQ(run("Qwen3.5-2B-GGUF", "off", "")["chat_template_kwargs"], (json{{"enable_thinking", false}}));
 
     // A provider can refuse a field it doesn't know, so a hosted model keeps only its effort.
-    const json hosted = run("fireworks.some-model", "off", "high");
-    EXPECT_FALSE(hosted.contains("chat_template_kwargs"));
-    EXPECT_EQ(hosted.value("reasoning_effort", ""), "high");
+    for (const char* model : {"fireworks.some-model", "accounts/fireworks/models/example"}) {
+        const json hosted = run(model, "off", "high");
+        EXPECT_EQ(hosted.at("model"), model);
+        EXPECT_FALSE(hosted.contains("chat_template_kwargs"));
+        EXPECT_EQ(hosted.value("reasoning_effort", ""), "high");
+    }
 
     EXPECT_EQ(AgentConfig::fromJson(json{{"thinking", "off"}}).thinking, "off");
     EXPECT_THROW(AgentConfig::fromJson(json{{"thinking", "maybe"}}), std::invalid_argument);

@@ -490,6 +490,19 @@ TEST(HistoryFolding, AModelGaiaDoesNotListIsAskedForNotesWithoutReasoning) {
     }
 }
 
+TEST(HistoryFolding, DirectProviderSummariesDoNotSendLocalTemplateSwitches) {
+    Rig rig([](AgentConfig& cfg) {
+        cfg.modelId = "accounts/fireworks/models/example";
+        cfg.contextSizeChosen = true;
+    });
+    rig.mock.pushResponses(answer("- noted"), 40);
+    for (int i = 0; i < 12 && summaryCalls(rig.mock) == 0; ++i) rig.turn(filler(i, 6000));
+    ASSERT_GT(summaryCalls(rig.mock), 0u);
+    for (const auto& body : rig.mock.receivedBodies()) {
+        EXPECT_FALSE(json::parse(body).contains("chat_template_kwargs"));
+    }
+}
+
 TEST(HistoryFolding, AFailedSummaryDropsOnlyWhatNoLongerFitsAndSaysSo) {
     Rig rig;
     rig.turn("My locker code is 4719.");
