@@ -322,8 +322,13 @@ def require_lemonade(lemonade_available):
         def test_chat_completion(self, require_lemonade, api_server, api_client):
             # This test will be skipped if Lemonade is not running
             ...
+
+    A lane that starts a Lemonade sets GAIA_REQUIRE_LEMONADE=1, so a server that
+    went away fails the run instead of skipping every test in it.
     """
     if not lemonade_available:
+        if os.environ.get("GAIA_REQUIRE_LEMONADE") == "1":
+            pytest.fail("GAIA_REQUIRE_LEMONADE=1, but Lemonade did not answer /health")
         pytest.skip("Lemonade server not available - skipping integration test")
 
 

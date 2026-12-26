@@ -60,6 +60,8 @@ on:
       - 'tests/test_rag*.py'
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_rag_no_break_spaces.py'
+      - 'tests/integration/test_pptx_rag_e2e.py'
+      - 'tests/integration/test_chat_rag_pdf_chat_e2e.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/denied_folder.py'
       - 'tests/unit/rag/**'
@@ -123,6 +125,8 @@ on:
       - 'tests/test_rag*.py'
       - 'tests/integration/conftest.py'
       - 'tests/integration/test_rag_no_break_spaces.py'
+      - 'tests/integration/test_pptx_rag_e2e.py'
+      - 'tests/integration/test_chat_rag_pdf_chat_e2e.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/denied_folder.py'
       - 'tests/unit/rag/**'
@@ -264,6 +268,12 @@ jobs:
             Write-Host "`n=== Dense no-break-space embedding regression ==="
             python -m pytest tests/integration/test_rag_no_break_spaces.py -v --tb=short
             if ($LASTEXITCODE -ne 0) { throw "No-break-space regression failed with exit code $LASTEXITCODE" }
+
+            Write-Host "`n=== Answers from a real PDF and PPTX ==="
+            # This job started a Lemonade, so one that is gone fails instead of skipping.
+            $env:GAIA_REQUIRE_LEMONADE = "1"
+            python -m pytest tests/integration/test_pptx_rag_e2e.py tests/integration/test_chat_rag_pdf_chat_e2e.py -v --tb=short -rs
+            if ($LASTEXITCODE -ne 0) { throw "Document answers failed with exit code $LASTEXITCODE" }
 
             # Offline, retrieval-only subset over committed documents, compared to
             # the committed baseline. The full suite runs on release tags (eval_retrieval.yml).

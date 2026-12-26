@@ -1,59 +1,55 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""`gaia chat --index <pdf> --query` against a real Lemonade, as a user types it.
+
+The PDF is made here and holds a fact no model can know, so the right answer
+proves the document was indexed, found and read.
+"""
+
 import os
 import subprocess
-import time
-from urllib.error import URLError
-from urllib.request import urlopen
+import sys
 
 import pytest
 
-
-def _can_run_e2e(backend_url="http://localhost:4200"):
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        return False, "ANTHROPIC_API_KEY not set"
-    try:
-        with urlopen(f"{backend_url}/api/health", timeout=2) as r:
-            if r.status != 200:
-                return False, f"backend health returned {r.status}"
-    except (URLError, OSError) as e:
-        # OSError covers http.client.RemoteDisconnected, which is a
-        # ConnectionError and is NOT wrapped in URLError - see
-        # urllib.request.AbstractHTTPHandler.do_open. Without it a dropped
-        # connection ERRORs the test instead of skipping it.
-        return False, f"backend not reachable: {e}"
-    return True, "ok"
+#: What tests/test_rag_integration.py runs on, so the lane pulls one chat model.
+CHAT_MODEL = "Qwen3-4B-Instruct-2507-GGUF"
+FACT = "The access code for the Halvorsen boathouse is 7319-KESTREL."
 
 
 @pytest.mark.integration
-def test_chat_index_pdf_e2e():
-    """Run `gaia chat --index <pdf> --query` against a real Lemonade instance.
+def test_chat_answers_from_an_indexed_pdf(require_lemonade, tmp_path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    pdf = tmp_path / "boathouse.pdf"
+    page = canvas.Canvas(str(pdf))
+    for line, text in enumerate(
+        ["Halvorsen boathouse: notes for the caretaker.", FACT, "Lock up by nine."]
+    ):
+        page.drawString(72, 720 - 20 * line, text)
+    page.save()
 
-    Skips if ANTHROPIC_API_KEY is not set or Lemonade backend is unreachable.
-    """
-    can_run, reason = _can_run_e2e()
-    if not can_run:
-        pytest.skip(f"Skipping E2E: {reason}")
-
-    pdf_path = "eval/corpus/documents/safety_handbook_large.pdf"
-    assert os.path.exists(pdf_path), f"PDF fixture missing: {pdf_path}"
-
-    cmd = [
-        "gaia",
-        "chat",
-        "--index",
-        pdf_path,
-        "--query",
-        "What does the document say about water?",
-        "--base-url",
-        "http://localhost:4200",
-    ]
-
-    start = time.time()
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    elapsed = time.time() - start
-
-    assert (
-        proc.returncode == 0
-    ), f"gaia chat failed: stdout={proc.stdout[:200]} stderr={proc.stderr[:200]}"
-    cap = 900
-    assert elapsed < cap, f"gaia chat run took too long: {elapsed:.1f}s (cap {cap}s)"
-    assert "water" in proc.stdout.lower() or "water" in proc.stderr.lower()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "gaia.cli",
+            "chat",
+            "--model",
+            CHAT_MODEL,
+            "--index",
+            str(pdf),
+            "--query",
+            "What is the access code for the Halvorsen boathouse?",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+        cwd=tmp_path,
+        env={**os.environ, "GAIA_HOME": str(tmp_path / "gaia"), "PYTHONUTF8": "1"},
+        check=False,
+    )
+    shown = f"exit {proc.returncode}\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}"
+    assert proc.returncode == 0, shown
+    assert "7319-KESTREL" in proc.stdout, shown
