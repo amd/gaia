@@ -2702,8 +2702,10 @@ Examples:
     )
     agent_eval_parser.add_argument(
         "--category",
+        action="append",
         default=None,
-        help="Run all scenarios in category",
+        metavar="NAME[,NAME...]",
+        help="Run all scenarios in these categories (repeatable, or comma-separated)",
     )
     agent_eval_parser.add_argument(
         "--audit-only",
