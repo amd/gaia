@@ -569,6 +569,7 @@ jobs:
 
               # Run the tool-call suite in a single Gemma window, then hand the
               # server back to the remaining tests (Qwen, vision and MCP).
+              Set-Content -Path integration-phase.txt -Value "pull $env:GAIA_CPP_TOOL_MODEL" -Encoding ascii
               $pullOutput = & lemonade pull $env:GAIA_CPP_TOOL_MODEL 2>&1
               $pullExit = $LASTEXITCODE
               if ($pullOutput) { $pullOutput | ForEach-Object { Write-Host "  $_" } }
@@ -598,6 +599,7 @@ jobs:
                   llamacpp_args = "--parallel 1 --no-warmup"
                   save_options = $false
               } | ConvertTo-Json
+              Set-Content -Path integration-phase.txt -Value "load $env:GAIA_CPP_TOOL_MODEL" -Encoding ascii
               Invoke-RestMethod -Method Post -Uri "$env:GAIA_CPP_BASE_URL/load" -Body $gemma -ContentType "application/json" -TimeoutSec 180
               Set-Content -Path integration-phase.txt -Value "tests" -Encoding ascii
               # Both groups must discover and pass real tests, one at a time.

@@ -73,13 +73,42 @@ Assert-Equal 'tests' $got.Kind 'a failing test is a failing test'
 Assert-Equal 'failed tests: A.B' $got.Detail 'and is named once'
 
 $load = $ran + '{"message":"Failed to load model ''Gemma-4-E4B-it-GGUF'': llama-server failed to start","param":"model"}'
-$server = "[Error] (Process) 0.05 E llama_model_load: error loading model: vk::Queue::submit: ErrorOutOfDeviceMemory`r`n[Info] x"
+$server = "[Info] (LlamaCpp) Loading model: Gemma-4-E4B-it-GGUF`r`n" +
+    "[Error] (Process) 0.05 E llama_model_load: error loading model: vk::Queue::submit: ErrorOutOfDeviceMemory`r`n[Info] x"
 $got = Get-CppFailure -BuildOutcome 'success' -Phase 'tests' -TestLog $load -ServerLog $server
 Assert-Equal 'runner-setup' $got.Kind 'a model that will not load is the runner'
 Assert-Equal 'could not load Gemma-4-E4B-it-GGUF (llama-server failed to start: vk::Queue::submit: ErrorOutOfDeviceMemory); failed tests: A.B' `
     $got.Detail "llama-server's own reason is given"
 Assert-Equal 'could not load Gemma-4-E4B-it-GGUF (llama-server failed to start); failed tests: A.B' `
     (Get-CppFailure -BuildOutcome 'success' -Phase 'tests' -TestLog $load).Detail 'no server log, no invented reason'
+
+Write-Host "`nTool model setup and retries"
+$mixed = @'
+[Info] (LlamaCpp) Loading model: Gemma-4-E4B-it-GGUF
+[Error] (Process) 0.05 E mtmd_init_from_file: error: vk::Queue::submit: ErrorOutOfDeviceMemory
+[Info] (LlamaCpp) Loading model: Gemma-4-E4B-it-GGUF
+[Info] (WrappedServer) llama-server is ready at http://127.0.0.1:8001
+[Info] (LlamaCpp) Loading model: Qwen3-VL-4B-Instruct-GGUF
+[Error] (Process) 0.04 E llama_init_from_model: failed to initialize the context: another error
+'@
+$got = Get-CppFailure -Phase 'tests' -TestLog $load -ServerLog $mixed
+Assert-Equal 'could not load Gemma-4-E4B-it-GGUF (llama-server failed to start: vk::Queue::submit: ErrorOutOfDeviceMemory); failed tests: A.B' `
+    $got.Detail 'a retry and a later model must not replace the cause'
+$next = $mixed + "`n[Info] (Server) Starting HTTP server on localhost:13305`n[Info] (LlamaCpp) Loading model: Gemma-4-E4B-it-GGUF"
+Assert-Equal 'could not load Gemma-4-E4B-it-GGUF (llama-server failed to start); failed tests: A.B' `
+    (Get-CppFailure -Phase 'tests' -TestLog $load -ServerLog $next).Detail 'a previous job cannot supply the reason'
+$got = Get-CppFailure -Phase 'load Gemma-4-E4B-it-GGUF' -ServerLog $mixed
+Assert-Equal 'runner-setup' $got.Kind 'a failed preload happens before CTest'
+Assert-Equal 'could not load Gemma-4-E4B-it-GGUF (vk::Queue::submit: ErrorOutOfDeviceMemory) before any test ran' `
+    $got.Detail 'name the model and its error when preloading fails'
+Assert-Equal 'could not load Gemma-4-E4B-it-GGUF before any test ran' `
+    (Get-CppFailure -Phase 'load Gemma-4-E4B-it-GGUF' -ServerLog $next).Detail 'a missing reason does not hide the model'
+Assert-Equal 'could not load Qwen3-VL-4B-Instruct-GGUF (another error) before any test ran' `
+    (Get-CppFailure -Phase 'load Qwen3-VL-4B-Instruct-GGUF' -ServerLog $mixed).Detail 'match the requested model exactly'
+Assert-Equal 'could not load Gemma-4 before any test ran' `
+    (Get-CppFailure -Phase 'load Gemma-4' -ServerLog $mixed).Detail 'no match on just a prefix'
+Assert-Equal 'could not pull Gemma-4-E4B-it-GGUF before any test ran' `
+    (Get-CppFailure -Phase 'pull Gemma-4-E4B-it-GGUF' -ServerLog $mixed).Detail 'a pull failure is not a model load'
 
 Write-Host ""
 Write-Host "Passed: $script:Passed  Failed: $script:Failed"
