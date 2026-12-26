@@ -172,7 +172,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                 <p className="setup-hint">{t('setup.job.verifiedNote')}</p>
                 <ul className="mc-list" role="radiogroup" aria-labelledby={`${groupId}-chat`}>
                     {verified.map((e) => (
-                        <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={e} checked={e.id === selection.defaultChat} recommended={e.id === plan.recommended_model} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
+                        <RadioRow key={e.id} name={`${groupId}-chat-model`} entry={e} checked={e.id === selection.defaultChat} recommended={e.id === plan.recommended_model && !e.tight && e.fits !== false} disabled={disabled} remote={remote} onPick={() => chooseChat(e.id)} />
                     ))}
                 </ul>
                 {untested.length > 0 && (

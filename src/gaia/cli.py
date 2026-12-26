@@ -5129,7 +5129,14 @@ def _print_init_plan(plan: dict) -> None:
         fit = ""
         if model["fits"] is False:
             fit = f"  [!] {model['fit_reason']}"
+        elif model.get("tight"):
+            fit = "  [!] Leaves your other apps little memory."
         print(f"  {model['id']:<36} {status:<18} {model['purpose']}{fit}")
+        if model["id"] == chat and model["planned"] and fit:
+            print(
+                "      To skip local downloads, run `gaia init --skip-models` "
+                "and choose a cloud model in the Agent UI."
+            )
         if left_out:
             print(f"      {model['if_skipped']}")
     disk = plan["disk"]

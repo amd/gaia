@@ -495,7 +495,7 @@ func plural(n int, word string) string {
 // leftForAppsLine says how much memory other apps keep with the pick loaded;
 // the Agent UI says the same (setup.plan.why.headroom).
 func leftForAppsLine(gb float64) string {
-	return "Leaves " + formatGBShort(gb) + " of memory for your other apps, so your PC stays quick while GAIA runs."
+	return "Leaves " + formatGBShort(gb) + " of memory for your other apps."
 }
 
 // tightChip and tightLine mark a model that fits but leaves other apps little

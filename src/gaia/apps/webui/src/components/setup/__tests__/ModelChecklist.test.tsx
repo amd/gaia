@@ -34,6 +34,13 @@ describe('image-reading caveat in Settings', () => {
     });
 });
 
+it('warns when the selected model leaves too little memory for other apps', () => {
+    renderSettings([{ ...QWEN, tight: true }]);
+    expect(screen.getByText(/Leaves your other apps little memory/)).toBeInTheDocument();
+    expect(screen.queryByText('Recommended for this PC')).not.toBeInTheDocument();
+    expect(screen.queryByText(/this PC has .* for models/)).not.toBeInTheDocument();
+});
+
 describe('fit unknown in Settings', () => {
     it("blames the model's unknown need, not the PC's memory, when the PC's memory is known", () => {
         renderSettings([{ ...QWEN_VL, fits: null, need_gb: null, capacity_gb: 40.2 }]);

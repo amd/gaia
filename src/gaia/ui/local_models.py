@@ -98,7 +98,12 @@ def _size_gb(model: Dict[str, Any]) -> Optional[float]:
 def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[str]:
     """Why the model does not fit this PC's memory, '' when it does, None if unknown."""
     from gaia.installer.model_choice import memory_reason
-    from gaia.llm.lemonade_client import find_model_requirement, runs_on_npu
+    from gaia.llm.lemonade_client import (
+        TINY_DEFAULT_MODEL_NAME,
+        find_model_requirement,
+        kv_cache_for,
+        runs_on_npu,
+    )
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -115,8 +120,11 @@ def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[
         if capacity is None:
             return "runs on a Ryzen AI NPU, and Lemonade reports none on this PC"
     req = find_model_requirement(model["id"])
-    kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
-    kv += runtime_extra_gb(model.get("recipe"), size_gb)
+    if req and req.model_id == TINY_DEFAULT_MODEL_NAME:
+        kv = kv_cache_for(req, capacity, size_gb=size_gb)
+    else:
+        kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
+        kv += runtime_extra_gb(model.get("recipe"), size_gb)
     # A downloaded model's disk is already spent.
     cap = replace(capacity, disk_free_gb=None) if model.get("downloaded") else capacity
     verdict = check_fit(size_gb, cap, kv)
@@ -131,31 +139,15 @@ def _fit(model: Dict[str, Any], size_gb: Optional[float], capacity) -> Optional[
 
 def _tight(model: Dict[str, Any], size_gb: Optional[float], capacity) -> bool:
     """The model fits, but would leave other apps less RAM than GAIA keeps for
-    them (``model_fit.with_app_headroom``). Never for an NPU model, nor for the
-    ladder's floor, which has no smaller model to suggest instead."""
-    from gaia.llm.lemonade_client import (
-        DEFAULT_MODEL_LADDER,
-        _model_ids_match,
-        find_model_requirement,
-        runs_on_npu,
-    )
-    from gaia.llm.model_fit import (
-        kv_cache_gb,
-        required_memory_gb,
-        runtime_extra_gb,
-        with_app_headroom,
-    )
+    them (``model_fit.with_app_headroom``). Never for an NPU model."""
+    from gaia.llm.lemonade_client import runs_on_npu
+    from gaia.llm.model_fit import with_app_headroom
 
     if capacity is None or size_gb is None:
         return False
     if runs_on_npu(model["id"]) or model.get("recipe") == "flm":
         return False
-    if _model_ids_match(model["id"], DEFAULT_MODEL_LADDER[-1]):
-        return False
-    req = find_model_requirement(model["id"])
-    kv = kv_cache_gb(req.kv_bytes_per_token, req.min_ctx_size) if req else 0.0
-    kv += runtime_extra_gb(model.get("recipe"), size_gb)
-    return required_memory_gb(size_gb, kv) > with_app_headroom(capacity).memory_gb
+    return bool(_fit(model, size_gb, with_app_headroom(capacity)))
 
 
 def annotate_local_models(

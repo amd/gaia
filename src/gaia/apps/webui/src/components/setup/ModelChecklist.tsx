@@ -55,7 +55,7 @@ export function statusText(e: SetupCatalogEntry, t: Translate, remote = false): 
 
 /** The memory note, with the backend's numbers and nothing invented. */
 function fitLine(e: SetupCatalogEntry, t: Say): string | null {
-    if (e.fits !== true || e.need_gb == null || e.capacity_gb == null) return null;
+    if (e.fits !== true || e.tight || e.need_gb == null || e.capacity_gb == null) return null;
     return t('setup.models.fit.ok', { need: formatFitGb(e.need_gb), have: formatFitGb(e.capacity_gb) });
 }
 
@@ -129,7 +129,7 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
                         </span>
                         <span className="mc-status" id={`${id}-status`}>
                             {downloading ? t('setup.models.status.downloading', { done: formatBytes(progress.bytes_done), total: formatBytes(progress.bytes_total) }) : statusText(e, t)}
-                            {e.recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
+                            {e.recommended && !tight && !big && <span className="mc-pill">{t('setup.models.recommended')}</span>}
                             {e.fits === null && (
                                 <span className="mc-chip is-unknown"><HelpCircle size={11} aria-hidden="true" /> {t('setup.models.fitUnknown')}</span>
                             )}

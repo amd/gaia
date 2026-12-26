@@ -515,11 +515,34 @@ func (s selection) shortfall(free *float64, drive string) string {
 	return diskShortfall(need, *free, drive, "", 0)
 }
 
-// noFit is the first ticked download that won't fit this PC's memory and has
-// not been confirmed yet.
+// searchChange is a download choice that can change the chat model's fit.
+// Skipping a model already on disk cannot stop the agent from using it.
+func (s selection) searchChange() (rowEntry, bool) {
+	for _, r := range s.rows {
+		if r.embedding && r.planned && !r.downloaded && s.ticked[r.id] != r.selected {
+			return r, true
+		}
+	}
+	return rowEntry{}, false
+}
+
+// noFit checks the selected chat model even when it is the default or on disk.
+// A changed search download gets its new verdict from the plan returned by Skip.
 func (s selection) noFit(acked map[string]bool) (rowEntry, bool) {
+	overBudget := func(r rowEntry) bool {
+		return r.fits != nil && !*r.fits && !r.cantRunHere() && r.needGB != nil && r.haveGB != nil
+	}
+	if r, ok := s.find(s.chat); ok && !s.cloud && !acked[r.id] && (r.tight || overBudget(r)) {
+		if _, changing := s.searchChange(); !changing {
+			return r, true
+		}
+	}
 	for _, r := range s.pending() {
-		if r.fits != nil && !*r.fits && !acked[r.id] && r.needGB != nil && r.haveGB != nil {
+		// The selected chat was checked above, or waits for the new search plan.
+		if !s.cloud && sameID(r.id, s.chat) {
+			continue
+		}
+		if !acked[r.id] && overBudget(r) {
 			return r, true
 		}
 	}

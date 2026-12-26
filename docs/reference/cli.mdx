@@ -644,10 +644,17 @@ discrete GPU is judged on its own memory.
 | A GPU with about 42 GB for models to spare: a 64 GB+ Strix Halo or a 48 GB GPU | `Qwen4-35B-A3B-GGUF` | ~42 GB |
 | 24–32 GB of RAM, or a 10–24 GB GPU | `Gemma-4-E4B-it-GGUF` | ~8.5 GB |
 | An 8 GB GPU | `Qwen3.5-4B-GGUF` | ~7 GB |
-| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB |
+| 16 GB of RAM or less (laptops, Macs, CPU-only PCs) | `Qwen3.5-2B-GGUF` | ~4 GB in Light |
 
-Each needs its weights, vision projector and a 64K context cache. A model's context
-window also grows only into memory other apps can spare. The Qwen3.5 models run with
+On shared-memory PCs with 8 or 12 GB of RAM, the reserve leaves 0 or 2 GB for
+models. GAIA still offers the 2B and warns that it could slow down the PC.
+To skip local downloads, run `gaia init --skip-models`. You can choose **Use a
+cloud model** in the Agent UI.
+
+[Features](/guides/features) affect the estimate. On an AMD integrated GPU,
+the full 2B vision server and document search together reached 6.3 GB in a
+long chat. Light uses a smaller server and turns off document search.
+A model's context window grows only into memory other apps can spare. The Qwen3.5 models run with
 thinking off (the 2B thinks on the first reply of each turn) and read images themselves, so on those PCs `gaia init` downloads them
 alone, without Gemma. Any model can still be chosen on a PC it fits, with
 `gaia config set default_model <id>` or in the model pickers; the pickers mark a model

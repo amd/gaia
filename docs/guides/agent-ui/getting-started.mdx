@@ -36,13 +36,15 @@ Setup has five screens and does most of the work itself. No model downloads unti
   <Step title="Your setup">
     A model is the part of GAIA that answers you. Choose where it runs:
 
-    - **On this PC**, marked **Recommended for this PC** and already picked. Private, and works offline.
+    - **On this PC** is selected first. It keeps your messages private and works offline. Look for **Recommended for this PC** when the model leaves enough memory for your other apps.
     - **Use a cloud model**. No big download, but you need an API key (a password from the provider, who charges for use), and each message goes to the provider.
     - **Use the AMD LLM Gateway**, shown only on AMD's network or VPN. Models AMD hosts for its employees; messages go to AMD's gateway, not a third party.
 
     Each card shows the essentials; **More about this** opens the rest.
 
-    Not sure? Keep the model on this PC; you can change it later. Then press **Download and start**. **Customize** lets you pick the models yourself.
+    Press **Download and start** to use the local model. **Customize** lets you pick the models yourself.
+
+    If even the smallest model would leave your other apps little memory, GAIA warns you and asks before downloading. Choose **Use it anyway** to stay local, or **Change models** to go back and select **Use a cloud model**.
 
     With a cloud or gateway card picked, **Continue** opens its connect screen: paste the key, press **Test and connect**, check the model it names, then press **Continue** to start setup. See [Connect a cloud model](#connect-a-cloud-model).
 
@@ -175,8 +177,9 @@ GAIA's own**, recommended because it is the version GAIA is tested with
 and keeps its own copy of each model, or **Use the one I have**, which
 keeps one copy of each model. **Continue** saves that choice and opens
 **Your setup**, unless GAIA's own server still has to be installed: that runs first. **Your setup** offers two cards of equal
-weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them: a model on this PC, recommended and picked, with its
-download size and the reasons for that recommendation, and **Use a cloud model**, which downloads no chat model, needs an API key and sends each message to the provider.
+weight, three on AMD's network, where **Use the AMD LLM Gateway** sits between them.
+The local card shows the download size and warns if the model would leave your other apps little memory.
+**Use a cloud model** downloads no chat model, needs an API key and sends each message to the provider.
 **Download and start** takes the local setup; with the cloud or gateway card picked,
 **Continue** opens that card's connect screen. Each step's main action is at the
 bottom right, and the language can be changed from the first screen.

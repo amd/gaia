@@ -384,12 +384,13 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 			note = "Your added models aren't listed: " + err.Error()
 		}
 	}
-	var npu lemonade.NPUVerdict
+	var plan setupapi.Plan
 	if provider == "local" {
-		npu = readNPUVerdict(ctx)
+		plan = readSetupPlan(ctx, newSetupAPI())
 	}
-	entries, err := c.Catalog(ctx, provider, capacity, capErr, npu, added...)
+	entries, err := c.Catalog(ctx, provider, capacity, capErr, npuVerdict(plan), added...)
 	if provider == "local" && err == nil {
+		applyFloorFit(entries, plan)
 		chosen, cerr := readChosenModels()
 		if cerr != nil {
 			note = "The model you chose last isn't listed: " + cerr.Error()
@@ -402,19 +403,47 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 
 // newSetupAPI and planTimeout are hooks so tests reach no daemon.
 var (
-	newSetupAPI    = func() setupapi.API { return setupapi.NewAttachedDaemon() }
-	planTimeout    = 10 * time.Second
-	readNPUVerdict = func(ctx context.Context) lemonade.NPUVerdict { return readNPUVerdictFrom(ctx, newSetupAPI()) }
+	newSetupAPI = func() setupapi.API { return setupapi.NewAttachedDaemon() }
+	planTimeout = 10 * time.Second
 )
 
-// readNPUVerdictFrom asks the daemon what it knows about this PC's NPU. A plan
-// that cannot be read is unknown, never "no NPU": the memory rule decides, and
-// only a known verdict may claim absence or unreadiness.
-func readNPUVerdictFrom(ctx context.Context, api setupapi.API) lemonade.NPUVerdict {
+// The local picker already reads setup for the NPU. The same plan knows the
+// model server's configuration and whether document search shares its memory.
+func readSetupPlan(ctx context.Context, api setupapi.API) setupapi.Plan {
 	ctx, cancel := context.WithTimeout(ctx, planTimeout)
 	defer cancel()
 	plan, err := api.Plan(ctx)
-	if err != nil || plan.NPU == nil {
+	if err != nil {
+		return setupapi.Plan{}
+	}
+	return plan
+}
+
+// Only tighten the local estimate. The plan's memory check cannot override a
+// disk failure, an unavailable engine or an unknown model size.
+func applyFloorFit(entries []lemonade.Entry, plan setupapi.Plan) {
+	for i := range entries {
+		e := &entries[i]
+		if e.Recommended == nil || !e.Recommended.Floor || !e.Fits || e.FitUnknown || e.Unavailable() {
+			continue
+		}
+		for _, row := range plan.Catalog {
+			if row.Fits == nil || !lemonade.SameLocalID(row.ID, e.Model.ID) {
+				continue
+			}
+			if *row.Fits {
+				e.Tight = e.Tight || row.Tight
+			} else if row.FitCode != nil && *row.FitCode == "memory" && row.FitReason != nil {
+				e.Fits, e.Tight, e.Reason = false, false, *row.FitReason
+			}
+			break
+		}
+	}
+}
+
+// A plan that cannot be read is unknown, never "no NPU".
+func npuVerdict(plan setupapi.Plan) lemonade.NPUVerdict {
+	if plan.NPU == nil {
 		return lemonade.NPUVerdict{}
 	}
 	reasons := make([]string, 0, len(plan.NPU.Problems))
@@ -481,6 +510,10 @@ func entryStatus(e lemonade.Entry) string {
 		return "unavailable"
 	case e.Model.Cloud():
 		return ""
+	case e.Model.Downloaded && e.Tight:
+		return "downloaded · tight"
+	case e.Model.Downloaded && !e.Fits && !e.FitUnknown:
+		return "downloaded · may not fit"
 	case e.Model.Downloaded:
 		return "downloaded"
 	case e.FitUnknown:
@@ -1150,6 +1183,8 @@ func (m Model) View() string {
 			}
 			if selected.Selectable() && selected.Tight {
 				lines = append(lines, dim.Render(lemonade.TightNote))
+			} else if selected.Selectable() && !selected.Fits && selected.Reason != "" {
+				lines = append(lines, dim.Render(selected.Reason))
 			}
 			if evidence := lemonade.Evidence(selected.Model.ID); evidence != "" {
 				lines = append(lines, "Measured: "+evidence)
