@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** The header folds only when the title would be cut, and says what it folded. */
+/** The title and the buttons both need room in the chat header. */
 
 import { render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -26,9 +26,59 @@ function Header({ title }: { title: string }) {
 
 const fit = () => screen.getByTestId('header').dataset.fit;
 
+/** A 400px chat beside a wide sidebar, with 138px of native controls and a 12px gap. */
+function WindowHeader({ editing, iconsEnd }: { editing: boolean; iconsEnd: number }) {
+    const { header, fit } = useHeaderFit('Chat');
+    return (
+        <header ref={header} data-testid="header" data-fit={fit} style={{ paddingRight: 150 }}>
+            {editing
+                ? <input className="title-edit" defaultValue="Chat" />
+                : <button className="task-title"><span>Chat</span></button>}
+            <div className="task-header-right" ref={(row) => {
+                if (!row) return;
+                const end = { full: 310, icons: iconsEnd, menu: 250 }[fit];
+                row.parentElement!.getBoundingClientRect = () => new DOMRect(0, 0, 400, 48);
+                row.getBoundingClientRect = () => new DOMRect(28, 8, end - 28, 28);
+            }} />
+        </header>
+    );
+}
+
 afterEach(() => { needs = {}; });
 
 describe('the chat header and its title', () => {
+    it.each([
+        [58, 'nowrap', 'menu'],
+        [120, 'nowrap', 'full'],
+        [0, 'nowrap', 'full'],
+        [58, 'wrap', 'full'],
+    ] as const)('reserves typing space for a short title (%ipx, %s)', (width, flexWrap, expected) => {
+        function RenameHeader() {
+            const { header, fit } = useHeaderFit('Chat');
+            return (
+                <header ref={header} data-testid="header" data-fit={fit} style={{ flexWrap }}>
+                    <input className="title-edit" defaultValue="Chat" ref={(input) => {
+                        if (!input) return;
+                        Object.defineProperty(input, 'clientWidth', { configurable: true, value: width });
+                        Object.defineProperty(input, 'scrollWidth', { configurable: true, value: width });
+                    }} />
+                </header>
+            );
+        }
+        render(<RenameHeader />);
+        expect(fit()).toBe(expected);
+    });
+
+    it('keeps the last action clear of the window controls even when the title fits', () => {
+        render(<WindowHeader editing={false} iconsEnd={294} />);
+        expect(fit()).toBe('menu');
+    });
+
+    it('checks the buttons while renaming and keeps them out of the menu when they fit', () => {
+        render(<WindowHeader editing iconsEnd={250} />);
+        expect(fit()).toBe('icons');
+    });
+
     it('shows everything while the title fits', () => {
         needs = { full: 100, icons: 100, menu: 100 };
         render(<Header title="a" />);

@@ -9,11 +9,21 @@ export type HeaderFit = 'full' | 'icons' | 'menu';
 
 const NEXT: Record<HeaderFit, HeaderFit | null> = { full: 'icons', icons: 'menu', menu: null };
 
-function spills(row: Element | null, box: Element): boolean {
+function titleNeedsRoom(title: Element | null): boolean {
+    if (!title) return false;
+    const width = title.clientWidth;
+    // Typing a longer name doesn't resize the input, so leave space from the first keystroke.
+    return title.scrollWidth > width + 1 || (title instanceof HTMLInputElement && width > 0 && width < 120);
+}
+
+function spills(row: Element | null, box: Element, style: CSSStyleDeclaration): boolean {
     if (!row) return false;
     const inner = row.getBoundingClientRect();
     const outer = box.getBoundingClientRect();
-    return inner.left < outer.left - 1 || inner.right > outer.right + 1;
+    if (!outer.width || !inner.width) return false;
+    // Native window controls occupy the header's padding.
+    return inner.left < outer.left + (parseFloat(style.paddingLeft) || 0) - 1
+        || inner.right > outer.right - (parseFloat(style.paddingRight) || 0) + 1;
 }
 
 /**
@@ -32,13 +42,13 @@ export function useHeaderFit(content: string) {
     // Steps down before the browser paints, so nothing flickers.
     useLayoutEffect(() => {
         const el = header.current;
-        const title = el?.querySelector('.task-title > span');
         const next = NEXT[fit];
-        if (!el || !title || !next) return;
+        if (!el || !next) return;
+        const title = el.querySelector('.task-title > span, .title-edit');
+        const style = getComputedStyle(el);
         // On a phone the title has a row of its own, so there only the buttons' own room counts.
-        const tight = getComputedStyle(el).flexWrap === 'wrap'
-            ? spills(el.querySelector('.task-header-right'), el)
-            : title.scrollWidth > title.clientWidth + 1;
+        const tight = (style.flexWrap !== 'wrap' && titleNeedsRoom(title))
+            || spills(el.querySelector('.task-header-right'), el, style);
         if (tight) setFit(next);
     }, [fit, content, resized]);
     useLayoutEffect(() => {
@@ -56,7 +66,7 @@ export function useHeaderFit(content: string) {
         });
         observer.observe(el);
         // A button can join the row late, once the chat's messages arrive.
-        for (const part of Array.from(el.querySelectorAll('.task-title, .task-header-right'))) observer.observe(part);
+        for (const part of Array.from(el.querySelectorAll('.task-header-left, .task-header-right'))) observer.observe(part);
         return () => observer.disconnect();
     }, []);
     return { header, fit };
