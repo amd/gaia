@@ -1556,13 +1556,13 @@ TEST(LemonadeClientLoadParity, KeepsHalfPrecisionMatricesOffAnAmdGpuUnderWindows
     const std::string flags = LEMONADE_CHAT_LLAMACPP_ARGS;
     const std::string tables = flags + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS;
 #ifdef _WIN32
-    EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",helper.weight=CPU");
-    EXPECT_EQ(asGuest(), flags + " --override-tensor helper.weight=CPU") << "on a server someone else runs";
+    EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",^helper[.]weight$=CPU");
+    EXPECT_EQ(asGuest(), flags + " --override-tensor ^helper[.]weight$=CPU") << "on a server someone else runs";
     EXPECT_FALSE(srv.loadBodies.back().contains("save_options")) << "for that load only";
     {
         testsupport::EnvGuard url{"LEMONADE_BASE_URL"};
         url.set(srv.baseUrl());
-        EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",helper.weight=CPU");
+        EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",^helper[.]weight$=CPU");
         EXPECT_FALSE(srv.loadBodies.back().contains("save_options")) << "LEMONADE_BASE_URL names someone's server";
         sent("user.Plain", "vulkan", "amd_igpu");
         EXPECT_TRUE(srv.loadBodies.back().value("save_options", false)) << "nothing was placed";
@@ -1716,6 +1716,9 @@ TEST(LemonadeClientLoadParity, PreservesUserSavedLlamacppArgsAndUpgradesGaiaSave
                      {{"id", "Custom-Model"},
                       {"recipe", "llamacpp"},
                       {"recipe_options", {{"llamacpp_args", "--threads 8 --flash-attn"}}}},
+                     {{"id", "Custom-Placement"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options", {{"llamacpp_args", "--parallel 1 --override-tensor output.weight=CPU"}}}},
                      {{"id", "Gaia-Old-Args"},
                       {"recipe", "llamacpp"},
                       {"recipe_options",
@@ -1726,8 +1729,11 @@ TEST(LemonadeClientLoadParity, PreservesUserSavedLlamacppArgsAndUpgradesGaiaSave
     LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
     c.loadModel("Custom-Model", 32768);
     c.loadModel("Gaia-Old-Args", 32768);
+    c.loadModel("Custom-Placement", 32768);
 
-    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    ASSERT_EQ(srv.loadBodies.size(), 3u);
+    EXPECT_FALSE(srv.loadBodies[2].contains("llamacpp_args"));
+    EXPECT_FALSE(srv.loadBodies[2].contains("save_options"));
     EXPECT_FALSE(srv.loadBodies[0].contains("llamacpp_args"))
         << "user-saved args must not be overwritten by GAIA chat flags";
     EXPECT_FALSE(srv.loadBodies[0].contains("save_options"))

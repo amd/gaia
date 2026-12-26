@@ -7,6 +7,7 @@
 #include <cctype>
 #include <fstream>
 #include <iostream>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -140,22 +141,37 @@ std::vector<std::string> cpuPlacements(const std::vector<fs::path>& files) {
     std::map<std::string, std::uint64_t> sizes;
     for (const auto& file : files) sizes.merge(tensorSizes(file));
     std::uint64_t total = 0;
-    std::set<std::string> names;
+    std::set<std::string> onGpu;
     for (const auto& [name, bytes] : sizes) {
+        if (bytes > kMaxCpuMatrixBytes - total) {
+            total = kMaxCpuMatrixBytes + 1;
+            break;
+        }
         total += bytes;
-        if (bytes == 0 || !detail::endsWith(name, ".weight")) continue;
-        // Every layer has its own copy; llama.cpp matches any part of a name, so a name of its
-        // own is tied to its start ("output" is in "attn_output" too).
-        const std::string kind = withoutLayer(name);
-        const bool alike = std::all_of(sizes.begin(), sizes.end(), [&](const auto& other) {
-            return other.second > 0 || other.first.find(kind) == std::string::npos;
-        });
-        names.insert((alike ? kind : "^" + name) + "=CPU");
+        if (!bytes) {
+            const auto kind = withoutLayer(name);
+            if (kind != name) onGpu.insert(kind);
+        }
     }
     if (total > kMaxCpuMatrixBytes) {
-        std::cerr << "[Lemonade] The model's 16-bit matrices take " << (total >> 20) << " MB, so they stay on the GPU."
+        std::cerr << "[Lemonade] The model's 16-bit matrices exceed the CPU placement limit and stay on the GPU."
                   << std::endl;
         return {};
+    }
+    // The overrides are regular expressions. Match just this tensor, and
+    // share a layer pattern only when no layer needs to stay on the GPU.
+    std::set<std::string> names;
+    for (const auto& [name, bytes] : sizes) {
+        if (!bytes || !detail::endsWith(name, ".weight")) continue;
+        const auto kind = withoutLayer(name);
+        const bool grouped = kind != name && !onGpu.count(kind);
+        std::string pattern = grouped ? "^blk[.][0-9]+[.]" : "^";
+        for (const unsigned char c : grouped ? kind : name) {
+            if (c == '.') pattern += "[.]";
+            else if (std::isalnum(c) || c == '_') pattern += static_cast<char>(c);
+            else throw std::runtime_error("unexpected characters in a matrix name");
+        }
+        names.insert(pattern + "$=CPU");
     }
     return {names.begin(), names.end()};
 }
@@ -180,20 +196,24 @@ std::string withCpuMatrices(const std::string& args, const std::vector<std::stri
 
 std::string withoutCpuMatrices(const std::string& args) {
     std::istringstream in(args);
-    std::string out;
-    for (std::string word; in >> word;) {
-        if (word == "--override-tensor" && in >> word) {
-            std::istringstream entries(word);
-            std::string kept;
-            for (std::string entry; std::getline(entries, entry, ',');) {
-                if (!detail::endsWith(entry, ".weight=CPU")) kept += (kept.empty() ? "" : ",") + entry;
-            }
-            if (kept.empty()) continue;
-            word = "--override-tensor " + kept;
-        }
-        out += (out.empty() ? "" : " ") + word;
+    std::vector<std::string> flags;
+    for (std::string word; in >> word;) flags.push_back(word);
+    const auto original = detail::join(flags, " ");
+    if (flags.size() < 2 || flags[flags.size() - 2] != "--override-tensor") return original;
+    const auto entries = detail::splitNonEmpty(flags.back(), ',');
+    if (entries.empty() || detail::join(entries, ",") != flags.back()) return original;
+    const bool tables = entries.front() == "token_embd=Vulkan0";
+    const auto first = entries.begin() + (tables ? 1 : 0);
+    // Only undo the sorted list of literal patterns we could have generated.
+    static const std::regex placement(
+        R"(\^(?:blk\[\.\]\[0-9\]\+\[\.\])?[A-Za-z0-9_]+(?:\[\.\][A-Za-z0-9_]+)*\[\.\]weight\$=CPU)");
+    if (first == entries.end()) return original;
+    for (auto it = first; it != entries.end(); ++it) {
+        if ((it != first && *(it - 1) >= *it) || !std::regex_match(*it, placement)) return original;
     }
-    return out;
+    if (tables) flags.back() = entries.front();
+    else flags.resize(flags.size() - 2);
+    return detail::join(flags, " ");
 }
 
 }  // namespace gaia

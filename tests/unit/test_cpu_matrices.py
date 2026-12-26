@@ -75,7 +75,10 @@ def test_every_half_precision_matrix_is_named_once_per_kind(tmp_path):
             ]
         )
     )
-    assert cpu_placements([path]) == ["helper.weight=CPU", "new_kind.weight=CPU"]
+    assert cpu_placements([path]) == [
+        "^blk[.][0-9]+[.]new_kind[.]weight$=CPU",
+        "^helper[.]weight$=CPU",
+    ]
 
 
 def test_a_layer_stored_smaller_stays_on_the_gpu(tmp_path):
@@ -88,7 +91,7 @@ def test_a_layer_stored_smaller_stays_on_the_gpu(tmp_path):
             ]
         )
     )
-    assert cpu_placements([path]) == ["^blk.0.attn_q.weight=CPU"]
+    assert cpu_placements([path]) == ["^blk[.]0[.]attn_q[.]weight$=CPU"]
 
 
 def test_an_output_matrix_does_not_take_every_layers_output_along(tmp_path):
@@ -144,10 +147,10 @@ def test_the_downloaded_file_is_found_and_not_the_image_reader(hub):
 def test_gaias_saved_flags_are_still_gaias(args, tables):
     # Read as the user's, they would stop every later GAIA flag update.
     before = with_gpu_token_embd(args) if tables else args
-    sent = with_cpu_matrices(before, ["a.weight=CPU", "b_2.weight=CPU"])
+    sent = with_cpu_matrices(before, ["^a[.]weight$=CPU", "^b_2[.]weight$=CPU"])
     assert sent.count("--override-tensor") == 1
     assert without_cpu_matrices(sent) == before
-    assert without_gpu_token_embd(sent) == args
+    assert without_gpu_token_embd(without_cpu_matrices(sent)) == args
     assert users_llamacpp_args({"recipe_options": {"llamacpp_args": sent}}) is None
 
 
@@ -208,7 +211,9 @@ def _sent(
 
 
 def test_a_windows_vulkan_load_on_amd_keeps_them_on_the_cpu(hub):
-    assert _load(hub).endswith("token_embd=Vulkan0,helper.weight=CPU")
+    assert _load(hub).endswith(
+        "token_embd=Vulkan0,^blk[.][0-9]+[.]helper[.]weight$=CPU"
+    )
 
 
 @pytest.mark.parametrize(
@@ -237,7 +242,7 @@ def test_a_model_without_such_matrices_starts_with_the_same_command(hub):
 def test_a_server_the_user_runs_gets_them_too_and_nothing_else(hub):
     # GAIA sends its chat flags there, and "CPU" is a place every llama.cpp has.
     assert _load(hub, own=False) == (
-        f"{CHAT_LLAMACPP_ARGS} --override-tensor helper.weight=CPU"
+        f"{CHAT_LLAMACPP_ARGS} --override-tensor ^blk[.][0-9]+[.]helper[.]weight$=CPU"
     )
 
 
@@ -249,14 +254,14 @@ def test_a_server_gaia_does_not_run_never_saves_them(hub, monkeypatch, named):
     if named:
         monkeypatch.setenv("LEMONADE_BASE_URL", "http://localhost:13305/api/v1")
     sent = _sent(hub, own=named)
-    assert "helper.weight=CPU" in sent["llamacpp_args"]
+    assert "^blk[.][0-9]+[.]helper[.]weight$=CPU" in sent["llamacpp_args"]
     assert "save_options" not in sent
 
 
 def test_a_model_downloaded_by_the_load_gets_them_too(hub):
     model = hub / "models--Org--Repo-GGUF" / "snapshots" / "abc" / "Repo-Q4_K_M.gguf"
     model.unlink()
-    assert "helper.weight=CPU" in _load(hub, download=model)
+    assert "^blk[.][0-9]+[.]helper[.]weight$=CPU" in _load(hub, download=model)
 
 
 def test_the_users_own_flags_are_left_alone(hub):
@@ -267,3 +272,62 @@ def test_a_file_gaia_cannot_read_loads_as_usual_and_is_logged(hub, caplog):
     with patch.object(cpu_matrices, "tensor_sizes", side_effect=ValueError("broken")):
         assert _load(hub).endswith("token_embd=Vulkan0")
     assert "broken" in caplog.text
+
+
+def test_only_the_named_matrices_match_the_placement(tmp_path):
+    path = tmp_path / "mixed.gguf"
+    path.write_bytes(
+        _gguf(
+            HALF
+            + [
+                ("blk.12.helper.weight", (1024, 64), F16),
+                ("blk.12.helper_weight.weight", (8192, 4096), Q4),
+                ("blk.0.helper.weight_scale", (8192, 4096), Q4),
+                ("other.helper.weight", (8192, 4096), Q4),
+            ]
+        )
+    )
+    [placement] = cpu_placements([path])
+    pattern = placement.removesuffix("=CPU")
+    assert {n for n in tensor_sizes(path) if re.search(pattern, n)} == {
+        "blk.0.helper.weight",
+        "blk.12.helper.weight",
+    }
+
+
+@pytest.mark.parametrize(
+    "flags", ["--parallel 1", CHAT_LLAMACPP_ARGS, "--ubatch-size 128"]
+)
+def test_a_saved_cpu_override_is_not_gaias_placement(flags):
+    saved = f"{flags} --override-tensor output.weight=CPU"
+    assert users_llamacpp_args({"recipe_options": {"llamacpp_args": saved}}) == saved
+    assert without_gpu_token_embd(saved) == saved
+
+
+def test_retry_after_repair_removes_a_stale_placement(hub):
+    client = LemonadeClient(verbose=False, base_url="http://localhost:13305/api/v1")
+    flags = with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+    body = {"llamacpp_args": flags, "model_name": MODEL}
+    files = model_files("Org/Repo-GGUF:Q4_K_M", str(hub))
+    with patch.object(
+        client, "_matrices_kept_on_cpu", side_effect=[cpu_placements(files), []]
+    ):
+        client._keep_matrices_on_cpu(body, MODEL, "vulkan")
+        assert "=CPU" in body["llamacpp_args"]
+        client._keep_matrices_on_cpu(body, MODEL, "vulkan")
+    assert body["llamacpp_args"] == flags
+
+
+@pytest.mark.parametrize(
+    "custom",
+    [
+        "^blk[.][0-7][.]ffn_gate[.]weight$=CPU",
+        "^a[.]weight$=CPU,token_embd=Vulkan0",
+        "^b[.]weight$=CPU,^a[.]weight$=CPU",
+        "^a.b[.]weight$=CPU",
+    ],
+)
+def test_custom_pattern_on_standard_chat_flags_is_preserved(custom):
+    saved = f"{CHAT_LLAMACPP_ARGS} --override-tensor {custom}"
+    assert without_cpu_matrices(saved) == saved
+    assert users_llamacpp_args({"recipe_options": {"llamacpp_args": saved}}) == saved

@@ -32,10 +32,8 @@ _VALUE_BYTES = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12
 #: Counts and lengths past these mean the file isn't what it says.
 _MAX_ITEMS, _MAX_TEXT = 1 << 20, 1 << 26
 
-_GAIA_CPU_PLACEMENT = r"\^?[A-Za-z0-9_.]+\.weight=CPU"
-_PLACEMENT = re.compile(
-    rf"(--override-tensor (?:token_embd=Vulkan0,)?){_GAIA_CPU_PLACEMENT}"
-    rf"(?:,{_GAIA_CPU_PLACEMENT})*(?=\s|$)"
+_GAIA_CPU_PLACEMENT = re.compile(
+    r"\^(?:blk\[\.\]\[0-9\]\+\[\.\])?[A-Za-z0-9_]+(?:\[\.\][A-Za-z0-9_]+)*\[\.\]weight\$=CPU"
 )
 
 
@@ -141,14 +139,26 @@ def cpu_placements(files: Iterable[Path]) -> List[str]:
             total >> 20,
         )
         return []
+    # llama.cpp treats every override as a regular expression. Group layers
+    # only if the same tensor in every other layer also belongs on the CPU.
+    layer = re.compile(r"^blk\.[0-9]+\.")
+    on_gpu = {
+        layer.sub("", name)
+        for name, size in sizes.items()
+        if not size and layer.match(name)
+    }
     names = set()
     for name, size in sizes.items():
-        if size and name.endswith(".weight"):
-            # Every layer has its own copy; llama.cpp matches any part of a name, so a
-            # name of its own is tied to its start ("output" is in "attn_output" too).
-            kind = re.sub(r"^blk\.\d+\.", "", name)
-            alike = all(size for other, size in sizes.items() if kind in other)
-            names.add(kind if alike else f"^{name}")
+        if not size or not name.endswith(".weight"):
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9_.]+", name):
+            raise ValueError("unexpected characters in a matrix name")
+        kind = layer.sub("", name)
+        if kind != name and kind not in on_gpu:
+            pattern = "blk[.][0-9]+[.]" + kind.replace(".", "[.]")
+        else:
+            pattern = name.replace(".", "[.]")
+        names.add(f"^{pattern}$")
     return sorted(f"{name}=CPU" for name in names)
 
 
@@ -168,8 +178,21 @@ def with_cpu_matrices(args: str, placements: List[str]) -> str:
 def without_cpu_matrices(args: str) -> str:
     """*args* without what :func:`with_cpu_matrices` added."""
 
-    def kept(match: re.Match) -> str:
-        placed = match[1].rstrip(",")
-        return "" if placed.strip() == "--override-tensor" else placed
-
-    return " ".join(_PLACEMENT.sub(kept, args).split())
+    flags = args.split()
+    if len(flags) < 2 or flags[-2] != "--override-tensor":
+        return " ".join(flags)
+    entries = flags[-1].split(",")
+    tables = entries[0] == "token_embd=Vulkan0"
+    placed = entries[1:] if tables else entries
+    # Only undo a list we could have generated, in the same order.
+    if (
+        not placed
+        or placed != sorted(set(placed))
+        or not all(_GAIA_CPU_PLACEMENT.fullmatch(p) for p in placed)
+    ):
+        return " ".join(flags)
+    if tables:
+        flags[-1] = entries[0]
+    else:
+        del flags[-2:]
+    return " ".join(flags)

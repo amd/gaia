@@ -67,19 +67,28 @@ TEST_F(CpuMatrices, EveryHalfPrecisionMatrixIsNamedOncePerKind) {
                                             {"blk.0.norm.weight", {2048}, kF16},
                                             {"scale.weight", {2048, 1}, kBf16},
                                             {"out.weight", {2048, 64}, kF32}}));
-    EXPECT_EQ(cpuPlacements({file}), (std::vector<std::string>{"helper.weight=CPU", "new_kind.weight=CPU"}));
+    EXPECT_EQ(cpuPlacements({file}), (std::vector<std::string>{"^blk[.][0-9]+[.]new_kind[.]weight$=CPU", "^helper[.]weight$=CPU"}));
 }
 
 TEST_F(CpuMatrices, ALayerStoredSmallerStaysOnTheGpu) {
     const auto file = write("m.gguf", gguf({{"blk.0.attn_q.weight", {2048, 64}, kF16}, {"blk.1.attn_q.weight", {2048, 64}, kQ4}}));
-    EXPECT_EQ(cpuPlacements({file}), std::vector<std::string>{"^blk.0.attn_q.weight=CPU"});
+    EXPECT_EQ(cpuPlacements({file}), std::vector<std::string>{"^blk[.]0[.]attn_q[.]weight$=CPU"});
 }
 
 TEST_F(CpuMatrices, AnOutputMatrixDoesNotTakeEveryLayersOutputAlong) {
     const auto file = write("m.gguf", gguf({{"output.weight", {4096, 2048}, kF16}, {"blk.0.attn_output.weight", {2048, 2048}, kQ4}}));
     const auto placed = cpuPlacements({file});
-    EXPECT_EQ(placed, std::vector<std::string>{"^output.weight=CPU"});
+    EXPECT_EQ(placed, std::vector<std::string>{"^output[.]weight$=CPU"});
     EXPECT_EQ(withoutCpuMatrices(withCpuMatrices("--parallel 3", placed)), "--parallel 3");
+}
+
+TEST_F(CpuMatrices, PlacementNamesAreLiteralAndEndAtTheTensorBoundary) {
+    const auto file = write("m.gguf", gguf({{"blk.0.helper.weight", {2048, 64}, kF16},
+                                            {"blk.12.helper.weight", {1024, 64}, kF16},
+                                            {"blk.12.helper_weight.weight", {8192, 4096}, kQ4},
+                                            {"blk.0.helper.weight_scale", {8192, 4096}, kQ4},
+                                            {"other.helper.weight", {8192, 4096}, kQ4}}));
+    EXPECT_EQ(cpuPlacements({file}), std::vector<std::string>{"^blk[.][0-9]+[.]helper[.]weight$=CPU"});
 }
 
 TEST_F(CpuMatrices, AModelThatIsAllHalfPrecisionStaysOnTheGpu) {
@@ -107,11 +116,21 @@ TEST_F(CpuMatrices, FindsTheDownloadedFileAndNotTheImageReader) {
 }
 
 TEST(CpuMatricesArgs, JoinTheTensorOverrideAlreadyThereAndComeOffAgain) {
-    const std::vector<std::string> placements = {"a.weight=CPU", "b.weight=CPU"};
+    const std::vector<std::string> placements = {"^a[.]weight$=CPU", "^b[.]weight$=CPU"};
     const std::string tables = "--parallel 3 --override-tensor token_embd=Vulkan0";
-    EXPECT_EQ(withCpuMatrices(tables, placements), tables + ",a.weight=CPU,b.weight=CPU");
+    EXPECT_EQ(withCpuMatrices(tables, placements), tables + ",^a[.]weight$=CPU,^b[.]weight$=CPU");
     EXPECT_EQ(withoutCpuMatrices(withCpuMatrices(tables, placements)), tables);
-    EXPECT_EQ(withCpuMatrices("--parallel 3", placements), "--parallel 3 --override-tensor a.weight=CPU,b.weight=CPU");
+    EXPECT_EQ(withCpuMatrices("--parallel 3", placements), "--parallel 3 --override-tensor ^a[.]weight$=CPU,^b[.]weight$=CPU");
     EXPECT_EQ(withoutCpuMatrices(withCpuMatrices("--parallel 3", placements)), "--parallel 3");
     EXPECT_EQ(withCpuMatrices(tables, {}), tables);
+    const std::string custom = "--parallel 1 --override-tensor output.weight=CPU";
+    EXPECT_EQ(withoutCpuMatrices(custom), custom);
+}
+
+TEST(CpuMatricesArgs, CustomRangesAndOrderingAreLeftAlone) {
+    for (const auto* entry : {"^blk[.][0-7][.]ffn_gate[.]weight$=CPU", "^a[.]weight$=CPU,token_embd=Vulkan0",
+                              "^b[.]weight$=CPU,^a[.]weight$=CPU", "^a.b[.]weight$=CPU"}) {
+        const auto saved = std::string("--parallel 1 --override-tensor ") + entry;
+        EXPECT_EQ(withoutCpuMatrices(saved), saved);
+    }
 }

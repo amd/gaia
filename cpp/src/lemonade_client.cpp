@@ -206,7 +206,14 @@ std::string usersLlamacppArgs(const json* catalogEntry) {
         "--parallel 2 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5",
         "--parallel 1",
     };
-    if (kGaiaSavedChatArgs.count(withoutCpuMatrices(cleaned)) > 0) return {};
+    if (kGaiaSavedChatArgs.count(cleaned)) return {};
+    // GAIA never added CPU placements to its historical presets.
+    const auto base = withoutCpuMatrices(cleaned);
+    if (base != cleaned && (base == LEMONADE_CHAT_LLAMACPP_ARGS || base == LEMONADE_COMPACT_LLAMACPP_ARGS ||
+                            base == withGpuTokenEmbd(LEMONADE_CHAT_LLAMACPP_ARGS) ||
+                            base == withGpuTokenEmbd(LEMONADE_COMPACT_LLAMACPP_ARGS))) {
+        return {};
+    }
     return detail::trim(raw->get<std::string>());
 }
 

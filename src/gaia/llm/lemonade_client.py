@@ -1207,7 +1207,7 @@ def with_gpu_token_embd(args: str) -> str:
 
 def without_gpu_token_embd(args: str) -> str:
     """*args* without GAIA's Vulkan placements, for a load on another backend."""
-    args = without_cpu_matrices(args)
+    # Embedders also use this helper. Preserve their explicit CPU overrides.
     return " ".join(args.replace(GPU_TOKEN_EMBD_ARGS, " ").split())
 
 
@@ -1262,7 +1262,16 @@ def users_llamacpp_args(catalog_entry: Optional[Dict[str, Any]]) -> Optional[str
     args = options.get("llamacpp_args")
     if not isinstance(args, str) or not args.strip():
         return None
-    if without_cpu_matrices(args) in _GAIA_SAVED_CHAT_ARGS:
+    cleaned = " ".join(args.split())
+    if cleaned in _GAIA_SAVED_CHAT_ARGS:
+        return None
+    # Historical presets never included automatic placement. A user's
+    # --parallel 1 plus a tensor override is still a custom configuration.
+    base = without_cpu_matrices(cleaned)
+    if base != cleaned and without_gpu_token_embd(base) in (
+        CHAT_LLAMACPP_ARGS,
+        COMPACT_LLAMACPP_ARGS,
+    ):
         return None
     return args.strip()
 
@@ -1320,7 +1329,7 @@ def _recent_crash(key: tuple) -> Optional[Tuple[float, str]]:
 
 def _load_args_hint(sent_args: Optional[str], users_args: Optional[str]) -> str:
     """Which llama.cpp args the failed load used, and how the user changes them."""
-    if sent_args and without_gpu_token_embd(sent_args) in (
+    if sent_args and without_gpu_token_embd(without_cpu_matrices(sent_args)) in (
         CHAT_LLAMACPP_ARGS,
         COMPACT_LLAMACPP_ARGS,
     ):
@@ -8152,11 +8161,10 @@ class LemonadeClient:
     ) -> None:
         """Add the CPU placement to a ``/load`` body, once however often it is asked."""
         on_cpu = self._matrices_kept_on_cpu(model_name, backend)
-        if not on_cpu:
-            return
+        # A repair can replace a file with one needing no placements at all.
         args = without_cpu_matrices(request_data["llamacpp_args"])
         request_data["llamacpp_args"] = with_cpu_matrices(args, on_cpu)
-        if configured_lemonade_url():
+        if on_cpu and configured_lemonade_url():
             # A server GAIA doesn't run gets them for this load only.
             request_data.pop("save_options", None)
 
