@@ -92,6 +92,10 @@ protected:
         return registry.executeTool("file_write", {{"path", path.u8string()}, {"content", content}});
     }
 
+    static void read(const fs::path& path) {
+        ASSERT_FALSE(FileIOTools::fileRead().callback({{"path", path.u8string()}}).contains("error"));
+    }
+
     json shell(const std::string& command) {
         const auto session = BashTools::newSession(work_.u8string());
         const FileChangeScope scope(turn_);
@@ -401,6 +405,73 @@ TEST_F(FileChangesTest, AFolderMoveCannotTakeAUsersNewerEditWithIt) {
     EXPECT_EQ(bytesOf(work_ / "other" / "a.txt"), "unrelated");
     EXPECT_EQ(shell("echo ok > tree/sub/b.txt").value("exit_code", -1), 0);
     EXPECT_EQ(bytesOf(file), "user");
+}
+
+TEST_F(FileChangesTest, AScriptMayRewriteAFileGaiaWrote) {
+    NEEDS_SHELL();
+    const auto made = work_ / "made.txt";
+    const auto edited = work_ / "edited.txt";
+    put(edited, "original");
+    put(work_ / "fix.sh", "for f in *.txt; do printf formatted > $f; done\n");
+    ASSERT_TRUE(write(edited, "agent").value("success", false));
+    ASSERT_TRUE(write(made, "agent").value("success", false));
+    ASSERT_EQ(shell("sh ./fix.sh").value("exit_code", -1), 0);
+    ASSERT_EQ(bytesOf(edited), "formatted");
+    read(edited);
+    const auto again = write(edited, "agent again");
+    ASSERT_TRUE(again.value("success", false)) << again.dump();
+    const json m = finished();
+    EXPECT_EQ(before(entry(m, edited)), "original") << "undo still goes back past the script";
+    EXPECT_FALSE(entry(m, made)["existed"].get<bool>());
+    EXPECT_EQ(entry(m, made)["after_sha256"], FileStateTracker::hashContent("formatted"));
+}
+
+TEST_F(FileChangesTest, AUsersEditIsAcceptedOnceReadAndUndoReturnsToIt) {
+    const auto file = work_ / "a.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "agent").value("success", false));
+    put(file, "user");
+    EXPECT_FALSE(write(file, "unread").value("success", false));
+    EXPECT_EQ(bytesOf(file), "user");
+    read(file);
+    put(file, "user, later");
+    const auto stale = write(file, "agent again");
+    EXPECT_FALSE(stale.value("success", false)) << "only the version read may be replaced";
+    EXPECT_NE(stale.value("error", "").find("changed"), std::string::npos) << stale.dump();
+    EXPECT_THROW(turn_->capture(file.u8string(), "file_write"), FileChangeError);
+    EXPECT_EQ(bytesOf(file), "user, later");
+    read(file);
+    const auto again = write(file, "agent again");
+    ASSERT_TRUE(again.value("success", false)) << again.dump();
+    const json m = finished();
+    ASSERT_EQ(m["files"].size(), 1u);
+    EXPECT_EQ(before(m["files"][0]), "user, later");
+    EXPECT_EQ(m["files"][0]["after_sha256"], FileStateTracker::hashContent("agent again"));
+}
+
+TEST_F(FileChangesTest, AScriptDoesNotClaimAFileTheUserChanged) {
+    NEEDS_SHELL();
+    const auto file = work_ / "a.txt";
+    put(work_ / "fix.sh", "for f in *.txt; do printf formatted > $f; done\n");
+    ASSERT_TRUE(write(file, "agent").value("success", false));
+    put(file, "user");
+    ASSERT_EQ(shell("sh ./fix.sh").value("exit_code", -1), 0);
+    ASSERT_EQ(bytesOf(file), "formatted");
+    const json m = finished();
+    EXPECT_EQ(entry(m, file)["after_sha256"], FileStateTracker::hashContent("agent"));
+    EXPECT_FALSE(m["untracked"].empty());
+}
+
+TEST_F(FileChangesTest, AFileTheUserDeletedCanBeWrittenAgain) {
+    const auto file = work_ / "a.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "agent").value("success", false));
+    fs::remove(file);
+    const auto again = write(file, "agent again");
+    ASSERT_TRUE(again.value("success", false)) << again.dump();
+    const json m = finished();
+    ASSERT_EQ(m["files"].size(), 1u);
+    EXPECT_FALSE(m["files"][0]["existed"].get<bool>()) << "undo returns to the user's deletion";
 }
 
 TEST_F(FileChangesTest, RefusingALaterTargetKeepsTheFirstDirectWriteProtected) {

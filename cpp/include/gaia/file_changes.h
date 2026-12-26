@@ -61,6 +61,10 @@ public:
     /// version has changed. Returns true if the file itself is already saved.
     bool checkShellTarget(const std::string& path, bool directory, std::set<std::string>& priorWrites);
 
+    /// Before a command whose writes can't all be named: every file still as
+    /// GAIA left it counts as that command's to change.
+    void expectChanges(std::set<std::string>& priorWrites);
+
     /// Batch snapshots for one command. Failure blocks an explicit target.
     /// A best-effort folder watch instead reports incomplete coverage (false).
     bool captureShellFiles(const std::vector<std::string>& paths, const std::string& tool,
@@ -91,6 +95,8 @@ private:
     void saveNote();
     void saveResult(json& entry, const std::string& name);
     void dropUnchangedWatched();
+    void requireCurrent(json& entry);
+    void rebase(json& entry);
     std::string remedy() const;
 
     std::string dir_;

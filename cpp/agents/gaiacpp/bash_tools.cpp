@@ -189,6 +189,7 @@ public:
         FileChangeScope::current()->captureShellFiles(files_, "bash_execute", priorWrites_, true);
         for (const auto& folder : folders_) watch(folder);
         if (complete_) return;
+        FileChangeScope::current()->expectChanges(priorWrites_);
         noteUntrackedWork("shell", command);
         // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
         const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;

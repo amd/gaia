@@ -261,7 +261,8 @@ decimal digits, a hyphen and eight lowercase hex digits. Session names for
 undo allow letters, digits, underscores, dots and hyphens and cannot end in
 a dot. One native recorder per turn keeps the first copy of each file.
 For `file_write`, `file_edit` and `download_file` the final hash describes
-the bytes GAIA wrote. A failed snapshot prevents the write. The recorder
+the bytes GAIA wrote. If something else changes that file during the turn, GAIA must
+read it again before changing it, and undo then returns to that newer version. A failed snapshot prevents the write. The recorder
 also captures eligible shell operations and checks their results at turn end.
 Actions with possible unrecorded effects appear in `untracked`. The sidecar
 finishes the manifest before the terminal event. The UI checks the recorded

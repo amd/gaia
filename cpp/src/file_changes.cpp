@@ -13,7 +13,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <utility>
 
+#include "gaia/file_tools.h"
 #include "gaia/security.h"
 #include "gaia/types.h"
 #include "gaia/utf8.h"
@@ -254,13 +256,6 @@ bool matchesWrittenBytes(const json& entry) {
            !ec && copyHashed(path, nullptr, nullptr) == entry.at("after_sha256").get<std::string>();
 }
 
-void checkWrittenBytes(const json& entry) {
-    if (entry["after_exists"].is_boolean() && !matchesWrittenBytes(entry)) {
-        throw FileChangeError(entry["path"].get<std::string>() +
-                              " changed after GAIA wrote it. Review the newer version before continuing.");
-    }
-}
-
 // Only this user may look inside; on Windows the profile folder's own access rules say so.
 void makePrivateFolder(const fs::path& dir, bool exclusive = false) {
     std::error_code ec;
@@ -459,14 +454,55 @@ void TurnRecorder::saveNote() {
     }
 }
 
+void TurnRecorder::requireCurrent(json& entry) {
+    if (!entry["after_exists"].is_boolean() || matchesWrittenBytes(entry)) return;
+    const std::string path = entry["path"].get<std::string>();
+    const FileStateTracker& seen = FileStateTracker::instance();
+    std::error_code ec;
+    // file_write drops a deleted file's record once it has decided to make it again.
+    const bool gone = fs::symlink_status(fs::u8path(path), ec).type() == fs::file_type::not_found;
+    if (seen.hasRecord(path) ? !seen.checkFile(path).diverged : gone) return rebase(entry);
+    throw FileChangeError(path + " changed after GAIA wrote it. Read it again with file_read before changing it.");
+}
+
+// Undo returns to this newer version: it may hold the user's own edit.
+void TurnRecorder::rebase(json& entry) {
+    const fs::path target = fs::u8path(entry["path"].get<std::string>());
+    const fs::path blobs = fs::u8path(dir_) / "blobs";
+    const std::string name = blobName(++revision_, "newer");
+    const fs::path copy = blobs / name;
+    json newer = entry;
+    std::uintmax_t size = 0;
+    std::error_code ec;
+    for (const char* key : {"before_blob", "before_sha256", "before_size", "mode", "after_exists", "after_blob",
+                            "after_sha256", "after_size"}) {
+        newer[key] = nullptr;
+    }
+    newer["existed"] = fs::exists(target);
+    newer["created_dirs"] = json::array();
+    if (newer["existed"] == true) {
+        makePrivateFolder(blobs);
+        newer["before_sha256"] = copyHashed(target, &copy, &size);
+        newer["before_blob"] = name;
+        newer["before_size"] = size;
+        newer["mode"] = static_cast<int>(fs::status(target, ec).permissions() & fs::perms::mask);
+    } else {
+        newer["created_dirs"] = missingParents(target.u8string());
+    }
+    const json older = std::exchange(entry, std::move(newer));
+    saveOrThrow(target.u8string());
+    for (const char* key : {"before_blob", "after_blob"}) {
+        if (older[key].is_string()) fs::remove(blobs / older[key].get<std::string>(), ec);
+    }
+}
+
 bool TurnRecorder::captureLocked(const std::string& path, const std::string& tool, bool watched) {
     const fs::path target = realPath(fs::u8path(path));
     const std::string name = target.u8string();
     const std::string key = keyOf(target);
     if (closed_) throw FileChangeError("Undo recording has ended.");
     if (auto known = known_.find(key); known != known_.end()) {
-        const auto& entry = manifest_["files"][known->second];
-        if (!watched) checkWrittenBytes(entry);
+        if (!watched) requireCurrent(manifest_["files"][known->second]);
         return false;
     }
     if (cleanUtf8(name) != name) throw FileChangeError("The name of " + cleanUtf8(name) + " can't be recorded for undo.");
@@ -600,8 +636,7 @@ bool TurnRecorder::checkShellTarget(const std::string& path, bool directory, std
     if (closed_) throw FileChangeError("Undo recording has ended.");
     const auto target = realPath(fs::u8path(path));
     const auto check = [&](const auto& known) {
-        const auto& entry = manifest_["files"][known.second];
-        checkWrittenBytes(entry);
+        requireCurrent(manifest_["files"][known.second]);
         priorWrites.insert(known.first);
     };
     const auto exact = known_.find(keyOf(target));
@@ -614,6 +649,14 @@ bool TurnRecorder::checkShellTarget(const std::string& path, bool directory, std
             check(*it);
     }
     return exact != known_.end();
+}
+
+void TurnRecorder::expectChanges(std::set<std::string>& priorWrites) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& [key, index] : known_) {
+        const auto& entry = manifest_["files"][index];
+        if (entry["after_exists"].is_boolean() && matchesWrittenBytes(entry)) priorWrites.insert(key);
+    }
 }
 
 bool TurnRecorder::captureShellFiles(const std::vector<std::string>& paths, const std::string& tool,
