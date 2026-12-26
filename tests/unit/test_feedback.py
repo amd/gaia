@@ -9,6 +9,7 @@ tests read it so GAIA never sends a field or size the Worker refuses.
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -238,7 +239,7 @@ class TestSystemDetails:
         home = str(Path.home())
         config.write_text(
             '{"default_model": "Gemma-4-E4B-it-GGUF", "fireworks_api_key": "fw_secretvalue123456",'
-            f' "documents_dir": {__import__("json").dumps(home + "/Documents")}}}',
+            f' "documents_dir": {json.dumps(home + "/Documents")}}}',
             encoding="utf-8",
         )
         text = feedback.system_details(
@@ -283,7 +284,38 @@ class TestSystemDetails:
             assert leaked not in text
         assert '"lemonade_base_url": "(set)"' in text
         assert '"checkpoint": "(set)"' in text
-        assert '"default_model": "Gemma"' in text and '"flag": true' in text
+        assert '"flag": true' in text
+
+    def test_added_models_and_server_addresses_never_show_by_name(self, config):
+        config.write_text(
+            json.dumps(
+                {
+                    "default_model": "user.acme-merger-GGUF",
+                    "last_model": "acme-merger-7b-FLM",
+                    "vision_model": "Gemma-4-E4B-it-GGUF",
+                    "skipped_models": ["user.acme-merger-GGUF"],
+                    "context_sizes": {
+                        "user.acme-merger-GGUF": 8192,
+                        "user.acme-other-GGUF": 4096,
+                        "Gemma-4-E4B-it-GGUF": 65536,
+                    },
+                    "run_profiles": {"local": {"chat": "user.acme-merger-GGUF"}},
+                    "custom_models": [
+                        {"id": "user.acme-merger-GGUF", "display_name": "Acme merger"}
+                    ],
+                    "users_server_providers": {
+                        "http://acme-server.lan:13305": ["fireworks"]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        text = feedback.system_details()
+        assert "acme" not in text.lower()
+        assert '"default_model": "custom model"' in text
+        assert '"vision_model": "Gemma-4-E4B-it-GGUF"' in text
+        assert '"Gemma-4-E4B-it-GGUF": 65536' in text
+        assert '"custom model": 8192' in text and '"custom model 2": 4096' in text
 
     def test_says_when_devices_were_not_read_and_when_there_is_no_config(self, config):
         text = feedback.system_details()

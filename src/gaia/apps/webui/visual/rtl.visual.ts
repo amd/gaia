@@ -13143,7 +13143,7 @@ for (const locale of ['ar', 'en']) {
             await expect(text).toBeFocused();
             await shot(page, `feedback-${locale}-${theme}-empty`);
             expect(await audit(page)).toEqual([]);
-            await text.fill('توقفت الإجابة في منتصفها بعد أن أرفقت report.pdf');
+            await text.fill(locale === 'ar' ? 'توقفت الإجابة في منتصفها بعد أن أرفقت report.pdf' : 'The answer stopped halfway after I attached report.pdf');
             await dialog.getByRole('button', { name: L.chat }).click();
             await dialog.getByRole('button', { name: L.specs }).click();
             await expect(dialog.locator('.feedback-part')).toHaveCount(2);

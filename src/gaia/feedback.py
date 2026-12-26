@@ -53,9 +53,13 @@ _EMAIL_MASK = "[email]"
 _CONTROLS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
 # Settings whose value can name a computer, an account or a place on disk.
 _PLACE_KEY = re.compile(
-    r"url|host|path|dir|folder|file|checkpoint|mmproj|source|email|account|user",
+    r"url|host|path|dir|folder|file|checkpoint|mmproj|source|email|account|user|display_name",
     re.IGNORECASE,
 )
+# Settings whose value is a model id ("chat" is the model of a run mode).
+_MODEL_KEY = re.compile(r"model|^(id|chat)$", re.IGNORECASE)
+# A setting's own name; any other key is data the user put there.
+_SETTING_NAME = re.compile(r"[a-z][a-z0-9_]*")
 _SET = "(set)"
 _TRIMMED_LOGS = "[earlier log lines left out to fit]\n\n"
 
@@ -111,14 +115,32 @@ def _clean(text: str) -> str:
     return _CONTROLS.sub("", text).strip()
 
 
+def _safe_key(key: str) -> str:
+    """A settings key; one that is data (a model id, a server address) is masked like a value."""
+    if _SETTING_NAME.fullmatch(key):
+        return key
+    return _SET if "://" in key else _model_name(key)
+
+
 def _without_places(value: Any, key: str = "") -> Any:
-    """*value* (parsed config.json) with addresses, accounts and paths shown only as set."""
+    """*value* (parsed config.json) with addresses, accounts, paths and added models' names masked."""
     if isinstance(value, dict):
-        return {k: _without_places(v, str(k)) for k, v in value.items()}
+        safe: Dict[str, Any] = {}
+        for k, v in value.items():
+            name = base = _safe_key(str(k))
+            n = 1
+            while name in safe:
+                n += 1
+                name = f"{base} {n}"
+            safe[name] = _without_places(v, str(k))
+        return safe
     if isinstance(value, list):
         return [_without_places(v, key) for v in value]
-    if isinstance(value, str) and value and _PLACE_KEY.search(key):
-        return _SET
+    if isinstance(value, str) and value:
+        if _PLACE_KEY.search(key):
+            return _SET
+        if _MODEL_KEY.search(key):
+            return _model_name(value)
     return value
 
 
@@ -142,10 +164,18 @@ def _harness() -> str:
 
 def _model_name(model: str) -> str:
     """*model* when GAIA or a cloud provider lists it; one the user added can carry a file or project name."""
-    from gaia.llm.lemonade_client import MODELS, is_cloud_model
+    from gaia.llm.hybrid import HYBRID_MODEL_ID
+    from gaia.llm.lemonade_client import (
+        MODELS,
+        LemonadeClient,
+        cloud_model_provider,
+        is_cloud_model,
+    )
 
     known = {m.model_id for m in MODELS.values()}
-    return model if model in known or is_cloud_model(model) else "custom model"
+    known.update(LemonadeClient.SD_MODELS, (HYBRID_MODEL_ID,))
+    listed = model in known or is_cloud_model(model) or cloud_model_provider(model)
+    return model if listed else "custom model"
 
 
 def system_meta(surface: str, model: Optional[str] = None) -> Dict[str, Optional[str]]:
@@ -471,7 +501,7 @@ def _require_online() -> None:
         setting = "Offline" if blocked == "offline" else "Local only"
         raise FeedbackError(
             f"{setting} is on, so GAIA sends nothing off this PC, feedback included. "
-            "Turn it off in Settings › Privacy (or run `gaia config set network_policy "
+            "Turn it off in Settings › Safety and privacy (or run `gaia config set network_policy "
             f"cloud_allowed`), or report it at {ISSUES_URL}.",
             status=409,
         )
