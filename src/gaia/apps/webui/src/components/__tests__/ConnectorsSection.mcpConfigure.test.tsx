@@ -360,9 +360,58 @@ describe('MCP connector configure panel', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Check' }));
 
         expect(await screen.findByText(/GAIA skipped the check for Slack/)).toBeInTheDocument();
+        expect(screen.getByText(/enter your credentials again and choose Save/)).toBeVisible();
         expect(screen.getByText('The saved command differs from the catalog.')).toBeInTheDocument();
         expect(screen.queryByText(/Check the token/)).not.toBeInTheDocument();
         expect(screen.queryByText('Not working')).not.toBeInTheDocument();
+    });
+
+    it.each(['Git', 'Memory'])('shows how to restore %s without a terminal', async (name) => {
+        mocked.testConnector.mockResolvedValue({
+            ok: false,
+            reason: 'settings_changed',
+            detail: 'The saved command differs from the catalog.',
+        });
+        await openTile(mcpRow({ id: 'mcp-' + name.toLowerCase(), display_name: name, configured: true }));
+        fireEvent.click(screen.getByRole('button', { name: 'Check' }));
+
+        expect(await screen.findByText(/Disconnect, then Connect/)).toBeVisible();
+        expect(screen.getByText(/back on for chat/)).toBeVisible();
+        expect(mocked.configureConnector).not.toHaveBeenCalled();
+        expect(mocked.disconnectConnector).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['en', /Check/, /Do not disconnect/, /same key/],
+        ['ar', /فحص/, /لا تقطع الاتصال/, /المفتاح نفسه/],
+        ['de', /Prüfen/, /Trenne die Verbindung nicht/, /denselben Schlüssel/],
+        ['es-419', /Revisar/, /No desconectes/, /misma clave/],
+        ['pt-BR', /Verificar/, /Não desconecte/, /mesma chave/],
+    ] as const)('warns in %s before a generated key could be lost', async (locale, check, warning, reuse) => {
+        act(() => useChatStore.getState().setLocale(locale));
+        try {
+            mocked.testConnector.mockResolvedValue({
+                ok: false,
+                reason: 'settings_changed',
+                detail: 'The saved argument list differs from the catalog.',
+            });
+            await openTile(mcpRow({
+                id: 'mcp-cloudish',
+                display_name: 'Cloudish',
+                configured: true,
+                can_generate: true,
+                mcp_env_keys: ['CLOUDISH_API_KEY'],
+            }));
+            fireEvent.click(screen.getByRole('button', { name: check }));
+
+            expect(await screen.findByText(warning)).toBeVisible();
+            expect(screen.getByText(reuse)).toBeVisible();
+            expect(mocked.generateConnectorCredential).not.toHaveBeenCalled();
+            expect(mocked.configureConnector).not.toHaveBeenCalled();
+            expect(mocked.disconnectConnector).not.toHaveBeenCalled();
+        } finally {
+            act(() => useChatStore.getState().setLocale('en'));
+        }
     });
 
     it('does not blame the token when the server was only slow to start', async () => {

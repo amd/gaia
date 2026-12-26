@@ -153,7 +153,7 @@ async def test_check_refuses_a_different_saved_launch(
     assert result["ok"] is False
     assert result["reason"] == "settings_changed"
     assert field in result["detail"] and "mcp_servers.json" in result["detail"]
-    assert "gaia connectors configure mcp-memory" in result["detail"]
+    assert "gaia connectors configure" not in result["detail"]
     assert "private-" not in str(result) + caplog.text
     assert path.read_bytes() == before
 
@@ -175,7 +175,8 @@ async def test_check_reports_a_renamed_environment_before_starting(
     result = await McpServerHandler().test(_GITHUB)
 
     assert result["ok"] is False
-    assert "Settings" in result["detail"]
+    assert result["reason"] == "settings_changed"
+    assert "environment" in result["detail"]
     assert "ghp_saved_before_rename" not in str(result)
 
 

@@ -231,7 +231,7 @@
             "app": "GAIA desktop app",
             "title": "Connect and extend › Connectors › MCP servers",
             "where": [],
-            "text_bytes": 440
+            "text_bytes": 449
           }
         ],
         "app_card": {
@@ -299,7 +299,7 @@
             "app": "GAIA desktop app",
             "title": "Connect and extend › Connectors › MCP servers",
             "where": [],
-            "text_bytes": 440
+            "text_bytes": 449
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

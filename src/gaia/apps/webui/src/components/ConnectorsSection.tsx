@@ -1513,6 +1513,17 @@ function MCPServerConfigureBody({
                             { name: connector.display_name },
                         )}
                     </p>
+                    {check.reason === 'settings_changed' && (
+                        <p>
+                            {t(
+                                connector.can_generate
+                                    ? 'settings.connectors.restoreGenerated'
+                                    : keyless
+                                      ? 'settings.connectors.restoreKeyless'
+                                      : 'settings.connectors.restoreCredentials',
+                            )}
+                        </p>
+                    )}
                     <details>
                         <summary>{t('settings.connectors.checkDetails')}</summary>
                         <pre dir="ltr">{check.detail}</pre>

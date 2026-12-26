@@ -109,7 +109,7 @@ to run a connector's health check, or click **Check** on a connected tile in
 Settings → Connectors. GAIA also runs it right after you save a key.
 
 - **Accounts (OAuth):** GAIA refreshes the sign-in, so a revoked account fails.
-- **MCP servers:** GAIA starts the server once. Slack checks its key at
+- **MCP servers:** GAIA checks whether the server starts. Slack checks its key at
   startup. GitHub and Tavily check the key only when a tool runs, so a
   successful start doesn't prove the key works. A first start can take time
   to download the server. If the check times out, try again in a minute.
@@ -117,9 +117,19 @@ Settings → Connectors. GAIA also runs it right after you save a key.
 For a catalog connector, **Check** first compares the launch settings in
 `mcp_servers.json` with the current catalog. Chat uses the saved settings.
 If they differ, **Check** stops before starting the server. Open **Details**
-to see what changed and how to restore the catalog settings. Save a copy
-of any custom settings first. To keep a custom command, give it a separate
-server name.
+to see which setting differs. Save a copy of any custom settings first.
+To keep a custom command, give it a separate server name.
+
+Open **Settings → Connectors** to restore the catalog settings.
+
+- **Git or Memory** — choose **Disconnect**, then **Connect**. Turn the
+  connector back on for chat. From a terminal, you can instead run
+  `gaia connectors configure <id>`.
+- **Cloudish** — keep the existing key. If you saved a copy, paste the same
+  key and choose **Save**. Without a copy, [protect the saved key](/connectors/cloudish#check-says-the-saved-settings-differ)
+  before changing the launch settings.
+- **Other connectors with credentials** — enter your credentials again and
+  choose **Save**.
 
 Every agent that needs a connector
 declares it, so the connector's **Per-agent grants** section in Settings →

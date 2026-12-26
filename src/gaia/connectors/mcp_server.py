@@ -617,18 +617,12 @@ class McpServerHandler:
                 else None
             )
             if changed:
-                repair = (
-                    "enter your credentials again in Settings > Connectors and save"
-                    if spec.mcp_env_keys
-                    else f"run `gaia connectors configure {spec.id}`"
-                )
                 return {
                     "ok": False,
                     "reason": "settings_changed",
                     "detail": (
                         f"Chat uses the {changed} saved in mcp_servers.json. It differs "
-                        "from the catalog, so GAIA skipped this check. "
-                        f"To restore the catalog settings, {repair}."
+                        "from the catalog, so GAIA skipped this check."
                     ),
                 }
 

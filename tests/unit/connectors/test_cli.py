@@ -1426,6 +1426,39 @@ class TestConnectCallbackPort:
         assert "ssh -L 8085:127.0.0.1:8085 <user>@<host>" in out
 
 
+@pytest.mark.parametrize(
+    "connector_id, advice",
+    [
+        ("mcp-memory", "gaia connectors configure mcp-memory"),
+        ("mcp-git", "gaia connectors configure mcp-git"),
+        ("mcp-github", "enter your credentials again"),
+        ("mcp-cloudish", "Do not disconnect"),
+    ],
+)
+def test_check_gives_recovery_steps_without_changing_settings(
+    tmp_path, monkeypatch, connector_id, advice
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    path = tmp_path / "mcp_servers.json"
+    entry = {"command": "private-command", "args": ["private-argument"]}
+    path.write_text(json.dumps({"mcpServers": {connector_id: entry}}))
+    before = path.read_bytes()
+    monkeypatch.setattr(
+        "gaia.connectors.mcp_server._start_once",
+        lambda *_: pytest.fail("a skipped check must never launch a command"),
+    )
+
+    rc, out, err = _run("connectors", "test", connector_id)
+
+    assert rc == 1 and "skipped this check" in out
+    assert advice in out
+    if connector_id == "mcp-cloudish":
+        assert "same key" in out and "only copy" in out
+        assert "enter your credentials again" not in out
+    assert "private-" not in out + err
+    assert path.read_bytes() == before
+
+
 class TestUserAddedMcpServer:
     """A server the user added to mcp_servers.json is listed and can be turned
     off and on for GAIA with the same commands as a catalog server (#8668)."""
