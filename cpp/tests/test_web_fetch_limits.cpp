@@ -157,7 +157,7 @@ TEST(WebRequestsTest, FetchDownloadAndRedirectsShareOneHostIntervalWithinAChat) 
     page.srv.Get("/start", [](const auto&, auto& res) { res.set_redirect("/data"); });
     page.start();
     const auto url = "http" + page.at("/data");
-    const auto path = fs::temp_directory_path() / ("gaia-capped-" + std::to_string(page.port) + ".txt");
+    const auto path = fs::canonical(fs::temp_directory_path()) / ("gaia-capped-" + std::to_string(page.port) + ".txt");
     ASSERT_FALSE(fs::exists(path));
     WebRequestLimits limits;
     limits.timeout = std::chrono::milliseconds(1000);

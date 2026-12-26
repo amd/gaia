@@ -1973,30 +1973,34 @@ TEST(OfficeReaderHardeningTest, WordFilesGetTheSameChecks) {
     EXPECT_EQ(damagedErr.find(d.path.filename().string()), std::string::npos) << damagedErr;
 }
 
-std::string docxBodyText(const TempDir& d, const std::string& body) {
-    const std::string docx = writeBinary(
+std::string docxBodyFile(const TempDir& d, const std::string& body) {
+    return writeBinary(
         d.path / "body.docx",
         buildStoredZip({{"word/document.xml", "<w:document><w:body>" + body + "</w:body></w:document>"}}));
+}
+
+// The shared extractor joins paragraphs like the Python reader, without a trailing separator.
+std::string docxBodyText(const TempDir& d, const std::string& body) {
     std::vector<std::pair<int, std::string>> pages;
-    EXPECT_EQ(extractError(docx, &pages), "");
+    EXPECT_EQ(extractError(docxBodyFile(d, body), &pages), "");
     return pages.empty() ? "" : pages[0].second;
 }
 
 TEST(DocxTextTest, CharactersStoredAsElementsAreKept) {
     TempDir d;
-    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>0199</w:t></w:r></w:p>"), "555-0199\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>555</w:t><w:noBreakHyphen/><w:t>0199</w:t></w:r></w:p>"), "555-0199");
     EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>2019</w:t><w:noBreakHyphen /><w:t>2021</w:t></w:r></w:p>"),
-              "2019-2021\n");
+              "2019-2021");
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Invoice</w:t><w:ptab w:relativeTo="margin" w:alignment="right" )"
                               R"(w:leader="none"/><w:t>42</w:t></w:r></w:p>)"),
-              "Invoice\t42\n");
+              "Invoice\t42");
 }
 
 TEST(DocxTextTest, TabStopDefinitionsAddNoText) {
     TempDir d;
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>)"
                               R"(<w:r><w:t>A</w:t><w:tab/><w:t>B</w:t></w:r></w:p>)"),
-              "A\tB\n");
+              "A\tB");
 }
 
 TEST(DocxTextTest, TrackedMoveIsReadOnceAtItsNewPlace) {
@@ -2005,7 +2009,7 @@ TEST(DocxTextTest, TrackedMoveIsReadOnceAtItsNewPlace) {
                               R"(<w:t>Pay 100.</w:t><w:noBreakHyphen/></w:r></w:moveFrom></w:p>)"
                               R"(<w:p><w:r><w:t>B.</w:t></w:r><w:moveTo w:id="2" w:author="me"><w:r>)"
                               R"(<w:t>Pay 100.</w:t></w:r></w:moveTo></w:p>)"),
-              "A.\nB.Pay 100.\n");
+              "A.\nB.Pay 100.");
 }
 
 TEST(DocxTextTest, MoveMarkersWithoutContentSwallowNothing) {
@@ -2015,28 +2019,30 @@ TEST(DocxTextTest, MoveMarkersWithoutContentSwallowNothing) {
                               R"(<w:moveFrom w:id="2" w:author="me"/></w:rPr></w:pPr><w:r><w:t>Kept.</w:t></w:r>)"
                               R"(<w:moveFrom w:id="3"><w:r><w:t>Moved.</w:t></w:r></w:moveFrom>)"
                               R"(<w:moveFromRangeEnd w:id="1"/></w:p><w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
-              "Kept.\nAfter.\n");
+              "Kept.\nAfter.");
 }
 
-TEST(DocxTextTest, UnclosedMoveKeepsTheRestOfTheDocument) {
+TEST(DocxTextTest, UnmatchedMoveMarkersRejectTheDocumentWithoutPartialText) {
     TempDir d;
-    EXPECT_EQ(docxBodyText(d, R"(</w:moveFrom><w:p><w:moveFrom w:id="1"><w:r><w:t>One.</w:t></w:r></w:p>)"
-                              R"(<w:p><w:r><w:t>Two.</w:t></w:r><w:moveFrom w:id="2"><w:r><w:t>Gone.</w:t></w:r>)"
-                              R"(</w:moveFrom></w:p><w:p><w:r><w:t>Three.</w:t></w:r></w:p>)"),
-              "One.\nTwo.\nThree.\n");
+    // A truncated revision must not silently expose deleted text or hide later paragraphs.
+    const auto broken = docxBodyFile(d, R"(</w:moveFrom><w:p><w:moveFrom w:id="1"><w:r><w:t>One.</w:t></w:r></w:p>)"
+                                       R"(<w:p><w:r><w:t>Two.</w:t></w:r><w:moveFrom w:id="2"><w:r><w:t>Gone.</w:t></w:r>)"
+                                       R"(</w:moveFrom></w:p><w:p><w:r><w:t>Three.</w:t></w:r></w:p>)");
+    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
     std::string many;
     for (int i = 0; i < 200000; ++i) many += "<w:moveFrom>";
     const auto start = std::chrono::steady_clock::now();
-    EXPECT_EQ(docxBodyText(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom"), "End.\n");
+    const auto deep = docxBodyFile(d, many + "<w:p><w:r><w:t>End.</w:t></w:r></w:p><w:moveFrom");
+    EXPECT_EQ(extractError(deep), "Invalid Word document structure.");
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
 }
 
 TEST(DocxTextTest, LineBreaksBecomeNewlines) {
     TempDir d;
-    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Total</w:t><w:br/><w:t>100</w:t></w:r></w:p>"), "Total\n100\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:r><w:t>Total</w:t><w:br/><w:t>100</w:t></w:r></w:p>"), "Total\n100");
     EXPECT_EQ(docxBodyText(d, R"(<w:p><w:r><w:t>Page one</w:t><w:br w:type="page"/><w:t>Page two</w:t>)"
                               R"(<w:cr/><w:t>End</w:t></w:r></w:p>)"),
-              "Page one\nPage two\nEnd\n");
+              "Page one\nPage two\nEnd");
 }
 
 TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
@@ -2047,9 +2053,9 @@ TEST(DocxTextTest, TextboxIsReadOnceNotFromItsFallbackCopy) {
                               R"(<w:txbxContent><w:p><w:r><w:t>Boxed.</w:t></w:r></w:p></w:txbxContent></v:textbox>)"
                               R"(</w:pict></mc:Fallback></mc:AlternateContent></w:r></w:p>)"
                               R"(<w:p><w:r><w:t>After.</w:t></w:r></w:p>)"),
-              "Before.Boxed.\n\nAfter.\n");
-    // An unclosed fallback keeps the rest of the document.
-    EXPECT_EQ(docxBodyText(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)"), "Kept.\n");
+              "Before.Boxed.\nAfter.");
+    const auto broken = docxBodyFile(d, R"(<w:p><mc:Fallback><w:r><w:t>Kept.</w:t></w:r></w:p>)");
+    EXPECT_EQ(extractError(broken), "Unmatched closing tag in Word document.");
 }
 
 TEST(OfficeReaderHardeningTest, ASheetOrSlideNamedManyTimesIsReadOnce) {
