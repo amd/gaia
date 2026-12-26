@@ -126,6 +126,38 @@ class TestFixedRoutes:
         assert verdict == Verdict(True)
         assert model.prompts == []
 
+    @pytest.mark.parametrize(
+        "tool, args, runs",
+        [
+            ("run_shell_command", {"command": "sleep 45"}, True),
+            ("run_shell_command", {"command": " sleep 1.5m "}, True),
+            ("run_shell_command", {"command": "sleep 5; rm -rf x"}, False),
+            ("run_shell_command", {"command": "sleep 5\nrm x"}, False),
+            ("run_shell_command", {"command": "sleep $(rm x)"}, False),
+            ("run_shell_command", {"command": "sleep 5 > notes.md"}, False),
+            ("browser_open", {"url": "http://localhost:8123"}, True),
+            ("browser_open", {"url": "http://127.0.0.1:8123/site/index.html"}, True),
+            ("browser_open", {"url": "http://[::1]:8123/"}, True),
+            ("browser_open", {"url": "http://localhost:8123/api/stop"}, False),
+            ("browser_open", {"url": "http://localhost:8123/?run=1"}, False),
+            ("browser_open", {"url": "http://localhost.evil.com/"}, False),
+            ("browser_open", {"url": "http://evil.com\\@localhost/"}, False),
+            ("browser_open", {"url": "http://localhost:80@evil.com/"}, False),
+            ("browser_open", {"url": "http://192.168.1.1/"}, False),
+            ("browser_open", {"url": "file:///C:/a.html"}, False),
+            ("browser_snapshot", {"_site": "http://127.0.0.1:8123"}, True),
+            ("browser_snapshot", {"_site": "https://example.com"}, False),
+            ("browser_snapshot", {}, False),
+            ("browser_click", {"ref": "e1", "_site": "http://localhost:8123"}, False),
+        ],
+    )
+    def test_a_wait_and_a_look_at_a_local_page_run_unchecked(
+        self, tmp_path, tool, args, runs
+    ):
+        model = ScriptedModel("ALLOW")
+        assert reviewer(tmp_path, model).review(tool, args).allow
+        assert bool(model.prompts) is not runs
+
     def test_an_edit_outside_the_chat_folder_is_checked(self, tmp_path):
         model = ScriptedModel("ALLOW")
         outside = tmp_path.parent / "elsewhere.txt"

@@ -525,6 +525,7 @@ def _dispatch_one(
             # and resolved path from args, as in-process, so prompt_context goes
             # back there.
             args = dict(event["args"]) if isinstance(event.get("args"), dict) else {}
+            args.pop(SITE_ARG, None)  # GAIA's to say, never the model's
             context = event.get("prompt_context")
             if isinstance(context, dict):
                 if context.get("working_directory"):
