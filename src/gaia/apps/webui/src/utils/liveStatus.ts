@@ -7,6 +7,13 @@ import type { Translate } from '../i18n/translator';
 import { placeInLine } from './chatAlerts.core';
 
 let toolActions: Map<string, MessageKey> | null = null;
+let toolActionKeys: MessageKey[] | null = null;
+
+// Two tools may share their English words and have distinct translations.
+function allToolActionKeys(): MessageKey[] {
+    return toolActionKeys ??= (Object.keys(enMessages) as MessageKey[]).filter((key) =>
+        /^tool\..+\.active$/.test(key) && !enMessages[key].includes('{'));
+}
 
 /** A narration can name several tools. Without a tool ID the first matching label wins. */
 export const TOOL_ACTION_ALIASES = new Map<MessageKey, string>([
@@ -22,10 +29,9 @@ function toolActionMap(): Map<string, MessageKey> {
         for (const [key, english] of TOOL_ACTION_ALIASES) {
             if (!toolActions.has(english)) toolActions.set(english, key);
         }
-        for (const [key, english] of Object.entries(enMessages)) {
-            if (/^tool\..+\.active$/.test(key) && !english.includes('{') && !toolActions.has(english)) {
-                toolActions.set(english, key as MessageKey);
-            }
+        for (const key of allToolActionKeys()) {
+            const english = enMessages[key];
+            if (!toolActions.has(english)) toolActions.set(english, key);
         }
     }
     return toolActions;
@@ -43,7 +49,7 @@ export function splitToolAction(t: Translate, line: string): [string, string] | 
     const m = /^(.+?): (.+)$/s.exec(line);
     if (!m) return null;
     const action = stripIsolates(m[1]);
-    for (const key of toolActionMap().values()) {
+    for (const key of allToolActionKeys()) {
         // A finished row opens with the past tense ("Deleted from memory").
         const done = key.replace(/\.active$/, '.done') as MessageKey;
         if (stripIsolates(t(key)) === action || (done in enMessages && stripIsolates(t(done)) === action)) {
@@ -176,7 +182,9 @@ const SKILL_RELOAD_REASONS = new Map<string, Parameters<Translate>[0]>([
 
 /** Why a chat has no context measurement, in the chosen language; an unknown reason stays as sent. */
 export function localizeContextReason(t: Translate, reason: string): string {
-    return reason === "Not available yet: gaiacpp doesn't report what fills its context."
+    // Older sidecars described this per-turn result as a limitation of the whole agent.
+    return reason === 'No context usage measurement was available for this turn.'
+        || reason === "Not available yet: gaiacpp doesn't report what fills its context."
         ? t('ctx.nativeUnavailable')
         : reason;
 }

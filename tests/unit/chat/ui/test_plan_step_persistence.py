@@ -20,6 +20,9 @@ from gaia.ui.utils import message_to_response
 
 
 class _FakeProxy:
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 

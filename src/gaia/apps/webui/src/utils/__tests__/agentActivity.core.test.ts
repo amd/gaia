@@ -53,6 +53,13 @@ describe('tool labels', () => {
 });
 
 describe('toolRowText', () => {
+    it.each(['query_documents', 'search_indexed_chunks'])('keeps the subject when %s finishes on the phone', (name) => {
+        const narration = 'Searching your documents: budget';
+        expect(toolRowText(tool(name, { narration, active: true }))).toBe(narration);
+        expect(toolRowText(done(name, { narration }))).toBe('Searched your documents: budget');
+        expect(toolRowText(done(name, { narration, modelTitle: true }))).toBe(narration);
+    });
+
     it('says a finished call in the past tense, and never claims an unfinished one worked', () => {
         expect(toolRowText(done('read_file', { narration: 'Reading file' }))).toBe('Read file');
         expect(toolRowText(tool('read_file', { active: true }))).toBe('Reading file');
@@ -215,6 +222,15 @@ describe('consolidateSteps', () => {
         const rows = consolidateSteps(steps, true);
         expect(rows.map((r) => r.type)).toEqual(['plan', 'tool', 'tool']);
         expect(rows[0]).toMatchObject({ id: plan.id, currentStep: 1, planNarrations: ['Finding', 'Reading'], planStatuses: ['done', 'running'] });
+    });
+
+    it("shows the agent's own ticks on its stages, whatever calls succeed under them", () => {
+        const stages = (stageStatuses: AgentStep['stageStatuses'], currentStep: number) =>
+            step({ type: 'plan', planSteps: ['Build', 'Check'], currentStep, stageStatuses });
+        const steps = [stages(['in_progress', 'pending'], 0), done('load_skill')];
+        expect(consolidateSteps(steps, true)[0].planStatuses).toEqual(['running', 'pending']);
+        steps.push(done('write_file'), stages(['completed', 'in_progress'], 1));
+        expect(consolidateSteps(steps, true)[0].planStatuses).toEqual(['done', 'running']);
     });
 
     it('gives a replan its own checklist, and stops the plan it replaced', () => {

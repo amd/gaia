@@ -15,9 +15,9 @@ import pytest
 pytest.importorskip("gaiapy")
 
 import uvicorn  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import stdio as stdio_mod  # noqa: E402
-from gaiapy.agent import (  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import stdio as stdio_mod  # noqa: E402
+from gaia_reference.agent import (  # noqa: E402
     SKILL_SET_ENV,
     GaiaAgent,
     GaiaAgentConfig,

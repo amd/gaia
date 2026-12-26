@@ -3,23 +3,19 @@
 
 import os
 import sys
+from pathlib import Path
 
-# Add src to path
-sys.path.append(os.path.join(os.getcwd(), "src"))
+# Standalone scripts run outside pytest's checkout-path setup. The reference
+# ChatAgent is a test fixture and is deliberately absent from both wheels.
+_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT / "src"))
+sys.path.insert(0, str(_ROOT / "hub" / "agents" / "gaia" / "python"))
 
-# DockerAgent and CodeAgent were removed in the agent-collapse (#1102,
-# #1397); the chat/rag cases below still exercise the shared PathValidator
-# contract here. ChatAgent ships in the flagship gaia-agent-gaia wheel
-# (#6099).
-try:
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
-except ImportError:
-    raise SystemExit(
-        "gaia-agent-gaia is not installed — run: pip install -e hub/agents/gaia/python"
-    )
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
-from gaia.rag.sdk import RAGSDK, RAGConfig
-from gaia.security import PathValidator
+from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
+from gaia.rag.sdk import RAGSDK, RAGConfig  # noqa: E402
+from gaia.security import PathValidator  # noqa: E402
 
 
 def test_path_validator_direct():
@@ -35,9 +31,6 @@ def test_path_validator_direct():
     disallowed = os.path.abspath(os.path.join(os.getcwd(), ".."))
     assert not validator.is_path_allowed(disallowed, prompt_user=False)
     print("Disallowed path check passed")
-
-
-from gaia.agents.base.tools import _TOOL_REGISTRY
 
 
 def test_chat_agent():

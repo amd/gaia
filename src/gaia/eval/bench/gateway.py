@@ -57,12 +57,19 @@ UPSTREAM_TIMEOUT_S = 1800
 
 
 def upstream_root(base_url: str) -> str:
-    """``http://host:port/api/v1`` -> ``http://host:port``: paths pass through as sent."""
+    """Strip the server's API suffix so the gateway can route both APIs."""
     root = base_url.rstrip("/")
     for suffix in ("/api/v1", "/v1"):
         if root.endswith(suffix):
             return root[: -len(suffix)]
     return root
+
+
+def openai_prefix(base_url: str) -> str:
+    """The native client probes Lemonade on /api/v1, but not on plain /v1."""
+    return (
+        "/v1" if base_url.rstrip("/") == upstream_root(base_url) + "/v1" else "/api/v1"
+    )
 
 
 def keep_system_messages(body: bytes) -> bytes:
@@ -355,6 +362,7 @@ class Gateway:
 
     def __init__(self, upstream_url: str, api_key: Optional[str], port: int = 0):
         self.upstream = upstream_root(upstream_url)
+        self.openai_prefix = openai_prefix(upstream_url)
         self.api_key = api_key
         self._server = _Server(("127.0.0.1", port), _Handler)
         self._server.gateway = self

@@ -37,8 +37,7 @@ CORE_SUMS_FILE="gaia-core-SHA256SUMS.txt"
 GAIACPP_SUMS_FILE="gaiacpp-SHA256SUMS.txt"
 GAIACPP_RECORD_FILE="gaiacpp.install.json"
 
-# The flagship agent ships on its own cadence through the Agent Hub, the same
-# place `gaia init` and `gaia hub install` take it from.
+# The optional gaia-agent compatibility launcher ships through the Agent Hub.
 GAIA_HUB_BASE_URL="${GAIA_HUB_BASE_URL:-https://hub.amd-gaia.ai}"
 GAIA_HUB_BASE_URL="${GAIA_HUB_BASE_URL%/}"
 FLAGSHIP_AGENT_ID="gaia"
@@ -232,7 +231,7 @@ install_core() {
 # ---------------------------------------------------------------------------
 
 # Print the Agent Hub platform key for this machine, e.g. "linux-x64" -- the
-# key the flagship agent publishes under, not GOARCH ("amd64").
+# key gaia-agent publishes under, not GOARCH ("amd64").
 hub_platform() {
     _os=""
     _arch=""
@@ -269,14 +268,9 @@ tui_asset_name() {
     printf 'gaia-cli-%s-%s\n' "$_os" "$_arch"
 }
 
-# Turn GAIA_RELEASE_TAG into one coherent release: gaia, the terminal binary
-# and the agent all from it. Sets PIN_KIND; refuses anything but vX.Y.Z or
-# vX.Y.Z-rcN before anything installs.
-#   (unset)       latest everything
-#   v0.25.0       that release; the agent from the Agent Hub, as that release's
-#                 `gaia init` takes it
-#   v0.25.1-rc2   that pre-release; the agent frozen on it, as an RC core takes
-#                 it (gaia-agent-release.json)
+# Pin gaia, gaia-cli and gaiacpp to one release before installing anything.
+# A vX.Y.Z-rcN pin also carries its own gaia-agent in gaia-agent-release.json.
+# Stable releases get the optional compatibility launcher from the Agent Hub.
 resolve_pin() {
     PIN_KIND=""
     _tag="$GAIA_RELEASE_TAG"
@@ -352,6 +346,7 @@ hub_python() {
 read_hub_manifest() {
     _code="$(cat <<'MANIFEST_PY'
 import json
+import re
 import sys
 
 manifest_path, filename = sys.argv[1], sys.argv[2]
@@ -364,6 +359,12 @@ except (OSError, ValueError) as exc:
 version = manifest.get("latest_version")
 if not version:
     sys.exit("the hub manifest declares no latest_version")
+
+# Earlier Hub builds ran a separate Python agent. A pinned release candidate
+# uses its own release manifest, so it still gets the exact build it shipped.
+if (not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+        or tuple(map(int, version.split("."))) < (0, 4, 0)):
+    sys.exit("Hub gaia-agent %s is unsupported. The compatibility launcher requires 0.4.0 or later." % version)
 
 entry = (manifest.get("versions") or {}).get(version)
 if not isinstance(entry, dict):
@@ -389,9 +390,7 @@ MANIFEST_PY
     "$1" -c "$_code" "$2" "$3"
 }
 
-# Read one platform's agent version and SHA-256 out of a release candidate's
-# gaia-agent-release.json (util/gaiapy_rc_assets.py writes it), the file an RC
-# core installs its flagship from.
+# Read the gaia-agent version and SHA-256 from the candidate's gaia-agent-release.json.
 #
 # Args: python, manifest path, platform key, filename. Echoes "<version> <sha256>".
 read_release_manifest() {
@@ -428,9 +427,7 @@ RELEASE_PY
     "$1" -c "$_code" "$2" "$3" "$4"
 }
 
-# Download one hub artifact and refuse to install it unless its SHA-256 matches
-# what the manifest published. Shared by the terminal hub and the flagship agent
-# so there is exactly one place the verification rule lives.
+# Verify each downloaded binary against its published SHA-256 before installation.
 #
 # Args: url, temp path, expected digest, destination path, label.
 # Returns: 0 installed, 2 checksum mismatch, 1 anything else. Callers that treat
@@ -566,39 +563,28 @@ install_tui() {
     fi
 }
 
-# The flagship agent's frozen sidecar. The terminal hub spawns `gaia-agent` as a
-# child process, so without this binary the flagship is listed but cannot run —
-# which is what `curl | sh` left behind before: a UI with no agent under it.
-#
-# Installed into $GAIA_BIN because that is the directory this installer owns and
-# has already put on PATH, so the hub's exec.LookPath finds gaia-agent there.
-#
-# Only a checksum mismatch is fatal. A missing build or a failed download leaves
-# a working hub and a working Python CLI, so those warn and continue rather than
-# failing an otherwise complete install. Never silent — an unrunnable flagship is
-# exactly the thing a user must be told about.
+# Keep gaia-agent on PATH for existing callers. Chat runs gaiacpp directly.
+# A missing launcher is optional, but a checksum mismatch is still fatal.
 install_flagship_agent() {
-    print_step "Installing the GAIA flagship agent"
+    print_step "Installing the optional gaia-agent compatibility launcher"
 
     platform=""
     if ! platform="$(hub_platform)"; then
-        print_warning "No flagship agent build for $(uname -s)/$(uname -m) — skipping."
-        echo "  The GAIA Terminal UI still works; the GAIA agent will show as unavailable."
+        print_warning "No gaia-agent compatibility launcher for $(uname -s)/$(uname -m) — skipping."
         return 0
     fi
     filename="gaia-agent-${platform}"
 
     py=""
     if ! py="$(hub_python)"; then
-        print_warning "No gaia at $GAIA_CORE/gaia to read the agent manifest with — skipping."
+        print_warning "No gaia at $GAIA_CORE/gaia to read the manifest — skipping the gaia-agent compatibility launcher."
         return 0
     fi
 
     scratch_dir agent
     tmp="$SCRATCH"
 
-    # A pinned candidate carries its own frozen agent; everything else takes
-    # the Agent Hub's, the same source as `gaia init`.
+    # A pinned candidate carries its own gaia-agent.
     if [ "${PIN_KIND:-}" = "rc" ]; then
         base_url="$GAIA_RELEASES_URL/download/$GAIA_RELEASE_TAG"
         manifest_url="$base_url/gaia-agent-release.json"
@@ -606,9 +592,8 @@ install_flagship_agent() {
         manifest_url="$GAIA_HUB_BASE_URL/agents/$FLAGSHIP_AGENT_ID/manifest.json"
     fi
     if ! fetch_file "$manifest_url" "$tmp/manifest.json"; then
-        print_warning "Could not fetch the flagship agent manifest — skipping."
+        print_warning "Could not fetch the gaia-agent compatibility launcher manifest — skipping."
         echo "  URL:  $manifest_url"
-        echo "  The GAIA agent will show as unavailable until you re-run this installer."
         return 0
     fi
 
@@ -619,7 +604,7 @@ install_flagship_agent() {
         resolved="$(read_hub_manifest "$py" "$tmp/manifest.json" "$filename")" || resolved=""
     fi
     if [ -z "$resolved" ]; then
-        print_warning "Could not resolve the flagship agent for $platform — skipping."
+        print_warning "Could not resolve the gaia-agent compatibility launcher for $platform — skipping."
         echo "  Reported above by the manifest reader."
         echo "  Look: $manifest_url"
         return 0
@@ -633,36 +618,31 @@ install_flagship_agent() {
     else
         binary_url="$GAIA_HUB_BASE_URL/agents/$FLAGSHIP_AGENT_ID/$version/$filename"
     fi
-    print_step "Downloading GAIA agent $version for $platform"
+    print_step "Downloading gaia-agent compatibility launcher $version for $platform"
     # `|| _rc=$?` rather than `if !`: `set -e` must stay armed, and the two
     # failure modes are not the same failure.
     _rc=0
     download_and_verify "$binary_url" "$tmp/$filename" "$want" \
-            "$GAIA_BIN/gaia-agent" "GAIA agent" || _rc=$?
+            "$GAIA_BIN/gaia-agent" "gaia-agent compatibility launcher" || _rc=$?
     if [ "$_rc" -eq 2 ]; then
         # A checksum mismatch is never downgraded to a warning.
         echo "  Look: $manifest_url"
         exit 1
     elif [ "$_rc" -ne 0 ]; then
-        print_warning "The GAIA agent did not install — skipping."
-        echo "  The GAIA Terminal UI still works; re-run this installer to retry."
+        print_warning "The gaia-agent compatibility launcher did not install — skipping."
         return 0
     fi
-    # GAIA's background service starts this copy only when it still matches
-    # the version and SHA-256 recorded beside it.
+    # Record the verified launcher's version and SHA-256 beside it.
     _record="$GAIA_BIN/gaia-agent.install.json"
     if ! printf '{"id": "%s", "version": "%s", "sha256": "%s"}\n' \
             "$FLAGSHIP_AGENT_ID" "$version" "$want" > "$_record.tmp" ||
             ! mv -f "$_record.tmp" "$_record"; then
         rm -f "$_record.tmp"
-        print_warning "Installed the GAIA agent, but could not write its install record $_record."
+        print_warning "Installed the gaia-agent compatibility launcher, but could not write its install record $_record."
         echo "  Fix:  check you can write to $GAIA_BIN, then re-run this installer."
         return 0
     fi
-    # Read by show_next_steps: every path above this line leaves the machine
-    # without an agent, and the closing banner must not promise one.
-    FLAGSHIP_INSTALLED=1
-    print_success "GAIA agent $version installed to $GAIA_BIN/gaia-agent"
+    print_success "gaia-agent compatibility launcher $version installed to $GAIA_BIN/gaia-agent"
 }
 
 # Print this machine's gaiacpp as publish.yml attaches it, e.g.
@@ -671,12 +651,12 @@ gaiacpp_asset_name() {
     case "$(uname -s)/$(uname -m)" in
         Linux/x86_64|Linux/amd64)    printf 'gaiacpp-linux-x64\n' ;;
         Darwin/arm64|Darwin/aarch64) printf 'gaiacpp-darwin-arm64\n' ;;
+        Darwin/x86_64|Darwin/amd64) printf 'gaiacpp-darwin-x64\n' ;;
         *) return 1 ;;
     esac
 }
 
-# A gaiacpp left by an earlier install would run for a user who chose it, beside
-# a gaia-cli from another release, so it goes whenever this release's does not land.
+# Do not leave a gaiacpp from an older release beside the new gaia-cli.
 remove_stale_gaiacpp() {
     if [ -e "$GAIA_BIN/gaiacpp" ] || [ -L "$GAIA_BIN/gaiacpp" ]; then
         if ! rm -f "$GAIA_BIN/gaiacpp"; then
@@ -722,45 +702,26 @@ publish_gaiacpp() {
     return "$_rc"
 }
 
-# True when the user chose the Python agent, which runs without a gaiacpp.
-python_agent_is_saved() {
-    grep -Eiq '"flagship_agent" *: *"gaiapy"' "$GAIA_HOME/config.json" 2>/dev/null
-}
-
-# No gaiacpp landed on a machine it is built for. GAIA never swaps in the Python
-# agent by itself, so say what to run. $1 is the reason; $2 is "retry" when
-# trying again can help.
 gaiacpp_missing() {
     remove_stale_gaiacpp
-    print_warning "$1."
-    if python_agent_is_saved; then
-        echo "  You chose the Python GAIA agent, so GAIA keeps running that one."
-        return 0
-    fi
-    GAIACPP_MISSING=1
-    echo "  gaiacpp is the default GAIA agent on this machine, and GAIA cannot answer without it."
+    print_warning "$1. GAIA chat requires gaiacpp."
     if [ "${2:-}" = "retry" ]; then
-        echo "  Retry:  run this installer again, or open gaia-cli, which offers the download."
+        echo "  To retry, run this installer again."
     fi
-    _switch="gaia config set flagship_agent gaiapy"
-    if [ "${FLAGSHIP_INSTALLED:-0}" != "1" ]; then
-        _switch="$_switch && gaia init"
-    fi
-    echo "  Use the Python GAIA agent instead:  $_switch"
 }
 
-# gaiacpp, the native GAIA agent and the default where it is built. gaia-cli runs
-# it from beside itself, so it comes from the same release into $GAIA_BIN.
+# gaiacpp, the native GAIA agent. gaia-cli runs it from beside itself, so it
+# comes from the same release as gaia-cli into $GAIA_BIN.
 #
-# A machine with no gaiacpp build uses the Python agent. A checksum mismatch, or
-# a binary from another release, fails the install.
+# A machine or release with no gaiacpp can install the CLI without chat. A
+# checksum mismatch, or a binary from another release, fails the install.
 install_gaiacpp() {
+    GAIACPP_INSTALLED=0
     print_step "Installing the native GAIA agent (gaiacpp)"
 
     filename=""
     if ! filename="$(gaiacpp_asset_name)"; then
-        remove_stale_gaiacpp
-        print_warning "No native GAIA agent is built for $(uname -s)/$(uname -m), so only the Python GAIA agent (the default) is available."
+        gaiacpp_missing "No native GAIA agent is built for $(uname -s)/$(uname -m)"
         return 0
     fi
 
@@ -770,7 +731,6 @@ install_gaiacpp() {
     if ! fetch_file "$release_url/$GAIACPP_SUMS_FILE" "$tmp/$GAIACPP_SUMS_FILE"; then
         gaiacpp_missing "Could not fetch the native GAIA agent's checksums for $RELEASE_TAG" retry
         echo "  URL:  $release_url/$GAIACPP_SUMS_FILE"
-        echo "  Releases before v0.28.1 run the Python GAIA agent by default and need none of this."
         return 0
     fi
 
@@ -824,7 +784,8 @@ install_gaiacpp() {
         echo "  Fix:  check you own $GAIA_BIN and that it is writable, then retry."
         exit 1
     fi
-    print_success "Native GAIA agent $RELEASE_TAG installed to $GAIA_BIN/gaiacpp. Switch between it and the Python GAIA agent with /agent in the GAIA Terminal UI"
+    GAIACPP_INSTALLED=1
+    print_success "Native GAIA agent $RELEASE_TAG installed to $GAIA_BIN/gaiacpp."
 }
 
 # Link GAIA's own commands to the frozen gaia from $GAIA_BIN, the one directory on PATH
@@ -1034,22 +995,15 @@ show_next_steps() {
     else
         echo "  1. Open a new terminal (PATH was not written to a startup file)"
     fi
-    if [ "${FLAGSHIP_INSTALLED:-0}" = "1" ]; then
+    if [ "${GAIACPP_INSTALLED:-0}" = "1" ] && [ -f "$GAIA_BIN/gaiacpp" ] && [ -x "$GAIA_BIN/gaiacpp" ]; then
         printf '  2. Open GAIA: %sgaia-cli%s\n' "$COLOR_GREEN" "$COLOR_RESET"
         echo "     On first launch it sets up the local model server and lets you"
         echo "     choose which models to download before anything downloads."
         printf '     (type %s/agents%s there to list installed agents)\n' "$COLOR_GREEN" "$COLOR_RESET"
         printf '  For a scripted or headless install, run %sgaia init --yes%s instead.\n' "$COLOR_GREEN" "$COLOR_RESET"
     else
-        printf '  2. Set up the local model runtime: %sgaia init%s\n' "$COLOR_GREEN" "$COLOR_RESET"
-        echo "     (installs GAIA's own Lemonade Server and the models — no password needed)"
-        printf '  3. Open the GAIA Terminal UI: %sgaia-cli%s\n' "$COLOR_GREEN" "$COLOR_RESET"
-        printf '     %sThe GAIA agent was skipped — see the warning above — so this\n' "$COLOR_YELLOW"
-        printf '     opens the agent list, not a chat. Re-run this installer to retry.%s\n' "$COLOR_RESET"
-    fi
-    if [ "${GAIACPP_MISSING:-0}" = "1" ]; then
-        printf '  %sBefore chatting: gaiacpp, the native GAIA agent, is not installed.\n' "$COLOR_YELLOW"
-        printf '  The warning above says what to run.%s\n' "$COLOR_RESET"
+        printf '  2. %sChat requires a verified copy of gaiacpp, the native GAIA agent.\n' "$COLOR_YELLOW"
+        printf '     Check the installation messages above and re-run this installer to retry.%s\n' "$COLOR_RESET"
     fi
     echo ""
 
@@ -1109,11 +1063,11 @@ main() {
     # Install the terminal hub binary
     install_tui
 
-    # The agent the hub spawns. After install_tui so it lands in the same
-    # directory, which is where the hub looks for it first.
+    # Install the compatibility launcher after install_tui so it lands in the same
+    # directory as gaia-cli.
     install_flagship_agent
 
-    # The native agent, the default where it is built, from the same release.
+    # The engine gaia-cli runs, from the same release.
     install_gaiacpp
 
     # Show next steps

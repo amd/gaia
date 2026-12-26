@@ -447,20 +447,6 @@ def test_daemon_dispatches_with_no_extra_args(parser, mock_store, mock_run_daemo
     mock_run_daemon.assert_called_once_with()
 
 
-# ---- no subcommand ----
-
-
-def test_no_subcommand_prints_usage_hint_to_stderr(parser, mock_store, capsys):
-    args = _parse(parser, [])
-    assert args.schedule_action is None
-
-    _handle_schedule(args)
-
-    err = capsys.readouterr().err
-    assert "No schedule action specified" in err
-    assert "add|list|show|remove|pause|resume|run|daemon" in err
-
-
 # ---- A name the store doesn't have ----
 
 

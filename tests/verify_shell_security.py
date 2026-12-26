@@ -2,16 +2,24 @@
 # SPDX-License-Identifier: MIT
 
 import os
+import sys
+import tempfile
+from pathlib import Path
 
-# ChatAgent ships in the flagship gaia-agent-gaia wheel (#6099).
-try:
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
-except ImportError:
-    raise SystemExit(
-        "gaia-agent-gaia is not installed — run: pip install -e hub/agents/gaia/python"
-    )
+# This script also runs directly, outside pytest's checkout-path setup.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.agents.base.tools import _TOOL_REGISTRY  # noqa: E402
+from gaia.agents.tools.shell_tools import ShellToolsMixin  # noqa: E402
+from gaia.security import PathValidator  # noqa: E402
+
+
+def _shell(folder):
+    # Exercise the shared guard without an LLM, daemon or service credentials.
+    host = ShellToolsMixin()
+    host.path_validator = PathValidator([str(folder)])
+    host.register_shell_tools()
+    return _TOOL_REGISTRY["run_shell_command"]["function"]
 
 
 def _assert_refused(result, problem):
@@ -22,14 +30,11 @@ def _assert_refused(result, problem):
 
 def test_shell_injection():
     print("\n--- Testing Shell Injection ---")
-    config = ChatAgentConfig(allowed_paths=[os.getcwd()])
-    agent = ChatAgent(config=config)
-
-    run_shell = _TOOL_REGISTRY["run_shell_command"]["function"]
+    run_shell = _shell(Path.cwd())
 
     # Test 1: Chaining runs, but every command on the line is still validated
-    print("Test 1: Command Chaining (ls; rm -rf /tmp/x)")
-    result = run_shell("ls; rm -rf /tmp/x", working_directory=os.getcwd())
+    print("Test 1: Command Chaining (ls; gaia-unlisted-fixture)")
+    result = run_shell("ls; gaia-unlisted-fixture", working_directory=os.getcwd())
     _assert_refused(result, "a command outside the allowlist ran in a chain")
     print(f"PASS: whole line refused before anything ran - {result['error']}")
 
@@ -65,33 +70,20 @@ def test_shell_injection():
 
 def test_argument_path_traversal():
     print("\n--- Testing Argument Path Traversal ---")
-    config = ChatAgentConfig(allowed_paths=[os.getcwd()])
-    agent = ChatAgent(config=config)
-
-    # The registered tool closes over this agent, so patching its validator reaches it.
-    agent.path_validator.is_path_allowed = (
-        lambda path, prompt_user=True: path.startswith(os.getcwd())
-    )
-
-    run_shell = _TOOL_REGISTRY["run_shell_command"]["function"]
-
-    # Test 3: Cat an allowed file, so the refusal below is about the folder
-    print("Test 3: Cat a file inside the allowed folder (cat setup.py)")
-    inside = run_shell(
-        f"cat {os.path.abspath('setup.py')}", working_directory=os.getcwd()
-    )
-    assert inside["status"] == "success", f"an allowed file was refused: {inside}"
-    print("PASS: a file inside the allowed folder is read")
-
-    # Test 4: Cat disallowed file
-    print("Test 4: Cat disallowed file (cat ../secret.txt)")
-    parent_file = os.path.abspath(os.path.join(os.getcwd(), "..", "secret.txt"))
-
-    result = run_shell(f"cat {parent_file}", working_directory=os.getcwd())
-
-    # "No such file" is an error too, so only a refusal before running counts.
-    _assert_refused(result, "a file outside the allowed folder was read")
-    print(f"PASS: refused before anything ran - {result['error']}")
+    with tempfile.TemporaryDirectory() as tmp:
+        parent = Path(tmp).resolve()
+        working = parent / "allowed"
+        working.mkdir()
+        marker = "parent-only contents"
+        (parent / "outside.txt").write_text(marker, encoding="utf-8")
+        (working / "inside.txt").write_text("permitted", encoding="utf-8")
+        run_shell = _shell(working)
+        inside = run_shell("cat inside.txt", working_directory=str(working))
+        assert inside["status"] == "success" and "permitted" in inside["stdout"], inside
+        result = run_shell("cat ../outside.txt", working_directory=str(working))
+        _assert_refused(result, "a file outside the allowed folder was read")
+        assert marker not in result.get("stdout", ""), result
+        print("PASS: the parent file was refused before execution")
 
 
 if __name__ == "__main__":

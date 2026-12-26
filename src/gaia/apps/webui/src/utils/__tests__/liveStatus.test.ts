@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { stripIsolates } from '../../i18n/registry';
 import { tEn, translator } from '../../i18n/useT';
-import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason } from '../liveStatus';
+import { localizeContextReason, localizeLiveStatus, localizeNarration, localizeSpeedReason, splitToolAction } from '../liveStatus';
 import { SEND_WAITING_NOTICE_TEXT } from '../../services/api';
 
 const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'), label));
@@ -14,9 +14,14 @@ const ar = (label: string) => stripIsolates(localizeLiveStatus(translator('ar'),
 describe('localizeContextReason', () => {
     const NATIVE = "Not available yet: gaiacpp doesn't report what fills its context.";
 
-    it('translates gaiacpp\u2019s reason into the agent\u2019s name, in English and Arabic', () => {
-        expect(localizeContextReason(tEn, NATIVE)).toBe("Not available yet: Fast and light doesn't report what fills its context.");
-        expect(stripIsolates(localizeContextReason(translator('ar'), NATIVE))).toContain('غير متاح بعد: «سريع وخفيف» لا يذكر ما يملأ سياقه.');
+    it('shows the legacy native reason as a per-turn measurement gap in English and Arabic', () => {
+        expect(localizeContextReason(tEn, NATIVE)).toBe("No context usage measurement was available for this turn.");
+        expect(stripIsolates(localizeContextReason(translator('ar'), NATIVE))).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.');
+    });
+
+    it('translates the per-turn reason from the current native sidecar', () => {
+        const reason = 'No context usage measurement was available for this turn.';
+        expect(stripIsolates(localizeContextReason(translator('ar'), reason))).toContain('لم يتوفّر قياس لاستخدام السياق في هذا الدور.');
     });
 
     it('shows a reason it does not know as the backend sent it', () => {
@@ -186,6 +191,13 @@ describe('localizeLiveStatus', () => {
         expect(localizeNarration(t, 'Searching your documents')).toBe(t('tool.query_documents.active'));
         const custom = 'Searching your documents for last week’s meeting';
         expect(localizeNarration(t, custom)).toBe(custom);
+    });
+
+    it.each(['active', 'done'] as const)('splits the Arabic exact-text search label (%s) from its detail', (tense) => {
+        const t = translator('ar');
+        const label = t(`tool.search_indexed_chunks.${tense}`);
+        const detail = 'quarterly budget and forecast for the next fiscal year';
+        expect(splitToolAction(t, `${label}: ${detail}`)).toEqual([label, detail]);
     });
 
     it('localizes browser_wait_for_login narration with detail in Arabic', () => {

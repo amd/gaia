@@ -76,6 +76,9 @@ std::filesystem::path gaiaConfigFile();
 /// in GAIA's config.json, on by default. Throws on any other value, naming its source.
 bool historyCompactionEnabled();
 
+/// Machine document search model from embedding_device, defaulting to GPU.
+std::string savedEmbeddingModel();
+
 /// The thinking level saved for `modelId` in GAIA's config.json (`thinking_levels`), or "".
 /// Throws when the entry is not a one-word level, naming the file.
 std::string savedThinkingLevel(const std::string& modelId);

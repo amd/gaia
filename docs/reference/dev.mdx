@@ -115,8 +115,10 @@ uv pip install -e ".[dev]"
 uv pip install -e ".[dev,talk,rag,ui]"
 ```
 
-**The GAIA agent** (the Python harness, `gaiapy`) is a separate package in the same
-repository. Install it too, editable, to run `gaia chat` or the agent from source:
+**The Python client** (`gaiapy`) is a separate package in this repository.
+For `gaia chat`, [build the native agent](/cpp/gaia-agent#quick-start) in `cpp/build`
+or set `GAIA_GAIACPP_PATH` to the executable. To import `gaiapy` and use its
+compatibility commands from a checkout, install the client in editable mode.
 
 ```bash
 uv pip install -e hub/agents/gaia/python

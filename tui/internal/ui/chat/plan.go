@@ -134,7 +134,8 @@ func (m *ChatModel) planToolFinished(tool string, success bool) {
 	if !success || p.states != nil || !p.active() || p.current < 0 || p.current >= len(p.tools) || p.done > p.current {
 		return
 	}
-	if want := p.tools[p.current]; want != "" && want != tool {
+	// A step that names no tool is the agent's to tick: any call may be only part of it.
+	if p.tools[p.current] != tool {
 		return
 	}
 	p.done = p.current + 1

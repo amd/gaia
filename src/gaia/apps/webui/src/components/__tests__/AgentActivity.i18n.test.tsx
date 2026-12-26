@@ -127,16 +127,28 @@ describe('tool rows', () => {
         const narration = 'Searching your documents';
         const step = tool(1, name, { narration });
         const running = { ...step, active: true, success: undefined, result: undefined };
+        expect(toolRowText(running)).toBe('Searching your documents');
+        expect(toolRowText(step)).toBe('Searched your documents');
         expect(toolRowText(running, ar)).toBe(ar(`tool.${name}.active`));
         expect(toolRowText(step, ar)).toBe(ar(`tool.${name}.done`));
         const detailed = toolRowText({ ...step, narration: `${narration}: meeting notes` }, ar);
         expect(plain(detailed)).toBe(`${plain(ar(`tool.${name}.done`))}: meeting notes`);
     });
 
+    it.each([
+        ['edit_image', 'Edited image', 'Editing image', 'عدّل صورة'],
+        ['upscale_image', 'Upscaled image', 'Upscaling image', 'رفع دقة صورة'],
+        ['generate_3d_model', 'Made 3D model', 'Making 3D model', 'أنشأ نموذجًا ثلاثي الأبعاد'],
+    ])('labels %s while running and after completion', (name, done, active, arabic) => {
+        expect(toolRowText(tool(1, name))).toBe(done);
+        expect(toolRowText(tool(1, name, { active: true, success: undefined, result: undefined }))).toBe(active);
+        expect(plain(toolRowText(tool(1, name), ar))).toBe(`${arabic} (${done})`);
+    });
+
     it('says a failed call failed, in one bracket', () => {
         const failed = tool(1, 'query_documents', { success: false, result: 'timeout' });
-        expect(toolRowText(failed)).toBe('Querying documents failed');
-        expect(plain(toolRowText(failed, ar))).toBe('تعذّر: الاستعلام في المستندات (Querying documents failed)');
+        expect(toolRowText(failed)).toBe('Searching your documents failed');
+        expect(plain(toolRowText(failed, ar))).toBe('تعذّر: الاستعلام في المستندات (Searching your documents failed)');
     });
 
     it('labels a tool it has no entry for by its name', () => {
