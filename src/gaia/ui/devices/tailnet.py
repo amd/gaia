@@ -76,8 +76,13 @@ class TailnetRoute(AwayRoute):
         return self._wanted and tailnet_ipv4() is not None
 
     @property
+    def wanted(self) -> bool:
+        return self._wanted
+
+    @property
     def error_code(self) -> Optional[AwayRouteErrorCode]:
-        if (self._wanted or self._refused) and tailnet_ipv4() is None:
+        # A wanted route waiting for Tailscale isn't an error; ``wanted`` says so.
+        if self._refused and tailnet_ipv4() is None:
             return "no_tailscale_address"
         return None
 

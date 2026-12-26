@@ -1594,6 +1594,7 @@ private:
                 // A value written against its flag (-t../out, -Clink): every tail that looks like a path
                 // or names something that exists is checked.
                 for (size_t cut = 2; cut < t.size() && cut < 64; ++cut) {
+                    if ((static_cast<unsigned char>(t[cut]) & 0xC0) == 0x80) continue;  // inside a UTF-8 letter
                     const std::string value = t.substr(cut);
                     bool pathLike = value.size() > 1 && (value[0] == '/' || value.rfind("~/", 0) == 0 ||
                                                          value.rfind("../", 0) == 0 || value == ".." ||

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Check, Copy, Hourglass } from 'lucide-react';
+import { AlertTriangle, Check, Clock, Copy, Hourglass } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n/translator';
@@ -292,15 +292,18 @@ export function DevicesSettings() {
     }, [refresh]);
 
     const tailnet = status?.routes?.find((r) => r.kind === 'tailnet');
+    // Turned on but Tailscale isn't up: still on, so the switch turns it off.
+    const tailnetWanted = !!(tailnet?.on || tailnet?.wanted);
+    const tailnetWaiting = !!tailnet?.wanted && !tailnet.on;
     const toggleTailnet = () => act(async () => {
-        setStatus(await (tailnet?.on ? stopAwayRoute('tailnet') : startAwayRoute('tailnet')));
+        setStatus(await (tailnetWanted ? stopAwayRoute('tailnet') : startAwayRoute('tailnet')));
     });
 
     useEffect(() => {
-        if (!waiting) return;
+        if (!waiting && !tailnetWaiting) return;
         const timer = setInterval(() => void refresh(), 5000);
         return () => clearInterval(timer);
-    }, [waiting, refresh]);
+    }, [waiting, tailnetWaiting, refresh]);
 
     const toggle = () => act(async () => {
         if (listening) setOffer(null);
@@ -386,7 +389,7 @@ export function DevicesSettings() {
                                 <input
                                     type="checkbox"
                                     role="switch"
-                                    checked={tailnet.on}
+                                    checked={tailnetWanted}
                                     disabled={!listening}
                                     aria-describedby="devices-tailnet-hint"
                                     onChange={() => void toggleTailnet()}
@@ -400,6 +403,12 @@ export function DevicesSettings() {
                                 ? <MarkedText text={t('settings.devices.tailnetOnHint', { address: markLtr(new URL(tailnet.origin).hostname) })} />
                                 : t('settings.devices.tailnetHint')}
                         </p>
+                        {tailnetWaiting && (
+                            <p className="devices-route-waiting" role="status" aria-live="polite">
+                                <Clock size={14} aria-hidden="true" className="devices-route-waiting-icon" />
+                                <span>{t('settings.devices.tailnetWaiting')}</span>
+                            </p>
+                        )}
                         {tailnet.error_code && (
                             <p className="settings-error" role="alert">{mapped(ROUTE_ERROR_KEYS, tailnet.error_code, t, 'route error')}</p>
                         )}

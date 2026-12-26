@@ -435,6 +435,10 @@ agent only) to select an already-discovered model. Successful switches preserve 
 and loaded skills. A failed switch keeps the previous model. If the agent restarts
 mid-session, the TUI reports any reversion to its launch model.
 
+If an online provider still lists a model but reports it missing during a
+reply, `/model` and `/provider` mark it **Unavailable** for this chat. You
+can still pick it. The warning clears when the model answers again.
+
 ### Your model is remembered
 
 The model you last switched to — from `/provider`, `/model`, or the provider
