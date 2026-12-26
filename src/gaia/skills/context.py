@@ -501,7 +501,7 @@ def _temp_root(call: SkillCall) -> Path:
                 base = Path(tempfile.gettempdir())
         base.mkdir(parents=True, exist_ok=True)
         # Resolved, so _inside compares like with like when GAIA_HOME is a link.
-        call._temp_root = Path(tempfile.mkdtemp(prefix="call-", dir=base)).resolve()
+        call._temp_root = Path(tempfile.mkdtemp(prefix="gaia-", dir=base)).resolve()
     return call._temp_root
 
 

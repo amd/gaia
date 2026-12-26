@@ -16,6 +16,7 @@ import inspect
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -28,7 +29,7 @@ import pytest
 from gaia.agents.base.agent import Agent
 from gaia.security import PathValidator
 from gaia.skills import parse_skill_file
-from gaia.skills.context import SkillContextError
+from gaia.skills.context import SkillContextError, bind
 from gaia.skills.manager import SkillManager
 
 openpyxl = pytest.importorskip("openpyxl")
@@ -767,6 +768,26 @@ def test_recalculation_runs_only_inside_the_skill_call(data_book, tmp_path):
     """Outside a tool call there is no agent scope to check the copy against."""
     with pytest.raises(SkillContextError):
         workbook_check.recalculate(_save(data_book, tmp_path))
+
+
+def test_recalculation_launches_with_the_short_configured_profile(
+    agent, folders, data_book, monkeypatch
+):
+    def convert(_name, args, *, timeout):
+        source = Path(args[-1])
+        profile = source.parent / "p"
+        assert f"-env:UserInstallation={profile.as_uri()}" in args
+        settings = profile / "user" / "registrymodifications.xcu"
+        assert settings.read_text() == workbook_check._ALWAYS_RECALC_PROFILE
+        shutil.copyfile(source, source.parent / "out" / "source.xlsx")
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setenv("GAIA_HOME", str(folders[0] / ("long" * 25)))
+    monkeypatch.setattr(workbook_check, "run_program", convert)
+    with bind(agent, parse_skill_file(SKILL_DIR)):
+        result = workbook_check.recalculate(_save(data_book, folders[0]))
+        assert result.is_file()
+    assert not result.parent.parent.exists()
 
 
 def test_the_skill_declares_what_the_recalculation_needs():

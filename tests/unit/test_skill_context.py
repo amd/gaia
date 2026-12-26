@@ -655,8 +655,12 @@ def test_a_long_gaia_home_gets_a_short_temp_folder(agent, tmp_path, monkeypatch,
     with skill_context.bind(agent, skill):
         folder = skill_context.temp_dir("p")
         # Don't spend the available path length on extra folders under TEMP.
-        assert folder.parent.parent == Path(tempfile.gettempdir()).resolve()
-        assert len(str(folder)) < 150
+        base = Path(tempfile.gettempdir()).resolve()
+        assert folder.parent.parent == base
+        assert folder.parent.name.startswith("gaia-")
+        # A 104-unit TEMP leaves 16 Windows path units for the call and profile.
+        suffix = os.sep + str(folder.relative_to(base))
+        assert len(suffix.encode("utf-16-le")) // 2 <= 16
         assert folder.is_dir()
     assert not folder.parent.exists()
 

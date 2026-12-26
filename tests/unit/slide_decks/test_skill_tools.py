@@ -18,7 +18,7 @@ import pytest
 
 from gaia.skills import parse_skill_file, validate_skill
 from gaia.skills.audit import audit_skill
-from gaia.skills.context import bind
+from gaia.skills.context import bind, temp_dir
 from gaia.skills.loader import register_skill_tools, unregister_skill_tools
 
 from .conftest import SKILL_DIR
@@ -393,6 +393,9 @@ def test_export_slide_image_saves_a_png_by_default_and_jpeg_on_request(
         )
         bad = fns["export_slide_image"](deck_path=deck, image_format="gif")
         missing = fns["export_slide_image"](deck_path=deck, slide=4)
+        profile = temp_dir() / "p"
+        assert profile.is_dir()
+    assert not profile.parent.exists()
     assert built["status"] == "ok", built
     assert png["status"] == "ok", png
     p = png["images"][0]["path"]

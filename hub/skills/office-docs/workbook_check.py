@@ -917,8 +917,9 @@ def recalculate(path: Path) -> Path:
         RuntimeError: LibreOffice did not produce the copy.
     """
     source = copy_to_temp(path, "source" + path.suffix.lower())
-    write_temp_file("profile/user/registrymodifications.xcu", _ALWAYS_RECALC_PROFILE)
-    profile = temp_dir("profile").as_uri()
+    # Match slide-decks' short profile name for long Windows paths.
+    write_temp_file("p/user/registrymodifications.xcu", _ALWAYS_RECALC_PROFILE)
+    profile = temp_dir("p").as_uri()
     out_dir = temp_dir("out")
     try:
         proc = run_program(
