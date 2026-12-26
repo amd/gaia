@@ -190,11 +190,14 @@ jobs:
           # A shader saved by an earlier run would hide a driver crash.
           AMD_VK_USE_PIPELINE_CACHE: '0'
         run: |
+          # The tests run with a home folder of their own, and GAIA reads the model file.
+          if (-not $env:HF_HUB_CACHE) { $env:HF_HUB_CACHE = "$env:USERPROFILE\.cache\huggingface\hub" }
           try {
               .\installer\scripts\ensure-lemonade-running.ps1 -JobScoped -ModelName "Qwen3.5-4B-GGUF" -Port 13305 -CtxSize 65536 -InitWaitTime 10
               if ($LASTEXITCODE -ne 0) { throw "Lemonade setup failed (exit $LASTEXITCODE)" }
-              python -m pytest tests/hardware/test_short_prompt_sizes.py -v
-              if ($LASTEXITCODE -ne 0) { throw "A short prompt was not answered (exit $LASTEXITCODE)" }
+              python -m pytest tests/hardware/test_short_prompt_sizes.py -v -rs | Tee-Object -Variable report
+              if ($LASTEXITCODE -ne 0) { throw "The short-prompt test failed (exit $LASTEXITCODE)" }
+              if ($report -match '\d+ skipped') { throw "The short-prompt test was skipped, so nothing was checked" }
           } finally {
               if ($env:LEMONADE_PROCESS_ID) {
                   Stop-Process -Id $env:LEMONADE_PROCESS_ID -Force -ErrorAction SilentlyContinue

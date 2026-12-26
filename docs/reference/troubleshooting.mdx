@@ -749,7 +749,7 @@ error. To run the chat model in the cloud instead, see
   <Accordion title="The model server stops on a message of one exact length" icon="triangle-exclamation">
     On Windows, AMD's Vulkan driver can crash while it prepares llama.cpp's code for a prompt piece of one exact length, such as one that ends six tokens past a multiple of 512. The model server stops and has to load again. Seen on a Radeon 8060S with driver 32.0.31007.1017.
 
-    GAIA avoids it when it loads the model: it reads the model file and keeps the few matrices that need this code on the CPU. A model with more than 256 MB of them stays on the GPU, because moving it would slow every reply. If a request still stops the model server, GAIA sends it once more at a slightly different length.
+    GAIA avoids it when it loads the model: it reads the model file and keeps the few matrices that need this code on the CPU. A model with more than 256 MB of them stays on the GPU, because moving it would slow every reply.
 
     GAIA leaves any llama.cpp arguments you saved for a model, and a model you loaded yourself, as they are. If the crash happens there, start Lemonade with `GGML_VK_DISABLE_COOPMAT=1`. That avoided it on Gemma 4 E4B, but prompts are read at about half the speed.
   </Accordion>

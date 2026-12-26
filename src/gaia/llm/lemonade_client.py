@@ -12159,9 +12159,11 @@ class LemonadeClient:
             ):
                 llamacpp_args = with_gpu_token_embd(llamacpp_args)
             if backend is None or backend == "vulkan":
-                llamacpp_args = with_cpu_matrices(
-                    llamacpp_args, self._matrices_kept_on_cpu(model_name, backend)
-                )
+                on_cpu = self._matrices_kept_on_cpu(model_name, backend)
+                llamacpp_args = with_cpu_matrices(llamacpp_args, on_cpu)
+                if on_cpu and configured_lemonade_url():
+                    # A server GAIA doesn't run gets them for this load only.
+                    save_options = False
         if llamacpp_args:
             request_data["llamacpp_args"] = llamacpp_args
         if ctx_size is not None:

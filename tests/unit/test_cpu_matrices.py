@@ -132,7 +132,11 @@ def test_gaias_saved_flags_are_still_gaias(args, tables):
     assert users_llamacpp_args({"recipe_options": {"llamacpp_args": sent}}) is None
 
 
-def _load(
+def _load(hub, **where):
+    return _sent(hub, **where).get("llamacpp_args") or ""
+
+
+def _sent(
     hub, *, backend="vulkan", devices=AMD, platform="win32", saved=None, own=True
 ):
     client = LemonadeClient(verbose=False, base_url="http://localhost:13305/api/v1")
@@ -163,7 +167,7 @@ def _load(
         patch("gaia.llm.lemonade_client.sys.platform", platform),
     ):
         client.load_model(MODEL, ctx_size=65536, auto_download=False)
-    return sent.get("llamacpp_args") or ""
+    return sent
 
 
 def test_a_windows_vulkan_load_on_amd_keeps_them_on_the_cpu(hub):
@@ -198,6 +202,18 @@ def test_a_server_the_user_runs_gets_them_too_and_nothing_else(hub):
     assert _load(hub, own=False) == (
         f"{CHAT_LLAMACPP_ARGS} --override-tensor helper.weight=CPU"
     )
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_server_gaia_does_not_run_never_saves_them(hub, monkeypatch, named):
+    monkeypatch.delenv("GAIA_LEMONADE_EMBEDDED", raising=False)
+    monkeypatch.delenv("LEMONADE_BASE_URL", raising=False)
+    assert _sent(hub)["save_options"] is True
+    if named:
+        monkeypatch.setenv("LEMONADE_BASE_URL", "http://localhost:13305/api/v1")
+    sent = _sent(hub, own=named)
+    assert "helper.weight=CPU" in sent["llamacpp_args"]
+    assert "save_options" not in sent
 
 
 def test_the_users_own_flags_are_left_alone(hub):

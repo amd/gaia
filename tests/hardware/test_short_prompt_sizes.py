@@ -12,22 +12,25 @@ the smallest one that crashed on every try.
 
 import os
 import random
+import sys
 
 import pytest
 import requests
 
+from gaia.llm.cpu_matrices import cpu_placements, model_files
 from gaia.llm.lemonade_client import SMALL_DEFAULT_MODEL_NAME, LemonadeClient
+from gaia.llm.lemonade_embedded import _models_dir
 
 # The server reads a prompt's last four tokens on their own: 44 gives pieces of 1 to 40.
 SIZES = range(1, 45)
 
 
-def _llama_server(client: LemonadeClient, model: str) -> str:
-    """The address of the llama-server Lemonade started for *model*."""
+def _loaded(client: LemonadeClient, model: str) -> dict:
+    """Lemonade's entry for the running *model*: its address and flags."""
     health = requests.get(f"{client.base_url}/health", timeout=30).json()
     for entry in health.get("all_models_loaded") or []:
         if entry.get("model_name", "").removeprefix("user.") == model:
-            return entry["backend_url"].rstrip("/").removesuffix("/v1")
+            return entry
     raise AssertionError(f"{model} isn't loaded: {health}")
 
 
@@ -35,7 +38,19 @@ def test_every_short_prompt_size_is_answered(require_lemonade):
     model = os.environ.get("GAIA_SIZES_MODEL") or SMALL_DEFAULT_MODEL_NAME
     client = LemonadeClient(model=model)
     client.load_model(model, ctx_size=65536, prompt=False)
-    server = _llama_server(client, model)
+    listed = client.list_models(show_all=True)["data"]
+    checkpoint = next(m["checkpoint"] for m in listed if m["id"].endswith(model))
+    files = model_files(checkpoint, _models_dir())
+    assert files, (
+        f"GAIA can't find {model}'s file in {_models_dir() or 'the default folder'}, so "
+        "this would test a load without its fix. Set HF_HUB_CACHE to Lemonade's folder."
+    )
+    loaded = _loaded(client, model)
+    if sys.platform == "win32":
+        flags = loaded["recipe_options"]["llamacpp_args"]
+        missing = [p for p in cpu_placements(files) if p not in flags]
+        assert not missing, f"{model} was loaded without {missing}: {flags}"
+    server = loaded["backend_url"].rstrip("/").removesuffix("/v1")
     # Token ids, so the size is exact; random, so no size is answered from the last one.
     pick = random.Random(1)
     for size in SIZES:

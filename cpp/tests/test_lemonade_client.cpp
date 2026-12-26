@@ -1558,6 +1558,7 @@ TEST(LemonadeClientLoadParity, KeepsHalfPrecisionMatricesOffAnAmdGpuUnderWindows
 #ifdef _WIN32
     EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables + ",helper.weight=CPU");
     EXPECT_EQ(asGuest(), flags + " --override-tensor helper.weight=CPU") << "on a server someone else runs";
+    EXPECT_FALSE(srv.loadBodies.back().contains("save_options")) << "for that load only";
 #else
     EXPECT_EQ(sent("user.Half", "vulkan", "amd_igpu"), tables);
 #endif
