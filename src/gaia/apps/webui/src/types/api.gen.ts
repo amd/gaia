@@ -3585,6 +3585,7 @@ export interface ProviderModelEntry {
   npu_problems?: ProviderNpuProblem[] | null;
   placement?: ProviderPlacement | null;
   price: PriceCard | null;
+  provider_missing?: boolean;
   rank: number | null;
   recipe: string | null;
   size_gb: number | null;

@@ -12898,6 +12898,11 @@
           }
         ]
       },
+      "provider_missing": {
+        "default": false,
+        "title": "Provider Missing",
+        "type": "boolean"
+      },
       "rank": {
         "anyOf": [
           {
