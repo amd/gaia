@@ -12849,6 +12849,17 @@
         ],
         "title": "Capacity Error"
       },
+      "capacity_gb": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Capacity Gb"
+      },
       "memory_gb": {
         "anyOf": [
           {

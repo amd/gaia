@@ -560,6 +560,18 @@ describe('SetupScreen: the recommendation', () => {
         expect(await planScreen()).toHaveTextContent(`${QWEN.name} is a bigger model that answers better, but it needs about 25.2 GB of memory and this PC has 14.9 GB.`);
     });
 
+    it('uses the same memory budget for the selected model and its larger alternative', async () => {
+        const big = { ...QWEN, fits: false as const, fit_code: 'memory' as const, need_gb: 27.1, capacity_gb: 16, planned: false, selected: false, recommended: false };
+        const small = { ...GEMMA_CHAT, chat_choice: true, capacity_gb: 16, need_gb: 5.9 };
+        mockedApi.getSetupPlan.mockResolvedValue(plan([small, big, EMBED], {
+            capacity_gb: 6.4, chat_model: { id: GEMMA.id, user_set: false, size_gb: 5.97, downloaded: false },
+        }));
+        await open();
+        const card = await planScreen();
+        expect(card).toHaveTextContent('needs about 25.2 GB of memory and this PC has 6.0 GB');
+        expect(card).not.toHaveTextContent('this PC has 14.9 GB');
+    });
+
     it('says how much memory the pick leaves for other apps', async () => {
         const small = { ...GEMMA_CHAT, chat_choice: true };
         mockedApi.getSetupPlan.mockResolvedValue(plan([small, EMBED], { left_for_apps_gb: 13.1, chat_model: { id: GEMMA.id, user_set: false, size_gb: 5.97, downloaded: false } }));
@@ -620,6 +632,16 @@ describe('SetupScreen: the recommendation', () => {
         mockedApi.getSetupPlan.mockResolvedValue(plan([noFit, EMBED], { chat_model: { id: GEMMA.id, user_set: true, size_gb: 0, downloaded: true } }));
         await open();
         expect(await planScreen()).toHaveTextContent('Needs about 7.9 GB; this PC has 4.0 GB. It may be very slow or fail to load.');
+    });
+
+    it('uses memory left for models in the plan and the confirmation', async () => {
+        const noFit = { ...GEMMA_CHAT, chat_choice: true, fits: false as const, fit_code: 'memory' as const, need_gb: 8.5, capacity_gb: 7.5 };
+        mockedApi.getSetupPlan.mockResolvedValue(plan([noFit, EMBED], { capacity_gb: 2.1, chat_model: { id: GEMMA.id, user_set: true, size_gb: 0, downloaded: true } }));
+        await open();
+        const warning = 'Needs about 7.9 GB; this PC has 2.0 GB.';
+        expect(await planScreen()).toHaveTextContent(warning);
+        await clickStart();
+        expect(await screen.findByRole('alertdialog')).toHaveTextContent(warning);
     });
 
     it("calls no model this PC can't run a bigger model", async () => {

@@ -3484,6 +3484,10 @@ plan and make one set of choices.
     `false`. `POST /api/setup/chat-model`, `/vision-model`, `/models/skip` and
     `/models/remove` take the same query for the plan they return, and
     `/models/skip` checks the model against that plan.
+    On GET, pass `skip_embedding_model=true` to preview skipping the
+    search download or `false` to include it. The preview leaves saved
+    choices alone. An installed search model still counts toward memory
+    when the selected features use it.
 
     Each `catalog` entry says `support` (`verified`, `untested`, or null for an
     optional model), `reads_images`, `feature_tier` and `source`, and
@@ -3498,9 +3502,11 @@ plan and make one set of choices.
     left to download, `downloaded`, `recommended`, `selected`, `skipped`,
     `chat_choice`, `gaia_model` (GAIA's own model, not one only this
     Lemonade has), and `fits` with `need_gb` / `capacity_gb` / `fit_reason`;
-    every `*_gb` field is decimal GB; the memory figures are converted from
-    the GiB Lemonade reports, the same way `/api/gpu-memory` converts them, so
-    the two read the same number for the same PC),
+    every `*_gb` field uses decimal GB). The entry's `capacity_gb` is its
+    device's memory pool. The plan's `capacity_gb` reserves room for other
+    apps on PCs that share RAM. A model with `fits=true` and `tight=true`
+    fits in the pool but exceeds this budget. An NPU model uses its own
+    pool. The plan also reports
     `disk` (`path`, `free_gb`, `source`), `disk_warning`, and `skipped_models`.
     `npu` says whether this PC has an NPU (`present`), whether a model can run
     on it now (`ready`), and what stops it (`problems`, each `code`, `title`,
@@ -3920,6 +3926,10 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     (`Qwen4-35B-A3B-GGUF`, `Gemma-4-E4B-it-GGUF` and the configured default);
     cloud providers list their own. Recommended models come first with a
     `rank`, `note`, and the measured `evidence` behind the pick.
+
+    The local response gives `memory_gb` for the device and `capacity_gb`
+    for models after reserving room for other apps. Both use decimal GB and
+    can be `null` when hardware information is unavailable.
 
     Each local model also carries `display_name`; `state` (`loaded`,
     `downloaded` or `not_downloaded`); `placement` — `label` such as

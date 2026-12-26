@@ -3558,6 +3558,7 @@ export interface ProviderModelsResponse {
   blocked?: boolean | null;
   blocked_reason?: string | null;
   capacity_error?: string | null;
+  capacity_gb?: number | null;
   memory_gb?: number | null;
   memory_source?: string | null;
   models: ProviderModelEntry[];

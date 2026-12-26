@@ -162,6 +162,11 @@ func newSelection(p setupapi.Plan, cloud bool) selection {
 	}
 	for _, e := range p.Catalog {
 		r := entryFrom(e)
+		// The entry describes the whole pool. The plan reserves room for
+		// other apps. An NPU uses its own pool, independent of that budget.
+		if !r.npu && r.haveGB != nil && p.CapacityGB != nil && *p.CapacityGB < *r.haveGB {
+			r.haveGB = p.CapacityGB
+		}
 		if cloud && !(r.embedding && r.planned) {
 			continue
 		}

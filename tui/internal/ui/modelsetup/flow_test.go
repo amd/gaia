@@ -4,6 +4,7 @@
 package modelsetup
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -2021,6 +2022,57 @@ func TestOverBudgetDefaultNeedsConfirmationEvenOnDisk(t *testing.T) {
 	h.key("enter", "y")
 	if !api.Called("run") || api.Called("chat") {
 		t.Fatalf("confirmation should use the default: %v", api.CallList())
+	}
+}
+
+func TestChatRowUsesTheSameBudgetAsTheMachineDetails(t *testing.T) {
+	p := smallPC()
+	p.CapacityGB = f.Float(6.4)
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: p, G: discreteGPU()})
+	h.focusID(qwen2b)
+	h.expect(fitLine(4.1, 6.4))
+	h.expectNot(fitLine(4.1, 10.7))
+}
+
+func TestRevertingSearchAfterDecliningChatSavesTheVisibleChoice(t *testing.T) {
+	p := smallPC()
+	api := &f.Fake{P: p, G: discreteGPU(), NoFit: map[string]setupapi.Ack{
+		qwen4b: {Code: "no_fit", ModelID: qwen4b, Message: "This model may be slow."},
+	}}
+	h := newHarness(t, ModeFirstRun, api)
+	// The real backend returns a fresh plan for every change.
+	api.P.Catalog = append([]setupapi.CatalogEntry(nil), p.Catalog...)
+	h.m.sel.pickChat(qwen4b)
+	h.focusID(emb)
+	h.key("space", "enter")
+	h.expect("This model may be slow.")
+	if !api.Called("skip "+emb+" true") || api.Called("run") {
+		t.Fatalf("expected only the search change before confirmation: %v", api.CallList())
+	}
+	h.key("n")
+	h.m.sel.pickChat(qwen2b)
+	h.focusID(emb)
+	h.key("space", "enter")
+	if !api.Called("skip "+emb+" false") || !api.Called("run") || api.P.Catalog[1].Skipped {
+		t.Fatalf("expected the restored search choice before setup: %v", api.CallList())
+	}
+}
+
+func TestSaveErrorKeepsTheLastSavedSearchChoiceAndPendingEdits(t *testing.T) {
+	h := newHarness(t, ModeFirstRun, &f.Fake{P: smallPC(), G: discreteGPU()})
+	h.m.sel.pickChat(qwen4b)
+	h.focusID(emb)
+	h.key("space")
+	saved := smallPC()
+	saved.Catalog[1].Skipped, saved.Catalog[1].Selected = true, false
+	h.m, _ = h.m.applied(appliedMsg{plan: saved, err: errors.New("chat model unavailable")})
+	if _, changed := h.m.sel.searchChange(); changed || h.m.sel.chat != qwen4b {
+		t.Fatal("lost the saved search change or the pending chat model")
+	}
+	h.focusID(emb)
+	h.key("space")
+	if _, changed := h.m.sel.searchChange(); !changed {
+		t.Fatal("reverting search must send a new choice")
 	}
 }
 

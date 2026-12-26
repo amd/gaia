@@ -781,6 +781,11 @@ func applyChoices(api setupapi.API, plan setupapi.Plan, sel selection, ackChat b
 
 func (m Model) applied(msg appliedMsg) (Model, tea.Cmd) {
 	m.busy = ""
+	if msg.err != nil || msg.ack != nil {
+		// A preceding skip or chat choice may already be saved. Keep the
+		// user's edits, but compare their next submission to that saved plan.
+		m = m.withPlan(msg.plan, true)
+	}
 	if msg.err != nil {
 		m.note = "Could not save your choices: " + msg.err.Error()
 		return m, nil

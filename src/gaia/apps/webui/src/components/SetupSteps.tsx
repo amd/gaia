@@ -12,7 +12,7 @@ import { Reveal } from './setup/Reveal';
 import { SetupFooter } from './setup/SetupFooter';
 import { gpuGbAtSetting, restartLine } from './setup/GpuMemoryPanel';
 import {
-    catalogOf, isEmbedding, isVision, pendingDownloads, resolveVision, shortfall, recommendedSelection,
+    catalogOf, isEmbedding, isVision, pendingDownloads, resolveVision, shortfall, recommendedSelection, withModelBudget,
     type Selection,
 } from './setup/selection';
 
@@ -116,7 +116,7 @@ export function ModelsStep({
                 <Reveal open={noChat}>
                     <p className="setup-error" id="setup-no-chat">{t('setup.models.noChatReason')}</p>
                 </Reveal>
-                {big.length > 0 && <span className="visually-hidden">{big.map((e) => tooBigText(e, t)).join(' ')}</span>}
+                {big.length > 0 && <span className="visually-hidden">{big.map((e) => tooBigText(withModelBudget(e, plan), t)).join(' ')}</span>}
                 {error && <p className="setup-error" role="alert">{error}</p>}
                 <SetupFooter>
                     <button type="button" className="btn-secondary" onClick={onBack} disabled={busy}>{t('setup.back')}</button>

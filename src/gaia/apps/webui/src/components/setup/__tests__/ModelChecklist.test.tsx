@@ -12,8 +12,8 @@ const QWEN_VL = entry({
     chat_choice: false,
 });
 
-function renderSettings(catalog: Parameters<typeof plan>[0]) {
-    const p = plan(catalog);
+function renderSettings(catalog: Parameters<typeof plan>[0], over: Parameters<typeof plan>[1] = {}) {
+    const p = plan(catalog, over);
     render(
         <>
             <h2 id="h">Models</h2>
@@ -32,6 +32,16 @@ describe('image-reading caveat in Settings', () => {
         renderSettings([{ ...GEMMA, selected: false, planned: false, recommended: false, gaia_model: true }, QWEN_VL]);
         expect(screen.getAllByText(/can’t read images or screenshots/).length).toBeGreaterThan(0);
     });
+});
+
+it('reserves room for other apps while keeping the NPU pool separate', () => {
+    renderSettings([
+        { ...QWEN, id: 'Qwen3.5-2B-GGUF', need_gb: 5.9, capacity_gb: 9.7 },
+        { ...FLM, gaia_model: true, planned: true, selected: false, downloaded: false, fits: true, need_gb: 3.5, capacity_gb: 16 },
+    ], { capacity_gb: 6.4 });
+    expect(screen.getByText(/this PC has 6.0 GB for models/)).toBeInTheDocument();
+    expect(screen.getByText(/this PC has 14.9 GB for models/)).toBeInTheDocument();
+    expect(screen.queryByText(/this PC has 9.0 GB for models/)).not.toBeInTheDocument();
 });
 
 it('warns when the selected model leaves too little memory for other apps', () => {

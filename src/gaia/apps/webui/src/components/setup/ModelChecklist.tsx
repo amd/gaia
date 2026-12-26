@@ -12,7 +12,7 @@ import { Reveal } from './Reveal';
 import { ExperimentalTag, ExperimentalWarning } from '../ExperimentalTag';
 import { UntestedBackendTag } from '../UntestedBackendTag';
 import {
-    catalogOf, chatCandidates, installedOnlyRows, isEmbedding, isNpu, isVision, mainRows, moreRows,
+    catalogOf, chatCandidates, installedOnlyRows, isEmbedding, isNpu, isVision, mainRows, moreRows, withModelBudget,
     roundTotal, shortfall, totals, type Selection,
 } from './selection';
 
@@ -270,7 +270,7 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
     const row = (e: SetupCatalogEntry) => (
         <ModelRow
             key={e.id}
-            entry={e}
+            entry={withModelBudget(e, plan)}
             ticked={selection.ticked.has(e.id)}
             onToggle={(on) => onToggle(e.id, on)}
             disabled={disabled}

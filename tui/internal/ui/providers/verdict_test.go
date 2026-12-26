@@ -86,6 +86,15 @@ func TestAnOlderPlanWithoutAnNPUFieldLeavesADownloadedFLMModelSelectable(t *test
 	}
 }
 
+func TestProviderShowsMemoryLeftForModels(t *testing.T) {
+	for ram, want := range map[float64]string{16: "6.4 GB", 8: "0.0 GB"} {
+		c := lemonade.Capacity{MemoryGB: 9, MemorySource: "AMD iGPU", InstalledRAMGB: ram}
+		if got := modelMemoryLine(c); got != "This PC: "+want+" for models (AMD iGPU)" {
+			t.Errorf("on %.0f GB RAM: %s", ram, got)
+		}
+	}
+}
+
 func TestProviderUsesThePlansFloorFitBeforeAndAfterDownload(t *testing.T) {
 	const id = "Qwen3.5-2B-GGUF"
 	pool := lemonade.Capacity{MemoryGB: 9, MemorySource: "AMD iGPU", InstalledRAMGB: 16, DiskFreeGB: 500}

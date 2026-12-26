@@ -260,11 +260,17 @@ def is_skipped(model_id: str, skipped: Iterable[str]) -> bool:
     return any(ids_match(model_id, s) for s in skipped)
 
 
-def embedder_available(client, selected: Optional[Iterable[str]] = None) -> bool:
+def embedder_available(
+    client,
+    selected: Optional[Iterable[str]] = None,
+    *,
+    installed: Optional[bool] = None,
+) -> bool:
     """Will the default search model be on disk after setup?
 
     Skipping a download leaves installed copies usable by the sidecar.
     *selected* includes any unsaved changes being previewed.
+    *installed* reuses a catalog the caller has already read.
     """
     from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL
 
@@ -273,6 +279,8 @@ def embedder_available(client, selected: Optional[Iterable[str]] = None) -> bool
         if selected is not None
         else not is_skipped(DEFAULT_EMBEDDING_MODEL, skipped_models())
     )
+    if installed is not None:
+        return pending or installed
     return pending or bool(
         client and client.check_model_available(DEFAULT_EMBEDDING_MODEL)
     )

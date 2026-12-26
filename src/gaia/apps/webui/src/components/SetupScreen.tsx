@@ -40,8 +40,8 @@ import { TestStep, testHeading } from './setup/TestStep';
 import { useCloseNote } from './setup/closeNote';
 import { CheckRow } from './setup/JobModels';
 import {
-    canCreateImages, cantRunHere, catalogOf, extraModels, initialSelection, isEmbedding, isNpu, isOptional, overallFromPlan,
-    pendingDownloads, reseedSelection, resolveVision, savedImage, savedVision, shortfall, skipChanges, toggle, tooBig, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
+    canCreateImages, cantRunHere, catalogOf, extraModels, fitWarnings, initialSelection, isEmbedding, isNpu, isOptional, modelBudget, overallFromPlan, withModelBudget,
+    pendingDownloads, reseedSelection, resolveVision, savedImage, savedVision, searchChange, shortfall, skipChanges, toggle, totals, type Selection, onlyTight, visionOffOnNpu } from './setup/selection';
 import type {
     GpuMemoryStatus, LemonadeFound, PreflightReport, ProviderId, SetupCatalogEntry,
     SetupConfirm, SetupModelProgress, SetupPlan, SetupProblem, SetupRunStatus, SetupTest, StartCard, AgentPrograms,
@@ -529,7 +529,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         setAckDisk(acknowledgeLowDisk);
         const catalog = catalogOf(plan);
         const fitConfirmed = (current: SetupPlan) => {
-            const big = tooBig(catalogOf(current), selection).filter((e) => !e.downloaded || e.id === selection.defaultChat);
+            const big = fitWarnings(current, selection);
             const cantRun = big.find(cantRunHere);
             if (cantRun) {
                 const key = cantRun.id === selection.defaultChat ? 'setup.models.cantRun.chat' : 'setup.models.cantRun.other';
@@ -549,7 +549,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
             if (!cloud) {
                 // Search can share memory with chat. Check the proposed selection
                 // before saving it, then let a changed chat choice see that same setup.
-                const search = skipChanges(plan, selection).find((c) => catalog.some((e) => e.id === c.id && isEmbedding(e)));
+                const search = searchChange(plan, selection);
                 const preview = search ? await api.getSetupPlan(false, search.skipped) : plan;
                 if (!fitConfirmed(preview)) return;
                 if (search) {
@@ -1249,7 +1249,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                     </dl>
                                     <div className="setup-card-lines">
                                         {chatEntry && memoryWarning && (
-                                            <p role="note">{tooBigText(chatEntry, t)}</p>
+                                            <p role="note">{tooBigText(withModelBudget(chatEntry, plan), t)}</p>
                                         )}
                                         <p>{t(remoteServer ? 'setup.plan.why.privateRemote' : 'setup.plan.why.private')}</p>
                                         {visionOffOnNpu(chatEntry) && <p>{t('setup.plan.why.noImagesNpu')}</p>}
@@ -1260,11 +1260,11 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                             {!selection.chatChosen && !memoryWarning && <li>{t('setup.plan.why.evaluated')}</li>}
                                             {!selection.chatChosen && !remoteServer && !memoryWarning && plan.left_for_apps_gb != null && <li>{t('setup.plan.why.headroom', { left: formatFitGb(plan.left_for_apps_gb) })}</li>}
                                             {chatEntry?.need_gb != null && chatEntry.capacity_gb != null && chatEntry.fits && !chatEntry.tight && (
-                                                <li>{t(remoteServer ? 'setup.plan.why.fitsRemote' : 'setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(isNpu(chatEntry) ? chatEntry.capacity_gb : plan.capacity_gb ?? chatEntry.capacity_gb) })}</li>
+                                                <li>{t(remoteServer ? 'setup.plan.why.fitsRemote' : 'setup.plan.why.fits', { need: formatFitGb(chatEntry.need_gb), have: formatFitGb(modelBudget(chatEntry, plan) ?? chatEntry.capacity_gb) })}</li>
                                             )}
                                             {/* A model already short of room is no place to pitch a bigger one. */}
                                             {biggerOption && biggerOption.id !== chatEntry?.id && biggerOption.need_gb != null && biggerOption.capacity_gb != null && chatEntry?.fits !== false && !chatEntry?.tight && (
-                                                <li>{t(remoteServer ? 'setup.plan.why.biggerRemote' : 'setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(biggerOption.capacity_gb) })}</li>
+                                                <li>{t(remoteServer ? 'setup.plan.why.biggerRemote' : 'setup.plan.why.bigger', { name: biggerOption.name, need: formatFitGb(biggerOption.need_gb), have: formatFitGb(modelBudget(biggerOption, plan) ?? biggerOption.capacity_gb) })}</li>
                                             )}
                                         </ul>
                                     </details>

@@ -359,6 +359,10 @@ func (m Model) fetchModels() tea.Cmd {
 	return func() tea.Msg { return loadCatalog(ctx, c, p) }
 }
 
+func modelMemoryLine(c lemonade.Capacity) string {
+	return fmt.Sprintf("This PC: %.1f GB for models (%s)", c.WithAppHeadroom().DecimalMemoryGB(), c.MemorySource)
+}
+
 // loadCatalog lists provider's models. For local ones it first reads what this
 // PC can hold; when that fails every download is refused rather than guessed.
 func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) modelsMsg {
@@ -370,7 +374,7 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 		if capErr != nil {
 			line = "Downloads disabled: could not read this PC's memory from Lemonade (" + capErr.Error() + ")"
 		} else {
-			line = fmt.Sprintf("This PC: %.0f GB for models (%s)", capacity.MemoryGB, capacity.MemorySource)
+			line = modelMemoryLine(capacity)
 			if capacity.DiskFreeGB >= 0 {
 				line += fmt.Sprintf(" · %.0f GB disk free", capacity.DiskFreeGB)
 			}

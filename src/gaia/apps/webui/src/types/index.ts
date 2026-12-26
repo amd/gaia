@@ -1206,6 +1206,7 @@ export interface ProviderModelsResponse {
     blocked?: boolean;
     blocked_reason?: string | null;
     memory_gb?: number | null;
+    capacity_gb?: number | null;
     memory_source?: string | null;
     capacity_error?: string | null;
 }
