@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Check, Copy, Hourglass } from 'lucide-react';
+import { AlertTriangle, Check, Clock, Copy, Hourglass } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useT } from '../../i18n/useT';
 import type { Translate } from '../../i18n/translator';
@@ -400,8 +400,11 @@ export function DevicesSettings() {
                                 ? <MarkedText text={t('settings.devices.tailnetOnHint', { address: markLtr(new URL(tailnet.origin).hostname) })} />
                                 : t('settings.devices.tailnetHint')}
                         </p>
-                        <Presence show={tailnetWaiting} kind="height">
-                            <p className="settings-note" role="status">{t('settings.devices.tailnetWaiting')}</p>
+                        <Presence show={tailnetWaiting}>
+                            <p className="devices-route-waiting" role="status" aria-live="polite">
+                                <Clock size={14} aria-hidden="true" className="devices-route-waiting-icon" />
+                                <span>{t('settings.devices.tailnetWaiting')}</span>
+                            </p>
                         </Presence>
                         {tailnet.error_code && (
                             <p className="settings-error" role="alert">{mapped(ROUTE_ERROR_KEYS, tailnet.error_code, t, 'route error')}</p>

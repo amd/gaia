@@ -3034,7 +3034,7 @@ const messages: Messages = {
     'settings.devices.tailnetHint': 'Los dispositivos vinculados pueden acceder a esta PC desde cualquier lugar mediante Tailscale. Cada dispositivo necesita Tailscale activado y con sesión iniciada en la misma cuenta.',
     'settings.devices.tailnetMissing': 'Tailscale no se está ejecutando en esta PC. Inicia Tailscale, inicia sesión y vuelve a activar esto.',
     'settings.devices.tailnetOnHint': 'Los dispositivos vinculados pueden acceder a esta PC desde cualquier lugar mediante Tailscale, en {address}. Cada dispositivo necesita Tailscale activado y con sesión iniciada en la misma cuenta.',
-    'settings.devices.tailnetWaiting': 'Activado. Esperando a que Tailscale se inicie en esta PC. Hasta entonces, los dispositivos vinculados no pueden conectarse mediante Tailscale.',
+    'settings.devices.tailnetWaiting': 'Esperando a que Tailscale se inicie en esta PC. Hasta entonces, los dispositivos vinculados no pueden conectarse mediante Tailscale.',
     'settings.devices.waitingForHome': 'Esperando tu red doméstica…',
     'settings.devices.waitingForHomeHint': 'Esta PC aún no está en tu red doméstica. Los dispositivos podrán conectarse cuando se una a tu Wi-Fi o Ethernet; GAIA lo revisa cada pocos segundos. Si una VPN lleva todo el tráfico de esta PC, desactívala.',
     'settings.devices.waitingTitle': 'Esperando tu aprobación',

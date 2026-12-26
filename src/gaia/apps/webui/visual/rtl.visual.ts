@@ -7497,9 +7497,16 @@ for (const locale of ['en', 'ar']) {
             await page.getByRole('button', { name: /Settings|الإعدادات/ }).first().click();
             await openSection(page.getByRole('dialog'), 'devices');
             await expect(page.locator('.devices-pane')).toBeVisible();
-            const note = page.locator('.devices-pane .settings-note[role="status"]');
+            const note = page.locator('.devices-pane .devices-route-waiting[role="status"]');
             await expect(note).toBeVisible();
+            await expect(note).not.toContainText(locale === 'ar' ? 'مُفعّل' : 'On.');
             await note.scrollIntoViewIfNeeded();
+            // The clock sits on the first line, at the start edge.
+            const icon = (await note.locator('.devices-route-waiting-icon').boundingBox())!;
+            const text = (await note.locator('span').boundingBox())!;
+            if (locale === 'ar') expect(icon.x).toBeGreaterThan(text.x + text.width - 1);
+            else expect(icon.x + icon.width).toBeLessThan(text.x + 1);
+            expect(icon.y).toBeLessThan(text.y + 20);
             await expect(page.locator('.devices-pane [role="switch"][aria-describedby="devices-tailnet-hint"]')).toBeChecked();
             await expect(page.locator('.devices-pane .form-need')).toHaveCount(0);
             await shot(page, `devices-${locale}-tailnetWaiting-${width}-dark`);

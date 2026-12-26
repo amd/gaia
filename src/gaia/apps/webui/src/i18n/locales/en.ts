@@ -3082,7 +3082,7 @@ export const enMessages = {
     'settings.devices.tailnetHint': 'Paired devices can reach this PC from anywhere through Tailscale. Each device needs Tailscale on, signed in to the same account.',
     'settings.devices.tailnetMissing': "Tailscale isn't running on this PC. Start Tailscale and sign in, then turn this on again.",
     'settings.devices.tailnetOnHint': 'Paired devices can reach this PC from anywhere through Tailscale, at {address}. Each device needs Tailscale on, signed in to the same account.',
-    'settings.devices.tailnetWaiting': "On. Waiting for Tailscale to start on this PC. Paired devices can't connect through Tailscale until it does.",
+    'settings.devices.tailnetWaiting': "Waiting for Tailscale to start on this PC. Paired devices can't connect through Tailscale until it does.",
     'settings.devices.waitingForHome': 'Waiting for your home network…',
     'settings.devices.waitingForHomeHint': "This PC isn't on your home network yet. Devices can connect once it joins your Wi-Fi or Ethernet; GAIA checks every few seconds. If a VPN carries all of this PC's traffic, turn it off.",
     'settings.devices.waitingTitle': 'Waiting for your OK',

@@ -43,6 +43,21 @@
     font-weight: var(--fw-title);
 }
 
+.devices-route-waiting {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 8px 0 0;
+    color: var(--accent-yellow);
+    font-size: 13px;
+}
+
+/* Centered on the first line of text, at the start edge. */
+.devices-route-waiting-icon {
+    flex: none;
+    margin-block-start: 0.2em;
+}
+
 .devices-row-icon {
     flex: none;
     color: var(--text-secondary);

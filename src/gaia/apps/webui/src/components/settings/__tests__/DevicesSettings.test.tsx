@@ -109,7 +109,7 @@ describe('DevicesSettings', () => {
         render(<DevicesSettings />);
         const toggle = await screen.findByRole('switch', { name: 'Also allow from my Tailscale network' });
         expect(toggle).toBeChecked();
-        expect(screen.getByRole('status')).toHaveTextContent('On. Waiting for Tailscale to start on this PC.');
+        expect(screen.getByRole('status')).toHaveTextContent('Waiting for Tailscale to start on this PC.');
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
 
         replies['DELETE /devices/routes/tailnet'] = { body: { ...STATUS, routes: [off] } };

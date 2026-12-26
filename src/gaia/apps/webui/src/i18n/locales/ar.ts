@@ -3080,7 +3080,7 @@ const messages: Messages = {
     'settings.devices.tailnetHint': 'يمكن للأجهزة المقترنة الوصول إلى هذا الحاسوب من أي مكان عبر Tailscale. يحتاج كل جهاز إلى تشغيل Tailscale وتسجيل الدخول إلى الحساب نفسه.',
     'settings.devices.tailnetMissing': 'لا يعمل Tailscale على هذا الحاسوب. شغّل Tailscale وسجّل الدخول، ثم شغّل هذا الخيار مرة أخرى.',
     'settings.devices.tailnetOnHint': 'يمكن للأجهزة المقترنة الوصول إلى هذا الحاسوب من أي مكان عبر Tailscale، على {address}. يحتاج كل جهاز إلى تشغيل Tailscale وتسجيل الدخول إلى الحساب نفسه.',
-    'settings.devices.tailnetWaiting': 'مُفعّل. بانتظار تشغيل Tailscale على هذا الحاسوب. لا يمكن للأجهزة المقترنة الاتصال عبر Tailscale حتى يبدأ.',
+    'settings.devices.tailnetWaiting': 'بانتظار تشغيل Tailscale على هذا الحاسوب. لا يمكن للأجهزة المقترنة الاتصال عبر Tailscale حتى يبدأ.',
     'settings.devices.waitingForHome': 'في انتظار شبكتك المنزلية…',
     'settings.devices.waitingForHomeHint': 'هذا الحاسوب ليس متصلًا بشبكتك المنزلية بعد. يمكن للأجهزة الاتصال بمجرد اتصاله بشبكة Wi\u2011Fi أو Ethernet؛ يتحقق GAIA من ذلك كل بضع ثوانٍ. إذا كانت شبكة VPN تنقل كل حركة بيانات هذا الحاسوب، فأوقفها.',
     'settings.devices.waitingTitle': 'بانتظار موافقتك',
