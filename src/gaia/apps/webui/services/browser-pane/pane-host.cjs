@@ -26,7 +26,7 @@ const { attachTabPolicy, classifyNavigation, isAuthHostUrl, isLocalPageHost, por
 const { TabCdp } = require("./cdp-session.cjs");
 const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
-const { AgentCursor } = require("./cursor.cjs");
+const { AgentCursor, cursorLabels } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
 const chromeCookieImport = require("./chrome-cookie-import.cjs");
 const {
@@ -517,6 +517,7 @@ class PaneHost {
    *   historyStore?: { load: () => HistoryEntry[], save: (entries: HistoryEntry[]) => void },
    *   importStatusStore?: { load: () => BrowserImportStatus, save: (status: BrowserImportStatus) => void },
    *   goneChats: Set<string>,
+   *   locale?: string,
    *   onToggleRequest: () => void,
    *   onShowRequest: (chat: string) => void,
    *   openExternal: (url: string) => void,
@@ -1651,7 +1652,7 @@ class PaneHost {
     this.requireNoDialog(tab);
     return this.withAgent(tab, allowedOrigins, async () => {
       if (tab.cursor && tab.state.control === "shared") {
-        tab.cursor.setStatus(label || "Observing page...", { thinking: true, eyes: "read" }).catch(() => {});
+        tab.cursor.setStatus(label || cursorLabels(this.deps.locale).observing, { thinking: true, eyes: "read" }).catch(() => {});
       }
       const main = wc.mainFrame;
       const targets = frames === "all" ? [main, ...main.framesInSubtree.filter((f) => f !== main)] : [main];
@@ -1676,7 +1677,7 @@ class PaneHost {
       }
       this.requirePage(tab, allowedOrigins);
       if (tab.cursor && tab.state.control === "shared") {
-        tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
+        tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
       }
       const userInteracted = Boolean(tab.userTouchedSinceEval);
       tab.userTouchedSinceEval = false;
@@ -1918,7 +1919,7 @@ class PaneHost {
           else {
             await this.settle(wc);
             if (tab.cursor && tab.state.control === "shared") {
-              tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
+              tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
             }
           }
         } catch (err) {
