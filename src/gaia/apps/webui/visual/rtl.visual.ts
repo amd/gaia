@@ -9924,6 +9924,7 @@ for (const locale of ['en', 'ar']) {
         const card = page.locator('.perm-card');
         await expect(page.getByTestId('perm-auto-reason')).toBeVisible();
         await expect(card).not.toContainText('status 500');
+        await expect(card).not.toContainText('[U+');  // the app's own direction marks, printed
         if (locale === 'ar') expect(await untranslated(page, '.perm-card', 'pre, code')).toEqual([]);
         await shot(page, `permission-check-failed-${locale}`);
         await page.locator('.perm-card-args-toggle').click();
