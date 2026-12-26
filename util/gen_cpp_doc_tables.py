@@ -77,6 +77,7 @@ _DAEMON_SECRET = (
     "from the environment the shells it starts inherit"
 )
 
+
 class TableError(RuntimeError):
     """The code and the catalog in this script disagree."""
 
@@ -121,6 +122,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "Path for browser activity logs. Defaults to `<gaiaHome>/logs/browser-actions.jsonl`. "
         "Set to `off` or `0` to disable logging.",
     ),
+    "GAIA_AGENT_SURFACE": EnvVar(
+        "`tui`",
+        "The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, "
+        "`cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging`",
+    ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "
@@ -164,6 +170,54 @@ ENV_VARS: dict[str, EnvVar] = {
         "Daemon sidecar: how long an approval card waits before its call is refused. "
         "`--stdio` waits 15 minutes",
     ),
+    "GAIA_NOTIFY_TITLE": EnvVar(
+        "-", "Title passed only to the approved desktop notification command"
+    ),
+    "GAIA_NOTIFY_MESSAGE": EnvVar(
+        "-", "Body passed only to the approved desktop notification command"
+    ),
+    "GAIA_NOTIFY_MS": EnvVar("-", "Duration requested from notify-send on Linux"),
+    "GAIA_DEVELOPER_MODE": EnvVar(
+        "`0`",
+        "Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash 1214 through Fireworks",
+    ),
+    "GAIA_BROWSER_PYTHON": EnvVar(
+        "-",
+        "Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane",
+    ),
+    "GAIA_MEDIA_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA audio decoder for long recordings and videos",
+    ),
+    "GAIA_DATA_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA tabular analysis service",
+    ),
+    "GAIA_SKILL_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA skill package service",
+    ),
+    "GAIA_MAIL_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA read-only mailbox service",
+    ),
+    "GAIA_ENGINEERING_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA engineering service for developer mode",
+    ),
+    "GAIA_NO_DOTENV": EnvVar(
+        "-",
+        "Set internally to `1` for isolated Python helpers so they do not load a local .env file",
+    ),
+    "GAIA_WORKSPACE_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA workspace guard. Linux only. Commands ask without the guard or bubblewrap",
+    ),
+    "GAIA_COPY_TEXT": EnvVar(
+        "-",
+        "Internal to the clipboard writer on Linux and macOS. The agent sets it "
+        "only for the approved copy command. Setting it in your shell has no effect",
+    ),
     "GAIA_CONTEXT_EVICTION": EnvVar(
         "`auto`",
         "Evict old tool results from a request past half the loaded window: `off`, `on`, "
@@ -180,7 +234,7 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_CTX_SIZE": EnvVar(
         "-",
         "Context window for local models when no `GAIA_CONTEXT_SIZE` or `--ctx-size` "
-        "sets one, as the Python agent reads it. Wins over the size saved in Settings",
+        "sets one. Takes precedence over the size saved in Settings",
     ),
     "GAIA_DAEMON_HOME": EnvVar(
         "`$GAIA_HOME/host`",
@@ -202,6 +256,10 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_FEATURE_TIER": EnvVar(
         "`auto`", "Tool tier (`auto`, `full`, `compact`), as `--feature-tier`"
+    ),
+    "GAIA_FAST": EnvVar(
+        "off",
+        "`1` starts a short conversational session with shell, CLI setup and optional search tools",
     ),
     "GAIA_FINAL_CHECK": EnvVar(
         "`1`",
@@ -234,6 +292,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends",
     ),
+    "GAIA_HISTORY_FILE": EnvVar(
+        "unset",
+        "The SQLite file a `--stdio` session keeps its conversation in, when "
+        "`--history-file` is not passed",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -251,9 +314,8 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_MCP_IDLE_SECONDS": EnvVar(
         "`900`",
-        "Daemon sidecar: seconds a chat goes unused before the MCP servers it started "
-        "on this PC stop. The next call to one starts it again. The Python agent "
-        "reads it too",
+        "Seconds an idle sidecar chat keeps its local MCP servers running. "
+        "The next call restarts the server",
     ),
     "GAIA_LEMONADE_EMBEDDED": EnvVar(
         "-",
@@ -272,6 +334,29 @@ ENV_VARS: dict[str, EnvVar] = {
         "Reply limit in tokens, as `--max-tokens`",
     ),
     "GAIA_MEMORY_DB": EnvVar("`$GAIA_HOME/memory.db`", "Memory database path"),
+    "GAIA_PROJECT_CONTEXT": EnvVar(
+        "auto",
+        "Include trusted repository guidance for hosted Claude (`auto`), for any model (`full`), or for none (`off`). Folder trust and read access still apply.",
+    ),
+    "GAIA_PROJECT_MAP_AUTO_INDEX": EnvVar(
+        "0",
+        "Set `1` to start a local code index on the first turn in a trusted repository. The default waits for `search_code`.",
+    ),
+    "GAIA_PROJECT_ROOT": EnvVar(
+        "-",
+        "Project folder for guidance and imported skills. Defaults to the nearest repository or the chat's working folder.",
+    ),
+    "GAIA_DYNAMIC_SKILLS": EnvVar(
+        "configured local embedder",
+        "`0` keeps all skill-set bodies in the prompt. Always-on and user-pinned skills stay visible",
+    ),
+    "GAIA_DYNAMIC_SKILLS_TAU": EnvVar(
+        "`0.20`", "Minimum similarity to include a skill-set body on this turn"
+    ),
+    "GAIA_DYNAMIC_TOOLS": EnvVar(
+        "on",
+        "Overrides the saved Dynamic tools switch for new chats. Set to 0 to list every eligible tool from the start. Disabled tools stay unavailable.",
+    ),
     "GAIA_MEMORY_DISABLED": EnvVar("-", "`1` turns memory off, as `--no-memory`"),
     "GAIA_MODEL_BROKER_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_MODEL_BROKER_TOKEN_FILE": EnvVar("-", _DAEMON_SECRET),
@@ -295,9 +380,34 @@ ENV_VARS: dict[str, EnvVar] = {
         "`1` under `-p`",
         "`1` sends a reply's reasoning back within the turn in the daemon sidecar too; `0` turns it off",
     ),
+    "GAIA_SESSION_KIND": EnvVar(
+        "unset",
+        "Keeps a listing beside the history file so a host can show and reopen the "
+        "`--stdio` session, when `--session-kind` is not passed",
+    ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",
         "Not a setting: a `ShellSession` never carries it from one command to the next",
+    ),
+    "GAIA_SKILL_AUTOLOAD": EnvVar(
+        "off", "`1` loads strong, trusted skill matches before the turn"
+    ),
+    "GAIA_SKILL_AUTOLOAD_MARGIN": EnvVar(
+        "`0.03`", "Minimum lead over unrelated skills for automatic loading"
+    ),
+    "GAIA_SKILL_AUTOLOAD_TAU": EnvVar(
+        "`0.40`", "Minimum similarity for automatic loading"
+    ),
+    "GAIA_SKILL_DISCOVERY": EnvVar(
+        "on",
+        "`0` hides the skill catalogue and stops filtering, suggestions and automatic loading",
+    ),
+    "GAIA_SKILL_SUGGEST": EnvVar(
+        "configured local embedder",
+        "`1` requests suggestions, `0` disables suggestions and automatic loading. Requires memory and a local model",
+    ),
+    "GAIA_SKILL_SUGGEST_TAU": EnvVar(
+        "`0.37`", "Minimum similarity for a skill suggestion"
     ),
     "GAIA_STEP_LOG": EnvVar(
         "-",
@@ -328,8 +438,7 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_WEB_ALLOWED_HOSTS": EnvVar(
         "-",
-        "Comma-separated host names the web tools may reach on this machine, as the "
-        "Python agent reads it",
+        "Comma-separated host names the web tools may reach on this machine",
     ),
     "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
         "-",

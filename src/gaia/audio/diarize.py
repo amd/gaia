@@ -150,8 +150,6 @@ def diarize(
         DiarizationError: components or a system library missing, or the audio
             is the wrong shape.
     """
-    import numpy as np
-
     sherpa_onnx = load_engine()
 
     path = Path(wav_path).expanduser()
@@ -165,6 +163,26 @@ def diarize(
             f"{REQUIRED_SAMPLE_RATE} Hz mono. Decode it with "
             "gaia.audio.media.to_wav16k_mono() first."
         )
+
+    return _cluster_samples(
+        sherpa_onnx, samples, num_speakers, cluster_threshold, progress
+    )
+
+
+def diarize_pcm(stream, num_speakers: Optional[int] = None) -> List[SpeakerSpan]:
+    """Identify voices across a complete seekable 16 kHz mono s16le recording."""
+    import numpy as np
+
+    stream.seek(0)
+    samples = np.fromfile(stream, dtype="<i2").astype(np.float32)
+    samples /= 32768.0
+    return _cluster_samples(
+        load_engine(), samples, num_speakers, DEFAULT_CLUSTER_THRESHOLD, None
+    )
+
+
+def _cluster_samples(sherpa_onnx, samples, num_speakers, cluster_threshold, progress):
+    import numpy as np
 
     clustering = (
         sherpa_onnx.FastClusteringConfig(num_clusters=int(num_speakers))

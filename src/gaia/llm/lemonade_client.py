@@ -3361,6 +3361,14 @@ def find_model_requirement(model_id: Optional[str]) -> Optional[ModelRequirement
     return requirement_for(entry) if entry is not None else None
 
 
+def model_load_id(model_name: str) -> str:
+    """The id /load uses, including the user. prefix a registered model needs."""
+    requirement = find_model_requirement(model_name)
+    if requirement and requirement.pull_kwargs():
+        return requirement.model_id
+    return model_name
+
+
 def listed_download_gb(model_id: Optional[str], listed_size: Any) -> Any:
     """*listed_size* (Lemonade's catalog ``size``), or GAIA's own figure for a model
     whose download is larger than what it loads, since Lemonade lists the smaller.
@@ -10856,6 +10864,11 @@ class LemonadeClient:
                 raise
             if stopped.is_set():
                 raise cancelled()
+            if not received_complete:
+                raise LemonadeClientError(
+                    f"The download of {model_name} ended before it was complete. "
+                    "Try again to resume it."
+                )
 
             self.log.info(f"Installed {model_name} successfully via streaming")
 
@@ -11918,10 +11931,7 @@ class LemonadeClient:
                 "Send chat requests through Lemonade; select its provider in "
                 "the TUI provider settings if it is not connected."
             )
-        mr = find_model_requirement(model_name)
-        if mr and mr.pull_kwargs():
-            # Load under the user. name an auto-download registers it as.
-            model_name = mr.model_id
+        model_name = model_load_id(model_name)
         with self._model_slot_lease(model_name), _holding_model_alone(model_name):
             response = self._load_model_leased(
                 model_name,

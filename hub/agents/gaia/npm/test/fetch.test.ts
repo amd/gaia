@@ -27,6 +27,7 @@ import {
   verifySha256,
 } from "../src/fetch.js";
 import {
+  GAIACPP_BASE,
   SIDECAR_BASE,
   SIDECAR_VERSION,
   TUI_BASE,
@@ -34,6 +35,7 @@ import {
   writeLockFile,
 } from "./helpers.js";
 
+const ENGINE_BYTES = Buffer.from("#!/fake-gaiacpp\n");
 const SIDECAR_BYTES = Buffer.from("#!/fake-frozen-gaia-agent\n");
 const TUI_BYTES = Buffer.from("#!/fake-gaia-cli\n");
 const sha = (b: Buffer): string => crypto.createHash("sha256").update(b).digest("hex");
@@ -62,6 +64,7 @@ function recordingFetch(
 /** A lock whose per-component SHAs are the real hashes of the fake artifacts. */
 async function realShaLock(): Promise<string> {
   const lock = makeLock();
+  for (const e of Object.values(lock.components["gaiacpp"]!.platforms)) e.sha256 = sha(ENGINE_BYTES);
   for (const e of Object.values(lock.components["sidecar"]!.platforms)) e.sha256 = SIDECAR_SHA;
   for (const e of Object.values(lock.components["tui"]!.platforms)) e.sha256 = TUI_SHA;
   return writeLockFile(tmp, lock);
@@ -70,15 +73,19 @@ async function realShaLock(): Promise<string> {
 // Keyed by the artifact name each LANE publishes: ours for the sidecar,
 // terminal-hub's (`gaia-<platform>`) for the TUI.
 const BODIES = {
+  "gaiacpp-linux-x64": ENGINE_BYTES,
   "gaia-agent-linux-x64": SIDECAR_BYTES,
   "gaia-linux-x64": TUI_BYTES,
 };
 
 beforeEach(async () => {
   tmp = await fsp.mkdtemp(path.join(os.tmpdir(), "gaia-fetch-"));
+  vi.stubEnv("GAIA_HOME", tmp);
+  vi.stubEnv("GAIA_GAIACPP_PATH", "");
   urls.length = 0;
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await fsp.rm(tmp, { recursive: true, force: true });
 });
 
@@ -216,6 +223,24 @@ describe("fetchBinary", () => {
     expect(urls).toEqual([]);
   });
 
+  it("does not relabel a cached agent when the next wrapper is unpublished", async () => {
+    const lock = makeLock("PENDING-replace-with-real-sha256");
+    const platformKey = `${process.platform}-${process.arch}`;
+    const outDir = path.join(tmp, "wrapper");
+    const record = path.join(outDir, INSTALLED_SENTINEL_NAME);
+    fs.mkdirSync(outDir);
+    const binary = path.join(outDir, process.platform === "win32" ? "gaia-agent.exe" : "gaia-agent");
+    fs.writeFileSync(binary, SIDECAR_BYTES);
+    const old = JSON.stringify({ version: "0.3.14", sha256: SIDECAR_SHA });
+    fs.writeFileSync(record, old);
+    await expect(
+      fetchBinary({ lock, component: "sidecar", platformKey, outDir, fetchImpl: recordingFetch(BODIES) }),
+    ).rejects.toThrow(/placeholder sha256/);
+    expect(fs.readFileSync(record, "utf8")).toBe(old);
+    expect(fs.readFileSync(binary)).toEqual(SIDECAR_BYTES);
+    expect(urls).toEqual([]);
+  });
+
   it("blocks an all-zero placeholder hash too", async () => {
     const lockPath = await writeLockFile(tmp, makeLock("0".repeat(64)));
     await expect(
@@ -321,20 +346,21 @@ describe("fetchBinary", () => {
 });
 
 describe("fetchAll", () => {
-  it("fetches BOTH components and verifies each against its own hash", async () => {
+  it("fetches the engine, wrapper and terminal and verifies each against its own hash", async () => {
     const lockPath = await realShaLock();
-    const { sidecar, tui } = await fetchAll({
+    const { gaiacpp, sidecar, tui } = await fetchAll({
       lockPath,
       platformKey: "linux-x64",
       sidecarDir: path.join(tmp, "agents", "gaia"),
       tuiDir: path.join(tmp, "cache"),
       fetchImpl: recordingFetch(BODIES),
     });
+    expect(gaiacpp.sha256).toBe(sha(ENGINE_BYTES));
     expect(sidecar.sha256).toBe(SIDECAR_SHA);
     expect(tui.sha256).toBe(TUI_SHA);
-    // Two different lanes, in order — the sidecar from ours, the TUI from
-    // terminal-hub's. A single shared baseUrl could not produce this.
+    // Each component comes from its own release.
     expect(urls).toEqual([
+      `${GAIACPP_BASE}/gaiacpp-linux-x64`,
       `${SIDECAR_BASE}/gaia-agent-linux-x64`,
       `${TUI_BASE}/gaia-linux-x64`,
     ]);
@@ -352,7 +378,8 @@ describe("fetchAll", () => {
         sidecarDir: path.join(tmp, "agents", "gaia"),
         tuiDir,
         fetchImpl: recordingFetch({
-          "gaia-agent-linux-x64": Buffer.from("tampered"),
+          "gaiacpp-linux-x64": Buffer.from("tampered"),
+          "gaia-agent-linux-x64": SIDECAR_BYTES,
           "gaia-linux-x64": TUI_BYTES,
         }),
       }),
@@ -368,6 +395,10 @@ describe("the .installed sentinel", () => {
   const WIN = process.platform === "win32";
   const HOST_EXE = WIN ? "gaia-agent.exe" : "gaia-agent";
   const HOST_BODIES: Record<string, Buffer> = {
+    "gaiacpp-windows-x64.exe": ENGINE_BYTES,
+    "gaiacpp-linux-x64": ENGINE_BYTES,
+    "gaiacpp-darwin-arm64": ENGINE_BYTES,
+    "gaiacpp-darwin-x64": ENGINE_BYTES,
     [`gaia-agent-${HOST_KEY}${WIN ? ".exe" : ""}`]: SIDECAR_BYTES,
     [TUI_ARTIFACT_NAMES[HOST_KEY]!]: TUI_BYTES,
   };
@@ -390,9 +421,7 @@ describe("the .installed sentinel", () => {
   }
 
   it("is written on a fresh install, in the shape the daemon requires", async () => {
-    // Staging a verified binary is only half an install: without this file the
-    // daemon sees nothing installed and the TUI runs the REST sidecar over
-    // stdio, filling the chat with uvicorn's startup log.
+    // Hub clients need the sentinel to discover the optional wrapper.
     const outDir = path.join(tmp, "agents", "gaia");
     await installSidecar(outDir);
     const s = readSentinel(outDir);

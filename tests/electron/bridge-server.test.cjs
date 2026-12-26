@@ -458,6 +458,20 @@ describe("parsing", () => {
     expect(devServerOrigins(port)).toEqual(origins);
   });
 
+  test("checkUrl says why an address can't open, without opening or looking it up", async () => {
+    const { host, deps } = makeHost();
+    deps.lookup = jest.fn();
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "x" });
+    const refusal = async (url) => (await handlers.checkUrl({ url })).refusal;
+    expect(await refusal("http://127.0.0.1:4321/")).toMatch(/port 4321\. Use another port/);
+    expect(await refusal("http://2130706433:4321/")).toMatch(/port 4321/);
+    expect(await refusal("https://not a url")).toMatch(/not a web address/);
+    expect(await refusal("http://127.0.0.1:5500/")).toBe("");
+    expect(await refusal("http://name.example:4321/")).toBe("");
+    expect(deps.lookup).not.toHaveBeenCalled();
+    expect(deps.onShowRequest).not.toHaveBeenCalled();
+  });
+
   test("attach says not_in_desktop while no window is open", async () => {
     const handlers = createHandlers({ getHost: () => null, devServers: { list: () => [] }, appVersion: "x" });
     await expect(handlers.attach({ sessionId: "chat-1" })).resolves.toEqual({ status: "not_in_desktop" });

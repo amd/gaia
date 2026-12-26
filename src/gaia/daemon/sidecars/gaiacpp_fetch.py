@@ -44,6 +44,7 @@ ASSETS = {
     "win32-x64": "gaiacpp-windows-x64.exe",
     "linux-x64": "gaiacpp-linux-x64",
     "darwin-arm64": "gaiacpp-darwin-arm64",
+    "darwin-x64": "gaiacpp-darwin-x64",
 }
 
 _FINAL_RE = re.compile(r"^(?P<base>\d+\.\d+\.\d+)$")
@@ -87,10 +88,24 @@ def install_target() -> Path:
 _printed_versions: dict = {}
 
 
-def _is_own_build(binary: Path) -> bool:
+def is_own_build(binary: Path) -> bool:
     """True when *binary* is the build ``GAIA_GAIACPP_PATH`` names."""
     explicit = os.environ.get(fetch.NATIVE_FLAGSHIP_PATH_ENV, "").strip()
     return bool(explicit) and Path(explicit) == binary
+
+
+def ready_version() -> Optional[str]:
+    """The verified engine version for setup checks and reports.
+
+    Managed copies must match their checksum. Older installs without a
+    record and local builds have to answer the version probe.
+    """
+    try:
+        binary = fetch.verified_native_flagship()
+        return installed_version(binary) if binary is not None else None
+    except (IntegrityError, PlatformError, OSError) as exc:
+        logger.warning("The installed gaiacpp failed verification: %s", exc)
+        return None
 
 
 def installed_version(binary: Path) -> str:
@@ -133,7 +148,7 @@ def custom_build_error(version: str, origin: str) -> PlatformError:
     logger.warning(
         "gaiacpp: GAIA %s is a custom build (%s), so no release's gaiacpp is "
         "downloaded for it. Build it from this checkout's cpp/ (%s; see %s), set "
-        "%s to your build, or set flagship_agent to gaiapy.",
+        "%s to your build.",
         version,
         origin,
         BUILD_COMMAND,
@@ -142,7 +157,7 @@ def custom_build_error(version: str, origin: str) -> PlatformError:
     )
     return PlatformError(
         f"this is a custom build of GAIA ({version}), so there is no gaiacpp to "
-        "download for it. Use the Full-featured agent.",
+        "download for it. Build gaiacpp from cpp/ and set GAIA_GAIACPP_PATH.",
         kind=KIND_CUSTOM_BUILD,
     )
 
@@ -173,7 +188,7 @@ def update_available(binary: Path) -> bool:
     neither is ever out of date.
     """
     expected = release_version()
-    if expected is None or _is_own_build(binary):
+    if expected is None or is_own_build(binary):
         return False
     try:
         return installed_version(binary) != expected
@@ -210,7 +225,7 @@ def asset_name(platform_key: Optional[str] = None) -> str:
     if key not in ASSETS:
         raise PlatformError(
             f"gaiacpp is not built for this kind of PC ({key}); it is built for "
-            f"{', '.join(sorted(ASSETS))}. Use the Python agent here."
+            f"{', '.join(sorted(ASSETS))}. Set GAIA_GAIACPP_PATH to a local build."
         )
     return ASSETS[key]
 
@@ -251,8 +266,7 @@ def _no_gaiacpp(url: str) -> PlatformError:
     if build["kind"] == "local":
         return custom_build_error(build["version"], "local")
     return PlatformError(
-        "this GAIA release has no gaiacpp to download. Use the Full-featured "
-        "agent, or update GAIA.",
+        "this GAIA release has no gaiacpp to download. Update GAIA or set GAIA_GAIACPP_PATH to a local build.",
         kind=KIND_NO_RELEASE,
     )
 
