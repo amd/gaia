@@ -159,7 +159,7 @@ public:
     /// Enforce the chat's internet-off policy for a normalized URL.
     void checkInternetPolicy(const std::string& url) const;
 
-    /// Release any unanswered page dialog opened during this turn, and end the turn's list of actions.
+    /// Release any unanswered page dialog opened during this turn.
     void releaseDialogsIfTouched();
 
     /// Register browser-pane tools on `registry`.
@@ -172,10 +172,6 @@ public:
     void setFilePathCheck(std::function<std::string(const std::string& path)> check);
 
 private:
-    /// Note an action that went through, for the list each page reply carries.
-    void recordAction(const std::string& action);
-    std::string actionsThisTurn() const;
-
     struct RefMeta {
         std::string frameId;
         std::string label;
@@ -185,7 +181,8 @@ private:
         bool namedByContent = false;  // the label is the field's own text, so it can be typed text
     };
 
-    void recordActionOn(const std::string& verb, const std::optional<RefMeta>& target);
+    /// Keep the name of the element an action just used, for takeLastActionTarget.
+    void noteTarget(const std::optional<RefMeta>& target);
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
                       int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
@@ -211,7 +208,6 @@ private:
     int sameSlotClickStreak_ = 0;
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;
-    std::vector<std::pair<std::string, int>> actions_;  // this turn's actions, and how often in a row
     std::string lastActionTarget_;
 };
 
