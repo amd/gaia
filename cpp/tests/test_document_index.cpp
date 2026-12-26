@@ -1436,6 +1436,33 @@ TEST(DocxTextTest, AnEquationIsPartOfItsSentence) {
     }
 }
 
+TEST(DocxTextTest, OnlyTheLiveSideOfATrackedEquationIsRead) {
+    TempDir d;
+    const auto tracked = [](const std::string& tag, const std::string& text) {
+        return "<w:" + tag + " w:id='1' w:author='me'><m:oMath>" + mathRun(text) + "</m:oMath></w:" + tag + ">";
+    };
+    const auto word = [](const std::string& text) { return "<w:r><w:t>" + text + "</w:t></w:r>"; };
+    const auto row = [](const std::string& properties, const std::string& text) {
+        return "<w:tr>" + properties + "<w:tc><w:p><m:oMath>" + mathRun(text) + "</m:oMath></w:p></w:tc></w:tr>";
+    };
+    EXPECT_EQ(docxBodyText(d, "<w:p>" + word("Dose ") + tracked("del", "D=5") + tracked("ins", "D=10") + "</w:p>"),
+              "Dose D=10\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p>" + word("A ") + tracked("moveFrom", "x=1") + "</w:p><w:p>" + word("B ") +
+                                  tracked("moveTo", "x=1") + "</w:p>"),
+              "A \nB x=1\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><w:pPr><w:rPr><w:del w:id='2'/></w:rPr></w:pPr>" + tracked("del", "x=1") +
+                                  "</w:p><w:p>" + word("B") + "</w:p>"),
+              "\nB\n");
+    EXPECT_EQ(docxBodyText(d, "<w:tbl>" + row("<w:trPr><w:del w:id='2'/></w:trPr>", "x=1") + row("", "y=2") +
+                                  "</w:tbl>"),
+              "y=2\n");
+    EXPECT_EQ(docxBodyText(d, "<w:p><m:oMath>" + mathRun("a") +
+                                  "<m:f><m:fPr><m:ctrlPr><w:del w:id='2'/></m:ctrlPr></m:fPr><m:num><w:del w:id='3'>" +
+                                  mathRun("b") + "</w:del></m:num><m:den><w:del w:id='4'>" + mathRun("c") +
+                                  "</w:del></m:den></m:f></m:oMath></w:p>"),
+              "a\n");
+}
+
 TEST(DocxTextTest, DisplayEquationsAreOnePerLine) {
     TempDir d;
     EXPECT_EQ(docxBodyText(d, "<w:p><m:oMathPara><m:oMath><m:r><m:t>a=1</m:t></m:r></m:oMath><m:oMath><m:r>"

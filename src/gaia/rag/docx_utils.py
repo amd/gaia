@@ -102,11 +102,11 @@ def extract_docx_text(docx_path: str) -> str:
 
     w_p, w_tbl, w_sdt = qn("w:p"), qn("w:tbl"), qn("w:sdt")
     w_sdt_content = qn("w:sdtContent")
-    w_tr, w_tc = qn("w:tr"), qn("w:tc")
+    w_tr, w_tc, w_tr_pr = qn("w:tr"), qn("w:tc"), qn("w:trPr")
     w_t, w_tab = qn("w:t"), qn("w:tab")
     w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
     w_br, w_cr = qn("w:br"), qn("w:cr")
-    w_move_from = qn("w:moveFrom")
+    w_move_from, w_del = qn("w:moveFrom"), qn("w:del")
     # ``mc`` (markup-compatibility) isn't in python-docx's prefix map,
     # so qn() can't resolve it — use the namespace URI directly.
     mc_fallback = (
@@ -118,8 +118,8 @@ def extract_docx_text(docx_path: str) -> str:
         # leaf elements to text. Descends through runs, hyperlinks,
         # inline content controls (w:sdt), and textbox content so their
         # text is captured — but skips ``mc:Fallback`` (the VML twin of
-        # a DrawingML textbox) and ``w:moveFrom`` (where moved text used
-        # to be) so their text is not emitted twice.
+        # a DrawingML textbox), ``w:moveFrom`` (where moved text used to
+        # be) and ``w:del`` (a deleted equation keeps ordinary text).
         for child in elem:
             tag = child.tag
             if tag == w_t:
@@ -132,7 +132,7 @@ def extract_docx_text(docx_path: str) -> str:
                 out.append("\n")
             elif tag in MATH_TAGS:
                 out.append(equation_text(child))
-            elif tag in (mc_fallback, w_move_from):
+            elif tag in (mc_fallback, w_move_from, w_del):
                 continue
             else:
                 _para_runs(child, out)
@@ -163,6 +163,8 @@ def extract_docx_text(docx_path: str) -> str:
                 parts.append(para_text)
         elif elem.tag == w_tbl:
             for row in _iter_children(elem, w_tr):
+                if row.find(f"{w_tr_pr}/{w_del}") is not None:
+                    continue
                 cells = []
                 for cell in _iter_children(row, w_tc):
                     cell_parts = []

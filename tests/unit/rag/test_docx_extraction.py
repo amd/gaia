@@ -175,6 +175,10 @@ def _arg(tag: str, text: str) -> str:
     return f"<m:{tag}>{_run(text)}</m:{tag}>"
 
 
+def _tracked(tag: str, text: str) -> str:
+    return f"<w:{tag} w:id='1' w:author='me'><m:oMath>{_run(text)}</m:oMath></w:{tag}>"
+
+
 class TestDocxRichContent:
     """Form/template documents put real data in content controls and nested
     tables — extracting them is the difference between indexing the labels
@@ -416,6 +420,50 @@ class TestDocxRichContent:
         text = rag._extract_text_from_docx(str(docx_path))
 
         assert text == f"Dose {expected} per day"
+
+    @pytest.mark.parametrize(
+        "body, expected",
+        [
+            (
+                f"<w:p><w:r><w:t>Dose </w:t></w:r>{_tracked('del', 'D=5')}"
+                f"{_tracked('ins', 'D=10')}</w:p>",
+                "Dose D=10",
+            ),
+            (
+                f"<w:p><w:r><w:t>A </w:t></w:r>{_tracked('moveFrom', 'x=1')}</w:p>"
+                f"<w:p><w:r><w:t>B </w:t></w:r>{_tracked('moveTo', 'x=1')}</w:p>",
+                "A\nB x=1",
+            ),
+            (
+                f"<w:p><w:pPr><w:rPr><w:del w:id='2'/></w:rPr></w:pPr>"
+                f"{_tracked('del', 'x=1')}</w:p><w:p><w:r><w:t>B</w:t></w:r></w:p>",
+                "B",
+            ),
+            (
+                f"<w:tbl><w:tr><w:trPr><w:del w:id='2'/></w:trPr><w:tc><w:p><m:oMath>"
+                f"{_run('x=1')}</m:oMath></w:p></w:tc></w:tr><w:tr><w:tc><w:p><m:oMath>"
+                f"{_run('y=2')}</m:oMath></w:p></w:tc></w:tr></w:tbl>",
+                "y=2",
+            ),
+            (
+                f"<w:p><m:oMath>{_run('a')}<m:f><m:fPr><m:ctrlPr><w:del w:id='2'/>"
+                f"</m:ctrlPr></m:fPr><m:num><w:del w:id='3'>{_run('b')}</w:del></m:num>"
+                f"<m:den><w:del w:id='4'>{_run('c')}</w:del></m:den></m:f></m:oMath></w:p>",
+                "a",
+            ),
+        ],
+        ids=["replaced", "moved", "paragraph", "row", "fraction"],
+    )
+    def test_tracked_equations(self, rag, tmp_path, body, expected):
+        """Track Changes keeps a deleted equation's text; only the live one is read."""
+        doc = Document()
+        blocks = parse_xml(f"<w:body {_MATH_NS}>{body}</w:body>")
+        for block in reversed(list(blocks)):
+            doc.element.body.insert(0, block)
+        docx_path = tmp_path / "tracked_equation.docx"
+        doc.save(str(docx_path))
+
+        assert rag._extract_text_from_docx(str(docx_path)) == expected
 
     def test_display_equations_captured(self, rag, tmp_path):
         """Equations on lines of their own are kept, one per line."""

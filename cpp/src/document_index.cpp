@@ -1369,6 +1369,7 @@ std::string equationPartText(const EquationPart& e) {
         const std::string sub = equationGroup(part("sub")), sup = equationGroup(part("sup"));
         return (sub.empty() ? "" : "_" + sub) + (sup.empty() ? "" : "^" + sup);
     };
+    if (e.props.count("del")) return joined("", false);  // its bar or sign was deleted, what is left stays
     const std::string& n = e.name;
     if (n == "f") return equationGroup(part("num")) + "/" + equationGroup(part("den"));
     if (n == "sSup" || n == "sSub" || n == "sSubSup") return equationGroup(part("e")) + scripts();
@@ -1396,6 +1397,9 @@ std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t
         after = tag.end;
         const std::string name(tag.local);
         if (!tag.closing) {
+            if (tag.fullName == "w:del" && !open.empty() && open.back().name == "ctrlPr") {
+                open.back().props["del"] = "1";
+            }
             if ((tag.fullName == "w:del" || tag.fullName == "w:moveFrom") && !tag.selfClosing) {
                 size_t end = 0;
                 if (findMatchingClose(xml, tag.end, tag.local, end) == std::string_view::npos) return std::nullopt;
@@ -1431,6 +1435,7 @@ std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t
             parent.props = std::move(done.props);
         } else if (detail::endsWith(parent.name, "Pr")) {
             parent.props.emplace(done.name, done.value);
+            if (done.name == "ctrlPr" && done.props.count("del")) parent.props["del"] = "1";
         } else {
             parent.parts.emplace_back(done.name, equationPartText(done));
         }
@@ -1440,8 +1445,8 @@ std::optional<std::string> equationText(std::string_view xml, XmlTag tag, size_t
 
 // Paragraph text of a .docx: <w:t> runs, <w:p> ends and line breaks become newlines, and an
 // equation is written on one line ("(a+b)/c"). Text moved with Track Changes is left out of
-// its old place (<w:moveFrom>), and a textbox's VML copy (<mc:Fallback>) is skipped, so each
-// is read once.
+// its old place (<w:moveFrom>), as is a deleted equation or row (<w:del>), and a textbox's VML copy
+// (<mc:Fallback>) is skipped, so each is read once.
 std::string docxText(const std::string& path) {
     ZipArchive zip(path, "Word", ".docx");
     const std::string entry = zip.resolve("word/document.xml");
@@ -1452,7 +1457,10 @@ std::string docxText(const std::string& path) {
     const std::string xml = zip.readEntry(entry);
     std::string out;
     std::vector<size_t> moves;      // where each open <w:moveFrom> began in `out`
+    std::vector<size_t> deletions;  // where each open <w:del> began in `out`
     std::vector<size_t> fallbacks;  // where each open <mc:Fallback> began in `out`
+    std::vector<std::pair<size_t, bool>> rows;  // where each open <w:tr> began, and whether it is deleted
+    bool inRowProperties = false;
     bool equations = true;
     XmlTag tag;
     size_t i = 0;
@@ -1485,6 +1493,8 @@ std::string docxText(const std::string& path) {
             i = after;
         } else if (xml.compare(i, 7, "<w:ptab") == 0 || xml.compare(i, 16, "<w:noBreakHyphen") == 0 ||
                    xml.compare(i, 5, "<w:br") == 0 || xml.compare(i, 5, "<w:cr") == 0 ||
+                   xml.compare(i, 5, "<w:tr") == 0 || xml.compare(i, 6, "</w:tr") == 0 ||
+                   xml.compare(i, 6, "<w:del") == 0 || xml.compare(i, 7, "</w:del") == 0 ||
                    xml.compare(i, 11, "<w:moveFrom") == 0 || xml.compare(i, 12, "</w:moveFrom") == 0 ||
                    xml.compare(i, 12, "<mc:Fallback") == 0 || xml.compare(i, 13, "</mc:Fallback") == 0) {
             if (!nextXmlTag(xml, i, tag)) break;
@@ -1494,8 +1504,19 @@ std::string docxText(const std::string& path) {
                 out += '-';
             } else if ((tag.fullName == "w:br" || tag.fullName == "w:cr") && !tag.closing) {
                 out += '\n';
-            } else if (tag.fullName == "w:moveFrom" || tag.fullName == "mc:Fallback") {
-                auto& open = tag.fullName == "w:moveFrom" ? moves : fallbacks;
+            } else if (tag.fullName == "w:trPr") {
+                inRowProperties = !tag.closing && !tag.selfClosing;
+            } else if (tag.fullName == "w:del" && inRowProperties) {
+                if (!rows.empty()) rows.back().second = true;
+            } else if (tag.fullName == "w:tr") {
+                if (!tag.closing) {
+                    if (!tag.selfClosing) rows.emplace_back(out.size(), false);
+                } else if (!rows.empty()) {
+                    if (rows.back().second) out.resize(std::min(rows.back().first, out.size()));
+                    rows.pop_back();
+                }
+            } else if (tag.fullName == "w:moveFrom" || tag.fullName == "w:del" || tag.fullName == "mc:Fallback") {
+                auto& open = tag.fullName == "w:moveFrom" ? moves : tag.fullName == "w:del" ? deletions : fallbacks;
                 if (!tag.closing) {
                     if (!tag.selfClosing) open.push_back(out.size());
                 } else if (!open.empty()) {
