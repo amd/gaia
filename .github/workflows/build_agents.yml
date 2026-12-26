@@ -39,6 +39,7 @@ on:
       - 'util/openssl_prebuilt.py'
       - 'util/measure_first_turn.py'
       - '.github/workflows/build_agents.yml'
+      - '.github/actions/cpp-build-jobs/**'
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'src/gaia/gaiacpp_client/**'
@@ -308,8 +309,11 @@ jobs:
             esac
           fi
 
+      - name: Size the C++ build
+        uses: ./.github/actions/cpp-build-jobs
+
       - name: Build (Release)
-        run: cmake --build cpp/build --config Release --parallel
+        run: cmake --build cpp/build --config Release
 
       - name: Verify the Mac executable architecture before running it
         if: runner.os == 'macOS'
