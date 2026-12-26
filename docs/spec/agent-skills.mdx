@@ -236,6 +236,11 @@ a skill of the same `name` found earlier.
 | 2 | `~/.gaia/skills/<name>/` | `user` | This user, all projects. The **writable** root — where `gaia skill create` and `gaia skill import` install. Moves with `GAIA_HOME` (or `GAIA_CONFIG_DIR`). |
 | 3 | `./.claude/skills/` then `~/.claude/skills/` | `claude-project` / `claude-import` | **Read-only import** for Claude Code compatibility. When the agent knows its project root (`SkillManager(project_dir=...)`), that root's `.claude/skills` is labelled `claude-project` instead of the working directory's `claude-import`. The skills of the Claude Code plugins this user has enabled come last, also as `claude-import`, named as Claude Code names them: `<plugin>:<skill>`. |
 
+`gaia skill export <name>` backs up your local copy even when a built-in skill
+of the same name takes precedence at runtime. It checks the usual user and
+import roots before the built-in pack. If your copy fails validation, export
+reports the error and leaves any existing ZIP untouched.
+
 Roots 1–2 are native GAIA. Root 3 lets an existing Claude Code skill library work
 in GAIA with zero migration (see [Compatibility](#agent-skills--claude-code-compatibility)).
 

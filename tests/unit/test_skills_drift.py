@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
+import zipfile
 
 import pytest
 
@@ -629,6 +630,49 @@ def test_a_listed_built_in_skill_can_be_exported(tmp_path, monkeypatch):
     )
 
     assert code == 0 and out.is_file()
+
+
+def test_export_refuses_to_replace_an_invalid_user_skill_with_a_built_in(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    _pack(tmp_path, "new", "summarize-it", age_s=0)
+    local = tmp_path / "skills" / "summarize-it"
+    local.mkdir(parents=True)
+    (local / "SKILL.md").write_text("Missing frontmatter.\n", encoding="utf-8")
+    out = tmp_path / "backup.zip"
+    out.write_bytes(b"Existing backup")
+
+    code = skills_cli.handle(
+        argparse.Namespace(skill_action="export", name="summarize-it", output=str(out))
+    )
+
+    assert code == skills_cli.EXIT_INVALID
+    assert "summarize-it" in capsys.readouterr().err
+    assert out.read_bytes() == b"Existing backup"
+
+
+def test_export_preserves_the_users_edited_copy_of_a_built_in(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    _pack(tmp_path, "new", "summarize-it", age_s=0)
+    local = tmp_path / "skills" / "summarize-it"
+    local.mkdir(parents=True)
+    edited = (
+        "---\nname: summarize-it\ndescription: Mine\nversion: 1.0.1\n---\n"
+        "My edited instructions.\n"
+    )
+    (local / "SKILL.md").write_text(edited, encoding="utf-8")
+    (local / "example.txt").write_text("Local notes", encoding="utf-8")
+    out = tmp_path / "mine.zip"
+
+    code = skills_cli.handle(
+        argparse.Namespace(skill_action="export", name="summarize-it", output=str(out))
+    )
+
+    assert code == skills_cli.EXIT_OK
+    with zipfile.ZipFile(out) as bundle:
+        assert bundle.read("summarize-it/SKILL.md") == (local / "SKILL.md").read_bytes()
+        assert bundle.read("summarize-it/example.txt") == b"Local notes"
 
 
 def test_skill_list_says_when_the_built_in_skills_are_not_known_yet(

@@ -224,7 +224,9 @@ def add_subparser(subparsers: argparse._SubParsersAction) -> None:
     )
     p_add.add_argument("--json", action="store_true", dest="as_json")
 
-    p_export = sub.add_parser("export", help="Export a skill to a .zip bundle")
+    p_export = sub.add_parser(
+        "export", help="Export a skill to a .zip bundle, preferring your own copy"
+    )
     p_export.add_argument("name", help="Skill name to export")
     p_export.add_argument(
         "--output", default=None, help="Destination .zip (default: ./<name>.zip)"
@@ -935,7 +937,15 @@ def _handle_add(args: argparse.Namespace) -> int:
 
 
 def _handle_export(args: argparse.Namespace) -> int:
-    manager = _manager_for(args)
+    # Preserve the copy export used before bundled skills became discoverable.
+    # A pack ranks first at runtime, but must not replace a user's edits in a backup.
+    manager = _manager()
+    available = manager.discover()
+    local_error = manager.discovery_errors.get(str(manager.user_root / args.name))
+    if local_error:
+        raise SkillValidationError(f"Cannot export '{args.name}': {local_error}")
+    if args.name not in available:
+        manager = _manager_for(args)
     skill = manager.load(args.name)
     source = skill.directory
     if source is None:  # pragma: no cover - discovery always sets a path
