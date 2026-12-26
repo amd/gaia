@@ -212,6 +212,8 @@ def test_a_blocked_click_was_not_dispatched(mock_driver):
             "Element is not an <input>, <textarea> or [contenteditable] element",
         ),
         ("input", "fill", 'Input of type "button" cannot be filled'),
+        ("input", "fill", "Malformed value"),
+        ("input", "fill", "Cannot type text into input[type=number]"),
         (
             "select",
             "select_option",
@@ -227,6 +229,32 @@ def test_a_refused_edit_has_not_been_sent(mock_driver, tag, method, detail):
         mock_driver.type_text("g1e1", "Ada", press_enter=True)
     reason = "did not find some options" if tag == "select" else detail
     assert reason in str(error.value)
+    mock_driver._page.keyboard.press.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "tag,enabled,editable,reason",
+    [
+        ("input", False, True, "disabled"),
+        ("select", False, True, "disabled"),
+        ("textarea", True, False, "read-only"),
+        ("button", True, ValueError("Not a field"), "Not a field"),
+    ],
+)
+def test_noneditable_target_stops_before_dispatch(
+    mock_driver, tag, enabled, editable, reason
+):
+    target = mock_driver._locator_for.return_value.first
+    target.evaluate.return_value = tag
+    target.is_enabled.return_value = enabled
+    if isinstance(editable, Exception):
+        target.is_editable.side_effect = editable
+    else:
+        target.is_editable.return_value = editable
+    with pytest.raises(InteractionFailed, match=reason):
+        mock_driver.type_text("g1e1", "Ada", press_enter=True)
+    target.fill.assert_not_called()
+    target.select_option.assert_not_called()
     mock_driver._page.keyboard.press.assert_not_called()
 
 

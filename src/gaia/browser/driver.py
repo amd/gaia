@@ -542,6 +542,18 @@ class PlaywrightDriver:
                 raise InteractionFailed(
                     ref, "type into", "Use browser_login to sign in by hand."
                 )
+            # Ask before marking the edit as sent. A failed check here cannot
+            # have changed the field, even if the page has since gone away.
+            try:
+                if not target.is_enabled(timeout=2_000):
+                    raise InteractionFailed(ref, "edit", "the field is disabled")
+                if tag != "select" and not target.is_editable(timeout=2_000):
+                    raise InteractionFailed(ref, "edit", "the field is read-only")
+            except InteractionFailed:
+                raise
+            except Exception as e:  # a non-field can reject is_editable itself
+                raise InteractionFailed(ref, "edit", _first_line(e)) from e
+
             typed = False
             before = target.evaluate(_CHOSEN_JS if tag == "select" else _TYPED_JS)
             try:
@@ -581,9 +593,14 @@ class PlaywrightDriver:
                 if not typed:
                     if tag == "select" and "did not find some options" in str(e):
                         refused = "Playwright did not find some options."
-                    elif tag != "select" and (
-                        "Element is not an <input>" in detail
-                        or "cannot be filled" in detail
+                    elif tag != "select" and any(
+                        reason in detail
+                        for reason in (
+                            "Element is not an <input>",
+                            "cannot be filled",
+                            "Malformed value",
+                            "Cannot type text into input[type=number]",
+                        )
                     ):
                         refused = detail
                     else:
@@ -602,7 +619,11 @@ class PlaywrightDriver:
                                         whole=False,
                                     )
                                 raise
-                            if any(msg in str(e) for msg in EDIT_WAITING):
+                            # The field is as it was and the page still answers, so
+                            # anything but a timeout is Playwright's own refusal.
+                            if type(e).__name__ != "TimeoutError" or any(
+                                msg in str(e) for msg in EDIT_WAITING
+                            ):
                                 refused = detail
                 if refused:
                     step.not_sent()

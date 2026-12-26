@@ -1330,6 +1330,8 @@ if (freeze) addEventListener(freeze, () => stall(2500), { capture: true, once: t
 <input aria-label="Code" oninput="order()">
 <select aria-label="Size" onchange="order()"><option>Small<option>Large</select>
 <input aria-label="Locked" disabled>
+<input aria-label="Fixed" value="x" readonly>
+<input aria-label="Count" type="number" oninput="order()">
 </body>"""
 
 
@@ -1445,9 +1447,20 @@ def test_what_is_said_of_a_step_is_what_a_frozen_page_got(
     assert shop.orders == orders
 
 
-def test_a_locked_field_was_not_typed_into(shop, shopper):
-    ref = _ref(shopper.goto(shop.url), "Locked")
+@pytest.mark.parametrize(
+    "name,text",
+    [
+        ("Locked", "Ada"),
+        ("Fixed", "Ada"),
+        ("Count", "two"),
+        ("Order", "Ada"),
+        ("Size", "Huge"),
+    ],
+)
+def test_an_edit_the_field_refuses_is_a_plain_failure(shop, shopper, name, text):
+    ref = _ref(shopper.goto(shop.url), name)
     shopper._nav_timeout_ms = 1000
     with pytest.raises(BrowserError) as failed:
-        shopper.type_text(ref, "Ada")
-    assert not isinstance(failed.value, (StepDone, StepUnanswered))
+        shopper.type_text(ref, text, press_enter=True)
+    assert not isinstance(failed.value, StepDone)
+    assert shop.orders == 0
