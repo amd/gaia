@@ -5,6 +5,7 @@ import { createHash } from 'crypto';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { describe, it, expect } from 'vitest';
+import shared from '../../../../../ui/csp.json' with { type: 'json' };
 import { LOOPBACK_BACKEND, desktopContentSecurityPolicy, withDesktopCsp } from '../desktopCsp';
 
 const THEME = "document.documentElement.setAttribute('data-theme', 'dark');";
@@ -24,14 +25,6 @@ function directives(policy: string): Record<string, string[]> {
 }
 
 const sha = (s: string) => `'sha256-${createHash('sha256').update(s, 'utf8').digest('base64')}'`;
-
-/** The directives `src/gaia/ui/csp.py` serves, read from its source. */
-function servedDirectives(): Record<string, string[]> {
-    const py = readFileSync(resolve(__dirname, '../../../../../ui/csp.py'), 'utf-8');
-    const found = [...py.matchAll(/^\s*f?"([a-z-]+-(?:src|uri|action|ancestors)) ([^"]*)",\r?$/gm)];
-    expect(found.length).toBeGreaterThan(5);
-    return Object.fromEntries(found.map((m) => [m[1], m[2].split(/\s+/)]));
-}
 
 describe('desktop window policy', () => {
     const policy = directives(desktopContentSecurityPolicy(PAGE));
@@ -58,18 +51,16 @@ describe('desktop window policy', () => {
         expect(csp['script-src']).toEqual(["'self'", sha('\n    var t = 1;\n    var u = 2;\n')]);
     });
 
-    it('matches the policy the backend serves, plus the local backend', () => {
-        const served = servedDirectives();
-        // A <meta> policy cannot set frame-ancestors; Chromium ignores it there.
-        delete served['frame-ancestors'];
-        // Script hashes are computed per page.
-        delete served['script-src'];
-        const desktop = { ...policy };
-        delete desktop['script-src'];
-        for (const name of ['img-src', 'connect-src', 'media-src']) {
-            desktop[name] = desktop[name].filter((s) => !(LOOPBACK_BACKEND as readonly string[]).includes(s));
-        }
-        expect(desktop).toEqual(served);
+    it('shares every supported directive and adds loopback only where the desktop needs it', () => {
+        const { 'frame-ancestors': headerOnly, ...common } = shared;
+        expect(headerOnly).toEqual(["'none'"]);
+        expect(policy).toEqual({
+            ...common,
+            'script-src': [...common['script-src'], sha(THEME)],
+            'img-src': [...common['img-src'], ...LOOPBACK_BACKEND],
+            'connect-src': [...common['connect-src'], ...LOOPBACK_BACKEND],
+            'media-src': [...common['media-src'], ...LOOPBACK_BACKEND],
+        });
     });
 });
 
@@ -87,6 +78,11 @@ describe('withDesktopCsp', () => {
 
     it("covers the app page's inline theme script", () => {
         const index = readFileSync(resolve(__dirname, '../../../index.html'), 'utf-8');
-        expect(directives(desktopContentSecurityPolicy(index))['script-src']).toHaveLength(2);
+        const page = new DOMParser().parseFromString(withDesktopCsp(index), 'text/html');
+        const tags = page.head.querySelectorAll<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]');
+        expect(tags).toHaveLength(1);
+        const theme = page.head.querySelector('script:not([src])')?.textContent;
+        expect(theme).toBeTruthy();
+        expect(directives(tags[0].content)['script-src']).toEqual(["'self'", sha(theme!)]);
     });
 });
