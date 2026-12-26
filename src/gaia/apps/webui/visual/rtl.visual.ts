@@ -827,6 +827,24 @@ for (const locale of ['en', 'ar']) {
     }
 }
 
+test('with reduced motion, a box that asks for no transition changes size at once', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 420 });
+    await open(page, '', 'en', withSkillList);
+    await page.locator('.new-chat textarea').first().fill('/');
+    const menu = page.locator('.skill-menu');
+    await expect(menu.getByRole('option')).toHaveCount(3);
+    await nextFrames(page);
+    const height = await menu.evaluate((el: HTMLElement) => {
+        const before = el.offsetHeight;
+        el.style.maxHeight = '40px';
+        return { before, after: el.offsetHeight };
+    });
+    expect(height.before).toBeGreaterThan(40);
+    expect(height.after, 'the list is drawn at its old height for a frame, past the edge of a short window').toBe(40);
+    // A control that does ask for one keeps it, so whatever waits for its end still hears it.
+    expect(await page.locator('.composer').first().evaluate((el) => getComputedStyle(el, '::before').transitionProperty)).toBe('box-shadow');
+});
+
 async function withSkillList(p: Page): Promise<void> {
     await p.route((url) => url.pathname === '/api/skills', (route) => route.fulfill({ json: { skills: SKILL_LIST, invalid: {} } }));
 }
