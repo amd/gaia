@@ -104,6 +104,26 @@ describe('PermissionsSettings', () => {
             expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status');
         });
 
+        it('revokes at 5 s even when the bar has keyboard focus', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            const bar = screen.getByRole('button', { name: 'Undo' });
+            act(() => bar.focus());
+            fireEvent.focus(bar);
+            await advance(5100);
+            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status');
+        });
+
+        it('revokes at 5 s even while the pointer is over the bar', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Revoke git status' }));
+            fireEvent.mouseEnter(screen.getByRole('button', { name: 'Undo' }).parentElement!);
+            await advance(5100);
+            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status');
+        });
+
         it('Undo puts the row back and makes no call', async () => {
             show();
             await ready();

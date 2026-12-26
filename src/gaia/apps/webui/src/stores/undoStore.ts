@@ -16,6 +16,8 @@ export interface UndoHold {
     /** Makes the removal final when the hold ends; a throw is handed to `onCommitFailed`. Without one, the hold just closes. */
     onCommit?: (reason: CommitReason) => void | Promise<void>;
     onCommitFailed?: (err: unknown) => void;
+    /** Default true: the clock stops while the bar has focus or the pointer. False for removals that must not stay pending. */
+    pauseOnInteract?: boolean;
 }
 
 interface UndoEntry {
@@ -100,7 +102,7 @@ export function undoNow(): void {
 
 /** Stops the clock while the bar has focus or the pointer. */
 export function pauseUndo(): void {
-    if (!current || !timer) return;
+    if (!current || !timer || current.hold.pauseOnInteract === false) return;
     remaining = Math.max(0, remaining - (Date.now() - startedAt));
     stopTimer();
 }
