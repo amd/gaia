@@ -4,6 +4,7 @@
 #include "shell_lexer.h"
 
 #include <set>
+#include <utility>
 
 #include "text_util.h"
 
@@ -13,6 +14,7 @@ namespace {
 
 const char* const kEnds = " \t\n\v\f\r'\"`;|&()<>,";
 const char* const kHandedOn = " \t\n'\"`;|&()<>";  // quoted, these make a word text for something else to read
+constexpr size_t kLongPath = 1024;  // of paths longer than this, only a word's first is read whole
 
 // The words of `text` as bash splits them, then those of the text it hands on: a quoted argument (sh -c, python -c),
 // a substitution, a here-document, a comment. `at` places each character in the line. A line whose quotes
@@ -103,10 +105,18 @@ bool isRegexText(const std::string& path) {
 std::vector<NamedPath> pathsNamed(const std::string& line, const std::vector<CmdWord>& words, bool code) {
     const std::string kBefore = std::string(" \t\n\v\f\r'\"=(:,`") + (code ? ";|&)<>[]{}+" : "");
     std::vector<NamedPath> paths;
-    std::set<size_t> taken;
+    std::set<std::pair<size_t, std::string>> taken;
     for (const CmdWord& w : words) {
         const std::string& t = w.text;
         const bool climbs = code && t.find("..") != std::string::npos;
+        const size_t handedOn = t.find_first_of(kHandedOn);
+        // Where the quoting around each character ends, and where a path starting there does.
+        std::vector<size_t> quoteEnd(t.size() + 1, t.size()), pathEnd(t.size() + 1, t.size());
+        for (size_t k = t.size(); k-- > 0;) {
+            quoteEnd[k] = w.quoted[k] ? quoteEnd[k + 1] : k;
+            pathEnd[k] = w.quoted[k] || std::string(kEnds).find(t[k]) == std::string::npos ? pathEnd[k + 1] : k;
+        }
+        size_t longEnd = std::string::npos;  // where the last long path read whole ends
         for (size_t k = 0; k < t.size(); ++k) {
             const char before = w.at[k] > 0 ? line[w.at[k] - 1] : ' ';
             const bool opened = before == '\'' || before == '"' || before == '`';
@@ -120,31 +130,39 @@ std::vector<NamedPath> pathsNamed(const std::string& line, const std::vector<Cmd
             if (!absolute && !climbs) continue;
             size_t cutAt = (std::min)(t.find_first_of(kEnds, k), t.size());
             // {"k": "/x"}: a string of code ends at its quote, unless a name goes on after it ("/x"/y).
-            size_t close = k;
-            while (w.nested && opened && close < t.size() && w.quoted[close]) ++close;
+            const size_t close = w.nested && opened ? quoteEnd[k] : k;
             const bool closed = close > k && close < t.size() && std::string("}]+:=").find(t[close]) != std::string::npos;
             if (closed) cutAt = (std::min)(cutAt, close);
             const std::string cut = t.substr(k, cutAt - k);
             if (!absolute && (cut == ".." || ("/" + cut + "/").find("/../") == std::string::npos)) continue;
-            size_t end = k;
-            while (end < (closed ? close : t.size()) && (w.quoted[end] || std::string(kEnds).find(t[end]) == std::string::npos)) ++end;
-            std::string path = t.substr(k, end - k);
+            const size_t end = closed ? (std::min)(pathEnd[k], close) : pathEnd[k];
+            std::string path = cut;
             const size_t start = k;
             k = cutAt;  // the character that ended this word may open the next
             if (cut.find_first_not_of("/\\") == std::string::npos) {
                 if (code && !opened) continue;  // x // 2
-                path = cut;  // "// a note": no name follows
+                // "// a note": no name follows, so the path is the cut
             } else if (w.nested && opened && !w.quoted[start]) {
                 // Another language's quote, not bash's: the text runs to its closing one.
                 const size_t from = w.at[start];
                 const size_t stop = line.find_first_of(std::string("\n") + before, from);
                 path = line.substr(from, stop == std::string::npos ? stop : stop - from);
-            } else if (path != cut &&
-                       (t.find_first_of(kHandedOn) < start || path.find("\\ ") != std::string::npos)) {
-                continue;  // inside text handed on, which is read as its own words
+            } else if (end != cutAt) {
+                if (handedOn < start) continue;  // inside text handed on, which is read as its own words
+                if (end - start > kLongPath && end == longEnd) {
+                    // Later in one very long word: whole again for each comma would be quadratic.
+                    if (handedOn != std::string::npos) continue;
+                } else {
+                    if (end - start > kLongPath) longEnd = end;
+                    path = t.substr(start, end - start);
+                    if (path.find("\\ ") != std::string::npos) continue;  // handed on too
+                }
             }
             if (isRegexText(cut) || (before == ':' && cut.rfind("//", 0) == 0)) continue;  // https://...
-            if (taken.insert(w.at[start]).second) paths.push_back({w.at[start], path, cut});
+            // All of ${...} is placed at one character of the line, so there the text tells its paths apart.
+            const bool shared = (start > 0 && w.at[start - 1] == w.at[start]) ||
+                                (start + 1 < t.size() && w.at[start + 1] == w.at[start]);
+            if (taken.emplace(w.at[start], shared ? path : "").second) paths.push_back({w.at[start], path, cut});
         }
     }
     std::stable_sort(paths.begin(), paths.end(), [](const NamedPath& a, const NamedPath& b) { return a.at < b.at; });
