@@ -472,6 +472,13 @@ def test_a_no_forgets_what_was_prepared(service, mailbox):
         service.dispatch("run_skill_tool", {})
 
 
+def test_every_bundled_skill_tool_has_a_step_label():
+    english = REPO / "src/gaia/apps/webui/src/i18n/locales/en.ts"
+    words = english.read_text(encoding="utf-8")
+    missing = [n for n in CALLS if f"'tool.{n.split('/')[1]}.done'" not in words]
+    assert not missing, f"add tool.<name>.done/.active/.action to en.ts for {missing}"
+
+
 def test_a_call_allowed_for_the_chat_still_counts_as_a_change(service, monkeypatch):
     monkeypatch.setattr(
         "gaia.skill_service._NativeConsole.call_is_granted", lambda *_: True

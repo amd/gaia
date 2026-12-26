@@ -1987,6 +1987,45 @@ for (const [name, { untracked, said }] of Object.entries(UNDO_MISSES)) {
     }
 }
 
+/** A turn that saved a mail draft: its step rows above, what Undo misses below. */
+async function withSavedDraft(page: Page): Promise<void> {
+    await withUntrackedCommands(page, [DRAFT_SAVED, { kind: 'remove_bookmark', detail: '', paths: [] }]);
+    const step = (id: number, tool: string, narration: string) =>
+        ({ id, type: 'tool', label: 'Using tool', tool, narration, active: false, success: true, timestamp: id });
+    await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>
+        route.fulfill({
+            json: {
+                messages: [
+                    { id: 1, session_id: ANSWER_SESSION, role: 'user', content: 'Save a draft to Sam about lunch, and drop the old bookmark.', created_at: NOW.toISOString(), rag_sources: null },
+                    {
+                        id: 2, session_id: ANSWER_SESSION, role: 'assistant', content: 'The draft is in your mailbox. I sent nothing.', created_at: NOW.toISOString(), rag_sources: null,
+                        agent_steps: [
+                            step(1, 'send-email/list_drafts', 'Running send email/list drafts'),
+                            step(2, 'send-email/create_draft', 'Running send email/create draft'),
+                        ],
+                    },
+                ],
+                total: 2,
+            },
+        }),
+    );
+}
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a saved draft reads the same in the steps and in the undo line (${locale}, ${theme})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withSavedDraft, theme);
+        const answer = page.locator('.msg-assistant');
+        await answer.locator('.flow-steps-text').click();
+        if (locale === 'en') {
+            await expect(answer.getByText('Saved a draft in your mailbox', { exact: true })).toBeVisible();
+            await expect(answer.locator('.quiet-note-chip')).toHaveText("Undo doesn't cover this: Saved a draft in your mailbox, removed a bookmark");
+        }
+        await expect(answer).not.toContainText(/create_draft|create draft|send-email/);
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.messages-column').screenshot({ path: info.outputPath(`saved-draft-${locale}-${theme}.png`) });
+    });
+}
+
 /** A turn that wrote a file in Full access: the call's unasked mark, the changed-files row under the answer. */
 async function withFullAccessWrite(page: Page): Promise<void> {
     await page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>

@@ -36,6 +36,13 @@ it.each([
     expect(screen.getByText(label)).toBeInTheDocument();
 });
 
+it("words a skill's tool from the same table, in the UI's language", () => {
+    const call = { ...step('send-email/create_draft'), narration: 'Running send email/create draft' };
+    expect(toolRowText(call)).toBe('Saved a draft in your mailbox');
+    expect(toolRowText({ ...call, active: true, success: undefined })).toBe('Saving a draft in your mailbox');
+    expect(toolRowText(call, translator('de'))).toBe('Entwurf in deinem Postfach gespeichert');
+});
+
 it('keeps a successful recall step out of the activity list', () => {
     const steps = [step('recall'), { ...step('find_files'), id: 2 }];
     render(<AgentActivity steps={steps} isActive={false} />);
