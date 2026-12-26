@@ -1311,12 +1311,34 @@ void GaiaAgent::registerTools() {
                         Message ask;
                         ask.role = MessageRole::USER;
                         ask.content = source;
-                        return stripReasoning(askModelPlain({ask}, instruction));
+                        try {
+                            return stripReasoning(askModelPlain({ask}, instruction));
+                        } catch (const std::exception& e) {
+                            current();  // a stop or a changed document ends the summary, not just this section
+                            throw document_summary::ModelFailed(e.what());
+                        }
                     });
                 current();
-                return {{"status", "success"}, {"file", file}, {"document", fs::u8path(file).filename().u8string()},
-                        {"summary", result}, {"summary_type", type}, {"sections_processed", sections.parts.size()},
-                        {"total_words", sections.words}, {"model_calls", calls}};
+                json reply = {{"status", "success"}, {"file", file},
+                              {"document", fs::u8path(file).filename().u8string()},
+                              {"summary", result.text}, {"summary_type", type}, {"sections_processed", result.sections},
+                              {"total_words", sections.words}, {"model_calls", calls}};
+                if (sections.cut || !result.failure.empty()) {
+                    const std::string covered = "the first " + std::to_string(result.sections) + " sections";
+                    std::string why = "This is a partial summary";
+                    if (result.sections < sections.parts.size() || sections.cut) {
+                        why += " of " + covered + " only";
+                    }
+                    why += ".";
+                    if (!result.failure.empty()) why += " " + result.failure;
+                    if (sections.cut) {
+                        why += " The document is longer than " + std::to_string(document_summary::kMaxSections) +
+                               " sections; split it to summarize the rest.";
+                    }
+                    reply["status"] = "partial";
+                    reply["note"] = why + " Say so when you use it.";
+                }
+                return reply;
             } catch (const std::exception& e) {
                 return {{"status", "error"}, {"error", e.what()}};
             }

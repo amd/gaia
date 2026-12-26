@@ -363,8 +363,9 @@ document when you indexed it, so a summary doesn't ask again. The configured cha
 the complete indexed text, which can include private information. Long files
 use multiple model requests. The agent processes up to 24 sections, each
 bounded by `max_words_per_section` (default 20,000) and the model window.
-Split a larger file first. If the index changes during processing or a section
-fails, the tool reports an error instead of presenting an incomplete summary.
+If the model fails on a section, or the file is longer than that, the tool
+returns a summary of the sections it finished, marked as partial, and says what
+is missing. If the index changes during processing, it reports an error.
 
 For an identifier or phrase, set `literal=true` in `query_documents`.
 This searches indexed passages without sending the query to an embedding

@@ -2365,7 +2365,10 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
     }
     EXPECT_EQ(joined, word);
     EXPECT_EQ(longWord.words, 1u);
-    EXPECT_THROW(split(std::string(101, 'a'), 1, 4), std::invalid_argument);
+    const auto tooLong = split(std::string(101, 'a'), 1, 4);
+    EXPECT_TRUE(tooLong.cut);
+    EXPECT_EQ(tooLong.parts.size(), kMaxSections);
+    EXPECT_FALSE(split(std::string(96, 'a'), 1, 4).cut);
     EXPECT_THROW(split("  \n", 1, 4), std::invalid_argument);
     EXPECT_THROW(style("invented"), std::invalid_argument);
     const auto sections = split("a b c d", 1, 16);
@@ -2377,9 +2380,57 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
         EXPECT_NE(prompt.find("bullets"), std::string::npos);
         return input;
     });
-    EXPECT_EQ(result, "ab\n\ncd");
+    EXPECT_EQ(result.text, "ab\n\ncd");
+    EXPECT_EQ(result.sections, 4u);
+    EXPECT_TRUE(result.failure.empty());
     EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&) { return " "; }), std::runtime_error);
-    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&) { return std::string(10, 'x'); }), std::runtime_error);
+    // Notes that can't be joined into one summary are still handed over.
+    const auto notes = summarize(sections, "brief", 16, [](auto&, auto&) { return std::string(10, 'x'); });
+    EXPECT_EQ(notes.text.size(), 4u * 10 + 3 * 2);
+    EXPECT_NE(notes.failure.find("notes on each section"), std::string::npos);
+    // Anything but a model failure, such as Stop, ends the summary.
+    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, const std::string& input) -> std::string {
+        if (input == "c") throw std::runtime_error("stopped");
+        return "n";
+    }), std::runtime_error);
+}
+
+TEST(GaiaAgentTest, ASummaryKeepsTheSectionsFinishedBeforeAFailure) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const auto file = w.path / "report.txt";
+    std::ofstream(file) << "first passage last passage";
+    agent.documents()->indexFile(file.string());
+    auto clipped = json::parse(answer("Cut off"));
+    clipped["choices"][0]["finish_reason"] = "length";
+    mock.pushResponse(answer("first evidence"));
+    mock.pushResponse(clipped.dump());
+    mock.pushResponse(answer("What the first part says."));
+    const auto result = agent.toolRegistry().executeTool(
+        "summarize_document", {{"file_path", "report.txt"}, {"max_words_per_section", 2}});
+    EXPECT_EQ(result.value("status", ""), "partial") << result.dump();
+    EXPECT_EQ(result.value("summary", ""), "What the first part says.");
+    EXPECT_EQ(result.value("sections_processed", 0), 1);
+    EXPECT_NE(result.value("note", "").find("first 1 sections only"), std::string::npos) << result.dump();
+}
+
+TEST(GaiaAgentTest, ALongDocumentIsSummarizedAsFarAsItGoes) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const auto file = w.path / "long.txt";
+    {
+        std::ofstream out(file);
+        for (int i = 0; i < 30; ++i) out << "word" << i << " ";
+    }
+    agent.documents()->indexFile(file.string());
+    for (int i = 0; i < 25; ++i) mock.pushResponse(answer("note"));
+    const auto result = agent.toolRegistry().executeTool(
+        "summarize_document", {{"file_path", "long.txt"}, {"max_words_per_section", 1}});
+    EXPECT_EQ(result.value("status", ""), "partial") << result.dump();
+    EXPECT_EQ(result.value("sections_processed", 0), 24);
+    EXPECT_NE(result.value("note", "").find("longer than 24"), std::string::npos) << result.dump();
 }
 
 TEST(GaiaAgentTest, SummarizeDocumentReadsEverySectionWithoutAsking) {
