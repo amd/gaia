@@ -54,6 +54,7 @@ from gaia.agents.base import egress, prefix_log, turn_metrics
 from gaia.agents.base.call_risk import (
     EXACT_TEXT_ARG,
     NEEDS_PERSON_ARG,
+    NEW_FILES_ARG,
     RERUN_QUESTION_ARG,
     RISK_NOTE_ARG,
     SCRIPT_ARG,
@@ -10208,6 +10209,10 @@ Do NOT wrap conversational replies in JSON.
             return True
         entry = self._tools_registry.get(tool_name) or {}
         flag = entry.get("requires_confirmation")
+        if flag and entry.get("skill"):
+            from gaia.skills.saves import saves_unasked
+
+            return not saves_unasked(self, entry, tool_args)
         if flag is not None:
             return bool(flag)
         return tool_name.startswith("mcp_")
@@ -10761,6 +10766,7 @@ Do NOT wrap conversational replies in JSON.
                 RISK_NOTE_ARG,
                 SCRATCH_ARG,
                 NEEDS_PERSON_ARG,
+                NEW_FILES_ARG,
                 RERUN_QUESTION_ARG,
                 EXACT_TEXT_ARG,
                 RESOLVED_PATH_ARG,

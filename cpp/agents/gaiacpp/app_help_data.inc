@@ -2734,6 +2734,9 @@ constexpr SectionEntry kSections[] = {
          "  the action, never the tool output or the agent's replies, so text planted in\n"
          "  a file or a web page can't talk it into a yes. When you asked for that exact\n"
          "  action, it usually runs, though a delete may still get a question.\n"
+         "- **Decks and workbooks.** A starter skill's new file in the chat's folder is\n"
+         "  saved like any other file. Changing a deck or workbook GAIA didn't make in\n"
+         "  this chat, or that changed since, still asks.\n"
          "- **Smaller models ask more.** On a small local model such as Qwen3.5-2B,\n"
          "  Auto asks about some routine commands too. It errs toward asking, never\n"
          "  toward running something risky.\n"
@@ -3038,7 +3041,7 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Connect and extend \342\200\272 Scheduled tasks \342\200\272 How scheduled runs behave: approvals, errors, queue and timeout",
      "- Scheduled runs use the GAIA agent and the model you picked; with a local model nothing leaves your machine.\n"
-         "- Nobody is there to approve a tool call during a scheduled run, so a run that reaches a step needing approval (a shell command, a file write) stops there and fails, naming the step. Do that work in a chat, where you can approve it.\n"
+         "- Nobody is there to approve a tool call during a scheduled run, so a run that reaches a step needing approval (a shell command, a file write) stops there and fails, naming the step and any file it did not save. Do that work in a chat, where you can approve it.\n"
          "- A run that fails shows its error on the schedule card and raises a notification in the notification center's **Errors** tab. A run that finishes cleanly raises an unread notification with the start of its answer; runs that finished before the app opened don't.\n"
          "- Runs are **suspended while mobile access (tunnel) is active**, matching the autonomous agent loop's security posture. Set `GAIA_AUTONOMOUS_ALLOW_TUNNEL=1` to override.\n"
          "- One run executes at a time; overlapping schedules queue.\n"

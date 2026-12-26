@@ -41,7 +41,7 @@ import time
 import uuid
 from typing import Any, Callable, ContextManager, Dict, List, Optional, TypeGuard
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
+from gaia.agents.base.call_risk import NEW_FILES_ARG, RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import (
     PATH_ACCESS_PROMPT_TOOL,
@@ -606,6 +606,9 @@ def _dispatch_one(
                 if isinstance(context.get("shown_args"), dict):
                     args.update(context["shown_args"])
             _, args = as_flagship_call(tool, args)
+            # Only the agent's own finding counts, never one among the arguments.
+            args.pop(NEW_FILES_ARG, None)
+            new_files = context.get("new_files") if isinstance(context, dict) else None
             if args:
                 request["args"] = args
                 if event.get("args_truncated"):
@@ -615,7 +618,7 @@ def _dispatch_one(
             if auto_verdict is not None and "needs_person" not in request:
                 verdict = auto_verdict(
                     shown_tool,
-                    args,
+                    {**args, NEW_FILES_ARG: new_files} if new_files else args,
                     request.get("risk"),
                     truncated=bool(event.get("args_truncated")),
                 )

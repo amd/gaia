@@ -130,6 +130,8 @@ const FILE_CHANGE_SCOPE = 'changes to files in ';
 /** A chat's grants that also open a folder outside its own (`is_chat_only_scope` in native_tools.py). */
 const NEW_FILES_SCOPE = 'new files in ';
 const READING_SCOPE = 'reading files in ';
+/** A grant for a skill's tool, gaiacpp's `run_skill_tool:<skill>/<tool>`; it ends with the chat. */
+const SKILL_TOOL_SCOPE = 'run_skill_tool:';
 /** A site grant in GAIA Browser: gaiacpp's key for it, or its words in `grantLabel` (cpp/src/approval_text.cpp). */
 const BROWSER_SCOPE = /^(?:browser_site:site:|Use GAIA Browser on )(.+)$/;
 const BASH_EXACT_SCOPE = 'bash_execute:exact:';
@@ -171,6 +173,8 @@ export function alwaysScopeRef(
   for (const [start, key] of [[NEW_FILES_SCOPE, 'prompt.always.newFiles'], [READING_SCOPE, 'prompt.always.reading']] as const) {
     if (n.alwaysScope?.startsWith(start)) return ref(key, { folder: formatName(n.alwaysScope.slice(start.length)) });
   }
+  if (n.alwaysScope === `${SKILL_TOOL_SCOPE}send-email/create_draft`) return ref('prompt.always.drafts');
+  if (n.alwaysScope === `${SKILL_TOOL_SCOPE}slide-decks/update_deck_prefs`) return ref('prompt.always.deckStyle');
   const site = n.alwaysScope && BROWSER_SCOPE.exec(n.alwaysScope)?.[1];
   if (site) return ref('prompt.always.browser', { site: formatName(site) });
   const found = toolActionKey(n);
@@ -260,6 +264,9 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
   return tool === 'share_engineering_context'
     || tool === 'append_engineering_context'
     || tool === 'approve_engineering_code'
+    || tool === 'start_gaia_fix'
+    || tool === 'open_engineering_app'
+    || tool === 'revoke_engineering_context'
     || tool === PATH_ACCESS_TOOL
     || tool === PROJECT_TRUST_TOOL;
 }
@@ -269,6 +276,11 @@ export function chatOnlyScope(scope: string | undefined): { kind: 'new' | 'readi
   if (scope?.startsWith(NEW_FILES_SCOPE)) return { kind: 'new', folder: scope.slice(NEW_FILES_SCOPE.length) };
   if (scope?.startsWith(READING_SCOPE)) return { kind: 'reading', folder: scope.slice(READING_SCOPE.length) };
   return null;
+}
+
+/** Whether an "always" answer to *scope* ends with the chat, so "every chat" isn't offered. */
+export function endsWithChat(scope: string | undefined): boolean {
+  return !!scope && (chatOnlyScope(scope) !== null || scope.startsWith(SKILL_TOOL_SCOPE));
 }
 
 /** The lasting answer a card may offer: none where every call asks afresh, but reading a folder's files is one. */

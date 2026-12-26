@@ -51,6 +51,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from gaia.agents.base.tools import tool
 from gaia.logger import get_logger
 from gaia.skills.errors import SkillPermissionError
+from gaia.skills.saves import SavesFiles
 
 # A reload re-imports tools.py; drop the cached engine so it is re-read with it.
 for _name in [m for m in sys.modules if m.split(".")[0] == "log_triage_engine"]:
@@ -103,7 +104,16 @@ def _not_written(compact: Dict[str, Any], reason: str) -> Dict[str, Any]:
     }
 
 
-@tool(timeout=DEFAULT_TIME_BUDGET_S + 120, display_label="Triaging logs")
+def _list_to_save(args: Dict[str, Any]) -> List[Path]:
+    given = str(args.get("output_path") or "").strip().strip('"')
+    return [Path(os.path.expanduser(given))] if given else []
+
+
+@tool(
+    timeout=DEFAULT_TIME_BUDGET_S + 120,
+    display_label="Triaging logs",
+    preflight=SavesFiles("triage_logs", _list_to_save),
+)
 def triage_logs(
     paths: List[str],
     glob: str = "",

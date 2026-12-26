@@ -133,6 +133,7 @@ ASKS = {
     "calendar/create_calendar_event",
     "calendar/update_calendar_event",
     "calendar/cancel_calendar_event",
+    "send-email/create_draft",
     "send-email/update_draft",
     "send-email/discard_draft",
     "send-email/send_draft",
@@ -140,7 +141,11 @@ ASKS = {
     "send-email/reply_to_message",
     "send-email/forward_message",
 }
-NEEDS_PERSON = ASKS - {"send-email/update_draft", "send-email/discard_draft"}
+NEEDS_PERSON = ASKS - {
+    "send-email/create_draft",
+    "send-email/update_draft",
+    "send-email/discard_draft",
+}
 NO_HOST = (
     "no mailbox connection",
     "no browser tools",
@@ -305,6 +310,10 @@ def test_the_tool_reaches_its_host(service, monkeypatch, request, qualified):
     if qualified in MUST_SUCCEED:
         assert reply["status"] == "success", said
         assert checked["asks"] is (qualified in ASKS), checked
+        # Only a new draft may be answered "always", for the rest of the chat.
+        assert bool(checked.get("chat_grant")) is (
+            qualified == "send-email/create_draft"
+        ), checked
         assert bool(checked["shown"].get("_needs_person")) is (
             qualified in NEEDS_PERSON and not qualified.startswith("send-email/")
         ), checked
@@ -360,8 +369,9 @@ def test_the_card_shows_the_event_as_the_calendar_holds_it(service):
     assert reply["result"]["notified"] == ["dana@example.com"]
 
 
-def test_the_card_shows_the_whole_email(service, mailbox):
-    checked, _ = _call(service, "send-email/send_now", MAIL)
+@pytest.mark.parametrize("tool", ["send_now", "create_draft"])
+def test_the_card_shows_the_whole_email(service, mailbox, tool):
+    checked, _ = _call(service, f"send-email/{tool}", MAIL)
     text = checked["shown"]["_exact_text"]
     assert all(part in text for part in MAIL.values())
 
@@ -423,9 +433,7 @@ def test_a_bad_address_is_refused_before_anyone_is_asked(service, mailbox):
 
 def test_a_failure_in_words_is_a_failure(service, mailbox):
     # The tool answers with JSON text; the wrapper must read it.
-    _, reply = _call(
-        service, "send-email/create_draft", {**MAIL, "forward_message_id": "no-such"}
-    )
+    _, reply = _call(service, "send-email/list_drafts", {"limit": "many"})
     assert reply["status"] == "error"
     assert reply["error"] and reply["result"]["success"] is False
 

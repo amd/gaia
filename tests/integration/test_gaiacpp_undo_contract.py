@@ -437,6 +437,40 @@ def test_replacing_a_slide_deck_waits_for_approval(world, chat, allow):
         assert not _turns(world, session)
 
 
+def _deck(tool: str, **arguments: Any) -> List[Dict[str, Any]]:
+    return [
+        _call("load_skill", name="slide-decks"),
+        _call("run_skill_tool", skill="slide-decks", tool=tool, arguments=arguments),
+    ]
+
+
+def test_auto_saves_and_extends_a_new_deck_without_asking(world, chat):
+    from pptx import Presentation
+
+    session, folder = chat
+    mode = world.api("PUT", f"/api/chat/permissions/{session}", json={"mode": "auto"})
+    assert mode.status_code == 200, mode.text
+    mine, theirs = folder / "garden.pptx", folder / "theirs.pptx"
+    Presentation().save(theirs)
+    slide = {"type": "title", "title": "Our garden"}
+
+    def cards(calls):
+        said, asked = f"deck-{uuid.uuid4().hex[:8]}", []
+        world.play([{"when": said, "tool_calls": calls, "then": "Done."}])
+        turn = ask_ui(
+            world, said, session=session, decide=lambda e: asked.append(e) or False
+        )
+        assert "Done." in turn.answer, turn.said
+        return len(asked)
+
+    outline = {"slides": [slide]}
+    assert not cards(_deck("build_deck", outline=outline, output_path=str(mine)))
+    assert not cards(_deck("add_slide", deck_path=str(mine), slide=slide))
+    assert len(Presentation(mine).slides) == 2
+    assert cards(_deck("add_slide", deck_path=str(theirs), slide=slide)) == 1
+    assert len(Presentation(theirs).slides) == 0
+
+
 def test_two_turns_on_one_file_undo_in_order(world, chat):
     session, folder = chat
     target = folder / "f.txt"

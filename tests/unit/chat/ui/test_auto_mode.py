@@ -90,6 +90,28 @@ class TestFixedRoutes:
         assert _UNGRANTABLE_TOOLS <= ALWAYS_ASKED_TOOLS
         assert "trust_project_folder" in ALWAYS_ASKED_TOOLS
 
+    def test_a_tool_leaves_the_ask_every_time_lists_only_by_name(self):
+        """Dropping a tool here lets a mode or a saved "always" answer for it."""
+        from gaia.ui.sidecar.relay import _FRESH_CONSENT_TOOLS
+
+        no_always = {
+            "allow_path_access",
+            "append_engineering_context",
+            "approve_engineering_code",
+            "capture_skill",
+            "open_engineering_app",
+            "revoke_engineering_context",
+            "share_engineering_context",
+            "start_gaia_fix",
+            "trust_project_folder",
+        }
+        assert _FRESH_CONSENT_TOOLS == no_always
+        assert ALWAYS_ASKED_TOOLS == no_always | {
+            "forget_everything",
+            "install_cli",
+            "sign_in_cli",
+        }
+
     def test_a_call_too_long_to_show_whole_is_asked_unchecked(self, tmp_path):
         model = ScriptedModel("ALLOW")
         padded = "pytest # " + "x" * 4100 + " ; rm -rf ~/"

@@ -12,7 +12,7 @@ import time
 from abc import ABC, abstractmethod
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
-from gaia.agents.base.call_risk import EXACT_TEXT_ARG, RISK_NOTE_ARG
+from gaia.agents.base.call_risk import EXACT_TEXT_ARG, NEW_FILES_ARG, RISK_NOTE_ARG
 from gaia.agents.base.person_approval import visible, visible_strict
 from gaia.agents.base.tool_grants import (
     NAME_ARGS,
@@ -794,9 +794,12 @@ class OutputHandler(ABC):
         """
         if not (self.accept_edits or self.workspace_access):
             return False
-        if tool_name not in PATH_TOOLS:
-            return False
         if isinstance(tool_args, dict) and tool_args.get(RISK_NOTE_ARG):
+            return False
+        saves = tool_args.get(NEW_FILES_ARG) if isinstance(tool_args, dict) else None
+        if saves:
+            return all(edit_is_inside(f, self.edit_roots) for f in saves)
+        if tool_name not in PATH_TOOLS:
             return False
         target = edit_target(tool_args)
         return bool(target) and edit_is_inside(target, self.edit_roots)

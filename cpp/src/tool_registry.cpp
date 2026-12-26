@@ -538,7 +538,9 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"
         // answer counts only where standingGrantKey() grants one, so never for an MCP tool.
-        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, effectiveArgs);
+        json cardArgs = effectiveArgs;
+        if (!preview.shown.empty()) cardArgs.update(preview.shown);
+        const std::string grantKey = !riskNote.empty() ? "" : standingGrantKey(*tool, cardArgs);
         if ((riskNote.empty() && tool->allowAlways && preApproved_.count(resolvedName)) ||
             (allowedStore_ && !grantKey.empty() && allowedStore_->isAlwaysAllowed(grantKey))) {
             // proceed
@@ -550,8 +552,6 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
 
             if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
 
-            json cardArgs = effectiveArgs;
-            if (!preview.shown.empty()) cardArgs.update(preview.shown);
             const bool preApproved = preApproval_ && preApproval_(*tool, cardArgs);
             ToolConfirmResult decision = ToolConfirmResult::ALLOW_ONCE;
             const auto put = [&](const json& shown) {
