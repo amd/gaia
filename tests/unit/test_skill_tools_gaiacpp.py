@@ -25,25 +25,17 @@ GAIACPP = frozenset(
 # Declared by a skill and missing from gaiacpp, which says so when it loads the
 # skill. A new name here means a skill that works less well on the default agent.
 MISSING_IN_GAIACPP = frozenset("""
-    add_slide analyze_transcript browser_dialog browser_eval browser_logs
-    browser_press browser_screenshot browser_viewport build_deck
-    build_deck_from_markdown cancel_calendar_event chart_into_workbook
-    check_calendar_availability check_mailbox_access create_calendar_event
-    create_draft create_table deck_outline_from_markdown dev_server
-    dictate_document discard_draft dump_document export_slide_image
-    export_transcript fetch_rss forward_message generate_music
-    generate_sound_effect get_file_info get_generation_history get_thread
-    index_directory insert_data inventory_data_files
-    list_audio_generation_models list_blueprints list_calendar_events
-    list_connected_mailboxes list_drafts list_files list_inbox list_mail_folders
-    list_tables list_waiting_on_you outline_from_blueprint query_data rag_status
-    read_email refine_transcript reply_to_message request_user_input
-    search_email send_draft send_now series_from_workbook show_checklist
-    show_how_to show_itinerary show_loan_calculator show_recipe
-    show_tip_calculator show_workout sign_in_cli summarize_document
-    text_to_speech transcribe_media triage_logs update_calendar_event
-    update_deck_prefs update_draft update_slide verify_deck verify_document
-    verify_workbook
+    add_slide browser_dialog browser_eval browser_logs browser_press
+    browser_screenshot browser_viewport build_deck build_deck_from_markdown
+    cancel_calendar_event chart_into_workbook check_calendar_availability
+    create_calendar_event create_draft deck_outline_from_markdown dev_server
+    discard_draft dump_document export_slide_image fetch_rss forward_message
+    get_file_info index_directory inventory_data_files list_blueprints
+    list_calendar_events list_drafts outline_from_blueprint rag_status
+    reply_to_message send_draft send_now series_from_workbook show_checklist
+    show_how_to show_itinerary show_loan_calculator show_recipe show_tip_calculator
+    show_workout triage_logs update_calendar_event update_deck_prefs update_draft
+    update_slide verify_deck verify_document verify_workbook
     """.split())
 # Named only to say it isn't used.
 RULED_OUT = {
@@ -112,9 +104,15 @@ def test_no_new_tool_goes_missing_from_gaiacpp():
 
 
 def test_the_check_sees_an_unknown_tool():
-    known = frozenset({"sign_in_cli"})
-    assert undeclared("x", "Use `sign_in_cli`.", set(), known) == ["sign_in_cli"]
+    known = frozenset({"example_missing_tool", "sign_in_cli"})
+    assert undeclared("x", "Use `sign_in_cli`.", set(), known) == []
+    assert undeclared("x", "Use `example_missing_tool`.", set(), known) == [
+        "example_missing_tool"
+    ]
     assert undeclared("x", "Call `look_at_page(url)`.", set(), known) == [
         "look_at_page"
     ]
-    assert undeclared("x", "Use `sign_in_cli`.", {"sign_in_cli"}, known) == []
+    assert (
+        undeclared("x", "Use `example_missing_tool`.", {"example_missing_tool"}, known)
+        == []
+    )

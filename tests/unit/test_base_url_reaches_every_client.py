@@ -120,17 +120,17 @@ def test_api_start_health_reports_the_base_url_server(monkeypatch):
 
 
 def test_print_mode_points_every_client_at_the_base_url(monkeypatch):
-    from gaia import cli, print_mode
+    from gaia import cli, harness_cli
 
     # The environment names one server; the flag names another.
     monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:2/api/v1")
     seen = {}
 
-    def fake_run(_prompt, **kwargs):
-        seen.update(env=os.environ.get("LEMONADE_BASE_URL"), arg=kwargs["base_url"])
+    def fake_run(args, harness):
+        seen.update(env=os.environ.get("LEMONADE_BASE_URL"), arg=args.base_url)
         return 0
 
-    monkeypatch.setattr(print_mode, "run", fake_run)
+    monkeypatch.setattr(harness_cli, "run_print", fake_run)
     monkeypatch.setattr(
         sys, "argv", ["gaia", "-p", "hi", "--harness", "gaiapy", "--base-url", DEAD]
     )
@@ -147,11 +147,11 @@ def test_chat_points_every_client_at_the_base_url(monkeypatch):
     monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:2/api/v1")
     seen = {}
 
-    def fake_run_cli(action, **kwargs):
-        seen.update(action=action, env=os.environ.get("LEMONADE_BASE_URL"))
+    def fake_run_cli(args):
+        seen.update(action=args.action, env=os.environ.get("LEMONADE_BASE_URL"))
         return 0
 
-    monkeypatch.setattr(cli, "run_cli", fake_run_cli)
+    monkeypatch.setattr("gaia.harness_cli.run_chat", fake_run_cli)
     monkeypatch.setattr(sys, "argv", ["gaia", "chat", "--base-url", DEAD])
     with pytest.raises(SystemExit) as exc:
         cli.main()

@@ -66,7 +66,7 @@ export async function updateSettings(data: Partial<Settings>): Promise<Settings>
     return apiFetch<Settings>('PUT', '/settings', data);
 }
 
-/** Both agent programs: installed or not, their size, and any running gaiacpp download. */
+/** Native agent installation, size and any running download. */
 export async function getAgentPrograms(): Promise<AgentPrograms> {
     return apiFetch<AgentPrograms>('GET', '/agent-programs');
 }
@@ -1061,8 +1061,10 @@ export async function getTurnDiff(sessionId: string, turnId: string): Promise<{ 
     return apiFetch('GET', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/diff`);
 }
 
-export async function undoTurn(sessionId: string, turnId: string, force = false): Promise<UndoResult> {
-    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, { force });
+export async function undoTurn(sessionId: string, turnId: string, force = false, originalPaths: string[] = []): Promise<UndoResult> {
+    return apiFetch('POST', `/sessions/${encodeURIComponent(sessionId)}/changes/${encodeURIComponent(turnId)}/undo`, {
+        force, ...(originalPaths.length ? { original_paths: originalPaths } : {}),
+    });
 }
 
 export async function getUndoSettings(): Promise<UndoSettings> {

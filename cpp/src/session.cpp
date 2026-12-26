@@ -244,6 +244,11 @@ void SessionStore::save(const std::string& id, const std::vector<Message>& histo
 // ---------------------------------------------------------------------------
 
 std::vector<Message> SessionStore::load(const std::string& id) const {
+    std::string saveId;
+    return loadForResume(id, saveId);
+}
+
+std::vector<Message> SessionStore::loadForResume(const std::string& id, std::string& saveId) const {
     validateId(id);
 
     std::string path = pathForId(id);
@@ -260,22 +265,40 @@ std::vector<Message> SessionStore::load(const std::string& id) const {
             "Failed to parse session file '" + path + "': " + e.what());
     }
 
-    if (!j.contains("messages") || !j["messages"].is_array()) {
-        // The Python agent keeps its sessions in the same folder, as chat_history.
-        if (j.is_object() && j.contains("chat_history") && j["chat_history"].is_array()) {
-            throw std::runtime_error("Session file '" + path + "' was saved by the Python agent (gaiapy), which "
-                                     "stores a chat in a form gaiacpp does not read. Resume it with the Python "
-                                     "agent, or start a new session here.");
+    // Only import conversation text. A legacy file can include folder grants,
+    // indexed documents and watched directories. None confers access on a new
+    // native session. Do not pass through old system prompts or tool calls.
+    if (!j.contains("messages") && j.contains("chat_history") && j["chat_history"].is_array()) {
+        std::vector<Message> imported;
+        for (const auto& entry : j["chat_history"]) {
+            if (!entry.is_object() || !entry.contains("role") ||
+                (entry["role"] != "user" && entry["role"] != "assistant") ||
+                !entry.contains("content") || !entry["content"].is_string() ||
+                entry.contains("tool_calls") || entry.contains("tool_call_id")) {
+                throw std::runtime_error("Cannot resume legacy session '" + path +
+                                         "'. Only user and assistant text can be imported. "
+                                         "The original is unchanged. Start a new session to continue.");
+            }
+            imported.push_back(messageFromJson({{"role", entry["role"]}, {"content", entry["content"]}}));
         }
+        if (imported.empty()) throw std::runtime_error("Legacy session '" + path + "' has no conversation to resume.");
+        std::string next;
+        do {
+            next = generateId() + "-" + std::to_string(std::random_device{}());
+        } while (exists(next));
+        saveId = std::move(next);
+        return imported;
+    }
+    if (!j.contains("messages") || !j["messages"].is_array()) {
         throw std::runtime_error(
             "Session file '" + path + "' is malformed: missing 'messages' array");
     }
-
     std::vector<Message> history;
     history.reserve(j["messages"].size());
     for (const auto& msgJson : j["messages"]) {
         history.push_back(messageFromJson(msgJson));
     }
+    saveId = id;
     return history;
 }
 
@@ -327,12 +350,18 @@ std::vector<SessionInfo> SessionStore::list() const {
                 info.workingDirectory = j["working_directory"].get<std::string>();
             }
 
-            // Message count
-            if (j.contains("messages") && j["messages"].is_array()) {
-                info.messageCount = j["messages"].size();
+            const bool legacy = !j.contains("messages") && j.contains("chat_history") && j["chat_history"].is_array();
+            if (legacy) {
+                info.id = entry.path().stem().u8string();
+                info.timestamp = j.value("updated_at", "");
+                info.workingDirectory.clear(); // Only an explicit resume can import a Python chat.
+            }
+            const char* key = legacy ? "chat_history" : "messages";
+            if (j.contains(key) && j[key].is_array()) {
+                info.messageCount = j[key].size();
 
                 // Preview: first user message, truncated
-                for (const auto& msg : j["messages"]) {
+                for (const auto& msg : j[key]) {
                     if (msg.value("role", "") == "user") {
                         std::string content;
                         if (msg.contains("content") && msg["content"].is_string()) {

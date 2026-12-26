@@ -1387,6 +1387,32 @@ class RAGToolsMixin:
     are provided by FileSearchToolsMixin from gaia.agents.tools.file_tools
     """
 
+    def _generate_search_keys(self, query: str) -> List[str]:
+        """Keep the Python retrieval benchmark comparable to the original ChatAgent."""
+        stop_words = set(
+            "what how when where who why is are was were the a an and or but "
+            "in on at to for of with by from about can could would should do "
+            "does did tell me you".split()
+        )
+        keys = [query]
+        words = query.lower().split()
+        keywords = [
+            word.strip("?,.:;!")
+            for word in words
+            if word not in stop_words and len(word) > 2
+        ]
+        keyword_query = " ".join(keywords)
+        if keywords and keyword_query != query:
+            keys.append(keyword_query)
+        if query.lower().startswith("what is"):
+            topic = query[8:].strip("?").strip()
+            keys.extend([f"{topic} definition", f"{topic} explanation"])
+        elif query.lower().startswith("how to"):
+            topic = query[7:].strip("?").strip()
+            keys.extend([f"{topic} steps", f"{topic} guide"])
+        logger.debug("Generated search keys: %s", keys)
+        return keys
+
     def _no_documents_message(self) -> str:
         """What an empty index means, as the tools report it to the model.
 

@@ -179,8 +179,8 @@ gaia eval agent
   a local run match CI: the `gaia_*` categories also rely on a fixture hub, a fixture
   web server and auto-approved tools that pre-flight does not check. To reproduce a
   CI lane's scores, run `python util/run_eval_lane.py --lane <lane> --harness-binary <path-to-gaiacpp>`,
-  which sets the backend up the way CI does. Add `--harness gaiapy` instead of the
-  binary to score the Python agent.
+  which sets the backend up the way CI does. The legacy `--harness gaiapy`
+  name requires the same native binary and records the run as `gaiacpp`.
 </Note>
 
 Every scenario scores the flagship `gaia` agent. That is the `--agent-type`

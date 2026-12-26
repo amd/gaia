@@ -231,15 +231,28 @@ def not_offered(chat_model: Optional[str], harness: str) -> Dict[str, str]:
 
     Part -> ``all`` (it never runs on this model) or ``pictures`` (it runs
     without creating pictures). Follows the model's feature tier, including a
-    tier forced with ``GAIA_FEATURE_TIER`` or Settings › Advanced. No
-    ``chat_model`` means the one an agent runs when none is saved.
+    tier forced with ``GAIA_FEATURE_TIER`` or Settings › Advanced › Developer.
+    No ``chat_model`` means the one an agent runs when none is saved.
     """
     from gaia.agents.base.model_features import tier_for_model
     from gaia.llm.lemonade_client import resolve_default_chat_model
 
     model = chat_model or resolve_default_chat_model()
     limits = MODEL_LIMITS.get(tier_for_model(model), {})
-    return {p: kind for p, kind in limits.items() if harness in APPLIES_TO[p]}
+    unavailable = {p: kind for p, kind in limits.items() if harness in APPLIES_TO[p]}
+    # A positive override lets a compact model use helpers when the mode
+    # permits them. A mode that turns them off still passes --max-helpers 0.
+    if harness == "gaiacpp" and "helpers" in unavailable:
+        raw = os.environ.get("GAIA_MAX_HELPERS", "").lstrip().removeprefix("+")
+        count = raw.lstrip("0")
+        if (
+            0 < len(count) <= 2
+            and count.isascii()
+            and count.isdigit()
+            and int(count) <= 64
+        ):
+            del unavailable["helpers"]
+    return unavailable
 
 
 def runs_in_the_cloud(run_mode: Optional[str], chat_model: Optional[str]) -> bool:

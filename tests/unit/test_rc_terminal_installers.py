@@ -1063,7 +1063,7 @@ def test_validate_says_whether_a_final_ships_an_intel_package(publish):
 
 
 @pytest.mark.parametrize(
-    "workflow, ceiling", [("build_core.yml", 30), ("build_gaiapy.yml", 30)]
+    "workflow, ceiling", [("build_core.yml", 30), ("build_gaiapy.yml", 45)]
 )
 def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
     freeze = _jobs(workflow)["freeze"]
@@ -1074,6 +1074,10 @@ def test_a_dead_intel_mac_runner_fails_in_minutes(workflow, ceiling):
     assert leg["os"].startswith("macos-") and "intel" in leg["os"]
     assert leg["required"] is False
     assert 0 < leg["timeout"] <= ceiling
+    if workflow == "build_gaiapy.yml":
+        # This leg now builds and runs gaiacpp too. A stuck Intel PyInstaller
+        # must still fail before it consumes the additional build time.
+        assert 0 < _step(freeze, "Freeze one-file binary")["timeout-minutes"] <= 25
     for m in freeze["strategy"]["matrix"]["include"]:
         assert isinstance(m["timeout"], int), m["key"]
 

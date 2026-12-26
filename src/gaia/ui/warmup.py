@@ -1,27 +1,17 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Prime Lemonade with a new chat's exact prompt prefix before anyone asks.
+"""Load a new chat's local model ahead of its first turn.
 
-A new chat's first turn sends ~20K tokens of system prompt and tool schemas.
-Read cold, that is most of a half-minute wait for "hello". Every new chat
-renders the same prefix, so building the flagship the way a new chat does and
-running its :meth:`~gaia.agents.base.agent.Agent.warm_up` leaves that prefix in
-Lemonade's cache and the first real question only reads its own words.
+The native agent owns the prompt. The UI can load its model without running a
+turn, starting tools or modifying a chat. A resident model keeps its window.
 
-One warm-up runs at a time, and never starts while a streamed chat turn is
-running: both would share Lemonade's single slot (a non-streaming turn is not
-tracked, so it can overlap). A turn on the warmed model that starts
-mid-warm-up waits for it (:func:`wait_for_warm_up`) instead of reading the
-prefix a second time, and says what it is waiting on; Stop ends that wait. A
-turn on any other model, cloud or local, stops the warm-up: the warm-up would
-only evict the model that turn loads. A local turn still waits out a model load
-already under way, which can't be interrupted and holds the memory its own
-load needs.
+Only one warm-up runs at a time. A turn on the same model waits for it.
+A turn on another model cancels the warm-up to avoid evicting its own model.
+Local turns wait for any load already under way to release the memory.
 """
 
 from __future__ import annotations
 
-import inspect
 import logging
 import threading
 import time
@@ -41,10 +31,8 @@ IDLE, WARMING, READY, FAILED, SKIPPED = "idle", "warming", "ready", "failed", "s
 
 #: What a turn waiting on the warm-up is told, by the step the warm-up is on.
 _PHASE_MESSAGES = {
-    "building": "Finishing start-up: preparing the agent",
     "loading": "Finishing start-up: waiting for the model to load "
     "(another app may be using it)",
-    "priming": "Finishing start-up: reading GAIA's instructions into the model",
 }
 _DEFAULT_PHASE_MESSAGE = "Finishing start-up"
 
@@ -144,7 +132,7 @@ class PrefixWarmer:
             self.cancel.clear()
             self._done.clear()
         threading.Thread(
-            target=self._run, args=(reason,), name="gaia-prefix-warmup", daemon=True
+            target=self._run, args=(reason,), name="gaia-model-warmup", daemon=True
         ).start()
         return True
 
@@ -184,21 +172,11 @@ class PrefixWarmer:
         if result is None:
             self._finish(SKIPPED, {}, None)
             return
-        if result.get("primed") is False:
-            logger.info(
-                "Warm-up (%s) done in %ss: the model is loaded; the agent's "
-                "sidecar reads its own prompt",
-                reason,
-                result.get("seconds"),
-            )
-        else:
-            logger.info(
-                "Warm-up (%s) done in %ss: %s of %s prompt tokens were already cached",
-                reason,
-                result.get("seconds"),
-                result.get("cached_tokens", "?"),
-                result.get("prompt_tokens", "?"),
-            )
+        logger.info(
+            "Warm-up (%s) done in %ss: the model is ready for the native agent",
+            reason,
+            result.get("seconds"),
+        )
         self._finish(READY, result, None)
 
     def set_target(self, model: str, device: Optional[str]) -> None:
@@ -343,16 +321,12 @@ def _warm_new_chat_prefix(
     note_target: Optional[Callable[[str, Optional[str]], None]] = None,
     cancel: Optional[threading.Event] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Build the flagship exactly as a new chat's first turn does, and warm it.
+    """Load the model a new GAIA chat uses, without constructing an agent.
 
-    Returns None when there is nothing to warm locally: a cloud model, a model
-    not downloaded yet (loading it would start a download nobody asked for),
-    no flagship registered, or a PC small enough to load on demand. Also None
-    once *cancel* is set: a turn on another model started, and loading this
-    one would evict it. A flagship that runs in its daemon sidecar gets its
-    model loaded and nothing primed (:func:`_load_for_relayed_chat`).
+    Return None for a skipped or cancelled warm-up. Only downloaded local
+    models are eligible. The daemon reads its own instructions at turn time.
     """
-    from gaia.chat.sdk import LLMCallCancelled
+    from gaia.llm.hybrid import start_model
     from gaia.llm.lemonade_client import LemonadeClient
     from gaia.ui import _chat_helpers as chat
 
@@ -367,116 +341,19 @@ def _warm_new_chat_prefix(
     if registry is None or registry.get(NEW_CHAT_AGENT) is None:
         logger.info("Warm-up skipped: the %s agent is not registered", NEW_CHAT_AGENT)
         return None
-    relayed = chat._should_relay_to_sidecar(NEW_CHAT_AGENT, registry)
-    client = LemonadeClient(verbose=False)
-
-    def skip_reason(model: Optional[str]) -> Optional[str]:
-        from gaia.llm.hybrid import start_model
-
-        model = start_model(model)
-        # The catalog read comes first: it is what teaches the cloud check
-        # about providers beyond the built-in ones.
-        downloaded = client.get_model_info(model)["downloaded"]
-        if chat._ui_cloud_provider(model):
-            return "runs in the cloud"
-        if not downloaded:
-            return "is not downloaded yet"
-        return None
-
-    session = new_chat_session()
-    custom_model = db.get_setting("custom_model")
-    model_id, device_ctx = new_chat_model(db, registry)
-    reason = skip_reason(model_id) if model_id else None
-    if reason:
-        logger.info("Warm-up skipped: %s %s", model_id, reason)
-        return None
-    if relayed:
-        from gaia.llm.hybrid import start_model
-
-        # Hybrid is routed per turn; a load outside one is its cheap model.
-        return _load_for_relayed_chat(
-            client, start_model(model_id), note_target, cancel
-        )
-
-    _set_phase("building")
-    with chat.writing_tool_registry():
-        agent = registry.create_agent(
-            NEW_CHAT_AGENT,
-            **chat._build_create_kwargs(
-                custom_model=custom_model,
-                model_id=model_id,
-                streaming=True,
-                device=session["device"],
-                min_context_size=device_ctx,
-                agent_type=NEW_CHAT_AGENT,
-            ),
-            **chat._session_agent_kwargs(
-                rag_file_paths=[],
-                library_paths=[],
-                allowed=chat._compute_allowed_paths([]),
-                session_id="warm-up",
-                memory_incognito=chat._memory_off(session, db),
-            ),
-        )
-    try:
-        # An omitted model_id lets the agent pick its own default: check that one.
-        effective = chat._effective_model(agent, model_id)
-        if not effective:
-            logger.info("Warm-up skipped: the %s agent has no model", NEW_CHAT_AGENT)
-            return None
-        if effective != model_id:
-            reason = skip_reason(effective)
-            if reason:
-                logger.info("Warm-up skipped: %s %s", effective, reason)
-                return None
-        if note_target is not None:
-            note_target(effective, _device_for(client, effective))
-        # Phase before the check: a turn that sees "loading" waits for the load,
-        # one that doesn't is sure this check sees its stop.
-        _set_phase("loading")
-        if cancel is not None and cancel.is_set():
-            logger.info("Warm-up of %s stopped for a turn on another model", effective)
-            return None
-        # The turn's own pre-flight: load at the ctx a turn expects, or the
-        # first turn reloads the model and the primed cache goes with it.
-        chat._maybe_load_expected_model(effective)
-        _set_phase("priming")
-        try:
-            return agent.warm_up(cancel=cancel)
-        except LLMCallCancelled as e:
-            logger.info(
-                "Warm-up of %s stopped for a turn on another model (%s)", effective, e
-            )
-            return None
-    finally:
-        close = getattr(agent, "close", None)
-        if callable(close):
-            # A first turn may be waiting on this warm-up: don't make it wait
-            # for MCP servers to exit too.
-            if "wait_for_mcp" in inspect.signature(close).parameters:
-                close(wait_for_mcp=False)
-            else:
-                close()
-
-
-def _load_for_relayed_chat(
-    client,
-    model_id: Optional[str],
-    note_target: Optional[Callable[[str, Optional[str]], None]],
-    cancel: Optional[threading.Event],
-) -> Optional[Dict[str, Any]]:
-    """Load the model a new chat runs when the flagship runs in its daemon sidecar.
-
-    The sidecar can't be built here, so its prompt is not primed: its first
-    turn reads it. The load still has to happen, or a model picked in the app
-    stays unloaded, and the last one resident, until the next message. A model
-    already loaded is left alone at whatever window it has: that is the
-    sidecar's to choose, and reloading it here would cut its turn off.
-    """
-    from gaia.ui import _chat_helpers as chat
-
+    # Hybrid is routed per turn. Outside a turn, load its cheap model.
+    model_id = start_model(new_chat_model(db, registry)[0])
     if not model_id:
         logger.info("Warm-up skipped: the %s agent has no model", NEW_CHAT_AGENT)
+        return None
+    client = LemonadeClient(verbose=False)
+    # The catalog teaches the cloud check about providers beyond the built-ins.
+    downloaded = client.get_model_info(model_id)["downloaded"]
+    if chat._ui_cloud_provider(model_id):
+        logger.info("Warm-up skipped: %s runs in the cloud", model_id)
+        return None
+    if not downloaded:
+        logger.info("Warm-up skipped: %s is not downloaded yet", model_id)
         return None
     if note_target is not None:
         note_target(model_id, _device_for(client, model_id))
@@ -486,11 +363,16 @@ def _load_for_relayed_chat(
         return None
     started = time.monotonic()
     loads: List[Dict[str, Any]] = []
-    status = client.get_status(include_catalog=False)
-    # pylint: disable=protected-access
-    resident = status.running and client._find_loaded_entry(status, model_id)
-    if not resident:
+    # The same residency check as the first relayed turn. In particular, do
+    # not reload a model an existing chat is using at a different window.
+    if not chat._sidecar_model_loaded(client, model_id):
+        if cancel is not None and cancel.is_set():
+            return None
         chat._maybe_load_expected_model(model_id, cancel_event=cancel, loads=loads)
+    # A stop while waiting for the model lease is a skip, not a successful
+    # warm-up. Reporting ready here would also debounce the next real pick.
+    if cancel is not None and cancel.is_set():
+        return None
     return {
         "seconds": round(time.monotonic() - started, 1),
         "loaded": bool(loads),
@@ -566,7 +448,7 @@ def _released(warmer: PrefixWarmer) -> bool:
 def wait_for_warm_up(
     timeout: float = 300.0, *, handler=None, model: Optional[str] = None
 ) -> None:
-    """Let a running warm-up finish so the turn reuses what it cached.
+    """Let the running warm-up finish so the turn reuses the loaded model.
 
     With an SSE *handler*, the turn shows what the warm-up is doing, and a
     Stop (``handler.cancelled``) ends the wait at once; the caller checks
@@ -592,8 +474,8 @@ def wait_for_warm_up(
     logger.info("Chat turn waiting for the running warm-up to finish")
     deadline = time.monotonic() + timeout
     shown = None
-    # The warm-up's model is only known once its agent is built, so a turn on
-    # another model can learn part-way through that it is not waiting.
+    # Once the catalog identifies the warm-up's target, a turn on a different
+    # model can stop waiting.
     while not _released(warmer) and not warmer.wait(0.2):
         if handler is not None:
             if handler.cancelled.is_set():

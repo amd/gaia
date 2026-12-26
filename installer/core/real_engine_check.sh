@@ -44,8 +44,8 @@ step "frozen gaia"
 
 step "first run: choose the small chat model"
 "${GAIA}" config set default_model "${CHAT_MODEL}" || fail "gaia config set failed"
-# This checks the engine, not gaiacpp: a version bump runs here before its release publishes gaiacpp.
-"${GAIA}" config set flagship_agent gaiapy || fail "gaia config set failed"
+# The workflow supplies this commit's build before release assets exist.
+"${GAIA}" config set flagship_agent gaiacpp || fail "gaia config set failed"
 
 step "gaia init (real Lemonade, real download)"
 # GitHub's release-asset URLs intermittently fail (HTTP 618 jwt:expired),
@@ -57,17 +57,26 @@ while :; do
   if "${GAIA}" init --profile gaia --yes --skip-webui-build 2>&1 | tee "${init_log}"; then
     break
   fi
-  if ! grep -Eq "Failed to download|dropped mid-transfer" "${init_log}"; then
+  # The CLI wraps the provider error at the terminal width. Read the
+  # whole pipeline under pipefail, and back off longer for shared runners.
+  if tr -s '[:space:]' ' ' < "${init_log}" | grep -E 'Hugging Face API returned status 429([^0-9]|$)' > /dev/null; then
+    wait_s=$((attempt * 90))
+  elif tr -s '[:space:]' ' ' < "${init_log}" | grep -E 'Failed to download|dropped mid-transfer|Download failed for [^ ]+: CURL error: (Timeout was reached|Could not resolve host|Could not connect to server)' > /dev/null; then
+    wait_s=$((attempt * 30))
+  else
     fail "gaia init could not set up the real Lemonade from the frozen gaia"
   fi
   if [ "${attempt}" -ge "${INIT_ATTEMPTS}" ]; then
     fail "gaia init could not finish its downloads after ${INIT_ATTEMPTS} attempts"
   fi
-  wait_s=$((attempt * 30))
   echo "::warning::gaia init download failed (attempt ${attempt}/${INIT_ATTEMPTS}); retrying in ${wait_s}s"
   sleep "${wait_s}"
   attempt=$((attempt + 1))
 done
+
+step "the frozen CLI can start the native agent"
+"${GAIA}" chat --list-tools > "${SCRATCH}/native-tools.txt" || fail "native tool discovery failed"
+grep -q 'bash_execute' "${SCRATCH}/native-tools.txt" || fail "native shell tool missing"
 
 step "embedded Lemonade is running"
 "${GAIA}" lemonade embedded status || fail "gaia lemonade embedded status failed"
