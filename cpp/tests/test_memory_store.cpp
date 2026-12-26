@@ -1487,6 +1487,80 @@ TEST(MemoryStoreTest, ForgettingAPlainHeadErasesItsSensitiveOlderVersions) {
     fs::remove_all(dir, ec);
 }
 
+TEST(MemoryStoreTest, ForgettingAMorningTimeKeepsTheEveningTime) {
+    for (const auto* space : {" ", "\u00a0", "\u202f", ""}) {
+        const std::string time = std::string("Take my pill at 8:00") + space;
+        SCOPED_TRACE(time);
+        for (bool sensitive : {false, true}) {
+            MemoryStore m(":memory:");
+            const auto am = m.remember(time + "AM", "fact", "", "", sensitive);
+            const auto pm = m.remember(time + "PM", "fact", "", "", sensitive);
+            ASSERT_NE(am, pm);
+            ASSERT_TRUE(m.forget(am));
+            const auto left = m.recall("pill", "", 10, true);
+            ASSERT_EQ(left.size(), 1u);
+            EXPECT_EQ(left[0].id, pm);
+        }
+    }
+}
+
+TEST(MemoryStoreTest, AMAfterATimeIsNotAFillerWord) {
+    MemoryStore m(":memory:");
+    const auto morning = m.remember("Team call at 8:00 am");
+    const auto unspecified = m.remember("Team call at 8:00");
+    ASSERT_TRUE(m.forget(morning));
+    EXPECT_TRUE(m.forget(unspecified));
+}
+
+TEST(MemoryStoreTest, ForgettingCopiesRecognizesPunctuationAndAnOrdinaryVerb) {
+    const std::pair<const char*, const char*> copies[] = {
+        {"User’s therapist is Dr. Lee", "User's therapist is Dr. Lee"},
+        {"Takes lithium — every morning", "Takes lithium every morning"},
+        {"Since 2020 I am vegetarian", "Since 2020 user is vegetarian"},
+    };
+    for (const auto& [original, copy] : copies) {
+        SCOPED_TRACE(original);
+        for (bool sensitive : {false, true}) {
+            MemoryStore m(":memory:");
+            const auto first = m.remember(original, "fact", "", "", sensitive);
+            const auto second = m.remember(copy, "note");
+            ASSERT_NE(first, second);
+            ASSERT_TRUE(m.forget(first));
+            EXPECT_FALSE(m.forget(second));
+        }
+    }
+}
+
+TEST(MemoryStoreTest, ForgettingCopiesKeepsDistinctSymbolsAndSignedValues) {
+    const std::pair<const char*, const char*> facts[] = {
+        {"I write desktop software in C++", "I write desktop software in C#"},
+        {"The garage thermostat is set to -5 degrees", "The garage thermostat is set to 5 degrees"},
+        {"The garage thermostat is set to +5 degrees", "The garage thermostat is set to -5 degrees"},
+        {"The garage thermostat is set to -5°C", "The garage thermostat is set to 5°C"},
+        {"The garage thermostat is set to −5°C", "The garage thermostat is set to 5°C"},
+        {"The garage thermostat is set to -5C", "The garage thermostat is set to +5C"},
+    };
+    for (const auto& [original, other] : facts) {
+        SCOPED_TRACE(original);
+        for (bool sensitive : {false, true}) {
+            MemoryStore m(":memory:");
+            const auto first = m.remember(original, "fact", "", "", sensitive);
+            const auto second = m.remember(other, "fact", "", "", sensitive);
+            ASSERT_NE(first, second);
+            ASSERT_TRUE(m.forget(first));
+            EXPECT_TRUE(m.forget(second));
+        }
+    }
+}
+
+TEST(MemoryStoreTest, ForgettingAPrivateFactKeepsADifferentUnicodeSubject) {
+    MemoryStore m(":memory:");
+    const auto first = m.remember("Анна likes coffee", "fact", "", "", true);
+    const auto other = m.remember("Иван likes coffee", "fact", "", "", true);
+    ASSERT_TRUE(m.forget(first));
+    EXPECT_TRUE(m.forget(other));
+}
+
 // An unflagged copy of a sensitive memory is forgotten as sensitive; a negation is its own fact.
 TEST(MemoryStoreTest, ForgettingASensitiveMemoryErasesItsUnflaggedCopy) {
     const fs::path dir = freshDir();
