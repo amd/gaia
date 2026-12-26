@@ -148,7 +148,11 @@ class TestFixedRoutes:
         model = ScriptedModel()
         assert review(model, *inside) == Verdict(True)
         assert model.prompts == []
-        for other in (tmp_path / "out.md", tmp_path / "proj" / ".git" / "config"):
+        for other in (
+            tmp_path / "out.md",
+            tmp_path / "proj" / ".git" / "config",
+            tmp_path / "proj" / "mcp_servers.json",
+        ):
             model = ScriptedModel("ALLOW")
             assert review(model, inside[0], other).checked
             assert model.prompts
