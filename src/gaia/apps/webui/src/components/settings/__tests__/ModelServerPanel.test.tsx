@@ -115,6 +115,31 @@ describe('ModelServerPanel', () => {
         expect(screen.getByText(/NPU models run on FastFlowLM/)).toBeInTheDocument();
     });
 
+    it('offers a Metal-only server’s backend only after opting into experimental backends', async () => {
+        const metalOnly = { available_backends: [], default_backend: 'metal', chat_model: null };
+        mockedApi.getModelServer.mockResolvedValue(info(metalOnly));
+        mockedApi.setExperimentalBackends.mockResolvedValue(info({
+            ...metalOnly, experimental_backends: true,
+            available_backends: [{ name: 'metal', state: 'installed', tested: false }],
+        }));
+        render(<ModelServerPanel />);
+
+        const toggle = await screen.findByRole('switch', { name: 'Experimental backends' });
+        expect(screen.queryByRole('radiogroup')).toBeNull();
+        fireEvent.click(toggle);
+        fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Turn on' }));
+        expect(await screen.findByRole('radio', { name: /Metal/ })).toHaveTextContent('Untested backend');
+    });
+
+    it('keeps a saved backend visible even when none are offered', async () => {
+        mockedApi.getModelServer.mockResolvedValue(info({
+            available_backends: [], preferred_backend: 'metal', preferred_backend_tested: false,
+        }));
+        render(<ModelServerPanel />);
+
+        expect(await screen.findByRole('radio', { name: /Metal/ })).toHaveAttribute('aria-checked', 'true');
+    });
+
     it('keeps an untested backend saved earlier visible, so it can be switched to Vulkan', async () => {
         mockedApi.getModelServer.mockResolvedValue(info({ preferred_backend: 'rocm' }));
         mockedApi.setModelServerBackend.mockResolvedValue(info({ preferred_backend: 'vulkan' }));
@@ -199,7 +224,20 @@ describe('ModelServerPanel', () => {
         expect(await screen.findByText("GAIA's own Lemonade")).toBeInTheDocument();
         expect(screen.getAllByText('unknown')).toHaveLength(2);
         expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
-        expect(screen.getByText(/nothing to\s+choose/)).toBeInTheDocument();
+        expect(screen.queryByText('llama.cpp backend for chat models')).toBeNull();
+        expect(screen.queryByText(/nothing to\s+choose/)).toBeNull();
+        expect(screen.getByRole('switch', { name: 'Experimental backends' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Change model' })).toBeEnabled();
+    });
+
+    it('still shows a failed reload when there is no backend to pick', async () => {
+        mockedApi.getModelServer.mockResolvedValue(info({ available_backends: [], default_backend: null }));
+        mockedApi.loadModelAskingFirst.mockRejectedValueOnce(new Error('Lemonade stopped during reload'));
+        render(<ModelServerPanel />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Reload chat model now' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Lemonade stopped during reload');
+        expect(screen.queryByRole('radiogroup')).toBeNull();
     });
 
     it('shows a cloud model as remote, with no local context window', async () => {

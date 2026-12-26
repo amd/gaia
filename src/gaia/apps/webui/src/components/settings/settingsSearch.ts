@@ -4,6 +4,7 @@
 import { getUpdaterBridge } from '../../hooks/useUpdateStatus';
 import { ref, translate, type MessageKey, type Params } from '../../i18n/registry';
 import type { SettingsSection } from '../../stores/chatStore';
+import { browserPaneApi } from '../../stores/browserPaneStore';
 import { useDeviceStore } from '../../stores/deviceStore';
 import type { ProviderId } from '../../types';
 import { isMacPlatform } from '../../utils/platform';
@@ -107,7 +108,7 @@ const SETTINGS: SearchEntry[] = [
     { label: 'settings.alerts.when', section: 'notifications', also: ['settings.alerts.approval', 'settings.alerts.question', 'settings.alerts.finished', 'settings.alerts.banner', 'settings.alerts.badge'], words: 'settings.search.words.alerts' },
     { label: 'settings.alerts.sound', section: 'notifications', words: 'settings.search.words.sound' },
     { label: 'settings.alerts.flash', section: 'notifications', shown: inDesktopApp },
-    { label: 'settings.alerts.keepAwakeTitle', section: 'notifications', target: '#keep-awake-title', also: ['settings.alerts.keepAwake', 'settings.alerts.battery', 'settings.alerts.screen'], words: 'settings.search.words.keepAwake' },
+    { label: 'settings.alerts.keepAwakeTitle', section: 'notifications', target: '#keep-awake-title', also: ['settings.alerts.keepAwake', 'settings.alerts.battery', 'settings.alerts.screen'], words: 'settings.search.words.keepAwake', shown: inDesktopApp },
 
     { label: 'readAloud.settings.voice', section: 'voice', target: '#read-aloud-voice', words: 'settings.search.words.voice' },
     { label: 'readAloud.settings.speed', section: 'voice', target: '#read-aloud-speed', words: 'settings.search.words.voice' },
@@ -146,6 +147,7 @@ export const SEARCH_ENTRIES: SearchEntry[] = [
         // Found by the name of the page it is on, too.
         also: [...(SECTION_EXTRA[section]?.also ?? []), ...(pageLabel(section) === sectionLabel(section) ? [] : [pageLabel(section)])],
         ...(section === 'devices' ? { shown: devicesAvailable } : {}),
+        ...(section === 'browser' ? { shown: () => !!browserPaneApi() } : {}),
     })),
     ...SETTINGS,
 ];

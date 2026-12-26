@@ -733,7 +733,9 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             {t('setup.test.chooseAnother')}
                         </button>
                     )}
-                    {failedTurn?.sections.filter((section) => !refusal || section !== 'model').map((section) => (
+                    {failedTurn?.sections.filter((section) =>
+                        (!refusal || section !== 'model') && (section !== 'browser' || browserPaneApi()),
+                    ).map((section) => (
                         <button
                             key={section}
                             type="button"

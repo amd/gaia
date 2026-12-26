@@ -34,22 +34,8 @@ function formatShortDate(timestampMs: number, code: string): string {
 
 /** Browser logins, history import, and browsing data controls for the desktop browser pane. */
 export function BrowserSettings() {
-    const t = useT();
     const api = browserPaneApi();
-
-    if (!api) {
-        return (
-            <div className="settings-pane">
-                <h2 className="settings-pane-title">{t('settings.section.browser')}</h2>
-                <p className="settings-pane-lede">{t('settings.browser.lede')}</p>
-                <section className="settings-card" aria-label={t('settings.section.browser')}>
-                    <p className="settings-hint">{t('settings.browser.desktopOnly')}</p>
-                </section>
-            </div>
-        );
-    }
-
-    return <BrowserSettingsBody api={api} />;
+    return api ? <BrowserSettingsBody api={api} /> : null;
 }
 
 function BrowserSettingsBody({ api }: { api: GaiaBrowserPaneAPI }) {

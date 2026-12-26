@@ -127,7 +127,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 482
+            "text_bytes": 578
           }
         ],
         "app_card": {
@@ -199,7 +199,7 @@
             "where": [
               "Settings › Memory"
             ],
-            "text_bytes": 482
+            "text_bytes": 578
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
@@ -907,7 +907,7 @@
             "app": "GAIA desktop app",
             "title": "Settings and troubleshooting › Settings",
             "where": [],
-            "text_bytes": 1558
+            "text_bytes": 1572
           },
           {
             "app": "GAIA desktop app",
@@ -1111,7 +1111,7 @@
             "app": "GAIA desktop app",
             "title": "Connect and extend › Scheduled tasks › Managing schedules: pause, edit, run now and past runs",
             "where": [],
-            "text_bytes": 726
+            "text_bytes": 747
           }
         ],
         "app_card": {
@@ -1175,7 +1175,7 @@
             "app": "GAIA desktop app",
             "title": "Connect and extend › Scheduled tasks › Managing schedules: pause, edit, run now and past runs",
             "where": [],
-            "text_bytes": 726
+            "text_bytes": 747
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

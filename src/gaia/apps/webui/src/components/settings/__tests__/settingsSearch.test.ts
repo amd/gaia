@@ -10,13 +10,13 @@ import { SEARCH_ENTRIES, fold, searchSettings, type SearchEntry } from '../setti
 import { LOCALES, translate, type MessageKey } from '../../../i18n/registry';
 import { useDeviceStore } from '../../../stores/deviceStore';
 
-type Win = { gaiaAPI?: unknown; gaiaUpdater?: unknown };
+type Win = { gaiaAPI?: unknown; gaiaUpdater?: unknown; gaiaBrowserPane?: unknown };
 const win = window as unknown as Win;
 const asDesktopApp = () => { win.gaiaAPI = { tray: {} }; win.gaiaUpdater = {}; };
 /** The desktop app on a PC with device pairing on: every setting shows. */
-const everythingShown = () => { asDesktopApp(); useDeviceStore.setState({ available: true }); };
+const everythingShown = () => { asDesktopApp(); win.gaiaBrowserPane = {}; useDeviceStore.setState({ available: true }); };
 
-afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; useDeviceStore.setState({ available: null }); });
+afterEach(() => { delete win.gaiaAPI; delete win.gaiaUpdater; delete win.gaiaBrowserPane; useDeviceStore.setState({ available: null }); });
 
 const labels = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.label);
 const sections = (query: string, locale = 'en') => searchSettings(query, locale).map((e) => e.section);
@@ -102,9 +102,6 @@ const FINDS: Case[] = [
     ['rag', 'settings.memory.embedder.label', 1],
     ['mute', 'settings.alerts.sound', 1],
     ['banner', 'settings.alerts.when', 2],
-    ['prevent sleep', 'settings.alerts.keepAwakeTitle', 1],
-    ['battery', 'settings.alerts.keepAwakeTitle', 1],
-    ['hibernate', 'settings.alerts.keepAwakeTitle', 1],
     ['tts', 'settings.section.voice', 1],
     ['text to speech', 'settings.section.voice', 1],
     ['autoplay', 'readAloud.settings.auto', 4],
@@ -140,7 +137,6 @@ const FINDS: Case[] = [
     ['  Local   ONLY  ', 'settings.privacy.localOnlyTitle', 1],
     ['local-only', 'settings.privacy.localOnlyTitle', 1],
     ['full-access', 'settings.permissions.fullAccess', 1],
-    ['keep_awake', 'settings.alerts.keepAwakeTitle', 1],
     ['"api key"', 'settings.key.title', 1],
     ['read aloud?', 'settings.section.voice', 1],
     // Typing slips: a swapped, missing, extra or wrong letter.
@@ -157,7 +153,6 @@ const FINDS: Case[] = [
     ['contxt size', 'settings.ctx.label', 1],
     ['lemonde', 'settings.advanced.serverTitle', 1],
     ['bugdet', 'settings.spend.title', 1],
-    ['hibrenate', 'settings.alerts.keepAwakeTitle', 1],
     ['diagnostcs', 'settings.privacy.reportTitle', 1],
 ];
 
@@ -174,6 +169,11 @@ const DESKTOP_FINDS: Case[] = [
     ['check for updates', 'update.settings.title', 1],
     ['downgrade', 'update.settings.title', 1],
     ['flash the taskbar', 'settings.alerts.flash', 1],
+    ['prevent sleep', 'settings.alerts.keepAwakeTitle', 1],
+    ['battery', 'settings.alerts.keepAwakeTitle', 1],
+    ['hibernate', 'settings.alerts.keepAwakeTitle', 1],
+    ['keep_awake', 'settings.alerts.keepAwakeTitle', 1],
+    ['hibrenate', 'settings.alerts.keepAwakeTitle', 1],
 ];
 
 const OTHER_LANGUAGES: Array<[locale: string, ...rest: Case]> = [
@@ -267,15 +267,26 @@ describe('what a search finds', () => {
 
 describe('settings this install does not have', () => {
     const DESKTOP_ONLY: MessageKey[] = [
-        'settings.desktop.keepRunning', 'settings.desktop.startOnLogin', 'settings.desktop.startMinimized', 'update.settings.title', 'settings.alerts.flash',
+        'settings.desktop.keepRunning', 'settings.desktop.startOnLogin', 'settings.desktop.startMinimized', 'update.settings.title', 'settings.alerts.flash', 'settings.alerts.keepAwakeTitle',
     ];
 
     it('are left out in the browser, whatever is typed', () => {
-        for (const query of ['autostart', 'tray', 'updates', 'beta', 'check for updates', 'flash', 'start', 'desktop', 'general', 'a', 'e']) {
+        for (const query of ['autostart', 'tray', 'updates', 'beta', 'check for updates', 'flash', 'keep awake', 'battery', 'start', 'desktop', 'general', 'a', 'e']) {
             for (const label of labels(query)) expect(DESKTOP_ONLY, `"${query}"`).not.toContain(label);
         }
         expect(labels('autostart')).toEqual([]);
         expect(labels('check for updates')).toEqual([]);
+    });
+
+    it.each(CODES)('finds Browser only with the browser pane, including a cached search (%s)', (locale) => {
+        const query = translate(locale, 'settings.section.browser');
+        expect(sections(query, locale)).not.toContain('browser');
+        asDesktopApp();
+        expect(sections(query, locale)).not.toContain('browser');
+        win.gaiaBrowserPane = {};
+        expect(sections(query, locale)).toContain('browser');
+        delete win.gaiaBrowserPane;
+        expect(sections(query, locale)).not.toContain('browser');
     });
 
     it('find Phones and tablets only on a PC with device pairing on', () => {

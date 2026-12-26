@@ -10,6 +10,8 @@ import { useChatStore } from '../../../stores/chatStore';
 
 vi.mock('../../../services/api');
 vi.mock('../GeneralSettings', () => ({ GeneralSettings: () => <p>general pane</p> }));
+vi.mock('../FeatureSettings', () => ({ FeatureSettings: () => <p>features pane</p> }));
+vi.mock('../BrowserSettings', () => ({ BrowserSettings: () => <h2 className="settings-pane-title">Browser</h2> }));
 vi.mock('../AgentSettings', () => ({ AgentSettings: () => <p>agent pane</p> }));
 vi.mock('../AboutSettings', () => ({ AboutSettings: () => <p>about pane</p> }));
 vi.mock('../PermissionsSettings', () => ({ PermissionsSettings: () => <p>permissions pane</p> }));
@@ -84,6 +86,36 @@ describe('SettingsDialog nav', () => {
         expect(screen.getByText('about pane')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'General' })).toHaveAttribute('aria-current', 'page');
         expect(useChatStore.getState().settingsSection).toBe('about');
+    });
+});
+
+describe('Browser settings', () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('leaves the Browser row out of Abilities without a browser pane', () => {
+        useChatStore.getState().openSettings('features');
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        expect(screen.getByText('features pane')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /^Browser/ })).toBeNull();
+    });
+
+    it('opens Abilities for an old Browser link without a browser pane', () => {
+        useChatStore.getState().jumpToSetting({ section: 'browser', target: '.settings-pane-title' });
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        expect(screen.getByRole('button', { name: 'Abilities' })).toHaveAttribute('aria-current', 'page');
+        expect(screen.getByText('features pane')).toBeInTheDocument();
+        expect(screen.queryByRole('heading', { name: 'Browser' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Back to Abilities' })).toBeNull();
+    });
+
+    it('keeps the desktop Browser row and its way back to Abilities', () => {
+        vi.stubGlobal('gaiaBrowserPane', {});
+        useChatStore.getState().openSettings('features');
+        render(<SettingsDialog onUseSkill={vi.fn()} />);
+        fireEvent.click(screen.getByRole('button', { name: /^Browser/ }));
+        expect(screen.getByRole('heading', { name: 'Browser' })).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Back to Abilities' }));
+        expect(screen.getByRole('button', { name: /^Browser/ })).toHaveFocus();
     });
 });
 

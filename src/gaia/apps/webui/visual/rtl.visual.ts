@@ -4172,6 +4172,22 @@ for (const locale of ['en', 'ar']) {
         await expect(page.locator('.doc-row:visible')).toHaveCount(2);
         await shot(page, `documents-${locale}-filtered`);
         expect(await audit(page)).toEqual([]);
+
+        // Filtering out the only queued document must not insert a line above the filter.
+        const filter = page.locator('.doc-filter-input');
+        await filter.clear();
+        await page.locator('.doc-row').filter({ hasText: 'q3-board.pdf' }).locator('.doc-attach').click();
+        const groups = page.locator('.library-group:visible');
+        await expect(groups).toHaveCount(2);
+        await filter.focus();
+        const top = (await filter.boundingBox())!.y;
+        await filter.fill('notes');
+        await expect(groups).toHaveCount(1);
+        expect(Math.abs((await filter.boundingBox())!.y - top)).toBeLessThan(1);
+        await shot(page, 'documents-' + locale + '-queued-filtered');
+        await filter.clear();
+        await expect(groups).toHaveCount(2);
+        expect(Math.abs((await filter.boundingBox())!.y - top)).toBeLessThan(1);
     });
 }
 
@@ -4196,6 +4212,7 @@ for (const locale of ['en', 'ar']) {
         // Browse sits inside the drop zone; the formats are its tooltip, not a line of text.
         await expect(modal.locator('.drop-zone .drop-zone-browse')).toBeVisible();
         await expect(modal.locator('.drop-zone')).toHaveAttribute('title', /PDF/);
+        await expect(modal.locator('.drop-zone-target')).toHaveAccessibleDescription(/PDF/);
         await expect(modal.locator('.drop-hint, .doc-target-hint, .doc-path-hint, .path-hint')).toHaveCount(0);
         await expect(modal.locator('.path-subfolders input[type="checkbox"]')).not.toBeChecked();
         // The open chat's documents come first, under a heading; no per-row usage tag.
@@ -6405,6 +6422,11 @@ for (const locale of ['ar', 'en']) {
             await openSection(page.getByRole('dialog'), section);
             await expect(page.locator(PAGE_TITLE)).toBeVisible();
             await expect(page.locator('.loading-text, .spin')).toHaveCount(0);
+            if (section === 'features') await expect(page.locator('[data-link="settings.section.browser"]')).toHaveCount(0);
+            if (section === 'notifications') {
+                await expect(page.locator('#alert-finished')).toBeVisible();
+                await expect(page.locator('#keep-awake-title, #battery-floor')).toHaveCount(0);
+            }
             await shot(page, `pane-${section}-${locale}`);
             expect(await audit(page)).toEqual([]);
 
@@ -8123,16 +8145,20 @@ for (const locale of ['ar', 'en']) {
             await page.locator('.schedule-card').first().getByRole('button', { name: locale === 'ar' ? /تعديل/ : /^Edit$/ }).click();
             await expect(page.locator('.schedule-form-title')).toBeVisible();
             await expect(page.locator('.schedule-nl-input')).toHaveValue('Weekdays at 8:00 AM');
-            // The name cannot change (it keys the task, its chat and its runs), and the form says so (#7713).
-            const nameField = page.locator('.schedule-create-form input[readonly]');
-            await expect(nameField).toHaveCount(1);
-            await nameField.scrollIntoViewIfNeeded();
-            const hintId = await nameField.getAttribute('aria-describedby');
-            expect(hintId, 'the name field points at its hint').toBeTruthy();
-            const hint = page.locator(`#${hintId}`);
-            await expect(hint).toBeVisible();
-            await expect(hint).toHaveText(locale === 'ar' ? /يبقى الاسم كما هو/ : /name stays as it is/);
+            await expect(page.locator('.schedule-form-title')).toContainText(SCHEDULE_ROW.name);
+            await expect(page.locator('.schedule-create-form input[readonly]')).toHaveCount(0);
+            await expect(page.locator('.schedule-prompt-input')).toHaveValue(SCHEDULE_ROW.prompt);
             await check(page, 'form-edit');
+        });
+
+        test('a long name wraps inside the schedule edit heading', async ({ page }) => {
+            const name = (locale === 'ar' ? 'ملخصالأسبوع' : 'WeeklyBrief').repeat(10);
+            await openSchedules(page, [{ ...SCHEDULE_ROW, name }]);
+            await page.locator('.schedule-card').getByRole('button', { name: locale === 'ar' ? /تعديل/ : /^Edit$/ }).click();
+            const title = page.locator('.schedule-form-title');
+            await expect(title).toContainText(name);
+            expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+            await check(page, 'form-edit-long-name');
         });
 
         test('new schedule with a "when" GAIA cannot read', async ({ page }) => {

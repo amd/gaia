@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { listConnectors, disconnectConnector, authorizeConnector, uploadDocumentBlob } from '../api';
+import { listConnectors, disconnectConnector, authorizeConnector, indexFolder, uploadDocumentBlob } from '../api';
 
 /**
  * Regression tests for `apiFetch`'s non-JSON handling (issue #983).
@@ -110,6 +110,23 @@ describe('authorizeConnector grant_agents', () => {
         );
         await authorizeConnector('google', ['openid']);
         expect(lastBody()).toEqual({ scopes: ['openid'], grant_agents: [] });
+    });
+});
+
+describe('indexFolder', () => {
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it.each([false, true])('sends the typed path and recursive=%s to the folder route', async (recursive) => {
+        const request = vi.fn().mockResolvedValue(jsonResponse({ state: 'done' }));
+        vi.stubGlobal('fetch', request);
+        await indexFolder('~/reports', recursive);
+
+        const [url, init] = request.mock.calls[0];
+        expect(url).toMatch(/\/api\/documents\/index-folder$/);
+        expect(init.method).toBe('POST');
+        expect(JSON.parse(init.body)).toEqual({ folder_path: '~/reports', recursive });
     });
 });
 

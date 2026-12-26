@@ -33,6 +33,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    vi.unstubAllGlobals();
     act(() => useChatStore.setState(initial, true));
 });
 
@@ -168,7 +169,19 @@ describe('open buttons', () => {
         expect(useChatStore.getState().settingsJump).toBeNull();
     });
 
-    it('opens Browser settings from the help card', () => {
+    it('omits a desktop-only Browser link without treating the card as malformed', () => {
+        const { container } = show({ open: 'settings.browser' });
+        expect(container.querySelector('.render-card')).toBeEmptyDOMElement();
+    });
+
+    it('keeps other help links when Browser is unavailable', () => {
+        show({ open: 'settings.browser' }, { open: 'settings.memory' });
+        expect(screen.getAllByRole('button')).toHaveLength(1);
+        expect(button('Open Settings › Memory')).toBeInTheDocument();
+    });
+
+    it('opens Browser settings from the help card on desktop', () => {
+        vi.stubGlobal('gaiaBrowserPane', {});
         show({ open: 'settings.browser' });
         fireEvent.click(button('Open Settings › Browser')!);
         expect(useChatStore.getState().settingsSection).toBe('browser');

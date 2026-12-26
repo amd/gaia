@@ -144,42 +144,38 @@ export function NotificationSettings() {
                 )}
             </section>
 
-            <section className="settings-card" aria-labelledby="keep-awake-title">
-                <h3 className="settings-label" id="keep-awake-title">{t('settings.alerts.keepAwakeTitle')}</h3>
-                {isDesktop ? (
-                    <>
-                        <label className="setting-row">
-                            <span>{t('settings.alerts.keepAwake')}</span>
-                            <span className="toggle-switch">
-                                <input
-                                    type="checkbox"
-                                    checked={settings.keepAwake}
-                                    onChange={() => settings.update({ keepAwake: !settings.keepAwake })}
-                                    aria-label={t('settings.alerts.keepAwake')}
-                                />
-                                <span className="toggle-track" />
-                            </span>
-                        </label>
-                        <div className="setting-row">
-                            <label htmlFor="battery-floor">{t('settings.alerts.battery')}</label>
-                            <select
-                                id="battery-floor"
-                                className="settings-input settings-select-compact"
-                                value={settings.batteryFloor}
-                                disabled={!settings.keepAwake}
-                                onChange={(ev) => settings.update({ batteryFloor: Number(ev.target.value) })}
-                            >
-                                {BATTERY_FLOORS.map((f) => (
-                                    <option key={f} value={f}>{f === 0 ? t.bare('settings.alerts.never') : `${f}%`}</option>
-                                ))}
-                            </select>
-                        </div>
-                        <p className="settings-hint">{t('settings.alerts.screen')}</p>
-                    </>
-                ) : (
-                    <p className="settings-hint">{t('settings.alerts.desktopOnly')}</p>
-                )}
-            </section>
+            {isDesktop && (
+                <section className="settings-card" aria-labelledby="keep-awake-title">
+                    <h3 className="settings-label" id="keep-awake-title">{t('settings.alerts.keepAwakeTitle')}</h3>
+                    <label className="setting-row">
+                        <span>{t('settings.alerts.keepAwake')}</span>
+                        <span className="toggle-switch">
+                            <input
+                                type="checkbox"
+                                checked={settings.keepAwake}
+                                onChange={() => settings.update({ keepAwake: !settings.keepAwake })}
+                                aria-label={t('settings.alerts.keepAwake')}
+                            />
+                            <span className="toggle-track" />
+                        </span>
+                    </label>
+                    <div className="setting-row">
+                        <label htmlFor="battery-floor">{t('settings.alerts.battery')}</label>
+                        <select
+                            id="battery-floor"
+                            className="settings-input settings-select-compact"
+                            value={settings.batteryFloor}
+                            disabled={!settings.keepAwake}
+                            onChange={(ev) => settings.update({ batteryFloor: Number(ev.target.value) })}
+                        >
+                            {BATTERY_FLOORS.map((f) => (
+                                <option key={f} value={f}>{f === 0 ? t.bare('settings.alerts.never') : `${f}%`}</option>
+                            ))}
+                        </select>
+                    </div>
+                    <p className="settings-hint">{t('settings.alerts.screen')}</p>
+                </section>
+            )}
         </div>
     );
 }
