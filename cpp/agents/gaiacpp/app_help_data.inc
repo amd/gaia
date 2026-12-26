@@ -1064,8 +1064,8 @@ constexpr SectionEntry kSections[] = {
      "Chatting with GAIA \342\200\272 The line under an answer \342\200\272 What the line shows and what you can click",
      "- **The line under an answer** says how long it took and where it ran\n"
          "  (\"Answered in 40 s on your GPU\", or \"via Fireworks AI\" for a cloud model).\n"
-         "  Time a permission prompt spent waiting for you is left out of that figure and\n"
-         "  listed on its own (\"Waited 1 min 20 s for you\").\n"
+         "  GAIA leaves out the time you spend answering a question or a permission\n"
+         "  prompt and lists it separately (\"Waited 1 min 20 s for you\").\n"
          "  Hover or click it for the rest: when the first word came, how many steps GAIA\n"
          "  took, and the exact numbers, including the tokens the whole turn read and\n"
          "  wrote across every model call. \"Steps\" is the agent's own count, the same\n"
@@ -1422,11 +1422,19 @@ constexpr SectionEntry kSections[] = {
          "  saved in the chat either way.\n"
          "- GAIA summarizes older turns itself when the next message\n"
          "  needs the room, so the panel says so and **Switch anyway** changes the size\n"
-         "  without hiding any.\n"
+         "  without hiding any.",
+     "",
+     "settings.agent"},
+    {"agent_ui",
+     "Chatting with GAIA \342\200\272 Long chats \342\200\272 Change the context size from the chat \342\200\272 The sizes, and what happens when the history doesn't fit",
+     "If a local model's window shrinks during a request on a server GAIA manages,\n"
+         "the default agent tries once to restore the size and retry the same step.\n"
+         "Completed tools don't run again. If the request still won't fit, GAIA tries\n"
+         "to shorten earlier results to make room.\n"
          "\n"
          "A cloud model's window is its provider's, so the section shows no size to pick.",
      "",
-     "settings.agent"},
+     ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 Long chats \342\200\272 See how full the context is",
      "Click the meter for a breakdown of what fills the window. For more, choose **Details: context & performance** in the breakdown.",
@@ -1621,6 +1629,11 @@ constexpr SectionEntry kSections[] = {
          "limit the chat reached: the document count, or the passages a few long\n"
          "documents fill. The first ones attached are searched, and asking about any\n"
          "other attached file by name loads it for that question.\n"
+         "\n"
+         "GAIA summarizes long documents in sections. If it runs out of time or reaches\n"
+         "the section limit, the partial summary tells you how far it got. For PDFs,\n"
+         "check which pages it covered and which had no readable text. Ask about a\n"
+         "specific topic to search the rest of the document.\n"
          "\n"
          "While a large document indexes, its row in the library shows how far it has\n"
          "got: \"Reading page 37 of 229\" for a PDF, then \"Embedding 412 of 1,180\", each\n"

@@ -983,11 +983,13 @@ private:
                 return {{"status", "error"}, {"error", "Cannot ask another question now"}};
             run->frames.push_back(frame(card));
             run->questionId = id;
+            const auto asked = std::chrono::steady_clock::now();
             run->cv.notify_all();
             lock.unlock();
             session->agent->releaseNpu();
             lock.lock();
             run->cv.wait_for(lock, wait, [&] { return run->cancelled || !run->answer.empty(); });
+            session->agent->recordQuestionWait(asked);
             run->questionId.clear();
             std::string answer;
             answer.swap(run->answer);
