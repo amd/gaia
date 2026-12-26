@@ -89,4 +89,15 @@ struct ShellJudgement {
 GAIA_API ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                           const std::map<std::string, std::string>& env, const Workspace* ws);
 
+/// A script can be run from another folder, for example `cd sub && sh ../fix.sh`.
+struct ShellScriptInvocation {
+    std::string language, path, cwd;
+};
+
+/// Also report the working directory at each invocation for undo preflight.
+/// Keep the original ShellJudgement layout for SDK callers.
+GAIA_API ShellJudgement judgeShellCommandWithScripts(
+    const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
+    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations);
+
 }  // namespace gaia

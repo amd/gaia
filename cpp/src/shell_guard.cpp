@@ -919,8 +919,9 @@ bool isCertutilHashfile(const std::string& baseName, const std::vector<Field>& f
 
 class Judge {
 public:
-    Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out)
-        : ws_(ws), env_(env), out_(out) {
+    Judge(const Workspace* ws, const std::map<std::string, std::string>& env, ShellJudgement& out,
+          std::vector<ShellScriptInvocation>* invocations)
+        : ws_(ws), env_(env), out_(out), invocations_(invocations) {
         // The folders programs are looked up in, as this process will hand them to the shell.
         searchPath_ = searchPathFolders(getEnvVar("PATH"));
 #ifdef _WIN32
@@ -1482,10 +1483,9 @@ private:
             st.folderUnknown = true;
             return;
         }
-        if (!ws_) return;
         // The folder an attached file sits in: the shell may stand there, and every
         // word is still judged as a file of its own, so nothing else there is opened.
-        if (!operands[0].wildcard) {
+        if (ws_ && !operands[0].wildcard) {
             const std::vector<std::string> from = isAbsolute(target) ? std::vector<std::string>{""} : st.folders;
             std::vector<std::string> beside;
             for (const auto& base : from) {
@@ -1520,11 +1520,19 @@ private:
                 found.push_back(target);
             }
             for (const auto& f : found) {
-                const Workspace::Place where = ws_->locate(f, base);
+                // Undo also resolves later writes from the new directory when
+                // the caller has no workspace restrictions to enforce.
+                std::string folder;
+                if (ws_) {
+                    const auto where = ws_->locate(f, base);
+                    if (!where.allowed) continue;
+                    folder = where.real;
+                } else {
+                    folder = joined(base, f);
+                }
                 std::error_code ec;
-                if (!where.allowed) continue;
-                if (!fs::is_directory(fs::u8path(where.real), ec)) allThere = false;
-                next = merged(std::move(next), {where.real});
+                if (!fs::is_directory(fs::u8path(folder), ec)) allThere = false;
+                next = merged(std::move(next), {folder});
             }
         }
         if (next.size() > kMaxFolders) st.folderUnknown = true;
@@ -2037,7 +2045,11 @@ private:
 
     void noteScript(const std::string& language, const Field& file, const State& st) {
         if (file.unknown || file.wildcard) return;
-        for (const auto& base : st.folders) out_.scripts.emplace_back(language, joined(base, file.text()));
+        for (const auto& base : st.folders) {
+            const auto path = joined(base, file.text());
+            out_.scripts.emplace_back(language, path);
+            if (invocations_) invocations_->push_back({language, path, base});
+        }
     }
 
     void nested(const std::string& text, State& st, bool sameShell) {
@@ -2972,6 +2984,7 @@ private:
     const Workspace* ws_;
     const std::map<std::string, std::string>& env_;
     ShellJudgement& out_;
+    std::vector<ShellScriptInvocation>* invocations_;
     int depth_ = 0;
     int nesting_ = 0;
     int commands_ = 0;
@@ -3013,6 +3026,13 @@ public:
 
 ShellJudgement judgeShellCommand(const std::string& command, const std::string& cwd,
                                  const std::map<std::string, std::string>& env, const Workspace* ws) {
+    return judgeShellCommandWithScripts(command, cwd, env, ws, nullptr);
+}
+
+ShellJudgement judgeShellCommandWithScripts(
+    const std::string& command, const std::string& cwd, const std::map<std::string, std::string>& env,
+    const Workspace* ws, std::vector<ShellScriptInvocation>* invocations) {
+    if (invocations) invocations->clear();
     ShellJudgement out;
     if (command.size() > kMaxCommandBytes) {
         out.opaque = out.hidden = "it is too long to check";
@@ -3040,7 +3060,7 @@ ShellJudgement judgeShellCommand(const std::string& command, const std::string& 
         if (steers(name)) out.opaque = "an earlier command changed " + named(name) + ", which decides what later commands do";
         (void)value;
     }
-    Judge judge(ws, env, out);
+    Judge judge(ws, env, out, invocations);
 #ifdef _WIN32
     judge.script(rewriteCmdNullRedirects(command), st, 0);  // as ShellSession hands it to bash
 #else

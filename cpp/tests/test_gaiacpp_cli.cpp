@@ -2967,6 +2967,10 @@ TEST_F(GaiacppCli, SkillsAndModelsHelpExitZeroWithUsage) {
         return gaia::ProcessRunner::run(bin + " " + args, 30000, (dir_ / "work").string(), isolated());
     };
 
+    const auto help = runRaw("serve --help");
+    ASSERT_EQ(help.exitCode, 0) << help.stderr_output;
+    EXPECT_NE(help.stdout_output.find("--mcp denies gated tools without it"), std::string::npos);
+    EXPECT_NE(help.stdout_output.find("serve runs them either way"), std::string::npos);
     for (const char* cmd : {"skills --help", "skills -h", "skills list --help", "skills install --help",
                             "skills remove --help"}) {
         const gaia::ProcessResult r = runRaw(cmd);

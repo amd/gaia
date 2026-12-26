@@ -162,45 +162,34 @@ public:
             noteUntrackedWork("shell", command);
             return;
         }
-        const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), nullptr);
+        std::vector<ShellScriptInvocation> scripts;
+        const auto judged = judgeShellCommandWithScripts(command, session.cwd(), session.environment(), nullptr, &scripts);
         complete_ = judged.writes.complete;
-        std::map<std::string, int> landings;
-        for (const auto& [dest, names] : judged.writes.into) {
+        plan(judged.writes, false);
+        // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
+        const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
+        std::string source = inlineCode ? command : "";
+        for (const auto& [language, script, cwd] : scripts) {
+            const fs::path file = fs::u8path(hostPath(script));
             std::error_code ec;
-            const std::string folder = hostPath(dest);
-            if (folder.empty() || !fs::is_directory(fs::u8path(folder), ec)) continue;
-            // An empty name puts a folder's contents straight in: then all of `dest` counts.
-            if (std::find(names.begin(), names.end(), "") != names.end()) continue;
-            ++landings[dest];
-            for (const auto& name : names) before(folder + "/" + name);
-        }
-        for (const auto& path : judged.writes.paths) {
-            const auto landing = landings.find(path);
-            if (landing != landings.end() && landing->second-- > 0) continue;
-            before(hostPath(path));
-        }
-        for (const auto& path : judged.writes.made) {
-            const std::string host = hostPath(path);
-            std::error_code ec;
-            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host);
+            if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) > kMaxScriptBytes || ec) continue;
+            std::ifstream in(file, std::ios::binary);
+            const std::string body(std::istreambuf_iterator<char>(in), {});
+            source += "\n" + body;
+            // Keep the command marked incomplete. Only named writes in a shell
+            // script can refresh an earlier edit. An unrelated user edit while
+            // an opaque process runs must not become part of that process's undo.
+            if (language == "sh" || (language == "file" && file.extension() == ".sh")) {
+                const auto inner = judgeShellCommand(body, cwd, session.environment(), nullptr);
+                plan(inner.writes, true);
+            }
         }
         // No snapshots until every explicit target has passed its conflict
         // check. An aborted compound command must not claim later user edits.
         FileChangeScope::current()->captureShellFiles(files_, "bash_execute", priorWrites_, true);
         for (const auto& folder : folders_) watch(folder);
         if (complete_) return;
-        FileChangeScope::current()->expectChanges(priorWrites_);
         noteUntrackedWork("shell", command);
-        // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
-        const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
-        std::string source = inlineCode ? command : "";
-        for (const auto& [language, script] : judged.scripts) {
-            const fs::path file = fs::u8path(session.cwd()) / fs::u8path(hostPath(script));
-            std::error_code ec;
-            if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) > kMaxScriptBytes || ec) continue;
-            std::ifstream in(file, std::ios::binary);
-            source += "\n" + std::string(std::istreambuf_iterator<char>(in), {});
-        }
         for (const auto& folder : foldersNamedIn(source)) watch(folder);
     }
 
@@ -249,7 +238,32 @@ private:
 #endif
     }
 
-    void before(const std::string& path) {
+    // A script is opaque, but its named destinations need the same conflict
+    // checks as the command line. Do not snapshot unrelated script inputs.
+    void plan(const ShellWrites& writes, bool priorOnly) {
+        std::map<std::string, int> landings;
+        for (const auto& [dest, names] : writes.into) {
+            std::error_code ec;
+            const std::string folder = hostPath(dest);
+            if (folder.empty() || !fs::is_directory(fs::u8path(folder), ec)) continue;
+            // An empty name puts a folder's contents straight in: then all of `dest` counts.
+            if (std::find(names.begin(), names.end(), "") != names.end()) continue;
+            ++landings[dest];
+            for (const auto& name : names) before(folder + "/" + name, priorOnly);
+        }
+        for (const auto& path : writes.paths) {
+            const auto landing = landings.find(path);
+            if (landing != landings.end() && landing->second-- > 0) continue;
+            before(hostPath(path), priorOnly);
+        }
+        for (const auto& path : writes.made) {
+            const std::string host = hostPath(path);
+            std::error_code ec;
+            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host, priorOnly);
+        }
+    }
+
+    void before(const std::string& path, bool priorOnly) {
         if (path.empty()) return;
         std::error_code ec;
         const fs::path target = fs::u8path(path);
@@ -258,6 +272,7 @@ private:
         // Keep earlier writes intact until the command actually runs. A
         // second target can still block the whole command during preflight.
         const bool saved = FileChangeScope::current()->checkShellTarget(path, directory, priorWrites_);
+        if (priorOnly) return;
         if (directory) {
             folders_.push_back(path);
         } else if (saved) {

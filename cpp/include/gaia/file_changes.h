@@ -57,13 +57,17 @@ public:
     std::string write(const std::string& path, const std::string& tool, const std::string& bytes,
                       const std::function<std::string()>& apply);
 
+    /// Record a successful file_read or a deletion observed by file_write
+    /// (empty hash) as a possible new base for the next direct edit.
+    /// Reading alone never changes what the user can undo.
+    void noteRead(const std::string& path, const std::string& hash);
+
+    /// Did this turn's command replace exactly the version the file tool saw?
+    bool shellRewrote(const std::string& path, const std::string& prior, const std::string& current);
+
     /// Refuse a shell write to a direct edit or its parent if the saved
     /// version has changed. Returns true if the file itself is already saved.
     bool checkShellTarget(const std::string& path, bool directory, std::set<std::string>& priorWrites);
-
-    /// Before a command whose writes can't all be named: every file still as
-    /// GAIA left it counts as that command's to change.
-    void expectChanges(std::set<std::string>& priorWrites);
 
     /// Batch snapshots for one command. Failure blocks an explicit target.
     /// A best-effort folder watch instead reports incomplete coverage (false).
@@ -95,14 +99,14 @@ private:
     void saveNote();
     void saveResult(json& entry, const std::string& name);
     void dropUnchangedWatched();
-    void requireCurrent(json& entry);
-    void rebase(json& entry);
     std::string remedy() const;
 
     std::string dir_;
     std::mutex mutex_;
     json manifest_;
     std::map<std::string, std::size_t> known_;  // normalized path to manifest index until finish()
+    std::map<std::string, std::string> rereads_;  // external versions actually read in this turn
+    std::map<std::string, std::string> shellFrom_;  // last direct write before a series of shell changes
     std::size_t revision_ = 0;
     bool started_ = false;
     bool closed_ = false;

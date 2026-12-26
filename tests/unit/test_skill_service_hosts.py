@@ -292,12 +292,58 @@ def test_the_tool_reaches_its_host(service, monkeypatch, request, qualified):
     checked, reply = _call(service, qualified, arguments)
     said = json.dumps(reply)
     assert not [words for words in NO_HOST if words in said], said
+    if qualified in {
+        "slide-decks/build_deck",
+        "slide-decks/build_deck_from_markdown",
+        "slide-decks/add_slide",
+        "slide-decks/update_slide",
+        "slide-decks/export_slide_image",
+        "slide-decks/update_deck_prefs",
+        "report-from-sources/chart_into_workbook",
+    }:
+        assert checked["asks"] is True, checked
     if qualified in MUST_SUCCEED:
         assert reply["status"] == "success", said
         assert checked["asks"] is (qualified in ASKS), checked
         assert bool(checked["shown"].get("_needs_person")) is (
             qualified in NEEDS_PERSON and not qualified.startswith("send-email/")
         ), checked
+
+
+@pytest.mark.parametrize(
+    "tool, option, value",
+    [
+        ("slide-decks/verify_deck", "render_dir", "images"),
+        ("log-triage/triage_logs", "output_path", "errors.csv"),
+    ],
+)
+def test_optional_skill_outputs_ask_only_when_requested(service, tool, option, value):
+    if tool.startswith("slide-decks/"):
+        pytest.importorskip("pptx")
+    args = CALLS[tool]
+    prepare = "prepare_skill_tool"
+    assert service.dispatch(prepare, _params(service, tool, args))["asks"] is False
+    output = {**args, option: str(service.work / value)}
+    assert service.dispatch(prepare, _params(service, tool, output))["asks"] is True
+    assert not (service.work / value).exists()
+
+
+def test_replacing_a_deck_waits_for_approval_and_respects_cancel(service):
+    pptx = pytest.importorskip("pptx")
+    path = service.work / "plan.pptx"
+    pptx.Presentation().save(path)
+    original = path.read_bytes()
+    params = _params(
+        service, "slide-decks/build_deck", {"outline": DECK, "output_path": str(path)}
+    )
+    check = service.dispatch("prepare_skill_tool", params)
+    assert check["asks"] is True
+    assert check["shown"]["output_path"] == str(path)
+    assert path.read_bytes() == original
+    service.dispatch("cancel_skill_tool", {})
+    with pytest.raises(PermissionError, match="not checked"):
+        service.dispatch("run_skill_tool", {})
+    assert path.read_bytes() == original
 
 
 def _mail_tool(host, name):

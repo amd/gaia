@@ -44,17 +44,19 @@ version remain readable and fail at launch. Reset with
 
 The `gaia-agent-gaia` 0.4.0 Python client requires **`amd-gaia` 0.28.3 or newer**.
 The [published 0.28.2 wheel](https://github.com/amd/gaia/issues/11590) lacks
-`gaia.gaiacpp_client`. Until both packages are published, install them from
-the same checkout in a fresh virtual environment.
+`gaia.gaiacpp_client`. The Agent Hub release publishes the sidecar and npm
+launcher. For Python imports, install both Python packages from the same
+checkout in a fresh virtual environment. Run these commands at the repository root.
 
 ```bash
 python -m pip install -e . -e hub/agents/gaia/python
-python -I -c "from gaiapy import Session"
+python -m pip check
+python -I -c "from gaiapy import Session; from gaia.gaiacpp_client import Session as Core; assert Session is Core"
 ```
 
-Once published, upgrade both packages together with
-`python -m pip install --upgrade "amd-gaia>=0.28.3" "gaia-agent-gaia>=0.4.0"`.
-Run `python -m pip check` and repeat the isolated import above.
+If you distribute wheels internally, upgrade both wheels together and run
+the same checks. Installing the desktop app alone does not add `gaiapy`
+to your Python environment.
 
 The `gaiapy.agent` compatibility module re-exports the native SDK.
 If an old wheel remains installed, the core registry uses its description and connector
@@ -92,7 +94,12 @@ forward to each run.
 Use a matching binary and Python package. An older engine that does not
 recognize `--deny-gated` rejects the restricted launch. For HTTP, the daemon
 passes `GAIA_GAIA_SIDECAR_TOKEN_FILE`. A manual launch needs that variable or
-`GAIA_GAIA_SIDECAR_TOKEN`. The OpenAI-compatible `gaiacpp serve` is a different API.
+`GAIA_GAIA_SIDECAR_TOKEN`.
+
+The OpenAI-compatible `gaiacpp serve` runs gated tools without asking, even
+without `--dangerously-skip-permissions`. Only give trusted clients access.
+`--mcp` denies gated tools unless you supply the skip flag.
+Both modes require `--full-access` to run shell commands GAIA cannot check.
 
 ### Direct Claude sessions
 
@@ -573,6 +580,14 @@ you approve. Python runs in a separate process with your account's permissions.
 It can access files and the network. Only approve code you trust. Results can
 go to a cloud chat model.
 
+In an interactive chat, GAIA asks before a bundled skill builds or replaces a
+deck, edits slides, exports images, saves deck preferences or adds a workbook
+chart. A deck check or log analysis can run without a prompt when it only reads.
+Choosing an output folder or file for that check adds an approval step.
+Check the destination before approving. A skill runs in a separate process, so
+the desktop marks these changes as potentially incomplete for Undo. Keep a copy
+of the original when you need to restore it.
+
 For built-in skills the executable supplies the original bytes. For installed
 skills, GAIA checks the skill lock and imports a private copy whose contents
 match the recorded digest. Captured code needs `gaia skill promote` after
@@ -611,6 +626,12 @@ under the assistant message. Review the diff before restoring. If a file
 changed after the recorded result, the UI reports a conflict. Review actions
 [that Undo cannot reverse](/guides/agent-ui/documents#undo-a-turn) separately.
 The standalone terminal and print commands do not create these UI snapshots.
+
+When you edit a file during a turn, have GAIA read it again with `file_read`
+before continuing. A subsequent native edit uses the version you supplied
+as its Undo baseline. Another intervening change requires another read.
+For shell scripts, GAIA tracks recognized write targets. Check the diff
+yourself when GAIA says it could not track every change.
 
 ## Developing the engine and client
 

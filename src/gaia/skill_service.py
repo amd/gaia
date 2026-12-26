@@ -172,6 +172,13 @@ class _SkillHost(EmailToolsMixin, BrowserUseToolsMixin):
 
     def _tool_requires_confirmation(self, name, args=None):
         entry = self.tools.get(name) or {}
+        # Read-only by default, these tools can also save results to disk.
+        output = {
+            "slide-decks/verify_deck": "render_dir",
+            "log-triage/triage_logs": "output_path",
+        }.get(name)
+        if output and args and args.get(output):
+            return True
         return bool(
             entry.get("requires_confirmation")
         ) or self.browser_call_needs_confirmation(name, args)

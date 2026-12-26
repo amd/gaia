@@ -10,6 +10,7 @@ Run by .github/workflows/build_agents.yml on the gaiacpp it just built.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import sys
@@ -90,8 +91,8 @@ def chat(world):
     return _new_chat(world)
 
 
-def _call(name: str, **arguments: Any) -> Dict[str, Any]:
-    return {"name": name, "arguments": arguments}
+def _call(tool_name: str, **arguments: Any) -> Dict[str, Any]:
+    return {"name": tool_name, "arguments": arguments}
 
 
 def _turn(world: World, session: str, calls: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -194,6 +195,30 @@ def test_a_shell_delete_and_rename_are_undone(world, chat):
 
 
 @needs_posix_shell
+def test_edit_after_a_script_preserves_the_original_for_undo(world, chat):
+    session, folder = chat
+    path = folder / "sub" / "notes.txt"
+    path.parent.mkdir()
+    path.write_bytes(b"original")
+    (folder / "fix.sh").write_bytes(b"printf formatted > notes.txt")
+    turn = _turn(
+        world,
+        session,
+        [
+            _call("file_write", path=str(path), content="draft"),
+            _call("bash_execute", command="cd sub && sh ../fix.sh"),
+            _call(
+                "file_edit", path=str(path), old_string="formatted", new_string="done"
+            ),
+        ],
+    )
+    assert path.read_bytes() == b"done"
+    assert turn["incomplete"], "a script can have other side effects"
+    assert _undo(world, session, turn).status_code == 200
+    assert path.read_bytes() == b"original"
+
+
+@needs_posix_shell
 def test_a_command_gaia_cannot_follow_says_undo_may_be_incomplete(world, chat):
     session, folder = chat
     (folder / "a.txt").write_bytes(b"a")
@@ -204,6 +229,48 @@ def test_a_command_gaia_cannot_follow_says_undo_may_be_incomplete(world, chat):
     )
     assert turn["incomplete"]
     assert [u["kind"] for u in turn["untracked"]] == ["shell"]
+
+
+@pytest.mark.parametrize("allow", [False, True])
+def test_replacing_a_slide_deck_waits_for_approval(world, chat, allow):
+    from pptx import Presentation
+
+    session, folder = chat
+    path = folder / "existing.pptx"
+    Presentation().save(path)
+    original = path.read_bytes()
+    calls = [
+        _call("load_skill", name="slide-decks"),
+        _call(
+            "run_skill_tool",
+            skill="slide-decks",
+            tool="build_deck",
+            arguments={
+                "outline": {"slides": [{"type": "title", "title": "Project plan"}]},
+                "output_path": str(path),
+            },
+        ),
+    ]
+    said = f"replace-deck-{uuid.uuid4().hex[:8]}"
+    world.play([{"when": said, "tool_calls": calls, "then": "Done."}])
+    cards = []
+
+    def decide(event):
+        if "build_deck" not in json.dumps(event):
+            return True
+        cards.append(event)
+        assert path.read_bytes() == original
+        return allow
+
+    turn = ask_ui(world, said, session=session, decide=decide)
+    assert len(cards) == 1 and path.name in str(cards[0]), turn.events
+    if allow:
+        assert len(Presentation(path).slides) == 1, turn.events
+        (record,) = _turns(world, session)
+        assert record["incomplete"] and record["untracked"], record
+    else:
+        assert path.read_bytes() == original
+        assert not _turns(world, session)
 
 
 def test_two_turns_on_one_file_undo_in_order(world, chat):

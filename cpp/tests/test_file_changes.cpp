@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -92,8 +93,15 @@ protected:
         return registry.executeTool("file_write", {{"path", path.u8string()}, {"content", content}});
     }
 
-    static void read(const fs::path& path) {
-        ASSERT_FALSE(FileIOTools::fileRead().callback({{"path", path.u8string()}}).contains("error"));
+    json read(const fs::path& path) {
+        const FileChangeScope scope(turn_);
+        return FileIOTools::fileRead().callback({{"path", path.u8string()}});
+    }
+
+    json edit(const fs::path& path, const std::string& from, const std::string& to) {
+        const FileChangeScope scope(turn_);
+        return FileIOTools::fileEdit().callback(
+            {{"path", path.u8string()}, {"old_string", from}, {"new_string", to}});
     }
 
     json shell(const std::string& command) {
@@ -177,6 +185,174 @@ TEST_F(FileChangesTest, AUserEditBeforeTurnEndIsNotPartOfTheRecordedWrite) {
     EXPECT_EQ(e["after_size"], 6u);
     EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "middle");
     EXPECT_EQ(bytesOf(file), "new user edit");
+}
+
+TEST_F(FileChangesTest, OpaqueFormatterAllowsAnotherEditAndPreservesTheOriginalForUndo) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    put(work_ / "fix.sh", "printf formatted > notes.txt");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    ASSERT_EQ(shell("sh fix.sh").value("exit_code", -1), 0);
+    ASSERT_EQ(bytesOf(file), "formatted");
+    const auto result = edit(file, "formatted", "finished");
+    ASSERT_TRUE(result.value("success", false)) << result;
+    const auto e = entry(finished(), file);
+    EXPECT_EQ(before(e), "original");
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "finished");
+}
+
+TEST_F(FileChangesTest, RereadingAnExternalEditPreservesItAsTheNewUndoBase) {
+    const auto file = work_ / "notes.txt";
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user version");
+    EXPECT_FALSE(write(file, "blind").value("success", false));
+    ASSERT_TRUE(read(file).contains("content"));
+    const auto result = edit(file, "version", "version plus change");
+    ASSERT_TRUE(result.value("success", false)) << result;
+    EXPECT_EQ(bytesOf(file), "user version plus change");
+    const auto e = entry(finished(), file);
+    ASSERT_EQ(e["existed"], true);
+    EXPECT_EQ(before(e), "user version");
+    EXPECT_TRUE(e["created_dirs"].empty());
+}
+
+TEST_F(FileChangesTest, RereadDoesNotAuthorizeLaterEditsOrReplaceUndoOnItsOwn) {
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user 1");
+    ASSERT_TRUE(read(file).contains("content"));
+    EXPECT_EQ(turn_->write(file.u8string(), "file_write", "proposed", [] { return "failed"; }), "failed");
+    put(file, "user 2");
+    bool applied = false;
+    EXPECT_THROW(turn_->write(file.u8string(), "file_edit", "stale", [&] {
+        applied = true;
+        return std::string();
+    }), FileChangeError);
+    EXPECT_FALSE(applied);
+    EXPECT_EQ(bytesOf(file), "user 2");
+    const auto e = entry(finished(), file);
+    EXPECT_EQ(before(e), "original");
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "draft");
+}
+
+TEST_F(FileChangesTest, OpaqueCommandDoesNotClaimAnUnrelatedUserEdit) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "external");
+    put(work_ / "fix.sh", "printf formatted > other.txt");
+    ASSERT_EQ(shell("sh fix.sh").value("exit_code", -1), 0);
+    EXPECT_TRUE(shell("echo unsafe > notes.txt").value("not_executed", false));
+    EXPECT_EQ(bytesOf(file), "external");
+    const auto e = entry(finished(), file);
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "draft");
+}
+
+TEST_F(FileChangesTest, FormatterRefreshIsConfinedToItsOwnTurn) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    auto other = std::make_shared<TurnRecorder>("another", kTurn, (home_ / "snapshots").u8string());
+    {
+        FileChangeScope elsewhere(other);
+        ASSERT_TRUE(FileIOTools::fileRead().callback({{"path", file.u8string()}}).contains("content"));
+    }
+    ASSERT_EQ(shell("printf first > notes.txt").value("exit_code", -1), 0);
+    ASSERT_EQ(shell("printf second > notes.txt").value("exit_code", -1), 0);
+    {
+        FileChangeScope elsewhere(other);
+        EXPECT_TRUE(FileStateTracker::instance().checkFile(file.u8string()).diverged);
+        EXPECT_TRUE(FileStateTracker::instance().check(file.u8string(), "second").diverged);
+    }
+    ASSERT_TRUE(write(file, "finished").value("success", false));
+    EXPECT_EQ(bytesOf(file), "finished");
+}
+
+TEST_F(FileChangesTest, UnchangedFolderWatchCannotRefreshAStaleFileRead) {
+    const auto file = work_ / "notes.txt";
+    put(file, "old");
+    ASSERT_TRUE(read(file).contains("content"));
+    put(file, "user version");
+    FileChangeScope active(turn_);
+    FolderWatchLimits left;
+    const auto watch = watchFolder(work_.u8string(), "bash_execute", left);
+    ASSERT_TRUE(watch);
+    noteFolderChanges(*watch);
+    EXPECT_FALSE(write(file, "stale").value("success", false));
+    EXPECT_EQ(bytesOf(file), "user version");
+}
+
+TEST_F(FileChangesTest, ScriptWritesAreRelativeToTheInvocationDirectory) {
+    NEEDS_SHELL();
+    const auto file = work_ / "sub" / "notes.txt";
+    fs::create_directory(file.parent_path());
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user version");
+    put(work_ / "fix.sh", "printf formatted > notes.txt");
+    ASSERT_TRUE(shell("cd sub && printf direct > notes.txt").value("not_executed", false));
+    put(work_ / "inner.sh", "cd sub && printf inner > notes.txt");
+    ASSERT_TRUE(shell("sh inner.sh").value("not_executed", false));
+    EXPECT_TRUE(shell("cd sub && sh ../fix.sh").value("not_executed", false));
+    EXPECT_EQ(bytesOf(file), "user version");
+}
+
+TEST_F(FileChangesTest, ScriptChecksDirectoryDescendantsAndCopyDestinations) {
+    NEEDS_SHELL();
+    const auto folder = work_ / "tree";
+    fs::create_directory(folder);
+    const auto file = folder / "notes.txt";
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user version");
+    put(work_ / "notes.txt", "replacement");
+    put(work_ / "copy.sh", "cp notes.txt tree");
+    EXPECT_TRUE(shell("sh copy.sh").value("not_executed", false));
+    EXPECT_EQ(bytesOf(file), "user version");
+    put(work_ / "other.txt", "safe");
+    put(work_ / "copy.sh", "cp other.txt tree");
+    EXPECT_EQ(shell("sh copy.sh").value("exit_code", -1), 0);
+    EXPECT_EQ(bytesOf(folder / "other.txt"), "safe");
+    put(work_ / "clean.sh", "rm -r tree");
+    EXPECT_TRUE(shell("sh clean.sh").value("not_executed", false));
+    EXPECT_EQ(bytesOf(file), "user version");
+}
+
+TEST_F(FileChangesTest, BlockedScriptDoesNotCaptureTheOuterRedirection) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    const auto report = work_ / "report.txt";
+    put(report, "original");
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(file, "user version");
+    put(work_ / "fix.sh", "printf formatted > notes.txt");
+    const auto result = shell("sh fix.sh > report.txt");
+    ASSERT_TRUE(result.value("not_executed", false)) << result;
+    EXPECT_EQ(bytesOf(file), "user version");
+    EXPECT_EQ(bytesOf(report), "original");
+    put(report, "later user edit");
+    EXPECT_TRUE(entry(finished(), report).is_null());
+}
+
+TEST_F(FileChangesTest, UnrelatedUserEditDuringAnOpaqueCommandStaysProtected) {
+    NEEDS_SHELL();
+    using namespace std::chrono_literals;
+    const auto file = work_ / "notes.txt";
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    put(work_ / "other.sh", "printf ready > started; while [ ! -f resume ]; do sleep 0.05; done");
+    auto command = std::async(std::launch::async, [this] { return shell("sh other.sh"); });
+    const auto deadline = std::chrono::steady_clock::now() + 20s;
+    while (!fs::exists(work_ / "started") && std::chrono::steady_clock::now() < deadline &&
+           command.wait_for(20ms) != std::future_status::ready) {}
+    put(file, "user version");
+    put(work_ / "resume", "");
+    ASSERT_EQ(command.get().value("exit_code", -1), 0);
+    ASSERT_TRUE(fs::exists(work_ / "started"));
+    EXPECT_FALSE(write(file, "stale").value("success", false));
+    EXPECT_EQ(bytesOf(file), "user version");
+    const auto e = entry(finished(), file);
+    EXPECT_EQ(bytesOf(record() / "blobs" / e["after_blob"].get<std::string>()), "draft");
 }
 
 TEST_F(FileChangesTest, LaterShellWriteUpdatesAnEarlierDirectWrite) {
@@ -417,7 +593,7 @@ TEST_F(FileChangesTest, AScriptMayRewriteAFileGaiaWrote) {
     ASSERT_TRUE(write(made, "agent").value("success", false));
     ASSERT_EQ(shell("sh ./fix.sh").value("exit_code", -1), 0);
     ASSERT_EQ(bytesOf(edited), "formatted");
-    read(edited);
+    ASSERT_TRUE(read(edited).contains("content"));
     const auto again = write(edited, "agent again");
     ASSERT_TRUE(again.value("success", false)) << again.dump();
     const json m = finished();
@@ -433,14 +609,14 @@ TEST_F(FileChangesTest, AUsersEditIsAcceptedOnceReadAndUndoReturnsToIt) {
     put(file, "user");
     EXPECT_FALSE(write(file, "unread").value("success", false));
     EXPECT_EQ(bytesOf(file), "user");
-    read(file);
+    ASSERT_TRUE(read(file).contains("content"));
     put(file, "user, later");
     const auto stale = write(file, "agent again");
     EXPECT_FALSE(stale.value("success", false)) << "only the version read may be replaced";
     EXPECT_NE(stale.value("error", "").find("changed"), std::string::npos) << stale.dump();
     EXPECT_THROW(turn_->capture(file.u8string(), "file_write"), FileChangeError);
     EXPECT_EQ(bytesOf(file), "user, later");
-    read(file);
+    ASSERT_TRUE(read(file).contains("content"));
     const auto again = write(file, "agent again");
     ASSERT_TRUE(again.value("success", false)) << again.dump();
     const json m = finished();
@@ -455,11 +631,40 @@ TEST_F(FileChangesTest, AScriptDoesNotClaimAFileTheUserChanged) {
     put(work_ / "fix.sh", "for f in *.txt; do printf formatted > $f; done\n");
     ASSERT_TRUE(write(file, "agent").value("success", false));
     put(file, "user");
-    ASSERT_EQ(shell("sh ./fix.sh").value("exit_code", -1), 0);
-    ASSERT_EQ(bytesOf(file), "formatted");
+    // The script's glob identifies the target, so stop before it overwrites a user edit.
+    EXPECT_TRUE(shell("sh ./fix.sh").value("not_executed", false));
+    EXPECT_EQ(bytesOf(file), "user");
     const json m = finished();
     EXPECT_EQ(entry(m, file)["after_sha256"], FileStateTracker::hashContent("agent"));
-    EXPECT_FALSE(m["untracked"].empty());
+    EXPECT_TRUE(m["untracked"].empty());
+}
+
+TEST_F(FileChangesTest, AFileReappearingDuringRecreationIsProtected) {
+    const auto file = work_ / "a.txt";
+    ASSERT_TRUE(write(file, "draft").value("success", false));
+    fs::remove(file);
+    turn_->noteRead(file.u8string(), "");
+    put(file, "restored");
+    bool applied = false;
+    EXPECT_THROW(turn_->write(file.u8string(), "file_write", "replacement", [&] {
+        applied = true;
+        return std::string();
+    }), FileChangeError);
+    EXPECT_FALSE(applied);
+    EXPECT_EQ(bytesOf(file), "restored");
+    EXPECT_EQ(entry(finished(), file)["after_sha256"], FileStateTracker::hashContent("draft"));
+}
+
+TEST_F(FileChangesTest, FileWriteAfterADeletedShellWritePreservesTheDeletionForUndo) {
+    NEEDS_SHELL();
+    const auto file = work_ / "notes.txt";
+    put(file, "original");
+    ASSERT_EQ(shell("printf draft > notes.txt").value("exit_code", -1), 0);
+    ASSERT_FALSE(FileStateTracker::instance().hasRecord(file.u8string()));
+    fs::remove(file);
+    ASSERT_TRUE(write(file, "new").value("success", false));
+    EXPECT_EQ(bytesOf(file), "new");
+    EXPECT_FALSE(entry(finished(), file)["existed"].get<bool>());
 }
 
 TEST_F(FileChangesTest, AFileTheUserDeletedCanBeWrittenAgain) {

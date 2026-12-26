@@ -1349,27 +1349,20 @@ def test_native_watch_directory_requires_fresh_approval(pc, decision):
         assert "add_watch_directory" not in agent.get_tools_info()
 
 
-@pytest.mark.parametrize("decision", ["allow", "deny"])
-def test_native_document_summary_requires_live_consent(pc, decision):
+@pytest.mark.parametrize("full_access", [False, True])
+def test_native_document_summary_reads_the_already_indexed_file(pc, full_access):
     work, common = pc
     (work / "invoice.txt").write_text("beginning INV-1 ending INV-2")
-    common["args"].extend(["--index", "invoice.txt", "--full-access"])
+    common["args"].extend(["--index", "invoice.txt"])
+    if full_access:
+        common["args"].append("--full-access")
     asked = []
 
-    def confirm(event):
-        asked.append(event)
-        return decision
-
-    with Session(on_confirmation=confirm, **common) as agent:
+    with Session(on_confirmation=asked.append, **common) as agent:
+        assert not agent.get_tools_info()["summarize_document"]["requires_confirmation"]
         turn = agent.ask("summarize the entire invoice file", timeout=60)
-        assert len(asked) == 1, turn.answer
-        assert asked[0]["action"] == "summarize_document"
-        assert "invoice.txt" in asked[0]["summary"]
-        assert "configured chat model" in asked[0]["summary"]
-        assert "INV-1" not in str(asked)
-        assert ("Joint invoice findings" in turn.answer) == (
-            decision == "allow"
-        ), turn.answer
+        assert "Joint invoice findings" in turn.answer, turn.answer
+        assert not asked
     common["args"] = ["--no-documents"]
     with Session(**common) as agent:
         assert "summarize_document" not in agent.get_tools_info()
@@ -1882,8 +1875,19 @@ def lookup():
         encoding="utf8",
     )
     relock(root)
-    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+    asked = []
+
+    def approve(event):
+        asked.append(event)
+        return "deny" if len(asked) == 1 else "allow"
+
+    with Session(on_confirmation=approve, **common) as agent:
+        denied = agent.ask("use installed sample", timeout=120)
+        assert len(asked) == 1 and "lookup" in asked[0]["summary"], denied.events
+        assert "ledgerrecord983" not in denied.answer
+        agent.clear_history()
         first = agent.ask("use installed sample", timeout=120)
+        assert len(asked) == 2 and "lookup" in asked[1]["summary"], first.events
         assert "ledgerrecord983" in first.answer, first.answer
         assert not any(event.get("render") for event in first.events)
         agent.clear_history()
@@ -1892,34 +1896,18 @@ def lookup():
         assert "Skill files changed" in changed.answer, changed.answer
 
 
-def test_native_skill_tool_requires_open_package_and_new_approval(pc, service_python):
-    from gaia.skills.drift import relock
-
+def test_native_bundled_calculator_requires_an_open_skill_but_no_prompt(
+    pc, service_python
+):
     _, common = pc
     common["env"]["GAIA_SKILL_PYTHON"] = service_python
     common["args"] = ["--no-memory", "--full-access"]
-    root = Path(common["env"]["GAIA_HOME"]) / "skills"
-    source = Path(__file__).resolve().parents[2] / "hub/skills/calculators"
-    shutil.copytree(source, root / "calculators")
-    relock(root)
     asked = []
-    choices = iter(["deny", "allow", "allow"])
-
-    def approve(event):
-        asked.append(event)
-        return next(choices)
-
-    with Session(on_confirmation=approve, **common) as agent:
+    with Session(on_confirmation=asked.append, **common) as agent:
         assert agent.get_tools_info()["run_skill_tool"]["requires_confirmation"]
-        denied = agent.ask("calculate bill share", timeout=120)
-        assert (
-            len(asked) == 1 and "show_tip_calculator" in asked[0]["summary"]
-        ), denied.events
-        assert not any(event.get("render") == "calculator" for event in denied.events)
-        agent.clear_history()
         done = agent.ask("calculate bill share", timeout=120)
         cards = [event for event in done.events if event.get("render") == "calculator"]
-        assert len(asked) == 2 and len(cards) == 1, done.answer
+        assert not asked and len(cards) == 1, done.answer
         assert cards[0]["data"]["inputs"]["bill"] == 174.25
         agent.clear_history()
         refused = agent.ask("use a closed calculator", timeout=120)
@@ -2015,9 +2003,7 @@ def test_chat_scratchpad_aggregates_and_clears_with_history(pc):
         assert "expenses" not in after.answer
 
 
-def test_native_browser_sessions_are_metadata_only_and_require_consent(
-    pc, service_python
-):
+def test_native_browser_lists_metadata_and_asks_to_use_a_sign_in(pc, service_python):
     _, common = pc
     common["args"] = ["--no-skills", "--full-access"]
     common["env"]["GAIA_BROWSER_PYTHON"] = service_python
@@ -2035,28 +2021,19 @@ def test_native_browser_sessions_are_metadata_only_and_require_consent(
         encoding="utf8",
     )
     asked = []
-    decisions = iter(["deny", "allow", "deny"])
 
     def confirm(event):
         asked.append(event)
-        return next(decisions)
+        return "deny"
 
     with Session(on_confirmation=confirm, **common) as agent:
-        assert (
-            "example.org" not in agent.ask("list browser sign ins", timeout=90).answer
-        )
-        agent.clear_history()
         turn = agent.ask("list browser sign ins", timeout=90)
+        assert not asked
         assert "https://example.org" in turn.answer, turn.answer
         assert "never-return-this-field" not in str(turn.events)
         agent.clear_history()
         turn = agent.ask("open saved browser session", timeout=90)
-        assert len(asked) == 3, turn.events
-    assert [e["action"] for e in asked] == [
-        "browser_sessions",
-        "browser_sessions",
-        "browser_open",
-    ]
+        assert [event["action"] for event in asked] == ["browser_open"], turn.events
     assert "saved sign-in" in asked[-1]["summary"]
 
 
@@ -2138,7 +2115,7 @@ def saved_memory_pc(pc):
     return pc
 
 
-def test_bookmark_interoperates_with_python_index_and_requires_consent(saved_memory_pc):
+def test_bookmark_asks_to_write_but_not_to_list_the_python_index(saved_memory_pc):
     from gaia.filesystem.index import FileSystemIndexService
 
     work, common = saved_memory_pc
@@ -2147,7 +2124,7 @@ def test_bookmark_interoperates_with_python_index_and_requires_consent(saved_mem
         str(Path(common["env"]["GAIA_HOME"]) / "file_index.db")
     )
     legacy.add_bookmark(str(work), label="Private project")
-    decisions = iter(["deny", "allow", "allow"])
+    decisions = iter(["deny", "allow"])
     asked = []
 
     def confirm(event):
@@ -2168,16 +2145,16 @@ def test_bookmark_interoperates_with_python_index_and_requires_consent(saved_mem
             "Private project" in turn.answer and "My notes" in turn.answer
         ), turn.answer
         assert "content stays private" not in turn.answer
-        assert len(asked) == 3
+        assert len(asked) == 2
     common["args"].append("--no-memory")
     with Session(on_confirmation=confirm, **common) as agent:
         assert (
             "Private project" not in agent.ask("show my bookmarks", timeout=120).answer
         )
-        assert len(asked) == 3
+        assert len(asked) == 2
 
 
-def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(saved_memory_pc):
+def test_saved_scratchpad_asks_to_insert_but_not_to_query(saved_memory_pc):
     from gaia.scratchpad.service import ScratchpadService
 
     _, common = saved_memory_pc
@@ -2186,7 +2163,7 @@ def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(saved_memory_
     legacy.create_table("ledger", "item TEXT, amount REAL")
     legacy.insert_rows("ledger", [{"item": "paper", "amount": 20.25}])
     asked = []
-    decisions = iter(["deny", "allow", "allow"])
+    decisions = iter(["deny", "allow"])
 
     def confirm(event):
         asked.append(event)
@@ -2202,16 +2179,16 @@ def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(saved_memory_
     with Session(on_confirmation=confirm, **common) as agent:
         response = agent.ask("read the saved ledger", timeout=120)
         assert "32.75" in response.answer, response.answer
-        assert len(asked) == 3
+        assert len(asked) == 2
     common["args"].append("--no-memory")
     with Session(on_confirmation=confirm, **common) as agent:
         response = agent.ask("read the saved ledger", timeout=120)
         assert "32.75" not in response.answer
-        assert len(asked) == 3
+        assert len(asked) == 2
     legacy.close()
 
 
-def test_gaiapy_selects_existing_private_databases_after_consent(saved_memory_pc):
+def test_gaiapy_asks_to_change_existing_private_databases(saved_memory_pc):
     import gaiapy
 
     from gaia.filesystem.index import FileSystemIndexService
@@ -2230,7 +2207,7 @@ def test_gaiapy_selects_existing_private_databases_after_consent(saved_memory_pc
     decisions = []
 
     def confirm(event):
-        decisions.append(event["summary"])
+        decisions.append(event["action"])
         return "allow"
 
     def session(private=False):
@@ -2263,7 +2240,7 @@ def test_gaiapy_selects_existing_private_databases_after_consent(saved_memory_pc
             )
             agent.clear_history()
             assert "32.75" in agent.ask("read the saved ledger", timeout=60).answer
-        assert len(decisions) == 4
+        assert decisions == ["bookmark", "insert_data"]
         with session(private=True) as agent:
             assert (
                 "Personal archive"
@@ -2271,7 +2248,7 @@ def test_gaiapy_selects_existing_private_databases_after_consent(saved_memory_pc
             )
             agent.clear_history()
             assert "32.75" not in agent.ask("read the saved ledger", timeout=60).answer
-        assert len(decisions) == 4
+        assert decisions == ["bookmark", "insert_data"]
         assert not (home / "file_index.db").exists()
         assert not (home / "scratchpad.db").exists()
     finally:
@@ -3221,9 +3198,9 @@ def service_python(tmp_path):
     return str(python)
 
 
-@pytest.mark.parametrize("decision", ["deny", "allow"])
-def test_mail_reads_require_fresh_consent_even_with_full_access(
-    pc, tmp_path, service_python, decision
+@pytest.mark.parametrize("full_access", [False, True])
+def test_native_mail_reads_an_enabled_mailbox_without_a_second_prompt(
+    pc, tmp_path, service_python, full_access
 ):
     import mailbox
     from email.message import EmailMessage
@@ -3246,23 +3223,17 @@ def test_mail_reads_require_fresh_consent_even_with_full_access(
     common["env"].update(
         GAIA_EVAL_MAILBOX=str(fixture), GAIA_MAIL_PYTHON=service_python
     )
-    common["args"] = ["--no-memory", "--full-access"]
+    common["args"] = ["--no-memory"]
+    if full_access:
+        common["args"].append("--full-access")
     asked = []
-
-    def confirm(event):
-        asked.append(event)
-        return decision
-
-    with Session(on_confirmation=confirm, **common) as agent:
+    with Session(on_confirmation=asked.append, **common) as agent:
         tools = agent.get_tools_info()
-        assert tools["list_inbox"]["requires_confirmation"]
+        assert not tools["list_inbox"]["requires_confirmation"]
         assert not {"send_now", "send_draft", "forward_message"} & tools.keys()
         turn = agent.ask("inspect the test inbox", timeout=120)
-    assert len(asked) == 1, turn.answer
-    assert asked[0]["action"] == "list_inbox"
-    assert "chat model" in asked[0]["summary"]
-    assert not asked[0].get("always_scope")
-    assert ("Tulip Shipment" in turn.answer) == (decision == "allow"), turn.answer
+    assert not asked
+    assert "Tulip Shipment" in turn.answer, turn.answer
     common["args"].append("--no-web")
     with Session(**common) as agent:
         assert "list_inbox" not in agent.get_tools_info()

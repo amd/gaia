@@ -471,17 +471,21 @@ FileStateTracker::Divergence FileStateTracker::check(
     Divergence result;
 
     Impl& storage = impl();
-    std::lock_guard<std::mutex> lock(storage.mutex);
+    std::unique_lock<std::mutex> lock(storage.mutex);
     auto it = storage.records.find(trackerKey(path));
     if (it == storage.records.end()) return result;
+    const auto recordedHash = it->second.hash;
+    result.sizeAtRead = it->second.size;
+    lock.unlock();
 
     const std::string hashNow = hashContent(currentContents);
-    result.hashAtRead = shortHash(it->second.hash);
+    result.hashAtRead = shortHash(recordedHash);
     result.hashNow = shortHash(hashNow);
-    result.sizeAtRead = it->second.size;
     result.sizeNow = static_cast<std::uint64_t>(currentContents.size());
 
-    if (hashNow == it->second.hash) return result;
+    if (hashNow == recordedHash) return result;
+    auto* turn = FileChangeScope::current();
+    if (turn && turn->shellRewrote(path, recordedHash, hashNow)) return result;
 
     result.diverged = true;
     result.reason = "content hash at read " + result.hashAtRead +
@@ -527,6 +531,8 @@ FileStateTracker::Divergence FileStateTracker::checkFile(
     result.hashNow = shortHash(hashNow);
 
     if (hashNow == recordedHash) return result;
+    auto* turn = FileChangeScope::current();
+    if (turn && turn->shellRewrote(path, recordedHash, hashNow)) return result;
 
     result.diverged = true;
     result.reason = "content hash at read " + result.hashAtRead +
@@ -1220,6 +1226,7 @@ json FileIOTools::doFileRead(const json& args) {
                                       "user it can't be read as text."},
                         {"path", path}};
         }
+        if (auto* turn = FileChangeScope::current()) turn->noteRead(path, hash);
         if (totalBytes == 0) {
             return json{{"content", ""},
                         {"lines", 0},
@@ -2098,13 +2105,14 @@ json FileIOTools::doFileWrite(const json& args) {
                 }
                 keepCrlf = existing.crlfFile();
             }
-        } else if (tracker.hasRecord(path)) {
-            // Read, then deleted, now written again. There is no content to
-            // clobber so this is allowed — but someone removed that file on
-            // purpose, so say the write brought it back rather than let it
-            // look like an ordinary create.
-            recreated = true;
-            tracker.forget(path);
+        } else if (!existsEc) {
+            // A prior shell write may have an Undo entry but no file-tool record.
+            if (auto* turn = FileChangeScope::current()) turn->noteRead(path, "");
+            if (tracker.hasRecord(path)) {
+                // Report that the write brought back a file the user removed.
+                recreated = true;
+                tracker.forget(path);
+            }
         }
 
         const fs::path filePath = fs::u8path(path);

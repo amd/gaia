@@ -4,6 +4,7 @@
 #include "skill_packages.h"
 #include "embedded_skills.h"
 #include "python_service.h"
+#include <gaia/file_changes.h>
 #include <gaia/security.h>
 #include "text_util.h"
 
@@ -28,6 +29,7 @@ public:
         }
     }
     json request(const std::string& method, const json& params) { return service_.request(method, params); }
+    std::string untracked;
 
 private:
     // A dev server may take five minutes to answer. Stop ends any call sooner.
@@ -103,6 +105,7 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
             return preview;
         }
         preview.asks = checked.value("asks", true);
+        if (preview.asks) call->untracked = args.at("skill").get<std::string>() + "/" + args.at("tool").get<std::string>();
         if (checked.contains("shown")) {
             json shown = checked["shown"];
             if (shown.contains("_risk_note")) {
@@ -118,6 +121,9 @@ ToolInfo skillTool(const std::string& python, SkillLibrary& skills, std::functio
     tool.callback = [state](const json&) -> json {
         const auto call = state->checked.lock();
         if (!call) throw std::runtime_error("This skill call was not checked, so it did not run");
+        // The Python worker cannot record file snapshots in the desktop turn.
+        // Only mark calls that passed the gate and are about to run.
+        if (!call->untracked.empty()) noteUntrackedWork("python", call->untracked);
         json result = call->request("run_skill_tool", json::object());
         if (result.contains("uncertain")) {
             state->uncertain = result["uncertain"];
