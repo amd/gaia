@@ -24,7 +24,7 @@ import pytest
 from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
 from gaia.agents.tools.rag_tools import SUMMARY_MAX_TOKENS
-from gaia.llm.lemonade_client import MODELS, LemonadeClient
+from gaia.llm.lemonade_client import DEFAULT_EMBEDDING_MODEL, LemonadeClient
 
 EMBED_DIM = 64
 
@@ -47,7 +47,11 @@ def _fake_embeddings(input_texts, model=None, timeout=None):
 @pytest.fixture
 def lemonade():
     client = create_autospec(LemonadeClient, instance=True)
-    client.ensure_model_downloaded.return_value = True
+    client.list_models.return_value = {
+        "data": [
+            {"id": DEFAULT_EMBEDDING_MODEL, "downloaded": True, "recipe": "llamacpp"}
+        ]
+    }
     client.is_users_server.return_value = False  # GAIA's own server
     client.load_model.return_value = {"status": "success"}
     client.unload_model.return_value = {"status": "success"}
@@ -146,21 +150,15 @@ def test_index_document_by_type(agent, workdir, kind):
 def test_embedder_load_and_embed_requests_match_lemonade_contract(
     agent, workdir, lemonade
 ):
-    """The embedder is registered with its checkpoint/recipe (a ``user.``
-    model is not a Lemonade built-in), loaded scoped, and embedded by name."""
+    """Check the downloaded embedder, load just that model and embed by name."""
     path = workdir / "doc.txt"
     path.write_text("Lemonade serves the embedding model for retrieval.")
 
     _index(agent, path)
 
     model = agent.rag.config.embedding_model
-    record = next((m for m in MODELS.values() if m.model_id == model), None)
-    if record and model.startswith("user."):
-        kwargs = lemonade.ensure_model_downloaded.call_args.kwargs
-        assert lemonade.ensure_model_downloaded.call_args.args[0] == model
-        assert kwargs["checkpoint"] == record.checkpoint
-        assert kwargs["recipe"] == record.recipe
-        assert kwargs["embedding"] == record.embedding
+    lemonade.list_models.assert_called_with(show_all=True)
+    lemonade.ensure_model_downloaded.assert_not_called()
     lemonade.unload_model.assert_called_once_with(model, ignore_if_not_loaded=True)
     lemonade.load_model.assert_called_once_with(
         model, llamacpp_args="--ubatch-size 2048"

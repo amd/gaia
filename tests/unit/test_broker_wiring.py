@@ -955,6 +955,9 @@ def test_rag_embedder_warmup_holds_one_lease_across_unload_and_load(monkeypatch)
     held_during: List[Tuple[str, bool]] = []
 
     class _Client:
+        def list_models(self, show_all):
+            return {"data": [{"id": _Config.embedding_model, "downloaded": True}]}
+
         def is_users_server(self):
             return False
 

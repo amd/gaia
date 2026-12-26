@@ -1,0 +1,44 @@
+---
+title: "v0.28.3"
+description: "Word equations in document search, more reliable long reading jobs, a steadier browser pane, and memory that keeps up when a fact changes."
+---
+
+# GAIA v0.28.3 Release Notes
+
+## Summary
+
+- Equations in Word files are read, instead of being dropped without a warning.
+- On a long reading job, GAIA no longer keeps a short digest of a cleared result that could stand in for the file.
+- The browser pane stops asking about pages it will refuse, and stops as soon as the answer is done.
+- Background memory checks compare a changed fact with its old value first.
+
+## What's New
+
+- **The line under an answer says what GAIA did for you** — such as "Created automation", with every step one click away, and a plain note about what Undo doesn't cover. (PR [#11577](https://github.com/amd/gaia/pull/11577))
+
+## Bug Fixes
+
+- **Equations in Word files are read** — in document search and the Python file read tools, written on one line such as `(a+b)/c`. (PR [#11593](https://github.com/amd/gaia/pull/11593))
+- **Cleared results no longer keep a digest on long reading jobs** — on Fast and light, a cleared result says it was cleared, and the full output can be read again. (PR [#11501](https://github.com/amd/gaia/pull/11501))
+- **A changed fact reaches the memory check first** — close repeats of a fact no longer crowd out the update. (PR [#11599](https://github.com/amd/gaia/pull/11599))
+- **A new chat doesn't open with leftover files from other chats** — Fast and light mentions them only when your request needs them. (PR [#11582](https://github.com/amd/gaia/pull/11582))
+- **GAIA doesn't ask to approve a page the browser pane refuses** (PR [#11583](https://github.com/amd/gaia/pull/11583))
+- **A click still counts when the pop-up it opened is blocked** (PR [#11595](https://github.com/amd/gaia/pull/11595))
+- **The browser pane's "GAIA is using this tab" strip ends with the answer** — and the chat footer keeps the model name on one line. (PR [#11581](https://github.com/amd/gaia/pull/11581))
+- **GAIA's cursor label stays inside the browser pane** (PR [#11575](https://github.com/amd/gaia/pull/11575))
+- **The desktop app and the browser use the same page security policy** (PR [#11596](https://github.com/amd/gaia/pull/11596))
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@KrishnDhola](https://github.com/KrishnDhola) — equations in Word files. (PR [#11593](https://github.com/amd/gaia/pull/11593))
+- [@theonlychant](https://github.com/theonlychant) — cleared results on long reading jobs. (PR [#11501](https://github.com/amd/gaia/pull/11501))
+- [@jeeva-m-21](https://github.com/jeeva-m-21) — fewer repeated pull request reviews. (PR [#11588](https://github.com/amd/gaia/pull/11588))
+- [@NullLabTests](https://github.com/NullLabTests) — an easier-to-copy build prompt on the website. (PR [#11578](https://github.com/amd/gaia/pull/11578))
+
+## Full Changelog
+
+**19 commits** since v0.28.2. The PR links above are the changelog.
+
+Full Changelog: [v0.28.2...v0.28.3](https://github.com/amd/gaia/compare/v0.28.2...v0.28.3)

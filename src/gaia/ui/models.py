@@ -1062,6 +1062,7 @@ class DocumentResponse(BaseModel):
     # or "workbook_too_large" (past the .xlsx size, row or cell caps).
     # "model_server_down" / "model_server_busy" / "model_server_failed": the
     # file is fine; retry later. "disk_full": free some space, then retry.
+    # "embedder_missing": download the document search model before retrying.
     error_kind: Optional[str] = None
 
 
@@ -1159,7 +1160,7 @@ class FolderFailure(BaseModel):
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
     # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down``,
-    # ``model_server_busy``, ``model_server_failed`` or ``disk_full``;
+    # ``model_server_busy``, ``model_server_failed``, ``embedder_missing`` or ``disk_full``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 
