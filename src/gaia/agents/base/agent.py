@@ -11016,8 +11016,13 @@ Do NOT wrap conversational replies in JSON.
             if callable(note_check) and callable(prompt_args_of):
 
                 def still_needs_person() -> bool:
-                    with self._skill_tool_scope(tool_name):
-                        return bool(prompt_args_of(tool_args).get(NEEDS_PERSON_ARG))
+                    try:
+                        with self._skill_tool_scope(tool_name):
+                            again = prompt_args_of(tool_args)
+                    except Exception as exc:  # a skill's own code: ask, don't run
+                        logger.warning("%s could not be re-checked: %s", tool_name, exc)
+                        return True
+                    return bool(again.get(NEEDS_PERSON_ARG))
 
                 note_check(tool_name, still_needs_person)
             # Blocking on a human is not tool cost. Timed separately so a turn
