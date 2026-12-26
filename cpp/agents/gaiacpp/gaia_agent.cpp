@@ -24,6 +24,7 @@
 #include <gaia/agent_events.h>
 #include <gaia/context_eviction.h>
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
@@ -46,7 +47,6 @@
 #include "auto_approve.h"
 #include "bash_tools.h"
 #include "cli_setup.h"
-#include "mail_tools.h"
 #include "standalone_browser.h"
 #include "desktop_tools.h"
 #include "directory_listing.h"
@@ -1444,7 +1444,7 @@ void GaiaAgent::registerTools() {
     }
     // The connector's read grant authorizes these, so a scheduled run reads mail as a chat does.
     if (!fastMode() && !options_.webOff) {
-        clearMail_ = registerMailTools(toolRegistry(), [this] {
+        mail_ = registerMailTools(toolRegistry(), [this] {
             if (options_.internetOff && options_.internetOff->load())
                 throw std::runtime_error("Reading mail needs the internet, which is off for this chat");
             return json{{"turn", turnCount_}, {"surface", appSurface()}};
@@ -3859,6 +3859,50 @@ bool GaiaAgent::savedPreferenceWantsShort() const {
     return false;
 }
 
+std::string GaiaAgent::capabilityNote() const {
+    // A general introduction needs live access facts. A task or a quoted question does not.
+    static const std::regex question(
+        R"(\s*(?:(?:hi|hello|hey)(?: there)?[\s,.!]+)?(?:gaia[\s,.!]+)?)"
+        R"((?:what (?:else )?can you (?:do(?: for me)?|help(?: me)? with)|how can you help(?: me)?|)"
+        R"(what are your (?:abilities|capabilities)|what are you capable of))"
+        R"((?: (?:here|now|right now|today|in this chat))?[\s?!.]*)", std::regex::icase);
+    const auto request = history_summary::userWords(turnRequest());
+    if (request.size() > 512 || !std::regex_match(request, question)) return {};
+
+    const bool online = !options_.webOff && !(options_.internetOff && options_.internetOff->load());
+    std::string note = "\nDescribe only what works in this chat. Answer directly without tools. "
+                       "A listed tool or installed skill does not imply a connected account.";
+    if (online && mail_.readable && featureAvailable("list_connected_mailboxes") &&
+        featureAvailable("list_inbox") && featureAvailable("read_email")) {
+        try {
+            if (mail_.readable()) {
+                note += " Include reading the connected inbox. This verifies read access only.";
+            } else {
+                note += " Do not offer inbox access. It requires a connected mailbox with a read grant.";
+                if (appSurface() == "agent_ui") {
+                    note += " If asked about setup, use Settings > Connectors.";
+                } else if (appSurface() == "tui") {
+                    note += " If asked about setup, use Settings > Connectors in the GAIA desktop app.";
+                } else {
+                    note += " If asked about setup, use `gaia connectors connect google --grant-agent installed:gaia` or "
+                            "`gaia connectors connect microsoft --grant-agent installed:gaia`.";
+                }
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "gaiacpp: could not check mailbox access: " << e.what() << std::endl;
+            note += " Do not offer inbox access. The mailbox access check failed.";
+        }
+    } else {
+        note += " Do not offer inbox access in this chat.";
+    }
+    const bool prices = online && skills_ && skills_->skills().count("price-watch") &&
+                        skills_->offered(skills_->skills().at("price-watch")) &&
+                        (skills_->isLoaded("price-watch") || featureAvailable("load_skill")) &&
+                        featureAvailable("web_fetch") && featureAvailable("recall") && featureAvailable("remember");
+    return note + (prices ? " Price tracking is available on request, with no automatic alerts implied."
+                          : " Do not offer price tracking in this chat.");
+}
+
 std::string GaiaAgent::turnContext() const {
     // Fixed for the turn's steps. Unlike the Python harness, it also names the time zone.
     const std::tm local = turnLocalTime();
@@ -3880,6 +3924,7 @@ std::string GaiaAgent::turnContext() const {
     if (!documents.empty()) context += "\n" + documents;
     if (fastMode()) return context;
     context += skillMatchNote_;
+    context += capabilityNote();
     // Beside the question, as a small model skips it in the system prompt; a saved "keep it short" wins.
     if (asksForAdvice(turnRequest()) && !savedPreferenceWantsShort()) context += std::string("\n") + kAdviceNote;
     if (turnRequest().size() <= 4096 && !asksForNoAction(turnRequest())) {

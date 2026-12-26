@@ -13,7 +13,12 @@ inline bool isMailRead(const std::string& name) {
            name == "get_thread" || name == "list_mail_folders" || name == "list_waiting_on_you";
 }
 
+struct MailTools {
+    std::function<void()> clear;
+    std::function<bool()> readable;
+};
+
 // The callback supplies the current turn and UI surface, or throws if access was disabled.
-std::function<void()> registerMailTools(ToolRegistry& registry, std::function<json()> context);
+MailTools registerMailTools(ToolRegistry& registry, std::function<json()> context);
 
 }  // namespace gaia

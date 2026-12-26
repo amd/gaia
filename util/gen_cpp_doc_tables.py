@@ -200,6 +200,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Absolute Python interpreter with the installed GAIA read-only mailbox service",
     ),
+    "GAIA_EVAL_MAILBOX": EnvVar(
+        "-",
+        "Evaluation only. Path to an offline mailbox fixture for read access checks and email tools",
+    ),
     "GAIA_ENGINEERING_PYTHON": EnvVar(
         "-",
         "Absolute Python interpreter with the installed GAIA engineering service for developer mode",
