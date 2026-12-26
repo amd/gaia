@@ -371,9 +371,6 @@ _CONFIG_SWITCHES = frozenset(
     {"true", "false", "yes", "no", "on", "off", "none", "null", "~", "read", "write"}
 )
 
-#: How far to look for the end of a value in brackets or triple quotes.
-_MAX_VALUE_LINES = 200
-
 
 def _secret_name(name: str) -> bool:
     return bool(_SECRET_NAME.search(name)) or name.endswith("Pass")
@@ -422,11 +419,11 @@ def _value_line_count(
 ) -> int:
     """How many lines, from *at*, the value that begins at *start* covers.
 
-    *opened* is how many more "[" than "]" each line holds.
+    *opened* is how many more "[" than "]" each line holds. A bracket or quote
+    that never closes covers the rest of the file.
     """
     line = lines[at][0]
     value = line[start:]
-    ahead = lines[at + 1 : at + _MAX_VALUE_LINES]
     if value.endswith("\\"):
         count = 1
         while at + count < len(lines) and lines[at + count - 1][0].endswith("\\"):
@@ -435,17 +432,17 @@ def _value_line_count(
     if value[:3] in ('"""', "'''"):
         if value[:3] in value[3:]:
             return 1
-        for count, (text, _) in enumerate(ahead, 2):
-            if value[:3] in text:
-                return count
-        return 1
+        for offset in range(at + 1, len(lines)):
+            if value[:3] in lines[offset][0]:
+                return offset - at + 1
+        return len(lines) - at
     if value[:1] == "[":
         depth = value.count("[") - value.count("]")
-        for count in range(2, len(ahead) + 2 if depth > 0 else 2):
-            depth += opened[at + count - 1]
-            if depth <= 0:
-                return count
-        return 1
+        offset = at
+        while depth > 0 and offset + 1 < len(lines):
+            offset += 1
+            depth += opened[offset]
+        return offset - at + 1
     # A value goes on over the lines indented below its name, and YAML lets a
     # list start level with it.
     indent = len(line) - len(line.lstrip(" \t"))

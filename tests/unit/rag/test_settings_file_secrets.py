@@ -79,6 +79,13 @@ def test_a_secret_at_the_end_of_a_long_line_is_masked():
     assert "hunter2-x" not in redact_config_secrets(line)
 
 
+@pytest.mark.parametrize("opens, closes", [("[", "]"), ('"""', '"""')])
+def test_a_long_value_is_masked_to_its_end(opens, closes):
+    entries = "hunter2-x,\n" * 5_000
+    text = f"api_keys = {opens}\n{entries}{closes}\nport = 1"
+    assert redact_config_secrets(text) == "api_keys = [redacted]\nport = 1"
+
+
 def test_every_settings_file_type_is_masked():
     assert sorted(SETTINGS_EXTENSIONS) == _FIXTURE["extensions"]
 
