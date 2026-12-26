@@ -673,7 +673,7 @@ def test_a_swebench_run_captures_each_patch_and_leaves_the_pass_to_the_harness(
         "swebench",
         "m",
         out,
-        config=bench_config.resolve(work_root=str(pilot)),
+        config=bench_config.resolve(harness=harness.GAIA, work_root=str(pilot)),
         instances=[REQUESTS, FLASK],
     )
     assert card["swebench_instances"] == [REQUESTS, FLASK]
@@ -706,7 +706,9 @@ def test_a_run_cut_off_at_the_cap_is_shown_but_not_submitted(
         "swebench",
         "m",
         out,
-        config=bench_config.resolve(work_root=str(pilot), run_timeout=5),
+        config=bench_config.resolve(
+            harness=harness.GAIA, work_root=str(pilot), run_timeout=5
+        ),
         instances=[REQUESTS],
     )
     (entry,) = card["tasks"]
@@ -910,7 +912,7 @@ def test_grading_a_run_writes_the_harness_verdicts_into_the_scorecard(
         "swebench",
         "m",
         out,
-        config=bench_config.resolve(work_root=str(pilot)),
+        config=bench_config.resolve(harness=harness.GAIA, work_root=str(pilot)),
         instances=[REQUESTS, FLASK],
     )
     seen = {}
@@ -970,7 +972,7 @@ def test_a_regrade_replaces_an_earlier_grade(pilot, fake_launch, tmp_path, monke
         "swebench",
         "m",
         out,
-        config=bench_config.resolve(work_root=str(pilot)),
+        config=bench_config.resolve(harness=harness.GAIA, work_root=str(pilot)),
         instances=[REQUESTS],
     )
     verdicts = iter(
@@ -999,7 +1001,7 @@ def test_a_regrade_never_passes_a_contaminated_task(
         "swebench",
         "m",
         out,
-        config=bench_config.resolve(work_root=str(pilot)),
+        config=bench_config.resolve(harness=harness.GAIA, work_root=str(pilot)),
         instances=[REQUESTS],
     )
     card = ft.read_scorecard(out)
@@ -1036,7 +1038,7 @@ def test_the_judge_grades_a_swebench_attempt_against_the_gold_patch(
         "swebench",
         "m",
         out,
-        config=bench_config.resolve(work_root=str(pilot)),
+        config=bench_config.resolve(harness=harness.GAIA, work_root=str(pilot)),
         instances=[REQUESTS],
     )
     sent = []

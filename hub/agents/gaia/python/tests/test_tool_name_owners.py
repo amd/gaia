@@ -12,15 +12,15 @@ from __future__ import annotations
 import contextlib
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-from gaiapy.profiles import PROFILE_SPECS
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.profiles import PROFILE_SPECS
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
 
 FILE_IO = "gaia.agents.tools.file_io_tools.FileIOToolsMixin"
 FILE_SEARCH = "gaia.agents.tools.file_tools.FileSearchToolsMixin"
 BROWSER = "gaia.agents.tools.browser_tools.BrowserToolsMixin"
-PERPLEXITY = "gaiapy.chat_agent.ChatAgent._register_external_tools_conditional"
+PERPLEXITY = "gaia_reference.chat_agent.ChatAgent._register_external_tools_conditional"
 
 # name -> {profile: owner}; a profile without the tool is left out.
 OWNERS = {

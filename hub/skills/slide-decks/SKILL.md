@@ -27,6 +27,7 @@ metadata:
       - office-docs
     tools:
       - name: build_deck
+        requires_confirmation: true
         description: Build a .pptx from a slide outline, then check it.
         parameters:
           outline:
@@ -94,6 +95,7 @@ metadata:
         returns:
           type: object
       - name: export_slide_image
+        requires_confirmation: true
         description: Save a built slide as a PNG (default) or JPEG image.
         parameters:
           deck_path:
@@ -118,6 +120,7 @@ metadata:
         returns:
           type: object
       - name: build_deck_from_markdown
+        requires_confirmation: true
         description: Build and check a .pptx from Markdown.
         parameters:
           markdown:
@@ -147,6 +150,7 @@ metadata:
         returns:
           type: object
       - name: add_slide
+        requires_confirmation: true
         description: Add slides to an existing deck in its theme.
         parameters:
           deck_path:
@@ -162,6 +166,7 @@ metadata:
         returns:
           type: object
       - name: update_slide
+        requires_confirmation: true
         description: Replace one slide of an existing deck, by its number from 1 (the cover is slide 1).
         parameters:
           deck_path:
@@ -212,6 +217,7 @@ metadata:
         returns:
           type: object
       - name: update_deck_prefs
+        requires_confirmation: true
         description: Save the user's deck style preferences from their feedback.
         parameters:
           feedback:

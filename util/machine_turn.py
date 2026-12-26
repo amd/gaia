@@ -21,7 +21,6 @@ an orphaned run. (A hard kill, including any kill on Windows, can't be caught.)
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import signal
 import subprocess
@@ -32,13 +31,7 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO / "src"))
 
-from gaia.daemon.lock import try_lock, unlock  # noqa: E402
-from gaia.eval.eval_lock import (  # noqa: E402
-    BYPASS_ENV,
-    HOLDER_FILE,
-    LOCK_FILE,
-    _holder_description,
-)
+from gaia.eval import eval_lock  # noqa: E402
 
 TIMED_OUT = 124
 _STOP_GRACE_S = 30.0
@@ -53,23 +46,16 @@ def wait_for_turn(label: str, timeout_s: float, poll_s: float) -> int:
     deadline = time.monotonic() + timeout_s
     announced = None
     while True:
-        fd = os.open(str(LOCK_FILE), os.O_RDWR | os.O_CREAT, 0o644)
-        if try_lock(fd):
-            HOLDER_FILE.write_text(
-                json.dumps(
-                    {"pid": os.getpid(), "command": label, "started": time.time()}
-                ),
-                encoding="utf-8",
-            )
+        fd = eval_lock.try_acquire(label)
+        if fd is not None:
             return fd
-        os.close(fd)
-        holder = _holder_description()
+        holder = eval_lock._holder_description()
         if holder != announced:
             print(f"[machine_turn] waiting for {holder} to finish", flush=True)
             announced = holder
         if time.monotonic() >= deadline:
             raise TimeoutError(
-                f"{LOCK_FILE} was still held by {holder} after {timeout_s:.0f}s. "
+                f"{eval_lock.LOCK_FILE} was still held by {holder} after {timeout_s:.0f}s. "
                 "Check that run is alive, or raise --timeout."
             )
         time.sleep(poll_s)
@@ -164,12 +150,10 @@ def main(argv: list[str] | None = None) -> int:
         return TIMED_OUT
     try:
         print(f"[machine_turn] your turn: {label}", flush=True)
-        env = {**os.environ, BYPASS_ENV: "1"}
+        env = {**os.environ, eval_lock.BYPASS_ENV: "1"}
         return _run_to_completion(command, env)
     finally:
-        HOLDER_FILE.unlink(missing_ok=True)
-        unlock(fd)
-        os.close(fd)
+        eval_lock.release(fd)
 
 
 if __name__ == "__main__":

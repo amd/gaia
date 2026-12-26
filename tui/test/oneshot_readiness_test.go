@@ -304,7 +304,7 @@ func TestRunQueryRefusesInSecondsWhenAPreconditionIsUnmet(t *testing.T) {
 	cmd := exec.Command(gaiaBin, "run", sidecarID, "--query", "what is new")
 	cmd.Env = append(os.Environ(),
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		daemon.EnvHome+"="+d.home, "HOME="+home, "USERPROFILE="+home)
+		daemon.EnvHome+"="+d.home, "HOME="+home, "USERPROFILE="+home, "GAIA_HOME=")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
@@ -349,7 +349,7 @@ func TestRunQueryAbandonsAStalledAgentAtTheTimeout(t *testing.T) {
 	cmd := exec.Command(gaiaBin, "run", sidecarID, "--query", "what is new", "--timeout", "3s")
 	cmd.Env = append(os.Environ(),
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		daemon.EnvHome+"="+d.home, "HOME="+home, "USERPROFILE="+home)
+		daemon.EnvHome+"="+d.home, "HOME="+home, "USERPROFILE="+home, "GAIA_HOME=")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 

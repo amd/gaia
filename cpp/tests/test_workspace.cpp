@@ -666,6 +666,15 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     EXPECT_EQ(calls, 1);
 }
 
+TEST(WorkspaceTest, ReleasingUnacquiredScratchCannotRemoveAnotherFoldersFiles) {
+    Dirs d;
+    const auto folder = d.work / "gaia-scratch-unheld";
+    fs::create_directory(folder);
+    std::ofstream(folder / "keep.txt") << "keep";
+    EXPECT_FALSE(releaseScratchDir(folder.u8string()));
+    EXPECT_TRUE(fs::exists(folder / "keep.txt"));
+}
+
 TEST(WorkspaceTest, ScratchDirIsDeletedWhenItsLastHolderLetsGo) {
     Dirs d;
     const std::string first = acquireScratchDir(d.work.u8string());

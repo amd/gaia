@@ -77,6 +77,10 @@ interface ToolMeta extends ToolLabels {
 }
 
 /** Each known tool's icon; its labels are `tool.<name>.done` / `.active` in src/i18n/locales. */
+type ActivityTool = {
+    [K in MessageKey]: K extends `tool.${infer Name}.done` ? (`tool.${Name}.active` extends MessageKey ? Name : never) : never;
+}[MessageKey];
+
 const TOOL_ICON: Record<string, LucideIcon> = {
     // File operations
     search_file: Search,
@@ -101,6 +105,9 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     analyze_image: ImageIcon,
     answer_question_about_image: ImageIcon,
     generate_image: ImageIcon,
+    edit_image: ImageIcon,
+    upscale_image: ImageIcon,
+    generate_3d_model: ImageIcon,
     take_screenshot: ImageIcon,
     // RAG & documents
     query_documents: BookOpen,
@@ -160,7 +167,7 @@ const TOOL_ICON: Record<string, LucideIcon> = {
     pause_automation: Clock,
     resume_automation: Clock,
     remove_automation: Clock,
-};
+} satisfies Partial<Record<ActivityTool, LucideIcon>>;
 
 // A tool added here without its labels would show a raw key; say so at load instead.
 for (const name of Object.keys(TOOL_ICON)) {

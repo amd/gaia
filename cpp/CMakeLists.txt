@@ -337,6 +337,7 @@ add_library(gaia_core
     src/repl.cpp
     src/json_event_handler.cpp
     src/approval_text.cpp
+    src/tool_access.cpp
     src/chunking.cpp
     src/skill.cpp
     src/skill_yaml.cpp
@@ -345,6 +346,8 @@ add_library(gaia_core
     src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
+    src/bookmark_tool.cpp
+    src/scratchpad_tools.cpp
     src/api_server.cpp
     src/egress.cpp
     src/browser_pane.cpp
@@ -359,6 +362,7 @@ add_library(gaia_core
     src/replace_file.cpp
     src/user_folders.cpp
     src/media_tools.cpp
+    src/transcript_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
     src/secrets.cpp
@@ -573,6 +577,11 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/main.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/file_answers.cpp
+        agents/gaiacpp/project_context.cpp
+        agents/gaiacpp/project_index.cpp
+        agents/gaiacpp/task_checks.cpp
+        agents/gaiacpp/document_history.cpp
+        agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
@@ -583,6 +592,13 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/desktop_tools.cpp
+        agents/gaiacpp/engineering_tools.cpp
+        agents/gaiacpp/data_tool.cpp
+        agents/gaiacpp/mail_tools.cpp
+        agents/gaiacpp/skill_packages.cpp
+        agents/gaiacpp/workspace_command.cpp
+        agents/gaiacpp/session_files.cpp
         agents/gaiacpp/daemon_watch.cpp
         agents/gaiacpp/gaia_setup.cpp
         agents/gaiacpp/result_schema.cpp
@@ -656,7 +672,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
-        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32)
+        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32 wtsapi32)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
@@ -710,6 +726,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_scratchpad_tools.cpp
         tests/test_tool_approval.cpp
         tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
@@ -749,6 +766,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_document_index.cpp
         tests/test_pdf_text.cpp
         tests/test_gaia_agent.cpp
+        agents/gaiacpp/gaia_setup.cpp
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp
         tests/test_browser_pane.cpp
@@ -763,6 +781,11 @@ if(GAIA_BUILD_TESTS)
         tests/test_narrowed_catches.cpp
         agents/gaiacpp/gaia_agent.cpp
         agents/gaiacpp/file_answers.cpp
+        agents/gaiacpp/project_context.cpp
+        agents/gaiacpp/project_index.cpp
+        agents/gaiacpp/task_checks.cpp
+        agents/gaiacpp/document_history.cpp
+        agents/gaiacpp/skill_suggester.cpp
         agents/gaiacpp/delegation.cpp
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/embedded_skills.cpp
@@ -774,7 +797,17 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/desktop_tools.cpp
+        agents/gaiacpp/engineering_tools.cpp
+        agents/gaiacpp/data_tool.cpp
+        agents/gaiacpp/mail_tools.cpp
+        agents/gaiacpp/skill_packages.cpp
+        agents/gaiacpp/workspace_command.cpp
         tests/test_cli_setup.cpp
+        tests/test_desktop_tools.cpp
+        tests/test_engineering_tools.cpp
+        agents/gaiacpp/session_files.cpp
+        tests/test_session_files.cpp
         agents/gaiacpp/result_schema.cpp
         tests/test_result_schema.cpp
         tests/test_console.cpp
@@ -829,7 +862,7 @@ if(GAIA_BUILD_TESTS)
         GTest::gmock
     )
     if(WIN32)
-        target_link_libraries(tests_mock PRIVATE advapi32)
+        target_link_libraries(tests_mock PRIVATE advapi32 wtsapi32)
     endif()
     # The larger test files exceed COFF's default section limit in a Debug build.
     if(MSVC)
@@ -898,7 +931,7 @@ if(GAIA_BUILD_TESTS)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_cli.cpp tests/test_gaiacpp_sidecar.cpp)
         target_sources(tests_mock PRIVATE tests/test_long_input.cpp tests/test_shell_confinement.cpp
                        tests/test_shell_confinement_windows.cpp)
-        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_acp.cpp agents/gaiacpp/acp_server.cpp)
         target_compile_definitions(tests_mock PRIVATE
@@ -924,6 +957,10 @@ if(GAIA_BUILD_TESTS)
 
     include(GoogleTest)
     gtest_discover_tests(tests_mock)
+    if(WIN32)
+        set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/windows_shell_tests.cmake")
+    endif()
 
     # A build without the voice rules must stop, never ship a gaiacpp without them.
     add_test(NAME GaiaVoiceEmbed.AMissingFileStopsTheBuild

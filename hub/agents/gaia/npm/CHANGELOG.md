@@ -4,12 +4,33 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0]
 
 Requires the `gaia` Python CLI 0.28.3+ on `PATH`, released with GAIA 0.28.3.
 
 ### Changed
 
+- **One native engine.** Chat, terminal and Python sessions now run on
+  `gaiacpp`. A saved `flagship_agent: "gaiapy"` selects the same engine.
+  Python callers can use `gaiapy.Session` or `gaiapy.run`. The Python
+  package is a compatibility wrapper.
+- **Direct native HTTP.** `gaia serve` launches the native sidecar.
+  `--sidecar-dir` requests the wrapper around that same engine. The current
+  native contract reports `apiVersion: "2.27"`. Check `/version` capabilities
+  before opting into one-shot flags, workspace grants or complete history.
+- **Intel Mac release target.** Native locks now include
+  `gaiacpp-darwin-x64` on releases that supply it, first built for GAIA 0.28.3.
+  Use a release that contains the asset or set `GAIA_GAIACPP_PATH` to a local
+  build.
+- **Skill tools ask as themselves.** A tool of a skill that ships with GAIA is
+  confirmed under its own name (`action: "send-email/send_now"`) with the text or
+  details it prepared, and one that only reads isn't confirmed at all. A skill the
+  user installed is still confirmed as `run_skill_tool`.
+- **`gaia fetch` installs the native agent for terminal sessions.** Its JSON
+  reports `gaiacpp`, with `kept` when an installed binary was left in place.
+  Use `gaia fetch --component sidecar` to fetch the Python wrapper separately.
+  `--sidecar-dir` applies only to the wrapper. The new APIs are `fetchForRun`,
+  `fetchGaiacpp` and `ConfigError`.
 - **One question for a command that reaches outside the chat's folders.** `gaiacpp`
   no longer sends an `allow_path_access` for each place first: the command's own
   prompt lists them all in `prompt_context.places`. `allow` opens them for that run

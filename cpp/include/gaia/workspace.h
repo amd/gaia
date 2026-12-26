@@ -53,18 +53,18 @@ GAIA_API std::string stableScratchDir(const std::string& anchor);
 
 /// stableScratchDir() for @p anchor, counted as held by one more agent in this
 /// process: chats sharing a project share the folder, so it is removed only
-/// when the last of them lets go (releaseScratchDir). The first call in a
+/// when the last native process lets go (releaseScratchDir). The first call in a
 /// process also starts a thread that removes this user's scratch folders
 /// untouched for a day, then keeps the ones held here marked as in use. The
 /// caller never waits for it.
 GAIA_API std::string acquireScratchDir(const std::string& anchor);
 
-/// Gives back one hold on @p dir; when no agent in this process holds it any
+/// Gives back one hold on @p dir; when no native process holds it any
 /// more, deletes it and returns true. Never deletes a folder not named
 /// `gaia-scratch-*`.
 GAIA_API bool releaseScratchDir(const std::string& dir);
 
-/// Gives back every hold in this process and deletes the folders: for a
+/// Gives back every hold in this process and deletes unheld folders: for a
 /// process about to end without destroying its agents (std::_Exit).
 GAIA_API void releaseAllScratchDirs();
 
@@ -81,7 +81,7 @@ struct ScratchSweep {
 };
 
 /// Removes this user's `gaia-scratch-*` folders in temp that nothing changed
-/// for @p staleAfter and this process doesn't hold. A folder whose own time is
+/// for @p staleAfter and no native process holds. A folder whose own time is
 /// recent is never opened. Links are neither followed nor removed.
 GAIA_API ScratchSweep sweepStaleScratchDirs(std::chrono::seconds staleAfter);
 

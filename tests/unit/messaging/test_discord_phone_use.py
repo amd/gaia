@@ -627,3 +627,41 @@ def test_a_file_the_user_asked_for_goes_with_no_prompt(tmp_path, question):
 
     assert _files(ad) == [doc.resolve()]
     assert not any("Not sent" in t or "Allow" in t for t in _texts(ad))
+
+
+@pytest.mark.parametrize(
+    "tool,key",
+    [
+        ("take_screenshot", "path"),
+        ("dictate_document", "saved_to"),
+        ("text_to_speech", "audio_path"),
+    ],
+)
+def test_native_media_needs_matching_approved_result(tmp_path, tool, key):
+    made = tmp_path / ("screen.png" if key == "path" else "voice.wav")
+    made.write_bytes(b"result")
+    source = tmp_path / "source.md"
+    source.write_text("private")
+    ad, clock = make(upload_roots=[str(tmp_path)])
+    ad.on_ready()
+    turn = _turn(ad, clock)
+    call = {"type": "tool_call", "tool": tool, "args": {"file_path": str(source)}}
+    data = {"status": "success", key: str(made), "file_path": str(source)}
+    result = {
+        "type": "tool_result",
+        "tool": tool,
+        "data": data,
+        "chat_attachment": True,
+    }
+    for change in [
+        {"tool": "file_read"},
+        {"chat_attachment": False},
+        {"data": dict(data, truncated=True)},
+        {"data": dict(data, copy_not_saved="denied")},
+    ]:
+        ad._on_agent_event(call, turn)
+        ad._on_agent_event({**result, **change}, turn)
+        assert _files(ad) == []
+    ad._on_agent_event(call, turn)
+    ad._on_agent_event(result, turn)
+    assert _files(ad) == [made.resolve()]

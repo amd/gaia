@@ -1400,6 +1400,7 @@ std::string webFetchRefusal(const ToolInfo& tool, const json& args, const std::m
         return "Web access is off for this run, so GAIA didn't run web_search. "
                "Answer from what is on this PC, or say what you could not check.";
     }
+    if (tool.name == "download_file") return "Web access is off. No file was downloaded.";
     if (tool.name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1440,6 +1441,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
     if (name == "web_search") {
         return "The internet is off for this chat, so GAIA didn't search the web. Turn the internet on to search the web.";
     }
+    if (name == "download_file") return "The internet is off. No file was downloaded.";
     if (name == "web_fetch") {
         const std::string url = args.value("url", "");
         if (!urlIsLocal(url)) {
@@ -1459,6 +1461,7 @@ std::string internetRefusal(const ToolInfo& tool, const json& args, const std::m
         return "";
     }
     // Every install reaches a package index (winget, brew, apt), as the Python agent judges it.
+    if (name == "sign_in_cli") return why + "GitHub sign-in. Turn the internet on to sign in.";
     if (name == "install_cli") {
         const auto named = args.is_object() ? args.find("binary") : args.end();
         const std::string binary = named != args.end() && named->is_string() ? named->get<std::string>() : "";

@@ -25,9 +25,9 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy import stdio  # noqa: E402
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig  # noqa: E402
-from gaiapy.chat_agent import MAX_TOOL_SEARCHES, ChatAgent  # noqa: E402
+from gaia_reference import stdio  # noqa: E402
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import MAX_TOOL_SEARCHES, ChatAgent  # noqa: E402
 from gaiapy.tool_bundles import FULL_BUNDLES, FULL_CORE_TOOLS  # noqa: E402
 
 from gaia.agents.base.history import SessionHistory  # noqa: E402

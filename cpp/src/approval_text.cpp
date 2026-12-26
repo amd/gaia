@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "gaia/file_tools.h"
+#include "gaia/media_tools.h"
 #include "gaia/shell_guard.h"
+#include "gaia/tool_access.h"
 #include "gaia/utf8.h"
 #include "gaia/web_tools.h"
 
@@ -143,7 +145,7 @@ std::string shownBlock(const std::string& text) {
 // The command keeps its line breaks; a path, URL or id is one line, so its
 // own text can't add a line that reads as part of the card, and a joiner or
 // mark in a name can't make it read as another.
-std::string promptSummary(const std::string& tool, const json& args) {
+std::string promptSummary(const std::string& tool, const json& args, bool inspectTarget = true) {
     const auto one = [&args](const char* key) { return visible(argOf(args, key), Shown::Name); };
     if (tool == kPathAccessPrompt) {
         const std::string kind = argOf(args, "kind");
@@ -158,14 +160,45 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
+    if (tool == "browser_login") return "Open " + one("url") + " for you to sign in and save the session encrypted?";
+    if (tool == "browser_sessions") return "Read sites and dates of saved browser sign-ins into this chat?";
+    if (tool == "browser_open" && args.contains("use_saved_login") && args["use_saved_login"] == true)
+        return "Open " + one("url") + " with your saved sign-in and read the page into this chat?";
+    if (tool == "browser_open") return "Open and read " + one("url") + "?";
+    if (tool.rfind("browser_", 0) == 0 && args.contains("site")) {
+        const auto site = one("site");
+        if (tool == "browser_type") return "Enter " + one("text") + " in " + one("ref") + " on " + site +
+            (args.contains("press_enter") && args["press_enter"] == true ? " and press Enter?" : "?");
+        if (tool == "browser_click") return "Click " + one("ref") + " on " + site + "?";
+        if (tool == "browser_find") return "Search " + site + " for " + one("text") + "?";
+        if (tool == "browser_back") return "Go back from " + site + " and read the previous page?";
+        return "Read the current page on " + site + "?";
+    }
+    if (tool == "sign_in_cli")
+        return "Sign in to GitHub CLI on this PC with repository and organization read access? "
+               "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
+    if (tool == "add_watch_directory")
+        return "Index " + one("directory") + " and its subfolders now and before each turn in this chat? "
+               "New and changed documents can be sent to the configured models.";
+    if (tool == "download_file")
+        return "Download " + one("url") + " to a new file at " + one("path") +
+               "? Only save files from sources you trust.";
     if (tool == "file_write") {
+        if (args.contains("from_document")) {
+            return "Save all indexed text from " + one("from_document") + " to " + one("path") +
+                   "? This replaces any existing destination file.";
+        }
         const auto append = args.is_object() ? args.find("append") : args.end();
         const bool adds = append != args.end() && append->is_boolean() && append->get<bool>();
         const std::string content = argOf(args, "content");
         if (!adds) return one("path") + "\n\nWhat will be saved:\n" + shownBlock(content);
         const auto newLine = args.find("new_line");
         const bool breaks = newLine != args.end() && newLine->is_boolean() && newLine->get<bool>();
+        if (!inspectTarget) {
+            return one("path") + (breaks ? "\n\nAppend on a new line:\n" : "\n\nAppend to the end:\n") +
+                   shownBlock(content);
+        }
         const FileIOTools::AppendLanding landing = FileIOTools::appendLanding(argOf(args, "path"), content, breaks);
         if (!landing.fileHasText) return one("path") + "\n\nWhat will be added to the end:\n" + shownBlock(content);
         return one("path") + "\n\nThe file ends with:\n" + shownBlock(landing.lastLine) +
@@ -190,17 +223,111 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string passed = WebTools::forwardedUrl(argOf(args, "url"));
         return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
     }
+    if (tool == "bookmark") {
+        if (argOf(args, "action") == "remove") return "Remove the saved bookmark for " + one("path") + "?";
+        if (argOf(args, "action") == "add")
+            return "Save a bookmark across chats for " + one("path") + "?\n" + one("label");
+        return "Read saved file and folder bookmarks into this chat?";
+    }
+    if (argOf(args, "scope") == "saved") {
+        const std::string table = one("table_name");
+        if (tool == "drop_table") return "Permanently delete saved table " + table + " and all its rows from this PC?";
+        if (tool == "create_table") return "Create saved table " + table + " for future chats on this PC?\n" + one("columns");
+        if (tool == "insert_data")
+            return "Append these rows to saved table " + table + " for future chats on this PC?\n" +
+                   shownBlock(argOf(args, "data"));
+        if (tool == "query_data" || tool == "list_tables")
+            return std::string(tool == "list_tables" ? "List saved tables and columns" : "Read saved tables") +
+                   " on this PC? Results go to the chat model, which may run in the cloud." +
+                   (tool == "query_data" ? "\n" + one("sql") : "");
+    }
+    if (tool == "run_skill_tool" && args.contains("_shown")) {
+        const CardCall card = cardCall(tool, args);
+        // The skill's own text is the decision: the email as it will go out.
+        if (const std::string exact = argOf(card.args, "_exact_text"); !exact.empty()) return shownBlock(exact);
+        json rest = card.args;
+        for (const char* marker : {"_risk_note", "_needs_person", "_site"}) rest.erase(marker);
+        const std::string site = argOf(card.args, "_site");
+        return "Run " + visible(card.tool, Shown::Name) + (site.empty() ? "" : " on " + visible(site, Shown::Name)) + "?\n" +
+               shownBlock(dumps(rest));
+    }
+    if (tool == "run_skill_tool")
+        return "Run Python code from installed skill " + one("skill") + " for tool " + one("tool") +
+               "? It runs with your account's access to files and the network. Results go to the chat model.\n" +
+               shownBlock(args.contains("arguments") ? dumps(args["arguments"]) : "{}");
+    if (tool == "capture_skill")
+        return "Save a skill for future chats. Its instructions can influence later answers. Name: " +
+               one("name") + "\nSource:\n" + shownBlock(argOf(args, "source"));
+    if (tool == "install_skill")
+        return "Install this Hub skill for future chats: " + one("name") + " " + one("version");
+    if (tool == "remove_skill")
+        return "Permanently delete the installed skill and its files: " + one("name");
     if (tool == "open_url") return one("url");
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
     }
+    if (tool == "list_connected_mailboxes" || tool == "check_mailbox_access" || tool == "list_inbox" ||
+        tool == "search_email" || tool == "read_email" || tool == "get_thread" ||
+        tool == "list_mail_folders" || tool == "list_waiting_on_you") {
+        std::string action = tool;
+        std::replace(action.begin(), action.end(), '_', ' ');
+        std::string text = "Use the mailbox to " + action +
+                           ". Results go to the chat model, which may run in the cloud.";
+        for (const auto& [key, value] : args.items()) {
+            text += "\n" + visible(key, Shown::Name) + ": " +
+                    visible(value.is_string() ? value.get<std::string>() : dumps(value), Shown::Line);
+        }
+        return text;
+    }
+    if (tool == "read_clipboard") return "Share the clipboard text with the chat model. It may contain private data.";
+    if (tool == "notify_desktop") return "Show a GAIA desktop notification: " + one("title") + " - " + one("message");
+    if (tool == "list_windows") return "Share window titles and process IDs with the chat model.";
+    if (tool == "write_clipboard") return "Replace the clipboard contents with " + one("text");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
     }
-    if (tool == "generate_image") {
+    if (tool == "transcribe_media" || tool == "refine_transcript" || tool == "analyze_transcript" ||
+        tool == "export_transcript") {
+        const auto output = one("output_path");
+        if (tool == "transcribe_media" && MediaTools::onlineRecording(argOf(args, "file_path")))
+            return "Download this public recording and send its audio to the speech model? " + one("file_path") +
+                   ". Save the transcript and timings to " + (output.empty() ? "recording.txt" : output);
+        std::string action = tool == "transcribe_media" ? "Send this recording to the speech model: " + one("file_path")
+            : tool == "export_transcript" ? "Export subtitles or text from " + one("transcript_path")
+            : "Send the full timed transcript to the chat model: " + one("transcript_path");
+        return action + (output.empty() ? ". Save beside the source." : ". Save to " + output) +
+            (tool == "transcribe_media" || tool == "refine_transcript" ? " Also save segment timings." : "");
+    }
+    if (tool == "dictate_document") {
+        std::string message = "Read aloud " + one("file_path");
+        if (one("form") != "as_written") message += ". The chat model may rewrite it for listening";
+        if (!one("output_path").empty()) message += ". Save audio and any listening script to " + one("output_path");
+        return message;
+    }
+    if (tool == "text_to_speech") {
         const std::string to = one("output_path");
+        return to.empty() ? "Generate speech" : "Save speech to " + to;
+    }
+    if (tool == "edit_image" || tool == "upscale_image") {
+        const bool edit = tool == "edit_image";
+        const auto model = one("model");
+        const auto n = args.find("n");
+        const auto count = n != args.end() && n->is_number_integer() ? n->get<long long>() : 1;
+        std::string text = "Read " + one("image_path") + " with local " +
+                           (model.empty() ? (edit ? "Flux-2-Klein-4B" : "RealESRGAN-x4plus") : model);
+        if (!edit) return text + " and save an upscaled copy";
+        return text + " and save " + counted(count, "edited image", "edited images") + "\n" +
+               clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
+    }
+    if (tool == "generate_3d_model") {
+        const auto model = one("model");
+        return "Read " + one("image_path") + " and save a GLB model with local " +
+               (model.empty() ? "TRELLIS-3D" : model);
+    }
+    if (tool == "generate_image" || tool == "generate_music" || tool == "generate_sound_effect") {
+        const std::string to = one(tool == "generate_image" ? "output_path" : "save_to");
         const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
         return to.empty() ? p : p + "\nSaved to " + to;
     }
@@ -223,19 +350,35 @@ std::string promptSummary(const std::string& tool, const json& args) {
 
 }  // namespace
 
+CardCall cardCall(const std::string& tool, const json& args) {
+    if (tool != "run_skill_tool" || !args.is_object() || !args.contains("_shown") || !args["_shown"].is_object())
+        return {tool, args};
+    return {argOf(args, "skill") + "/" + argOf(args, "tool"), args["_shown"]};
+}
+
 std::string approvalSummary(const std::string& tool, const json& args, const std::string& shellNote) {
     // The person reads the summary as the card's body, so the warning goes under the command.
     return promptSummary(tool, args) + (shellNote.empty() ? "" : "\n\n" + visible(shellNote, Shown::Line));
 }
 
+namespace {
+
+std::pair<std::string, std::string> approvalText(const std::string& tool, const json& args, bool inspectTarget) {
+    std::string body = promptSummary(tool, args, inspectTarget);
+    UncutPrompt scope;
+    const std::string uncut = promptSummary(tool, args, inspectTarget);
+    const auto full = uncut == body ? "" : clipCounted(uncut, kFullSummaryBytes);
+    return {std::move(body), full};
+}
+
+}  // namespace
+
 std::string approvalFullSummary(const std::string& tool, const json& args) {
-    const std::string body = promptSummary(tool, args);
-    std::string uncut;
-    {
-        UncutPrompt scope;
-        uncut = promptSummary(tool, args);
-    }
-    return uncut == body ? "" : clipCounted(uncut, kFullSummaryBytes);
+    return approvalText(tool, args, true).second;
+}
+
+std::pair<std::string, std::string> fileApprovalText(const std::string& tool, const json& args) {
+    return approvalText(tool, args, false);
 }
 
 std::string forwardingQuestion(const json& args) {
@@ -255,11 +398,7 @@ std::string forwardingNote(const std::string& url) {
 
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
-    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
-        tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
-        tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
-        tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";
-    return "write";
+    return readsOnly(tool) ? "read" : "write";
 }
 
 std::string grantLabel(const std::string& key) {
@@ -283,6 +422,13 @@ std::string grantLabel(const std::string& key) {
         const std::string folder = key.substr(start.size(), key.size() - start.size() - 2);
         return words + visible(std::filesystem::u8path(folder).make_preferred().u8string(), Shown::Name);
     }
+    // The words the Agent UI saved an "always" under before (_FAMILY_TOOLS in tool_grants.py), so it still counts.
+    for (const auto& [tool, words] : {std::pair<const char*, const char*>{"read_clipboard", "reading your clipboard"},
+                                      {"write_clipboard", "replacing your clipboard"},
+                                      {"list_windows", "listing your open windows"},
+                                      {"notify_desktop", "desktop notifications"}}) {
+        if (key.substr(0, key.find(':')) == tool) return words;
+    }
     const size_t colon = key.find(':');
     if (colon != std::string::npos) {
         const std::string scope = key.substr(colon + 1);
@@ -294,20 +440,32 @@ std::string grantLabel(const std::string& key) {
 }
 
 std::string toolNarration(const std::string& tool, const json& args) {
+    if (tool == "analyze_data_file") return "Analyzing " + argOf(args, "path");
     if (tool == "file_read") return "Reading " + argOf(args, "path");
     if (tool == "file_write") return "Writing " + argOf(args, "path");
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
+    if (tool == "sleep") return "Waiting";
     if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
     if (tool == "get_shell_state") return "Checking the shell session";
     if (tool == "reset_shell_session") return "Resetting the shell session";
+    if (tool == "download_file") return "Downloading " + argOf(args, "url");
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
+    if (tool == "search_skill_hub") return "Searching the skill catalog";
+    if (tool == "install_skill") return "Installing the " + argOf(args, "name") + " skill";
+    if (tool == "remove_skill") return "Removing the " + argOf(args, "name") + " skill";
+    if (tool == "run_skill_tool") return "Running " + argOf(args, "tool") + " from " + argOf(args, "skill");
+    if (tool == "capture_skill") return "Saving a skill";
+    if (tool == "skill_status") return "Checking which skills are active";
+    if (tool == "unload_skill") return "Closing the " + argOf(args, "name") + " skill";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
+    if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
     if (tool == "query_documents") return "Searching the documents";
+    if (tool == "add_watch_directory") return "Watching " + argOf(args, "directory");
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
     if (tool == "get_index_status") return "Checking code index status";
