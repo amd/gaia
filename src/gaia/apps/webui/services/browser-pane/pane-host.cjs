@@ -1515,7 +1515,7 @@ class PaneHost {
     if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
       await this.yieldToUserInput(tab);
     }
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     if (to === "back" || to === "forward" || to === "reload") {
       if (!tab.view) throw new BridgeError("no_page", "This tab has no page yet, so it has no history.");
       const wc = tab.view.webContents;
@@ -1527,13 +1527,25 @@ class PaneHost {
       const step = { back: -1, forward: 1, reload: 0 }[to];
       const dest = (entries[nav.getActiveIndex() + step] || {}).url || "";
       if (!inScope(dest, allowedOrigins)) throw this.offScopeError(dest, "open");
-      await this.withAgent(tab, allowedOrigins, async () => {
+      const reply = await this.withAgent(tab, allowedOrigins, async () => {
         const done = this.nextLoad(wc);
         this.historyStep(tab, to);
-        const went = await this.raceDialog(tab, done);
-        if (went.dialog) throw this.dialogError(went.dialog);
-        await this.settle(wc);
+        let went;
+        try {
+          went = await this.raceDialog(tab, done);
+          if (went.dialog) {
+            if (to !== "back") throw this.dialogError(went.dialog, allowedOrigins);
+            return { ...this.actedReply(tab, wc, null), uncertain: true };
+          }
+          await this.settle(wc);
+        } catch (err) {
+          if (to !== "back") throw err;
+          // A second browser_back would skip a page if the first one already moved.
+          return { ...this.actedReply(tab, wc, err), uncertain: !went };
+        }
+        if (to === "back") return this.actedReply(tab, wc, null);
       });
+      if (reply) return reply;
     } else {
       this.checkAgentUrl(to, allowedOrigins);
       const resolving = this.checkAgentAddress(to);
@@ -1582,11 +1594,11 @@ class PaneHost {
   async agentLoad(tab, url) {
     try {
       const loaded = await this.raceDialog(tab, withTimeout(this.load(tab, url), LOAD_TIMEOUT_MS, `Loading ${url}`));
-      if (loaded.dialog) throw this.dialogError(loaded.dialog);
+      if (loaded.dialog) throw this.dialogError(loaded.dialog, tab.scope.allowed);
     } catch (err) {
       if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       // "Leave this page?" stops the load first; the box is the answer, not the failed load.
-      if (tab.state.dialog) throw this.dialogError(tab.state.dialog);
+      if (tab.state.dialog) throw this.dialogError(tab.state.dialog, tab.scope.allowed);
       if (err instanceof BridgeError) throw err;
       // An in-scope client or canonical-URL redirect (e.g. Reddit /r/cryptocurrency -> /r/CryptoCurrency)
       // aborts the original loadURL() promise with ERR_ABORTED (-3) while the replacement navigation loads.
@@ -1599,7 +1611,7 @@ class PaneHost {
         const wc = tab.view.webContents;
         if (wc.isLoading()) {
           const done = await this.raceDialog(tab, this.nextLoad(wc));
-          if (done.dialog) throw this.dialogError(done.dialog);
+          if (done.dialog) throw this.dialogError(done.dialog, tab.scope.allowed);
         }
         if (tab.scope && tab.scope.blocked) throw this.blockedError(tab.scope.blocked);
       } else {
@@ -1664,7 +1676,7 @@ class PaneHost {
   async agentEvaluate(sessionId, id, script, args, frames, allowedOrigins, label = null) {
     const tab = this.agentTab(sessionId, id);
     const wc = this.requirePage(tab, allowedOrigins);
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     return this.withAgent(tab, allowedOrigins, async () => {
       if (tab.cursor && tab.state.control === "shared") {
         tab.cursor.setStatus(label || cursorLabels(this.deps.locale).observing, { thinking: true, eyes: "read" }).catch(() => {});
@@ -1683,7 +1695,7 @@ class PaneHost {
         }
         try {
           const read = await this.raceDialog(tab, withTimeout(frame.executeJavaScript(code, false), EVAL_TIMEOUT_MS, "Reading the page"));
-          if (read.dialog) throw this.dialogError(read.dialog);
+          if (read.dialog) throw this.dialogError(read.dialog, allowedOrigins);
           results.push({ frameId, url: frame.url, ok: true, value: read.value });
         } catch (err) {
           if (err instanceof BridgeError && err.code === "dialog_open") throw err;
@@ -1724,12 +1736,12 @@ class PaneHost {
     try {
       await before;
       const wc = this.requirePage(tab, allowedOrigins);
-      this.requireNoDialog(tab);
+      this.requireNoDialog(tab, allowedOrigins);
       // In the tray nothing is drawn, so a capture would only ever time out.
       if (!this.window.isVisible() && !this.window.isMinimized()) throw shotHiddenError();
       return await this.withAgent(tab, allowedOrigins, async () => {
         const shot = await this.raceDialog(tab, this.whilePageLives(tab, wc, this.takePicture(tab, wc, clip, maxWidth, allowedOrigins)));
-        if (shot.dialog) throw this.dialogError(shot.dialog);
+        if (shot.dialog) throw this.dialogError(shot.dialog, allowedOrigins);
         return shot.value;
       });
     } finally {
@@ -1878,7 +1890,7 @@ class PaneHost {
       await this.yieldToUserInput(tab);
     }
     const wc = this.requirePage(tab, allowedOrigins);
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     const frame = target ? input.frameFor(wc, target.frameId) : null;
     // Input in a frame lands on that frame's site, which needs approval like a page on it.
     if (frame && frame !== wc.mainFrame && isUnapprovedFrame(frame, allowedOrigins)) {
@@ -1933,8 +1945,10 @@ class PaneHost {
           // The page waits on the box, so the rest of this action must never land after it is answered.
           // Keep tab.dispatching true through settle() so delayed CDP input-event echoes from heavy
           // pages (e.g. modals/re-renders taking >100ms) are not mistaken for user input.
-          if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
-          else {
+          if (done.dialog) {
+            stop.reason = STOPPED_FOR_DIALOG;
+            if (!sent.did) throw this.dialogError(done.dialog, allowedOrigins);
+          } else {
             await this.settle(wc);
             if (tab.cursor && tab.state.control === "shared") {
               tab.cursor.setStatus(cursorLabels(this.deps.locale).thinking, { thinking: true, eyes: "think" }).catch(() => {});
@@ -1958,6 +1972,9 @@ class PaneHost {
         }
         const reply = this.actedReply(tab, wc, trouble);
         if (!sent.whole) reply.did = sent.did;
+        // Input was sent, but Chromium did not acknowledge it. A failed
+        // settle after perform resolved is different: the action finished.
+        else if (trouble && !done) reply.uncertain = true;
         return reply;
       },
       { acting: true }
@@ -2001,13 +2018,18 @@ class PaneHost {
     else if (crashed) after.push("The page stopped working; it needs a reload.");
     else if (!readable) after.push(`The page is now on ${site(url)}, which the user hasn't approved, so nothing on it was read.`);
     else if (trouble && trouble.code === "timeout") after.push("The page was still busy when GAIA stopped waiting for it.");
+    else if (trouble instanceof BridgeError) after.push(trouble.message);
     else if (trouble) after.push("GAIA could not check the page afterwards.");
     const reply = { tabId: tab.state.id, url: readable ? url : originOf(url) || "", title: readable && !gone ? wc.getTitle() : "" };
     if (after.length) reply.after = after;
     if (blocked) reply.blockedUrl = blocked;
     const { dialog } = tab.state;
-    if (dialog) reply.dialog = inScope(dialog.url, allowed) ? dialog : { ...dialog, message: "", defaultText: "", url: originOf(dialog.url) || "" };
+    if (dialog) reply.dialog = this.scopedDialog(dialog, allowed);
     return reply;
+  }
+
+  scopedDialog(dialog, allowed) {
+    return inScope(dialog.url, allowed) ? dialog : { ...dialog, message: "", defaultText: "", url: originOf(dialog.url) || "" };
   }
 
   /**
@@ -2035,13 +2057,13 @@ class PaneHost {
       );
     }
     this.requirePage(tab, allowedOrigins);
-    this.requireNoDialog(tab);
+    this.requireNoDialog(tab, allowedOrigins);
     return this.withAgent(
       tab,
       allowedOrigins,
       async () => {
         const answer = (result) => {
-          const { title: _title, dialog: _dialog, ...reply } = this.actedReply(tab, wc, null);
+          const { title: _title, ...reply } = this.actedReply(tab, wc, null);
           return { ...reply, ...result };
         };
         tab.agentGestureAt = Date.now();
@@ -2051,7 +2073,7 @@ class PaneHost {
         } catch (err) {
           return answer({ ok: false, error: err.code === "timeout" ? `${err.message} It had started, so part of it may have run.` : err.message });
         }
-        if (ran.dialog) return answer({ ok: false, error: STOPPED_FOR_DIALOG, dialog: ran.dialog });
+        if (ran.dialog) return answer({ ok: false, error: STOPPED_FOR_DIALOG });
         // The page runs the wrapper too, so its shape and size are checked here, not trusted.
         const value = ran.value && typeof ran.value === "object" ? ran.value : { text: String(ran.value) };
         if (value.error !== undefined) return answer({ ok: false, error: String(value.error).slice(0, MAX_SCRIPT_RESULT) });
@@ -2069,12 +2091,12 @@ class PaneHost {
   // A box the agent's own action opened is dismissed when its turn ends, so
   // the page is never left waiting on nobody.
 
-  /** @param {any} tab */
-  requireNoDialog(tab) {
-    if (tab.state.dialog) throw this.dialogError(tab.state.dialog);
+  requireNoDialog(tab, allowedOrigins) {
+    if (tab.state.dialog) throw this.dialogError(tab.state.dialog, allowedOrigins);
   }
 
-  dialogError(dialog) {
+  dialogError(raw, allowedOrigins) {
+    const dialog = this.scopedDialog(raw, allowedOrigins);
     return new BridgeError("dialog_open", `Nothing was done: the page is showing a ${dialog.type} box ("${dialog.message}"). Answer it first.`, { dialog });
   }
 
@@ -2184,7 +2206,7 @@ class PaneHost {
           console.warn(`[browser-pane] After GAIA answered a box: ${err.message}`);
           trouble = err;
         }
-        return { dialog: null, ...this.actedReply(tab, wc, trouble), answered: dialog };
+        return { dialog: null, ...this.actedReply(tab, wc, trouble), answered: this.scopedDialog(dialog, allowedOrigins) };
       },
       { acting: true }
     );

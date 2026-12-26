@@ -455,7 +455,8 @@ export interface BridgeOps {
   };
   navigate: {
     req: { sessionId: string; tabId: TabRef; to: string | "back" | "forward" | "reload"; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; title: string };
+    /** A back step can change the page before its load or follow-up read fails. */
+    res: { tabId: TabId; url: string; title: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
   };
   /** The script is Python's own (the snapshot or find script), never model text. */
   evaluate: {
@@ -488,14 +489,14 @@ export interface BridgeOps {
   /**
    * Refused with user_active in a tab the user holds or touched in the last 4 s. press and scroll may have no target.
    * An error means the page was sent nothing, or the page never got the click: the step may be tried again.
-   * Any reply means the page got the step: never send it again. `after` says what happened next, and
-   * `did` what was done when only part of the step was. Both are GAIA's own sentences; a site the
-   * user hasn't approved is named there and nothing on it is quoted, and `url` is then its origin.
+   * A reply means input was sent. When `uncertain`, delivery was not confirmed; check before repeating it.
+   * `after` says what happened next, and `did` what was done when only part of the step was.
+   * Both are GAIA's own sentences. For an unapproved site, only the origin appears in them and in `url`.
    * `blockedUrl` is the address the page was stopped from going to, for asking the user about it.
    */
   act: {
     req: { sessionId: string; tabId: TabRef; action: ActAction; target: ActTarget | null; allowedOrigins: AllowedOrigins };
-    res: { tabId: TabId; url: string; title: string; did?: string; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
+    res: { tabId: TabId; url: string; title: string; did?: string; uncertain?: boolean; after?: string[]; blockedUrl?: string; dialog?: PageDialog };
   };
   /**
    * The page's box. get reads it for the site gate; answer is refused with

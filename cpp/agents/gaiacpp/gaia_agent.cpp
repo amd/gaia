@@ -11590,8 +11590,11 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                                   "from the current snapshot.");
                     recordFailureHint(ref);
                 } else {
-                    lastFeedback = std::string(verb) + ref;
-                    if (res.contains("message")) lastFeedback += ". " + res["message"].get<std::string>();
+                    // A partial or unconfirmed step must not be prefixed with "Clicked" or "Typed".
+                    lastFeedback = res.value("message", "");
+                    if (!res.value("partial", false) && !res.value("uncertain", false)) {
+                        lastFeedback = std::string(verb) + ref + (lastFeedback.empty() ? "" : ". " + lastFeedback);
+                    }
                     if (res.contains("blocked_url")) lastFeedback += " Blocked address: " + res["blocked_url"].get<std::string>();
                     approvalNeeded = res.value("approval_needed", false);
                     actionSucceeded = true;
@@ -11648,8 +11651,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 const json res = browserPane_->scroll(dir, pages, pill);
                 recordSnapshot(res);
                 approvalNeeded = res.value("approval_needed", false);
-                lastFeedback = "Scrolled " + dir;
-                if (res.contains("message")) lastFeedback += ". " + res["message"].get<std::string>();
+                lastFeedback = res.contains("message") ? res["message"].get<std::string>() : "Scrolled " + dir;
                 if (!lastUrl.empty() && lastUrl == lastScrollUrl) {
                     ++consecutiveScrollsOnPage;
                 } else {

@@ -160,6 +160,8 @@ def after_step(res: Dict[str, Any]) -> Optional[StepDone]:
             )
             + "\n"
         )
+    if res.get("uncertain"):
+        return StepUnanswered(after)
     return StepDone(after, did=did, missing=bool(did)) if after or did else None
 
 
@@ -266,8 +268,13 @@ class PaneDriver:
         return snap
 
     def back(self) -> Dict[str, Any]:
-        self._call("navigate", {"tabId": None, "to": "back", **self._scope()})
-        return self.read_after()
+        try:
+            reply = self._call(
+                "navigate", {"tabId": None, "to": "back", **self._scope()}
+            )
+        except PaneNoReply as e:
+            raise StepUnanswered(str(e)) from e
+        return self.read_after(self._step_note(reply))
 
     def find(self, query: str, context: int = 160) -> Dict[str, Any]:
         res = self._call(
@@ -566,20 +573,29 @@ class PaneDriver:
             )
         except PaneNoReply as e:
             raise StepUnanswered(str(e)) from e
+        note = self._step_note(res)
+        if not read:
+            if note:
+                raise note
+            return None
+        return self.read_after(note)
+
+    @staticmethod
+    def _step_note(res: Dict[str, Any]) -> Optional[StepDone]:
+        if not isinstance(res, dict) or not res:
+            raise StepUnanswered("The browser pane returned no usable reply.")
         note = after_step(res)
         # The page now waits on a box: nothing can be read until it is answered.
         if res.get("dialog"):
             box = PageDialogOpen(res["dialog"], done=True)
             if not note:
                 raise box
+            if isinstance(note, StepUnanswered):
+                raise StepUnanswered(f"{note.after} {box}".strip())
             raise StepDone(
                 f"{note.after} {box}".strip(), did=note.did, missing=note.missing
             )
-        if not read:
-            if note:
-                raise note
-            return None
-        return self.read_after(note)
+        return note
 
     def read_after(self, note: Optional[StepDone] = None) -> Dict[str, Any]:
         """The page after a step it already got; StepDone when it can't be read."""
@@ -588,13 +604,18 @@ class PaneDriver:
         except Exception as e:  # noqa: BLE001 — a failure here would repeat the step
             seen = f"{note.after} " if note else ""
             why = describe_dialog(e.dialog) if isinstance(e, PageDialogOpen) else e
+            detail = f"{seen}The page could not be read afterwards: {why}"
+            if isinstance(note, StepUnanswered):
+                raise StepUnanswered(detail) from e
             raise StepDone(
-                f"{seen}The page could not be read afterwards: {why}",
+                detail,
                 did=note.did if note else "",
                 missing=bool(note and note.missing),
             ) from e
         if note:
             snap["step_note"] = str(note)
+            if note.missing or isinstance(note, StepUnanswered):
+                snap["step_incomplete"] = True
         return snap
 
     def _require_op(self, op: str) -> None:

@@ -96,6 +96,13 @@ NO_SPECULATIVE_LOADS = {
 
 #: In Playwright's error for a click once the mouse press was on its way to the page.
 CLICK_SENT = "performing click action"
+#: Playwright's actionability checks, before dispatch. "waiting for" alone
+#: also covers waiting for navigation after a click.
+CLICK_WAITING = (
+    "waiting for locator(",
+    "waiting for element to be visible",
+    "intercepts pointer events",
+)
 
 _SHUTDOWN = object()
 
@@ -480,10 +487,15 @@ class PlaywrightDriver:
             except InteractionFailed:
                 raise
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
-                if CLICK_SENT in str(e):
-                    raise
-                step.not_sent()
                 detail = _first_line(e)
+                log = str(e)
+                # A lost connection may have no action log. A dialog covering
+                # the button now could itself have been caused by the click.
+                if step.did and (
+                    CLICK_SENT in log or not any(msg in log for msg in CLICK_WAITING)
+                ):
+                    raise StepUnanswered(detail) from e
+                step.not_sent()
                 blocker = self._covering_element(ref)
                 if blocker:
                     detail = (
@@ -526,7 +538,7 @@ class PlaywrightDriver:
                     step.sending(f"Chose the option in {ref}.")
                     target.select_option(label=text)
                 else:
-                    step.sending(f"Typed into {ref}.")
+                    step.sending(f"Typed into {ref}.", whole=not press_enter)
                     target.fill(text, timeout=self._nav_timeout_ms)
                     typed = True
                     if press_enter:
@@ -549,11 +561,14 @@ class PlaywrightDriver:
                         step.sending(f"Typed into {ref} and pressed Enter.")
                         self._page.keyboard.press("Enter")
             except Exception as e:  # noqa: BLE001 — re-raised with the ref
-                if typed or self._page.is_closed():
+                if not step.did or (typed and not step.whole):
                     raise
-                step.not_sent()
-                action = "select an option in" if tag == "select" else "type into"
-                raise InteractionFailed(ref, action, str(e).split("\n")[0]) from e
+                # The input or change handler can run before Playwright times
+                # out. An open tab does not mean the page received nothing.
+                detail = _first_line(e)
+                if not typed and tag != "select" and press_enter:
+                    detail = f"Enter was not pressed. {detail}"
+                raise StepUnanswered(detail) from e
             self._settle_after_action(prev_url, pages_before)
             self._assert_landed_somewhere_allowed(self._page.url)
             return self._snapshot()
@@ -571,6 +586,8 @@ class PlaywrightDriver:
 
         def _back(step: _Step) -> Dict[str, Any]:
             pages = self._open_pages()
+            # Check for an expired queue entry before closing or navigating.
+            step.sending("Went back.")
             if len(pages) > 1 and self._page is pages[-1]:
                 closing = self._page
                 self._page = pages[-2]
@@ -579,8 +596,10 @@ class PlaywrightDriver:
                 except Exception as e:  # noqa: BLE001 — already gone
                     logger.debug("Closing popup: %s", e)
             else:
-                self._page.go_back(wait_until="domcontentloaded")
-            step.sending("Went back.")
+                try:
+                    self._page.go_back(wait_until="domcontentloaded")
+                except Exception as e:  # the URL can change before the load times out
+                    raise StepUnanswered(_first_line(e)) from e
             self._settle()
             return self._snapshot()
 

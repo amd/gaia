@@ -178,7 +178,7 @@ class PaneUnreachable(BrowserError):
     def __init__(self, detail: str) -> None:
         super().__init__(
             f"The browser pane in GAIA desktop is not responding: {detail}\n"
-            "  Restart GAIA desktop, then try again. Its log is "
+            "  Restart GAIA desktop to reconnect. Its log is "
             "~/.gaia/electron-main.log."
         )
 
@@ -305,7 +305,9 @@ class StepUnanswered(StepDone):
     """The step was sent and nobody said what came of it."""
 
     def __init__(self, detail: str) -> None:
-        super().__init__(detail, did="No answer came back, so it may have been done.")
+        super().__init__(
+            detail, did="The step was sent but not confirmed, so it may have been done."
+        )
 
     @property
     def advice(self) -> str:

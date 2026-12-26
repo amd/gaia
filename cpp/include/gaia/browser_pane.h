@@ -181,6 +181,7 @@ private:
                       int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
     /// Send one step to the page. Throws only when the page was sent nothing.
+    json postStep(const std::string& op, const json& body) const;
     json postAct(const json& action, const json& target, const std::vector<std::string>& origins) const;
     /// The page after a step it already got. Never throws: a failure would make the model repeat the step.
     json readAfterStep(const json& reply, const std::string& did);
