@@ -257,7 +257,8 @@ def gpu_driver_from_system_info(
         return GpuDriver(name, override, DRIVER_OVERRIDE_ENV, os_name)
     version = str(entry.get("driver_version") or "").strip() or None
     source = "lemonade" if version else None
-    if version is None and local and os_name == "windows":
+    # A loopback endpoint can forward a Windows server from another OS.
+    if version is None and local and os_name == "windows" and sys.platform == "win32":
         for adapter_name, adapter_version in windows_display_adapters():
             if adapter_name == name and adapter_version.strip():
                 version, source = adapter_version.strip(), "windows-registry"

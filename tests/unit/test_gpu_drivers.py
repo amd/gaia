@@ -94,6 +94,21 @@ class TestDetection:
         gpu = gpu_driver_from_system_info(_info(), local=True)
         assert (gpu.driver_version, gpu.driver_source) == (BAD, "windows-registry")
 
+    @pytest.mark.parametrize("platform", ["linux", "darwin"])
+    def test_local_windows_report_on_another_os_reads_no_registry(
+        self, monkeypatch, platform
+    ):
+        # A local endpoint can still report the OS on the other side of a VM.
+        _adapters(monkeypatch, platform=platform)
+        monkeypatch.setattr(
+            gpu_drivers,
+            "windows_display_adapters",
+            lambda: pytest.fail("read the registry on a non-Windows host"),
+        )
+        gpu = gpu_driver_from_system_info(_info(), local=True)
+        assert gpu.os == "windows"
+        assert gpu.driver_version is None and gpu.driver_source is None
+
     def test_a_remote_server_is_never_guessed(self, monkeypatch):
         _adapters(monkeypatch, (STRIX, BAD))
         gpu = gpu_driver_from_system_info(_info(), local=False)

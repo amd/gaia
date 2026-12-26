@@ -213,6 +213,7 @@ OS_MODULE_PREFIXES = PLATFORM_MODULE_PREFIXES + (
     "gaia.llm.lemonade_client",
     "gaia.llm.lemonade_embedded",
     "gaia.llm.lemonade_tls",
+    "gaia.llm.gpu_drivers",
     "gaia.llm.gpu_memory",
     "gaia.llm.cloud_keys",
     "gaia.hub.native_launcher",
