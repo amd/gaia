@@ -115,9 +115,7 @@ _STRONG_WORDS = frozenset(
 # A switch's value says on or off; it is never the secret.
 _BOOLEANS = frozenset({"true", "false", "yes", "no", "on", "off", "0", "1"})
 # user:pass@ or TOKEN@ in a URL; the value of an Authorization or Bearer header.
-_URL_USERINFO = re.compile(
-    r"""[a-zA-Z][\w+.-]*://([^/\s@]+(?:@[^/\s@?#,"'<>]*)*)@"""
-)
+_URL_USERINFO = re.compile(r"""[a-zA-Z][\w+.-]*://([^/\s@]+(?:@[^/\s@?#,"'<>]*)*)@""")
 _AUTH_HEADER = re.compile(
     r"(?:authorization\s*[:=]\s*(?:bearer|basic|token)?\s*|\bbearer\s+)([^\s\"',;]+)",
     re.IGNORECASE,
