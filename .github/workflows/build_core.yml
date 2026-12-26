@@ -23,6 +23,8 @@
 # darwin-x64 and linux-arm64 are best-effort: a caller that finds no artifact
 # for one builds nothing for it.
 
+# GitHub removes the PR merge ref on merge. Check out the run SHA so
+# late jobs test the same commit that produced the frozen core.
 name: Build GAIA core
 
 on:
@@ -44,7 +46,7 @@ on:
         type: string
         default: ''
       ref:
-        description: 'Commit to build; empty checks out the tag, or the caller''s ref'
+        description: 'Commit to build. If empty, use the release tag or, when no tag is set, the commit that triggered the run.'
         required: false
         type: string
         default: ''
@@ -164,7 +166,7 @@ jobs:
       - uses: actions/checkout@v7
         if: steps.want.outputs.build == 'true'
         with:
-          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+          ref: ${{ inputs.ref || inputs.tag || github.sha }}
 
       - name: Set up Python
         if: steps.want.outputs.build == 'true' && !matrix.container
@@ -339,7 +341,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+          ref: ${{ inputs.ref || inputs.tag || github.sha }}
           sparse-checkout: |
             util/gaiapy_rc_assets.py
             hub/agents/gaia/python/gaiapy/__init__.py
@@ -437,7 +439,7 @@ jobs:
       - uses: actions/checkout@v7
         if: steps.want.outputs.run == 'true'
         with:
-          ref: ${{ inputs.ref || inputs.tag || github.ref }}
+          ref: ${{ inputs.ref || inputs.tag || github.sha }}
           sparse-checkout: |
             installer/core/real_engine_check.sh
             installer/core/fedora-engine-packages.txt
