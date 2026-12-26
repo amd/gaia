@@ -895,6 +895,8 @@ private:
         bool reads = false;
     };
     std::set<std::string> servedPorts_;              // where a command of this chat served its folder to this PC only
+    std::map<std::string, bool> addOnPorts_;         // GAIA's add-on ports this chat named -> in use before it did
+    bool addOnHolds(const std::string& port) const;
     std::optional<OutsideFile> outsideFile_;         // the running call's file outside the folders
     std::set<std::string> changeable_;               // files "changes to files in" was answered on
     std::map<std::string, std::string> madeFiles_;   // files GAIA created in this chat -> hash as it left them

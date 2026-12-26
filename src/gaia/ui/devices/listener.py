@@ -29,6 +29,7 @@ from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from gaia.logger import get_logger
+from gaia.ports import note_app_port
 
 from ..security import (
     DEVICE_AUTH_SCOPE_KEY,
@@ -522,6 +523,7 @@ class DeviceListener:
                 f"GAIA can't listen for paired devices on port {self._port}: {e}.",
             ) from e
         port = int(sock.getsockname()[1])
+        note_app_port(port)
         config = uvicorn.Config(
             ListenerScopeMiddleware(
                 DeviceGate(

@@ -976,6 +976,9 @@ constexpr SectionEntry kSections[] = {
          "  to download a model never hides behind the line. If a local model spends a\n"
          "  whole reply thinking without answering, the line reads \"Trying again without\n"
          "  extended reasoning\" while GAIA asks it once more with thinking off.\n"
+         "- **Reading the prompt on the NPU** appears while a new chat on the NPU\n"
+         "  waits for the model's first words. Reading the instructions for a new chat\n"
+         "  can take longer than answering a follow-up.\n"
          "- **On a longer job** GAIA first lists the stages it will go through, two to\n"
          "  five short lines in its own words (\"Get the price\", \"Check market signals\",\n"
          "  \"Weigh the evidence\"), and ticks each one off as it finishes. The list stays\n"
@@ -986,15 +989,15 @@ constexpr SectionEntry kSections[] = {
          "- **Open a step** for what went in and what came out: the command or the file\n"
          "  name in one block and its output in another, with a note when GAIA ran it\n"
          "  without asking because Full access was on. A step that failed says\n"
-         "  \"failed\" at the end of its row and why when you open it. **Details** under\n"
-         "  the output shows the tool's name, its raw arguments and, for a command, the\n"
-         "  folder it ran in and its exit code.\n"
-         "- **Once the answer is in**, the whole turn folds into one muted line above it",
+         "  \"failed\" at the end of its row and why when you open it. **Details** under",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 The timeline, step by step",
-     "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
+     "  the output shows the tool's name, its raw arguments and, for a command, the\n"
+         "  folder it ran in and its exit code.\n"
+         "- **Once the answer is in**, the whole turn folds into one muted line above it\n"
+         "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
          "  card, with the notes and steps. The line says what GAIA did for you: picking up\n"
          "  a skill, looking up a tool, or a web page another one replaced shows only in\n"
          "  the card. A turn with stages opens to its stages, all\n"
@@ -2780,15 +2783,17 @@ constexpr SectionEntry kSections[] = {
          "- **Showing a page on this PC.** A web server for the chat's folder that only\n"
          "  this PC can reach (`--bind 127.0.0.1`) is checked like other routine work, and\n"
          "  so is a plain request to it or to a public address. A server without that\n"
-         "  setting, one in a folder that holds Python files, and a request to any other\n"
-         "  local or private address always ask.\n"
-         "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
-         "  ran without a question.",
+         "  setting, one in a folder that holds Python files, one whose port another\n"
+         "  program already uses, and a request to any other local or private address\n"
+         "  always ask. A name that leads to a private address counts as one.",
      "",
      ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Auto mode \342\200\272 How Auto decides, and what it always asks about",
-     "Auto uses the model for each action it checks, so a turn with many commands\n"
+     "- **What it ran.** The activity shows one **Auto** chip listing the actions that\n"
+         "  ran without a question.\n"
+         "\n"
+         "Auto uses the model for each action it checks, so a turn with many commands\n"
          "takes a little longer than in Full access.",
      "",
      ""},

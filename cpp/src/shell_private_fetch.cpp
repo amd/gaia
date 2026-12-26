@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <set>
 #include <string>
@@ -473,7 +474,27 @@ std::string privateHostAmong(const std::string& program, const std::vector<std::
     }
     return "";
 }
+
+std::string reachesNote(const std::string& where) {
+    return "This command reaches " + where +
+           ", a local or private address GAIA's web tools don't fetch. Allow it only if you meant it "
+           "to reach a service on this PC or your network.";
+}
 }  // namespace
+
+std::string shellLookupNote(const std::string& url) {
+    std::vector<std::string> hosts;
+    wordHosts(url, false, hosts);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    for (const std::string& written : hosts) {
+        const std::string host = normalizedHost(written);
+        const auto check = WebTools::checkHost(host, [&] { return std::chrono::steady_clock::now() >= deadline; },
+                                               WebTools::loopbackAllowed(host), setting(Setting::WebFetchAllowPrivate) == "1");
+        if (!check.blocked.empty()) return reachesNote(host + " (" + check.blocked + ")");
+        if (!check.resolved) return "GAIA couldn't look up " + host + ", so it can't tell whether this command reaches your network.";
+    }
+    return "";
+}
 
 std::string shellPrivateFetchNote(const std::string& command, const std::function<bool(const std::string& port)>& allowed) {
     // The web tools refuse these targets, so the shell asks the user before reaching them.
@@ -500,9 +521,7 @@ std::string shellPrivateFetchNote(const std::string& command, const std::functio
                 const std::string port = loopbackPort(words);
                 if (!port.empty() && allowed(port)) break;
             }
-            return "This command reaches " + host +
-                   ", a local or private address GAIA's web tools don't fetch. Allow it only if you meant it "
-                   "to reach a service on this PC or your network.";
+            return reachesNote(host);
         }
     }
     return "";

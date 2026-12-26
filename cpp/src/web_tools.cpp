@@ -40,6 +40,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <fcntl.h>
@@ -273,6 +274,7 @@ std::optional<std::optional<uint32_t>> numericV4(std::string host) {
 
 std::mutex lookupObserverMu;
 std::function<void(const std::string&)> lookupObserver;
+std::function<std::string(const std::string&)> lookupAnswer;
 
 std::atomic<long long> timeLimitOverrideMs{0};
 
@@ -321,6 +323,11 @@ void WebTools::setTimeLimitForTests(std::chrono::milliseconds limit) { timeLimit
 void WebTools::setLookupObserverForTests(std::function<void(const std::string& host)> observer) {
     std::lock_guard<std::mutex> lock(lookupObserverMu);
     lookupObserver = std::move(observer);
+}
+
+void WebTools::setLookupAnswerForTests(std::function<std::string(const std::string& host)> answer) {
+    std::lock_guard<std::mutex> lock(lookupObserverMu);
+    lookupAnswer = std::move(answer);
 }
 
 namespace {
@@ -411,19 +418,69 @@ bool loopbackAllowedFor(const std::string& host) {
 
 }  // namespace
 
-WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp,
-                                         bool allowLoopback, bool allowPrivate) {
-    const Admit admit{allowLoopback, allowPrivate};
-    HostCheck check;
-    if (const auto literal = literalHostCheck(host, admit)) return *literal;
+namespace {
+// Winsock calls fail until it is started, and a failed lookup is a refusal.
+void startSockets() {
 #ifdef _WIN32
-    // Name lookup fails until Winsock is started, and a failed lookup is a refusal.
     static const int winsock = [] {
         WSADATA data;
         return WSAStartup(MAKEWORD(2, 2), &data);
     }();
     (void)winsock;
 #endif
+}
+
+// Whether a connection to `address` opens. A closed loopback port can take Windows seconds to refuse.
+bool connects(const sockaddr* address, int size) {
+#ifdef _WIN32
+    const SOCKET s = socket(address->sa_family, SOCK_STREAM, 0);
+    if (s == INVALID_SOCKET) return false;
+    u_long on = 1;
+    ioctlsocket(s, FIONBIO, &on);
+#else
+    const int s = socket(address->sa_family, SOCK_STREAM, 0);
+    if (s < 0) return false;
+    fcntl(s, F_SETFL, O_NONBLOCK);
+#endif
+    bool open = connect(s, address, size) == 0;
+#ifdef _WIN32
+    fd_set ready;
+    FD_ZERO(&ready);
+    FD_SET(s, &ready);
+    timeval wait{0, 250000};
+    open = open || select(0, nullptr, &ready, nullptr, &wait) == 1;  // a failure is reported as an exception, not here
+    closesocket(s);
+#else
+    pollfd ready{s, POLLOUT, 0};
+    int error = 0;
+    socklen_t length = sizeof error;
+    open = open || (poll(&ready, 1, 250) == 1 && getsockopt(s, SOL_SOCKET, SO_ERROR, &error, &length) == 0 && error == 0);
+    close(s);
+#endif
+    return open;
+}
+}  // namespace
+
+bool WebTools::localPortAnswers(const std::string& port) {
+    startSockets();
+    const auto number = htons(static_cast<uint16_t>(std::stoi(port)));
+    sockaddr_in v4{};
+    v4.sin_family = AF_INET;
+    v4.sin_port = number;
+    v4.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sockaddr_in6 v6{};
+    v6.sin6_family = AF_INET6;
+    v6.sin6_port = number;
+    v6.sin6_addr = in6addr_loopback;
+    return connects(reinterpret_cast<const sockaddr*>(&v4), sizeof v4) || connects(reinterpret_cast<const sockaddr*>(&v6), sizeof v6);
+}
+
+WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::function<bool()>& giveUp,
+                                         bool allowLoopback, bool allowPrivate) {
+    const Admit admit{allowLoopback, allowPrivate};
+    HostCheck check;
+    if (const auto literal = literalHostCheck(host, admit)) return *literal;
+    startSockets();
     // getaddrinfo can't be cancelled, so it runs on its own thread and the caller waits only
     // until giveUp says so. That thread owns everything it touches, so it may be left to
     // finish on its own; the resolver's own timeout bounds how long it lives.
@@ -443,6 +500,10 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
     {
         std::lock_guard<std::mutex> lock(lookupObserverMu);
         lookup->observer = lookupObserver;
+        if (lookupAnswer) {
+            if (lookupObserver) lookupObserver(host);
+            return literalHostCheck(lookupAnswer(host), admit).value_or(HostCheck{});
+        }
     }
     std::thread([lookup] {
         HostCheck found;

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <mutex>
 #include <set>
 #include <utility>
 
@@ -2149,7 +2150,17 @@ private:
         }
         for (const std::string& url : request->urls) {
             const size_t host = url.rfind("http://", 0) == 0 ? 7 : url.rfind("https://", 0) == 0 ? 8 : 0;
-            if (host == 0 || url.substr(host, url.find_first_of("/?#", host) - host).find_first_of("@{}") != std::string::npos) return false;
+            // curl writes out `{a,b}` and `[1-3]` into several addresses. `[::1]` alone is an address.
+            const size_t rest = host > 0 && url.compare(host, 5, "[::1]") == 0 ? host + 5 : host;
+            if (host == 0 || url.find_first_of("{}[]", rest) != std::string::npos) return false;
+            // Only check a host written out literally. Escapes in the path or query are fine.
+            const auto authority = url.substr(host, url.find_first_of("/?#", host) - host);
+            const size_t end = rest > host ? rest - host : authority.find(':');
+            const auto name = authority.substr(0, end);
+            constexpr auto hostChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
+            if (name.empty() || (name != "[::1]" && name.find_first_not_of(hostChars) != std::string::npos)) return false;
+            if (end < authority.size() && (authority[end] != ':' || end + 1 == authority.size() ||
+                authority.find_first_not_of("0123456789", end + 1) != std::string::npos)) return false;
         }
         out_.requested.insert(out_.requested.end(), request->urls.begin(), request->urls.end());
         return true;
@@ -2950,6 +2961,39 @@ private:
         simple(assigns, words, redirs, targets, st, pipedIn);
     }
 
+    // Note a brace list in the word ({a,b}, {1..3}), and whether what it gives may be an option, a path
+    // outside the folder or a wildcard. Anything not settled at a glance counts.
+    static void noteBraces(const Word& w, ShellPart& part) {
+        std::string text, marks;  // `marks` keeps the braces and commas bash reads as such
+        bool literal = true;
+        for (const Part& p : w.parts) {
+            literal = literal && p.kind == Part::Lit;
+            const bool plain = p.kind == Part::Lit && !p.quoted;
+            for (const char c : p.kind == Part::Lit ? p.text : std::string("$")) {
+                text += c;
+                marks += plain && (c == '{' || c == ',' || c == '}') ? c : ' ';
+            }
+        }
+        const size_t open = marks.find('{'), close = marks.rfind('}');
+        if (open == std::string::npos || close == std::string::npos || close < open) return;
+        if (marks.find(',', open) >= close && text.find("..", open) >= close) return;
+        part.braces = true;
+        // An empty choice ({,a}) lets what follows a list start the word.
+        const bool emptyChoice = marks.find("{,") != std::string::npos || marks.find(",,") != std::string::npos ||
+                                 marks.find(",}") != std::string::npos;
+        const auto leaves = [](char c) { return c == '-' || c == '/'; };
+        bool hides = !literal || leaves(text[0]) || text.find_first_of("~*?[:\\") != std::string::npos ||
+                     text.find("..") != std::string::npos;
+        bool dotStarts = false, dotEnds = false;  // two choices may join into `..`
+        for (size_t i = 0; i < text.size(); ++i) {
+            const char before = i > 0 ? marks[i - 1] : ' ';
+            hides = hides || (open == 0 && leaves(text[i]) && (before == '{' || before == ',' || (before == '}' && emptyChoice)));
+            dotStarts = dotStarts || (text[i] == '.' && before != ' ');
+            dotEnds = dotEnds || (text[i] == '.' && i + 1 < text.size() && marks[i + 1] != ' ');
+        }
+        part.bracesHide = part.bracesHide || hides || (dotStarts && dotEnds);
+    }
+
     // Add this command to what the line runs.
     void record(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
                 const std::vector<const Token*>& redirs, const std::vector<Word>& targets, bool pipedIn) {
@@ -2973,6 +3017,7 @@ private:
             part.words.push_back(text(w));
             part.text += (part.text.empty() ? "" : " ") + written(w);
             part.expands = part.expands || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.kind != Part::Lit; });
+            noteBraces(w, part);
             part.quotes = part.quotes || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.quoted; });
         }
         for (size_t r = 0; r < redirs.size(); ++r) {
@@ -3352,6 +3397,24 @@ std::string loopbackServerPort(const std::vector<std::string>& words) {
     return !bound ? "" : port.empty() ? "8000" : port;
 }
 
+namespace {
+std::mutex ownPortsMu;
+std::set<std::string>& ownPorts() {
+    static std::set<std::string> ports;
+    return ports;
+}
+}  // namespace
+
+void noteOwnPort(int port) {
+    std::lock_guard<std::mutex> lock(ownPortsMu);
+    ownPorts().insert(std::to_string(port));
+}
+
+void forgetOwnPortsForTests() {
+    std::lock_guard<std::mutex> lock(ownPortsMu);
+    ownPorts().clear();
+}
+
 std::string loopbackPort(const std::vector<std::string>& words) {
     const auto request = plainRequest(words);
     if (!request) return "";
@@ -3382,7 +3445,8 @@ std::string loopbackPort(const std::vector<std::string>& words) {
     for (const char* name : {"LEMONADE_BASE_URL", "GAIA_BASE_URL", "GAIA_MODEL_BROKER_URL", "GAIA_HOST_CUSTODY_URL"}) {
         gaias = gaias || (getEnvVar(name) + "/").find(":" + port + "/") != std::string::npos;
     }
-    return gaias ? "" : port;
+    std::lock_guard<std::mutex> lock(ownPortsMu);
+    return gaias || ownPorts().count(port) ? "" : port;
 }
 
 bool reroutesRequests(const std::string& variable) {

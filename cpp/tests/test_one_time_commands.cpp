@@ -372,12 +372,30 @@ TEST(RunnerGrantTest, TextOnItsInputIsCoveredOnlyAsWritten) {
         {"cat << 'EOF' | uv run python -\nprint(1)\nEOF", "cat << 'EOF' | uv run python -\nprint(2)\nEOF"},
         {"python one.py | uv run python -", "python two.py | uv run python -"},
         {"cat ~/one.py | uv run python -", "cat ~/two.py | uv run python -"},
+        // A command that saves what it reads, alone and before one that runs it.
+        {"uniq - job.py << 'EOF'\nprint(1)\nEOF", "uniq - job.py << 'EOF'\nprint(2)\nEOF"},
+        {"uniq - job.py << EOF && uv run job.py\nprint(1)\nEOF", "uniq - job.py << EOF && uv run job.py\nprint(2)\nEOF"},
+        {"echo 'print(1)' | uniq - job.py", "echo 'print(2)' | uniq - job.py"},
+        {"cp /dev/stdin job.py << 'EOF'\nprint(1)\nEOF", "cp /dev/stdin job.py << 'EOF'\nprint(2)\nEOF"},
+        {"echo 'print(1)' | cp /dev/stdin job.py && uv run job.py", "echo 'print(2)' | cp /dev/stdin job.py && uv run job.py"},
+        {"git apply << 'EOF'\none\nEOF", "git apply << 'EOF'\ntwo\nEOF"},
+        {"git apply << 'EOF' && pytest\none\nEOF", "git apply << 'EOF' && pytest\ntwo\nEOF"},
+        {"python -m json.tool - a.json << 'EOF'\n[1]\nEOF", "python -m json.tool - a.json << 'EOF'\n[2]\nEOF"},
+        // git writing a file of the text its format gives.
+        {"git log -1 --format='one' --output=job.py", "git log -1 --format='two' --output=job.py"},
+        {"git log --format='one' --output=job.py && uv run job.py", "git log --format='two' --output=job.py && uv run job.py"},
+        {"git log --format=%B --output job.py", "git log --format=%s --output job.py"},
+        {"git log --format=%B --outpu=job.py", "git log --format=%s --outpu=job.py"},
+        {"git log -1 --output=one.py", "git log -1 --output=two.py"},
+        {"git diff --output=a.patch", "git diff --output=b.patch"},
+        {"git diff --outp a.patch", "git diff --outp b.patch"},
     };
     for (const auto& [first, other] : cases) {
         EXPECT_EQ(shellGrantScope(first), "exact:" + first);
         // Naming the runner and the language allows neither line.
         Shell shell(ToolConfirmResult::ALWAYS_ALLOW);
-        for (const char* key : {"cmd:uv run", "cmd:make all", "cmd:docker run", "chat:python", "chat:python -m uv run"}) {
+        for (const char* key : {"cmd:uv run", "cmd:make all", "cmd:docker run", "chat:python", "chat:python -m uv run", "cmd:uniq",
+                                "cmd:cp", "cmd:git apply", "cmd:git log", "cmd:git diff", "cmd:pytest", "chat:python -m json.tool"}) {
             shell.grants->addAlwaysAllowed("bash_execute:" + std::string(key));
         }
         shell.run(first);
@@ -387,13 +405,26 @@ TEST(RunnerGrantTest, TextOnItsInputIsCoveredOnlyAsWritten) {
         EXPECT_EQ(shell.asked, 2) << "ran on another text's grant: " << other;
     }
 
-    // Plain words piped in, and text a runner doesn't read, change nothing.
+    // Plain words piped in, text only read or taken as a message, and text nothing reads change nothing.
     EXPECT_EQ(shellGrantScope("echo print | uv run python -"), "cmd:uv run");
     EXPECT_EQ(shellGrantScope("echo y | npm init"), "cmd:npm init");
     EXPECT_EQ(shellGrantScope("npm test 2>&1 | grep 'not ok'"), "cmd:npm test");
     EXPECT_EQ(shellGrantScope("(npm test) | tail -5"), "cmd:npm test");
     EXPECT_EQ(shellGrantScope("echo 'building' && make test"), "cmd:make test");
     EXPECT_EQ(shellGrantScope("make test | python parse.py"), "chat:make test, python");
+    EXPECT_EQ(shellGrantScope("npm test | grep 'ok$'"), "cmd:npm test, grep");
+    EXPECT_EQ(shellGrantScope("npm test | rg 'not ok'"), "cmd:npm test, rg");
+    EXPECT_EQ(shellGrantScope("npm test | grep 'ok' | sort | uniq -c"), "cmd:npm test, sort, uniq");
+    EXPECT_EQ(shellGrantScope("echo a | uniq - b.txt"), "cmd:uniq");
+    EXPECT_EQ(shellGrantScope("cat a.json | python -m json.tool"), "chat:python -m json.tool");
+    EXPECT_EQ(shellGrantScope("git commit -F - << 'EOF'\nfirst try\nEOF"), "cmd:git commit");
+    EXPECT_EQ(shellGrantScope("echo 'first try' | git commit -F -"), "cmd:git commit");
+    EXPECT_EQ(shellGrantScope("gh issue comment 1 --body-file - << 'EOF'\nlooks good\nEOF"), "cmd:gh issue comment");
+    EXPECT_EQ(shellGrantScope("git log --format='%h %s' | head -5"), "cmd:git log");
+    EXPECT_EQ(shellGrantScope("git diff --stat"), "cmd:git diff");
+    EXPECT_EQ(shellGrantScope("npm test | grep ok"), "cmd:npm test");
+    EXPECT_EQ(shellGrantScope("pytest -q"), "cmd:pytest");
+    EXPECT_EQ(shellGrantScope("cmake --build build"), "cmd:cmake");
 
     // Under cmd.exe ' and ( are ordinary letters.
     for (const char* line : {"echo 'print(1)' | uv run python -", "echo \"print(1)\" | uv run python -", "echo print(1) | uv run python -",
@@ -401,6 +432,54 @@ TEST(RunnerGrantTest, TextOnItsInputIsCoveredOnlyAsWritten) {
         EXPECT_EQ(shellGrantScope(line, /*posixShell=*/false), std::string("exact:") + line);
     }
     EXPECT_EQ(shellGrantScope("echo print | uv run python -", /*posixShell=*/false), "cmd:uv run");
+}
+
+TEST(CodeGrantTest, ABraceListIsCoveredOnlyAsWrittenButForPlainFileCommands) {
+    for (const char* line : {
+             "sort {-o,a.txt} b.txt", "sort {a.txt,-o} b.txt", "sort -{o,r} a.txt", "sort {'-o',a.txt} b.txt", "sort {\"-o\",a.txt} b.txt",
+             "sort {\\-o,a.txt} b.txt", "sort '-'{o,r} a.txt", "sort \"\"{-o,a.txt} b.txt", "sort {{-o,a.txt},b.txt}", "sort {a.txt,{b.txt,-o}}",
+             "sort {,a.txt}-o", "sort {,{,a.txt}}-o", "sort {-1..3}", "sort {1..-3}", "git log --{output=a,stat}", "git log {--output=a,--stat}",
+             "git log {--ext-diff,-1}", "git grep {-Oless,one}", "rg {--pre,x} y", "npm test | grep {-f,a.txt}", "npm test | sort {-o,a.txt}",
+             "gcc {-wrapper,x} a.c", "python x.py {-a,b}", "mkdir a && git log -{1,p}",
+             // Any other program, whatever the list holds.
+             "git {status,log}", "git submodule {status,foreach} x", "git bisect {start,run} x", "git config {user.name,alias.x} y",
+             "git config user.{name,email} y", "git {config,user.name} y", "git add src/{a,b}-c.txt", "gh issue {view,list} 1",
+             "npm run {build,test}", "python {a,b}.py", "python x.py {a,b}", "find {a,b} -name x", "xargs {ls,x}", "sort {a,b}.txt",
+             "tar cf a.tar {a,b}", "grep -r x --include=*.{h,cpp}", "rg x {a,b}", "chmod 644 {a,b}", "{mkdir,a}", "mk{dir,x} a",
+             "mkdir src/{a,b} && git add {a,b}",
+             // A file command given an option, a path elsewhere or a wildcard.
+             "cp a {../b,c}", "cp a {b,..}/c", "cp a .{.,x}/b", "cp a {.,x}./b", "mkdir {~/x,b}", "mkdir ~/{a,b}", "mkdir {/tmp/a,b}",
+             "mkdir /tmp/{a,b}", "mkdir {,a}/b", "mkdir {\"\",a}/b", "mkdir {a,}{/b,c}", "cp {/*,a} b", "cp src/{*,a} b", "cp {C:/a,b} c",
+             "mkdir ../{a,b}", "cp {-t,a} b", "cp -{r,f} a b", "touch {a,-r}", "mkdir part-{1..3}", "cat {a,/etc/hosts}",
+         }) {
+        EXPECT_EQ(shellGrantScope(line), std::string("exact:") + line);
+    }
+    for (const auto& [line, scope] : std::vector<std::pair<std::string, std::string>>{
+             {"mkdir src/{a,b}", "cmd:mkdir"},
+             {"mkdir -p {my-app,other}/src", "cmd:mkdir"},
+             {"mkdir -p src/{a,b}", "cmd:mkdir"},
+             {"mkdir -p src/{a,b/{c,d}} docs", "cmd:mkdir"},
+             {"touch {a,b}.txt", "cmd:touch"},
+             {"mv a.{txt,md} dir", "cmd:mv"},
+             {"cat {a,b}.txt", "cmd:cat"},
+             {"mkdir src/{a,b} && npm test", "cmd:mkdir, npm test"},
+             {"cp x.{h,cpp} dir", "cmd:cp"},
+             {"cp a{,-old}.txt dir", "cmd:cp"},
+             {"git show HEAD@{1} --stat", "cmd:git show"},
+             {"git commit -m '{-a,b}'", "cmd:git commit"},
+             {"git commit -m \"{-a,b}\"", "cmd:git commit"},
+             {"rg -g '*.{h,cpp}' one", "cmd:rg"},
+         }) {
+        EXPECT_EQ(shellGrantScope(line), scope) << line;
+    }
+}
+
+TEST(CodeGrantTest, ACompilersDependencyFileWithAQuotedWordIsCoveredOnlyAsWritten) {
+    for (const char* line : {"gcc -MM a.c -MT 'one' -MF a.d", "gcc -MM a.c -MQ \"one\" -MF a.d", "clang -MD -MF 'a.d' -c a.c", "g++ -MM a.cpp -MT'one' -MFa.d"}) {
+        EXPECT_EQ(shellGrantScope(line), std::string("exact:") + line);
+    }
+    EXPECT_EQ(shellGrantScope("gcc -MD -MF a.d -c a.c"), "cmd:gcc");
+    EXPECT_EQ(shellGrantScope("gcc '-DNAME=one two' -c a.c"), "cmd:gcc");
 }
 
 TEST(RunnerGrantTest, AWaitIsLeftOutOnlyWhereTheShellHasIt) {
