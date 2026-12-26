@@ -324,6 +324,10 @@ export function repeatedAllowCount(notifications: GaiaNotification[], prompt: Ga
 export function summarize(n: GaiaNotification): { key: string; text: string } {
   if (mcpCall(n)) return { key: '_mcp_args', text: mcpCallLine(n) };
   const args = n.toolArgs ?? {};
+  // Native downloads bind approval to both the source and the new local file.
+  if (n.tool === 'download_file' && typeof args.url === 'string' && typeof args.path === 'string') {
+    return { key: 'path', text: args.url + ' → ' + args.path };
+  }
   // _site: the site a browser-pane read would show the model (SITE_ARG in tool_grants.py).
   const key = ['command', 'file_path', 'path', 'url', '_site', 'query', 'name']
     .find((k) => typeof args[k] === 'string' && (args[k] as string).trim());

@@ -248,6 +248,48 @@ describe('a file the model server could not embed', () => {
     });
 });
 
+describe('a missing document search model', () => {
+    const missing: Document = { ...BROKEN, filename: 'report.pdf', error_kind: 'embedder_missing', last_error: 'raw backend error' };
+
+    it('points to the download on the failed row and notice, and leaves the file unattached', async () => {
+        mockedApi.uploadDocumentByPath.mockResolvedValue(missing);
+        mockedApi.listDocuments
+            .mockResolvedValueOnce({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 })
+            .mockResolvedValue({ documents: [missing], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+        addByPath('/tmp/report.pdf');
+
+        const notice = await screen.findByRole('alert');
+        expect(notice).toHaveTextContent('report.pdf');
+        expect(notice).toHaveTextContent('Settings › Models › Model provider');
+        await screen.findByText('report.pdf');
+        const row = document.querySelector('.doc-failure')!;
+        expect(row).toHaveTextContent("The document search model isn't downloaded.");
+        expect(row).toHaveTextContent('Settings › Models › Model provider');
+        expect(row).not.toHaveTextContent(/raw backend error|stopped|busy|Waiting/);
+        expect(document.querySelector('.doc-stats')).toHaveTextContent('1 to retry');
+        expect(screen.getByRole('button', { name: /Retry.*report.pdf/ })).toBeEnabled();
+        expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+    });
+
+    it('keeps the download advice on an early retry and clears it after installation', async () => {
+        const listing = { documents: [missing], total: 1, total_size_bytes: 1024, total_chunks: 0 };
+        mockedApi.listDocuments.mockResolvedValue(listing);
+        mockedApi.reindexDocument.mockRejectedValueOnce(Object.assign(new Error('raw backend error'), { reason: 'embedder_missing' }));
+        render(<DocumentLibrary />);
+        fireEvent.click(await screen.findByRole('button', { name: /Retry.*report.pdf/ }));
+
+        expect(await screen.findByRole('alert')).toHaveTextContent('Settings › Models › Model provider');
+        expect(screen.queryByText(/raw backend error/)).toBeNull();
+        const ready = { ...missing, indexing_status: 'complete', chunk_count: 1, error_kind: null, last_error: null } as const;
+        mockedApi.reindexDocument.mockResolvedValueOnce(ready);
+        mockedApi.listDocuments.mockResolvedValue({ ...listing, documents: [ready], total_chunks: 1 });
+        fireEvent.click(await screen.findByRole('button', { name: /Retry.*report.pdf/ }));
+        await waitFor(() => expect(document.querySelector('.doc-failure')).toBeNull());
+        expect(screen.queryByRole('alert')).toBeNull();
+    });
+});
+
 describe('a file the model server failed on while reading it', () => {
     // #11031: an embedder 500 after a GPU reset showed the server's raw JSON.
     const RAW = 'The embedding model user.embeddinggemma-300m-GGUF failed: Error generating embeddings: '

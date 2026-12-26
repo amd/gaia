@@ -53,7 +53,7 @@ README for the per-platform builders and payload-staging steps.
 |---|---|
 | `install.ps1` | One-shot Windows installer pulled via `irm https://amd-gaia.ai/install.ps1 \| iex` |
 | `install.sh` | One-shot Linux/macOS installer pulled via `curl -fsSL https://amd-gaia.ai/install.sh \| sh`. POSIX `sh` only — the one-liner pipes into `sh`, which is `dash` on Debian/Ubuntu, so bash-only syntax breaks there. |
-| `build-gaia-installer.ps1` | Package the two GAIA binaries into a single shareable Windows `.exe` |
+| `build-gaia-installer.ps1` | Package the terminal, native engine and frozen core in a shareable Windows `.exe` |
 | `start-agent-ui.ps1` / `.sh` | Launch the Agent UI (backend + frontend) during development |
 | `fetch_lemonade_embeddable.py` | Download the pinned embeddable Lemonade archive for the desktop app's `extraResources`, verified against `EMBEDDABLE_SHA256`, so first-run setup can unpack it instead of downloading it |
 | `ensure-lemonade-running.ps1` | Launch Lemonade Server for development and CI (Windows): by default a persistent Scheduled Task that outlives the job; `-JobScoped` for a server owned by the calling step (use this on a dev box). On Linux, build the argv with `gaia.llm.lemonade_launcher.build_start_command` — see `test_gaia_cli_linux.yml` |
@@ -92,7 +92,7 @@ Remove-Item Env:GAIA_RELEASE_TAG   # or the next run pins it too
 ### Building the GAIA terminal installer locally
 
 This is the one you send to a colleague: a single per-user `.exe` that installs
-`gaia-cli` and the GAIA agent on a machine with no Python, no Go and no clone.
+`gaia-cli`, `gaia` and `gaiacpp` on a machine with no Python, no Go and no clone.
 
 **[docs/deployment/shareable-build.mdx](../docs/deployment/shareable-build.mdx)**
 is the guide — build commands, install paths, and how to verify the binary before

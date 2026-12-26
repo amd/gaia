@@ -11,6 +11,7 @@ import pytest
 from gaia.eval import claude_credential
 from gaia.eval import flagship_tasks as ft
 from gaia.eval.bench import config as bench_config
+from gaia.eval.bench import harness
 
 from .conftest import gaia_tool, one_task_file
 
@@ -502,8 +503,43 @@ def test_research_command_sends_the_task_as_a_research_turn(tmp_path, fake_launc
     assert card["research_command"] is True
 
 
+@pytest.mark.parametrize("research_command", [False, True])
+def test_default_harness_sends_research_through_native_stdio(
+    tmp_path, monkeypatch, bench_env, research_command
+):
+    binary = tmp_path / "gaiacpp"
+    binary.touch()
+    monkeypatch.setenv(harness.GAIACPP_ENV, str(binary))
+    sent = []
+
+    def launch(cmd, *, stdout_path, stdin_path, **kwargs):
+        assert cmd[:2] == [str(binary), "--stdio"]
+        sent.append(json.loads(stdin_path.read_text(encoding="utf-8")))
+        stdout_path.write_text(json.dumps({"type": "final", "answer": GOOD_REPORT}))
+        return 0, False
+
+    monkeypatch.setattr(harness, "launch", launch)
+    card = ft.run_suite(
+        "one",
+        "m",
+        tmp_path / "out",
+        tasks_file=one_task_file(tmp_path, "rr-riscv"),
+        config=(
+            bench_config.resolve(research_command=True) if research_command else None
+        ),
+    )
+    (query,) = sent
+    if research_command:
+        assert query == {"gaia_query": f"/research {RISCV.prompt}"}
+    else:
+        assert query["gaia_query"].startswith("You are working in ")
+        assert query["gaia_query"].endswith(RISCV.prompt)
+    assert card["harness"] == "gaiacpp"
+    assert card["research_command"] is research_command
+
+
 def test_research_command_is_refused_for_another_harness():
-    with pytest.raises(bench_config.BenchConfigError, match="only the gaia harness"):
+    with pytest.raises(bench_config.BenchConfigError, match="gaiacpp harness"):
         bench_config.resolve(harness="claude-code", research_command=True)
 
 

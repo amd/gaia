@@ -4,6 +4,9 @@
 # Auto-labeling configuration for pull requests
 # See: https://github.com/actions/labeler
 
+bug:
+  - head-branch: ['^(fix|bugfix|hotfix)/.+$', '^autofix/issue-[0-9]+$']
+
 # Documentation changes (user-facing docs only)
 documentation:
   - changed-files:

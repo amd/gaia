@@ -4,15 +4,13 @@
  * The npm launcher against the REAL flagship sidecar.
  *
  * `lifecycle.test.ts` proves the launcher's process handling against Node
- * surrogates. A surrogate cannot catch drift in the Python side's startup,
+ * surrogates. A surrogate cannot catch drift in the native sidecar's startup,
  * auth or health contract: a sidecar that never becomes healthy, or that
  * enforces the launcher's token differently, still satisfies every surrogate.
  *
- * This suite spawns the source sidecar with `python -m gaiapy` through the same
- * `spawnSidecar` / `waitForHealth` / `checkVersion` / `shutdown` path the
- * published package uses for the frozen binary, then probes the real REST
- * contract. The release workflow runs it a second time against the actual
- * frozen artifact by setting `GAIA_REAL_SIDECAR_BINARY`.
+ * This suite probes gaiacpp directly and through its compatibility launcher.
+ * Set GAIA_GAIACPP_PATH to the engine. GAIA_REAL_SIDECAR_BINARY supplies the
+ * frozen wrapper, or GAIA_REAL_SIDECAR_PYTHON runs the source wrapper on POSIX.
  *
  * Run locally with `npm run test:real-sidecar` after installing the agent into
  * a Python environment and pointing `GAIA_REAL_SIDECAR_PYTHON` at it.
@@ -153,10 +151,10 @@ function collect(child: ChildProcess, timeoutMs: number): Promise<RunResult> {
 }
 
 /** Start the sidecar the way the published launcher does. */
-async function startSidecar(): Promise<Sidecar> {
+async function startSidecar(binaryPath = launcherBinary): Promise<Sidecar> {
   const port = await freePort();
   return spawnSidecar({
-    binaryPath: launcherBinary,
+    binaryPath,
     port,
     // Keep the agent's memory, sessions and logs out of the developer's home.
     env: { GAIA_HOME: path.join(tmp, "home") },
@@ -170,8 +168,10 @@ async function stop(sidecar: Sidecar): Promise<void> {
 }
 
 describe("the npm launcher against the real sidecar", () => {
-  it("starts, serves the health and version contract, and shuts down cleanly", async () => {
-    const sidecar = await startSidecar();
+  it.each(["native", "wrapper"])("starts %s, serves health and version, and shuts down", async (entry) => {
+    const engine = process.env.GAIA_GAIACPP_PATH;
+    if (!engine) throw new Error("Set GAIA_GAIACPP_PATH to the native engine being tested.");
+    const sidecar = await startSidecar(entry === "native" ? engine : launcherBinary);
     try {
       await waitForHealth(sidecar.baseUrl, {
         timeoutMs: STARTUP_TIMEOUT_MS,
@@ -188,6 +188,37 @@ describe("the npm launcher against the real sidecar", () => {
       const info = await checkVersion(sidecar.baseUrl);
       expect(info.apiVersion).toBe(API_VERSION);
       expect(info.agentVersion).toMatch(/^\d+\.\d+\.\d+/);
+      expect(info.capabilities).toMatchObject({
+        turns_complete: true,
+        end_session: true,
+        workspace_folders: true,
+        one_shot_fields: expect.arrayContaining(["time_limit", "no_web", "allowed_tools"]),
+      });
+      expect(info.harness_settings?.memory).toBeTypeOf("boolean");
+      const probe = await fetch(`${sidecar.baseUrl}/v1/gaia/version`);
+      expect(probe.status).toBe(200);
+      expect(await probe.json()).toMatchObject({
+        apiVersion: API_VERSION,
+        version: info.agentVersion,
+        agent: "gaia",
+        capabilities: info.capabilities,
+      });
+
+      // Validate unsupported request shapes before a turn can reach a model.
+      const query = async (options: object) => {
+        const response = await fetch(`${sidecar.baseUrl}/v1/gaia/query`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${sidecar.authToken}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ run_id: "check", query: "test", ...options }),
+        });
+        await response.body?.cancel();
+        return response.status;
+      };
+      expect(await query({ turns: [] })).toBe(422);
+      expect(await query({ context: [], provider: "unsupported" })).toBe(400);
 
       // The launcher mints the token and hands it over in an owner-only file;
       // the real sidecar only starts when it accepts that handoff.
@@ -291,9 +322,8 @@ describe("the npm launcher against the real sidecar", () => {
       const result = await collect(child, 60_000);
 
       expect(result.code).not.toBe(0);
-      expect(result.stderr).toMatch(
-        /address already in use|only one usage of each socket address/i,
-      );
+      expect(result.stderr).toContain(`can't bind 127.0.0.1:${port}`);
+      expect(result.stderr).toContain("pass a free --port");
     } finally {
       await new Promise((resolve) => incumbent.close(resolve));
     }

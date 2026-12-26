@@ -40,6 +40,37 @@ protected:
     }
 };
 
+TEST_F(ToolRegistryTest, SandboxErrorsCannotApproveTheNormalCallbackOrBypassARiskNote) {
+    int guarded = 0, unfenced = 0, prompts = 0;
+    ToolInfo tool;
+    tool.name = "bash_execute";
+    tool.policy = ToolPolicy::CONFIRM;
+    tool.callback = [&](const json&) {
+        ++unfenced;
+        return json{{"status", "success"}};
+    };
+    registry.registerTool(tool);
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++prompts;
+        return ToolConfirmResult::DENY;
+    });
+    registry.setSandboxExecutor([&](const ToolInfo&, const json&) -> std::optional<json> {
+        ++guarded;
+        return json{{"status", "error"}, {"error", "sandbox unavailable"}};
+    });
+    EXPECT_EQ(registry.executeTool("bash_execute", {{"command", "mkdir project"}})["status"], "error");
+    EXPECT_EQ(guarded, 1);
+    EXPECT_EQ(prompts, 0);
+    registry.setCallGate([](const ToolInfo&, const json&) { return "A fresh decision is required"; });
+    const json cmd = {{"command", "mkdir other"}};
+    EXPECT_EQ(registry.executeTool("bash_execute", cmd)["status"], "denied");
+    EXPECT_EQ(prompts, 1);
+    registry.setCallGate({});
+    EXPECT_NE(registry.executeTool("bash_execute", cmd)["status"], "success");
+    EXPECT_EQ(guarded, 1) << "a prior refusal still applies";
+    EXPECT_EQ(unfenced, 0);
+}
+
 TEST_F(ToolRegistryTest, RegisterAndFind) {
     registerEchoTool();
 
@@ -795,4 +826,109 @@ TEST_F(ToolRegistryTest, AnMcpGrantIsChatOnlyAndNeverReloadedFromDisk) {
     next.executeTool("mcp_tide_tide_height", json::object());
     EXPECT_EQ(askedAgain, 1) << "a reloaded store carried an mcp: grant";
     reloaded->clearAll();
+}
+
+// ---- A tool that checks its call before the card ----
+
+class ToolPreviewTest : public CallGateTest {
+protected:
+    ToolPreview preview;
+    std::weak_ptr<int> held;
+    bool heldWhenRun = false;
+
+    void registerPreviewed() {
+        ToolInfo info;
+        info.name = "send";
+        info.policy = ToolPolicy::CONFIRM;
+        info.allowAlways = false;
+        info.preview = [this](const json&) {
+            ToolPreview out = preview;
+            auto prepared = std::make_shared<int>(1);
+            held = prepared;
+            out.held = prepared;
+            return out;
+        };
+        info.callback = [this](const json& a) -> json {
+            ran = true;
+            toolArgs = a;
+            heldWhenRun = !held.expired();
+            return json{{"status", "success"}};
+        };
+        registry.registerTool(std::move(info));
+    }
+};
+
+TEST_F(ToolPreviewTest, ARefusedCallAsksNobody) {
+    preview.refused = json{{"status", "error"}, {"error", "no mailbox"}};
+    registerPreviewed();
+    answer(ToolConfirmResult::ALLOW_ONCE);
+    EXPECT_EQ(registry.executeTool("send", json::object()).value("error", ""), "no mailbox");
+    EXPECT_EQ(confirms, 0);
+    EXPECT_FALSE(ran);
+}
+
+TEST_F(ToolPreviewTest, ACallThatOnlyReadsRunsUnasked) {
+    preview.asks = false;
+    registerPreviewed();
+    registry.executeTool("send", json::object());
+    EXPECT_TRUE(ran);
+    // A note about where the text goes still puts it to the user.
+    ran = false;
+    registry.setCallGate([](const ToolInfo&, const json&) { return std::string("private text leaves"); });
+    answer(ToolConfirmResult::DENY);
+    registry.executeTool("send", json::object());
+    EXPECT_EQ(confirms, 1);
+    EXPECT_FALSE(ran);
+}
+
+TEST_F(ToolPreviewTest, TheCardShowsWhatWasPreparedAndTheToolGetsItsOwnArguments) {
+    preview.shown = json{{"_exact_text", "To: dana"}};
+    registerPreviewed();
+    answer(ToolConfirmResult::ALLOW_ONCE);
+    registry.executeTool("send", json{{"to", "dana"}});
+    EXPECT_EQ(confirmArgs.value("_exact_text", ""), "To: dana");
+    EXPECT_EQ(confirmArgs.value("to", ""), "dana");
+    EXPECT_FALSE(toolArgs.contains("_exact_text"));
+    EXPECT_TRUE(heldWhenRun);
+    EXPECT_TRUE(held.expired());
+}
+
+TEST_F(ToolPreviewTest, ANoForgetsWhatWasPrepared) {
+    registerPreviewed();
+    answer(ToolConfirmResult::DENY);
+    registry.executeTool("send", json::object());
+    EXPECT_FALSE(ran);
+    EXPECT_TRUE(held.expired());
+}
+
+TEST_F(ToolPreviewTest, ACheckThatThrowsRefusesTheCall) {
+    ToolInfo info;
+    info.name = "send";
+    info.policy = ToolPolicy::CONFIRM;
+    info.preview = [](const json&) -> ToolPreview { throw std::runtime_error("changed on disk"); };
+    info.callback = [this](const json&) -> json { ran = true; return {}; };
+    registry.registerTool(std::move(info));
+    answer(ToolConfirmResult::ALLOW_ONCE);
+    EXPECT_EQ(registry.executeTool("send", json::object()).value("error", ""), "changed on disk");
+    EXPECT_EQ(confirms, 0);
+    EXPECT_FALSE(ran);
+}
+
+TEST_F(CallGateTest, SettingsAreCheckedAgainAfterTheYes) {
+    ToolInfo info;
+    info.name = "fetch";
+    info.policy = ToolPolicy::CONFIRM;
+    info.callback = [this](const json&) -> json { ran = true; return {}; };
+    registry.registerTool(std::move(info));
+    bool off = false;
+    registry.setSettingsCheck([&](const ToolInfo&, const json&) -> std::optional<json> {
+        if (off) return json{{"status", "error"}, {"error", "switched off"}};
+        return std::nullopt;
+    });
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        off = true;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    EXPECT_EQ(registry.executeTool("fetch", json::object()).value("error", ""), "switched off");
+    EXPECT_FALSE(ran);
 }

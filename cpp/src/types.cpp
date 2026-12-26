@@ -313,11 +313,15 @@ void AgentConfig::validate() const {
         throw std::invalid_argument("maxConsecutiveRepeats must be >= 2");
     if (maxHistoryMessages < 0)
         throw std::invalid_argument("maxHistoryMessages must be >= 0 (0 = unlimited)");
+    if (topP && !(*topP >= 0.0 && *topP <= 1.0))
+        throw std::invalid_argument("topP must be in [0.0, 1.0]");
     if (temperature < 0.0 || temperature > 2.0)
         throw std::invalid_argument("temperature must be in [0.0, 2.0]");
     // "none" is deliberately rejected: it would declare tools, forbid their use,
     // AND suppress the prompt-JSON template, leaving the agent no way to call
     // anything. Set nativeToolCalls = "never" to turn native tool calling off.
+    if (resendReasoningAcrossRequests && !resendReasoning)
+        throw std::invalid_argument("Resending reasoning across requests requires within-turn reasoning");
     if (reasoningBudget < 0)
         throw std::invalid_argument("reasoningBudget must be >= 0 (0 = no budget)");
     if (timeLimitSec < 0)
@@ -339,15 +343,24 @@ void AgentConfig::validate() const {
 
 // http(s)://localhost, 127.x.x.x or [::1] — where a local Lemonade listens.
 bool isLoopbackUrl(const std::string& url) {
-    const size_t scheme = url.find("://");
-    if (scheme == std::string::npos) return false;
-    std::string host = url.substr(scheme + 3);
-    host = host.substr(0, host.find_first_of("/?#"));
-    // A user:password@ part hides the real host from the checks below.
-    if (host.find('@') != std::string::npos) return false;
-    if (!host.empty() && host[0] == '[') return host.rfind("[::1]", 0) == 0;
-    host = host.substr(0, host.find(':'));
-    if (host == "localhost") return true;
+    // Match the HTTP transport's scheme and authority boundaries. Do not
+    // accept an ambiguous authority or a prefix of a bracketed host.
+    if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) return false;
+    const size_t begin = url.find("://") + 3;
+    const auto authority = url.substr(begin, url.find('/', begin) - begin);
+    if (authority.empty() || authority.find_first_of("@?#") != std::string::npos) return false;
+    const auto bracket = authority.find(']');
+    const auto colon = authority.find(':', bracket == std::string::npos ? 0 : bracket + 1);
+    if (colon != std::string::npos) {
+        const auto port = authority.substr(colon + 1);
+        if (port.empty() || port.size() > 5 || port.find_first_not_of("0123456789") != std::string::npos)
+            return false;
+        const int number = std::stoi(port);
+        if (number == 0 || number > 65535) return false;
+    }
+    const auto host = authority.substr(0, colon);
+    if (host == "[::1]" || host == "localhost") return true;
+    if (host.empty() || host.back() == '.') return false;
     int octets = 0, first = -1;
     size_t i = 0;
     while (i < host.size()) {
@@ -357,7 +370,7 @@ bool isLoopbackUrl(const std::string& url) {
             value = value * 10 + (host[i++] - '0');
             ++digits;
         }
-        if (digits == 0 || value > 255) return false;
+        if (digits == 0 || value > 255 || (digits > 1 && host[i - digits] == '0')) return false;
         if (++octets == 1) first = value;
         if (i == host.size()) break;
         if (host[i++] != '.') return false;
@@ -487,6 +500,10 @@ AgentConfig AgentConfig::fromJson(const json& j) {
         throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));
     }
     AgentConfig c;
+    if (j.contains("topP")) {
+        if (!j.at("topP").is_number()) throw std::invalid_argument(wrongType(j, "topP", "a number"));
+        c.topP = j.at("topP").get<double>();
+    }
     c.baseUrl               = j.value("baseUrl",               c.baseUrl);
     c.modelId               = j.value("modelId",               c.modelId);
     c.maxSteps              = j.value("maxSteps",              c.maxSteps);
@@ -587,7 +604,7 @@ AgentConfig AgentConfig::fromJsonFile(const std::string& path) {
 }
 
 json AgentConfig::toJson() const {
-    return json{
+    json out = {
         {"baseUrl",               baseUrl},
         {"modelId",               modelId},
         {"maxSteps",              maxSteps},
@@ -625,6 +642,8 @@ json AgentConfig::toJson() const {
         {"maxTurnTokens",         maxTurnTokens},
         {"maxTurnSeconds",        maxTurnSeconds}
     };
+    if (topP) out["topP"] = *topP;
+    return out;
 }
 
 } // namespace gaia

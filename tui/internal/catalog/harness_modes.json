@@ -31,7 +31,7 @@
     {"id": "image_reading", "saves_mb": 1060, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-vision"]},
     {"id": "web", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-web"]},
     {"id": "skills", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-skills"]},
-    {"id": "media", "saves_mb": 0, "applies_to": ["gaiapy"], "loads_embedder_on": [], "gaiacpp_flags_when_off": []},
+    {"id": "media", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-media"]},
     {"id": "helpers", "saves_mb": 0, "applies_to": ["gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--max-helpers", "0"]},
     {"id": "full_model_server", "saves_mb": 1090, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-full-model-server"]}
   ],

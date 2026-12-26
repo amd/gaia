@@ -85,8 +85,11 @@ def test_rag_embedder_and_chat_use_the_configured_base_url(tmp_path):
         patch("gaia.llm.lemonade_client.LemonadeClient", return_value=Mock()) as ctor,
         patch("gaia.daemon.broker_client.model_lease"),
     ):
+        ctor.return_value.list_models.return_value = {
+            "data": [{"id": sdk.config.embedding_model, "downloaded": True}]
+        }
         sdk._load_embedder()
-    assert ctor.call_args.kwargs.get("base_url") == DEAD
+    ctor.assert_called_once_with(base_url=DEAD)
 
 
 def test_api_start_health_reports_the_base_url_server(monkeypatch):
@@ -117,17 +120,17 @@ def test_api_start_health_reports_the_base_url_server(monkeypatch):
 
 
 def test_print_mode_points_every_client_at_the_base_url(monkeypatch):
-    from gaia import cli, print_mode
+    from gaia import cli, harness_cli
 
     # The environment names one server; the flag names another.
     monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:2/api/v1")
     seen = {}
 
-    def fake_run(_prompt, **kwargs):
-        seen.update(env=os.environ.get("LEMONADE_BASE_URL"), arg=kwargs["base_url"])
+    def fake_run(args, harness):
+        seen.update(env=os.environ.get("LEMONADE_BASE_URL"), arg=args.base_url)
         return 0
 
-    monkeypatch.setattr(print_mode, "run", fake_run)
+    monkeypatch.setattr(harness_cli, "run_print", fake_run)
     monkeypatch.setattr(
         sys, "argv", ["gaia", "-p", "hi", "--harness", "gaiapy", "--base-url", DEAD]
     )
@@ -144,11 +147,11 @@ def test_chat_points_every_client_at_the_base_url(monkeypatch):
     monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:2/api/v1")
     seen = {}
 
-    def fake_run_cli(action, **kwargs):
-        seen.update(action=action, env=os.environ.get("LEMONADE_BASE_URL"))
+    def fake_run_cli(args):
+        seen.update(action=args.action, env=os.environ.get("LEMONADE_BASE_URL"))
         return 0
 
-    monkeypatch.setattr(cli, "run_cli", fake_run_cli)
+    monkeypatch.setattr("gaia.harness_cli.run_chat", fake_run_cli)
     monkeypatch.setattr(sys, "argv", ["gaia", "chat", "--base-url", DEAD])
     with pytest.raises(SystemExit) as exc:
         cli.main()

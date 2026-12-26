@@ -74,6 +74,10 @@ public:
     /// Install (or clear, with {}) the pre-confirmation check.
     void setPreCheck(ToolPreCheck check) { preCheck_ = std::move(check); }
 
+    /// Install (or clear, with {}) the check on settings that can change while a card is open. Runs
+    /// with the pre-check and again once the call is approved, so it must only read.
+    void setSettingsCheck(ToolPreCheck check) { settingsCheck_ = std::move(check); }
+
     /// Install (or clear, with {}) the pre-approval consulted before the confirm callback.
     void setPreApproval(ToolPreApproval approve) { preApproval_ = std::move(approve); }
 
@@ -86,6 +90,10 @@ public:
 
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
+
+    /// An isolated executor may handle a gated command instead of allowing the normal callback.
+    /// A result is final, including errors. nullopt leaves the approval policy unchanged.
+    void setSandboxExecutor(ToolPreCheck run) { sandboxExecutor_ = std::move(run); }
 
     /// Install (or clear, with {}) the observer told of each call that is about to run.
     void setRunObserver(ToolRunObserver observer) { runObserver_ = std::move(observer); }
@@ -299,6 +307,8 @@ private:
     std::string unattendedRemedy_;
 
     ToolPreCheck preCheck_;
+    ToolPreCheck settingsCheck_;
+    ToolPreCheck sandboxExecutor_;
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;
