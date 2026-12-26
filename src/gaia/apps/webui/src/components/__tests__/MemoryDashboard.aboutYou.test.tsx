@@ -345,6 +345,34 @@ describe('What GAIA knows about you', () => {
         expect(await screen.findByText(/Couldn't load your memories/)).toBeInTheDocument();
     });
 
+    it('names a damaged memory file and repairs it on a click, not a retry', async () => {
+        const PATH = 'C:\\Users\\you\\.gaia\\memory.db';
+        const KEPT = 'C:\\Users\\you\\.gaia\\memory.damaged-20261221-131500.db';
+        const working = mockedApi.getKnowledge.getMockImplementation()!;
+        mockedApi.getKnowledge.mockRejectedValue(new Error('Server error. Please try again.'));
+        mockedApi.getMemoryHealth.mockResolvedValue({ damaged: true, path: PATH, reason: 'file is not a database' });
+        mockedApi.repairMemory.mockRejectedValueOnce(new Error('A reply is running.')).mockImplementation(async () => {
+            mockedApi.getKnowledge.mockImplementation(working);
+            mockedApi.getMemoryHealth.mockResolvedValue({ damaged: false, path: null, reason: null });
+            return { kept_at: KEPT, memories: 3 };
+        });
+        render(<MemoryDashboard />);
+
+        expect(await screen.findByText("GAIA's memory file is damaged")).toBeInTheDocument();
+        expect(screen.getByText(PATH)).toBeInTheDocument();
+        expect(screen.queryByText(/Couldn't load your memories/)).toBeNull();
+        expect(mockedApi.repairMemory).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'Repair memory' }));
+        expect(await screen.findByText('A reply is running.')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Repair memory' }));
+
+        expect(await screen.findByText('Memories recovered: 3. Some may be missing.')).toBeInTheDocument();
+        expect(screen.getByText(KEPT)).toBeInTheDocument();
+        expect(await screen.findByText('Lives in Calgary')).toBeInTheDocument();
+        expect(screen.queryByText("GAIA's memory file is damaged")).toBeNull();
+    });
+
     it('says how many there are past the first page and shows the rest on request', async () => {
         // v0.26.0-rc18: 323 memories, 200 rows, no count and no way to the other 123.
         const all = Array.from({ length: 323 }, (_, i) => row({ id: `m${i}`, content: `Memory number ${i}` }));

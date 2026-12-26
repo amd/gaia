@@ -12,14 +12,19 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
+#include <gaia/file_changes.h>
+#include <gaia/gh_policy.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
+#include <gaia/shell_guard.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -77,22 +82,31 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "rather than %i. Very long output keeps its start and its end, with a "
         "line between them saying how much was left out. A command gets " +
         std::to_string(DEFAULT_TIMEOUT_MS / 1000) +
-        " seconds unless timeout_ms asks for more, as a long build or test run needs.";
+        " seconds unless timeout_ms asks for more, as a long build or test run needs. "
+        "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
          "Timeout in milliseconds (default: " + std::to_string(DEFAULT_TIMEOUT_MS) + ")"},
+        {"description", ToolParamType::STRING, /*required=*/false,
+         "What this is for, in 3-8 plain words in the user's language "
+         "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
     };
+    info.displayOnlyArgs = {"description"};
     info.callback = [session](const json& args) {
         return doBashExecute(session ? *session : defaultSession(), args);
     };
     info.policy = ToolPolicy::CONFIRM;
     info.grantScope = [](const json& args) {
-        return shellCommandScope(args.value("command", ""), !detectShell().empty());
+        const std::string command = args.value("command", "");
+        const bool posix = !detectShell().empty();
+        // No scope means no "always": none is offered, stored, or matched to an earlier one.
+        return approvedOneTimeOnly(command, posix) ? std::string() : shellCommandScope(command, posix);
     };
-    info.needsConfirm = [](const json& args) {
-        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty());
+    info.needsConfirm = [session](const json& args) {
+        const ShellSession& shell = session ? *session : defaultSession();
+        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty(), shell.cwd());
     };
     return info;
 }
@@ -122,6 +136,143 @@ std::string comparableFolder(std::string p) {
 bool sameFolder(const std::string& a, const std::string& b) { return comparableFolder(a) == comparableFolder(b); }
 }  // namespace
 
+namespace {
+
+namespace fs = std::filesystem;
+
+// A larger file a command replaces or deletes is not copied, as on the Python agent.
+constexpr std::uintmax_t kMaxShellCopyBytes = 64 * 1024 * 1024;
+constexpr std::uintmax_t kMaxScriptBytes = 1024 * 1024;
+
+// Saves what a command is about to change, for the turn's undo. What it can't account for is
+// noted, so the host says undo may be incomplete.
+class ShellChanges {
+public:
+    // Throws FileChangeError when a copy can't be saved: the command must not run.
+    ShellChanges(ShellSession& session, const std::string& command) : command_(command) {
+        const bool posix = !BashTools::detectShell().empty();
+        if (!FileChangeScope::current() || isReadOnlyShellCommand(command, posix, session.cwd()) ||
+            classifyGhCommand(command, posix).access == GhAccess::Read) {
+            return;
+        }
+        recording_ = true;
+        if (!posix) {
+            noteUntrackedWork("shell", command);
+            return;
+        }
+        const ShellJudgement judged = judgeShellCommand(command, session.cwd(), session.environment(), nullptr);
+        complete_ = judged.writes.complete;
+        std::map<std::string, int> landings;
+        for (const auto& [dest, names] : judged.writes.into) {
+            std::error_code ec;
+            const std::string folder = hostPath(dest);
+            if (folder.empty() || !fs::is_directory(fs::u8path(folder), ec)) continue;
+            // An empty name puts a folder's contents straight in: then all of `dest` counts.
+            if (std::find(names.begin(), names.end(), "") != names.end()) continue;
+            ++landings[dest];
+            for (const auto& name : names) before(folder + "/" + name);
+        }
+        for (const auto& path : judged.writes.paths) {
+            const auto landing = landings.find(path);
+            if (landing != landings.end() && landing->second-- > 0) continue;
+            before(hostPath(path));
+        }
+        for (const auto& path : judged.writes.made) {
+            const std::string host = hostPath(path);
+            std::error_code ec;
+            if (!host.empty() && !fs::is_directory(fs::u8path(host), ec)) before(host);
+        }
+        if (complete_) return;
+        noteUntrackedWork("shell", command);
+        // Inline code (python -c, a heredoc) counts; a plain `cd "C:/project"` must not copy the project.
+        const bool inlineCode = command.find(" -c") != std::string::npos || command.find("<<") != std::string::npos;
+        std::string source = inlineCode ? command : "";
+        for (const auto& [language, script] : judged.scripts) {
+            const fs::path file = fs::u8path(session.cwd()) / fs::u8path(hostPath(script));
+            std::error_code ec;
+            if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) > kMaxScriptBytes || ec) continue;
+            std::ifstream in(file, std::ios::binary);
+            source += "\n" + std::string(std::istreambuf_iterator<char>(in), {});
+        }
+        for (const auto& folder : foldersNamedIn(source)) watch(folder);
+    }
+
+    // Records what the command made. Returns what to tell the model when that failed.
+    std::string after() {
+        if (!recording_) return "";
+        try {
+            for (const auto& watched : watches_) noteFolderChanges(watched);
+            for (const auto& [path, missing] : absent_) {
+                std::error_code ec;
+                if (isFileLink(path)) {
+                    complete_ = false;
+                } else if (fs::is_regular_file(fs::u8path(path), ec)) {
+                    FileChangeScope::current()->noteCreated({{path, missing}}, "bash_execute");
+                } else if (fs::is_directory(fs::u8path(path), ec) && !noteNewFolder(path, missing, "bash_execute")) {
+                    complete_ = false;
+                }
+            }
+            if (!complete_) noteUntrackedWork("shell", command_);
+            return "";
+        } catch (const std::exception& e) {
+            return std::string("Undo may not cover what this command changed: ") + e.what();
+        }
+    }
+
+private:
+    // As this process opens it, or "" for a device or a place only the shell can find.
+    std::string hostPath(const std::string& written) {
+        if (written.rfind("/dev/", 0) == 0) return "";
+#ifdef _WIN32
+        std::string path = written;
+        if (path.rfind("/cygdrive/", 0) == 0) path.erase(0, 9);
+        if (path.size() >= 2 && path[0] == '/' && std::isalpha(static_cast<unsigned char>(path[1])) &&
+            (path.size() == 2 || path[2] == '/')) {
+            return std::string(1, path[1]) + ":" + (path.size() == 2 ? "/" : path.substr(2));
+        }
+        // /tmp and /usr are folders of Git Bash's own.
+        if (path[0] == '/' && path.rfind("//", 0) != 0) {
+            complete_ = false;
+            return "";
+        }
+        return path;
+#else
+        return written;
+#endif
+    }
+
+    void before(const std::string& path) {
+        if (path.empty()) return;
+        std::error_code ec;
+        const fs::path target = fs::u8path(path);
+        if (isFileLink(path)) complete_ = false;  // the link itself isn't brought back
+        if (fs::is_directory(target, ec)) {
+            watch(path);
+        } else if (fs::is_regular_file(target, ec)) {
+            if (fs::file_size(target, ec) > kMaxShellCopyBytes || ec) complete_ = false;
+            else beforeFileChange(path, "bash_execute");
+        } else if (!fs::exists(target, ec)) {
+            absent_.emplace_back(path, missingParents(path));
+        }
+    }
+
+    void watch(const std::string& folder) {
+        bool partial = false;
+        auto watched = isFileLink(folder) ? std::nullopt : watchFolder(folder, "bash_execute", left_, &partial);
+        if (!watched || partial) complete_ = false;
+        if (watched) watches_.push_back(std::move(*watched));
+    }
+
+    const std::string command_;
+    bool recording_ = false;
+    bool complete_ = true;
+    FolderWatchLimits left_;
+    std::vector<FolderWatch> watches_;
+    std::vector<std::pair<std::string, std::vector<std::string>>> absent_;
+};
+
+}  // namespace
+
 json BashTools::doBashExecute(ShellSession& session, const json& args) {
     std::string command = args.value("command", "");
     if (command.empty()) {
@@ -133,8 +284,15 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
         timeoutMs = DEFAULT_TIMEOUT_MS;
     }
 
+    std::optional<ShellChanges> changes;
+    try {
+        changes.emplace(session, command);
+    } catch (const FileChangeError& e) {
+        return {{"error", std::string("The command was not run. ") + e.what()}, {"not_executed", true}};
+    }
     const ProcessResult result =
         session.run(command, timeoutMs, detail::kCommandOutputHeadBytes, detail::kCommandOutputTailBytes);
+    const std::string notRecorded = changes->after();
 
     json out = {
         {"stdout", result.stdoutText()},
@@ -160,6 +318,7 @@ json BashTools::doBashExecute(ShellSession& session, const json& args) {
                 ", so later commands and relative paths start there. 'cd' back or call "
                 "reset_shell_session to return.";
     }
+    if (!notRecorded.empty()) note += (note.empty() ? "" : " ") + notRecorded;
     if (!note.empty()) out["note"] = note;
     return out;
 }
@@ -329,7 +488,11 @@ bool onPath(const std::string& program) {
     for (std::string dir; std::getline(path, dir, ':');) {
         if (dir.empty()) continue;
         std::error_code ec;
-        if (std::filesystem::is_regular_file(std::filesystem::u8path(dir) / program, ec) && !ec) return true;
+        const std::filesystem::path candidate = std::filesystem::u8path(dir) / program;
+        // Apple's placeholder would open its installer, so it doesn't count as having the program.
+        if (std::filesystem::is_regular_file(candidate, ec) && !ec && !appleToolStub(candidate.u8string())) {
+            return true;
+        }
     }
     return false;
 }

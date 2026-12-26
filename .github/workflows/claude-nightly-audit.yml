@@ -70,15 +70,16 @@
 # deterministic dedup pass (scripts/audit/prepare_synthesis.py), and files one issue per
 # surviving defect.
 #
-# MODEL: claude-opus-5-5 (Claude Opus 5.5) — strong static review at under half the token
-# price of Fable ($4/$20 vs $10/$50 per MTok). It runs at its default effort (medium, one
-# level below Opus 5's high); raise it with `--effort` in claude_args if lenses start
-# missing things. A measured deep run on Fable cost ~$45 of API-equivalent subscription usage;
+# MODEL: claude-opus-5-6 (Claude Opus 5.6) — strong static review at under half the token
+# price of Fable ($4/$20 vs $10/$50 per MTok). It runs at `--effort medium`, the
+# documented starting point; raise it in claude_args if lenses start missing things.
+# A measured deep run on Fable cost ~$45 of API-equivalent subscription usage;
 # Opus roughly halves that. Swap AUDIT_MODEL below to claude-fable-5 for maximum depth if
 # you accept ~2x the cost.
 #
 # Model support is gated by the pinned claude-code-action version (the action bundles the
-# CLI that resolves model names). Bump the SHA in the same change and prove it first with
+# CLI, and an older CLI quietly caps a newer model's output). Bump the
+# SHA in the same change and prove it first with
 # `gh workflow run claude-auth-canary.yml -f model=<new-id>`.
 #
 # Opus 5 finds real bugs at a higher rate per pass than 4.8 and stays accurate at lower
@@ -154,7 +155,7 @@ concurrency:
 env:
   # Single source of truth for the model. Opus 5.5 by default — under half the token
   # price of Fable for comparable static-review quality (see the MODEL note in the file header).
-  AUDIT_MODEL: claude-opus-5-5
+  AUDIT_MODEL: claude-opus-5-6
 
 jobs:
   # Resolve mode (auto → deep/normal) and short-circuit a night with no commits.
@@ -347,7 +348,7 @@ jobs:
       - name: Run Claude (${{ matrix.dimension }} lens)
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           # Prefer subscription OAuth, fall back to API key — see claude.yml "Authentication".
           anthropic_api_key: ${{ needs.preflight.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -549,10 +550,7 @@ jobs:
             ## Budget
             You have --max-turns 150 and share one rate-limited subscription pool with the
             sibling lenses (run back-to-back), the nightly security audit, and the
-            interactive PR-review jobs. Delegate to a subagent only for a genuinely wide,
-            parallelizable investigation — not for work you can finish in a handful of tool
-            calls, and never to verify or double-check your own findings. Prefer one
-            subagent over several. Spend turns reading code, not coordinating.
+            interactive PR-review jobs. Spend turns reading code.
 
             The file is written as you go (see Output), so the turn ceiling can cut the
             sweep short without losing what you already confirmed. Still, prefer finishing
@@ -565,7 +563,9 @@ jobs:
           claude_args: |
             --max-turns 150
             --model ${{ env.AUDIT_MODEL }}
+            --effort medium
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       # A lens that stops early leaves no reason in the log beyond "is_error:true", and
       # the synthesis error cannot tell a spent subscription from a bad credential from
@@ -731,7 +731,7 @@ jobs:
       - name: Synthesize and file one issue per defect
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
+        uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf  # main 2026-12-24, after v1.0.298 (CLI 2.1.358)
         with:
           anthropic_api_key: ${{ needs.preflight.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.preflight.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -871,7 +871,9 @@ jobs:
           claude_args: |
             --max-turns 100
             --model ${{ env.AUDIT_MODEL }}
+            --effort medium
             --allowedTools Read,Grep,Glob,Bash
+            --disallowedTools Agent,Task
 
       - name: Prove the dry run filed nothing
         if: always() && github.event.inputs.dry_run == 'true'

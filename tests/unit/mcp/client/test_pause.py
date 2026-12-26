@@ -50,15 +50,21 @@ def test_a_paused_server_exits_and_the_next_call_starts_it_again(server):
     manager, client, _ = server
     tools = [t.name for t in client.list_tools()]
     first = _pid(client)
+    # The process, not its PID: Windows hands a dead PID to the next process at once.
+    first_proc = psutil.Process(first)
 
     assert manager.pause_all() == ["s"]
-    assert not psutil.pid_exists(first)
+    # A Windows venv's python.exe is a launcher; the server is its child and ends a moment later.
+    try:
+        first_proc.wait(timeout=10)
+    except psutil.TimeoutExpired:
+        pytest.fail("the paused server was still running 10 s later")
     assert manager.pause_all() == []
     assert [t.name for t in client.list_tools()] == tools, "its tools stay listed"
     assert not client.is_connected(), "listing its tools started it"
 
     second = _pid(client)
-    assert second != first and psutil.pid_exists(second)
+    assert psutil.Process(second) != first_proc, "a new process answered"
 
 
 def test_a_server_that_does_not_start_again_says_so_and_is_retried(server):

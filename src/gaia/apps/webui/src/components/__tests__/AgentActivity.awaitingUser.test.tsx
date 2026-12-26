@@ -14,8 +14,9 @@ const runningShell: AgentStep = {
     active: true, timestamp: Date.now() - 30_000,
 };
 
-const row = () => document.querySelector('.flow-tool-label')?.textContent;
-const rowTimer = () => document.querySelector('.flow-tool-latency')?.textContent;
+// While the turn runs its steps sit behind one line, which names the step running now.
+const row = () => document.querySelector('.flow-live-title')?.textContent;
+const rowTimer = () => document.querySelector('.flow-live-row .flow-tool-latency')?.textContent;
 
 describe('AgentActivity tool row', () => {
     it('times a running tool on its own row', () => {
@@ -24,18 +25,18 @@ describe('AgentActivity tool row', () => {
         expect(rowTimer()).toMatch(/^\d+s$/);
     });
 
-    it('says it is waiting, with no timer, on the row an approval holds', () => {
+    it("says it is waiting on the row an approval holds, the turn's clock still counting", () => {
         render(<AgentActivity steps={[runningShell]} isActive awaitingUser />);
         expect(row()).toBe('Waiting for you');
-        expect(rowTimer()).toBeUndefined();
-        expect(document.querySelector('.flow-tool .flow-tool-spinner')).toBeNull();
+        expect(rowTimer()).toMatch(/^\d+s$/);
+        expect(document.querySelector('.flow-live-row .flow-tool-spinner')).toBeNull();
         // Which call is held stays one hover away, narration or not.
-        expect(document.querySelector('.flow-tool-header')?.getAttribute('title')).toBe('Running command');
+        expect(document.querySelector('.flow-live-row')?.getAttribute('title')).toBe('Running command');
     });
 });
 
 describe('MessageBubble with an approval open', () => {
-    it('holds the tool row with no timer', () => {
+    it("holds the tool row, the turn's clock still counting", () => {
         const streaming: Message = {
             id: -1, session_id: 's', role: 'assistant', content: '',
             created_at: '2026-10-16T00:00:00Z', rag_sources: null,
@@ -44,6 +45,6 @@ describe('MessageBubble with an approval open', () => {
             <MessageBubble message={streaming} isStreaming agentSteps={[runningShell]} agentStepsActive awaitingUser />,
         );
         expect(row()).toBe('Waiting for you');
-        expect(rowTimer()).toBeUndefined();
+        expect(rowTimer()).toMatch(/^\d+s$/);
     });
 });

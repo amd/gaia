@@ -17,6 +17,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_scale.yml'
+      - '.github/actions/setup-venv/**'
       - 'tests/integration/test_scale_run.py'
       - 'tests/fixtures/fake_lemonade.py'
       - 'installer/headless/fake_model_server.py'
@@ -49,7 +50,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |

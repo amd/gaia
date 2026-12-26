@@ -1107,3 +1107,52 @@ def test_a_redirected_download_is_refused_and_nothing_is_saved(
 
     inbox = tmp_path / "slack" / "inbox"
     assert not inbox.exists() or list(inbox.iterdir()) == []
+
+
+def _stages(*pairs):
+    return {
+        "type": "tool_call",
+        "tool": "update_plan",
+        "args": {"items": [{"content": c, "status": s} for c, s in pairs]},
+    }
+
+
+def test_the_stage_list_shows_the_current_stage_not_the_tool(adapter):
+    """update_plan is how the user follows the work; its name means nothing to them."""
+    a, web, channel = adapter
+    turn = _target_for(adapter)
+    channel.on_event(
+        _stages(("Find recent coverage", "in_progress"), ("Write the post", "pending")),
+        turn,
+    )
+    channel.on_event({"type": "tool_result", "tool": "update_plan", "data": {}}, turn)
+    channel.on_event({"type": "tool_call", "tool": "web_search"}, turn)
+    channel.on_event(
+        _stages(
+            ("Find recent coverage", "completed"),
+            ("Write the post <!channel>", "in_progress"),
+        ),
+        turn,
+    )
+    texts = [u["text"] for u in web.updated]
+    assert "_Stage 1 of 2: Find recent coverage…_" in texts
+    assert "_Stage 2 of 2: Write the post &lt;!channel&gt;…_" in texts
+    assert not any("update_plan" in t for t in texts)
+
+
+def test_the_stage_list_is_not_listed_among_the_tools_used(adapter):
+    a, web, channel = adapter
+    turn = _target_for(adapter)
+    channel.on_event(_stages(("Search", "in_progress"), ("Compare", "pending")), turn)
+    channel.on_event({"type": "tool_call", "tool": "web_search"}, turn)
+    channel.on_event({"type": "final", "answer": "done"}, turn)
+    footer = [p["text"] for p in web.posted if p["text"].startswith("_Used")]
+    assert footer == ["_Used `web_search`_"]
+
+
+def test_a_stage_list_alone_posts_no_tools_used_line(adapter):
+    a, web, channel = adapter
+    turn = _target_for(adapter)
+    channel.on_event(_stages(("Search", "in_progress"), ("Compare", "pending")), turn)
+    channel.on_event({"type": "final", "answer": "done"}, turn)
+    assert not any(p["text"].startswith("_Used") for p in web.posted)

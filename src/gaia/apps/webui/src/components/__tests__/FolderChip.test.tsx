@@ -31,15 +31,37 @@ describe('SessionFolderChip', () => {
     it("shows the chat's working folder by name, on Windows paths too", () => {
         withEnv(ENV);
         render(<SessionFolderChip sessionId="s1" onOpen={vi.fn()} />);
-        expect(screen.getByRole('button', { name: /Working folder gaia/ })).toHaveAttribute('title', 'GAIA works in C:\\Users\\k\\Work\\gaia');
+        expect(screen.getByRole('button', { name: /Folder gaia\./ })).toHaveAttribute('title', 'GAIA works in C:\\Users\\k\\Work\\gaia.');
     });
 
     it('opens where the folder can be changed', () => {
         withEnv(ENV);
         const onOpen = vi.fn();
         render(<SessionFolderChip sessionId="s1" onOpen={onOpen} />);
-        fireEvent.click(screen.getByRole('button', { name: /Working folder gaia/ }));
+        fireEvent.click(screen.getByRole('button', { name: /Folder gaia\./ }));
         expect(onOpen).toHaveBeenCalledOnce();
+    });
+
+    it('still shows the folder picked in New chat once the chat has started', () => {
+        const added = { path: 'C:\\Users\\k\\Documents\\Harbor Coffee', kind: 'folder', source: 'added', removable: true } as const;
+        withEnv({ ...ENV, folders: [ENV.folders[0], added] });
+        const { rerender } = render(<SessionFolderChip sessionId="s1" onOpen={vi.fn()} />);
+        const chip = screen.getByRole('button', { name: /Folder Harbor Coffee\./ });
+        expect(chip).toHaveTextContent(/^Harbor Coffee$/);
+        expect(chip).toHaveAttribute('title', 'This chat can read and write C:\\Users\\k\\Documents\\Harbor Coffee.');
+        withEnv({ ...ENV, folders: [...ENV.folders, added] });
+        rerender(<SessionFolderChip sessionId="s1" onOpen={vi.fn()} />);
+        expect(screen.getByRole('button', { name: /Harbor Coffee, gaia/ })).toHaveTextContent('Harbor Coffee+1');
+    });
+
+    it('leaves out folders and files the user did not pick', () => {
+        withEnv({ ...ENV, folders: [
+            ENV.folders[0],
+            { path: 'C:\\Users\\k\\Downloads', kind: 'folder', source: 'approved', removable: true },
+            { path: 'C:\\Users\\k\\a.pdf', kind: 'file', source: 'added', removable: true },
+        ] });
+        const { container } = render(<SessionFolderChip sessionId="s1" onOpen={vi.fn()} />);
+        expect(container).toBeEmptyDOMElement();
     });
 
     it('shows nothing until the environment is known, or when the chat has no working folder', () => {

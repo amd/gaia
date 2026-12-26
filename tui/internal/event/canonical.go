@@ -69,6 +69,10 @@ type CanonicalStatusEvent struct {
 	LemonadeReachable *bool  `json:"lemonade_reachable,omitempty"`
 	LemonadeVersion   string `json:"lemonade_version,omitempty"`
 	LemonadeBaseURL   string `json:"lemonade_base_url,omitempty"`
+	// LemonadeStatus says WHY an unreachable server is unreachable: a bad
+	// address, a rejected key, a server error or a timeout are not a stopped
+	// server. Empty from an older agent, which renders as the plain down chip.
+	LemonadeStatus string `json:"lemonade_status,omitempty"`
 	// AgentVersion/GaiaVersion are what the running agent says it is — the
 	// only version the header may show. Empty from an agent that predates them.
 	AgentVersion string `json:"agent_version,omitempty"`
@@ -122,8 +126,9 @@ type SkillCommand struct {
 	Description string `json:"description"`
 }
 
-// ContextMeasured is the model server's own count of the latest request:
-// its prompt, what it wrote back, and the window one request gets there.
+// ContextMeasured is the exact count of the latest request: its prompt, what
+// it wrote back, and the window one request gets there. Source is who counted
+// it: "lemonade", or "provider" for an online model.
 type ContextMeasured struct {
 	Source           string `json:"source"`
 	Model            string `json:"model,omitempty"`

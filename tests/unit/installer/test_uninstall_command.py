@@ -104,8 +104,9 @@ def _seed_models_cache(home: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def _no_inherited_gaia_env(monkeypatch):
-    """Tests opt in to GAIA_HOME / GAIA_DAEMON_HOME; the caller's must not leak."""
+    """Tests opt in to GAIA's home variables; the caller's must not leak."""
     monkeypatch.delenv("GAIA_HOME", raising=False)
+    monkeypatch.delenv("GAIA_CONFIG_DIR", raising=False)
     monkeypatch.delenv("GAIA_DAEMON_HOME", raising=False)
 
 
@@ -195,6 +196,7 @@ class TestBuildPlan:
             gaia / "traces",
             gaia / "email",
             gaia / "host",
+            gaia / "daemon.lock",
         ]
         assert plan.stop_daemon
         assert plan.clear_credentials
@@ -665,6 +667,32 @@ class TestCrossPlatform:
         p = uc._lemonade_models_dir(home=Path("/home/tester"))
         assert p == Path("/home/tester/.cache/lemonade/models")
 
+    def test_windows_hf_cache_ignores_localappdata(self, monkeypatch):
+        """huggingface_hub uses ~/.cache on Windows too — the folder gaia init fills."""
+        monkeypatch.setattr("sys.platform", "win32")
+        monkeypatch.setenv("LOCALAPPDATA", "/fake/AppData/Local")
+        monkeypatch.delenv("HF_HOME", raising=False)
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+
+        p = uc._huggingface_cache_dir(home=Path("/fake/home"))
+        assert p == Path("/fake/home") / ".cache" / "huggingface" / "hub"
+
+    def test_hf_hub_cache_wins_over_hf_home(self, monkeypatch):
+        monkeypatch.setenv("HF_HUB_CACHE", "/fake/hub-cache")
+        monkeypatch.setenv("HF_HOME", "/fake/hf-home")
+
+        assert uc._huggingface_cache_dir(home=Path("/fake/home")) == Path(
+            "/fake/hub-cache"
+        )
+
+    def test_hf_home_used_when_hub_cache_unset(self, monkeypatch):
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+        monkeypatch.setenv("HF_HOME", "/fake/hf-home")
+
+        assert uc._huggingface_cache_dir(home=Path("/fake/home")) == Path(
+            "/fake/hf-home/hub"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Containment guard: _remove_path refuses anything outside allowed roots
@@ -805,6 +833,58 @@ class TestGaiaHomeEnvVar:
         monkeypatch.setattr(Path, "home", lambda: home)
 
         assert uc._gaia_home() == home / ".gaia"
+
+
+class TestGaiaConfigDir:
+    """``GAIA_CONFIG_DIR`` moves GAIA's home, so the purge follows it."""
+
+    def test_it_is_the_home_that_is_purged(self, fake_home, monkeypatch):
+        _seed_gaia_tree(fake_home)
+        moved = fake_home / "moved"
+        moved.mkdir()
+        (moved / "config.json").write_text("{}")
+        monkeypatch.setenv("GAIA_CONFIG_DIR", str(moved))
+        captured = _Capture()
+
+        exit_code = uc.run(_ns(purge=True, yes=True), printer=captured)
+
+        assert exit_code == uc.EXIT_OK, captured.text
+        assert not (moved / "config.json").exists()
+        assert (fake_home / ".gaia" / "chat" / "history.db").exists()
+        # What stays behind in ~/.gaia is named, not passed over.
+        assert f"may also keep data in {fake_home / '.gaia'}" in captured.text
+
+    def test_gaia_home_outranks_it_and_a_blank_one_is_ignored(
+        self, fake_home, monkeypatch
+    ):
+        monkeypatch.setenv("GAIA_CONFIG_DIR", str(fake_home / "config"))
+        monkeypatch.setenv("GAIA_HOME", str(fake_home / "home"))
+        assert uc._gaia_home() == (fake_home / "home").resolve()
+        monkeypatch.setenv("GAIA_HOME", "  ")
+        assert uc._gaia_home() == (fake_home / "config").resolve()
+
+    @pytest.mark.parametrize(
+        "where,why",
+        [
+            (".", "home directory"),
+            ("..", "home directory"),
+            ("/", "root"),
+            ("Documents", "does not look like"),
+            (".config", "other programs"),
+        ],
+    )
+    def test_the_same_folders_are_refused(self, fake_home, monkeypatch, where, why):
+        target = fake_home / where
+        target.mkdir(parents=True, exist_ok=True)
+        if where == ".config":
+            (target / "config.json").write_text("{}")
+        monkeypatch.setenv("GAIA_CONFIG_DIR", str(target))
+        captured = _Capture()
+
+        exit_code = uc.run(_ns(purge=True, yes=True), printer=captured)
+
+        assert exit_code == uc.EXIT_USAGE, captured.text
+        assert why in captured.text and "GAIA_CONFIG_DIR" in captured.text
 
 
 # ---------------------------------------------------------------------------
@@ -2580,3 +2660,37 @@ class TestPurgeDesktopBrowserData:
         )
 
         assert not (fake_home / ".gaia" / "browser").exists()
+
+
+class TestPurgeCompanions:
+    def test_locks_and_copies_set_aside_go_and_look_alikes_stay(self, fake_home):
+        gaia = fake_home / ".gaia"
+        gaia.mkdir()
+        ours = (
+            "config.json.lock",
+            "config.json.unreadable",
+            "config.damaged-20260102-030405.json",
+            "memory.damaged-20260102-030405.db-wal",
+            "memory.db.unread",
+            "schedules.toml.lock",
+            "schedules.toml.daemon.lock",
+            "diagnostics-20260102-030405.tgz",
+        )
+        theirs = ("notes.lock", "my-memory.db.txt", "holiday.damaged-1.jpg", "a.tgz")
+        for name in ours + theirs:
+            (gaia / name).write_text("x")
+        captured = _Capture()
+
+        assert uc.run(_ns(purge=True, yes=True), printer=captured) == uc.EXIT_OK
+        assert sorted(p.name for p in gaia.iterdir()) == sorted(theirs)
+
+    def test_a_daemon_the_purge_does_not_stop_keeps_its_lock(
+        self, fake_home, monkeypatch
+    ):
+        gaia = fake_home / ".gaia"
+        gaia.mkdir()
+        (gaia / "daemon.lock").write_text("")
+        monkeypatch.setenv("GAIA_DAEMON_HOME", str(fake_home / "elsewhere"))
+
+        assert uc.run(_ns(purge=True, yes=True), printer=_Capture()) == uc.EXIT_OK
+        assert (gaia / "daemon.lock").exists()

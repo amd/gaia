@@ -57,6 +57,16 @@ export async function getMemoryStore(): Promise<MemoryStore> {
 
 // ── Stats & Activity ────────────────────────────────────────────────────────
 
+/** The damaged memory file no retry can load; `damaged` is false when it is sound. */
+export function getMemoryHealth() {
+    return apiFetch<{ damaged: boolean; path: string | null; reason: string | null }>('GET', '/memory/health');
+}
+
+/** Set a damaged memory file aside and keep the memories it still holds. */
+export function repairMemory() {
+    return apiFetch<{ kept_at: string; memories: number }>('POST', '/memory/repair');
+}
+
 export function getMemoryStats() {
     return apiFetch<any>('GET', '/memory/stats');
 }

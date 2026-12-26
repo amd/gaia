@@ -109,7 +109,9 @@ class TestFit:
         ],
     )
     def test_optional_models_offered_only_where_they_fit(self, info, expected):
-        assert lc.optional_chat_models_that_fit(_cap(info)) == expected
+        assert (
+            lc.optional_chat_models_that_fit(_cap(info), experimental=False) == expected
+        )
 
     def test_twenty_needs_about_15gb_at_its_floor(self):
         kv = model_fit.kv_cache_gb(TWENTY.kv_bytes_per_token, TWENTY.min_ctx_size)

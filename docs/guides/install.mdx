@@ -145,10 +145,11 @@ The app then opens on its setup screen, which asks where chat should run:
   Qwen3.5-2B-GGUF (~2 GB) on a PC with 16 GB of RAM or less; Gemma-4-E4B-it-GGUF
   (~6 GB) on most larger PCs; or Qwen4-35B-A3B-GGUF (~37 GB, about 44 GB in all) on a
   64 GB+ Strix Halo or a 48 GB GPU, where enough memory is free. Where Lemonade runs AMD's Loom
-  runtime and about 49 GB is free, such as a 128 GB Strix Halo, it picks Qwen4-35B-A3B-Loom, the
-  same model compiled for Loom and writing about 1.6 times as fast. Setup installs Loom's engine
-  before that download; if Lemonade can't install it (GitHub can refuse a busy shared network),
-  the screen says so and sets up Qwen4-35B-A3B-GGUF instead. The screen says how much
+  runtime and about 49 GB is free, such as a 128 GB Strix Halo, you can choose
+  Qwen4-35B-A3B-Loom, the same model compiled for Loom and writing about 1.6 times as fast. It
+  is tagged **Experimental** because it may crash mid-chat, so setup never picks it for you.
+  Setup installs Loom's engine before that download; if Lemonade can't install it (GitHub can
+  refuse a busy shared network), setup says so and downloads nothing. The screen says how much
   memory the pick leaves for other apps. When a larger model is passed over, the screen says
   why, for example how much memory it needs and how much is free. You can pick
   another model that fits. If the download won't fit the disk, the screen says
@@ -222,7 +223,7 @@ a port other than 13305. `gaia lemonade connect` with no address uses the one
   any other. Setup's test then stops and asks for the admin key, and nothing is
   downloaded again. Enter it there or in **Settings → Advanced → Model server**.
 - **Context window:** GAIA doesn't reload a model on your server to change its window,
-  so once a model is loaded there, **Automatic** in **Settings → Agent** shows
+  so once a model is loaded there, **Automatic** in **Settings → Models → Agent** shows
   the window it is loaded with.
 - **Down:** if your server isn't answering, GAIA says so, names its address, and
   asks you to start it the way you usually do. A Lemonade Server installed on this
@@ -261,7 +262,7 @@ step.
 GAIA offers only the backends it has tested: llama.cpp on Vulkan for the GPU, and
 FastFlowLM for a Ryzen AI NPU. If you test GAIA on your own Lemonade, you can opt in to
 the rest: Lemonade engines such as gufo and Loom (Qwen4-35B-A3B-Loom, the one Loom model GAIA
-has tested, is offered without it), and llama.cpp on ROCm, Metal or the
+has tested, is offered without it, tagged **Experimental**), and llama.cpp on ROCm, Metal or the
 CPU. Turn on **Experimental backends** in **Settings → Advanced → Model server**, or
 under **Run on** when you Customize setup, or from a terminal:
 
@@ -457,7 +458,7 @@ gaia uninstall --purge --purge-hf-cache     # Also remove ~/.cache/huggingface/
 | Chat file attachments | `~/.gaia/chat/uploads/` |
 | Configuration | `~/.gaia/electron-config.json` |
 | Logs | `~/.gaia/gaia.log` (`$GAIA_HOME/gaia.log` when `GAIA_HOME` is set), or the path in `GAIA_LOG_FILE` (capped at 10 MB; older logs rotate to `gaia.log.1`–`gaia.log.3`), `~/.gaia/electron-install.log` |
-| Terminal UI and agent binaries (one-line installer), plus the agent's install record (`gaia-agent.install.json`, its version and SHA-256, which GAIA checks before starting it). It also holds the `gaia` and `gaia-mcp` commands (links to `~/.gaia/core` on Linux and macOS; on Windows the frozen `gaia` itself), and is the only GAIA directory the installer puts on your PATH | `~/.gaia/bin/` |
+| Terminal UI and agent binaries (one-line installer), plus each agent's install record (`gaia-agent.install.json` and `gaiacpp.install.json`, its version and SHA-256, which GAIA checks before starting it). It also holds the `gaia` and `gaia-mcp` commands (links to `~/.gaia/core` on Linux and macOS; on Windows the frozen `gaia` itself), and is the only GAIA directory the installer puts on your PATH | `~/.gaia/bin/` |
 | The frozen `gaia` the one-line installer runs (Linux and macOS) | `~/.gaia/core/` |
 | The copy of its `gaia` an AppImage runs, which outlives the AppImage's mount | `~/.gaia/app-core/` |
 | Agent run traces | `~/.gaia/traces/` |

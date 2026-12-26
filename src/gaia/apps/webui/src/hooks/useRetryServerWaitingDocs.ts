@@ -68,7 +68,7 @@ export function useRetryServerWaitingDocs(): void {
                 } catch (err) {
                     if ((err as { reason?: string | null } | null)?.reason === DOCUMENTS_OFF) {
                         // The setting covers every document, so the rest would be refused too.
-                        log.doc.info('Document search is off under Settings › Features; not retrying the waiting documents');
+                        log.doc.info('Document search is off under Settings › Abilities; not retrying the waiting documents');
                         for (const rest of ids) refused.current.add(rest);
                         break;
                     }

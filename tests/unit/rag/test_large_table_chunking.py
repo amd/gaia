@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """A big CSV chunks by rows, and an unpunctuated wall of text chunks fast (#10930)."""
 
+import gc
 import time
 from unittest.mock import patch
 
@@ -13,6 +14,8 @@ from gaia.rag.sdk import _SENTENCE_SCAN_MAX_CHARS, EMBED_MAX_CHARS, RAGSDK, RAGC
 # Generous: each case takes well under a second; the bug took minutes.
 TIME_LIMIT_S = 2.0
 HEADER = "Columns: order_id, customer, region, amount"
+#: Time for 4x the input over time for 1x: linear work gives ~4, quadratic ~16.
+LINEAR_RATIO_LIMIT = 8.0
 
 
 def _make(tmp_path, **config):
@@ -30,6 +33,29 @@ def _make(tmp_path, **config):
     )
     sdk._get_hmac_key = lambda: b"test-index-key" * 3
     return sdk
+
+
+def _timed(fn, arg):
+    gc.collect()
+    gc.disable()
+    try:
+        started = time.perf_counter()
+        fn(arg)
+        return time.perf_counter() - started
+    finally:
+        gc.enable()
+
+
+def _growth_ratio(fn, small, large, rounds=3):
+    """Best time on *large* over best time on *small*, measured in turns.
+
+    A ratio, not a time limit: a slow or busy runner slows both sizes alike.
+    """
+    small_times, large_times = [], []
+    for _ in range(rounds):
+        small_times.append(_timed(fn, small))
+        large_times.append(_timed(fn, large))
+    return min(large_times) / min(small_times)
 
 
 def _write_csv(tmp_path, rows, planted_row=None, name="orders.csv", sep=","):
@@ -129,15 +155,21 @@ class TestUnpunctuatedProse:
     def test_5mb_of_lines_with_no_sentence_break_chunks_fast(self, tmp_path):
         rag = _make(tmp_path)
         line = "entry {} alpha beta gamma delta epsilon zeta eta theta iota kappa"
+
+        def text_of(chars):
+            return "\n".join(line.format(i) for i in range(chars // len(line)))
+
+        ratio = _growth_ratio(
+            rag._split_text_into_chunks, text_of(500_000), text_of(2_000_000)
+        )
+        assert (
+            ratio < LINEAR_RATIO_LIMIT
+        ), f"4x the text took {ratio:.1f}x as long to chunk: not linear"
+
         lines = [line.format(i) for i in range(5_000_000 // len(line))]
         text = "\n".join(lines)
         assert len(text) >= 5_000_000
-
-        started = time.perf_counter()
         chunks = rag._split_text_into_chunks(text)
-        elapsed = time.perf_counter() - started
-
-        assert elapsed < TIME_LIMIT_S, f"chunking took {elapsed:.2f}s"
         assert all(len(chunk) <= EMBED_MAX_CHARS for chunk in chunks)
         joined = "\n".join(chunks)
         for i in (0, 12_345, len(lines) - 1):

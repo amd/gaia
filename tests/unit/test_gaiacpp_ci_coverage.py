@@ -231,9 +231,10 @@ def test_the_contract_suite_runs_on_the_gaiacpp_each_platform_built():
     assert FIND_BUILT_GAIACPP in step["run"]
     assert 'GAIA_TEST_GAIACPP="${bin}"' in step["run"]
     assert "GAIA_TEST_HARNESSES" not in step["run"] + str(step.get("env", {}))
-    # Linux on a pull request; all three once the commit is on main.
+    # Linux and macOS on a pull request; all three once the commit is on main.
     condition = " ".join(step["if"].split())
     assert "matrix.lemonade_os == 'linux'" in condition
+    assert "matrix.lemonade_os == 'darwin'" in condition
     assert "github.event_name != 'pull_request'" in condition
     _loud(job, step)
     for event in ("push", "pull_request"):
@@ -249,7 +250,8 @@ def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():
     assert _running(job, FETCH) < index
     assert step["env"]["GAIA_TEST_GAIACPP"] == "${{ steps.gaiacpp.outputs.binary }}"
     assert fetched["id"] == "gaiacpp"
-    # Without a cpp/ change in the pull request, gaiacpp is always part of the run.
+    # Changes to native code or embedded skills need this PR's own binary.
+    assert "^(cpp|hub/skills)/" in fetched["run"]
     assert "harnesses=gaiapy,gaiacpp" in fetched["run"]
     _loud(job, step)
     _loud(job, fetched)
@@ -297,7 +299,9 @@ def test_the_tui_tests_refuse_to_stand_the_mock_agent_in_for_gaiacpp():
     assert 'requireNativeEnv = "GAIA_TEST_REQUIRE_GAIACPP"' in native
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", switch)
     assert re.search(r"os\.Getenv\(requireNativeEnv\) == \"1\" \{\s+t\.Fatalf", native)
-    assert "func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(" in native
+    assert (
+        "func TestNativeAgentUsesGaiasOwnServerAndAsksBeforeAnOutsideWrite(" in native
+    )
     # That test may not hand gaiacpp the server's address.
     assert 't.Setenv("LEMONADE_BASE_URL", lemonadeStub' not in native
 
@@ -615,3 +619,42 @@ def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():
     assert step["timeout-minutes"] < job["timeout-minutes"]
     suite = (REPO_ROOT / "tests/hardware/test_halo_thenoise.py").read_text("utf-8")
     assert "LEMONADE_BASE_URL" not in suite
+
+
+def test_macos_prs_exercise_the_packaged_agent_and_real_https():
+    job = _job("build_agents.yml", "build")
+    suite = "tests/integration/harness_contract/test_model_requests.py"
+    https = "tests/integration/harness_contract/https_smoke.py"
+    check = _running(job, suite)
+    assert (REPO_ROOT / suite).is_file() and (REPO_ROOT / https).is_file()
+    assert _running(job, "cpp/packaging/package_agents.py") < check
+    assert any(
+        leg["os"] == "macos-latest" and leg["lemonade_os"] == "darwin"
+        for leg in job["strategy"]["matrix"]["include"]
+    )
+    step = job["steps"][check]
+    assert "matrix.lemonade_os == 'darwin'" in step["if"]
+    assert "pull_request" not in step["if"]
+    assert _running(job, https) == check and "macOS" in step["run"]
+    assert 'cp "dist/gaia/gaia-${{ matrix.platform }}" "$bin"' in step["run"]
+    assert 'export GAIA_TEST_GAIACPP="$bin"' in step["run"]
+    _loud(job, step)
+    for event in ("push", "pull_request"):
+        paths = _triggers("build_agents.yml")[event]["paths"]
+        assert "tests/integration/harness_contract/**" in paths
+        assert "hub/skills/**" in paths
+
+
+def test_python_changes_compare_both_agents_on_the_package_from_main():
+    suite = "tests/integration/harness_contract/test_model_requests.py"
+    python_job = _job("test_distributed_seams.yml", "distributed-seams")
+    compare = python_job["steps"][_running(python_job, suite)]
+    assert compare["env"]["GAIA_TEST_GAIACPP"] == "${{ steps.gaiacpp.outputs.binary }}"
+    assert compare["if"] == "steps.gaiacpp.outputs.binary != ''"
+    _loud(python_job, compare)
+    for event in ("push", "pull_request"):
+        paths = _triggers("test_distributed_seams.yml")[event]["paths"]
+        assert "installer/headless/fake_model_server.py" in paths
+        assert "src/gaia/llm/hybrid.py" in paths
+        assert "src/gaia/agents/base/agent.py" in paths
+        assert "src/gaia/agents/base/memory.py" in paths

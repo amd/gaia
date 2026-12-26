@@ -310,6 +310,17 @@ func TestARelayedRestoreThatCannotTakeHandsBackTheChoice(t *testing.T) {
 	}
 }
 
+func TestARestoreOfAModelGaiaCannotPlaceNeverCallsItADownload(t *testing.T) {
+	m, _, _ := relayedChat(t)
+	m = m.WithStartupModel(StartupRestore, "local", "nimbus.llama-4")
+	updated, cmd := m.Update(startupModelMsg{})
+	m = runRelayed(t, updated.(ChatModel), cmd)
+	errs := errorsIn(m)
+	if len(errs) != 1 || strings.Contains(errs[0], "not downloaded") || !strings.Contains(errs[0], "provider may not be connected") {
+		t.Fatalf("errors = %q", errs)
+	}
+}
+
 // A question typed while the switch is checked runs on the new model.
 func TestAQuestionTypedDuringTheSwitchWaitsForIt(t *testing.T) {
 	m, c, _ := relayedChat(t)

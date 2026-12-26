@@ -6,6 +6,8 @@
 import zipfile
 from pathlib import Path
 
+from gaia.rag.docx_math import MATH_TAGS, equation_text
+
 #: Uncompressed size above which a .docx is refused as a likely zip bomb.
 MAX_UNCOMPRESSED_BYTES = 500 * 1024 * 1024
 
@@ -32,10 +34,12 @@ def extract_docx_text(docx_path: str) -> str:
     interleaved. Paragraph text is collected by walking the inline tree,
     so runs nested in hyperlinks, **content controls** (``w:sdt`` — the
     fields used by form/template documents), and textboxes are captured —
-    not just the direct runs that ``Paragraph.text`` exposes. Tabs and
+    not just the direct runs that ``Paragraph.text`` exposes. Equations are
+    written on one line (``(a+b)/c``, ``x^2``). Tabs and
     line/page breaks become whitespace so adjacent words don't glue
     together, and the ``mc:Fallback`` (VML) twin of a DrawingML textbox is
-    skipped so shape text isn't emitted twice. Table cells (including
+    skipped so shape text isn't emitted twice. So is the old place of text
+    moved with Track Changes (``w:moveFrom``). Table cells (including
     tables nested in a cell, and rows/cells wrapped in repeating-section
     content controls) and block-level content controls are recursed into.
 
@@ -100,7 +104,9 @@ def extract_docx_text(docx_path: str) -> str:
     w_sdt_content = qn("w:sdtContent")
     w_tr, w_tc = qn("w:tr"), qn("w:tc")
     w_t, w_tab = qn("w:t"), qn("w:tab")
+    w_ptab, w_hyphen = qn("w:ptab"), qn("w:noBreakHyphen")
     w_br, w_cr = qn("w:br"), qn("w:cr")
+    w_move_from = qn("w:moveFrom")
     # ``mc`` (markup-compatibility) isn't in python-docx's prefix map,
     # so qn() can't resolve it — use the namespace URI directly.
     mc_fallback = (
@@ -112,16 +118,21 @@ def extract_docx_text(docx_path: str) -> str:
         # leaf elements to text. Descends through runs, hyperlinks,
         # inline content controls (w:sdt), and textbox content so their
         # text is captured — but skips ``mc:Fallback`` (the VML twin of
-        # a DrawingML textbox) so shape text is not emitted twice.
+        # a DrawingML textbox) and ``w:moveFrom`` (where moved text used
+        # to be) so their text is not emitted twice.
         for child in elem:
             tag = child.tag
             if tag == w_t:
                 out.append(child.text or "")
-            elif tag == w_tab:
+            elif tag in (w_tab, w_ptab):
                 out.append("\t")
+            elif tag == w_hyphen:
+                out.append("-")
             elif tag in (w_br, w_cr):
                 out.append("\n")
-            elif tag == mc_fallback:
+            elif tag in MATH_TAGS:
+                out.append(equation_text(child))
+            elif tag in (mc_fallback, w_move_from):
                 continue
             else:
                 _para_runs(child, out)

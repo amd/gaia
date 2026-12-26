@@ -11,8 +11,13 @@ import pytest
 
 from gaia.filesystem.index import FileSystemIndexService
 from gaia.scratchpad.service import ScratchpadService
+from tests.unit.real_home_guard import protected_gaia_home
 
-REAL_GAIA_HOME = (Path.home() / ".gaia").resolve()
+# Under a test HOME, the account's own ``.gaia``.
+_PROTECTED = protected_gaia_home()
+if _PROTECTED is None:
+    pytest.skip("the account's real home cannot be found", allow_module_level=True)
+REAL_GAIA_HOME = _PROTECTED.resolve()
 
 
 def _is_under_real_home(path: Path) -> bool:

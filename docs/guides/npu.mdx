@@ -64,7 +64,7 @@ GAIA checks all four before it offers the NPU, and once the backend is installed
 FastFlowLM's own check (`flm validate`) as well. When one is missing, setup shows what is
 missing and how to fix it, and keeps chat on the GPU. Fix it, then choose **Check again**.
 `gaia init --profile npu` offers to raise the locked-memory limit, then stops with the same
-list for whatever is still missing. Settings › Model provider doesn't offer the NPU
+list for whatever is still missing. Settings › Models › Model provider doesn't offer the NPU
 model for download until then, and an NPU model you already have shows what is missing.
 When you run Lemonade yourself, GAIA judges only the NPU's driver and firmware: that
 Lemonade's own service sets its limits.
@@ -123,7 +123,7 @@ agent, the image tool asks for a PNG or JPEG copy of a GIF or BMP.
 GAIA sizes its context window to your PC: the smaller of the model's 128K maximum and what
 your free RAM holds, starting from 64K and dropping to 32K when memory is short. A larger
 window takes about 1.5 GB more RAM per 64K. To set it yourself, choose a size for the model
-in **Settings → Agent**, or set `GAIA_CTX_SIZE`.
+in **Settings → Models → Agent**, or set `GAIA_CTX_SIZE`.
 
 Measured on a Ryzen AI MAX+ 395 (FLM v1.0.7, Lemonade 2026.43.3), a 31K-token prompt
 processes at 472 tokens/s and generates at 7 tokens/s, with a first answer in 67 s. In
@@ -141,9 +141,12 @@ minutes each.
 
 `qwen4-35b-a3b-FLM` is Qwen4 35B A3B, the model GAIA runs on large GPUs, built for the
 NPU. It needs Lemonade 2026.51.5 or later (FastFlowLM 1.0.15) with its NPU backend
-installed, which `gaia init` does on a PC with an NPU. The model lists then show it
-as **Qwen4 35B A3B NPU**, marked **Untested**: GAIA's agent evals have not run on it yet,
-so `gaia init --profile npu` never picks it. It is a 45 GB download that sees images and
+installed, which `gaia init` does on a PC with an NPU. GAIA's agent evals have not run
+on it yet, so the model lists show it as **Qwen4 35B A3B NPU** only once you turn on
+**Experimental backends** (Settings → Advanced → Model server, or
+`gaia config set experimental_backends true`), tagged **Untested backend**, and
+`gaia init --profile npu` never picks it. Turning the switch off hides it again; if it
+is already your chat model, it keeps working. It is a 45 GB download that sees images and
 calls tools natively. FastFlowLM asks for a PC with 64 GB of RAM or more, so GAIA lists it
 only where about 50 GB of RAM is left after the share set aside for graphics: a 64 GB PC
 that gives 16 GB or more to graphics does not see it. The model fails to load when other
@@ -164,9 +167,6 @@ gaia chat --device npu
 # Chat on GPU (default)
 gaia chat
 
-# Chat on CPU
-gaia chat --device cpu
-
 # Single prompt on NPU
 gaia prompt "Hello" --device npu
 ```
@@ -176,7 +176,7 @@ gaia prompt "Hello" --device npu
 1. Launch with `gaia chat --ui`
 2. The Agent UI starts on the model you last picked. After `gaia init --profile npu` that is the NPU model; pick a GPU model in the model list to go back
 
-You don't need the NPU profile to try a model on the NPU. On a PC with an NPU, Settings › Model provider lists Gemma 4 E4B NPU, and Qwen4 35B A3B NPU on a larger PC, when they fit that memory. **Download** installs Lemonade's FLM backend if it is missing, then fetches the model. The terminal UI's model picker does the same. To add another FastFlowLM model, paste its Hugging Face link under [Add a model from Hugging Face](/guides/ai-providers#add-a-model-from-hugging-face).
+You don't need the NPU profile to try a model on the NPU. On a PC with an NPU, Settings › Models › Model provider lists Gemma 4 E4B NPU when it fits that memory, and Qwen4 35B A3B NPU on a larger PC with **Experimental backends** on. **Download** installs Lemonade's FLM backend if it is missing, then fetches the model. The terminal UI's model picker does the same. To add another FastFlowLM model, paste its Hugging Face link under [Add a model from Hugging Face](/guides/ai-providers#add-a-model-from-hugging-face).
 
 ### Evaluation
 
@@ -202,8 +202,15 @@ gaia eval agent --compare eval/results/run1/scorecard.json eval/results/run2/sco
 | Device | Model | Backend | Best For |
 |--------|-------|---------|----------|
 | **GPU** (default) | The chat model for this PC (see the [CLI reference](/reference/cli#choosing-models)) | llamacpp:vulkan | General use, best throughput |
-| **CPU** | The chat model for this PC (Qwen3.5 2B with 16 GB of RAM or less) | llamacpp:cpu | No GPU available (slower) |
-| **NPU** | gemma4-it-e4b-FLM | flm:npu | Power efficiency, leaving the GPU free |
+| **NPU** | gemma4-it-e4b-FLM, or the NPU model you set as `default_model` | flm:npu | Power efficiency, leaving the GPU free |
+
+`--device cpu` runs llama.cpp's CPU backend, which GAIA hasn't tested, so it is
+refused until you choose that backend yourself:
+
+```bash
+gaia config set experimental_backends true
+gaia config set llamacpp_backend cpu
+```
 
 ### Fallback Behavior
 
@@ -225,7 +232,7 @@ Verify your hardware:
 
 ### NPU is "not set up yet" on Linux
 
-Setup, Settings › Model provider or `gaia init --profile npu` lists what stops the NPU on this PC:
+Setup, Settings › Models › Model provider or `gaia init --profile npu` lists what stops the NPU on this PC:
 the driver, the firmware, access to `/dev/accel/accel0`, or the locked-memory limit. Each
 item says how to fix it, and [Linux](#linux) has the details. Chat keeps running on the GPU
 meanwhile.
@@ -254,7 +261,7 @@ Error pulling model: No built-in model with the name 'gemma4-it-e4b-FLM' is regi
 
 The FLM backend is missing, not the model. Lemonade discovers `*-FLM` models
 through the FLM runtime itself, so until `flm:npu` is installed none of them
-exist to pull. Downloading the model from Settings › Model provider or the terminal UI's
+exist to pull. Downloading the model from Settings › Models › Model provider or the terminal UI's
 picker installs the backend for you. From a terminal, install it first, then pull by
 name:
 

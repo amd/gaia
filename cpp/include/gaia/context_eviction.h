@@ -47,6 +47,9 @@ GAIA_API std::string parseContextEvictionMode(const std::string& value, const st
 /// hosted one, only when its cached/uncached input price ratio is known and at least 0.1.
 GAIA_API bool resolveContextEviction(const std::string& mode, const std::string& modelId, bool hosted);
 
+/// The tokens a request may take in a `window`-token model once room for the reply is kept.
+GAIA_API long requestRoom(int window, int replyTokens);
+
 /// Applies GAIA_CONTEXT_EVICTION, GAIA_EVICT_THRESHOLD, GAIA_EVICT_KEEP and
 /// GAIA_EVICT_MIN_BATCH to `cfg`; a malformed value throws std::invalid_argument.
 GAIA_API void applyContextEvictionEnv(AgentConfig& cfg);
@@ -56,10 +59,6 @@ GAIA_API size_t resultBodyOffset(const Message& m);
 
 /// Whether `m` is a tool result: a tool message, or one replayed from history as text.
 GAIA_API bool isToolResultMessage(const Message& m);
-
-/// The lines of a result most worth keeping in its stub: the first, then those with numbers,
-/// headings and declarations, up to `maxChars`. Reads through a JSON object's text field.
-GAIA_API std::string resultDigest(const std::string& body, size_t maxChars = 400);
 
 /// Whether a result body is already a stub left by eviction or the overflow retry.
 GAIA_API bool isEvictedStub(const std::string& body);
@@ -73,7 +72,22 @@ public:
     /// `liveTokens` is the last measured prompt; `window` the loaded window in tokens.
     std::vector<size_t> select(const std::vector<Message>& messages, int step, long liveTokens, int window);
 
+    /// For a model whose cached input is too cheap to clear early: the results to evict so a request of
+    /// `requestTokens` fits `roomTokens`, oldest first, or none while it fits. Clears down to half the
+    /// room, so the prompt cache breaks seldom. The newest step's results go only when nothing else is
+    /// enough, and its last one never does.
+    std::vector<size_t> selectToFit(const std::vector<Message>& messages, int step, long requestTokens,
+                                    long roomTokens);
+
 private:
+    struct Live {
+        size_t index;
+        int age;
+        long tokens;
+    };
+    /// The results that may be evicted, oldest first; a result is dated the first time it is seen.
+    std::vector<Live> evictable(const std::vector<Message>& messages, int step);
+
     int keepSteps_;
     long thresholdTokens_;
     long minBatchTokens_;

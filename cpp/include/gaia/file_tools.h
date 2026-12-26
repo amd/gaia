@@ -227,9 +227,11 @@ public:
     static ToolInfo fileRead();
 
     /// file_write: Write content to a file (creates parent dirs).
-    /// Args: {"path": string, "content": string}
+    /// Args: {"path": string, "content": string, "append"?: bool, "new_line"?: bool}
     /// Returns: {"success": true, "path": string, "bytes_written": int,
-    ///           "content_hash": string}
+    ///           "content_hash": string, "line_break_added"?: true}
+    /// An append adds the content byte for byte; with new_line it first adds
+    /// the line break the file lacks (see breakBeforeAppend).
     /// Rejected with {"error": ..., "stale": true} when the file changed
     /// since it was read.
     /// On error: {"error": string}
@@ -269,11 +271,37 @@ public:
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";
 
+    /// The grants over an offerableFolder(): new files put in it, and reading the files in it.
+    static constexpr const char* kNewFilesFamily = "new_files";
+    static constexpr const char* kFileReadsFamily = "file_reads";
+
     /// What "always" covers for a write or edit of `path`: "<folder>/*" for the
     /// folder the file sits directly in, or "" when no folder grant is safe (a
     /// home or root folder, a hidden or .git part, a folder on PATH, a link out
     /// of the folder, a file with another name). The Python agent's folder grant.
     static std::string changeScope(const std::string& path);
+
+    /// Whether a write to `path` may share a card with others: false for one that needs its own
+    /// question (a hidden or .git part, a folder on PATH, a program, a credential file, a link).
+    static bool sharesCard(const std::string& path);
+
+    /// The folder one answer about files may cover for `path`, as changeScope() writes it, or ""
+    /// where that would be too broad or too private: changeScope()'s places, a drive root, home,
+    /// Documents, Desktop or Downloads themselves, system, program, app-data and credential folders.
+    static std::string offerableFolder(const std::string& path);
+
+    /// The line break a new_line append puts before `content` on a file holding
+    /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text
+    /// and neither it ends nor `content` starts with a line break; "" otherwise.
+    static std::string breakBeforeAppend(const std::string& existing, const std::string& content);
+
+    /// Where an append of `content` to `path` lands, for the approval card.
+    struct AppendLanding {
+        bool fileHasText = false;  ///< the file exists, can be read, and isn't empty
+        std::string lastLine;      ///< its last line, without the line break
+        bool newLine = false;      ///< the content starts on a line of its own
+    };
+    static AppendLanding appendLanding(const std::string& path, const std::string& content, bool newLine);
 
 private:
     // Implementation callbacks

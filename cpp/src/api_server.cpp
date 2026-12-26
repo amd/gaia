@@ -186,7 +186,7 @@ Image imageFromPart(const json& part) {
                                     " bytes");
     }
     try {
-        return Image::fromBytes(std::move(bytes), mime);
+        return Image::fromBytes(std::move(bytes), mime).fitWithin();
     } catch (const std::invalid_argument& e) {
         throw RequestError(400, std::string("invalid image: ") + e.what());
     }

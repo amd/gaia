@@ -500,7 +500,12 @@ def run_once(
     start = time.time()
     try:
         proc = subprocess.run(
-            cmd, cwd=work, env=env, capture_output=True, timeout=timeout
+            cmd,
+            cwd=work,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=timeout,
         )
         elapsed = time.time() - start
         stdout = proc.stdout.decode("utf-8", errors="replace")

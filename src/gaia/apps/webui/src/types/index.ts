@@ -3,12 +3,15 @@
 
 /** Types shared across the GAIA Agent UI frontend. */
 
-import type { TurnSummaryResponse } from './api.gen';
+import type { ActiveRunActivity, ActiveRunAsk, ActiveRunStep, AutomationOrigin, TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
+import type { AgentStep } from './steps';
 
+export type { AutomationOrigin } from './api.gen';
 export * from './files';
 export * from './setup';
+export * from './steps';
 export * from './stream';
 
 export interface Session {
@@ -17,6 +20,11 @@ export interface Session {
     /** True when the title was explicitly set (rename/API) and is pinned
      *  against auto-retitling (#2165). */
     title_is_custom?: boolean;
+    /** What the list draws beside the title: a name and hue from utils/chatIcons.ts. */
+    icon?: string;
+    icon_hue?: string;
+    /** The user picked it, so GAIA leaves it alone. */
+    icon_is_custom?: boolean;
     created_at: string;
     updated_at: string;
     model: string;
@@ -54,12 +62,27 @@ export type SessionKind = 'chat' | 'eval' | 'scheduled';
 /** What a chat's running turn is paused on. */
 export type AwaitingUser = 'permission' | 'question';
 
+/** The step a running turn is on, as the backend saw it last. */
+export type RunStep = ActiveRunStep;
+/** What a paused turn wants from the user. */
+export type RunAsk = ActiveRunAsk;
+
+/** What a running chat is doing, for its row in the list. */
+export interface RunActivity {
+    /** When the turn started, by this device's clock. */
+    startedAt: number;
+    step?: RunStep;
+    ask?: RunAsk;
+}
+
 /** GET /api/chat/active: chats with a turn in flight. */
 export interface ActiveRuns {
     session_ids: string[];
     /** Chats waiting for the model, first to run next first. */
     queued: string[];
     awaiting_user: Record<string, AwaitingUser>;
+    /** Chat id → how long its turn has run and what it is on. */
+    activity?: Record<string, ActiveRunActivity>;
 }
 
 /** Per-device configuration for an agent (CPU / GPU / NPU). */
@@ -307,7 +330,8 @@ export interface AgentMcpServer {
 }
 
 export interface InferenceStats {
-    tokens_per_second: number;
+    /** Absent when the answer was too short to time. */
+    tokens_per_second?: number;
     time_to_first_token: number;
     input_tokens: number;
     output_tokens: number;
@@ -338,9 +362,12 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+/**
+ * The exact count of the chat's latest request: Lemonade's (`x_lemonade_context`), or for an
+ * online model the usage its provider sent back.
+ */
 export interface ContextMeasured {
-    source: 'lemonade';
+    source: 'lemonade' | 'provider';
     model?: string | null;
     prompt_tokens: number;
     /** What the request wrote back, thinking included. */
@@ -543,6 +570,10 @@ export interface Message {
     agentProgram?: string;
     /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
     retryable?: boolean;
+    /** On a question asked again without getting an answer: the id of the earlier question, still above with its answer. */
+    retryOf?: number;
+    /** This reply holds only the reason its question got no answer. */
+    noAnswer?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -551,6 +582,10 @@ export interface Message {
     page_elements?: PageElementWire[] | null;
     /** Notices from adding indexed files to the document library. */
     libraryNotices?: string[];
+    /** Client-side: why the server couldn't save this reply (`done.not_saved`), so it is only on this screen. */
+    notSaved?: string;
+    /** Set when an automation posted this message, rather than a turn. */
+    automation?: AutomationOrigin | null;
 }
 
 /** What one turn used, wrote, and sent off this PC (`done.turn_summary`). */
@@ -728,6 +763,8 @@ export interface WarmUpStatus {
     prompt_tokens?: number | null;
     cached_tokens?: number | null;
     error?: string | null;
+    /** The failure's named cause; the UI words this one itself. */
+    error_cause?: 'model_server_down' | null;
     /** The model the warm-up loads, once it is resolved. */
     model?: string | null;
     /** Where that model runs; null when Lemonade did not say. */
@@ -831,6 +868,8 @@ export interface PreflightReport {
     compatible: boolean;
     blockers: string[];
     warnings: string[];
+    /** The drive setup is short of space on, and by how much; null when none is. */
+    disk_short?: { need_gb: number; free_gb: number; free_up_gb: number; path: string; /** The chat model it's for; null for GAIA itself. */ model?: string | null } | null;
 }
 
 // ── MCP Server Types ──────────────────────────────────────────────────────
@@ -925,117 +964,6 @@ export interface TunnelStatus {
     device?: { name: string; lastSeen: string } | null;
 }
 
-// ── Agent Activity Types ──────────────────────────────────────────────────
-
-/** Structured command output for shell command results. */
-export interface CommandOutput {
-    command: string;
-    stdout: string;
-    stderr: string;
-    returnCode: number;
-    /** Why a non-zero exit is an answer, not a failure (grep's 1: no match). */
-    expectedExit?: string | null;
-    cwd?: string;
-    durationSeconds?: number;
-    truncated?: boolean;
-}
-
-/** A single retrieval chunk from RAG document search. */
-export interface RetrievalChunk {
-    id: number;
-    source?: string;
-    sourcePath?: string;
-    page?: number | null;
-    score?: number | null;
-    preview: string;
-    content: string;
-}
-
-/** A single step in the agent's execution. */
-export interface AgentStep {
-    id: number;
-    type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
-    /** Short label shown in collapsed view. */
-    label: string;
-    /** Detailed content shown when expanded. */
-    detail?: string;
-    /** A structured warning's locale key (#7116); rendered over `label` when known. */
-    key?: string;
-    /** Interpolation params for `key`, as the backend sent them. */
-    params?: Record<string, string>;
-    /** Tool name (for type='tool'). */
-    tool?: string;
-    /** Governance decision (for type='policy_alert'). */
-    decision?: string;
-    /** Governance policy reason (for type='policy_alert'). */
-    reason?: string;
-    /** Governance rule IDs (for type='policy_alert'). */
-    ruleIds?: string[];
-    /** Governance policy version (for type='policy_alert'). */
-    policyVersion?: string;
-    /** Governance receipt ID (for type='policy_alert'). */
-    receiptId?: string;
-    /** Tool result summary (for type='tool'). */
-    result?: string;
-    /** Whether this step completed successfully. */
-    success?: boolean;
-    /** A finished status the user waited on, such as a download; drawn with the turn (for type='status'). */
-    kept?: boolean;
-    /** The user said no to this call, so it never ran (for type='tool'). */
-    declined?: boolean;
-    /** Nobody answered its permission prompt in time, so it never ran (for type='tool'). */
-    timedOut?: boolean;
-    /** GAIA's own rule stopped this call; nobody was asked (for type='tool'). */
-    refused?: boolean;
-    /** GAIA turned this call down itself without asking, so it never ran (for type='tool'). */
-    autoDeclined?: boolean;
-    /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
-    skipped?: boolean;
-    /** Whether this step is currently running. */
-    active?: boolean;
-    /** Plan steps (for type='plan'). */
-    planSteps?: string[];
-    /** One plain line per plan step, parallel to planSteps (for type='plan'). */
-    planNarrations?: string[];
-    /** Zero-based index of the plan step being executed (for type='plan'). */
-    currentStep?: number;
-    /** What the tool call does, in plain words (for type='tool'). */
-    narration?: string;
-    /** Timestamp when this step started. */
-    timestamp: number;
-    /** Structured command output (for run_shell_command). */
-    commandOutput?: CommandOutput;
-    /** Retrieved document chunks (for RAG query tools). */
-    retrievalChunks?: RetrievalChunk[];
-    /** File list from file search tools. */
-    fileList?: {
-        files: Array<Record<string, unknown>>;
-        total: number;
-    };
-    /** MCP server name (for MCP tools). */
-    mcpServer?: string;
-    /** The connector's display name, e.g. "Git" (for MCP tools). */
-    mcpServerLabel?: string;
-    /** The server's own tool name, e.g. "git_log" (for MCP tools). */
-    mcpTool?: string;
-    /** The text an MCP tool returned. */
-    mcpOutput?: McpOutput;
-    /** Tool call latency in milliseconds. */
-    latencyMs?: number;
-    /** Card key the tool's result drew, persisted for reload (for type='tool'). */
-    render?: string;
-    /** That card's payload. */
-    data?: unknown;
-    /** A model the call needed and didn't find, so the row offers it (for type='tool'). */
-    needsModel?: 'vision';
-}
-
-/** The text an MCP tool returned, capped by the server. */
-export interface McpOutput {
-    text: string;
-    truncated?: boolean;
-}
-
 // ── AI providers (GET /api/providers) ─────────────────────────────────────
 
 /** Built-in providers, or the id of one the user added (`custom` in its info). */
@@ -1084,6 +1012,16 @@ export interface ProviderNetwork {
     detail: string | null;
 }
 
+/** Why a model is gone; the UI words it by `reason_code` (`utils/lostModel.ts`). */
+export interface LostModel {
+    reason_code: 'provider_gone' | 'provider_gone_local_only' | 'not_offered' | 'not_found';
+    /** The same sentence in English. */
+    message: string;
+    name: string;
+    /** Null when GAIA has no record of a provider. */
+    provider_name: string | null;
+}
+
 export interface ActiveModel {
     provider: ProviderId;
     /** Null only when an unreadable config hides the default; `config_error` says why. */
@@ -1094,8 +1032,12 @@ export interface ActiveModel {
     /** Who answers a cloud model, including one GAIA has no provider tab for; null when local. */
     provider_name?: string | null;
     is_default: boolean;
-    /** Local model on disk; null for a cloud model or while the server starts. */
+    /** Local model on disk; null for a cloud model, one GAIA can't place, or while the server starts. */
     downloaded?: boolean | null;
+    /** Where the model runs; null when GAIA can't tell. */
+    place?: 'local' | 'cloud' | null;
+    /** Set while the model is gone: its provider was removed, stopped offering it, or GAIA can't find it. */
+    lost?: LostModel | null;
     config_error?: string | null;
     /** Where a new chat would be answered, as the backend resolves it; null when it can't tell. */
     inference_remote?: boolean | null;
@@ -1112,6 +1054,9 @@ export interface ActiveModel {
         model?: string;
         reason?: string;
         reason_code?: string | null;
+        /** Set once when GAIA moved a saved model its provider is retiring. */
+        moved_from?: string | null;
+        moved_to?: string | null;
     };
 }
 
@@ -1150,7 +1095,8 @@ export interface RunMode {
 }
 
 export interface RunModesView {
-    active: RunModeId;
+    /** Null when GAIA can't tell where the picked model runs. */
+    active: RunModeId | null;
     modes: RunMode[];
 }
 
@@ -1190,6 +1136,8 @@ export interface ProviderModel {
     support?: 'verified' | 'untested' | null;
     /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
     backend_untested?: boolean;
+    /** Offered but may crash: tagged Experimental. Local models only. */
+    experimental?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */

@@ -35,10 +35,12 @@ from gaia.agents.base.console import (
     unattended_denial_message,
     user_denial_message,
 )
+from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
 from gaia.agents.base.tool_grants import PATH_ACCESS_PROMPT_TOOL, grant_scope
 from gaia.agents.base.tool_outcome import FAILED_STATUSES, tool_result_dict
 from gaia.agents.base.tool_outcome import tool_result_failed as _tool_result_failed
 from gaia.agents.base.tools import (
+    REASONING_LINE,
     get_tool_display_label,
     get_tool_metadata,
     reasoning_progress_message,
@@ -56,6 +58,7 @@ from gaia.agents.tools.connect_card import (
     CONNECT_CARD_SUMMARY,
     connect_card_in,
 )
+from gaia.agents.tools.plan_tools import PLAN_TOOL, check_stages
 from gaia.llm.providers.lemonade import (
     NATIVE_TOOL_CALLS_PREFIX,
     TOOL_CALL_PROGRESS_INTERVAL_S,
@@ -73,9 +76,12 @@ from gaia.ui.event_narration import (
     is_private_memory_write,
     sanitize_memory_args,
     sanitize_memory_result,
+    step_reason,
     tool_phrase,
+    unasked_notice,
 )
 from gaia.ui.generated_media import is_remote_or_device_path
+from gaia.ui.sidecar.native_tools import changes_label
 from gaia.ui.turn_summary import TurnLedger, search_hits
 from gaia.upload_names import display_file_name, upload_original_name
 from gaia.utils.json_string import (
@@ -445,6 +451,36 @@ _MARKUP_FAMILIES: tuple = (
 _MARKUP_OPEN_RE = re.compile("|".join(f"(?:{o.pattern})" for o, _ in _MARKUP_FAMILIES))
 _LINE_START_OPENERS = frozenset(o.pattern for o, _ in _MARKUP_FAMILIES[4:7])
 _FENCE_MARK_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# One tag of a call written as Qwen-style XML. An opener cut off before its ">"
+# runs to the end; <function_calls> and <parameters> are other words.
+_CALL_TAG_RE = re.compile(
+    r"(</(?:tool_call|function|parameter)>)"
+    r"|<tool_call>|<(?:function|parameter)(?=[\s=>]|\Z)[^>]*(?:>|\Z)"
+)
+
+
+def strip_tool_call_markup(text: str) -> str:
+    """*text* without tool-call markup (``<tool_call>``, ``<function…>``,
+    ``<parameter…>``, their closing tags and what they hold), prose kept.
+
+    Text without such markup comes back unchanged. Mirrors gaiacpp's
+    ``stripToolCallMarkup``.
+    """
+    kept: List[str] = []
+    depth = 0
+    start = 0
+    found = False
+    for tag in _CALL_TAG_RE.finditer(text):
+        found = True
+        if depth == 0:
+            kept.append(text[start : tag.start()])
+        depth = max(0, depth - 1) if tag.group(1) else depth + 1
+        start = tag.end()
+    if not found:
+        return text
+    if depth == 0:
+        kept.append(text[start:])
+    return "".join(kept).strip(" \t\r\n")
 
 
 def _fence_after(
@@ -702,8 +738,14 @@ class SSEOutputHandler(OutputHandler):
     #: What "always" would grant on that prompt; ``None`` when not offered.
     _relay_always_scope: Optional[str] = None
 
-    #: The path that prompt asks to open, when it is a path-access prompt.
-    _relay_path_access: Optional[str] = None
+    #: The wider "changes to files in <folder>" that prompt also offers.
+    _relay_changes_scope: Optional[str] = None
+
+    #: Whether that prompt carries a risk note, which no saved grant answers.
+    _relay_warned: bool = False
+
+    #: The paths that prompt asks to open, when it is a path-access prompt.
+    _relay_path_access: Tuple[str, ...] = ()
 
     #: The sidecar's tool name on that prompt, and the wording of its "always".
     _relay_tool: Optional[str] = None
@@ -832,9 +874,11 @@ class SSEOutputHandler(OutputHandler):
         # Only this id may be answered, so a late click cannot approve a newer one.
         self._relay_confirm_id = None
         self._relay_always_scope = None
-        self._relay_path_access = None
+        self._relay_path_access = ()
         self._relay_tool = None
         self._relay_always_label = None
+        self._relay_changes_scope = None
+        self._relay_warned = False
         # A relayed needs_input question the sidecar run is parked on.
         self._relay_question_id: Optional[str] = None
         # What the sidecar measured fills its context, from its ``final`` event.
@@ -865,6 +909,8 @@ class SSEOutputHandler(OutputHandler):
         # Live line for a draft answer a check is replacing; the draft is taken
         # back when the next reply or tool call starts. None when none is.
         self._superseded_answer: Optional[str] = None
+        # The call in flight is update_plan, whose events become the checklist.
+        self._stage_call = False
 
     def _emit(self, event: Dict[str, Any]):
         """Push an event to the queue for SSE delivery."""
@@ -887,17 +933,24 @@ class SSEOutputHandler(OutputHandler):
                         "retracts_answer": True,
                     }
                 )
+        if etype in ("tool_start", "tool_args", "tool_result", "tool_end"):
+            if etype == "tool_start":
+                self._stage_call = event.get("tool") == PLAN_TOOL
+            if self._stage_call:
+                # The stage list is the turn's checklist, never a step of its own.
+                if etype == "tool_start":
+                    self._flush_commentary()
+                elif etype == "tool_args":
+                    self._emit_stages(event.get("args"))
+                return
         if etype == "chunk":
             self._shown_fence, self._shown_line_start = _fence_after(
                 event.get("content") or "", self._shown_fence, self._shown_line_start
             )
             self._text_since_tool += event.get("content") or ""
-        elif etype == "tool_start":
-            # Text written just before a call narrates the work; it is not the answer.
-            note = self._text_since_tool.strip()
-            if note:
-                self.event_queue.put({"type": "commentary", "content": note})
-            self._text_since_tool = ""
+        elif etype in ("tool_start", "plan"):
+            # gaiacpp sends its checklist call as the plan alone, with no tool_start.
+            self._flush_commentary()
         elif etype == "answer":
             self._text_since_tool = ""
         elif etype in ("thinking", "status") and event.get("retracts_answer"):
@@ -911,6 +964,40 @@ class SSEOutputHandler(OutputHandler):
 
             event = with_categories(event)
         self.event_queue.put(event)
+
+    def _flush_commentary(self) -> None:
+        """Text written just before a call narrates the work; it is not the answer."""
+        raw = self._text_since_tool.strip()
+        # A hand-written copy of the call is no note; an empty one still
+        # takes the streamed text back off the answer.
+        note = strip_tool_call_markup(raw)
+        if note != raw:
+            logger.debug(
+                "Dropped %d chars of tool-call markup beside a call",
+                len(raw) - len(note),
+            )
+        if raw:
+            self.event_queue.put({"type": "commentary", "content": note})
+        self._text_since_tool = ""
+
+    def _emit_stages(self, args: Any) -> None:
+        """Send update_plan's list as the turn's checklist; a bad list waits for the model's retry."""
+        try:
+            stages = check_stages(
+                (args or {}).get("items") if isinstance(args, dict) else None
+            )
+        except ValueError as e:
+            logger.info("update_plan list not shown: %s", e)
+            return
+        texts = [s["content"] for s in stages]
+        self.event_queue.put(
+            {
+                "type": "plan",
+                "steps": texts,
+                "step_narrations": texts,
+                "stage_statuses": [s["status"] for s in stages],
+            }
+        )
 
     def _fence_at(self, unshown: str) -> "tuple[Optional[str], bool]":
         """Fence and line-start state at the end of *unshown*, after what was shown."""
@@ -988,6 +1075,17 @@ class SSEOutputHandler(OutputHandler):
             )
 
     def print_plan(self, plan: List[Any], current_step: int = None):
+        # The stage list shows as its own checklist, never as a step of this one.
+        kept = [
+            i
+            for i, step in enumerate(plan)
+            if not (isinstance(step, dict) and step.get("tool") == PLAN_TOOL)
+        ]
+        if not kept:
+            return
+        if current_step is not None:
+            current_step = kept.index(current_step) if current_step in kept else None
+        plan = [plan[i] for i in kept]
         # Convert plan items to strings for JSON serialization
         plan_strs = []
         narrations = []
@@ -1106,15 +1204,17 @@ class SSEOutputHandler(OutputHandler):
                 else self._last_tool_label
             )
             self.record_tool_args(safe_args)
-            self._emit(
-                {
-                    "type": "tool_args",
-                    "tool": self._last_tool_name,
-                    "args": safe_args,
-                    "detail": detail,
-                    "narration": derive_narration(self._last_tool_name, data),
-                }
-            )
+            event = {
+                "type": "tool_args",
+                "tool": self._last_tool_name,
+                "args": safe_args,
+                "detail": detail,
+                "narration": derive_narration(self._last_tool_name, data),
+            }
+            if step_reason(self._last_tool_name, data):
+                # The model's own words: the UI shows them as written, untranslated.
+                event["model_title"] = True
+            self._emit(event)
             return
 
         # Render-map fix (#2109): for tools registered in _RENDER_TOOL_TO_LANG,
@@ -1432,6 +1532,17 @@ class SSEOutputHandler(OutputHandler):
         if target:
             event["target"] = target
         self._emit(event)
+
+    def report_tool_output(self, lines: List[str]):
+        self._emit(
+            {
+                "type": "status",
+                "status": "working",
+                "message": lines[-1],
+                "phase": COMMAND_OUTPUT_PHASE,
+                "lines": list(lines),
+            }
+        )
 
     def report_speed(self, tokens: int, ms: int):
         self._emit({"type": "speed", "tokens": tokens, "ms": ms})
@@ -2137,7 +2248,7 @@ class SSEOutputHandler(OutputHandler):
                         self._in_thinking = True
                         # Inline <think> carries no word count, but it does
                         # prove the model has moved on from reading the prompt.
-                        self.report_phase("reasoning", "Reasoning")
+                        self.report_phase("reasoning", REASONING_LINE)
                         continue
                     else:
                         break  # No more <think> tags
@@ -2436,10 +2547,9 @@ class SSEOutputHandler(OutputHandler):
                 {
                     "type": "status",
                     "status": "warning",
-                    "message": (
-                        "Full access is on, so GAIA didn't ask first. "
-                        f"{derive_narration(tool_name, tool_args)}"
-                    ),
+                    "message": unasked_notice("full_access", tool_name, tool_args),
+                    # A mark on the call's own step, not a row of its own.
+                    "auto_approved": {"action": tool_name, "mode": "full_access"},
                 }
             )
             return True
@@ -2447,17 +2557,18 @@ class SSEOutputHandler(OutputHandler):
         if self.edit_is_auto_accepted(tool_name, tool_args):
             self._last_denial = None
             mode = "Accept edits" if self.accept_edits else "Workspace access"
+            notice_mode = "accept_edits" if self.accept_edits else "workspace_access"
             logger.info("%s ran '%s' inside the workspace", mode, tool_name)
-            self._emit(
-                {
-                    "type": "status",
-                    "status": "info",
-                    "message": (
-                        f"{mode} is on, so GAIA didn't ask first. "
-                        f"{derive_narration(tool_name, tool_args)}"
-                    ),
-                }
-            )
+            # Workspace has its own summary chip. Keep its notice in the
+            # transcript instead of attaching an Accept edits shield.
+            notice: Dict[str, Any] = {
+                "type": "status",
+                "status": "info" if self.accept_edits else "warning",
+                "message": unasked_notice(notice_mode, tool_name, tool_args),
+            }
+            if self.accept_edits:
+                notice["auto_approved"] = {"action": tool_name, "mode": notice_mode}
+            self._emit(notice)
             return True
 
         # A grant never answers a call only a person may approve.
@@ -3091,23 +3202,29 @@ class SSEOutputHandler(OutputHandler):
         self,
         confirm_id: Optional[str],
         always_scope: Optional[str] = None,
-        path_access: Optional[str] = None,
+        path_access: Optional[List[str]] = None,
         tool: Optional[str] = None,
         always_label: Optional[str] = None,
+        changes_scope: Optional[str] = None,
+        warned: bool = False,
     ) -> None:
         """Record (or clear, with ``None``) the sidecar prompt now pending.
 
         *always_scope* is what an "always" answer grants, when one is offered,
         and *always_label* its wording. *tool* is the sidecar's own name for the
         call, which a grant saved for every chat is matched on.
-        *path_access* is the path a path-access prompt asks to open.
+        *path_access* is the paths a path-access prompt asks to open, and
+        *changes_scope* the wider "always" the same prompt offers, if any.
+        *warned* says it carries a risk note, so no saved grant answers it.
         """
         with self._confirm_lock:
             self._relay_confirm_id = confirm_id
             self._relay_always_scope = always_scope if confirm_id else None
-            self._relay_path_access = path_access if confirm_id else None
+            self._relay_path_access = tuple(path_access or ()) if confirm_id else ()
             self._relay_tool = tool if confirm_id else None
             self._relay_always_label = always_label if confirm_id else None
+            self._relay_changes_scope = changes_scope if confirm_id else None
+            self._relay_warned = warned if confirm_id else False
             if self._relay_confirm_timer is not None:
                 self._relay_confirm_timer.cancel()
                 self._relay_confirm_timer = None
@@ -3141,15 +3258,20 @@ class SSEOutputHandler(OutputHandler):
                 return confirm_id == self._relay_confirm_id
             return self._relay_confirm_id is not None
 
-    def relay_always_scope(self, confirm_id: Optional[str]) -> Optional[str]:
-        """What "always" grants on the pending prompt *confirm_id*, or None."""
+    def relay_always_scope(
+        self, confirm_id: Optional[str], changes: bool = False
+    ) -> Optional[str]:
+        """What "always" grants on the pending prompt *confirm_id*, or None.
+
+        *changes* asks for the wider answer the prompt also offers.
+        """
         with self._confirm_lock:
             if not confirm_id or confirm_id != self._relay_confirm_id:
                 return None
-            return self._relay_always_scope
+            return self._relay_changes_scope if changes else self._relay_always_scope
 
     def relay_saved_grant(
-        self, confirm_id: Optional[str]
+        self, confirm_id: Optional[str], changes: bool = False
     ) -> Optional[Tuple[str, str, str]]:
         """``(tool, scope, label)`` a grant for every chat would keep, or None.
 
@@ -3159,16 +3281,29 @@ class SSEOutputHandler(OutputHandler):
             if not confirm_id or confirm_id != self._relay_confirm_id:
                 return None
             tool, scope = self._relay_tool, self._relay_always_scope
+            if changes:
+                scope = self._relay_changes_scope
             if not tool or not scope:
                 return None
+            if changes:
+                return tool, scope, changes_label(scope)
             return tool, scope, self._relay_always_label or scope
 
-    def relay_path_access(self, confirm_id: Optional[str]) -> Optional[str]:
-        """The path the pending prompt *confirm_id* asks to open, or None."""
+    def relay_warned(self, confirm_id: Optional[str]) -> bool:
+        """Whether the pending prompt *confirm_id* carries a risk note."""
+        with self._confirm_lock:
+            return (
+                bool(confirm_id)
+                and confirm_id == self._relay_confirm_id
+                and self._relay_warned
+            )
+
+    def relay_path_access(self, confirm_id: Optional[str]) -> List[str]:
+        """The paths the pending prompt *confirm_id* asks to open."""
         with self._confirm_lock:
             if not confirm_id or confirm_id != self._relay_confirm_id:
-                return None
-            return self._relay_path_access
+                return []
+            return list(self._relay_path_access)
 
     def allow_relay_without_asking(self, confirm_id: str) -> bool:
         """Allow a sidecar prompt a grant saved for every chat covers; no card shows.
@@ -3191,6 +3326,7 @@ class SSEOutputHandler(OutputHandler):
         confirm_id: str,
         always: bool = False,
         timed_out: bool = False,
+        changes: bool = False,
     ) -> bool:
         """Hand the user's answer to the sidecar run parked on it.
 
@@ -3209,17 +3345,19 @@ class SSEOutputHandler(OutputHandler):
                 or proxy is None
                 or run_id is None
                 or (always and self._relay_always_scope is None)
+                or (always and changes and self._relay_changes_scope is None)
             ):
                 return False
             self._relay_confirm_id = None
             self._relay_always_scope = None
-            self._relay_path_access = None
+            self._relay_path_access = ()
             self._relay_tool = None
             self._relay_always_label = None
+            self._relay_changes_scope = None
         if timed_out:
             decision = "timeout"
         elif always:
-            decision = "always"
+            decision = "always_changes" if changes else "always"
         else:
             decision = "allow" if approved else "deny"
         proxy.tool_decision(run_id, decision, confirm_id)
@@ -3260,9 +3398,13 @@ class SSEOutputHandler(OutputHandler):
         self._emit(None)  # Sentinel value
 
 
-def _format_tool_args(  # pylint: disable=unused-argument
-    tool_name: str, args: Dict[str, Any]
-) -> str:
+# The Agent UI shows a shell command whole when its step is opened.
+_WHOLE_ARGS = {("run_shell_command", "command")}
+_ARG_CHARS = 150
+_WHOLE_ARG_CHARS = 4000
+
+
+def _format_tool_args(tool_name: str, args: Dict[str, Any]) -> str:
     """Format tool arguments into a human-readable string."""
     if not args:
         return ""
@@ -3272,12 +3414,13 @@ def _format_tool_args(  # pylint: disable=unused-argument
     for key, value in args.items():
         if value is None or value == "" or value is False:
             continue
+        limit = _WHOLE_ARG_CHARS if (tool_name, key) in _WHOLE_ARGS else _ARG_CHARS
         if value is True:
             parts.append(key)
         elif isinstance(value, (list, tuple)):
             parts.append(f"{key}: {', '.join(str(v) for v in value)}")
-        elif isinstance(value, str) and len(value) > 150:
-            parts.append(f"{key}: {value[:150]}...".replace("\n", "\n  "))
+        elif isinstance(value, str) and len(value) > limit:
+            parts.append(f"{key}: {value[:limit]}...".replace("\n", "\n  "))
         else:
             parts.append(f"{key}: {value}".replace("\n", "\n  "))
 

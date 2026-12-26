@@ -36,7 +36,11 @@ func TestColdStartThroughTheRealGaiaDaemonStart(t *testing.T) {
 	}
 	home := t.TempDir()
 	t.Setenv(daemon.EnvHome, home)
-	env := append(os.Environ(), "PYTHONPATH="+src, daemon.EnvHome+"="+home)
+	// A daemon starts the profile's own Lemonade and automations, so give it an empty profile.
+	profile := t.TempDir()
+	env := append(os.Environ(), "PYTHONPATH="+src, daemon.EnvHome+"="+home,
+		"HOME="+profile, "USERPROFILE="+profile, "GAIA_HOME="+filepath.Join(profile, ".gaia"),
+		"GAIA_CONFIG_DIR="+filepath.Join(profile, ".gaia"))
 
 	probe := exec.Command(python, "-c", "import gaia.cli, gaia.daemon.server")
 	probe.Env = env

@@ -75,6 +75,7 @@ KNOWN_TOOLS: Dict[str, tuple] = {
     ),
     "wait": ("gaia.agents.tools.wait_tools", "WaitToolsMixin"),
     "app_help": ("gaia.agents.tools.app_help_tools", "AppHelpToolsMixin"),
+    "plan": ("gaia.agents.tools.plan_tools", "PlanToolsMixin"),
     "user_input": ("gaia.agents.tools.user_input_tools", "UserInputToolsMixin"),
     "dictation": ("gaia.agents.tools.dictation_tools", "DictationToolsMixin"),
     "reasoning_effort": (

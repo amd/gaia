@@ -28,6 +28,7 @@ namespace {
 class FoldingAgent : public Agent {
 public:
     using Agent::Agent;
+    using Agent::setPinsConversationSlot;
     void initForTest() { init(); }
 
 protected:
@@ -909,6 +910,40 @@ TEST(HistoryFolding, ARepeatedWholeChatResendAfterAFailedSummaryDoesNotSummarize
     EXPECT_EQ(summaryCalls(rig.mock), 1u) << "still inside the room left after the failed prefix";
 }
 
+// A server that reports a small prompt count makes the whole resent chat look as if it fits.
+TEST(HistoryFolding, TurnsDroppedAfterAFailedSummaryStayDroppedWhenTheChatIsResent) {
+    Rig rig;
+    json reply = json::parse(answer("ok"));
+    reply["usage"] = {{"prompt_tokens", 100}, {"completion_tokens", 10}};
+    rig.mock.setResponder([body = reply.dump()](const std::string&) { return body; });
+    rig.mock.pushResponse(R"({"error":{"message":"busy"}})", 500);
+    HostChat host{rig};
+    auto said = [&host](const std::string& user, const std::string& assistant) {
+        host.chat.push_back(Message{MessageRole::USER, user});
+        host.chat.push_back(Message{MessageRole::ASSISTANT, assistant});
+    };
+    said("My locker code is 4719.", "Noted.");
+    for (int i = 0; i < 3; ++i) said(filler(i, 21000), "Thanks.");
+
+    const char* const questions[] = {"What is my locker code?", "And one more question.", "One more."};
+    for (const char* question : questions) {
+        host.turn(question);
+        EXPECT_LE(lastTurnBytes(rig.mock) / 3, 16384u - 4096u) << question << ": the chat overflowed the window";
+        EXPECT_EQ(firstUserOfLastTurn(rig.mock).rfind(hs::kHiddenTurnsNote, 0), 0u)
+            << question << ": the model is told turns are missing";
+    }
+    EXPECT_EQ(summaryCalls(rig.mock), 1u) << "the failed summary is not retried for the same chat";
+    EXPECT_EQ(rig.warnings.size(), 1u);
+
+    // A window that now holds the whole chat brings the dropped turns back.
+    AgentConfig cfg = rig.agent->config();
+    cfg.contextSize = 131072;
+    rig.agent->setConfig(cfg);
+    loadedAt(rig, 131072);
+    host.turn("Last one.");
+    EXPECT_EQ(firstUserOfLastTurn(rig.mock), "My locker code is 4719.");
+}
+
 TEST(HistoryFolding, AChangedChatRetriesAfterAFailedSummary) {
     Rig rig;
     HostChat host{rig};
@@ -978,6 +1013,20 @@ TEST(HistoryFolding, ArabicCjkAndEmojiFactsSurviveAFold) {
     const std::string first = firstUserOfLastTurn(rig.mock);
     for (const auto& fact : {arabic, cjk, emoji}) {
         EXPECT_NE(first.find("\"" + fact + "\""), std::string::npos) << fact;
+    }
+}
+
+TEST(HistoryFolding, TheSummaryCallRunsOnTheSideSlotSoTheChatsCacheSurvives) {
+    Rig rig;
+    rig.mock.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"Gemma-4-E4B-it-GGUF",)"
+                       R"("recipe":"llamacpp","recipe_options":{"ctx_size":16384,"llamacpp_args":"--parallel 3"}}]})");
+    rig.agent->setPinsConversationSlot(true);
+    rig.turn("My locker code is 4719.");
+    rig.mock.pushResponse(answer("- locker code 4719"));
+    rig.turn(rig.sized(0.95));
+    ASSERT_EQ(summaryCalls(rig.mock), 1u);
+    for (const auto& b : rig.mock.receivedBodies()) {
+        EXPECT_EQ(json::parse(b).value("id_slot", -1), isSummaryCall(b) ? 1 : 0) << b.substr(0, 200);
     }
 }
 

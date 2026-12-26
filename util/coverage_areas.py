@@ -53,6 +53,8 @@ def area_for(path: str) -> str | None:
         if parts[3] == "python":
             return f"hub/agents/{parts[2]}/python"
         return None
+    if p.startswith("tui/third_party/"):
+        return None
     if p.startswith("tui/internal/ui/"):
         return "tui/internal/ui"
     if p.startswith("tui/"):

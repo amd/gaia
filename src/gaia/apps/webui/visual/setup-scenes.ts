@@ -113,6 +113,17 @@ const PLAN_NPU_NOT_READY = {
     },
 };
 const PLAN_NO_VISION = { ...PLAN, chat_model: { id: MINE.id, user_set: true, size_gb: 0, downloaded: true }, recommended_model: null };
+// A chat model that reads no images, beside four downloaded ones that do.
+const TEXT_ONLY = entry({ id: 'gpt-oss-20b-mxfp4-GGUF', name: 'gpt-oss 20B', downloaded: true, size_gb: 0, planned: true, selected: true });
+const PLAN_VISION_CHOICES = {
+    ...PLAN,
+    chat_model: { id: TEXT_ONLY.id, user_set: true, size_gb: 0, downloaded: true },
+    catalog: [
+        TEXT_ONLY,
+        ...[{ ...QWEN, roles: ['chat'] }, GEMMA, QWEN_4B, QWEN_2B].map((e) => ({ ...e, fits: true, setup_offer: true, reads_images: true, downloaded: true, size_gb: 0 })),
+        EMBED,
+    ],
+};
 const PLAN_TOO_BIG = {
     ...PLAN,
     chat_model: { id: QWEN_ID, user_set: true, size_gb: 23.3, downloaded: false },
@@ -316,6 +327,11 @@ const SERVER_FAILED = {
 };
 
 const HARDWARE = { compatible: true, blockers: [], warnings: [], ram_gb: 128, gpu_name: 'AMD Radeon 8060S', npu_detected: true, disk_free_gb: 25, lemonade_running: true };
+const HARDWARE_DISK_SHORT = {
+    ...HARDWARE, compatible: false, disk_free_gb: 2.1,
+    blockers: [`Not enough disk space: downloading ${GEMMA_ID} needs about 8.0 GB, but only 2.1 GB is free on ${PLAN.disk.path}.`],
+    disk_short: { need_gb: 8, free_gb: 2.1, free_up_gb: 5.9, path: PLAN.disk.path },
+};
 /** No model server answered, so the GPU, NPU and model memory are unknown (#9584). */
 const HARDWARE_TWO_GPUS = { ...HARDWARE, gpu_name: DGPU_NAME, gpu_names: [DGPU_NAME, 'AMD Radeon 8060S'] };
 const HARDWARE_NO_SERVER = { ...HARDWARE, gpu_name: null, npu_detected: null, lemonade_running: false };
@@ -363,7 +379,7 @@ const CLOUD_MODELS = {
     provider: 'fireworks',
     models: [
         { id: 'accounts/fireworks/models/qwen3p6-35b-a3b', context_length: 262144, downloaded: true, labels: [], rank: 1, note: null, evidence: null },
-        { id: 'accounts/fireworks/models/deepseek-v4p1-flash', context_length: 131072, downloaded: true, labels: [], rank: 2, note: null, evidence: null },
+        { id: 'accounts/fireworks/models/deepseek-v4p1-flash-1214', context_length: 131072, downloaded: true, labels: [], rank: 2, note: null, evidence: null },
     ],
 };
 const CONNECT_REFUSED = 'Fireworks AI did not accept this key (401 Unauthorized). Check the key and try again.';
@@ -578,9 +594,7 @@ export const SETUP_SCENES: SetupScene[] = [
             const title = page.locator('#setup-title');
             await expect(title).toBeFocused();
             expect(await title.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('none');
-            // Its focus mark spans the words, not the whole column.
-            const [titleWidth, columnWidth] = await title.evaluate((el) => [el.getBoundingClientRect().width, el.parentElement!.getBoundingClientRect().width]);
-            expect(titleWidth).toBeLessThan(columnWidth / 2);
+            expect(await title.evaluate((el) => getComputedStyle(el).boxShadow)).toBe('none');
         },
     },
     {
@@ -608,6 +622,17 @@ export const SETUP_SCENES: SetupScene[] = [
         reach: async (page) => {
             await toPlan(page);
             await expect(page.locator('.setup-stage .setup-error')).toBeVisible();
+        },
+    },
+    {
+        // Too little disk for the chat model: setup can't start until space is freed.
+        name: 'plan-disk-blocked',
+        answers: { plan: PLAN_SHORT, hardware: HARDWARE_DISK_SHORT },
+        reach: async (page) => {
+            await toPlan(page);
+            // One disk message, not the plan's own beside it.
+            await expect(page.locator('.setup-stage .setup-error')).toHaveCount(1);
+            await page.locator('.setup-stage .setup-error .dl-details').scrollIntoViewIfNeeded();
         },
     },
     {
@@ -730,6 +755,19 @@ export const SETUP_SCENES: SetupScene[] = [
             await page.keyboard.press('Enter');
             await expect(more).toHaveAttribute('open');
             await expect(more.locator('.mc-chip.is-untested')).toBeVisible();
+        },
+    },
+    {
+        // Several downloaded models read images; only the one GAIA would pick says Recommended.
+        name: 'models-vision-choices',
+        answers: { plan: PLAN_VISION_CHOICES },
+        reach: async (page) => {
+            await toModels(page);
+            const images = page.locator('.mc-job').nth(1);
+            await expect(images.getByRole('radio')).toHaveCount(5);
+            await expect(images.locator('.mc-pill')).toHaveCount(1);
+            await expect(images.locator('li', { has: page.locator('.mc-pill') }).getByRole('radio')).toBeChecked();
+            await images.scrollIntoViewIfNeeded();
         },
     },
     {

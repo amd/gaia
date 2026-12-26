@@ -13,6 +13,7 @@ import { MessageBubble, formatShortTimestamp } from '../MessageBubble';
 import { tEn } from '../../i18n/useT';
 import type { Message } from '../../types';
 import bubbleCss from '../MessageBubble.css?raw';
+import indexCss from '../../styles/index.css?raw';
 
 vi.mock('../../services/api');
 
@@ -51,11 +52,19 @@ describe('table columns', () => {
 });
 
 describe('headings', () => {
-    it('step up from the 15 px body text', () => {
-        const size = (cls: string) => Number(new RegExp(`\\.${cls} \\{[^}]*font-size: (\\d+)px`).exec(flat)?.[1]);
-        expect(size('md-h2')).toBeGreaterThanOrEqual(20);
-        expect(size('md-h3')).toBeGreaterThanOrEqual(17);
-        expect(size('md-h4')).toBeGreaterThanOrEqual(16);
+    it('step up from the 16 px body text', () => {
+        const body = Number(/--fs-prose: ([\d.]+)px/.exec(indexCss)?.[1]);
+        const size = (cls: string) => body * Number(new RegExp(`\\.${cls} \\{[^}]*font-size: ([\\d.]+)em`).exec(flat)?.[1]);
+        expect(body).toBe(16);
+        expect(size('md-h2')).toBeGreaterThanOrEqual(22);
+        expect(size('md-h3')).toBeGreaterThanOrEqual(19);
+        expect(size('md-h4')).toBeGreaterThanOrEqual(17);
+    });
+
+    it('are drawn at every level, the deepest never smaller than the text', () => {
+        const { container } = renderAnswer('# a\n\n## b\n\n### c\n\n#### d\n\n##### e\n\n###### f');
+        expect([...container.querySelectorAll('h2, h3, h4, h5, h6')].map((h) => h.className))
+            .toEqual(['md-h2', 'md-h3', 'md-h4', 'md-h5', 'md-h5', 'md-h5']);
     });
 });
 

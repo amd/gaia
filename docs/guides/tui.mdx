@@ -60,8 +60,8 @@ Every release publishes a native installer per platform at
 [amd-gaia.ai](https://amd-gaia.ai/#install) (the page picks your platform). Each puts
 `gaia-cli` (this app) and `gaia-agent` (the Python GAIA agent) on disk and on your PATH,
 so there is nothing to unzip and nothing to `chmod`. On Windows x64, Linux x64 and Apple
-silicon it also puts `gaiacpp` there, the native GAIA agent, which the terminal runs once
-you choose it. See [Which agent program answers](#which-agent-program-answers).
+silicon it also puts `gaiacpp` there, the native GAIA agent and the one the terminal runs
+unless you choose the other. See [Which agent program answers](#which-agent-program-answers).
 
 | Platform | File | How to install | Installs to |
 | --- | --- | --- | --- |
@@ -74,7 +74,9 @@ you choose it. See [Which agent program answers](#which-agent-program-answers).
 On macOS and Linux the package carries only those binaries. The first time you
 open GAIA, setup installs the rest of GAIA (its Python part, the `gaia` command) into
 `~/.gaia`. That takes about two minutes and needs internet. The one-line installer
-(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead.
+(`curl -fsSL https://amd-gaia.ai/install.sh | sh`) installs it up front instead. If its
+`gaiacpp` download fails, it says so and how to retry or
+[use the Python agent instead](#when-the-saved-gaiacpp-cant-start).
 
 On Windows this is the one GAIA installer: on **Choose Components**, tick
 **Terminal** — and the desktop app too, if you want both. [Install GAIA](/guides/install)
@@ -306,6 +308,10 @@ Lemonade stores models on is underneath.
 
 **Verified** models passed GAIA's evaluations. **Untested** ones are used at your
 own risk: they may run, but tools, documents or images might not work well.
+**Experimental** marks Qwen4-35B-A3B-Loom, offered where Lemonade runs Loom but never
+picked for you, because it may crash mid-chat. Choose it and setup warns: switch to
+Qwen4 35B A3B if chat stops. The model picker (`/model`) tags it the same way and lists
+it under **All models**, not **Recommended**.
 
 Picking a chat model updates the rest:
 
@@ -457,10 +463,10 @@ downloaded but will not load:
   > [!]   Language model      user.embeddinggemma-300m-GGUF will not load
           It is downloaded, but the model server could not start it, so
           document search and memory will not work. Chat still does.
-          Stop GAIA's model server, then press r — it starts again with
+          Restart GAIA's model server, then press r — it starts again with
           current settings. If it still fails, attach the output of
           `gaia diagnostics` to a bug report.
-          run:    gaia lemonade embedded stop
+          run:    gaia daemon restart
           look:   https://github.com/amd/gaia/issues
 ```
 
@@ -765,6 +771,14 @@ Your message only enters the transcript once the agent actually received it. If
 delivery fails you are told why, and the text goes back to the queue (or to the
 composer, if the turn has already ended) rather than disappearing.
 
+A message can be as long as you like: the composer never cuts it. Text the model
+has no room for is still limited by the model's context window.
+
+If the agent stops unexpectedly, what it had written stays in the conversation
+and your next message starts it again, without the earlier messages. The error
+names a log, `~/.gaia/logs/agent-exit.log`, with the last lines the agent wrote;
+attach it to a bug report.
+
 Mid-turn messages need agent contract 2.15 or newer. On an older one `Enter`
 queues as before, and the TUI says so with the command to update.
 
@@ -796,9 +810,9 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |
 | `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |
 | `/memory` | See what the agent has stored about you — read-only, `Esc` to dismiss |
-| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat—and reading images when the selected cloud model carries the `vision` label (unless a local `vision_model` is pinned); non-vision cloud models still read images locally, and speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
+| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat—and reading images when the selected cloud model can read them: it carries the `vision` label in the model catalog or, for a provider you added, the provider's own model list says it accepts images (unless a local `vision_model` is pinned); other cloud models still read images locally, and speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) |
 | `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; on Fast and light, and through the background service, it opens the provider picker, which shows only tested models |
-| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings › Skills, then type `/skills` again to see it |
+| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings › Abilities › Skills, then type `/skills` again to see it |
 | `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and is not researched on its own. See [Deep research](/guides/gaia#deep-research) |
 | `/provider` | Choose where chat runs — Local, Fireworks AI, or the AMD LLM Gateway — and set its key. Under Local, **Ctrl+A** adds a model from a Hugging Face link. With [Local only](/reference/cli#local-only) on, connecting a cloud provider is refused. See [AI providers](/guides/ai-providers) |
 | `/gateway` | Connect the AMD LLM Gateway and pick which of its models GAIA uses. See [LLM gateway](/guides/llm-gateway) |
@@ -829,8 +843,8 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/copy` | Pick any message with `↑` / `↓` and copy it with `Enter` (`Esc` cancels) |
 | `/copy all` | Copy the whole conversation as markdown |
 | `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` first when it isn't on this PC — see [Which agent program answers](#which-agent-program-answers) |
-| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings › Features — see [Features](/guides/features) |
-| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings › Privacy and `gaia config set chat_retention_days` |
+| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings › Abilities › Features — see [Features](/guides/features) |
+| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1–3650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings › Safety and privacy › Privacy and `gaia config set chat_retention_days` |
 | `/agents` | List agents installed on this machine and switch to one, without quitting |
 | `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (↑↓ to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted — see [Improve GAIA while using it](/guides/harness-engineering) |
 | `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.28.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See [Updating GAIA](/guides/install#updating-gaia) |
@@ -873,9 +887,9 @@ On `gaiacpp`, the native agent, `/sessions` and `/skills`
 are not available yet. They drop out of `/help` and the palette
 too, and typing one answers with a line that names the Python agent
 (`/agent gaiapy` switches to it). Every other command works on both programs.
-On `gaiacpp`, `/context` and the status-bar meter show only what Lemonade
-counted: they fill after the first model call Lemonade counts, and stay empty on
-another model server.
+On `gaiacpp`, `/context` and the status-bar meter show only what was counted:
+by the provider for an online model, by Lemonade for a local one. They fill
+after the first counted model call, and stay empty on another local model server.
 
 With the GAIA agent, a line that starts with `/` and one word is read as a command and is
 never sent to the model. If it is not a command or an installed skill, the answer
@@ -964,14 +978,24 @@ reopens another one. If you deny it, the agent is told that this one command is 
 it must not run it through another tool or script, and it carries on with the
 rest of the task by other means and says what it could not do.
 
-A command GAIA's own checks don't cover — `git push`, `git fetch`, Python passed
-with `-c`, a PowerShell command it can't read, a line with `$(…)`, a path outside
-the project — is asked about too, with three differences. The prompt shows the
-exact line the shell will run, unshortened, and the full folder it runs in. A
-risk line says what it can do: "Sends your commits to the remote repository.",
-"Reads or changes files outside this project: …", or "Can run any code with your
-permissions — GAIA can't inspect this command." And only `y` and `n` are offered:
-approving runs that exact line once, and the next one asks again.
+Some commands are asked about every time: only `y` and `n` are offered, and
+approving runs that exact line once. Which ones depends on the
+[agent program](#which-agent-program-answers):
+
+- **Fast and light (`gaiacpp`):** one that prints or changes a sign-in
+  (`gh auth token`, `git credential`), hides a script (Python passed with `-c`,
+  PowerShell passed as text, `$(…)`, `gh alias`, `git -c`, or a `git config`
+  setting that runs a program), writes with `gh api`, runs `git push`, or ends
+  something on GitHub (`gh pr merge`, `gh issue close`; refused while the
+  `github-triage` skill is loaded). Routine commands such as
+  `git fetch`, `git pull` and `gh pr checkout` keep `a`.
+- **Full-featured (`gaiapy`):** all of those, except that it refuses the ones that
+  end something on GitHub, and any other command its checks don't cover: `git fetch`,
+  a line with `>`, a path outside the project.
+
+The prompt shows the exact line. When GAIA can't check what the command does, a
+line under it says so. The agent also can't wait on a command that is asked about
+every time, since a wait runs it over and over.
 
 ```
  WRITE  Run this command?
@@ -1035,9 +1059,10 @@ reaches it in a session, GAIA explains what it does and stays in `ask`; type
 straight to it. Turning it off is never gated. While it is on, a banner says so
 on every frame.
 
-Commands GAIA's checks don't cover — printing a credential (`gh auth token`), a
-`git` option that hides a script — ask once in `ask`, `accept edits` and
-`workspace`, showing the exact line, and no `a` answer covers them. An encoded PowerShell command, or
+Commands that are [asked about every time](#when-the-agent-asks-first), such as
+`gh auth token`, `git push` or a `git` option that hides a script, still ask in
+`ask`, `accept edits` and `workspace`, showing the exact line, and no `a` answer
+covers them. An encoded PowerShell command, or
 one that deletes or discards work on such a line, stays refused. Full access
 lifts all of this: the shell runs any command, asks nothing and refuses
 nothing. See [Full access](/reference/cli#full-access).
@@ -1116,7 +1141,7 @@ Session so far — 12 turns on fireworks.glm-5p3
   output tokens 93.0k
 
   cost          $1.4083 USD  (input $0.3921 + cached $0.2521 + output $0.4092)
-                published rates as of 2026-09-13
+                published rates as of 2026-12-22
 ```
 
 Two things that line is careful about, because a cost readout that gets them wrong
@@ -1137,7 +1162,7 @@ shows the line.
 
 ### Rates, and setting your own
 
-Rates for the models GAIA ships are built in, and every dollar figure is printed with
+Rates for the Fireworks models GAIA prices are built in, and every dollar figure is printed with
 the date they were read, so a stale card is visible rather than silent. A model with
 no published rate shows tokens and no dollars — an absent figure sends you to look it
 up, where a guessed one quietly prices your month wrong.
@@ -1185,7 +1210,9 @@ RUNS CODE  Run this command?
 
 The first line is a risk badge — `READ`, `WRITE`, `RUNS CODE` or
 `DESTRUCTIVE` — and the question. A prompt to let GAIA into a file or folder
-outside the chat's folders is headed `ACCESS`. Tools GAIA knows get a plain question (`Run
+outside the chat's folders is headed `ACCESS`. Saving files there is one `WRITE`
+prompt for the files of one step, listing each one; **a** then covers new files
+directly in that folder for the session, and a file already there still asks. Tools GAIA knows get a plain question (`Run
 this command?`, `Write this file?`, `Install this skill?`); any other tool reads
 `Allow <tool>?`. A `DESTRUCTIVE` prompt adds a warning line under the call.
 
@@ -1201,8 +1228,8 @@ another way. The exact call you denied isn't asked about again in that chat,
 even one that changes nothing such as `echo`, until you ask for it again or
 `/clear` the conversation. When nobody can answer — a
 scheduled or background run, or a prompt that expires — the command doesn't run.
-A command GAIA's own checks don't cover offers no `a`: it shows the exact line
-and a risk line, and runs once if you say yes (see
+Some commands, such as `gh auth token` and `git push`, offer no `a`: the prompt
+shows the exact line, which runs once if you say yes (see
 [When the agent asks first](#when-the-agent-asks-first)).
 
 The prompt names the tool *and its arguments*, because the argument is usually
@@ -1298,7 +1325,7 @@ does not answer the offer. The download shows its progress on one line (Esc
 cancels it), is checked against the release's checksums, and is installed in
 `~/.gaia/bin` only if it passes. Then the switch carries on as above. It is the
 same download the [Agent UI](/guides/agent-ui/settings) does in Settings ›
-Agent.
+Models › Agent.
 
 When this GAIA release has no `gaiacpp` for your PC, or the release can't be
 reached, `/agent gaiacpp` says which and changes nothing. A `gaiacpp` that fails
@@ -1359,9 +1386,9 @@ If the one named by `--agent-program` or `GAIA_TUI_AGENT` is not installed,
 saved or default `gaiacpp` that is not installed opens the screen described in
 [When the saved gaiacpp can't start](#when-the-saved-gaiacpp-cant-start).
 
-A `gaiacpp` the Agent UI downloaded has a record of its checksum next to it
-(`gaiacpp.install.json`), and the terminal UI checks the file against it before
-every run. If the file no longer matches, or the record is damaged, GAIA does
+A `gaiacpp` that the Agent UI, the one-line installer or the npm package put in
+place has a record of its checksum next to it (`gaiacpp.install.json`), and the
+terminal UI checks the file against it before every run. If the file no longer matches, or the record is damaged, GAIA does
 not run it: a saved choice opens the same screen, offering the download again or
 Full-featured, and a flag or variable stops the launch and names the file. It
 does not run another copy or the other program instead. A `flagship_agent`
@@ -1443,7 +1470,7 @@ Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI
 NPU, chosen by picking that model. It applies the next time the chat model
 loads. With `gaia config set experimental_backends true`, the model pickers also
 list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is
-tested and listed without it where Loom runs), tagged
+listed without it where Loom runs, tagged **Experimental**) and Qwen4 35B A3B NPU, tagged
 **Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).
 
 ## Asking GAIA about the terminal app

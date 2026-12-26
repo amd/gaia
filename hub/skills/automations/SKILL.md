@@ -2,7 +2,7 @@
 name: automations
 description: Reminders, alerts, triggers, summaries and the heartbeat — work GAIA does on its own and reports later. "Remind me at 5pm", "alert me if main breaks", "tell me when a good weather window opens", "summarize my inbox every morning", "check in every 30 minutes", "what are you watching?", "pause that", "stop those updates". Use whenever the user wants something done later, repeatedly, or only when something changes, or wants to see or change what is set up.
 license: MIT
-version: 2.0.0
+version: 2.2.0
 metadata:
   gaia:
     security_tier: community
@@ -16,17 +16,21 @@ metadata:
 
 # Automations
 
-GAIA can act without being asked again, through `gaia automation` run with
-`run_shell_command`. Listing never asks; every change shows the user the exact
-command and waits for them to approve it. Results reach the user through
-Discord today, so if `add` says nothing delivers it yet, tell them to connect
-Discord under Settings → Messaging in the GAIA app.
+GAIA can act without being asked again. Listing changes nothing; every change
+asks the user first. Tell them where results arrive in the words you get back.
+
+**If you have a `create_automation` tool, use it** and the other `*_automation`
+tools, never the matching command: only they deliver to the chat the user asked
+in. Their fields are the flags below without the dashes (`--rename` is `name`).
+Use `run_shell_command` with the commands if you lack those tools, and for what
+they don't do: `run`, `remove --all`, GitHub watches and `waiting:` rows.
 
 ## Pick the kind by when GAIA should speak
 
 | The user says | Kind | How |
 |---|---|---|
 | "remind me in 10 minutes / at 5pm / tomorrow 9am to …" | **reminder**, once | `--at` with `--say` (exact text, no AI) or `--prompt` (something to look up then) |
+| "remind me every weekday at 8am to …" | **repeating reminder** | `--every 1d --at 8am --days mon-fri` with `--prompt "Reply with only: Time to …"`, not `--say` |
 | "summarize … every morning at 8 / every 3 hours / every weekday" | **summary**, always speaks | `--every` with `--prompt`; `--at 8am` sets the time of day, `--days mon-fri` the days |
 | "alert me if CI breaks", "tell me when PR 12 is approved" — a GitHub fact | **trigger**: a cheap check, speaks only when its output changes | `--every` with `--check` and `--prompt` |
 | "let me know when a good weather window opens", "if anything urgent lands in my inbox" — needs judgment | **alert**: GAIA checks and stays silent unless something needs the user | `--every` with `--alert` and `--prompt` |
@@ -52,12 +56,11 @@ use an alert when it takes reading the web, mail or files and judging.
 | Instant GitHub activity alerts | `gaia discord watch --repo amd/gaia --mine kovtcharov,kovtcharov-amd` (again with a new `--mine` to change the accounts) |
 | Stop those | `gaia discord unwatch --repo amd/gaia` |
 
-Run each as its own `run_shell_command` call, with double quotes only. Refer to
-an automation by its name (or the id from `list`). `list` shows GitHub watches
-too, each with the command that changes or removes it. A `waiting:` row is not
-an automation: it is a message that already ran and reaches Discord when the
-bridge is back. Removing its automation drops it; to drop only the message,
-`gaia automation remove "waiting:<id>"`.
+Run each on its own, with double quotes only. Refer to an automation by its
+name (or id). `gaia automation list` shows GitHub watches too, each with the
+command that changes or removes it. A `waiting:` row is a message that came due
+and waits for the app or Discord to open. Removing its automation drops it; to
+drop only the message, `gaia automation remove "waiting:<id>"`.
 
 For a watch, pin down which GitHub accounts are the user's own: their activity
 is not news to them. Use the ones they named; if none, ask once ("Which GitHub

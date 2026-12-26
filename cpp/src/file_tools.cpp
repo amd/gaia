@@ -28,10 +28,12 @@
 #include <string>
 #include <vector>
 
+#include "gaia/file_changes.h"
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
 #include "text_util.h"
+#include "user_folders.h"
 #include "utf8_encode.h"
 
 namespace fs = std::filesystem;
@@ -1001,6 +1003,18 @@ json FileIOTools::doFileRead(const json& args) {
         bool shownEndsWithCrlfBreak = false;
         LineBreaks breaks;
         std::uint64_t totalBytes = 0;
+        // A lone \r (old Mac files) ends a line too. A full read keeps it as the file's own byte, so
+        // file_edit matches what was shown; a line range shows its lines joined by '\n' like any other.
+        const bool ranged = startLine > 0 || endLine > 0;
+        bool crShown = false;      // the last byte added to content is a \r that may end a line
+        bool crIsSeparator = false;  // a full read's lone \r already separates the next line
+        auto endLoneCrLine = [&]() {
+            if (ranged && crShown) content.pop_back();
+            if (!ranged && crShown) crIsSeparator = true;
+            crShown = false;
+            lineOpen = false;
+            ++lineNumber;
+        };
 
         while (file.good()) {
             file.read(buffer.data(), static_cast<std::streamsize>(kChunkBytes));
@@ -1014,6 +1028,7 @@ json FileIOTools::doFileRead(const json& args) {
             for (std::streamsize i = 0; i < got; ++i) {
                 const char c = buffer[static_cast<size_t>(i)];
                 const bool afterCr = breaks.previous == '\r';
+                if (afterCr && c != '\n') endLoneCrLine();
                 breaks.add(c);
                 lastByteWasNewline = (c == '\n');
 
@@ -1021,10 +1036,11 @@ json FileIOTools::doFileRead(const json& args) {
                     (startLine <= 0 || lineNumber >= startLine) &&
                     (endLine <= 0 || lineNumber <= endLine);
 
+                bool shownCr = false;
                 if (inRange && !truncated) {
                     if (!lineOpen) {
                         // Included lines are joined by '\n', no trailing one.
-                        if (emittedLines > 0) content.push_back('\n');
+                        if (emittedLines > 0 && !crIsSeparator) content.push_back('\n');
                         ++emittedLines;
                         lineOpen = true;
                         shownEndsWithCrlfBreak = false;
@@ -1033,11 +1049,14 @@ json FileIOTools::doFileRead(const json& args) {
                     if (c != '\n') {
                         if (content.size() < kMaxReadBytes) {
                             content.push_back(c);
+                            shownCr = c == '\r';
                         } else {
                             truncated = true;
                         }
                     }
                 }
+                crShown = shownCr;
+                crIsSeparator = false;
 
                 if (c == '\n') {
                     lineOpen = false;
@@ -1050,6 +1069,10 @@ json FileIOTools::doFileRead(const json& args) {
             return json{{"error", "Read failed part way through: " + path}};
         }
 
+        if (breaks.previous == '\r') {
+            endLoneCrLine();
+            lastByteWasNewline = true;
+        }
         // Trailing '\n' handling: "a\nb\n" is 2 lines, "a\nb" is also 2.
         int totalLines = lineNumber - 1;
         if (totalBytes > 0 && !lastByteWasNewline) ++totalLines;
@@ -1186,14 +1209,47 @@ json FileIOTools::doFileRead(const json& args) {
         // Rows that are not data, and labels that differ only by case or spacing, are what a
         // small model's script totals wrongly.
         if ((ext == ".csv" || ext == ".tsv") && !truncated && startLine <= 0 && endLine <= 0) {
+            // Rows end at \r\n, \n or a lone \r (old Mac files); a line end inside a quoted cell stays in it.
             std::vector<std::string> rows;
-            {
-                std::istringstream in(content);
-                for (std::string line; std::getline(in, line);) {
-                    if (!line.empty() && line.back() == '\r') line.pop_back();
-                    rows.push_back(line);
+            std::vector<size_t> rowLine;
+            auto splitRows = [&](bool honourQuotes) {
+                rows.clear();
+                rowLine.clear();
+                std::string row;
+                size_t line = 1, start = 1;
+                bool quoted = false;
+                for (size_t i = 0; i < content.size(); ++i) {
+                    const char c = content[i];
+                    if (honourQuotes && c == '"') {
+                        const bool cellStart = row.empty() || row.back() == ',' || row.back() == ';' || row.back() == '\t';
+                        if (!quoted && cellStart) quoted = true;
+                        else if (quoted && i + 1 < content.size() && content[i + 1] == '"') row.push_back(content[i++]);
+                        else if (quoted) quoted = false;
+                    }
+                    if (c != '\r' && c != '\n') {
+                        row.push_back(c);
+                        continue;
+                    }
+                    const size_t width = c == '\r' && i + 1 < content.size() && content[i + 1] == '\n' ? 2 : 1;
+                    ++line;
+                    if (quoted) {
+                        row.append(content, i, width);
+                    } else {
+                        rows.push_back(std::move(row));
+                        rowLine.push_back(start);
+                        row.clear();
+                        start = line;
+                    }
+                    i += width - 1;
                 }
-            }
+                if (!row.empty()) {
+                    rows.push_back(std::move(row));
+                    rowLine.push_back(start);
+                }
+                return !quoted;
+            };
+            // An unclosed quote would swallow every later row, so split as plain lines then.
+            if (!splitRows(true)) splitRows(false);
             auto blank = [](const std::string& r) {
                 return std::all_of(r.begin(), r.end(), [](unsigned char c) { return std::isspace(c) || c == ',' || c == ';'; });
             };
@@ -1231,7 +1287,7 @@ json FileIOTools::doFileRead(const json& args) {
                         if (i + 1 < rows.size()) ++blanks;
                         continue;
                     }
-                    const std::string line = std::to_string(i + 1);
+                    const std::string line = std::to_string(rowLine[i]);
                     if (rows[i] == header) {
                         found.push_back("line " + line + " repeats the header");
                         continue;
@@ -1665,8 +1721,16 @@ fs::path homeFolder() {
     return home.empty() ? fs::path() : fs::u8path(home);
 }
 
+// GAIA's documents folder is where chats save by default, and sits in the hidden ~/.gaia: judged from there down.
 bool hiddenPart(const fs::path& p) {
-    for (const auto& part : p) {
+    fs::path judged = p;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome()}) {
+        bool same = false;
+        const std::string below =
+            home.empty() ? "" : partBelow(foldedKey(p), foldedKey(fs::u8path(home) / "documents"), same);
+        if (!below.empty()) judged = fs::u8path(below);
+    }
+    for (const auto& part : judged) {
         const std::string name = part.u8string();
         if (name.size() > 1 && name[0] == '.' && name != "..") return true;
     }
@@ -1680,7 +1744,38 @@ bool programFile(const fs::path& target) {
     return ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd";
 }
 #endif
+
+// Whether the file itself needs its own question, whatever folder it is in.
+bool asksAlone(const fs::path& p) {
+#ifdef _WIN32
+    if (programFile(p)) return true;
+#endif
+    return hiddenPart(p) || landsWhereCodeRuns(p);
+}
 }  // namespace
+
+bool FileIOTools::sharesCard(const std::string& path) {
+    if (path.empty() || !protectedWriteReason(path).empty() || !credentialFileReason(path).empty()) return false;
+    std::error_code ec;
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    if (ec || !target.has_filename() || fs::is_symlink(fs::symlink_status(target, ec))) return false;
+    const fs::path real = fs::weakly_canonical(target, ec);
+    return !ec && !asksAlone(target) && !asksAlone(real);
+}
+
+std::string FileIOTools::offerableFolder(const std::string& path) {
+    const std::string scope = changeScope(path);
+    if (scope.empty()) return "";
+    std::error_code ec;
+    const fs::path folder = fs::weakly_canonical(fs::u8path(scope.substr(0, scope.size() - 2)), ec);
+    if (ec) return "";
+    const std::string named = folder.u8string();
+    if (detail::isBroadFolder(folder) || !protectedFolderOf(named).empty() || !credentialFolderOf(named).empty() ||
+        !credentialFileReason(path).empty()) {
+        return "";
+    }
+    return folder.generic_u8string() + "/*";
+}
 
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
@@ -1701,10 +1796,7 @@ std::string FileIOTools::changeScope(const std::string& path) {
         if (!home.empty() && pathKey(folder) == pathKey(home)) return "";
     }
     for (const fs::path& p : {target, realTarget}) {
-        if (hiddenPart(p) || landsWhereCodeRuns(p)) return "";
-#ifdef _WIN32
-        if (programFile(p)) return "";
-#endif
+        if (asksAlone(p)) return "";
     }
     // Writes go into the file in place, so another name for it would change too.
     std::error_code linkEc;
@@ -1769,19 +1861,17 @@ ToolInfo FileIOTools::fileWrite() {
     ToolInfo info;
     info.name = "file_write";
     info.description =
-        "Write content to a file. Creates parent directories if they do not "
-        "exist. Overwrites the file if it already exists, unless append is true: "
-        "then the content is added at its end, so a long file can be written in "
-        "parts. Rejected if the file changed on disk after the last file_read — "
-        "re-read it first.";
+        "Write content to a file, creating parent directories. Replaces the file "
+        "unless append is true, which adds to its end so a long file can go in "
+        "parts. Rejected if the file changed since the last file_read: re-read it first.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
-        {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to write"},
-        {"content", ToolParamType::STRING, /*required=*/true,
-         "The text content to write to the file"},
+        {"path", ToolParamType::STRING, /*required=*/true, "Path of the file to write"},
+        {"content", ToolParamType::STRING, /*required=*/true, "The text to write"},
         {"append", ToolParamType::BOOLEAN, /*required=*/false,
-         "Add the content at the end of the file instead of replacing it (default false)"},
+         "Add to the end instead of replacing (default false)"},
+        {"new_line", ToolParamType::BOOLEAN, /*required=*/false,
+         "With append, to add a line: start it on a new line. Not for parts of one file"},
     };
     info.callback = doFileWrite;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
@@ -1792,6 +1882,33 @@ ToolInfo FileIOTools::fileWrite() {
         return path.empty() ? path : absoluteResultPath(path);
     };
     return info;
+}
+
+std::string FileIOTools::breakBeforeAppend(const std::string& existing, const std::string& content) {
+    if (existing.empty() || content.empty()) return "";
+    const char last = existing.back();
+    if (last == '\n' || last == '\r' || content.front() == '\n' || content.front() == '\r') return "";
+    return lineBreaksOf(existing).crlfFile() ? "\r\n" : "\n";
+}
+
+FileIOTools::AppendLanding FileIOTools::appendLanding(const std::string& path, const std::string& content,
+                                                      bool newLine) {
+    AppendLanding landing;
+    const std::string expanded = paths::expandUser(path);
+    std::error_code ec;
+    if (expanded.empty() || !fs::is_regular_file(fs::u8path(expanded), ec) || ec) return landing;
+    std::string existing;
+    if (!readWholeFile(expanded, existing) || existing.empty()) return landing;
+    landing.fileHasText = true;
+    std::string body = existing;
+    if (!body.empty() && body.back() == '\n') body.pop_back();
+    if (!body.empty() && body.back() == '\r') body.pop_back();
+    const size_t cut = body.find_last_of('\n');
+    landing.lastLine = cut == std::string::npos ? body : body.substr(cut + 1);
+    const bool endsInBreak = existing.back() == '\n' || existing.back() == '\r';
+    const bool startsWithBreak = !content.empty() && (content.front() == '\n' || content.front() == '\r');
+    landing.newLine = endsInBreak || startsWithBreak || (newLine && !breakBeforeAppend(existing, content).empty());
+    return landing;
 }
 
 json FileIOTools::doFileWrite(const json& args) {
@@ -1853,6 +1970,7 @@ json FileIOTools::doFileWrite(const json& args) {
             tracker.forget(path);
         }
 
+        beforeFileChange(path, "file_write");
         // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
         if (filePath.has_parent_path()) {
@@ -1871,6 +1989,9 @@ json FileIOTools::doFileWrite(const json& args) {
         if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
             return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
         }
+        const bool newLine = append && args.value("new_line", false);
+        const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
+        whole += lineBreak;
         whole += content;
         const std::string writeError = replaceFileContents(path, whole);
         if (!writeError.empty()) return json{{"error", writeError}};
@@ -1880,10 +2001,11 @@ json FileIOTools::doFileWrite(const json& args) {
         json result{
             {"success", true},
             {"path", absoluteResultPath(path)},
-            {"bytes_written", static_cast<int>(content.size())},
+            {"bytes_written", static_cast<int>(lineBreak.size() + content.size())},
             {"content_hash", shortHash(FileStateTracker::hashContent(whole))},
         };
         if (append) result["file_bytes"] = static_cast<int>(whole.size());
+        if (!lineBreak.empty()) result["line_break_added"] = true;
         if (keepCrlf) result["line_endings"] = "crlf";
         if (recreated) result["recreated"] = true;
         return result;
@@ -2054,6 +2176,7 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        beforeFileChange(path, "file_edit");
         const std::string writeError = replaceFileContents(path, content);
         if (!writeError.empty()) return json{{"error", writeError}};
 
@@ -2194,6 +2317,20 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // getline reads a file with no line breaks into one string.
         constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
 
+        // Whether file_read refuses `file`. A walk visits a folder's files together, so its folder is checked once.
+        fs::path checkedFolder;
+        bool folderHoldsCredentials = false;
+        const auto holdsCredentials = [&](const fs::path& file, const std::string& filename) {
+            if (isCredentialFileName(filename)) return true;
+            std::error_code linkEc;
+            if (fs::is_symlink(file, linkEc) || linkEc) return !credentialFileReason(file.u8string()).empty();
+            if (file.parent_path() != checkedFolder) {
+                checkedFolder = file.parent_path();
+                folderHoldsCredentials = !credentialFolderOf(checkedFolder.u8string()).empty();
+            }
+            return folderHoldsCredentials;
+        };
+
         // Records a file whose name matched: as one hit, or as its lines holding content_pattern.
         const auto consider = [&](const fs::path& file, const std::string& filename, const std::string& shown) {
             if (contentPattern.empty()) {
@@ -2202,7 +2339,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 return;
             }
             // A match line would hand over what file_read refuses to show.
-            if (isCredentialFileName(filename)) {
+            if (holdsCredentials(file, filename)) {
                 ++credentialSkipped;
                 return;
             }
@@ -2285,6 +2422,9 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         // Rules governing the root are resolved up front; each subdirectory's
         // own .gitignore is folded in as the walk reaches it. Rules are scoped
         // to their own directory, so a nested file cannot affect a sibling.
+        if (isUndoStore(walkDir.u8string())) {
+            return json{{"error", walkDir.u8string() + " holds GAIA's own copies for undo, which are never searched."}};
+        }
         GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
 
         std::error_code rootEc;
@@ -2334,7 +2474,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 // .git is never interesting and is huge; it is pruned always
                 // and is not counted as an ignore-rule skip, or the counter
                 // would be non-zero on every repository and say nothing.
-                if (filename == ".git") {
+                if (filename == ".git" || (filename == "snapshots" && isUndoStore(entryPath.u8string()))) {
                     it.disable_recursion_pending();
                     continue;
                 }

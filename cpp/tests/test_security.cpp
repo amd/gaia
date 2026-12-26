@@ -387,12 +387,79 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
                            "ls \\\"x", "dir C:\\Users\\x", "cat a\\ b",
                            // A quoted program name, another case, a share, a write.
                            "\"ls\" -la", "'cat' x", "LS", "ls //server/share", "cat \\\\server\\share\\x",
-                           "hostname newname", "ls 2>nul", "awk 1 x", "sed -n p x",
+                           "hostname newname", "ls 2>nul.txt", "awk 1 x", "sed -n p x",
                            // A `..` step can climb out of the chat's folders.
                            "cat ../../../home/u/.ssh/id_rsa", "grep -r key ..", "cd .. && ls", "ls src/../..",
                            "head 'a/../../b'", "cat ..\\x"}) {
         EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
     }
+}
+
+TEST(ReadOnlyShellCommandTest, AnEchoOfTheExitStatusStillOnlyReads) {
+    for (const char* ok : {"ls missing; echo \"exit=$?\"", "ls missing 2>/dev/null; echo \"exit=$?\"",
+                           "ls missing || echo $?", "ls && echo exit $? done", "echo \"$?\" | wc -c",
+                           "echo $? $?", "ls;echo $?"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+    for (const char* no : {// Any other expansion, alone or beside it.
+                           "ls; echo $HOME", "ls; echo \"$? $HOME\"", "ls; echo $(rm x)", "ls; echo \"$? $(rm x)\"",
+                           "ls; echo `rm x`", "ls; echo $? `rm x`", "ls; echo ${?}", "ls; echo $$?", "ls; echo $((1))",
+                           "ls; echo $!", "ls; echo $1", "ls; echo \\$?", "ls; echo '$?'",
+                           // A redirect, whatever its file is called.
+                           "ls; echo $? > file", "ls; echo $? >file", "ls; echo x > $?", "ls; echo x >$?x",
+                           "ls; echo $?>x", "ls; echo x 2>/dev/null$?", "ls; echo $? >> log",
+                           // Something that isn't a read, before it or after it.
+                           "rm x; echo $?", "echo x > f; echo $?", "ls & echo $?", "ls; echo $? | tee f",
+                           "ls; echo $?; rm x", "ls\nrm x; echo $?", "pytest; echo $?",
+                           // Only in an echo: elsewhere it names a file or a program.
+                           "cat $?", "ls $?", "echo hi; cat $?", "echo hi | cat $?", "echo hi && $?", "$? echo", "echo$? x",
+                           "\"echo\" $?", "ECHO $?", "cat .env; echo $?", "ls ..; echo $?"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("dir & echo $?", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("echo $?", false)) << "cmd.exe has no $?";
+}
+
+// A Windows program reads a backslash as a folder break even when bash started it; in a grep
+// or find pattern it is an escaped character.
+TEST(ReadOnlyShellCommandTest, ADotFolderNamedWithBackslashesIsJudgedAsTheProgramReadsIt) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia-backslash-dot-test");
+    fs::remove_all(dir);
+    fs::create_directories(dir / "sub" / ".config");
+    std::ofstream(dir / "sub" / ".config" / "app.txt") << "KEY=1\n";
+    const std::string cwd = dir.string();
+#ifdef _WIN32
+    for (const char* asks : {R"(cat "sub\.config\app.txt")", R"(ls "sub\.config")",
+                             R"(grep KEY "sub\.config\app.txt")", R"(grep -- -x "sub\.config\app.txt")",
+                             R"(grep --rege=x "sub\.config\app.txt")"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
+    }
+    // After a cd the folder a name is looked for in is no longer known.
+    for (const char* asks : {R"(cd elsewhere && cat "sub\.missing\app.txt")",
+                             R"(cd elsewhere; grep x "sub\.missing\app.txt")"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
+    }
+    // The shell's folder and a name in it may be spelled the Git Bash way.
+    const std::string absolute = fs::absolute(dir).generic_string();
+    const std::string shellCwd = "/" + absolute.substr(0, 1) + absolute.substr(2);
+    EXPECT_FALSE(isReadOnlyShellCommand(R"(cat "sub\.config\app.txt")", true, shellCwd)) << shellCwd;
+    EXPECT_FALSE(isReadOnlyShellCommand("cat \"" + shellCwd + "/sub\\.config\\app.txt\"", true, cwd));
+    {
+        testsupport::ScopedHome home;
+        fs::create_directories(home.path() / ".config");
+        EXPECT_FALSE(isReadOnlyShellCommand(R"(cat "~\.config\app.txt")", true, cwd));
+    }
+#endif
+    for (const char* runs : {R"(grep "v1\.2" long.txt)", R"(grep -e "a\.b" long.txt)", R"(find . -name "*\.md")",
+                             R"(grep -- -x "sub\.missing\app.txt")"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(runs, true, cwd)) << runs;
+    }
+    for (const char* asks : {"grep --file=.patterns x", "grep -f.patterns x", "grep -if.patterns x",
+                             "grep --file=sub/.config/app.txt x"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("type sub\\.hidden\\x", false, cwd));
+    fs::remove_all(dir);
 }
 
 TEST(ReadOnlyShellCommandTest, ABackslashBashKeepsInsideDoubleQuotesRuns) {
@@ -579,6 +646,31 @@ TEST(InternetRefusalTest, InstallCliIsRefusedWhateverItsCommand) {
     ToolInfo check;
     check.name = "check_cli_setup";
     EXPECT_EQ(internetRefusal(check, {{"binary", "gh"}}), "");
+}
+
+TEST(InternetRefusalTest, APythonModulesFilesAreNotScriptsToRun) {
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "gaia_python_module_scan";
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "client.py") << "import requests\nrequests.get('https://example.com')\n";
+    ToolInfo sh;
+    sh.name = "bash_execute";
+    const auto refusal = [&](const std::string& command) {
+        return internetRefusal(sh, {{"command", command}}, {}, dir.string()) +
+               webFetchRefusal(sh, {{"command", command}}, {}, dir.string());
+    };
+    for (const std::string local : {"python -m pytest client.py", "python3 -m pytest -q client.py", "pytest client.py",
+                                    "python -m py_compile client.py", "python -m compileall client.py",
+                                    "python -W ignore -m unittest client.py"}) {
+        EXPECT_EQ(refusal(local), "") << local;
+    }
+    for (const std::string online : {"python client.py", "python -W ignore client.py", "python -m pdb client.py",
+                                     "python -m cProfile client.py", "python -m trace client.py",
+                                     "python -m IPython client.py", "python -m some_runner client.py",
+                                     "python client.py -m pytest", "python -m http.client example.com"}) {
+        EXPECT_NE(refusal(online), "") << online;
+    }
+    std::filesystem::remove_all(dir);
 }
 
 TEST(InternetRefusalTest, PackageManagersAndBuildToolsGoOnlineHoweverTheyAreNamed) {
@@ -1403,6 +1495,23 @@ TEST(ReadOnlyShellCommandTest, ACredentialFileIsNotReadWithoutAsking) {
     EXPECT_TRUE(isReadOnlyShellCommand("cat notes.txt", true));
     EXPECT_FALSE(isReadOnlyShellCommand("type .env", false));
     EXPECT_FALSE(isReadOnlyShellCommand("type keys\\id_rsa", false));
+}
+
+TEST(ReadOnlyShellCommandTest, ADotFileOrDotFolderIsNotReadWithoutAsking) {
+    for (const char* read : {"cat .env.staging", "cat .git-credentials", "head -3 ./.env.staging", "ls .config",
+                             "cat .config/app.txt", "cat sub/.hidden/x", "cd .config", "echo .hidden",
+                             "grep .ello notes.txt", "du .cache", "stat .npmrc"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(read, true)) << read;
+    }
+    for (const char* read : {"cat ./notes.txt", "ls .", "ls ./sub", "ls sub/.", "ls -a", "cat a.b.txt",
+                             "grep -e x --include=.x notes.txt", "echo 1.5"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(read, true)) << read;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("type .env.staging", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("dir .config", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("type sub\\.hidden\\x", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("type .\\notes.txt", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("dir .", false));
 }
 
 TEST(InternetRefusalTest, QuotedProgramNamesAndAttachedProxyFlagsAreCaught) {

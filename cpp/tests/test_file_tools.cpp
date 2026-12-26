@@ -4,6 +4,7 @@
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
+#include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
@@ -13,9 +14,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -272,6 +275,55 @@ TEST_F(FileToolsTest, FileRead_ACsvsRowsThatAreNotDataAreNamed) {
     EXPECT_EQ(tool.callback({{"path", tidy}}).value("note", "").find("Before totalling"), std::string::npos);
 }
 
+TEST_F(FileToolsTest, FileRead_ACsvWithOldMacLineEndsHasItsRows) {
+    ToolInfo tool = FileIOTools::fileRead();
+    writeFile("notes.txt", "unrelated\n");
+    const json cr = tool.callback({{"path", writeFile("inventory.csv", "sku,count,bin\rTX-9,412,desk 17C\rTX-10,58,shelf 4B\r")}});
+    EXPECT_EQ(cr.value("note", "").find("no data rows"), std::string::npos) << cr.dump();
+    EXPECT_NE(cr.value("summary", "").find("all 2 data rows"), std::string::npos) << cr.dump();
+
+    const json mixed = tool.callback(
+        {{"path", writeFile("mixed.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r")}});
+    EXPECT_EQ(mixed.value("note", "").find("no data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("summary", "").find("all 3 data rows"), std::string::npos) << mixed.dump();
+    EXPECT_NE(mixed.value("note", "").find("line 5 repeats the header"), std::string::npos) << mixed.dump();
+
+    // A line end inside a quoted cell stays in that cell, and later rows keep their line numbers.
+    const json quoted = tool.callback({{"path", writeFile("quoted.csv",
+        "sku,count,bin\r\"TX-9\rspare\",412,desk\rTX-10,58,shelf\rsku,count,bin\r")}});
+    EXPECT_NE(quoted.value("summary", "").find("all 2 data rows"), std::string::npos) << quoted.dump();
+    EXPECT_NE(quoted.value("note", "").find("line 5 repeats the header"), std::string::npos) << quoted.dump();
+
+    const json headerOnly = tool.callback({{"path", writeFile("empty_cr.csv", "sku,count,bin\r")}});
+    EXPECT_NE(headerOnly.value("note", "").find("no data rows"), std::string::npos) << headerOnly.dump();
+}
+
+TEST_F(FileToolsTest, FileRead_ALoneCrEndsALine) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string cr = writeFile("old_mac.txt", "alpha\rbeta\rgamma\r");
+    const json whole = tool.callback({{"path", cr}});
+    EXPECT_EQ(whole.value("lines", 0), 3) << whole.dump();
+    EXPECT_EQ(whole.value("content", ""), "alpha\rbeta\rgamma\r") << "a full read keeps the file's bytes";
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 2}}).value("content", ""), "beta");
+    EXPECT_EQ(tool.callback({{"path", cr}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "beta\ngamma");
+    EXPECT_EQ(tool.callback({{"path", writeFile("no_end.txt", "alpha\rbeta")}}).value("lines", 0), 2);
+
+    const std::string mixed = writeFile("mixed_ends.txt", "one\r\ntwo\rthree\nfour");
+    EXPECT_EQ(tool.callback({{"path", mixed}}).value("lines", 0), 4);
+    EXPECT_EQ(tool.callback({{"path", mixed}, {"start_line", 2}, {"end_line", 3}}).value("content", ""), "two\nthree");
+
+    // The note's line numbers are ones start_line can read back.
+    const std::string table = writeFile("repeat.csv", "sku,count\r\nTX-9,412\rTX-10,58\nTX-11,7\r\nsku,count\r");
+    EXPECT_NE(tool.callback({{"path", table}}).value("note", "").find("line 5 repeats the header"), std::string::npos);
+    EXPECT_EQ(tool.callback({{"path", table}, {"start_line", 5}, {"end_line", 5}}).value("content", ""), "sku,count");
+
+    std::string rows = "sku,count";
+    for (int i = 0; i < 25; ++i) rows += "\rTX-" + std::to_string(i) + "," + std::to_string(i * 3);
+    const json big = tool.callback({{"path", writeFile("big_cr.csv", rows + "\r")}});
+    EXPECT_EQ(big.value("lines", 0), 26) << big.dump();
+    EXPECT_NE(big.value("note", "").find("read the file by its path in a script"), std::string::npos) << big.dump();
+}
+
 TEST_F(FileToolsTest, FileRead_WithLineRange) {
     std::string path = writeFile("lines.txt", "AAA\nBBB\nCCC\nDDD\nEEE\n");
 
@@ -371,6 +423,95 @@ TEST_F(FileToolsTest, FileWrite_AppendWritesALongFileInParts) {
     json stale = tool.callback({{"path", path}, {"content", "d = 4\n"}, {"append", true}});
     EXPECT_TRUE(stale.contains("error")) << stale.dump();
     EXPECT_EQ(readFile(path), "changed elsewhere\n");
+}
+
+namespace {
+std::string readBytes(const std::string& path) {
+    std::ifstream f(fs::u8path(path), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+}
+}  // namespace
+
+TEST_F(FileToolsTest, FileWrite_NewLineStartsTheAppendOnANewLine) {
+    ToolInfo tool = FileIOTools::fileWrite();
+    const auto appendLine = [&](const std::string& path, const std::string& content) {
+        return tool.callback({{"path", path}, {"content", content}, {"append", true}, {"new_line", true}});
+    };
+
+    const std::string bare = writeFile("bare.txt", "alpha");
+    json added = appendLine(bare, "gamma");
+    ASSERT_FALSE(added.contains("error")) << added.dump();
+    EXPECT_EQ(readBytes(bare), "alpha\ngamma");
+    EXPECT_EQ(added["line_break_added"], true);
+    EXPECT_EQ(added["bytes_written"], 6);
+
+    const std::string ended = writeFile("ended.txt", "alpha\n");
+    json plain = appendLine(ended, "gamma\n");
+    ASSERT_FALSE(plain.contains("error")) << plain.dump();
+    EXPECT_EQ(readBytes(ended), "alpha\ngamma\n") << "a file that ends in a line break gets no blank line";
+    EXPECT_FALSE(plain.contains("line_break_added"));
+
+    const std::string empty = writeFile("empty.txt", "");
+    ASSERT_FALSE(appendLine(empty, "gamma").contains("error"));
+    EXPECT_EQ(readBytes(empty), "gamma") << "an empty file gets no leading line break";
+
+    const std::string crlf = writeFile("crlf.txt", "one\r\ntwo");
+    ASSERT_FALSE(appendLine(crlf, "three").contains("error"));
+    EXPECT_EQ(readBytes(crlf), "one\r\ntwo\r\nthree") << "the break follows the file's own style";
+
+    const std::string led = writeFile("led.txt", "alpha");
+    ASSERT_FALSE(appendLine(led, "\ngamma").contains("error"));
+    EXPECT_EQ(readBytes(led), "alpha\ngamma") << "content that starts with a break gets no second one";
+
+    const std::string joined = writeFile("joined.txt", "alpha");
+    json exact = tool.callback({{"path", joined}, {"content", "gamma"}, {"append", true}});
+    ASSERT_FALSE(exact.contains("error")) << exact.dump();
+    EXPECT_EQ(readBytes(joined), "alphagamma") << "without new_line an append is byte for byte";
+    EXPECT_FALSE(exact.contains("line_break_added"));
+}
+
+TEST_F(FileToolsTest, FileWrite_AppendedPartsOfALongFileJoinByteForByte) {
+    ToolInfo tool = FileIOTools::fileWrite();
+    const auto writeInParts = [&](const std::string& name, const std::string& wanted, const std::vector<size_t>& cuts) {
+        const std::string path = (tempDir_ / name).string();
+        for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+            const std::string part = wanted.substr(cuts[i], cuts[i + 1] - cuts[i]);
+            json r = tool.callback({{"path", path}, {"content", part}, {"append", i > 0}});
+            ASSERT_FALSE(r.contains("error")) << r.dump();
+            EXPECT_FALSE(r.contains("line_break_added")) << name << " part " << i;
+        }
+        EXPECT_EQ(readBytes(path), wanted) << name;
+    };
+
+    // No line break anywhere (minified JSON, base64), split mid-token into four parts.
+    std::string minified = "{\"rows\":[";
+    for (int i = 0; i < 500; ++i) minified += "{\"id\":" + std::to_string(i) + ",\"v\":\"abc\"},";
+    minified += "{}]}";
+    writeInParts("min.json", minified, {0, 3001, 7777, 9876, minified.size()});
+
+    // Lines split mid-line, ending in a part that is a single line with no break.
+    std::string code;
+    for (int i = 0; i < 400; ++i) code += "def f" + std::to_string(i) + "(x):\n    return x * " + std::to_string(i) + "\n";
+    code += "print(f1(2))";
+    writeInParts("long.py", code, {0, 1000, 1500, 4321, code.size() - 6, code.size()});
+}
+
+TEST_F(FileToolsTest, FileWrite_TheAppendCardShowsWhereTheTextLands) {
+    const std::string bare = writeFile("card.txt", "first\nalpha");
+    EXPECT_EQ(approvalSummary("file_write",
+                              {{"path", bare}, {"content", "gamma"}, {"append", true}, {"new_line", true}}),
+              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
+    EXPECT_EQ(approvalSummary("file_write", {{"path", bare}, {"content", "gamma"}, {"append", true}}),
+              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added to the end of that line:\n    gamma")
+        << "without new_line the join is shown before it is approved";
+
+    const std::string crlf = writeFile("card_crlf.txt", "first\r\nalpha\r\n");
+    EXPECT_EQ(approvalSummary("file_write", {{"path", crlf}, {"content", "gamma"}, {"append", true}}),
+              crlf + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
+
+    const std::string missing = (tempDir_ / "missing.txt").string();
+    EXPECT_EQ(approvalSummary("file_write", {{"path", missing}, {"content", "gamma"}, {"append", true}}),
+              missing + "\n\nWhat will be added to the end:\n    gamma");
 }
 
 TEST_F(FileToolsTest, FileWrite_CreatesParentDirs) {
@@ -527,6 +668,59 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
     _putenv_s("PATH", savedPath.c_str());
     _putenv_s("PATHEXT", savedExt.c_str());
 #endif
+}
+
+// One answer may cover a folder outside the chat's only where the folder is neither broad nor private.
+TEST_F(FileToolsTest, OnlyANarrowFolderIsOfferedAndRiskyFilesNeverShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    for (const char* name : {"Documents/tabs", "Desktop", "Downloads", ".ssh"}) fs::create_directories(home / name);
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    const auto offered = [](const fs::path& p) { return FileIOTools::offerableFolder(p.string()); };
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / "a.md"), (home / "Documents" / "tabs").generic_u8string() + "/*");
+    for (const char* file : {"a.md", "Documents/a.md", "Desktop/a.md", "Downloads/a.md", ".ssh/config"}) {
+        EXPECT_EQ(offered(home / file), "") << file;
+    }
+    EXPECT_EQ(offered(home.root_path() / "a.md"), "") << "a drive root";
+    EXPECT_EQ(offered(home / "Documents" / "tabs" / ".." / "a.md"), "") << "`..` climbs back to Documents";
+
+    const auto shares = [&](const char* name) {
+        return FileIOTools::sharesCard((home / "Documents" / "tabs" / name).string());
+    };
+    EXPECT_TRUE(shares("a.md"));
+    EXPECT_FALSE(shares(".env"));
+    EXPECT_FALSE(shares("id_rsa"));
+    EXPECT_FALSE(shares(".git/config"));
+#ifdef _WIN32
+    EXPECT_FALSE(shares("setup.exe"));
+#endif
+}
+
+// Chats save in ~/.gaia/documents by default, so its hidden parent must not split every save into its own card.
+TEST_F(FileToolsTest, FilesInGaiasDocumentsFolderShareACard) {
+    const fs::path home = fs::canonical(tempDir_) / "home";
+    const fs::path moved = fs::canonical(tempDir_) / ".moved-gaia";
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        for (const char* name : {"documents/icons", "documents/.git", "chat", "skills"}) fs::create_directories(gaia / name);
+    }
+    testsupport::EnvGuard homeVar("HOME"), profile("USERPROFILE"), gaiaHome("GAIA_HOME"), configDir("GAIA_CONFIG_DIR");
+    homeVar.set(home.string());
+    profile.set(home.string());
+    gaiaHome.set(moved.string());
+    configDir.clear();
+    for (const fs::path& gaia : {home / ".gaia", moved}) {
+        const auto shares = [&](const char* name) { return FileIOTools::sharesCard((gaia / name).string()); };
+        EXPECT_TRUE(shares("documents/a.svg")) << gaia;
+        EXPECT_TRUE(shares("documents/icons/a.svg")) << gaia;
+        EXPECT_EQ(FileIOTools::offerableFolder((gaia / "documents/icons/a.svg").string()),
+                  (gaia / "documents/icons").generic_u8string() + "/*");
+        for (const char* name : {"documents/.env", "documents/.hidden/a.md", "documents/.git/config", "chat/a.md",
+                                 "documents/../config.json", "skills/a.md", "documentsx/a.md"}) {
+            EXPECT_FALSE(shares(name)) << gaia << " " << name;
+        }
+    }
+    EXPECT_FALSE(FileIOTools::sharesCard((home / ".other" / "documents" / "a.md").string()));
 }
 
 // The shell check and the file tools read one PATH: an entry means the same folder to both.
@@ -920,6 +1114,34 @@ TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
     EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
 }
 
+// A `**` search for text in every file of a large tree, as a model searches a cloned repository,
+// keeps the same time limit as a name search.
+TEST_F(FileToolsTest, FileSearch_AContentSearchOfALargeTreeStopsAtItsTimeLimit) {
+    const std::string body = std::string(9000, 'x') + "\n";
+    std::string lines;
+    for (int i = 0; i < 5000; ++i) lines += "line " + std::to_string(i) + "\n";
+    for (int d = 0; d < 20; ++d) {
+        for (int f = 0; f < 20; ++f) {
+            writeFile("repo/d" + std::to_string(d) + "/f" + std::to_string(f) + ".py", f % 2 ? body : lines);
+        }
+    }
+    const json args = {{"pattern", "**"}, {"path", (tempDir_ / "repo").string()}, {"content_pattern", "def x"}};
+    json cut;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_LT(took, std::chrono::seconds(3)) << "the 200 ms limit held only after every file was read";
+}
+
 TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted) {
     writeFile("proj/src/a.txt", "x\n");
     writeFile("proj/src/deep/b.txt", "x\n");
@@ -1050,13 +1272,16 @@ TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
     ToolInfo info = FileIOTools::fileWrite();
     EXPECT_EQ(info.name, "file_write");
     EXPECT_EQ(info.policy, ToolPolicy::CONFIRM);
-    EXPECT_EQ(info.parameters.size(), 3u);
+    EXPECT_EQ(info.parameters.size(), 4u);
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "content");
     EXPECT_TRUE(info.parameters[1].required);
     EXPECT_EQ(info.parameters[2].name, "append");
     EXPECT_FALSE(info.parameters[2].required);
+    EXPECT_EQ(info.parameters[3].name, "new_line");
+    EXPECT_EQ(info.parameters[3].type, ToolParamType::BOOLEAN);
+    EXPECT_FALSE(info.parameters[3].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileEditParams) {

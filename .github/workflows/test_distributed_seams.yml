@@ -24,11 +24,14 @@ on:
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
       - 'setup.py'
       - 'pyproject.toml'
+      - 'src/gaia/agents/base/agent.py'
+      - 'src/gaia/agents/base/memory.py'
       - 'src/gaia/agents/base/memory_store.py'
       - 'src/gaia/ui/__init__.py'
       - 'src/gaia/ui/database.py'
@@ -45,6 +48,11 @@ on:
       - 'hub/agents/gaia/python/gaiapy/**'
       - 'src/gaia/print_mode.py'
       - 'src/gaia/llm/lemonade_*.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/ui/routers/skills.py'
+      - 'src/gaia/ui/routers/memory.py'
+      - 'src/gaia/web/client.py'
+      - 'src/gaia/agents/tools/browser_tools.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/ui/_chat_helpers.py'
       - 'src/gaia/ui/sse_handler.py'
@@ -63,11 +71,14 @@ on:
       - 'tests/integration/test_distributed_seams.py'
       - 'tests/unit/test_sidecar_harness.py'
       - '.github/workflows/test_distributed_seams.yml'
+      - '.github/actions/setup-venv/**'
       - 'conftest.py'
       - 'tests/conftest.py'
       - 'pyproject.toml'
       - 'setup.py'
       - 'pyproject.toml'
+      - 'src/gaia/agents/base/agent.py'
+      - 'src/gaia/agents/base/memory.py'
       - 'src/gaia/agents/base/memory_store.py'
       - 'src/gaia/ui/__init__.py'
       - 'src/gaia/ui/database.py'
@@ -84,6 +95,11 @@ on:
       - 'hub/agents/gaia/python/gaiapy/**'
       - 'src/gaia/print_mode.py'
       - 'src/gaia/llm/lemonade_*.py'
+      - 'src/gaia/llm/hybrid.py'
+      - 'src/gaia/ui/routers/skills.py'
+      - 'src/gaia/ui/routers/memory.py'
+      - 'src/gaia/web/client.py'
+      - 'src/gaia/agents/tools/browser_tools.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/ui/_chat_helpers.py'
       - 'src/gaia/ui/sse_handler.py'
@@ -120,7 +136,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+        uses: ./.github/actions/setup-venv
+        with:
+          uv-only: 'true'
 
       - name: Install dependencies
         run: |
@@ -153,8 +171,8 @@ jobs:
       # The seam itself, with nothing faked on GAIA's side: the real daemon
       # starts the real agents, which find GAIA's own model server from ~/.gaia.
       # gaiacpp is the one main's last green build_agents.yml run produced; a
-      # pull request that changes cpp/ is judged on its own gaiacpp there, so
-      # here it runs the Python agent alone.
+      # change to native code or its embedded skills is judged on the new
+      # package there, so here it runs the Python agent alone.
       - name: Fetch main's gaiacpp
         id: gaiacpp
         env:
@@ -167,11 +185,11 @@ jobs:
           if [ -n "${PR_NUMBER}" ]; then
             changed="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
           elif [ -n "${BEFORE_SHA}" ] && [ "${BEFORE_SHA}" != "0000000000000000000000000000000000000000" ]; then
-            # A push that changes cpp/ has no green gaiacpp of its own yet.
+            # A push that changes the binary has no green build of its own yet.
             changed="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE_SHA}...${GITHUB_SHA}" --jq '.files[].filename')"
           fi
-          if grep -q '^cpp/' <<< "${changed}"; then
-            echo "This change touches cpp/: build_agents.yml runs the suite on the gaiacpp it builds."
+          if grep -Eq '^(cpp|hub/skills)/' <<< "${changed}"; then
+            echo "Native code or embedded skills changed. build_agents.yml tests the new package."
             echo "harnesses=gaiapy" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -189,3 +207,12 @@ jobs:
           uv pip install --system --quiet -e ".[ui]"
           python -m pytest tests/integration/test_harness_surface_contract.py \
             tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300
+
+      # Changes to the binary exercise their own package in build_agents.yml.
+      - name: Compare model requests on Python changes
+        if: steps.gaiacpp.outputs.binary != ''
+        timeout-minutes: 10
+        env:
+          GAIA_MEMORY_DISABLED: "1"
+          GAIA_TEST_GAIACPP: ${{ steps.gaiacpp.outputs.binary }}
+        run: python -m pytest tests/integration/harness_contract/test_model_requests.py -q --timeout=300

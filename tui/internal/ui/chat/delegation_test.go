@@ -530,3 +530,21 @@ func TestConsecutiveDelegationsDoNotFold(t *testing.T) {
 		t.Errorf("the running one lost its progress: %q", line)
 	}
 }
+
+// A running command's latest output rides on its step as progress; the lines themselves are the Agent UI's.
+func TestCommandOutputShowsItsLastLineOnTheRunningStep(t *testing.T) {
+	raw := []byte(`{"type":"status","phase":"command_output","message":"step 2","lines":["step 1","step 2"]}`)
+	status, ok := event.ParseCanonicalEvent(raw).(event.CanonicalStatusEvent)
+	if !ok {
+		t.Fatalf("a command_output status did not parse as a status")
+	}
+	m := feed(t, modelAt(t, 100, false),
+		event.CanonicalToolCallEvent{Type: "tool_call", Tool: "run_shell_command", Args: json.RawMessage(`{"command":"make"}`)},
+		status)
+	if len(m.activity) != 1 {
+		t.Fatalf("the output landed in the work log: %+v", m.activity)
+	}
+	if got := m.toolProgress(); got != "step 2" {
+		t.Errorf("tool progress = %q, want the last line", got)
+	}
+}

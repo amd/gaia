@@ -662,6 +662,7 @@ class AgentLoop:
                         ui_session_id=session_id,
                         memory_incognito=_helpers._memory_off(session, db),
                         surface="agent_ui",
+                        step_list=True,
                     )
                     with _helpers.writing_tool_registry():
                         agent = fresh_agent = GaiaAgent(config)

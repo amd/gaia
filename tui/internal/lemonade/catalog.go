@@ -86,9 +86,14 @@ func (e Entry) SizeGB() float64 {
 }
 
 // Featured reports a row shown under "Recommended": a recommendation that is
-// not just an option.
+// neither just an option nor experimental.
 func (e Entry) Featured() bool {
-	return e.Recommended != nil && !e.Recommended.Option
+	return e.Recommended != nil && !e.Recommended.Option && !e.Recommended.Experimental
+}
+
+// Experimental reports a row the picker tags Experimental, with ExperimentalWarning.
+func (e Entry) Experimental() bool {
+	return e.Recommended != nil && e.Recommended.Experimental
 }
 
 // engine is the Lemonade recipe the row's model runs on, lower-cased.
@@ -147,10 +152,12 @@ func isChatModel(m Model) bool {
 		return false
 	}
 	chat, other := false, false
+	// The same labels as NON_CHAT_LABELS in src/gaia/installer/model_choice.py, pinned by a test.
 	for _, label := range m.Labels {
 		switch label {
-		case "embeddings", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription", "classification",
-			"video", "image-to-video", "3d", "audio-generation":
+		case "embeddings", "embedding", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription",
+			"realtime-transcription", "classification", "video", "image-to-video", "3d", "audio-generation",
+			"voice-design", "upscaling":
 			other = true
 		case "single-turn":
 			// FLM builds that answer one message at a time cannot hold a conversation.

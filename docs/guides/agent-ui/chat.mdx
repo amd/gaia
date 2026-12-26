@@ -13,21 +13,35 @@ Type a question and send it. GAIA works through it while you watch, and you can 
 
 ## The message box
 
-Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in). Type `/` to run one of your skills, or turn on **Research** for a cited report.
+Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Use **+** to attach files (or drag them in), work in a folder, run a skill, or turn on **Research** for a cited report. Under the box you always see what GAIA may do, which model answers and where, GAIA's size, and how full the chat is.
 
 <AccordionGroup>
 
 <Accordion title="What each control in the message box does">
 
-- **Message box:** **+** attaches files (or drag them in), the shield picks the
-  permission mode, the run-mode chip picks where chat runs (Local or Cloud), and
-  Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the
-  folder GAIA works in; click it to see and manage the chat's folders in the
-  session panel.
-- **Fast and light:** shown beside the run-mode chip while the Fast and
-  light agent (`gaiacpp`) answers, so you know which agent you're talking to.
-  Click it to open **Settings › Agent**. Full-featured shows no chip.
-- **Research:** the telescope chip next to the message box. While it is on,
+- **+** opens a menu: **Attach files** (or drag them in), **Add a folder** in a
+  new chat or **This chat's folders** in an open one, **Use a skill**,
+  **Research**, **Internet off for this chat** and **Private chat**. The arrow
+  keys move through it, Enter picks and Escape closes it. Whatever is on shows
+  as a chip beside **+**; click the chip to turn it off. The folder you gave the
+  chat shows there too (**+1** means there is one more), and opens the chat's
+  folders in the session panel. With the
+  internet off, an open chat says so in a line above the box, with **Turn on**.
+- **The one button** says what it will do: **Send**, **Queue** while GAIA is
+  answering, **Answer** when it asked you something, or **Stop** when the box is
+  empty. While you type during a reply, **Stop** stays beside **Queue**.
+- **Under the box**, from the start: the permission mode, where chat runs and on
+  which model (**Local** or **Cloud**), **Customize** for the run modes, GAIA's
+  size, and, once the chat has answered, **Context**: how full the model's
+  view of the chat is. A priced cloud model adds what the chat has cost beside it. A
+  narrow window puts them on two lines. A new chat also says there whether it will
+  be remembered (**Remember across chats: on**); click it to choose **Private
+  chat**, or, when memory is off, to open the setting.
+- **GAIA's size** names the agent that answers, **Fast and light** (`gaiacpp`)
+  or **Full-featured** (`gaiapy`), and how much of it runs, such as **Features:
+  Balanced**. Click it to switch agents, or for the way to **Settings › Abilities ›
+  Features** and **Settings › Models › Agent**.
+- **Research:** in the **+** menu. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
   new chat's first message, it stays on in the chat that starts; other chats
@@ -52,33 +66,53 @@ sent message; hover it to read what the skill does. See [Skills](/guides/gaia#sk
 
 ## While GAIA works
 
-The reply builds up as a timeline: short notes, one line per step with its own timer, and live reasoning under **Thinking**. GAIA's eyes, two small pixel eyes, sit in the icon spot of whatever is running. When the answer is in, the steps fold into one line you can open.
+One quiet line with GAIA's eyes says what it is doing now, opens to a card of its steps, and folds to a summary once the answer is in. On a longer job, GAIA lists its stages above the line and ticks each one off as it finishes.
 
 <AccordionGroup>
 
 <Accordion title="The timeline, step by step">
 
-- **While GAIA works** the reply builds up as a timeline. Short notes GAIA
-  writes before a tool call ("I'll check the forecast first") appear in full,
-  each step shows as one line with its own timer, and live reasoning scrolls
-  by under **Thinking**. A line at the end says what the model is doing between
-  steps. Picking up a skill gets its own highlighted line. If a local model
-  spends a whole reply thinking without answering, the line reads "Trying
-  again without extended reasoning" while GAIA asks it once more with
-  thinking off.
-- **Once the answer is in**, the steps between two notes fold into one line
-  ("Read web page, read file") you can open for the detail, and reasoning
-  folds to "Thought for 8s".
+- **While GAIA works** one quiet line says what it is doing now and for how
+  long ("Running tests · 12s"). Short notes GAIA writes before a
+  tool call ("I'll check the forecast first") appear in full above it. Click
+  the line for a card of the steps so far, one row each, with the running one
+  last and thinking shown as "Thought for 3s". An error, a warning or an offer
+  to download a model never hides behind the line. If a local model spends a
+  whole reply thinking without answering, the line reads "Trying again without
+  extended reasoning" while GAIA asks it once more with thinking off.
+- **On a longer job** GAIA first lists the stages it will go through, two to
+  five short lines in its own words ("Get the price", "Check market signals",
+  "Weigh the evidence"), and ticks each one off as it finishes. The list stays
+  put, and under it one line with GAIA's eyes says what it is doing now and how
+  long the turn has run; click it for the steps of the stage under way. Click a
+  finished stage to see the steps it took. A quick question gets no stages,
+  only its steps.
+- **Open a step** for what went in and what came out: the command or the file
+  name in one block and its output in another, with a note when GAIA ran it
+  without asking because Full access was on. A step that failed says
+  "failed" at the end of its row and why when you open it. **Details** under
+  the output shows the tool's name, its raw arguments and, for a command, the
+  folder it ran in and its exit code.
+- **Once the answer is in**, the whole turn folds into one muted line above it
+  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same
+  card, with the notes and steps. The line says what GAIA did for you: picking up
+  a skill, looking up a tool, or a web page another one replaced shows only in
+  the card. A turn with stages opens to its stages, all
+  ticked off. Reopened chats show it folded too. A turn that failed, was
+  stopped or was cut off stays open, so you can see what happened, and a
+  stopped turn marks the stage it reached and shows its steps.
+  Reasoning folds to "Thought for 8s".
 
 </Accordion>
 
 <Accordion title="GAIA's eyes and how they react">
 
-- **GAIA's eyes** sit in the icon spot of whatever is running: two small pixel
-  eyes that look around while GAIA thinks, scan while it reads, strain while a
-  tool runs, and look up at you when it needs an answer. When a step finishes,
-  its icon takes their place, all in the same blue, and a finished thought's
-  eyes turn into a small pixel brain. The spot never changes size, so the text
+- **GAIA's eyes** lead the turn's one live line, and stay there until the turn
+  ends: two small pixel eyes that look around while GAIA thinks, scan while it
+  reads, strain while a tool runs, and turn amber and look up at you when it needs an
+  answer.
+  In the card of steps each step shows its own icon, all in the same blue, and
+  a thought shows a small pixel brain. The spot never changes size, so the text
   beside it never moves. They first react for a couple of
   seconds to your message, as GAIA would: a small bow at a thank-you, sadness
   when you share bad news, a glare if you insult her, a determined look when
@@ -87,8 +121,9 @@ The reply builds up as a timeline: short notes, one line per step with its own t
   nothing is sent anywhere. Once the reply is finished, the eyes react to it
   the same way, from its words on this PC: concerned at an apology or an
   error, happy at a greeting or thanks, curious when GAIA asks you something
-  back. They play it in the last step's icon spot before
-  it settles, or on a line of their own when the reply has no steps. Code in
+  back. After a job of a minute or more, not counting time spent waiting for you,
+  with nothing else to react to, they give you a short thank-you. They
+  play it in the last step's icon spot before it settles, or on a line of their own when the reply has no steps. Code in
   the reply is ignored, and the model is never asked for a mood.
 - **The icon GAIA's eyes settle on** stays with the answer, even after you
   reopen the chat. It is the brain unless something stands out: a tear after
@@ -96,7 +131,7 @@ The reply builds up as a timeline: short notes, one line per step with its own t
   question mark when GAIA ends by asking you something, so you know it is
   your turn. Hover it, or listen with a
   screen reader, for what it means ("GAIA is sad"). It sits on the
-  thought that led to the answer, or on the folded line of steps; a reply
+  thought that led to the answer, or on the folded line of the turn; a reply
   with no steps gets it on a short line of its own, and only when it is not
   the brain. Each state plays a
   little differently every time. In Arabic the eyes are mirrored, so they read
@@ -125,14 +160,26 @@ Under each answer, a line says how long it took and where it ran, for example "A
   such as a saved deliverable, open in your file explorer when clicked. So does
   a file the answer names only by file name, in code formatting, when it is one
   of the files that turn wrote; two written files with the same name stay plain.
+  When a path can't be opened, the reason shows beside it.
 
 </Accordion>
 
 ## Type while GAIA works
 
-You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Add to this reply** on a queued message to add a detail to the work already running.
+You can keep typing while a reply runs. Press Enter and your message waits in a queue above the message box, then goes out when the reply ends. Press **Edit** on a queued message to change it before it goes, or **Add to this reply** to add a detail to the work already running. You can also type as soon as the window opens: a message sent while GAIA is still starting waits the same way.
 
 <AccordionGroup>
+
+<Accordion title="Typing while GAIA starts">
+
+The message box works from the moment it appears, in a new chat or an open one.
+Press Enter while GAIA is still starting and the message waits above the box,
+marked **Sends when GAIA is ready.** It goes out once, by itself. **Edit** takes
+it back into the box and **Remove** drops it. It is still there if the window
+reloads or GAIA restarts while it waits. If GAIA can't start, the message stays
+and the bar at the top says why. The **+** menu turns on once GAIA is ready.
+
+</Accordion>
 
 <Accordion title="How the queue behaves">
 
@@ -142,7 +189,10 @@ ends, in the order you typed. To add a detail to the work already running, press
 **Add to this reply** on a queued message: GAIA reads it at its next step
 without starting over, though it may not answer it separately. If the reply
 ends before reading it, it goes back in the queue. If the reply can't take it,
-the message says so and waits to go out when the reply ends. Press **Stop** and
+the message says so and waits to go out when the reply ends. **Edit** takes a
+queued message out of the line and puts it back in the message box, ahead of
+anything you have typed there; the up arrow in an empty box does the same for the
+last one. Press **Stop** and
 anything still queued goes back into that chat's message box, even if you switch
 chats before the reply finishes.
 
@@ -159,7 +209,21 @@ queued messages when the delete commits; they stay queued through the
 <Accordion title="Stopped answers: Continue and Try again">
 
 A stopped answer keeps what it wrote so far. **Continue** asks GAIA to carry on
-from there, and **Try again** asks the question afresh.
+from there, and **Try again** asks the question afresh. The stopped answer goes away only
+once the new one is finished.
+
+If the model server stops while GAIA is answering, the reply also keeps what it
+wrote, with a line under it saying the model server stopped. Send your message
+again, or press **Try again**. If the server is still down, press **Start the
+model server** first.
+
+If a cloud provider drops the connection before any of the answer has arrived,
+GAIA asks it again a few times. If that doesn't help, or part of the answer
+was already there, the reply says which provider it was, such as "Fireworks AI
+closed the connection before it finished." Your key is fine: press **Try again**.
+It also says when the provider took too long to answer, when your PC looks
+offline, or when a secure connection couldn't be made. Any other network
+fault is shown in the connection's own words.
 
 </Accordion>
 
@@ -167,15 +231,22 @@ from there, and **Try again** asks the question afresh.
 
 ## Edit a message or try again
 
-Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again.
+Hover a sent message and choose **Edit message**, change it and press Enter: GAIA answers the edited message. **Try again** on the latest answer asks the same question again. The answer you had stays until the new one is finished.
 
 <Accordion title="Edit shortcuts and what gets replaced">
 
 To fix a sent message, hover it and choose **Edit message**, or press the up
 arrow in an empty message box to open your last one. Change the text and press
-Enter: GAIA answers the edited message, and the turns after it are replaced.
-Escape leaves the message as it was. **Try again** on the latest answer asks
-the same question again with the same model.
+Enter: once GAIA has answered the edited message, that answer replaces the old
+one and the turns after it. Escape leaves the message as it was. **Try again** on
+the latest answer asks the same question again with the same model.
+
+If the new answer never finishes, nothing is lost: your spending limit was
+reached, the provider or your connection failed, you pressed Stop, or GAIA
+closed. The earlier answer and the turns after it come back, with their file
+changes still undoable, and the failed try is shown under them with the reason
+and "Your earlier answer is still above." Press **Try again** there to ask once
+more. An answer you stop partway is kept too, below the earlier one.
 
 </Accordion>
 
@@ -298,7 +369,7 @@ Recordings and video links can be transcribed in a chat too; see [Transcription 
 
 ## Read aloud
 
-Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings → Read aloud**. The speaker button isn't shown on macOS.
+Press the speaker button on a reply to hear it in a voice that runs on this PC; press it again to stop. Pick the voice and speed in **Settings → Models → Read aloud**. The speaker button isn't shown on macOS.
 
 <AccordionGroup>
 
@@ -306,13 +377,13 @@ Press the speaker button on a reply to hear it in a voice that runs on this PC; 
 
 <Note>
   Read aloud works on Windows and Linux. On macOS the speaker button isn't shown
-  and Settings → Read aloud says why: GAIA hasn't verified the voice there yet
+  and Settings → Models → Read aloud says why: GAIA hasn't verified the voice there yet
   ([#8831](https://github.com/amd/gaia/issues/8831)).
 </Note>
 
 The speaker button on a reply reads it in a voice that runs on
 this PC through Lemonade; press it again to stop. Code blocks and links are
-skipped, so you hear the words. **Settings → Read aloud** picks the voice
+skipped, so you hear the words. **Settings → Models → Read aloud** picks the voice
 (American or British English, female or male, with **Preview**), the speed
 (0.5× to 2×), and whether every reply is read when it finishes. The voices
 speak English, so a reply in another language is read with an English accent.
@@ -338,22 +409,46 @@ Click the eye button in a chat's header to make that chat private: it isn't save
 - **Private chat:** the eye button in a chat's header. An open eye means the
   chat is remembered as usual, and a click makes it private. While the chat is
   private the button is filled and shows a crossed-out eye, the same eye that
-  marks the chat in the sidebar, and a click turns private off. A private chat
+  marks the chat in the sidebar, and a click turns private off. Where the header
+  has room, words beside the eye say it too: **Private: off** or **Private
+  chat**. A private chat
   isn't saved to memory and can't change or erase what is already there. To
-  keep a new chat's first message out too, open the **Remember across chats: on** chip next to
-  the message box and choose **Private chat** before you send it.
+  keep a new chat's first message out too, choose **Private chat** in the
+  message box's **+** menu before you send it. While a chat is private the box
+  shows a **Private** chip; click it to turn private off.
 
 </Accordion>
 
 ## Several chats at once
 
-The model runs one chat at a time. A second chat sent while another is working waits its turn and says so; **Stop** takes it out of the line. Chats on a cloud model don't wait.
+You can leave a chat while it works: its row in the chat list shows GAIA's eyes acting out the step it is on, what that step is and how long it has run. The model runs one chat at a time. A second chat sent while another is working waits its turn and says so; **Stop** takes it out of the line. Chats on a cloud model don't wait.
+
+<Accordion title="What a working chat's row says">
+
+The chat's icon gives way to GAIA's eyes, and a line under the title says the rest:
+
+| The row shows | What it means |
+|---|---|
+| Eyes scanning, "Reading · quotes.pdf · 20 sec" | It is reading a file or a page |
+| Eyes at work, "Writing file · notes.txt · 1 min" | It is using a tool |
+| Eyes looking up, "Thinking · 8 sec" or "Writing · 8 sec" | It is thinking, or writing the reply |
+| "Working · 5 sec" | It is at work and has not said on what |
+| Gray sleeping eyes, "Waiting · Next in line" | It waits for the model |
+| Amber ring, "Needs your OK" or "Has a question", and what it asks | It waits for you, at the top of the list |
+| The eyes smile once, then a green check, "Ready" | It finished; the chat's icon returns once you open it |
+| Red ring, "Failed" | The turn failed |
+
+The time counts from when you sent the message, so it includes any wait in line.
+Collapse the sidebar and one button counts the chats at work or waiting for you;
+click it to open the list. With reduced motion on, the eyes hold still.
+
+</Accordion>
 
 <Accordion title="How waiting chats are ordered">
 
 **One chat at a time on the model.** A second chat sent while another is
-working waits its turn and says so ("Waiting for the GPU — 1st in line", also
-on its row in the sidebar), then runs when the first finishes. **Stop** takes a
+working waits its turn and says so ("Waiting for the GPU — 1st in line"; its row in
+the sidebar says "Waiting · Next in line"), then runs when the first finishes. **Stop** takes a
 waiting chat out of the line. A chat waiting on you (a permission prompt or a
 question) steps out of the line until you answer, then goes ahead of chats that
 arrived meanwhile. Chats on a cloud model don't wait for the line at all.
@@ -362,7 +457,7 @@ arrived meanwhile. Chats on a cloud model don't wait for the line at all.
 
 ## Long chats
 
-In a long chat, older turns can leave the model's view while they stay saved; ask GAIA to recall anything from before. Once the context window is more than half full, a meter beside the run-mode chip shows how full it is.
+In a long chat, older turns can leave the model's view while they stay saved; ask GAIA to recall anything from before. **Context**, under the message box, shows how full its view is.
 
 ### What GAIA keeps in view
 
@@ -424,7 +519,7 @@ A smaller context window, including one you set, makes it fold sooner.
 
 **Context size** sits at the top of the session panel's **Context &
 performance** section, and the meter's breakdown links to it with **Change
-context size**. It lists the same sizes as Settings › Agent:
+context size**. It lists the same sizes as Settings › Models › Agent:
 **Automatic** and every size up to the largest that fits this PC, 1M tokens
 included where it fits. Under it, the panel says how many tokens this chat's
 history takes and how much of it the model keeps in view at the current size.
@@ -459,10 +554,10 @@ Click the meter for a breakdown of what fills the window. For more, choose **Det
 
 <Accordion title="The meter and the note above the message box">
 
-Once the model's context window is more than half full, a meter beside the
-run-mode chip shows how much of it the next message carries. Until then, and with
-an agent that doesn't report it, the figure is only in the session panel's
-**Context & performance** section. Click the meter for the breakdown: system prompt, tools,
+**Context**, under the message box, shows how much of the model's context window
+the next message carries, once the chat has answered. An agent that doesn't
+report it shows none. The session panel's **Context & performance** section has
+the same figure. Click the meter for the breakdown: system prompt, tools,
 documents, conversation, and the room kept free for the reply.
 
 On a Lemonade Server that counts each request, the meter shows what the model
@@ -472,7 +567,9 @@ parallel requests, its share). It moves after every model call of a long turn,
 in the meter and in **Context & performance** alike, not only when the turn
 starts or ends. The parts are then estimates fitted to that
 total, and **Formatting and other** is what Lemonade counted beyond them, such as
-the chat template. Any other server keeps the estimate. As the window
+the chat template. With an online model on Fast and light, the provider's own
+count is shown the same way, against the window the provider sets or your
+context limit if that is smaller. Any other server keeps the estimate. As the window
 fills, a one-line note above the message box says the oldest turns will soon
 be summarized, or, where summaries are off or can't run, that they will drop
 out of the model's view; **Details** names them by their question, and you
@@ -498,8 +595,10 @@ the model's view; they stay saved, and you can ask GAIA to recall them.
 runs, time to the first word, how fast it read the prompt and wrote the
 answer, tokens in and out, how many were reused from the prompt cache, time
 in the model against time in GAIA (tools, waiting on you, GAIA's own work),
-tool calls, model loads, model memory and cost. Hover a number for the exact
-value. Anything that was not measured says "unknown". The panel reads nothing
+tool calls, model loads and model memory. A turn on a cloud model also shows its
+cost; one on this PC says **On this PC**, with no amount of money. Hover a number
+for the exact value. Anything that was not measured says "unknown", such as the
+writing speed of a one-word answer; hover it for the reason. The panel reads nothing
 until you open it.
 
 </Accordion>

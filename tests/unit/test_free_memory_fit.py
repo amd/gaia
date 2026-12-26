@@ -804,16 +804,18 @@ class TestFreeMemory:
         free = model_fit.free_memory(LINUX_IGPU_16, _ram(16, 3, gpus=[card]))
         assert free.free_gb == pytest.approx(3.5)
 
-    def test_windows_igpu_is_carve_out_plus_available_ram(self):
+    def test_windows_igpu_is_carve_out_plus_its_shared_part_of_available_ram(self):
         free = model_fit.free_memory(STRIX_HALO_128, _ram(32, 20))
-        assert free.free_gb == pytest.approx(116)
+        assert free.free_gb == pytest.approx(96 + 15.8)
+        free = model_fit.free_memory(STRIX_HALO_128, _ram(32, 10))
+        assert free.free_gb == pytest.approx(96 + 10)
 
     GPU = "AMD Radeon(TM) 8060S Graphics"
 
     def test_windows_igpu_memory_another_program_holds_is_not_free(self):
         in_use = replace(_ram(32, 20), windows_gpu_used=((self.GPU, 26.0),))
         free = model_fit.free_memory(STRIX_HALO_128, in_use)
-        assert free.free_gb == pytest.approx(116 - 26)
+        assert free.free_gb == pytest.approx(96 + 15.8 - 26)
 
     def test_windows_registry_igpu_memory_in_use_is_not_free(self, monkeypatch):
         monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 8.0)
@@ -849,7 +851,7 @@ class TestFreeMemory:
             ("luid_0x00000000_0x0000A1B2_phys_1", 1024**3),
             ("luid_0x00000000_0x0000C3D4_phys_0", 1024**3),
         ]
-        in_use = windows_gpu.dedicated_in_use(adapters, readings)
+        in_use = windows_gpu.in_use_per_gpu(adapters, readings)
         assert in_use == ((self.GPU, pytest.approx(3.0)),)
 
     def test_windows_overall_limit_caps_the_window_but_not_the_refusal(self):
@@ -857,7 +859,7 @@ class TestFreeMemory:
         free = model_fit.free_memory(
             STRIX_HALO_128, replace(_ram(64, 40, swap=8), commit_room_gb=50.0)
         )
-        assert free == FreeMemory(50.0 - 10, 96 + 48, kept_gb=10.0)
+        assert free == FreeMemory(50.0 - 10, 96 + 15.8, kept_gb=10.0)
         assert free.total_free_gb == 50.0, "what a person is shown is what is free"
 
     def test_windows_overall_limit_caps_an_npu_model_too(self):
@@ -867,7 +869,7 @@ class TestFreeMemory:
     def test_room_to_spare_changes_nothing(self):
         roomy = replace(_ram(64, 40), commit_room_gb=500.0)
         free = model_fit.free_memory(STRIX_HALO_128, roomy)
-        assert free.free_gb == free.total_free_gb == 136
+        assert free.free_gb == free.total_free_gb == pytest.approx(96 + 15.8)
 
     @pytest.mark.parametrize(
         "max_gb, drive_gb, free_gb, expected",
@@ -1083,3 +1085,85 @@ def test_gaia_init_verifies_the_window_this_pc_can_hold(machine, monkeypatch):
         cmd._verify_setup()
 
     assert ensure_ready.call_args.kwargs["min_context_size"] == 49152
+
+
+# ── Graphics memory another program holds (#11016) ─────────────────────────
+
+
+class TestGraphicsMemoryAnotherProgramHolds:
+    """A Strix Halo with a 64 GB carve-out, where the GPU may use the carve-out
+    plus Windows' 32 GB shared budget of RAM, never all of free RAM."""
+
+    GPU = "AMD Radeon(TM) 8060S Graphics"
+    INFO = {
+        "Physical Memory": "128 GB",
+        "devices": {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "name": GPU,
+                    "vram_gb": 64.0,
+                    "virtual_mem_gb": 32.0,
+                }
+            ]
+        },
+    }
+
+    def _held(self, dedicated, shared=0.0, available=50.0):
+        return replace(
+            _ram(64, available),
+            windows_gpu_used=((self.GPU, dedicated),),
+            windows_gpu_shared_used=((self.GPU, shared),),
+        )
+
+    def test_free_ram_beyond_the_shared_budget_is_not_graphics_memory(self):
+        free = model_fit.free_memory(self.INFO, self._held(60.0))
+        assert free == FreeMemory(4.0 + 32.0, 4.0 + 32.0, gpu_in_use_gb=60.0)
+
+    def test_shared_memory_another_program_holds_is_not_free(self):
+        free = model_fit.free_memory(self.INFO, self._held(0.0, shared=30.0))
+        assert free.limit_gb == pytest.approx(64.0 + 2.0)
+        assert free.gpu_in_use_gb == pytest.approx(30.0)
+
+    def test_the_driver_reported_carve_out_has_its_shared_use_counted(
+        self, monkeypatch
+    ):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 64.0)
+        info = {
+            "Physical Memory": "128 GB",
+            "devices": {
+                "amd_gpu": [{"available": True, "integrated": True, "name": self.GPU}]
+            },
+        }
+        free = model_fit.free_memory(info, self._held(10.0, shared=12.0))
+        assert free.limit_gb == pytest.approx(54.0 + 20.0)
+
+    @pytest.mark.parametrize("model", [QWEN, lc.LOOM_DEFAULT_MODEL_NAME])
+    def test_a_load_that_no_longer_fits_is_refused_naming_graphics_memory(
+        self, machine, model
+    ):
+        machine(self.INFO, self._held(60.0))
+        requirement = lc.find_model_requirement(model)
+        verdict = lc.free_memory_verdict(URL, requirement, requirement.min_ctx_size)
+        assert not verdict.fits
+        assert "60.0 GB of graphics memory is already in use" in verdict.reason
+
+    def test_the_load_guard_refuses_before_sending_the_load(self, machine, client):
+        machine(self.INFO, self._held(60.0))
+        with pytest.raises(lc.InsufficientMemoryError) as err:
+            client._check_free_memory(QWEN, None)
+        assert "60.0 GB of graphics memory is already in use" in str(err.value)
+
+    def test_the_same_pc_with_its_graphics_memory_free_still_loads(self, machine):
+        machine(self.INFO, self._held(0.5))
+        requirement = lc.find_model_requirement(QWEN)
+        verdict = lc.free_memory_verdict(URL, requirement, requirement.min_ctx_size)
+        assert verdict.fits
+
+    def test_a_reading_for_another_gpu_is_not_charged_and_is_logged(self, caplog):
+        os_memory = replace(_ram(64, 50), windows_gpu_used=(("Other GPU", 60.0),))
+        with caplog.at_level("WARNING"):
+            free = model_fit.free_memory(self.INFO, os_memory)
+        assert free.limit_gb == pytest.approx(64.0 + 32.0)
+        assert "Other GPU" in caplog.text

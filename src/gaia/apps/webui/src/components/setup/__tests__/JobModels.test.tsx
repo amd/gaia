@@ -64,14 +64,28 @@ describe('models by job: support labels', () => {
         expect(screen.getByRole('note')).toHaveTextContent("GAIA will use this model, but we haven't tested it.");
     });
 
-    it('tags a model on an untested backend apart from its own Untested tag', () => {
+    it('tags an untested model on an untested backend once, as Untested backend', () => {
         const loom = entry({ id: 'Qwen3-8B-Loom', name: 'Qwen3 8B Loom', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', backend_untested: true, recipe: 'loom' });
         render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
         fireEvent.click(screen.getByText('Show untested models (1)'));
         const row = chat(/Qwen3 8B Loom/).closest('li')!;
         expect(within(row).getByText('Untested backend')).toHaveClass('is-untested-backend');
-        expect(within(row).getByText('Untested')).toHaveClass('is-untested');
+        expect(within(row).queryByText('Untested')).not.toBeInTheDocument();
         expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).not.toHaveTextContent('Untested backend');
+    });
+
+    it('tags Qwen4 on Loom Experimental in place of Verified, with a crash warning, and never recommends it', () => {
+        const loom = entry({ id: 'Qwen4-35B-A3B-Loom', name: 'Qwen4 35B A3B on Loom', recipe: 'loom', experimental: true });
+        render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
+        const row = chat(/Qwen4 35B A3B on Loom/).closest('li')!;
+        expect(within(row).getByText('Experimental')).toHaveClass('is-experimental');
+        expect(row).not.toHaveTextContent('Verified');
+        expect(row).not.toHaveTextContent('Recommended for this PC');
+        expect(within(row).getByRole('note')).toHaveTextContent('Experimental: may crash. If chat stops, switch to Qwen4 35B A3B.');
+        // The model setup picked keeps its own Verified tag and no warning.
+        const pick = chat(/Qwen3\.6-35B-A3B/).closest('li')!;
+        expect(pick).toHaveTextContent('Verified');
+        expect(pick).not.toHaveTextContent('Experimental');
     });
 
     it('opens the untested models when the chat model already is one', () => {
@@ -139,12 +153,64 @@ describe('models by job: reading images', () => {
         expect(fact('Reading images')).toHaveTextContent(GEMMA.name);
     });
 
-    it("says untested, not can't read images, for a chat model Lemonade labels vision", () => {
+    it('recommends only the model GAIA would pick for reading images, and keeps the others Verified', () => {
+        const onDisk = { downloaded: true, size_gb: 0 };
+        render(<Harness plan={plan([{ ...QWEN_READS, ...onDisk }, { ...GEMMA_CHAT, ...onDisk }, GPT_OSS, EMBED])} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        const tagged = () => job('Reading images').getAllByText('Recommended for this PC').map((tag) => tag.closest('li'));
+        expect(tagged()).toEqual([vision(/Gemma-4-E4B-it/).closest('li')]);
+        expect(vision(/Qwen3\.6-35B-A3B/).closest('li')).toHaveTextContent('Verified');
+
+        // The label is GAIA's advice, so it stays put when the user picks another.
+        fireEvent.click(vision(/Qwen3\.6-35B-A3B/));
+        expect(tagged()).toEqual([vision(/Gemma-4-E4B-it/).closest('li')]);
+    });
+
+    it('offers no experimental model for reading images unless experimental backends are on', () => {
+        const loom = entry({ id: 'Qwen4-35B-A3B-Loom', name: 'Qwen4 35B A3B on Loom', recipe: 'loom', experimental: true, downloaded: true, size_gb: 0, reads_images: true });
+        const catalog = [QWEN_READS, GEMMA_CHAT, GPT_OSS, EMBED, loom];
+        const off = render(<Harness plan={plan(catalog)} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
+        expect(job('Reading images').queryByRole('radio', { name: /on Loom/ })).not.toBeInTheDocument();
+        off.unmount();
+
+        render(<Harness plan={plan(catalog, { experimental_backends: true })} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        expect(vision(/on Loom/)).not.toBeChecked();
+    });
+
+    it("says untested, not can't read images, for a chat model Lemonade labels vision, and offers it only with untested backends on", () => {
         const loom = entry({ id: 'my-vision', name: 'My vision model', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', planned: true, vision_label: true });
-        render(<Harness plan={plan([loom, GEMMA_CHAT, EMBED])} />);
+        const off = render(<Harness plan={plan([loom, GEMMA_CHAT, EMBED])} />);
+        expect(job('Reading images').queryByRole('radio', { name: /My vision model/ })).not.toBeInTheDocument();
+        off.unmount();
+
+        const p = plan([loom, GEMMA_CHAT, EMBED], { experimental_backends: true });
+        render(<Harness plan={p} />);
         expect(screen.getByText("My vision model hasn't been tested for reading images, so we picked a tested model for that job.")).toBeInTheDocument();
         expect(screen.queryByText(/can't read images/)).not.toBeInTheDocument();
         expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
+        expect(vision(/My vision model/).closest('li')).toHaveTextContent('Untested');
+
+        fireEvent.click(vision(/My vision model/));
+        expect(vision(/My vision model/)).toBeChecked();
+        expect(pending(p)).not.toContain(GEMMA.id);
+        expect(fact('Reading images')).toHaveTextContent('My vision model');
+    });
+
+    it('offers another downloaded vision-labeled model in Reading images', () => {
+        const customVl = entry({ id: 'custom-vl', name: 'Custom VL', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', vision_label: true });
+        const p = plan([QWEN_READS, GEMMA_CHAT, GPT_OSS, EMBED, customVl], { experimental_backends: true });
+        render(<Harness plan={p} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
+        expect(vision(/Custom VL/).closest('li')).toHaveTextContent('Untested');
+
+        fireEvent.click(vision(/Custom VL/));
+        expect(vision(/Custom VL/)).toBeChecked();
+        expect(pending(p)).not.toContain(GEMMA.id);
+        expect(fact('Reading images')).toHaveTextContent('Custom VL');
     });
 
     it('Skip for now says what is lost, drops the download, and shows off in the summary', () => {

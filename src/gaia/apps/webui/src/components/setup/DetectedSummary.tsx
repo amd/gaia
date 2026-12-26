@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { AlertCircle, ChevronRight, FolderOpen } from 'lucide-react';
+import { AlertCircle, ChevronRight, Cpu, FolderOpen, HardDrive, Layers, Tag } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useT } from '../../i18n/useT';
 import * as api from '../../services/api';
@@ -10,15 +10,17 @@ import { deviceText, facts, installed, JOB_KEYS, specText } from './detected';
 import { formatMemorySize, formatSize } from './format';
 import { onDiskKey } from './ModelChecklist';
 import { CopyButton } from './CopyButton';
+import { SupportTag } from '../SupportTag';
 
 export { specText };
 
 /** A technical value: names, versions and paths read the same in every language. */
 const Tech = ({ children }: { children: ReactNode }) => <bdi dir="ltr">{children}</bdi>;
 
-function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
+function Row({ label, icon, children }: { label: ReactNode; icon?: ReactNode; children: ReactNode }) {
     return (
         <div className="found-row">
+            {icon}
             <dt>{label}</dt>
             <dd>{children}</dd>
         </div>
@@ -60,13 +62,13 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
 
             <dl className="found-glance">
                 {(f.runsOn || f.npu) && (
-                    <Row label={t('setup.found.runsOn')}>
+                    <Row label={t('setup.found.runsOn')} icon={<Cpu size={20} className="duo" data-hue="teal" aria-hidden="true" />}>
                         {f.runsOn && <Tech>{f.runsOn}</Tech>}
                         {f.npu && <span className="found-chip"><Tech>NPU</Tech></span>}
                     </Row>
                 )}
                 {(memoryKnown || onChangeMemory) && (
-                    <Row label={t('setup.found.memory')}>
+                    <Row label={t('setup.found.memory')} icon={<Layers size={20} className="duo" data-hue="violet" aria-hidden="true" />}>
                         {plan.capacity_gb != null && f.totalMemory
                             ? t('setup.found.memoryOf', { size: formatMemorySize(plan.capacity_gb), total: f.totalMemory })
                             : plan.capacity_gb != null ? <Tech>{formatMemorySize(plan.capacity_gb)}</Tech>
@@ -75,12 +77,12 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                     </Row>
                 )}
                 {f.freeGb != null && (
-                    <Row label={t('setup.found.space')}>
+                    <Row label={t('setup.found.space')} icon={<HardDrive size={20} className="duo" data-hue="coral" aria-hidden="true" />}>
                         <Tech>{formatSize(f.freeGb)}</Tech>
                     </Row>
                 )}
                 {f.gaia && (
-                    <Row label={t('setup.found.software')}>
+                    <Row label={t('setup.found.software')} icon={<Tag size={20} className="duo" data-hue="moss" aria-hidden="true" />}>
                         <Tech>GAIA {f.gaia}</Tech>
                         {f.build && f.build !== 'release' && <span className="found-chip">{t(`setup.found.build.${f.build}`)}</span>}
                     </Row>
@@ -176,8 +178,7 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                                         <td>{e.roles.map((r) => t(JOB_KEYS[r])).join(' · ')}</td>
                                         {/* The same label Customize gives it; an optional extra has none. */}
                                         <td>
-                                            {e.support === 'verified' && <span className="mc-chip is-verified">{t('setup.label.verified')}</span>}
-                                            {e.support === 'untested' && <span className="mc-chip is-untested">{t('setup.label.untested')}</span>}
+                                            <SupportTag support={e.support} experimental={!!e.experimental} />
                                         </td>
                                         <td><Tech>{e.full_size_gb ?? e.size_gb ? formatSize((e.full_size_gb ?? e.size_gb) as number) : ''}</Tech></td>
                                         <td className={e.downloaded ? 'is-installed' : undefined}>

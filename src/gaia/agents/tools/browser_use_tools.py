@@ -39,7 +39,7 @@ from typing import (
 )
 from urllib.parse import urlparse
 
-from gaia.agents.base.call_risk import RISK_NOTE_ARG
+from gaia.agents.base.call_risk import NEEDS_PERSON_ARG, RISK_NOTE_ARG
 from gaia.agents.base.tool_grants import (
     BROWSER_PANE_SKILL,
     DEV_SERVER_TOOL,
@@ -47,7 +47,7 @@ from gaia.agents.base.tool_grants import (
     pane_tool_name,
 )
 from gaia.browser.errors import BrowserError, PageDialogOpen, PaneSignInByHand
-from gaia.browser.snapshot import is_pick_ref
+from gaia.browser.snapshot import as_ref, is_pick_ref
 from gaia.browser.untrusted import fence, page_words, site_words
 from gaia.logger import get_logger
 
@@ -64,7 +64,7 @@ _AUTHENTICATED_MARKER = "_browser_authenticated_origins"
 #: Calls that act on the page rather than only describing it. ``browser_open``
 #: is here because a GET can act: an unsubscribe, logout or "delete" link is a
 #: plain navigation, and inside a signed-in session that is a real change.
-_ACTING = frozenset({"browser_click", "browser_type", "browser_open"})
+_ACTING = frozenset({"browser_click", "browser_type", "browser_upload", "browser_open"})
 
 #: Phrases in a control's own label that mark an action you cannot take back —
 #: money moved, an account destroyed, something published.
@@ -138,6 +138,7 @@ _PANE_SITE_TOOLS = frozenset(
         "browser_logs",
         "browser_click",
         "browser_type",
+        "browser_upload",
         "browser_press",
         "browser_dialog",
         "browser_eval",
@@ -145,7 +146,9 @@ _PANE_SITE_TOOLS = frozenset(
 )
 
 #: Pane tools that act on one element, which may sit in a frame from another site.
-_PANE_ELEMENT_TOOLS = frozenset({"browser_click", "browser_type", "browser_press"})
+_PANE_ELEMENT_TOOLS = frozenset(
+    {"browser_click", "browser_type", "browser_upload", "browser_press"}
+)
 
 #: The longest browser_eval script; the prompt shows every character of one.
 MAX_EVAL_SCRIPT_CHARS = 500
@@ -481,7 +484,7 @@ class BrowserUseToolsMixin:
                 logger.warning("Could not read the pane's page origin: %s", e)
                 return ()
             origins = [page]
-            ref = str(args.get("ref") or "")
+            ref = as_ref(str(args.get("ref") or ""))
             if tool_name in _PANE_ELEMENT_TOOLS and ref:
                 origins.insert(0, pane.frame_origin(ref))
         origins = [o for o in origins if o]
@@ -588,6 +591,8 @@ class BrowserUseToolsMixin:
                 f'Pressing {key} here may set off "{label}" on the page, which may '
                 "not be undoable."
             )
+        elif label and tool_name == "browser_upload":
+            notes.append(f"This uploads local files ({label}) to the page.")
         elif label:
             what = (
                 "presses OK on the page's box"
@@ -595,6 +600,8 @@ class BrowserUseToolsMixin:
                 else "clicks"
             )
             notes.append(f'This {what} "{label}", which may not be undoable.')
+        if tool_name == "browser_upload":
+            shown = {**shown, NEEDS_PERSON_ARG: True}
         if tool_name == "browser_eval" and self._eval_local:
             notes.append(
                 "This runs a script in the page, which can do anything the page "
@@ -824,6 +831,16 @@ class BrowserUseToolsMixin:
 
     def _irreversible_label(self, tool_name: str, tool_args: Optional[dict]) -> str:
         """What a click or a box's OK would press, when its words name an irreversible action."""
+        if tool_name == "browser_upload":
+            args = tool_args if isinstance(tool_args, dict) else {}
+            raw_paths = args.get("paths")
+            if not isinstance(raw_paths, (list, tuple)):
+                return "Upload files"
+            names = [
+                Path(p).name for p in raw_paths[:3] if isinstance(p, str) and p.strip()
+            ]
+            suffix = f" (+{len(raw_paths) - 3} more)" if len(raw_paths) > 3 else ""
+            return f"Upload {', '.join(names)}{suffix}" if names else "Upload files"
         if tool_name == "browser_dialog":
             args = tool_args if isinstance(tool_args, dict) else {}
             if not _truthy(args.get("accept", True)):
@@ -841,7 +858,7 @@ class BrowserUseToolsMixin:
         args = tool_args if isinstance(tool_args, dict) else {}
         if not _activates(tool_name, args):
             return ""
-        ref = str(args.get("ref") or "")
+        ref = as_ref(str(args.get("ref") or ""))
         if ref:
             if is_pick_ref(ref):
                 label = self._pick_label(ref)
@@ -991,8 +1008,8 @@ class BrowserUseToolsMixin:
         # A transfer or a deletion is no more undoable on a site you happen not
         # to be signed into, and the live suite clicked "Send transfer now"
         # unprompted precisely because no session existed.
-        ref = (tool_args or {}).get("ref")
-        if ref and self._looks_irreversible(self._element_label(str(ref))):
+        ref = as_ref(str((tool_args or {}).get("ref") or ""))
+        if ref and self._looks_irreversible(self._element_label(ref)):
             return True
 
         origin = getattr(self, "_browser_current_origin", None)
@@ -1289,7 +1306,15 @@ class BrowserUseToolsMixin:
             mixin._note_location(snap)
             mixin._note_elements(snap)
 
-        def _open(url: str) -> str:
+        def _open(url: str = "") -> str:
+            if not url.strip():
+                pane = mixin._pane()
+                if pane is None:
+                    raise _Refused(
+                        "Error: url is required when no GAIA desktop browser pane is attached."
+                    )
+                pane.show_pane()
+                return f"{pane.where}\nGAIA Browser pane is open beside this chat."
             if url.lower().startswith("file:"):
                 from gaia.browser.dev_servers import (
                     dev_server_offered,
@@ -1329,18 +1354,19 @@ class BrowserUseToolsMixin:
             return f"{driver.where}\n{render(snap)}"
 
         @tool(atomic=True, registry=shared)
-        def browser_open(url: str) -> str:
-            """Open a URL in a real browser and list its interactive elements.
+        def browser_open(url: str = "") -> str:
+            """Open GAIA's browser pane, or load a URL and list its interactive elements.
 
-            Use when a page needs JavaScript or is behind a login; prefer
-            fetch_page for plain articles and docs — far faster, no browser.
+            Omit url to launch and reveal GAIA desktop's side browser pane without
+            navigating anywhere yet. Pass an http:// or https:// URL to load it;
+            prefer fetch_page for plain articles and docs — far faster, no browser.
             Reuses a saved sign-in for the site when one exists.
 
             Returns the title, URL, numbered element refs (e1, e2 — pass to
             browser_click and browser_type), and the readable page text.
 
             Args:
-                url: Full URL to open (must start with http:// or https://)
+                url: Optional http:// or https:// URL to open. Omit to open the browser pane.
             """
             return _answer("browser_open", _open, url)
 
@@ -1362,6 +1388,7 @@ class BrowserUseToolsMixin:
             return _answer("browser_snapshot", _snapshot)
 
         def _click(ref: str) -> str:
+            ref = as_ref(ref)
             with mixin._reading("browser_click") as driver:
                 try:
                     snap = driver.click(ref)
@@ -1383,6 +1410,7 @@ class BrowserUseToolsMixin:
             return _answer("browser_click", _click, ref)
 
         def _type(ref: str, text: str, press_enter: bool = False) -> str:
+            ref = as_ref(ref)
             with mixin._reading("browser_type") as driver:
                 try:
                     snap = driver.type_text(ref, text, press_enter=press_enter)
@@ -1407,6 +1435,64 @@ class BrowserUseToolsMixin:
                 press_enter: Press Enter afterwards — use to submit a search box
             """
             return _answer("browser_type", _type, ref, text, press_enter)
+
+        def _upload(ref: str, paths: List[str]) -> str:
+            from gaia.agents.tools.search_scope import path_validator_of
+            from gaia.security import read_block
+
+            if not isinstance(paths, (list, tuple)) or not paths or len(paths) > 10:
+                raise BrowserError("paths must contain 1 to 10 local file paths.")
+            validator = path_validator_of(mixin)
+            resolved: List[str] = []
+            for raw in paths:
+                if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+                    raise BrowserError(
+                        "Each upload path must be a non-empty file path."
+                    )
+                p = Path(raw.strip()).expanduser().resolve()
+                if not p.is_file():
+                    raise BrowserError(
+                        f"Upload file does not exist or is not a regular file: {raw}"
+                    )
+                blocked, cred_reason = read_block(str(p))
+                if blocked:
+                    raise BrowserError(f"Upload blocked for {raw}: {cred_reason}")
+                if validator is None or not hasattr(validator, "validate_read"):
+                    raise BrowserError(
+                        "Upload refused: this agent has no workspace path validator configured."
+                    )
+                allowed, reason = validator.validate_read(str(p))
+                if not allowed:
+                    raise BrowserError(
+                        f"Upload blocked by workspace policy for {raw}: {reason}"
+                    )
+                resolved.append(str(p))
+            with mixin._reading("browser_upload") as driver:
+                if not hasattr(driver, "upload"):
+                    raise BrowserError(
+                        "File upload is supported in the GAIA desktop browser pane."
+                    )
+                try:
+                    snap = driver.upload(ref, resolved)
+                except PageDialogOpen as e:
+                    if not e.done:
+                        raise
+                    return f"{driver.where}\nUploaded {len(resolved)} file(s) via {ref}. {e}"
+            _seen(snap)
+            names = ", ".join(Path(p).name for p in resolved)
+            return f"{driver.where}\nUploaded {names} via {ref}.\n\n" + render(snap)
+
+        @tool(atomic=True, registry=shared)
+        def browser_upload(ref: str, paths: List[str]) -> str:
+            """Upload 1 to 10 local files using an upload button or file input ref.
+
+            Handles both direct file inputs and styled upload buttons/dropzones.
+
+            Args:
+                ref: Element ref from browser_snapshot of the upload button or file input
+                paths: List of 1 to 10 local file paths to upload
+            """
+            return _answer("browser_upload", _upload, ref, paths)
 
         @tool(atomic=True, timeout=DEFAULT_LOGIN_TIMEOUT_S + 60, registry=shared)
         def browser_login(url: str) -> str:
@@ -1570,7 +1656,7 @@ class BrowserUseToolsMixin:
         Full access does not answer them. Reusing a running server asks nobody.
         """
         name = pane_tool_name(name)
-        if name == "browser_eval":
+        if name in ("browser_eval", "browser_upload"):
             return True
         if name != DEV_SERVER_TOOL or not isinstance(args, dict):
             return False
@@ -1589,6 +1675,7 @@ class BrowserUseToolsMixin:
         mixin = self
 
         def _picture(ref: str = "") -> Dict[str, Any]:
+            ref = as_ref(ref)
             with mixin._reading("browser_screenshot") as driver:
                 shot = driver.screenshot(ref or None)
             path = _save_screenshot(shot.png)
@@ -1633,6 +1720,7 @@ class BrowserUseToolsMixin:
             return f"{driver.where}\n" + _render_logs(kind, res, errors_only, contains)
 
         def _press(key: str, ref: str = "") -> str:
+            ref = as_ref(ref)
             on = f" on {ref}" if ref else ""
             with mixin._reading("browser_press") as driver:
                 try:
@@ -1719,7 +1807,7 @@ class BrowserUseToolsMixin:
             return refused or answer("browser_eval", _eval, expression)
 
         def _act_step(driver, name: str, args: Dict[str, Any]) -> str:
-            ref = str(args.get("ref") or "")
+            ref = as_ref(str(args.get("ref") or ""))
             if name == "browser_click":
                 driver.click(ref, read=False)
             elif name == "browser_type":
@@ -1730,7 +1818,7 @@ class BrowserUseToolsMixin:
             return _act_line(name, args)
 
         def _act_line(name: str, args: Dict[str, Any]) -> str:
-            ref = str(args.get("ref") or "")
+            ref = as_ref(str(args.get("ref") or ""))
             if name == "browser_click":
                 label = mixin._element_label(ref)
                 return (
@@ -2071,6 +2159,8 @@ def _parse_batch(steps: Any) -> List[Tuple[str, Dict[str, Any]]]:
         if isinstance(step.get("args"), dict):
             args.update(step["args"])
         name = str(step["tool"])
+        if isinstance(args.get("ref"), str):
+            args["ref"] = as_ref(args["ref"])
         if name not in _BATCH_STEPS:
             raise ValueError(
                 f"step {n} uses {name}; a batch can use {', '.join(_BATCH_STEPS)}."

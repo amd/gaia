@@ -28,6 +28,7 @@ from tests.unit.real_home_guard import (  # noqa: F401  pylint: disable=unused-i
     is_temporary_home,
     is_within,
     protected_gaia_home,
+    restore_environ,
 )
 
 
@@ -128,9 +129,17 @@ def _restore_environ():
     """
     saved = dict(os.environ)
     yield
-    if dict(os.environ) != saved:
-        os.environ.clear()
-        os.environ.update(saved)
+    restore_environ(os.environ, saved)
+
+
+@pytest.fixture(autouse=True)
+def _no_tool_result_summaries(monkeypatch):
+    """Keep large tool results on the condensing path unless a test asks for summaries.
+
+    A summary is a model call; unit-test agents have no model to make it.
+    Tests of the summaries set ``GAIA_TOOL_RESULT_SUMMARIES=on`` themselves.
+    """
+    monkeypatch.setenv("GAIA_TOOL_RESULT_SUMMARIES", "off")
 
 
 @pytest.fixture(autouse=True)
@@ -202,6 +211,16 @@ def _forget_machine_memory(monkeypatch):
 
     monkeypatch.setattr(lemonade_client, "_CAPACITY_CACHE", {})
     monkeypatch.setattr(lemonade_client, "_SYSTEM_INFO_CACHE", {})
+
+
+@pytest.fixture(autouse=True)
+def _forget_cloud_provider_vision_cache():
+    """One test's upstream vision probe must not carry into the next."""
+    from gaia.llm import cloud_providers
+
+    cloud_providers.clear_vision_cache()
+    yield
+    cloud_providers.clear_vision_cache()
 
 
 @pytest.fixture(autouse=True)
@@ -623,6 +642,32 @@ def _fresh_user_turns(monkeypatch):
     memory = sys.modules.get("gaia.agents.base.memory")
     if memory is not None:
         monkeypatch.setattr(memory, "_USER_TURNS", memory._UserTurns())
+
+
+@pytest.fixture(autouse=True)
+def _join_memory_extraction():
+    """Finish the memory extraction a test started before the next test runs.
+
+    The worker is a daemon thread; left running it writes into whatever home
+    the next test has, under that test's name.
+    """
+    yield
+    memory = sys.modules.get("gaia.agents.base.memory")
+    if memory is None:
+        return
+    stuck = [
+        agent
+        for agent in memory._extraction_agents()
+        if not agent.wait_for_memory_extraction(memory.EXTRACTION_EXIT_WAIT_S)
+    ]
+    if stuck:
+        names = ", ".join(type(agent).__name__ for agent in stuck)
+        pytest.fail(
+            f"memory extraction still running {memory.EXTRACTION_EXIT_WAIT_S:.0f}s "
+            f"after the test ({names}). Release whatever its model call waits on, "
+            "then call wait_for_memory_extraction() before the test ends.",
+            pytrace=False,
+        )
 
 
 # ── Real Lemonade guard ────────────────────────────────────────────────────
