@@ -10,6 +10,7 @@
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const vm = require("vm");
 const { EventEmitter } = require("events");
 
 const WEBUI = path.resolve(__dirname, "..", "..", "src", "gaia", "apps", "webui");
@@ -34,17 +35,21 @@ function loadPreload() {
     }),
     removeListener: jest.fn((channel, handler) => listeners.removeListener(channel, handler)),
   };
-  jest.isolateModules(() => {
-    jest.doMock("electron", () => ({
-      contextBridge: {
-        exposeInMainWorld: (name, api) => {
-          expect(exposed[name]).toBeUndefined();
-          exposed[name] = api;
+  // A sandboxed preload has a limited process object and no Node modules.
+  vm.runInNewContext(fs.readFileSync(path.join(WEBUI, "preload.cjs"), "utf8"), {
+    process: { platform: process.platform },
+    require(name) {
+      expect(name).toBe("electron");
+      return {
+        contextBridge: {
+          exposeInMainWorld: (name, api) => {
+            expect(exposed[name]).toBeUndefined();
+            exposed[name] = api;
+          },
         },
-      },
-      ipcRenderer,
-    }));
-    require(path.join(WEBUI, "preload.cjs"));
+        ipcRenderer,
+      };
+    },
   });
   return { exposed, ipcRenderer, listeners, calls };
 }
