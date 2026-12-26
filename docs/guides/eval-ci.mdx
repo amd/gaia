@@ -447,8 +447,9 @@ The JUnit output maps:
 - Each scenario = one test case
 - PASS = test passed
 - FAIL = test failed (with failure message from root cause analysis)
-- BLOCKED_BY_ARCHITECTURE = test skipped
+- BLOCKED_BY_ARCHITECTURE = counted as a failure (failure element, grouped with FAIL)
 - Infrastructure statuses = test errored
+- Skipped = a missing corpus file, a missing model, or a scenario that did not run
 
 ---
 
@@ -532,7 +533,7 @@ gaia eval agent --corpus-dir ~/my-project/eval-corpus
     - Run the full benchmark (all scenarios) on every commit
     - Skip `--compare` -- regressions are the whole point
     - Use `--fix` in CI (patches should be reviewed by humans)
-    - Ignore `BLOCKED_BY_ARCHITECTURE` -- track these as known issues
+    - Don't treat `BLOCKED_BY_ARCHITECTURE` as skipped in JUnit output -- track these as known issues
     - Set budget too low ($0.50) -- scenarios may hit `BUDGET_EXCEEDED`
     - Give the Agent UI backend your Claude credentials -- start it in its own step, without them
     - Upload `traces/` or backend logs -- artifacts are not secret-masked
