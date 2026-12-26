@@ -201,8 +201,10 @@ The same ingestion is exposed over REST by the Agent UI server, which binds
 Every route needs the Agent UI's [API token](/sdk/sdks/agent-ui#api-token); mutating routes also require the `X-Gaia-UI: 1` header.
 
 ```bash
+gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
 curl -X POST http://localhost:4200/v1/connections/google \
-  -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" \
+  -H "Authorization: Bearer $(cat "$token_file")" \
   -H "X-Gaia-UI: 1" -H "Content-Type: application/json" \
   -d '{
         "client_id": "<host-app-client-id>",

@@ -1,6 +1,0 @@
-# Hard-coded GAIA home path sites that predate the GAIA_HOME ratchet (#4442).
-# Format: <file>:<rule> <count>. Counts may only go DOWN — build new paths from
-# gaia.config.gaia_home(). Enforced by tests/unit/test_gaia_home_ratchet.py.
-
-src/gaia/installer/uninstall_command.py:home_join 5
-src/gaia/ui/utils.py:home_join 1

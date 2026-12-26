@@ -146,8 +146,10 @@ An unknown id fails and lists the ids that are registered. An agent that is list
 The HTTP API accepts any registered agent. Start the server the way the [Agent UI guide](/guides/agent-ui) describes (`gaia --ui`, or `gaia-ui` from npm), then create a session naming your agent and send your turns to it:
 
 ```bash
+gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
 curl -s http://127.0.0.1:4200/api/sessions \
-  -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" -H 'X-Gaia-UI: 1' \
+  -H "Authorization: Bearer $(cat "$token_file")" -H 'X-Gaia-UI: 1' \
   -H 'Content-Type: application/json' \
   -d '{"agent_type": "my-python-agent", "title": "Greet Ada"}'
 ```
@@ -155,8 +157,10 @@ curl -s http://127.0.0.1:4200/api/sessions \
 The response carries the new session's `id`. Send a message to it to run your agent — `stream: false` returns one JSON reply instead of an event stream:
 
 ```bash
+gaia_dir=${GAIA_HOME:-${GAIA_CONFIG_DIR:-$HOME/.gaia}}
+token_file=${GAIA_UI_TOKEN_FILE:-$gaia_dir/agent-ui-token}
 curl -s http://127.0.0.1:4200/api/chat/send \
-  -H "Authorization: Bearer $(cat ~/.gaia/agent-ui-token)" -H 'X-Gaia-UI: 1' \
+  -H "Authorization: Bearer $(cat "$token_file")" -H 'X-Gaia-UI: 1' \
   -H 'Content-Type: application/json' \
   -d '{"session_id": "<id>", "message": "Greet Ada", "stream": false}'
 ```
@@ -210,10 +214,10 @@ complete working agent, and covers both `oauth_pkce` (Google) and `mcp_server`
 
 ## Export and import agents
 
-Custom agents can be packaged into a single `.zip` bundle and shared between machines, teammates, or environments with the `gaia agent export` and `gaia agent import` CLI commands. Exports include every `~/.gaia/agents/*` directory with an `agent.py`; imported copies land as user-owned agents the installer's seeder never touches.
+Use `gaia agent export` and `gaia agent import` to share custom agents as a single `.zip` bundle. The GAIA folder is `GAIA_HOME`, then `GAIA_CONFIG_DIR` if set, otherwise `~/.gaia`. Exports include every directory under its `agents/` folder with an `agent.py`. Imported copies are user-owned agents the installer's seeder leaves alone.
 
 ```bash
-# Export every custom agent to ~/.gaia/export.zip
+# Export every custom agent to export.zip in the GAIA folder
 gaia agent export
 
 # Export to a specific path

@@ -57,7 +57,7 @@ agents using `CodeIndexToolsMixin`.
 | **Languages parsed** | Python (AST), JavaScript, TypeScript, Go, Rust, Java, C, C++, Verilog, SystemVerilog, VHDL |
 | **Embeddings** | Local GPU (CPU fallback) via Lemonade Server (`user.embeddinggemma-300m-GGUF` — EmbeddingGemma 300M, 768-dim — by default) |
 | **Vector store** | Exact L2 search in numpy (`gaia.utils.vector_index.FlatIndex`) |
-| **Cache** | `~/.gaia/code_index/<repo-hash>/` (atomic writes; incremental on file-hash) |
+| **Cache** | `code_index/<repo-hash>/` in the [GAIA folder](#cache-layout) (atomic writes, incremental on file hash) |
 | **Privacy** | All processing local; sensitive files (`.env`, `.pem`, `.key`, …) auto-excluded |
 
 ### SDK setup
@@ -72,7 +72,7 @@ Embeddings are generated locally by Lemonade. If you haven't installed it yet, `
 </Warning>
 
 <Note>
-The embedder is `user.embeddinggemma-300m-GGUF` (EmbeddingGemma 300M). A cached index (under `~/.gaia/code_index/`) records the model it was built with, so an index built before v0.22.0 with `nomic-embed-text-v2-moe-GGUF` fails loudly with a model-mismatch error naming both models. Re-index to rebuild it with EmbeddingGemma.
+The embedder is `user.embeddinggemma-300m-GGUF` (EmbeddingGemma 300M). A cached index records the model it was built with, so an index built before v0.22.0 with `nomic-embed-text-v2-moe-GGUF` fails loudly with a model-mismatch error naming both models. Re-index to rebuild it with EmbeddingGemma.
 </Note>
 
 GAIA checks for numpy before it reads or embeds repository files. If it is missing, it stops with:
@@ -108,6 +108,10 @@ sdk.clear_index()
 See the [Code Index SDK Reference](/sdk/sdks/code-index) for the full `CodeIndexConfig`, `CodeIndexSDK`, and data-type reference.
 
 ## Cache layout
+
+The cache lives in the GAIA folder. The example shows the default folder.
+If you set `GAIA_HOME`, look under `$GAIA_HOME/code_index/`. With only
+`GAIA_CONFIG_DIR` set, look under `$GAIA_CONFIG_DIR/code_index/`.
 
 ```
 ~/.gaia/code_index/
