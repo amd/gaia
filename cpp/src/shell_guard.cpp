@@ -2871,6 +2871,27 @@ private:
         simple(assigns, words, redirs, targets, st, pipedIn);
     }
 
+    // Whether a brace list in the word ({a,b}, {1..3}) may give a word that starts with "-".
+    static bool braceGivesOption(const Word& w) {
+        std::string text, marks;  // `marks` keeps the braces and commas bash reads as such
+        for (const Part& p : w.parts) {
+            const bool plain = p.kind == Part::Lit && !p.quoted;
+            for (const char c : p.kind == Part::Lit ? p.text : std::string("$")) {
+                text += c;
+                marks += plain && (c == '{' || c == ',' || c == '}') ? c : ' ';
+            }
+        }
+        const size_t open = marks.find('{'), close = marks.rfind('}');
+        if (open == std::string::npos || close == std::string::npos || close < open) return false;
+        if (marks.find(',', open) >= close && text.find("..", open) >= close) return false;
+        if (open > 0) return text[0] == '-';
+        for (size_t i = 1; i < text.size(); ++i) {
+            // After } too: an empty choice leaves what follows as the start.
+            if (text[i] == '-' && (marks[i - 1] != ' ' || (i > 2 && text.compare(i - 2, 2, "..") == 0))) return true;
+        }
+        return false;
+    }
+
     // Add this command to what the line runs.
     void record(const std::vector<std::pair<std::string, Word>>& assigns, const std::vector<Word>& words,
                 const std::vector<const Token*>& redirs, const std::vector<Word>& targets, bool pipedIn) {
@@ -2894,6 +2915,7 @@ private:
             part.words.push_back(text(w));
             part.text += (part.text.empty() ? "" : " ") + written(w);
             part.expands = part.expands || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.kind != Part::Lit; });
+            part.braceOption = part.braceOption || braceGivesOption(w);
             part.quotes = part.quotes || std::any_of(w.parts.begin(), w.parts.end(), [](const Part& p) { return p.quoted; });
         }
         for (size_t r = 0; r < redirs.size(); ++r) {

@@ -50,6 +50,7 @@ struct ShellPart {
     bool redirects = false;          // reads or writes a file by redirection, or sets a variable
     bool quotes = false;             // a word holds quoted or escaped text
     bool fed = false;                // may read a pipe, a here-doc or a file on its standard input
+    bool braceOption = false;        // a brace list ({a,b}) may give a word that starts with -
 };
 
 struct ShellJudgement {
