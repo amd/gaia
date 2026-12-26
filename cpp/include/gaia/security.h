@@ -49,7 +49,8 @@ GAIA_API bool isSafeShellArg(const std::string& arg);
 /// part unasked under `posixShell`; it is exact when any part is, or when it deletes.
 /// A brace list is covered only as written, except for plain file commands inside the folder.
 /// Code run by an interpreter is named too, for this chat only: "chat:python", "chat:python -m pytest",
-/// and so is a port on this PC: "chat:curl localhost:8765".
+/// and so is a port on this PC: "chat:curl localhost:8765", or "chat:curl localhost:8765 (any request)"
+/// where the request has its own method, headers or data.
 GAIA_API std::string shellCommandScope(const std::string& command, bool posixShell = true);
 
 /// shellCommandScope() for a call that may be granted, or "" for one approved a single time only

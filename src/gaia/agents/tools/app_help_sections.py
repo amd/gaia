@@ -1158,7 +1158,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › The three answers",
-        "A web server for a folder that only this PC can reach (`python -m http.server\n8123 --bind 127.0.0.1`) and a request to one port on this PC\n(`curl http://localhost:8123`) can be allowed for this chat too. The answer covers\nthat port and no other address, never a request that follows redirects, and never\nGAIA's own services. A server other PCs could reach is a separate, wider answer.\n\nTrusting a project folder asks once per folder: GAIA saves the answer, and\n`gaia trust list` and `gaia trust forget` show and undo it.",
+        "A web server for a folder that only this PC can reach (`python -m http.server\n8123 --bind 127.0.0.1`) and a request to one port on this PC\n(`curl http://localhost:8123`) can be allowed for this chat too. The answer covers\nthat port and no other address, never a request that follows redirects, and never\nGAIA's own services. Allowing GAIA to read from the port doesn't let it send data\nthere: that card says *(any request)*. A server other PCs could reach, or one for\na folder with Python files in it, is a separate, wider answer.\n\nTrusting a project folder asks once per folder: GAIA saves the answer, and\n`gaia trust list` and `gaia trust forget` show and undo it.",
     ),
     (
         "agent_ui",

@@ -2682,7 +2682,9 @@ constexpr SectionEntry kSections[] = {
          "8123 --bind 127.0.0.1`) and a request to one port on this PC\n"
          "(`curl http://localhost:8123`) can be allowed for this chat too. The answer covers\n"
          "that port and no other address, never a request that follows redirects, and never\n"
-         "GAIA's own services. A server other PCs could reach is a separate, wider answer.\n"
+         "GAIA's own services. Allowing GAIA to read from the port doesn't let it send data\n"
+         "there: that card says *(any request)*. A server other PCs could reach, or one for\n"
+         "a folder with Python files in it, is a separate, wider answer.\n"
          "\n"
          "Trusting a project folder asks once per folder: GAIA saves the answer, and\n"
          "`gaia trust list` and `gaia trust forget` show and undo it.",

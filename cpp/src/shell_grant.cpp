@@ -203,7 +203,7 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     if (runs != code.end() && program.back() != '.') {
         chatOnly = true;
         // One that only this PC can reach is a smaller yes than any server.
-        if (!part.expands && !loopbackServerPort(part.words).empty()) return "python -m http.server on 127.0.0.1";
+        if (!part.expands && !loopbackServerPort(part.words).empty()) return kLoopbackServer;
         return codeFamily(part, runs->second);
     }
     if (part.redirects || part.expands || runsAGivenArgument(program, part)) return "";
@@ -211,7 +211,9 @@ std::string oneCommandFamily(const ShellPart& part, bool& chatOnly) {
     if (program == "curl") {
         const std::string port = loopbackPort(given);
         if (!port.empty()) chatOnly = true;
-        return port.empty() ? "" : "curl localhost:" + port;
+        if (port.empty()) return "";
+        // Reading a page is a smaller yes than a request with its own method, headers or data.
+        return "curl localhost:" + port + (plainRequest(given)->sends ? kAnyRequest : "");
     }
     // Programs that do one thing, whatever their arguments.
     static const std::set<std::string> plain = {
