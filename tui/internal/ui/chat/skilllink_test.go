@@ -102,7 +102,10 @@ func skillLinkCLI(args []string) int {
 		return 0
 	case slices.Equal(args, []string{"skill", "add", "acme/tools", "--json", "--allow-code", "--yes", "--pin=commit:123"}):
 		fmt.Print(`{"added":[{"name":"a"}],"failed":{"b":"no manifest"}}`)
-		return 1
+		return 0
+	case slices.Equal(args, []string{"skill", "add", "acme/broken", "--json", "--yes", "--pin=commit:123"}):
+		fmt.Print(`{"added":[],"failed":{"b":"no manifest"}}`)
+		return 4
 	default:
 		fmt.Fprintln(os.Stderr, "unexpected skill arguments:", args)
 		return 2
@@ -140,7 +143,7 @@ func TestNativeSkillLinkRunsTheReviewedCommand(t *testing.T) {
 	}
 	review := submit(gaiacppChat(t), line, "Includes executable code", "Updates the installed copy",
 		"Already installed from another source", "Permissions could not be read", "no manifest", line+" confirm")
-	// A partial install returns both a nonzero exit code and useful JSON.
+	// The CLI reports success if at least one skill was added.
 	done := submit(review, line+" confirm", "Added a", "Could not add b: no manifest", "Restart this chat")
 	if done.skillReview != nil {
 		t.Fatal("the completed request left its approval reusable")
@@ -166,6 +169,11 @@ func TestNativeSkillLinkReportsCommandFailures(t *testing.T) {
 	}
 	if msg := req.run(t.Context()); msg.err == nil || !strings.Contains(msg.err.Error(), "unexpected skill arguments") || msg.pin != "" {
 		t.Fatalf("failed preview must show stderr without granting approval: %+v", msg)
+	}
+	// A failed install still returns the reason for each skill on stdout.
+	req = skillLinkRequest{skillLinkReview{link: "acme/broken", pin: "commit:123"}}
+	if msg := req.run(t.Context()); msg.err != nil || strings.TrimSpace(msg.text) != "Could not add b: no manifest" || msg.pin != "" {
+		t.Fatalf("expected just the install failure: %+v", msg)
 	}
 }
 
