@@ -471,6 +471,22 @@ def test_auto_saves_and_extends_a_new_deck_without_asking(world, chat):
     assert len(Presentation(theirs).slides) == 0
 
 
+def test_always_answers_the_next_deck_style_change_in_this_chat_only(world, chat):
+    def scopes(session):
+        said, asked = f"style-{uuid.uuid4().hex[:8]}", []
+        calls = _deck("update_deck_prefs", feedback="use fewer words per slide")
+        world.play([{"when": said, "tool_calls": calls, "then": "Done."}])
+        turn = ask_ui(
+            world, said, session=session, decide=lambda e: asked.append(e) or "always"
+        )
+        assert "Done." in turn.answer, turn.said
+        return [card.get("always_scope") for card in asked]
+
+    assert scopes(chat[0]) == ["run_skill_tool:slide-decks/update_deck_prefs"]
+    assert scopes(chat[0]) == []
+    assert len(scopes(_new_chat(world)[0])) == 1
+
+
 def test_two_turns_on_one_file_undo_in_order(world, chat):
     session, folder = chat
     target = folder / "f.txt"
