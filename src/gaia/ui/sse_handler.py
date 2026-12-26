@@ -2780,7 +2780,7 @@ class SSEOutputHandler(OutputHandler):
             return Verdict(
                 False, "Auto mode can't check actions in this run.", code="no_model"
             )
-        return reviewer.review(
+        verdict = reviewer.review(
             tool_name,
             tool_args if isinstance(tool_args, dict) else {},
             risk,
@@ -2790,6 +2790,8 @@ class SSEOutputHandler(OutputHandler):
             ),
             stopped=self.cancelled.is_set,
         )
+        # The check takes seconds; a switch to a mode that asks counts at once.
+        return verdict if self.auto_mode or self.full_access else None
 
     def note_auto_ran(self, tool_name: str, tool_args: Any) -> None:
         """Say in the activity that Auto ran a gated call without asking.
