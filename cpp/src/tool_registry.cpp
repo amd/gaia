@@ -366,6 +366,10 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
+    return buildOpenAiToolSchemas(false);
+}
+
+json ToolRegistry::buildOpenAiToolSchemas(bool brief) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
@@ -402,7 +406,7 @@ json ToolRegistry::buildOpenAiToolSchemas() const {
             {"type", "function"},
             {"function",
              {{"name", name},
-              {"description", tool.description},
+              {"description", brief && !tool.shortDescription.empty() ? tool.shortDescription : tool.description},
               {"parameters",
                {{"type", "object"},
                 {"properties", properties},

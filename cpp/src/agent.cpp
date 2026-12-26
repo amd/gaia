@@ -1425,7 +1425,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // when this is off, so non-tool-calling models see a byte-identical body.
     const bool nativeTools = allowTools && cfg.useNativeToolCalls();
     if (cfg.useNativeToolCalls()) {
-        json toolSchemas = tools_.buildOpenAiToolSchemas();
+        json toolSchemas = tools_.buildOpenAiToolSchemas(cfg.shortPrompt());
         if (!toolSchemas.empty()) {
             lastToolSchemaBytes_ = toolSchemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
             requestBody["tools"] = std::move(toolSchemas);
@@ -2478,10 +2478,10 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             if (refusal == WindowRefusal::SharedPool && freeRoom(false)) continue;
             if (refusal == WindowRefusal::Prompt) {
                 if (freeRoom()) continue;
-                const size_t tools = allowTools && cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0;
+                // A closing call can still send the tools with tool_choice=none.
                 const size_t newest = !messages.empty() && startsTurn(messages.back()) ? historyBytes({messages.back()}) : 0;
-                throw ContextWindowFull(contextFullMessage(e, turnWindow(cfg, runsOnHostedProvider(cfg)), sysPrompt.size() + tools,
-                                                     historyBytes(messages), newest));
+                throw ContextWindowFull(contextFullMessage(e, turnWindow(cfg, runsOnHostedProvider(cfg)),
+                                                           sysPrompt.size() + lastToolSchemaBytes_, historyBytes(messages), newest));
             }
             // A server that answered (5xx, 429, an unreadable reply) gets every retry; one that
             // can't be reached at all gets at most three, so a wrong address fails in seconds.
@@ -3303,6 +3303,9 @@ void Agent::registerBuiltinTools() {
     if (tools_.hasTool("read_tool_output")) return;
     ToolInfo info;
     info.name = "read_tool_output";
+    info.shortDescription =
+        "Read clipped or evicted output by output_id before answering about it. If unavailable, "
+        "run the original tool again.";
     info.description =
         "Read part of an earlier tool output that was clipped or removed from the "
         "conversation. Use the output_id named in the clipped output. A result shown as "
@@ -4937,12 +4940,16 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
     onTurnStart();
+    const auto nativeToolBytes = [&]() -> size_t {
+        if (!cfg.useNativeToolCalls()) return 0;
+        const json schemas = tools_.buildOpenAiToolSchemas(cfg.shortPrompt());
+        return schemas.empty() ? 0 : schemas.dump(-1, ' ', false, json::error_handler_t::replace).size();
+    };
     const std::string material = std::exchange(nextMaterial_, std::string());
     hasTurnMaterial_ = !material.empty();
     if (hasTurnMaterial_) {
         const int materialWindow = turnWindow(cfg, runsOnHostedProvider(cfg));
-        const size_t overhead = historyBytes(messages) + composeSystemPromptFor(cfg).size() +
-                                (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
+        const size_t overhead = historyBytes(messages) + composeSystemPromptFor(cfg).size() + nativeToolBytes();
         // Two bytes a token: figures and logs take far more tokens than prose.
         const long room = (std::max)(historyBudget(cfg, materialWindow, overhead), materialWindow / 8L);
         const std::string framed = frameTurnMaterial(material, static_cast<size_t>(room) * 2);
@@ -4963,7 +4970,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     size_t promptOverheadBytes = 0;
     bool foldsHistory = false;
     const auto promptBytes = [&](const std::string& systemPrompt) {
-        return systemPrompt.size() + (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
+        return systemPrompt.size() + nativeToolBytes();
     };
     const auto initialTokens = [this](size_t history, size_t prompt) {
         if (tokensPerByte_ > 0) return std::lround((history + prompt) * tokensPerByte_);

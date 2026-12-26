@@ -200,6 +200,10 @@ public:
     /// array is empty when no tool is enabled.
     json buildOpenAiToolSchemas() const;
 
+    /// Use the shorter descriptions supplied by tools for a small context window.
+    /// Arguments, requirements and tools without a short description stay unchanged.
+    json buildOpenAiToolSchemas(bool brief) const;
+
     /// Execute a tool by name.
     /// Resolves the name if not found directly.
     /// Enforces policy, argument validation, and confirmation before invoking.

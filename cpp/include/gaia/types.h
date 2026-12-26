@@ -371,6 +371,10 @@ struct ToolInfo {
     /// Arguments that only title the call for a person (a command's "description").
     /// The tool ignores them, and an approval or a no is remembered without them.
     std::vector<std::string> displayOnlyArgs;
+
+    /// Optional wording for native tool calls with a short prompt. A full prompt
+    /// or a client listing the tools always gets the original description.
+    std::string shortDescription;
 };
 
 // ---- LLM Usage Statistics ----

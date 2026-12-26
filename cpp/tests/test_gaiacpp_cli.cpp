@@ -2286,11 +2286,14 @@ TEST_F(GaiacppCli, AHostedModelThroughLemonadeGetsTheProvidersWindowUnlessOneIsG
         ASSERT_EQ(run(mock, "", " -m fireworks.some-model --ctx-size 20000").exitCode, 0);
         EXPECT_EQ(windowIn(mock), "20000 t") << "a window that was asked for is kept";
     }
-    {
+    for (bool loaded : {false, true}) {
+        SCOPED_TRACE(loaded);
         bench::MockLlmServer mock;
+        // The default health response has mock-model loaded at 16384 tokens.
+        if (!loaded) mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
         mock.pushResponse(withUsage(finalAnswer("ok"), 50, 0, 5));
         ASSERT_EQ(run(mock, "").exitCode, 0);
-        EXPECT_EQ(windowIn(mock), "32768 t") << "a local model keeps the default";
+        EXPECT_EQ(windowIn(mock), loaded ? "16384 t" : "32768 t");
     }
 }
 
@@ -3181,6 +3184,8 @@ TEST_F(GaiacppCli, ALocalModelRunsAtTheContextSizeTheUserChoseInGaia) {
     const auto configure = [&](const json& cfg) { std::ofstream(dir_ / "gaia-home" / "config.json") << cfg.dump(); };
     const auto attempt = [&](const std::string& args, const std::map<std::string, std::string>& env) {
         bench::MockLlmServer mock;
+        // Exercise a fresh load. A running server's window would win over saved settings.
+        mock.setHealth(R"({"status":"ok","all_models_loaded":[]})");
         mock.setModelsList(R"({"data":[
             {"id":"mock-model","recipe":"llamacpp","downloaded":true},
             {"id":"other-model","recipe":"llamacpp","downloaded":true},

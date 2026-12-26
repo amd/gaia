@@ -3394,6 +3394,11 @@ TEST(GaiaAgentTest, ThePromptRespectsIndividualDocumentWebAndPlanSwitches) {
 }
 
 TEST(GaiaAgentTest, DataRulesFollowTheAllowedToolEvenWithoutAShell) {
+    Workdir fixture;
+    // Registration needs the absolute interpreter path that the app supplies.
+    // This prompt test never runs the data tool.
+    testsupport::EnvGuard dataPython("GAIA_DATA_PYTHON");
+    testsupport::setEnv("GAIA_DATA_PYTHON", (fixture.path / "python").u8string());
     for (const auto* size : {"short", "full"}) {
         SCOPED_TRACE(size);
         const auto data = promptFor({"analyze_data_file"}, size).system;
@@ -3456,6 +3461,10 @@ GaiaAgent::Options appOptions(const Workdir& w) {
 // The full tool list alone is about 5,700 tokens, so in an 8K window every turn failed.
 TEST(GaiaAgentTest, ASmallWindowSendsACoreOfToolsAndTheRestStayReachable) {
     Workdir w;
+    // Registration needs the absolute interpreter path that the app supplies.
+    // This prompt test never runs the data tool.
+    testsupport::EnvGuard dataPython("GAIA_DATA_PYTHON");
+    testsupport::setEnv("GAIA_DATA_PYTHON", (w.path / "python").u8string());
     Workdir home;
     addSkill(home);
     testsupport::EnvGuard gaiaHome("GAIA_HOME");
