@@ -526,9 +526,23 @@ class PairedDevice(BaseModel):
     created_at: str
     last_seen_at: Optional[str] = None
     expires_at: Optional[str] = None  # while pending
+    changes_count: int = 0            # its changes still on record
 
 class PairedDeviceList(BaseModel):
     devices: List[PairedDevice]
+
+class DeviceRemoved(BaseModel):
+    changes_count: int  # the removed device's changes, which stay on the PC
+
+class DeviceChange(BaseModel):
+    id: str
+    kind: str           # camelCase, e.g. pairingClosed, deviceRemoved
+    params: Dict[str, Union[str, int, float, bool, None]]  # labels, never a secret
+    at: str
+
+class DeviceChangeList(BaseModel):
+    changes: List[DeviceChange]  # newest first
+    total: int
 
 class FailedRedemption(BaseModel):
     at: str
@@ -537,14 +551,27 @@ class FailedRedemption(BaseModel):
 
 class DeviceAccessStatus(BaseModel):
     listening: bool
+    waiting_for_home: bool = False  # left on, waiting for a home network
     port: int
-    error_code: Optional[Literal["port_in_use", "unsafe_folder", "certificate", "start_failed"]] = None
+    error_code: Optional[Literal["port_in_use", "unsafe_folder", "certificate", "no_home_network", "start_failed"]] = None
     error_detail: Optional[str] = None
     pairing_open: bool
     pairing_expires_at: Optional[str] = None
     idle_expiry_days: int
     pending_expiry_minutes: int
     failed_redemptions: List[FailedRedemption]  # the last 20
+    routes: List[AwayRouteStatus]  # each away route: today, tailnet
+
+class AwayRouteStatus(BaseModel):
+    kind: Literal["tailnet"]
+    on: bool
+    wanted: bool = False  # turned on by the PC; with on false, waiting for Tailscale
+    origin: Optional[str] = None
+    error_code: Optional[str] = None  # listener_off, no_tailscale_address, start_failed
+
+class DeviceRoutes(BaseModel):
+    """GET /api/devices/me/routes"""
+    origins: List[DeviceOrigin]  # {"kind": "home" | "tailnet", "origin"}
 ```
 
 ---
@@ -2227,6 +2254,20 @@ or unpaired token is a **401** (`code: device_unknown`), and a device token sent
 over plain http to the main server is a **401** too. What a device may call is
 in [What a paired device may call](#what-a-paired-device-may-call).
 
+The home network is the subnet of the interface that carries the PC's IPv4
+default route, read afresh on every check. Other interfaces with private
+addresses, such as Docker or WSL bridges and VPNs, are not home: their peers
+are refused and their addresses never go in a pairing code. The listener hangs
+up on any other peer before TLS. If the listener was left on and the PC starts
+with no home network, it waits (`waiting_for_home`) and starts once one
+appears.
+
+An away route lets paired devices reach the listener off the home network.
+GAIA has one, Tailscale (`tailnet`): a peer on the tailnet that dialed this
+PC's own tailnet address. Every away route starts off and turns on only from
+the PC. It only carries the device's TLS: the pin, the token and the list of
+routes a device may call still apply, and a device can never pair over it.
+
 These events reach the PC's own windows on `GET /api/sessions/events`, and no
 one else's:
 
@@ -2243,17 +2284,25 @@ one else's:
   <Accordion title="GET /api/devices/status">
     `DeviceAccessStatus`: whether GAIA is listening and on which port, why it
     isn't when it failed (`error_code` `port_in_use`, `unsafe_folder`,
-    `certificate` or `start_failed`, with `error_detail`), whether a pairing
-    window is open and when it closes, the expiry settings, and the last 20
+    `certificate`, `no_home_network` or `start_failed`, with `error_detail`),
+    whether it is waiting for a home network, whether a pairing window is open
+    and when it closes, the expiry settings, each away route, and the last 20
     failed redemptions with their `reason`: `expired` (the code timed out),
     `used` (it was already redeemed, or the window closed after the first
     pairing), `wrong` (it matches no open window), `closed` (no window is
-    open) or `rate_limited`. PC-only.
+    open) or `rate_limited`. The PC or an allowed device; a device sees
+    `error_detail` as a pointer to the PC, never its PC-side text. `routes` lists each away route (a way
+    off the home network) with whether it is on. The one route is `tailnet`
+    (Tailscale): `on` only while the PC has a Tailscale address. `wanted` is
+    true while the PC has it turned on, so `wanted` without `on` means it is
+    waiting for Tailscale to start; `error_code` `no_tailscale_address` means
+    turning it on was refused because Tailscale wasn't running.
   </Accordion>
 
   <Accordion title="GET /api/devices">
-    `PairedDeviceList`: every paired device, pending ones with `expires_at`.
-    PC-only.
+    `PairedDeviceList`: every paired device, pending ones with `expires_at`,
+    each with how many of its changes are on record. The PC or an allowed
+    device.
   </Accordion>
 
   <Accordion title="POST /api/devices/listener">
@@ -2270,7 +2319,22 @@ one else's:
   </Accordion>
 
   <Accordion title="DELETE /api/devices/listener">
-    Stop listening, and stay off after a restart. Pairing closes. PC-only.
+    Stop listening, and stay off after a restart. Pairing closes, and so does
+    every away route. PC-only.
+  </Accordion>
+
+  <Accordion title="POST /api/devices/routes/{kind}">
+    Let paired devices reach the PC over an away route (`tailnet`), and keep it
+    on after a restart (waiting, `wanted` without `on`, until Tailscale
+    starts). Returns the status. **409** with `code` `listener_off` while the
+    listener is off, or `no_tailscale_address` when Tailscale isn't running on
+    the PC; **422** for a kind GAIA doesn't have. Pairing still happens on the
+    home network only. PC-only.
+  </Accordion>
+
+  <Accordion title="DELETE /api/devices/routes/{kind}">
+    Turn an away route off, also while it is waiting for Tailscale, and keep it
+    off after a restart. Returns the status. PC-only.
   </Accordion>
 
   <Accordion title="POST /api/devices/pairing">
@@ -2282,7 +2346,8 @@ one else's:
 
   <Accordion title="DELETE /api/devices/pairing">
     Close the pairing window; its invitation stops working. Returns the status.
-    PC-only.
+    The PC or an allowed device; a device's is audited and listed in its
+    changes (`pairingClosed`).
   </Accordion>
 
   <Accordion title="POST /api/devices/pairing/reset">
@@ -2298,10 +2363,16 @@ one else's:
     else) and the one route there without a token. Every bad invitation gets
     the same **403**; only the PC sees why. **429** with `Retry-After` while the
     address is locked out; **422** for a name with nothing printable left.
+    Only from the home network: over an away route it is a **404**.
   </Accordion>
 
   <Accordion title="DELETE /api/devices/me">
     A device unpairs itself with its own token, pending or allowed: **204**.
+  </Accordion>
+
+  <Accordion title="GET /api/devices/me/routes">
+    `DeviceRoutes`: every origin the calling device may reach this PC at now,
+    home first, then each away route that is on. An allowed device only.
   </Accordion>
 
   <Accordion title="POST /api/devices/{device_id}/allow">
@@ -2311,8 +2382,19 @@ one else's:
   </Accordion>
 
   <Accordion title="DELETE /api/devices/{device_id}">
-    Unpair a device: **204**. Its next request is a **401** and its open
-    streams end. **404** for an unknown id. PC-only.
+    Unpair a device: `DeviceRemoved`, with how many of its changes stay on
+    the PC. Its next request is a **401** and its open streams end. **404**
+    for an unknown id. The PC or an allowed device, which may unpair itself or
+    another device; a device's is audited and listed in its changes
+    (`deviceRemoved`).
+  </Accordion>
+
+  <Accordion title="GET /api/devices/{device_id}/changes">
+    `DeviceChangeList`: what a device changed on this PC, newest first;
+    `limit` (1-200, default 20). A change names what changed by its `kind`
+    and labels (`params`), never a key, token or password. Each device keeps
+    its newest 200, and they stay 90 days after it is unpaired. The PC may read
+    any device's; an allowed device only its own (**403** otherwise).
   </Accordion>
 </AccordionGroup>
 
@@ -4482,7 +4564,9 @@ the PC until it is opened to devices on purpose. The list is `DEVICE_ROUTES` in
 | Allowed | Allowed | `GET /api/health`, `GET /api/system/status`; `GET`/`POST /api/sessions`, `GET /api/sessions/events`, `GET /api/sessions/{session_id}` and its `/messages`; `POST /api/chat/send`, `GET /api/chat/active`, `GET /api/chat/attach`, `POST /api/chat/cancel`, `POST /api/chat/confirm-tool`, `POST /api/chat/user-input`; `GET /api/schedules`, `GET /api/schedules/{name}` and its `/results`; `GET /api/goals`, `GET /api/goals/{goal_id}` |
 | Pairing | Only with no token | `POST /api/devices/pair` |
 | Unpairing itself | Pending or allowed | `DELETE /api/devices/me` |
-| PC-only | Refused | Routes that answer only the PC, including every [paired devices](#paired-devices) route that manages devices |
+| Its own routes | Allowed | `GET /api/devices/me/routes` |
+| Paired devices | Allowed, like the PC | `GET /api/devices`, `GET /api/devices/status`, `DELETE /api/devices/pairing`, `DELETE /api/devices/{device_id}`, `GET /api/devices/{device_id}/changes` |
+| PC-only | Refused | Routes that answer only the PC, including turning the listener and away routes on or off, opening a pairing window, resetting pairing and allowing a device |
 | Stays on the PC | Refused | Everything else: settings, providers and keys, mobile access, connectors, memory, documents and files, skills and agents, logs, changes and the rest |
 
 A request that matches a listed route and also an unlisted one that would

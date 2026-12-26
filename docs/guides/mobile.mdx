@@ -1,13 +1,14 @@
 ---
 title: "Phone App"
-description: "Use GAIA from your iPhone or Android phone on your home network: pair it with your PC and chat, review permissions and check on tasks"
+description: "Use GAIA from your iPhone or Android phone on your home network, or through Tailscale: pair it with your PC and chat, review permissions and check on tasks"
 icon: "mobile"
 ---
 
 The GAIA phone app is a remote for the GAIA running on your PC. Your models, files, memory
 and keys stay on the PC; the phone shows your chats and lets you start new ones, approve
-permission requests and check on scheduled tasks. It works only while the phone and the PC
-are on the same home network.
+permission requests and check on scheduled tasks. It works while the phone and the PC
+are on the same home network, or anywhere if you turn on the Tailscale option
+(see [Use it away from home](#use-it-away-from-home)).
 
 <Info>
   Phone access is still in development, and the app is built from source for now, for iPhone
@@ -67,13 +68,25 @@ setup and models, settings, provider keys, memory, documents and files, connecto
 and creating, running or pausing scheduled tasks and goals. Renaming, pinning and deleting chats
 are done on the PC too.
 
+## Use it away from home
+
+In **Settings › Connectors › Phones and tablets** at the PC, turn on **Also allow from my Tailscale network**.
+Paired phones can then reach the PC from anywhere through Tailscale; each phone needs Tailscale
+on and signed in to the same account as the PC. Pairing itself always happens on the home network.
+If Tailscale isn't running on the PC, the switch says so and works again once it is.
+
 ## Forget a phone
 
 In **Settings → Connectors → Phones and tablets**, **Remove** next to a paired phone ends its access. To
 use it again, pair it again. A phone you don't use for a while is removed automatically.
 
+An allowed phone can also remove other phones from its own device list, and the list records
+who removed whom. Turning the Tailscale option on or off, resetting pairing and allowing a
+phone stay at the PC.
+
 If a phone is lost, or you're not sure who paired, choose **Reset pairing**. It removes every
-phone and tablet, gives the PC a new security certificate, and each device has to pair again.
+phone and tablet, gives the PC a new security certificate, turns the Tailscale switch off, and
+each device has to pair again.
 The same section lists failed pairing attempts, so you can see if someone tried.
 
 ## Troubleshooting

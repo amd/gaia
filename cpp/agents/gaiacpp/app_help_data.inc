@@ -3888,7 +3888,7 @@ constexpr SectionEntry kSections[] = {
      "settings.messaging"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Settings \342\200\272 Phones and tablets",
-     "The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. See the Phone App guide.",
+     "The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. If Tailscale stops on this PC while its switch is on, or isn't running when GAIA starts, the switch stays on and says it is waiting for Tailscale; devices connect through Tailscale again once it starts, and turning the switch off stops it for good. See the Phone App guide.",
      "settings.devices",
      "settings.devices"},
     {"agent_ui",

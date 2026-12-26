@@ -7486,6 +7486,39 @@ for (const locale of ['ar', 'en']) {
     });
 }
 
+for (const locale of ['en', 'ar']) {
+    for (const width of [390, 1024]) {
+        test(`settings devices: Tailscale waiting shows on with its note (${locale}, ${width}px, dark)`, async ({ page }) => {
+            await page.setViewportSize({ width, height: 900 });
+            await page.emulateMedia({ colorScheme: 'dark' });
+            await open(page, '', locale, (p) => withDevices(p, DEVICE_STATES.tailnetWaiting), 'dark');
+            const sidebar = page.getByRole('button', { name: /Open sidebar|فتح الشريط الجانبي/ });
+            if (await sidebar.isVisible()) await sidebar.click();
+            await page.getByRole('button', { name: /Settings|الإعدادات/ }).first().click();
+            await openSection(page.getByRole('dialog'), 'devices');
+            await expect(page.locator('.devices-pane')).toBeVisible();
+            const note = page.locator('.devices-pane .devices-route-waiting[role="status"]');
+            await expect(note).toBeVisible();
+            await expect(note).not.toContainText(locale === 'ar' ? 'مُفعّل' : 'On.');
+            await note.scrollIntoViewIfNeeded();
+            // The clock sits on the first line, at the start edge.
+            const icon = (await note.locator('.devices-route-waiting-icon').boundingBox())!;
+            const text = (await note.locator('span').boundingBox())!;
+            if (locale === 'ar') expect(icon.x).toBeGreaterThan(text.x + text.width - 1);
+            else expect(icon.x + icon.width).toBeLessThan(text.x + 1);
+            expect(icon.y).toBeLessThan(text.y + 20);
+            if (locale === 'ar') {
+                const [gloss, own] = await Promise.all([note.locator('.i18n-gloss').evaluate((el) => getComputedStyle(el).color), note.evaluate((el) => getComputedStyle(el).color)]);
+                expect(gloss).not.toBe(own);
+            }
+            await expect(page.locator('.devices-pane [role="switch"][aria-describedby="devices-tailnet-hint"]')).toBeChecked();
+            await expect(page.locator('.devices-pane .form-need')).toHaveCount(0);
+            await shot(page, `devices-${locale}-tailnetWaiting-${width}-dark`);
+            expect(await audit(page)).toEqual([]);
+        });
+    }
+}
+
 /** Local times, so the picture reads the same in every time zone. */
 const dueAt = (day: number, hour: number) => new Date(2026, 10, day, hour, 5).getTime() / 1000;
 const automationRow = (id: number, content: string, automation: object, extra: object = {}) => ({

@@ -13,6 +13,10 @@ fails for a route nobody has decided about:
 * ``web``: the web UI and the API docs, which the device listener never serves.
 * ``pair``: the pairing redemption, only on the device listener, with no token.
 * ``device_self``: a paired device unpairing itself, pending or allowed.
+* ``pc_or_device``: the PC or an allowed device, never the tunnel
+  (``require_pc_or_allowed_device``, and listed in ``DEVICE_ROUTES``).
+* ``device``: an allowed device acting on itself (``require_allowed_device``,
+  and listed in ``DEVICE_ROUTES``).
 """
 
 from __future__ import annotations
@@ -48,13 +52,10 @@ PC_ONLY = {
     "DELETE /api/agents/{agent_id}",
     "DELETE /api/automations/{ref}",
     "DELETE /api/devices/listener",
-    "DELETE /api/devices/pairing",
-    "DELETE /api/devices/{device_id}",
+    "DELETE /api/devices/routes/{kind}",
     "DELETE /api/skills/{name}",
     "GET /api/automations",
     "GET /api/automations/deliveries",
-    "GET /api/devices",
-    "GET /api/devices/status",
     "GET /api/messaging/discord",
     "PATCH /api/schedules/{name:path}",
     "POST /api/agent-programs/{program_id}/download",
@@ -65,6 +66,7 @@ PC_ONLY = {
     "POST /api/devices/listener",
     "POST /api/devices/pairing",
     "POST /api/devices/pairing/reset",
+    "POST /api/devices/routes/{kind}",
     "POST /api/devices/{device_id}/allow",
     "POST /api/gpu-memory/apply",
     "POST /api/gpu-memory/revert",
@@ -132,6 +134,18 @@ NOT_ON_LISTENER = {
 PAIR = {"POST /api/devices/pair"}
 
 DEVICE_SELF = {"DELETE /api/devices/me"}
+
+#: Managing paired devices from an allowed device: never opening pairing or
+#: allowing one, which stay at the PC.
+PC_OR_DEVICE = {
+    "DELETE /api/devices/pairing",
+    "DELETE /api/devices/{device_id}",
+    "GET /api/devices",
+    "GET /api/devices/status",
+    "GET /api/devices/{device_id}/changes",
+}
+
+DEVICE_OWN = {"GET /api/devices/me/routes"}
 
 WEB = {
     "GET /docs",
@@ -386,6 +400,8 @@ EXPECTED = {
     **{r: "not_on_listener" for r in NOT_ON_LISTENER},
     **{r: "pair" for r in PAIR},
     **{r: "device_self" for r in DEVICE_SELF},
+    **{r: "pc_or_device" for r in PC_OR_DEVICE},
+    **{r: "device" for r in DEVICE_OWN},
     **{r: "web" for r in WEB},
     **{r: "remote" for r in REMOTE},
     **{r: "not_on_listener" for r in UNLISTED},
@@ -400,13 +416,22 @@ LETS_IN = {
     "web": {"pc"},
     "pair": {"device", "pending", "no_token"},
     "device_self": {"device", "pending"},
+    "pc_or_device": {"pc", "device"},
+    "device": {"device"},
 }
 GUARDS = (
     security.require_local_pc,
+    security.require_pc_or_allowed_device,
     security.refuse_on_device_listener,
     security.require_device_listener,
+    security.require_allowed_device,
     security.require_device,
 )
+#: Guards that let an allowed device in, on a route the listener lists.
+DEVICE_OPENING = {
+    security.require_pc_or_allowed_device: "pc_or_device",
+    security.require_allowed_device: "device",
+}
 
 
 def _routes(app):
@@ -456,6 +481,9 @@ def _access_class(key, route):
     guards = _guards(route)
     if security.require_local_pc in guards:
         return "pc"
+    for guard, name in DEVICE_OPENING.items():
+        if guard in guards:
+            return name if key in DEVICE_ROUTES else "unlisted_" + name
     if security.refuse_on_device_listener in guards:
         return "not_on_listener"
     if security.require_device_listener in guards:
@@ -568,7 +596,7 @@ def test_device_routes_name_real_routes(setup):
     app, _, _ = setup
     routes = _routes(app)
     assert DEVICE_ROUTES <= set(routes), sorted(DEVICE_ROUTES - set(routes))
-    assert DEVICE_ROUTES == REMOTE | DEVICE_SELF
+    assert DEVICE_ROUTES == REMOTE | DEVICE_SELF | PC_OR_DEVICE | DEVICE_OWN
 
 
 @pytest.mark.parametrize(

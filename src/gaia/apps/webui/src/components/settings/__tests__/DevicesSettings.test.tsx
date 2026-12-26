@@ -74,12 +74,69 @@ describe('DevicesSettings', () => {
         render(<DevicesSettings />);
         replies['GET /devices/status'] = { body: { ...STATUS, pairing_open: true } };
         fireEvent.click(await screen.findByRole('button', { name: 'Pair a phone or tablet' }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Copy pairing link' }));
-        expect(await screen.findByRole('button', { name: 'Copied' })).toBeInTheDocument();
+        const copy = await screen.findByRole('button', { name: 'Copy pairing link' });
+        await act(async () => { fireEvent.click(copy); });
+        expect(screen.getByRole('button', { name: 'Copied' })).toBeInTheDocument();
         expect(writeText).toHaveBeenCalledWith(pairingLink(OFFER));
 
-        fireEvent.click(screen.getByRole('button', { name: 'Copied' }));
-        expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't copy the link");
+        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copied' })); });
+        expect(screen.getByRole('alert')).toHaveTextContent("Couldn't copy the link");
+    });
+
+    it('turns the Tailscale route on from the PC and says why it can\'t when Tailscale is off', async () => {
+        const off = { kind: 'tailnet' as const, on: false, origin: null, error_code: null };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [off] } };
+        replies['POST /devices/routes/tailnet'] = { status: 409, body: { detail: { code: 'no_tailscale_address', message: 'no address' } } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Also allow from my Tailscale network' });
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [{ ...off, error_code: 'no_tailscale_address' }] } };
+        fireEvent.click(toggle);
+        expect(await screen.findByText("Tailscale isn't running on this PC. Start Tailscale and sign in, then turn this on again.")).toBeInTheDocument();
+        expect(toggle).not.toBeChecked();
+
+        const on = { ...off, on: true, origin: 'https://100.101.102.103:4243' };
+        replies['POST /devices/routes/tailnet'] = { body: { ...STATUS, routes: [on] } };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [on] } };
+        fireEvent.click(toggle);
+        await waitFor(() => expect(toggle).toBeChecked());
+        expect(toggle).toHaveAccessibleDescription(/through Tailscale, at .*100\.101\.102\.103/);
+    });
+
+    it('shows the Tailscale route as on while it waits for Tailscale, and turning it off stops it', async () => {
+        const off = { kind: 'tailnet' as const, on: false, wanted: false, origin: null, error_code: null };
+        const waiting = { ...off, wanted: true };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [waiting] } };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Also allow from my Tailscale network' });
+        expect(toggle).toBeChecked();
+        expect(screen.getByRole('status')).toHaveTextContent('Waiting for Tailscale on this PC. Start Tailscale, or install it');
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        replies['DELETE /devices/routes/tailnet'] = { body: { ...STATUS, routes: [off] } };
+        replies['GET /devices/status'] = { body: { ...STATUS, routes: [off] } };
+        await act(async () => { fireEvent.click(toggle); });
+        expect(sentKeys()).toContain('DELETE /devices/routes/tailnet');
+        expect(sentKeys()).not.toContain('POST /devices/routes/tailnet');
+        await waitFor(() => expect(toggle).not.toBeChecked());
+        await waitFor(() => expect(screen.queryByText(/Waiting for Tailscale/)).not.toBeInTheDocument());
+    });
+
+    it('shows a listener waiting for the home network as on, with why, and turning it off stops the wait', async () => {
+        const off = { ...STATUS, listening: false };
+        const waiting = { ...off, waiting_for_home: true, error_code: 'no_home_network' as const, error_detail: 'This PC has no IPv4 default route.' };
+        replies['GET /devices/status'] = { body: waiting };
+        replies['DELETE /devices/listener'] = { body: off };
+        render(<DevicesSettings />);
+        const toggle = await screen.findByRole('switch', { name: 'Allow paired devices to connect' });
+        expect(toggle).toBeChecked();
+        expect(screen.getByRole('status')).toHaveTextContent('Waiting for your home network…');
+        expect(screen.getByRole('status')).toHaveTextContent("This PC isn't on your home network yet.");
+        expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+        replies['GET /devices/status'] = { body: off };
+        fireEvent.click(toggle);
+        await waitFor(() => expect(toggle).not.toBeChecked());
+        expect(screen.queryByText('Waiting for your home network…')).not.toBeInTheDocument();
     });
 
     it('glosses the paired-at line once in Arabic, with no nested gloss', async () => {
@@ -93,6 +150,50 @@ describe('DevicesSettings', () => {
         expect(line.match(/iPhone/g)).toHaveLength(2);
         expect(line.match(/Paired/g)).toHaveLength(1);
         useChatStore.setState({ locale: 'en' });
+    });
+
+    const PAIRED = { id: 'd1', name: 'Pixel', platform: 'android', status: 'allowed', created_at: new Date().toISOString(), last_seen_at: null, changes_count: 2 };
+
+    it('reads what a device changed when its section opens, and shows a kind it does not know as a generic change', async () => {
+        const at = new Date(Date.now() - 5 * 60_000).toISOString();
+        replies['GET /devices'] = { body: { devices: [PAIRED] } };
+        replies['GET /devices/d1/changes'] = { body: { total: 2, changes: [
+            { id: 'c1', kind: 'deviceRemoved', params: { device: 'Tab', device_id: 'x' }, at },
+            { id: 'c2', kind: 'teleportCat', params: {}, at },
+        ] } };
+        render(<DevicesSettings />);
+        fireEvent.click(await screen.findByText('Changes made from this device (2)'));
+        await screen.findByText('teleportCat');
+        const rows = Array.from(document.querySelectorAll('.devices-change'), (li) => li.textContent);
+        expect(rows[0]).toMatch(/^Removed the paired device .*Tab.* · 5m ago$/);
+        expect(rows[1]).toMatch(/^Changed a setting · 5m agoteleportCat$/);
+        expect(screen.getByText('teleportCat')).toBeInTheDocument();
+    });
+
+    it.each([
+        ['deviceRemoved', { device_id: 'x' }, /^Removed a paired device · 5m ago$/],
+        ['pairingClosed', {}, /^Closed pairing to new devices · 5m ago$/],
+    ])('names the %s change from its params (%j)', async (kind, params, expected) => {
+        const at = new Date(Date.now() - 5 * 60_000).toISOString();
+        replies['GET /devices'] = { body: { devices: [PAIRED] } };
+        replies['GET /devices/d1/changes'] = { body: { total: 1, changes: [{ id: 'c1', kind, params, at }] } };
+        render(<DevicesSettings />);
+        fireEvent.click(await screen.findByText('Changes made from this device (2)'));
+        await waitFor(() => expect(document.querySelector('.devices-change')).not.toBeNull());
+        const text = document.querySelector('.devices-change')!.textContent!;
+        expect(text).toMatch(expected);
+        expect(text).not.toContain('undefined');
+    });
+
+    it('mentions the changes that stay in the remove confirmation only when the device made some', async () => {
+        replies['GET /devices'] = { body: { devices: [PAIRED, { ...PAIRED, id: 'd2', name: 'Tab', changes_count: 0 }] } };
+        render(<DevicesSettings />);
+        fireEvent.click(await screen.findByRole('button', { name: 'Remove Pixel' }));
+        expect(await screen.findByText(/It made 2 changes that stay after it's removed/)).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Remove Tab' }));
+        await screen.findByText(/It can't reach GAIA on this PC anymore/);
+        expect(screen.queryByText(/that stay after it's removed/)).not.toBeInTheDocument();
     });
 
     it('allows a waiting device, or denies it, by its own id', async () => {
