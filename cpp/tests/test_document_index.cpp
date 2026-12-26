@@ -17,6 +17,7 @@
 #include <random>
 
 #include "support/env.h"
+#include "support/pdf_with_blank_pages.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -843,35 +844,9 @@ TEST(DocumentIndexTest, APdfIsReadWithoutPdftotext) {
 #endif
 
 TEST(DocumentIndexTest, PagesWithoutTextAreNamed) {
-    // Pages 1 and 4 draw text; 2, 3 and 5 are what a scanner leaves: no text layer.
-    const std::string content = "BT /F1 12 Tf 72 700 Td (The deposit is forty dollars) Tj ET";
-    const std::string text = " /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R";
-    std::vector<std::string> objects = {
-        "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /Count 5 >>",
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-        "<< /Length " + std::to_string(content.size()) + " >>\nstream\n" + content + "\nendstream"};
-    for (int page = 1; page <= 5; ++page) {
-        objects.push_back("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]" +
-                          (page == 1 || page == 4 ? text : std::string()) + " >>");
-    }
-    std::string pdf = "%PDF-1.4\n";
-    std::vector<size_t> offsets;
-    for (size_t i = 0; i < objects.size(); ++i) {
-        offsets.push_back(pdf.size());
-        pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
-    }
-    const size_t xref = pdf.size();
-    pdf += "xref\n0 " + std::to_string(objects.size() + 1) + "\n0000000000 65535 f \n";
-    for (size_t offset : offsets) {
-        const std::string digits = std::to_string(offset);
-        pdf += std::string(10 - digits.size(), '0') + digits + " 00000 n \n";
-    }
-    pdf += "trailer\n<< /Size " + std::to_string(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" +
-           std::to_string(xref) + "\n%%EOF\n";
-
     TempDir d;
-    const std::string mixed = d.write("mixed.pdf", pdf);
+    const std::string mixed = (d.path / "mixed.pdf").string();
+    std::ofstream(mixed, std::ios::binary) << test::pdfWithBlankPages();
     DocumentIndex idx({}, "", {}, true);
     ToolRegistry registry;
     idx.registerTools(registry);
@@ -1341,8 +1316,9 @@ TEST(DocumentIndexTest, PptxExtractsSlidesInNumericOrderWithNotesAndTables) {
     EXPECT_NE(pages[2].second.find("EMEA | $4.2M"), std::string::npos) << pages[2].second;
     EXPECT_EQ(pages[3].second.find("Speaker Notes:"), std::string::npos) << pages[3].second;
 
-    DocumentIndex idx;
+    DocumentIndex idx({}, "", {}, true);
     EXPECT_GE(idx.indexFile(pptx), 10u);
+    EXPECT_TRUE(idx.pageCoverage(pptx, idx.exportRevision(pptx), 0).missing.empty());
     auto hits = idx.query("Q3 runway investors", 3);
     ASSERT_FALSE(hits.empty());
     EXPECT_EQ(hits[0].chunk.page, 2);
@@ -1568,12 +1544,13 @@ TEST(DocumentIndexTest, EpubUsesTheSpineOnceInReadingOrder) {
         EXPECT_EQ(chapters[0].second.find(hidden), std::string::npos);
     EXPECT_EQ(chapters[1].first, 2);
     EXPECT_EQ(chapters[1].second, "Second page.");
-    DocumentIndex idx;
+    DocumentIndex idx({}, "", {}, true);
     ToolRegistry reg;
     idx.registerTools(reg, nullptr);
     const auto result = reg.executeTool("index_document", json{{"path", d.path.string()}});
     ASSERT_EQ(result["status"], "success") << result.dump();
     EXPECT_EQ(result["indexed"].size(), 1u);
+    EXPECT_TRUE(idx.pageCoverage(book, idx.exportRevision(book), 0).missing.empty());
 }
 
 TEST(DocumentIndexTest, EpubRejectsMissingEncryptedAndUnreadableChapters) {

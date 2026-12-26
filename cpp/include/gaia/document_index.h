@@ -94,7 +94,8 @@ public:
     uint64_t exportRevision(const std::string& file) const;
     std::string exportText(const std::string& file, uint64_t revision) const;
 
-    /// Pages covered by a prefix of exportText ending at its last non-space byte.
+    /// PDF pages covered by a prefix of exportText ending at its last non-space byte.
+    /// Other formats return empty ranges.
     struct PageCoverage {
         std::string covered, partial, missing, withoutText;
     };

@@ -2300,12 +2300,14 @@ size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string
     if (isUndoStore(file)) throw std::runtime_error("GAIA's undo copies are never indexed.");
     std::vector<DocumentChunk> fresh;
     Extract extracted{};
+    // Other readers number chapters or slides, which are not PDF page numbers.
+    const bool trackPages = retainText_ && lowerExt(file) == ".pdf";
     std::vector<int> withoutText;
     for (const auto& [page, text] : extractPages(file, &withoutText)) {
         if (retainText_) {
             if (!extracted.text.empty()) extracted.text += "\n\n";
             extracted.text += text;
-            if (page > 0) {
+            if (trackPages && page > 0) {
                 const auto last = text.find_last_not_of(" \t\r\n\f\v");
                 if (last != std::string::npos)
                     extracted.pageEnds.emplace_back(page, extracted.text.size() - text.size() + last + 1);

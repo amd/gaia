@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "support/recording_console.h"
+#include "support/pdf_with_blank_pages.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -2354,20 +2355,33 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
 }
 
-TEST(DocumentSummaryTest, AScannedPageMakesBothDirectAndCombinedSummariesPartial) {
-    for (size_t words : {1u, 3u}) {
-        auto sections = document_summary::split("one two", words, 256);
-        sections.hasUnreadablePages = true;
-        int finalCalls = 0;
-        const auto result = document_summary::summarize(
-            sections, "brief", 256, [&](const std::string& prompt, const std::string&) {
-                EXPECT_EQ(prompt.find("entire document"), std::string::npos);
-                if (prompt.find("State that it is partial") != std::string::npos) ++finalCalls;
-                return std::string("Readable text");
-            });
-        EXPECT_EQ(finalCalls, 1);
-        EXPECT_EQ(result.sections, sections.parts.size());
-        EXPECT_TRUE(result.failure.empty());
+TEST(GaiaAgentTest, DocumentSummaryNamesBlankPagesWithoutClaimingTextWasSkipped) {
+    for (int words : {5, 20}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const auto file = w.path / "mixed.pdf";
+        std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+        agent.documents()->indexFile(file.string());
+        if (words == 5) {
+            mock.pushResponse(answer("Forty dollars"));
+            mock.pushResponse(answer("Same deposit"));
+        }
+        mock.pushResponse(answer("The deposit is forty dollars."));
+        const auto result = agent.toolRegistry().executeTool(
+            "summarize_document", {{"file_path", "mixed.pdf"}, {"max_words_per_section", words}});
+        ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+        EXPECT_EQ(result.at("sections_processed"), words == 5 ? 2 : 1);
+        EXPECT_EQ(result.at("pages_covered"), "1, 4");
+        EXPECT_EQ(result.at("pages_without_text"), "2-3, 5");
+        EXPECT_FALSE(result.contains("pages_missing"));
+        EXPECT_FALSE(result.contains("pages_partial"));
+        EXPECT_NE(result.value("note", "").find("no readable text"), std::string::npos);
+        const auto requests = mock.receivedBodies();
+        ASSERT_EQ(requests.size(), words == 5 ? 3u : 1u);
+        EXPECT_EQ(requests.back().find("State that it is partial"), std::string::npos);
+        EXPECT_EQ(requests.back().find("entire document"), std::string::npos);
+        EXPECT_NE(requests.back().find("supplied document text"), std::string::npos);
     }
 }
 
@@ -2392,7 +2406,7 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
     EXPECT_THROW(style("invented"), std::invalid_argument);
     const auto sections = split("a b c d", 1, 16);
     ASSERT_EQ(sections.parts.size(), 4u);
-    const auto result = summarize(sections, "bullets", 16, [](const std::string& prompt, const std::string& input) {
+    const auto result = summarize(sections, "bullets", 16, [](const std::string& prompt, const std::string& input, int) {
         if (input.size() == 1) return input + " note";
         if (input == "a note\n\nb note") return std::string("ab");
         if (input == "c note\n\nd note") return std::string("cd");
@@ -2402,13 +2416,13 @@ TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) 
     EXPECT_EQ(result.text, "ab\n\ncd");
     EXPECT_EQ(result.sections, 4u);
     EXPECT_TRUE(result.failure.empty());
-    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&) { return " "; }), std::runtime_error);
+    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&, int) { return " "; }), std::runtime_error);
     // Notes that can't be joined into one summary are still handed over.
-    const auto notes = summarize(sections, "brief", 16, [](auto&, auto&) { return std::string(10, 'x'); });
+    const auto notes = summarize(sections, "brief", 16, [](auto&, auto&, int) { return std::string(10, 'x'); });
     EXPECT_EQ(notes.text.size(), 4u * 10 + 3 * 2);
     EXPECT_NE(notes.failure.find("notes on each section"), std::string::npos);
     // Anything but a model failure, such as Stop, ends the summary.
-    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, const std::string& input) -> std::string {
+    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, const std::string& input, int) -> std::string {
         if (input == "c") throw std::runtime_error("stopped");
         return "n";
     }), std::runtime_error);
@@ -2456,7 +2470,7 @@ TEST(GaiaAgentTest, ALongDocumentIsSummarizedAsFarAsItGoes) {
     EXPECT_NE(result.value("note", "").find("longer than 24"), std::string::npos) << result.dump();
 }
 
-TEST(GaiaAgentTest, DocumentSummarySizesSectionsToTheReplyBudget) {
+TEST(GaiaAgentTest, DocumentSummaryDoesNotLimitSourceWordsToReplyTokens) {
     Workdir w;
     bench::MockLlmServer mock;
     auto cfg = cfgFor(mock);
@@ -2469,19 +2483,57 @@ TEST(GaiaAgentTest, DocumentSummarySizesSectionsToTheReplyBudget) {
         out << "plum-7391";
     }
     agent.documents()->indexFile(file.string());
-    mock.pushResponse(answer("opening"));
-    mock.pushResponse(answer("plum-7391"));
     mock.pushResponse(answer("The last code is plum-7391."));
     const auto result = agent.toolRegistry().executeTool("summarize_document", {{"file_path", "budget.txt"}});
     ASSERT_EQ(result.value("status", ""), "success") << result.dump();
-    EXPECT_EQ(result.at("sections_processed"), 2);
+    EXPECT_EQ(result.at("sections_processed"), 1);
     EXPECT_EQ(result.at("total_words"), 513);
     const auto calls = mock.receivedBodies();
-    ASSERT_EQ(calls.size(), 3u);
-    EXPECT_EQ(calls.front().find("plum-7391"), std::string::npos);
-    EXPECT_NE(calls[1].find("plum-7391"), std::string::npos);
-    EXPECT_NE(calls.back().find("opening"), std::string::npos);
-    EXPECT_NE(calls.back().find("plum-7391"), std::string::npos);
+    ASSERT_EQ(calls.size(), 1u);
+    EXPECT_NE(calls.front().find("plum-7391"), std::string::npos);
+}
+
+TEST(DocumentSummaryTest, ALongDocumentFitsTheSourceWindowAndReachesTheLastWord) {
+    std::string text;
+    for (int i = 0; i < 159999; ++i) text += "alpha ";
+    text += "omega";
+    const auto sections = document_summary::split(text, 20000, 48000);
+    EXPECT_EQ(sections.words, 160000u);
+    ASSERT_EQ(sections.parts.size(), 20u);
+    EXPECT_FALSE(sections.cut);
+    EXPECT_NE(sections.parts.back().find("omega"), std::string::npos);
+}
+
+TEST(DocumentSummaryTest, SlowSectionsLeaveTimeToCombineNotesAndWriteTheRequestedSummary) {
+    using namespace document_summary;
+    using namespace std::chrono;
+    for (int secondsPerCall : {20, 60}) {
+        for (size_t bytes : {16u, 256u}) {
+            const auto sections = split("a b c d e f g h i j k l m n o p q r s t u v w x", 1, bytes);
+            Budget::Time now{};
+            Budget budget{now, now + kTimeBudget};
+            int finals = 0;
+            const auto result = summarize(sections, "bullets", bytes,
+                [&](const std::string& prompt, const std::string&, int followups) {
+                    const auto until = budget.begin(now, followups);
+                    if (!until) throw ModelFailed("time budget");
+                    now += seconds(secondsPerCall);
+                    EXPECT_LE(now, *until);
+                    if (followups) return std::string("a note");
+                    ++finals;
+                    EXPECT_NE(prompt.find("State that it is partial"), std::string::npos);
+                    EXPECT_NE(prompt.find("bullets"), std::string::npos);
+                    return std::string("- First points");
+                });
+            const size_t expected = bytes == 16 ? (secondsPerCall == 20 ? 10 : 4)
+                                                : (secondsPerCall == 20 ? 20 : 6);
+            EXPECT_EQ(result.sections, expected);
+            EXPECT_EQ(finals, 1);
+            EXPECT_EQ(result.text, "- First points");
+            EXPECT_EQ(result.failure, "time budget");
+            EXPECT_LE(now, budget.deadline);
+        }
+    }
 }
 
 namespace {
@@ -2490,6 +2542,43 @@ struct TimedSummaryAgent : GaiaAgent {
     void advance(int seconds) { advanceClockForTest(std::chrono::seconds(seconds)); }
 };
 }  // namespace
+
+TEST(GaiaAgentTest, SlowSectionStopsInTimeToSummarizeAndNameOnlyMissingText) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    TimedSummaryAgent agent(cfgFor(mock), optionsFor(w));
+    const auto file = w.path / "mixed.pdf";
+    std::ofstream(file, std::ios::binary) << test::pdfWithBlankPages();
+    agent.documents()->indexFile(file.string());
+    int requests = 0;
+    agent.setModelGate([&](const std::string&, const std::function<bool()>& stop) -> std::shared_ptr<void> {
+        ++requests;
+        if (requests == 1) agent.advance(60);
+        if (requests == 2) {
+            // Beyond this section's cutoff but still 50 seconds before the overall deadline.
+            agent.advance(310);
+            EXPECT_TRUE(stop());
+            return nullptr;
+        }
+        EXPECT_FALSE(stop());
+        return std::make_shared<int>(1);
+    });
+    mock.pushResponse(answer("Deposit $40"));
+    mock.pushResponse(answer("The first page describes a forty-dollar deposit."));
+    const auto result = agent.toolRegistry().executeTool(
+        "summarize_document", {{"file_path", "mixed.pdf"}, {"max_words_per_section", 5}, {"summary_type", "brief"}});
+    ASSERT_EQ(result.value("status", ""), "partial") << result.dump();
+    EXPECT_EQ(result.at("summary"), "The first page describes a forty-dollar deposit.");
+    EXPECT_EQ(result.at("sections_processed"), 1);
+    EXPECT_EQ(result.at("pages_covered"), "1");
+    EXPECT_EQ(result.at("pages_missing"), "4");
+    EXPECT_EQ(result.at("pages_without_text"), "2-3, 5");
+    EXPECT_EQ(requests, 3);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_NE(bodies.back().find("only this part of the document"), std::string::npos);
+    EXPECT_NE(bodies.back().find("three complete sentences"), std::string::npos);
+}
 
 TEST(GaiaAgentTest, DocumentSummaryDeadlineIncludesTheWaitForTheModel) {
     Workdir w;
@@ -2546,12 +2635,17 @@ TEST(GaiaAgentTest, DocumentSummaryStopsBeforeAnotherSlowCallAndDoesNotAffectThe
             if (++calls == 2) agent.advance(limit ? 50 : 240);
             return 900;
         });
-        mock.pushResponse(toolCallResponse("summarize_document", {{"file_path", "book.txt"}, {"max_words_per_section", 2}}));
+        mock.pushResponse(toolCallResponse("summarize_document",
+            {{"file_path", "book.txt"}, {"max_words_per_section", 2}, {"summary_type", "bullets"}}));
         mock.pushResponse(answer("violet-628, 24 chapters"));
+        mock.pushResponse(answer("- Code violet-628"));
         mock.pushResponse(answer("Partial summary of the first section only. Code violet-628."));
         const auto first = agent.processQuery("Summarize the whole document.");
         const auto bodies = mock.receivedBodies();
-        ASSERT_EQ(bodies.size(), 3u) << first.dump();
+        ASSERT_EQ(bodies.size(), 4u) << first.dump();
+        EXPECT_NE(bodies[2].find("only this part of the document"), std::string::npos);
+        EXPECT_NE(bodies[2].find("bullets"), std::string::npos);
+        EXPECT_NE(bodies.back().find("- Code violet-628"), std::string::npos);
         EXPECT_NE(bodies.back().find("partial summary"), std::string::npos);
         EXPECT_NE(bodies.back().find("time budget"), std::string::npos);
         EXPECT_NE(bodies.back().find("violet-628"), std::string::npos);
@@ -2559,7 +2653,7 @@ TEST(GaiaAgentTest, DocumentSummaryStopsBeforeAnotherSlowCallAndDoesNotAffectThe
         mock.pushResponse(answer("It has 24 chapters."));
         const auto next = agent.processQuery("How many chapters does it have?");
         EXPECT_EQ(next.value("result", ""), "It has 24 chapters.") << next.dump();
-        EXPECT_EQ(mock.receivedBodies().size(), 4u);
+        EXPECT_EQ(mock.receivedBodies().size(), 5u);
     }
 }
 

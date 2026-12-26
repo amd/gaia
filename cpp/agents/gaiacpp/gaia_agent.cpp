@@ -1302,49 +1302,55 @@ void GaiaAgent::registerTools() {
                 auto deadline = start + document_summary::kTimeBudget;
                 if (const auto left = turnTimeLeft(true)) deadline = std::min(deadline, start + *left);
                 const auto text = docs_->exportText(file, revision);
-                const auto cfg = config();
-                const int context = cfg.budgetWindow();
+                const int context = config().budgetWindow();
                 const size_t bytes = context > 0 ? std::min(context / 2, 48000) : 8192;
-                const size_t words = std::min<size_t>(args.at("max_words_per_section").get<size_t>(),
-                                                      cfg.replyTokenLimit());
-                auto sections = document_summary::split(text, words, bytes);
-                sections.hasUnreadablePages = !docs_->pageCoverage(file, revision, text.size()).withoutText.empty();
-                int calls = 0;
+                const auto words = args.at("max_words_per_section").get<size_t>();
+                const auto sections = document_summary::split(text, words, bytes);
+                document_summary::Budget budget{start, deadline};
                 const auto result = document_summary::summarize(sections, type, bytes,
-                    [&](const std::string& instruction, const std::string& source) {
+                    [&](const std::string& instruction, const std::string& source, int followups) {
                         current();
                         const auto now = turnClock();
+                        const auto until = budget.begin(now, followups);
                         constexpr auto outOfTime =
                             "The summary time budget ran out. Ask about specific passages instead.";
-                        if (now >= deadline) throw document_summary::ModelFailed(outOfTime);
-                        if (calls && (now - start) / calls > deadline - now)
+                        if (!until) {
+                            if (now >= deadline) throw document_summary::ModelFailed(outOfTime);
                             throw document_summary::ModelFailed(
                                 "Another step would exceed the summary time budget. Ask about specific passages instead.");
-                        ++calls;
-                        console().printToolProgress("summarize_document", "Summarizing document, step " + std::to_string(calls));
+                        }
+                        console().printToolProgress("summarize_document",
+                                                   "Summarizing document, step " + std::to_string(budget.calls));
                         Message ask;
                         ask.role = MessageRole::USER;
                         ask.content = source;
                         try {
-                            return stripReasoning(askModelPlain({ask}, instruction, deadline));
+                            return stripReasoning(askModelPlain({ask}, instruction, *until));
                         } catch (const std::exception& e) {
                             current();  // a stop or a changed document ends the summary, not just this section
-                            throw document_summary::ModelFailed(turnClock() >= deadline ? outOfTime : e.what());
+                            throw document_summary::ModelFailed(turnClock() >= *until ? outOfTime : e.what());
                         }
                     });
                 current();
                 json reply = {{"status", "success"}, {"file", file},
                               {"document", fs::u8path(file).filename().u8string()},
                               {"summary", result.text}, {"summary_type", type}, {"sections_processed", result.sections},
-                              {"total_words", sections.words}, {"model_calls", calls}};
+                              {"total_words", sections.words}, {"model_calls", budget.calls}};
                 const auto pages = docs_->pageCoverage(file, revision, sections.endBytes.at(result.sections - 1));
-                if (sections.cut || !result.failure.empty() || !pages.withoutText.empty()) {
-                    std::string why = "This is a partial summary";
-                    if (result.sections < sections.parts.size() || sections.cut) {
-                        why += result.sections == 1 ? " of the first section only"
-                                                    : " of the first " + std::to_string(result.sections) + " sections only";
+                const bool partial = sections.cut || !result.failure.empty();
+                if (partial || !pages.withoutText.empty()) {
+                    std::string why;
+                    if (partial) {
+                        reply["status"] = "partial";
+                        why = "This is a partial summary";
+                        if (result.sections < sections.parts.size() || sections.cut) {
+                            why += result.sections == 1 ? " of the first section only"
+                                                       : " of the first " + std::to_string(result.sections) + " sections only";
+                        }
+                        why += ".";
+                    } else {
+                        why = "This summary covers all indexed text.";
                     }
-                    why += ".";
                     const auto include = [&](const char* key, const char* label, const std::string& range) {
                         if (range.empty()) return;
                         reply[key] = range;
@@ -1353,13 +1359,12 @@ void GaiaAgent::registerTools() {
                     include("pages_covered", "Covered pages", pages.covered);
                     include("pages_partial", "Partly covered page", pages.partial);
                     include("pages_missing", "Skipped pages", pages.missing);
-                    include("pages_without_text", "Blank or scanned pages without text", pages.withoutText);
+                    include("pages_without_text", "Pages with no readable text", pages.withoutText);
                     if (!result.failure.empty()) why += " " + result.failure;
                     if (sections.cut) {
                         why += " The document is longer than " + std::to_string(document_summary::kMaxSections) +
                                " sections; split it to summarize the rest.";
                     }
-                    reply["status"] = "partial";
                     reply["note"] = why + " Say so when you use it.";
                 }
                 return reply;

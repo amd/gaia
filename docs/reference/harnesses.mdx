@@ -368,18 +368,24 @@ To summarize a whole indexed document, use `summarize_document` with an exact
 `detailed` (the default) or `bullets` for `summary_type`. You allowed the
 document when you indexed it, so a summary doesn't ask again. The configured
 chat model receives the indexed text, which can include private information.
-The tool reads up to 24 sections. Each section has at most one source word
-per token of the model's reply limit. `max_words_per_section` (default 20,000)
-and the model window can lower that ceiling further.
+The tool reads up to 24 sections. `max_words_per_section` (default 20,000)
+limits the words in each section. The model's context window can require
+smaller sections. The reply limit applies to the model's output.
 
 Each `summarize_document` call has a seven-minute budget, or less if the turn
-has a shorter deadline. Before each request, GAIA checks that another average request
-would fit. If it runs out of time, reaches the section cap or loses a model
-reply, it returns the finished summary or section notes marked as partial.
-For PDFs it distinguishes pages covered in full, pages covered in part,
-skipped pages and pages without readable text. A failure before the first
+has a shorter deadline. GAIA uses the time spent on earlier requests to
+reserve time for combining notes and writing the summary. If it runs out
+of time, reaches the section cap or loses a model reply, it returns a
+partial summary or the finished section notes. A failure before the first
 section finishes, a stop or a change to the indexed file ends the summary
 with an error.
+
+For PDFs, a partial result names the pages covered in full, pages covered
+in part and skipped pages. GAIA separately lists pages with no readable
+text, which may be blank or contain images. A summary can cover all the
+indexed text even when the PDF includes such pages. Page ranges apply
+only to PDFs. EPUB chapters and PowerPoint slides keep their own numbering
+in search results.
 
 For an identifier or phrase, set `literal=true` in `query_documents`.
 This searches indexed passages without sending the query to an embedding
