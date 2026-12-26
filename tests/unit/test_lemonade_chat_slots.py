@@ -16,6 +16,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import responses
 
+from gaia.harness_modes import COMPACT_LLAMACPP_ARGS
 from gaia.llm.lemonade_client import (
     CHAT_LLAMACPP_ARGS,
     CONVERSATION_SLOT,
@@ -38,6 +39,7 @@ CATALOG = [
         "recipe": "llamacpp",
         "downloaded": True,
     },
+    {"id": "Qwen4-35B-A3B-GGUF", "recipe": "llamacpp", "downloaded": True},
     {"id": "gemma4-it-e2b-FLM", "recipe": "flm", "downloaded": True},
     {"id": "user.embeddinggemma-300m-GGUF", "recipe": "llamacpp", "downloaded": True},
 ]
@@ -128,6 +130,32 @@ def test_gaias_saved_flags_with_the_placement_are_not_the_users():
     assert users_llamacpp_args(saved) is None
 
 
+def test_every_chat_load_reads_per_layer_tables_on_demand():
+    # Qwen4's 11.5 GB per-layer table held 11.9 GB of RAM; read on demand, 0.6 GB.
+    assert "--lazy-mode on" in CHAT_LLAMACPP_ARGS
+    assert "--lazy-mode on" in COMPACT_LLAMACPP_ARGS
+
+
+def test_only_the_main_token_table_goes_to_the_gpu():
+    # Unanchored, the pattern also caught Qwen4's per-layer table, one tensor
+    # larger than a Vulkan buffer, and llama-server could not start.
+    assert "--override-tensor ^token_embd=Vulkan0" in with_gpu_token_embd("")
+
+
+@pytest.mark.parametrize("model", ["Qwen4-35B-A3B-GGUF", "user.Qwen4-35B-A3B-GGUF"])
+def test_qwen4_keeps_its_main_table_on_the_gpu_like_any_model(client, model):
+    with patch.object(client, "get_system_info", return_value=_system("vulkan")):
+        sent = _sent_load(client, model, ctx_size=262144)
+    assert sent["llamacpp_args"] == with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+
+
+def test_a_callers_own_args_for_qwen4_are_sent_unchanged(client):
+    sent = _sent_load(
+        client, "Qwen4-35B-A3B-GGUF", ctx_size=65536, llamacpp_args="--parallel 1"
+    )
+    assert sent["llamacpp_args"] == "--parallel 1"
+
+
 def test_the_placement_is_added_once_and_never_over_a_users_override():
     once = with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
     assert with_gpu_token_embd(once) == once
@@ -148,15 +176,28 @@ def test_the_load_stores_the_kv_cache_at_8_bits():
     assert flags[flags.index("--cache-type-v") + 1] == "q8_0"
 
 
-@pytest.mark.parametrize("placed", [False, True])
-def test_gaias_previous_chat_flags_are_not_the_users(placed):
-    # Saved by an older GAIA; read as the user's, they would pin the 16-bit cache.
-    previous = (
+OLD_PLACEMENT = "--override-tensor token_embd=Vulkan0"
+BEFORE_ON_DEMAND = (
+    "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0"
+)
+
+
+@pytest.mark.parametrize(
+    "previous",
+    [
         "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
-        "--ctx-checkpoints 16"
-    )
-    if placed:
-        previous = with_gpu_token_embd(previous)
+        "--ctx-checkpoints 16",
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
+        f"--ctx-checkpoints 16 {OLD_PLACEMENT}",
+        BEFORE_ON_DEMAND,
+        f"{BEFORE_ON_DEMAND} {OLD_PLACEMENT}",
+        "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
+        f"-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0 {OLD_PLACEMENT}",
+    ],
+)
+def test_gaias_previous_chat_flags_are_not_the_users(previous):
+    # Saved by an older GAIA; read as the user's, they would block every update.
     assert users_llamacpp_args({"recipe_options": {"llamacpp_args": previous}}) is None
 
 

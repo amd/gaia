@@ -1477,7 +1477,7 @@ TEST(LemonadeClientLoadParity, SendsChatLlamacppArgsAndSaveOptionsWithoutVulkanO
     EXPECT_FALSE(sent.contains("llamacpp_backend"));
 }
 
-TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwen4) {
+TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuQwen4Included) {
     TempGaiaConfig cfg;
     LoadParityMockServer srv;
     srv.models = {
@@ -1498,7 +1498,11 @@ TEST(LemonadeClientLoadParity, AddsGpuTokenEmbdOnlyOnVulkanWithGpuAndNeverForQwe
     ASSERT_EQ(srv.loadBodies.size(), 2u);
     EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""),
               std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS);
-    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
+    // Anchored, the placement leaves Qwen4's 11.5 GB per-layer table off the GPU.
+    EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""),
+              std::string(LEMONADE_CHAT_LLAMACPP_ARGS) + " " + LEMONADE_GPU_TOKEN_EMBD_ARGS);
+    EXPECT_NE(std::string(LEMONADE_GPU_TOKEN_EMBD_ARGS).find("^token_embd"), std::string::npos);
+    EXPECT_NE(std::string(LEMONADE_CHAT_LLAMACPP_ARGS).find("--lazy-mode on"), std::string::npos);
 
     // Without an available GPU, Vulkan must NOT pass --override-tensor token_embd=Vulkan0.
     {
@@ -1675,6 +1679,27 @@ TEST(LemonadeClientLoadParity, PreservesUserSavedLlamacppArgsAndUpgradesGaiaSave
         << "save_options must stay off when user saved custom args";
     EXPECT_EQ(srv.loadBodies[1].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS);
     EXPECT_TRUE(srv.loadBodies[1].value("save_options", false));
+}
+
+TEST(LemonadeClientLoadParity, UpgradesFlagsSavedBeforeTablesWereReadOnDemand) {
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    const std::string before =
+        "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 --ctx-checkpoints 16 "
+        "--no-warmup --cache-type-k q8_0 --cache-type-v q8_0 --override-tensor token_embd=Vulkan0";
+    srv.models = {
+        {"data", json::array({{{"id", "Qwen4-35B-A3B-GGUF"},
+                               {"recipe", "llamacpp"},
+                               {"recipe_options", {{"llamacpp_args", before}}}}})},
+    };
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    c.loadModel("Qwen4-35B-A3B-GGUF", 65536);
+
+    ASSERT_EQ(srv.loadBodies.size(), 1u);
+    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS)
+        << "GAIA's own earlier flags must be replaced, not kept as the user's";
+    EXPECT_TRUE(srv.loadBodies[0].value("save_options", false));
 }
 
 TEST(LemonadeClientLoadParity, AppliesLlamacppBackendFromConfigAndSkipsSaveOnExternalServer) {

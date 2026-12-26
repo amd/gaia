@@ -32,14 +32,16 @@ inline constexpr const char* LEMONADE_DEFAULT_URL        = "http://localhost:133
 inline constexpr int         LEMONADE_REQUEST_TIMEOUT    = 900;   // 15 min  (matches Python)
 inline constexpr int         LEMONADE_MODEL_LOAD_TIMEOUT = 12000; // ~200 min (matches Python)
 inline constexpr size_t      LEMONADE_MAX_REPLY_BYTES    = 64u << 20; // one chat reply, as received
+// --lazy-mode on: per-layer tables (Gemma-4, Qwen4) are read from the file as tokens need them.
 inline constexpr const char* LEMONADE_CHAT_LLAMACPP_ARGS =
     "--parallel 3 --kv-unified --cache-ram 0 --slot-prompt-similarity 0.5 "
-    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0";
+    "--ctx-checkpoints 16 --no-warmup --cache-type-k q8_0 --cache-type-v q8_0 --lazy-mode on";
 inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
     "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
-    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0";
+    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0 --lazy-mode on";
+// Anchored: only the main token table goes to the GPU; per-layer tables stay off it.
 inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
-    "--override-tensor token_embd=Vulkan0";
+    "--override-tensor ^token_embd=Vulkan0";
 
 /// Load chat models on the compact model server (one slot) for the rest of the
 /// process, whatever the GAIA config says. gaiacpp --no-full-model-server does so.

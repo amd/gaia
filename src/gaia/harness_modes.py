@@ -65,9 +65,10 @@ MODEL_LIMITS: Dict[str, Dict[str, str]] = {
 #: llama.cpp flags for a chat model when ``full_model_server`` is off: one slot,
 #: 2 context checkpoints instead of 16, a 256-token batch and an 8-bit KV cache.
 #: Measured on Qwen3.5 2B at 32K: 4.7 GB -> 2.5 GB, same writing speed.
+#: Per-layer tables are read on demand, as with the full flags.
 COMPACT_LLAMACPP_ARGS = (
     "--parallel 1 --cache-ram 0 --ctx-checkpoints 2 "
-    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0"
+    "-ub 256 -b 256 -fa on -ctk q8_0 -ctv q8_0 --lazy-mode on"
 )
 #: The largest window a compact model server loads a chat model with.
 COMPACT_CONTEXT = 32768

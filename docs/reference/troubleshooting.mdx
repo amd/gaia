@@ -607,11 +607,13 @@ error. To run the chat model in the cloud instead, see
     llama.cpp exited while loading the model. GAIA starts a llama.cpp chat model with three
     slots over one shared KV cache (`--parallel 3 --kv-unified --cache-ram 0
     --slot-prompt-similarity 0.5 --ctx-checkpoints 16 --no-warmup --cache-type-k q8_0
-    --cache-type-v q8_0`), so side work such as titles and
+    --cache-type-v q8_0 --lazy-mode on`), so side work such as titles and
     memory doesn't evict the conversation, and a long chat doesn't keep growing the model
-    server's memory. On the Vulkan backend GAIA also keeps a chat model's token-embedding tables
-    in GPU memory (`--override-tensor token_embd=Vulkan0`) instead of system RAM. It does that only on its own server on this PC with one
-    GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places them.
+    server's memory. `--lazy-mode on` has llama.cpp read the large per-layer tables of
+    models such as Gemma 4 and Qwen4 from the model file as needed, instead of holding
+    them in memory. On the Vulkan backend GAIA also keeps a chat model's main token table in
+    GPU memory (`--override-tensor ^token_embd=Vulkan0`) instead of system RAM. It does that only on its own server on this PC with one
+    GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places it.
     Some models and llama.cpp builds can't start with
     those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example
     ([#6221](https://github.com/amd/gaia/issues/6221)).

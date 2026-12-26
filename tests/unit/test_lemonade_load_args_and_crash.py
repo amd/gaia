@@ -464,21 +464,17 @@ def vulkan_gpu(client, monkeypatch):
 @pytest.mark.parametrize(
     "model", ["Qwen4-35B-A3B-GGUF", "user.Qwen4-35B-A3B-GGUF", "qwen4-35b-a3b-gguf"]
 )
-def test_qwen4_loads_without_its_token_tables_on_the_gpu(vulkan_gpu, model):
-    # Its 11.5 GB per_layer_token_embd matches the override and exceeds the buffer limit.
+def test_qwen4_keeps_only_its_main_table_on_the_gpu(vulkan_gpu, model):
+    # Its 11.5 GB per_layer_token_embd exceeds a Vulkan buffer: the anchored
+    # override leaves it off the GPU, and the chat flags read it on demand.
     _, bodies = _load(vulkan_gpu, model, [_entry("Qwen4-35B-A3B-GGUF")], ctx_size=65536)
-    assert bodies[0]["llamacpp_args"] == CHAT_LLAMACPP_ARGS
-    assert "token_embd" not in bodies[0]["llamacpp_args"]
+    assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
+    assert "^token_embd=Vulkan0" in bodies[0]["llamacpp_args"]
+    assert "--lazy-mode on" in bodies[0]["llamacpp_args"]
 
 
 def test_other_models_keep_their_token_tables_on_the_gpu(vulkan_gpu):
     _, bodies = _load(vulkan_gpu, STOCK, [_entry(STOCK)], ctx_size=65536)
-    assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
-
-
-def test_a_name_that_only_contains_qwen4_keeps_the_gpu_tables(vulkan_gpu):
-    model = "Qwen4-35B-A3B-GGUF-UD-Q8_K_XL"
-    _, bodies = _load(vulkan_gpu, model, [_entry(model)], ctx_size=65536)
     assert bodies[0]["llamacpp_args"] == lc.with_gpu_token_embd(CHAT_LLAMACPP_ARGS)
 
 
@@ -502,6 +498,6 @@ def test_unknown_buffer_type_fails_loudly_without_transient_retries(vulkan_gpu, 
     )
     assert len(bodies) == 1
     assert error is not None
-    assert "--override-tensor token_embd=Vulkan0" in str(error)
+    assert "--override-tensor ^token_embd=Vulkan0" in str(error)
     assert "save them for the model in Lemonade" in str(error)
     assert "GGML_VK_DISABLE_COOPMAT" not in str(error)
