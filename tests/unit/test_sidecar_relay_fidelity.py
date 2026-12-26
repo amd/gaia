@@ -1161,3 +1161,20 @@ def test_a_script_gaia_read_is_context_and_reaches_the_ui_prompt():
     relay._dispatch_one(handler, event, GAIA_PROFILE, answers_confirmations=True)
     (prompt,) = _drain(handler)
     assert prompt["args"] == {"file_path": "C:\\w\\job.py", SCRIPT_ARG: script}
+
+
+def test_a_browser_step_carries_the_name_of_what_it_clicked():
+    handler = SSEOutputHandler()
+    _relay(
+        handler,
+        [
+            {"type": "tool_call", "tool": "browser_click", "args": {"ref": "g4e3"}},
+            {
+                "type": "tool_result",
+                "tool": "browser_click",
+                "data": {"status": "ok"},
+                "target": '"MENU"',
+            },
+        ],
+    )
+    assert _drain(handler)[-1]["target"] == '"MENU"'

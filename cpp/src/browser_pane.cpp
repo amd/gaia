@@ -213,6 +213,13 @@ constexpr const char* kSnapshotJs = R"JS(
       }
     }
     if (role === 'link' && !name) continue;
+    // A field with no label is named by what it holds, which may be what someone typed.
+    // Nobody types into a tick box or a button that opens a list: their words are the page's own.
+    const typed = INPUT_ROLES.has(role) && tag !== 'button'
+      && !(tag !== 'input' && ['checkbox', 'radio', 'switch'].includes(role));
+    const holds = typed || tag === 'textarea' || el.isContentEditable
+      ? [el.innerText, el.textContent, el.getAttribute('value'), el.value].map(clean) : [];
+    const namedByContent = Boolean(name) && holds.includes(name);
     if (!name && !href && !INPUT_ROLES.has(role)) continue;
     if ((role === 'button' || role === 'clickable') && name) {
       const key = name.toLowerCase();
@@ -247,6 +254,7 @@ constexpr const char* kSnapshotJs = R"JS(
     const ref = 'g' + gen + 'e' + (++n);
     el.setAttribute(attr, ref);
     const rec = { ref, role, name };
+    if (namedByContent) rec.namedByContent = true;
     if (href) rec.href = href;
     if (isDisabled(el)) rec.disabled = true;
     if (el.checked) rec.checked = true;
@@ -1082,6 +1090,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     "",
+                    el.value("namedByContent", false),
                 };
             }
             filteredElements.push_back(el);
@@ -1109,6 +1118,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                     detail::lowerAscii(el.value("role", "")),
                     detail::trimAllSpace(el.value("href", "")),
                     frameOrigin,
+                    el.value("namedByContent", false),
                 };
                 filteredElements.push_back(std::move(copy));
             }
@@ -1142,6 +1152,18 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
     }
     return out;
+}
+
+void BrowserPaneSession::noteTarget(const std::optional<RefMeta>& target) {
+    std::string name;
+    if (target && !target->namedByContent && !detail::trimAllSpace(target->label).empty()) name = quotedForCard(target->label);
+    std::lock_guard<std::mutex> lock(mu_);
+    lastActionTarget_ = std::move(name);
+}
+
+std::string BrowserPaneSession::takeLastActionTarget() {
+    std::lock_guard<std::mutex> lock(mu_);
+    return std::exchange(lastActionTarget_, {});
 }
 
 std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
@@ -1306,6 +1328,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
     try {
         performClick(ref, frameId, origins);
         commitClickStreak();
+        noteTarget(targetMeta);
         return takeSnapshot("Observing page...");
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
@@ -1329,6 +1352,7 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
                 try {
                     performClick(matchedRef, matchedFrameId, retryOrigins);
                     commitClickStreak();
+                    noteTarget(targetMeta);
                     return takeSnapshot("Observing page...");
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
@@ -1405,10 +1429,12 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
 
     json frameId = nullptr;
     std::vector<std::string> origins;
+    std::optional<RefMeta> targetMeta;
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        if (auto meta = lookupRefMetaLocked(ref); meta && !meta->frameId.empty()) frameId = meta->frameId;
+        targetMeta = lookupRefMetaLocked(ref);
+        if (targetMeta && !targetMeta->frameId.empty()) frameId = targetMeta->frameId;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
         lastClickSlot_.clear();
@@ -1424,6 +1450,7 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
         {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
         {"allowedOrigins", json(origins)},
     });
+    noteTarget(targetMeta);
     return takeSnapshot("Observing page...");
 }
 
@@ -1469,6 +1496,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
 
     try {
         performFill(ref, frameId, origins);
+        noteTarget(targetMeta);
         return takeSnapshot("Observing page...");
     } catch (const BridgeHttpError& e) {
         if (e.code() != "element_not_found") throw;
@@ -1491,6 +1519,7 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
             if (!matchedRef.empty()) {
                 try {
                     performFill(matchedRef, matchedFrameId, retryOrigins);
+                    noteTarget(targetMeta);
                     return takeSnapshot("Observing page...");
                 } catch (const BridgeHttpError& retryErr) {
                     if (retryErr.code() != "element_not_found") throw;
@@ -2172,6 +2201,7 @@ void BrowserPaneSession::releaseDialogsIfTouched() {
         std::lock_guard<std::mutex> lock(mu_);
         wasTouched = touched_;
         touched_ = false;
+        lastActionTarget_.clear();
     }
     if (!wasTouched || sessionId_.empty()) return;
     try {

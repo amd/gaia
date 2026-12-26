@@ -153,6 +153,9 @@ public:
     /// Fast, non-throwing summary of the active open tab ("<title> (<url>)", or a blank-tab note), or "" if none.
     std::string activeTabSummary() const noexcept;
 
+    /// The quoted name of the element the last action used, once; "" when it had none that is safe to show.
+    std::string takeLastActionTarget();
+
     /// Enforce the chat's internet-off policy for a normalized URL.
     void checkInternetPolicy(const std::string& url) const;
 
@@ -175,8 +178,11 @@ private:
         std::string role;
         std::string href;
         std::string frameOrigin;  // as the desktop app reports it; "" in the main frame
+        bool namedByContent = false;  // the label is the field's own text, so it can be typed text
     };
 
+    /// Keep the name of the element an action just used, for takeLastActionTarget.
+    void noteTarget(const std::optional<RefMeta>& target);
     json loginHandoff(const std::string& reason, const std::string& url, bool wait, int timeoutSec,
                       int pollIntervalMs, std::string& lastUrl);
     json postBridge(const std::string& op, const json& body, int timeoutSec = 45, int connectTimeoutSec = 5) const;
@@ -202,6 +208,7 @@ private:
     int sameSlotClickStreak_ = 0;
     std::set<std::string> approvedOrigins_;
     bool touched_ = false;
+    std::string lastActionTarget_;
 };
 
 } // namespace gaia

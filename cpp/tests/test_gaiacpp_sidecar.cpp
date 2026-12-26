@@ -8852,6 +8852,81 @@ TEST_F(GaiacppBrowserCards, ClickAndTypeNameTheElementAndTheSite) {
               "Click an item GAIA can't name (g9e9 is not in its latest look at the page) on http://127.0.0.1:58231");
 }
 
+TEST_F(GaiacppBrowserCards, AStepNamesWhatItUsedAndNeverWhatWasTyped) {
+    json held = pageElement("g1e3", "textbox", "hunter2-old");
+    held["namedByContent"] = true;
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "MENU\n\"; clicked the button \"Pay\x07"),
+                                                pageElement("g1e2", "password", "Password"), held})});
+    const std::vector<std::pair<std::string, json>> calls = {
+        {"browser_open", {{"url", FakePane::kPage}}},
+        {"browser_click", {{"ref", "g1e1"}}},
+        {"browser_type", {{"ref", "g1e2"}, {"text", "hunter2"}, {"press_enter", true}}},
+        {"browser_batch", {{"steps", json::array({{{"tool", "type"}, {"args", {{"ref", "g1e3"}, {"text", "hunter2"}}}},
+                                                  {{"tool", "scroll"}}, {{"tool", "scroll"}}})}}},
+        {"browser_type", {{"ref", "g1e3"}, {"text", "hunter2"}}}};
+    for (const auto& [tool, args] : calls) mock().pushResponse(toolReply(tool, args));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto allowAll = [&](Turn& turn, const std::string& run) {
+        while (auto card = nextCard(turn)) decideFor(run, "allow", (*card)["confirm_id"].get<std::string>());
+    };
+    Turn t(port_, queryBody("run-list", "look around", {{"session_id", "chat-list"}}));
+    allowAll(t, "run-list");
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+
+    std::vector<std::string> targets;
+    for (const json& e : t.events()) {
+        if (e.value("type", "") == "tool_call") EXPECT_EQ(e.dump().find("hunter2"), std::string::npos) << e;
+        if (e.contains("target")) targets.push_back(e["target"]);
+    }
+    const std::string menu = "\"MENU '; clicked the button 'Pay[U+0007]\"";
+    EXPECT_EQ(targets, (std::vector<std::string>{menu, "\"Password\""}));
+}
+
+TEST_F(GaiacppBrowserCards, AStepThroughCallToolIsNamedAndNeverShowsWhatWasTyped) {
+    FakePane pane(root_ / "home", {json::array({pageElement("g1e1", "button", "MENU"),
+                                                pageElement("g1e2", "password", "Password")})});
+    // Whatever tools this run lists, one route runs and the other is refused: neither may show the text.
+    const json typing = {{"ref", "g1e2"}, {"text", "hunter2"}, {"press_enter", true}};
+    const std::vector<std::pair<std::string, json>> calls = {
+        {"browser_open", {{"url", FakePane::kPage}}},
+        {"browser_click", {{"ref", "g1e1"}}},
+        {"call_tool", {{"name", "browser_click"}, {"arguments", {{"ref", "g1e1"}}}}},
+        {"browser_type", typing},
+        {"call_tool", {{"name", "browser_type"}, {"arguments", typing}}},
+        {"call_tool", {{"name", "Browser_Type"}, {"arguments", typing}}},
+        {"call_tool", {{"name", "browser_type"}, {"arguments", "hunter2"}}},
+        {"type", typing},
+        {"browser_fill", typing},
+        {"browser_batch", {{"steps", json::array({{{"tool", "type"}, {"ref", "g1e2"}, {"value", "hunter2"}}, "hunter2"})}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const bool fullAccess : {false, true}) {
+        SCOPED_TRACE(fullAccess ? "full access" : "asking first");
+        for (const auto& [tool, args] : calls) mock().pushResponse(toolReply(tool, args));
+        mock().pushResponse(answerReply("Done."));
+        if (fullAccess) {
+            auto on = send("POST", "/v1/gaia/sessions/chat-wrapped/bypass", bearer(), R"({"enabled":true})");
+            ASSERT_TRUE(on && on->status == 200) << (on ? on->body : "no reply");
+        }
+        const std::string run = fullAccess ? "run-full" : "run-asking";
+        Turn t(port_, queryBody(run, "sign in", {{"session_id", "chat-wrapped"}}));
+        while (auto card = nextCard(t)) decideFor(run, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+
+        size_t shown = 0;
+        std::set<std::string> targets;
+        for (const json& e : t.events()) {
+            const std::string type = e.value("type", "");
+            if (type == "tool_call") ++shown;
+            // The approval card shows what it will type: that is what the user is agreeing to.
+            if (type != "needs_confirmation") EXPECT_EQ(e.dump().find("hunter2"), std::string::npos) << e;
+            if (e.contains("target")) targets.insert(e["target"]);
+        }
+        EXPECT_EQ(shown, calls.size()) << t.describe();
+        EXPECT_EQ(targets, (std::set<std::string>{"\"MENU\"", "\"Password\""}));
+    }
+}
+
 TEST_F(GaiacppBrowserCards, APageCannotDressUpAName) {
     const std::string bidi = "\xE2\x80\xAE";
     FakePane pane(root_ / "home",

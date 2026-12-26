@@ -2465,6 +2465,27 @@ const pageRead = (id: number, page: string) => turnStep(id, {
     type: 'tool', label: 'Using fetch_page', tool: 'fetch_page', narration: `Reading web page: ${page}`, detail: `url: https://${page}`, success: true, result: 'ok',
 });
 
+const browserStep = (id: number, tool: string, narration: string, target?: string, detail = 'ref: g4e3') => turnStep(id, {
+    type: 'tool', label: `Using ${tool}`, tool, narration, detail, success: true, result: 'ok', ...(target ? { params: { target } } : {}),
+});
+
+for (const [locale, theme] of [['en', 'light'], ['en', 'dark'], ['ar', 'light']] as const) {
+    test(`a browser step names what it clicked or typed into (${locale}, ${theme})`, async ({ page }, info) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, withTurn([
+            browserStep(1, 'browser_open', 'Opening a page in the browser', undefined, 'url: http://localhost:8123/'),
+            browserStep(2, 'browser_click', 'Clicking in the browser', '"DECEMBER BEST SELLERS"'),
+            browserStep(3, 'browser_click', 'Clicking in the browser', `"${'Sea Salt Mocha with dark chocolate, '.repeat(2)}\u2026"`),
+            browserStep(4, 'browser_type', 'Typing in the browser', '"Email address"'),
+            browserStep(5, 'browser_click', 'Clicking in the browser'),
+        ], 'I looked around the site and signed up for the newsletter.'), theme);
+        await page.locator('.msg-assistant .flow-steps-summary').first().click();
+        await expect(page.locator('.msg-assistant')).toContainText('DECEMBER BEST SELLERS');
+        await expect(page.locator('.msg-assistant')).toContainText('Email address');
+        expect(await audit(page)).toEqual([]);
+        await page.locator('.msg-assistant').screenshot({ path: info.outputPath(`browser-steps-${locale}-${theme}.png`) });
+    });
+}
+
 for (const locale of ['ar', 'en']) {
     test(`a folded turn with stages keeps its warning in view (${locale})`, async ({ page }, info) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withTurn([

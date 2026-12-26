@@ -3246,7 +3246,10 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Tabs.** **+** opens a new tab, which lists the pages this chat opened recently.\n"
+     "- **GAIA's steps say what it used.** Open the steps above an answer to see\n"
+         "  what GAIA clicked or typed into, such as **Clicked \"Menu\"**. The text GAIA\n"
+         "  types is never shown there, since it can be a password.\n"
+         "- **Tabs.** **+** opens a new tab, which lists the pages this chat opened recently.\n"
          "  Links that open a new window open as a new tab in the pane instead.\n"
          "- **Each chat has its own tabs.** Tabs you or GAIA open belong to the chat on\n"
          "  screen, and a link that opens a new window stays in its page's chat.\n"
@@ -3266,15 +3269,15 @@ constexpr SectionEntry kSections[] = {
          "  using.\n"
          "- **Address bar.** Type a full address or just a host. `example.com` opens\n"
          "  over https; `localhost:5173`, `127.0.0.1` and other addresses on this PC\n"
-         "  open over http, so local dev servers work as typed.\n"
-         "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.\n"
-         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
-         "  page, inspecting that page rather than GAIA.",
+         "  open over http, so local dev servers work as typed.",
      "",
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane \342\200\272 The toolbar, tabs and sizing",
-     "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
+     "- **Back, Forward and Reload.** Reload turns into **Stop** while a page loads.\n"
+         "- **Developer tools** opens Chromium's DevTools docked at the bottom of the\n"
+         "  page, inspecting that page rather than GAIA.\n"
+         "- **Responsive** shows the page at a phone, tablet or laptop size, at a width\n"
          "  and height you type, turned sideways with **Rotate**, and in light or dark\n"
          "  mode. **Fill pane** and **System** put it back.\n"
          "- **Dev servers** lists the dev servers GAIA started, with\n"

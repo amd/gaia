@@ -281,7 +281,7 @@ hash before restoring, including after a restart.
 | `status` | `message`, optional `phase` (`summarizing` while older turns or a large tool result are summarized), `words`, `retracts_answer`; `history_cut` (`{"turns": N, "tokens": T}`) on the line saying the oldest turns were summarized or are no longer sent; an auto-approved call under full access adds `level: "warning"` and `auto_approved`; `plan` (`{"steps": [{"description": …}], "current_step": N}`, `message` empty) each time a multi-step ask's step list is shown or ticked off |
 | `token` | `delta` |
 | `reasoning` | `delta`, only when the request set `reasoning: true` |
-| `tool_call`, `tool_result` | `tool`, and `args` or `data` |
+| `tool_call`, `tool_result` | `tool`, and `args` or `data`. The `args` of `browser_type` and `browser_batch` leave out the typed text. A `browser_click`, `browser_type` or `browser_upload` result adds `target`, the name of what it used on the page in quotes, when the page gave it one |
 | `draft` | `tool`, `text` and optional `target` show a file as the model writes it. When `append` is true, add the text to the end of the file preview. |
 | `speed` | `tokens`, `ms` measure local generation after the first token |
 | `needs_input` | `request_id`, `question`, `options`, `allow_free_text`, `sensitive` and `timeout_seconds`. Answer through `/respond`. A question cannot grant approval. |

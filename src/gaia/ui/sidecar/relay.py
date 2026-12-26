@@ -855,6 +855,9 @@ def _dispatch_one(
         finished = forget_result_narration(tool, data)
         if finished:
             out["narration"] = finished
+        # What a browser step clicked or typed into: its call only had a ref.
+        if isinstance(event.get("target"), str) and event["target"]:
+            out["target"] = event["target"]
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
             out["latency_ms"] = latency_ms

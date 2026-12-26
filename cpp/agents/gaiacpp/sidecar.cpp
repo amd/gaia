@@ -235,6 +235,30 @@ struct TurnTally {
     long outputTokens = 0;
 };
 
+/// What a step list may show of a browser call that can type. Never the typed text, under
+/// any key: it can be a password.
+json shownBrowserArgs(const json& args) {
+    json out = json::object();
+    if (!args.is_object()) return out;
+    for (const char* key : {"tool", "ref", "press_enter", "url", "direction", "pages"}) {
+        if (args.contains(key) && !args[key].is_structured()) out[key] = args[key];
+    }
+    if (args.contains("args")) out["args"] = shownBrowserArgs(args["args"]);
+    if (args.contains("steps") && args["steps"].is_array()) {
+        for (const json& step : args["steps"]) out["steps"].push_back(shownBrowserArgs(step));
+    }
+    return out;
+}
+
+json argsForStep(const std::string& tool, const json& args) {
+    // Any other browser_ name can carry typed text, one the model made up too.
+    static const std::set<std::string> typesNothing = {
+        "browser_open", "browser_snapshot", "browser_click",  "browser_upload",         "browser_scroll",   "browser_find",
+        "browser_back", "browser_tabs",     "browser_browse", "browser_wait_for_login", "browser_sessions", "browser_login"};
+    const std::string name = detail::lowerAscii(tool);
+    return name.rfind("browser_", 0) == 0 && !typesNothing.count(name) ? shownBrowserArgs(args) : args;
+}
+
 // Agent console output -> the UI's canonical SSE events.
 class SidecarConsole : public OutputHandler {
 public:
@@ -295,6 +319,10 @@ public:
         if (toolName != kPlanTool) ++tools_;
     }
     void printToolComplete() override {}
+    /// Names what a finished browser step used, for the step list only.
+    void setActionTarget(std::function<std::string()> target) { actionTarget_ = std::move(target); }
+    /// The registered tool a name the model wrote runs.
+    void setToolNamed(std::function<std::string(const std::string&)> named) { toolNamed_ = std::move(named); }
     void prettyPrintJson(const json& data, const std::string& title) override {
         std::string tool;
         {
@@ -304,9 +332,23 @@ public:
         // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
         if (tool == kPlanTool) return;
         if (title == "Tool Args") {
-            emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
+            json args = data.is_object() ? data : json::object();
+            ran_ = registered(tool);
+            if (ran_ == "call_tool") {
+                const auto inner = args.find("name");
+                if (inner != args.end() && inner->is_string()) ran_ = registered(inner->get<std::string>());
+                if (args.contains("arguments")) args["arguments"] = argsForStep(ran_, args["arguments"]);
+            } else {
+                args = argsForStep(ran_, args);
+            }
+            emit({{"type", "tool_call"}, {"tool", tool}, {"args", std::move(args)}});
         } else if (title == "Tool Result") {
-            emit({{"type", "tool_result"}, {"tool", tool}, {"data", data}});
+            json event = {{"type", "tool_result"}, {"tool", tool}, {"data", data}};
+            const std::string target = actionTarget_ ? actionTarget_() : "";
+            if (!target.empty() && (ran_ == "browser_click" || ran_ == "browser_type" || ran_ == "browser_upload")) {
+                event["target"] = target;
+            }
+            emit(std::move(event));
         }
     }
     void printError(const std::string& m) override { emit({{"type", "status"}, {"message", m}}); }
@@ -404,6 +446,10 @@ private:
     std::mutex mu_;
     std::shared_ptr<Run> run_;
     std::string tool_;
+    std::string ran_;  // the tool the last call ran, behind call_tool too
+    std::function<std::string()> actionTarget_;
+    std::function<std::string(const std::string&)> toolNamed_;
+    std::string registered(const std::string& name) const { return toolNamed_ ? toolNamed_(name) : name; }
     bool reasoning_ = false;
     int tools_ = 0;
 };
@@ -1123,6 +1169,13 @@ private:
         });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
+        consolePtr->setActionTarget(
+            [owner = agent.get()] { return owner->browserPane() ? owner->browserPane()->takeLastActionTarget() : std::string(); });
+        consolePtr->setToolNamed([owner = agent.get()](const std::string& name) {
+            const ToolRegistry& tools = owner->toolRegistry();
+            const std::string resolved = tools.findTool(name) ? name : tools.resolveName(name);
+            return resolved.empty() ? name : resolved;
+        });
         agent->setOutputHandler(std::move(console));
         // A chat's tools follow its own switches, so a config glob may match nothing here: said once.
         std::vector<std::string> unmatched;
@@ -1337,7 +1390,7 @@ private:
                 run->push({{"type", "status"},
                            {"level", "warning"},
                            {"message", "Full access is on, so GAIA didn't ask first."},
-                           {"auto_approved", {{"action", shownTool}, {"args", args}}}});
+                           {"auto_approved", {{"action", shownTool}, {"args", argsForStep(tool, args)}}}});
             }
             return ToolConfirmResult::ALLOW_ONCE;
         }
