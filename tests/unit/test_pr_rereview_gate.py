@@ -205,7 +205,9 @@ def _init_repo(tmp_path: Path) -> tuple[Path, Path]:
 
 def _advance_main(work: Path, rel: str = "other.txt", content: str = "main\n") -> None:
     _git(work, "checkout", "main")
-    (work / rel).write_text(content, encoding="utf-8")
+    target = work / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
     _git(work, "add", rel)
     _git(work, "commit", "-m", f"update {rel}")
     _git(work, "push", "origin", "main")
@@ -233,6 +235,7 @@ def test_workflow_contract_separates_gate_and_rereview():
     needs_list = [needs] if isinstance(needs, str) else list(needs)
     assert "pr-rereview-gate" in needs_list
 
+    assert "!cancelled()" in rereview["if"]
     assert "needs.pr-rereview-gate.result == 'success'" in rereview["if"]
     assert "needs.pr-rereview-gate.result == 'failure'" in rereview["if"]
     assert "needs.pr-rereview-gate.outputs.skip != 'true'" in rereview["if"]
@@ -505,7 +508,11 @@ def test_merge_with_whitespace_or_eof_newline_edit_does_not_skip(
     assert _run_check(work, tmp_path, before=before, after=after) == "false"
 
 
-def test_merge_where_review_md_changed_on_base_does_not_skip(tmp_path):
+@pytest.mark.parametrize(
+    "policy_file",
+    ["REVIEW.md", "scripts/audit/missed_bug_classes.md"],
+)
+def test_merge_where_base_review_policy_changed_does_not_skip(tmp_path, policy_file):
     work, _ = _init_repo(tmp_path)
     _git(work, "checkout", "-b", "feature")
     (work / "pr.txt").write_text("pr v1\n", encoding="utf-8")
@@ -513,7 +520,7 @@ def test_merge_where_review_md_changed_on_base_does_not_skip(tmp_path):
     _git(work, "commit", "-m", "pr change")
     before = _git(work, "rev-parse", "HEAD")
 
-    _advance_main(work, rel="REVIEW.md", content="# Review rubric v2\n")
+    _advance_main(work, rel=policy_file, content="# Updated policy\n")
     _git(work, "checkout", "feature")
     _git(work, "merge", "--no-edit", "main")
     after = _git(work, "rev-parse", "HEAD")

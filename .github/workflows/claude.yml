@@ -499,8 +499,9 @@ jobs:
   # the sleeping gate before pr-rereview starts (never sharing a group with
   # pr-rereview, which would let one job cancel the other).
   # Trade-off: a pure base-branch merge skips semantic conflicts (e.g., main renamed a
-  # symbol this PR calls). REVIEW.md changes on base still trigger a re-review, and a
-  # latest verdict of Request changes is never skipped so PR review verdict can clear.
+  # symbol this PR calls). REVIEW.md and scripts/audit/missed_bug_classes.md changes on
+  # base still trigger a re-review, and a latest verdict of Request changes is never
+  # skipped so PR review verdict can clear.
   pr-rereview-gate:
     if: |
       github.repository == 'amd/gaia' &&
@@ -642,7 +643,14 @@ jobs:
 
           try:
               review = latest_review(repo, int(pr_raw), head_ref, head_repo)
-          except (RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
+          except (
+              RuntimeError,
+              subprocess.TimeoutExpired,
+              KeyError,
+              TypeError,
+              ValueError,
+              OSError,
+          ) as exc:
               print(f"::warning title=pr-rereview-gate preflight failed::{exc}")
               emit(False, "Could not verify latest review-verdict artifact")
 
@@ -720,9 +728,9 @@ jobs:
           fi
           mb_before=$(git merge-base "origin/$BASE_REF" "$BEFORE_SHA") || finish
           mb_after=$(git merge-base "origin/$BASE_REF" "$AFTER_SHA") || finish
-          # Re-review when the base review rubric changed across the merge.
-          if ! git diff --no-ext-diff --no-textconv --quiet "$mb_before" "$mb_after" -- REVIEW.md; then
-            echo "REVIEW.md changed on origin/$BASE_REF across merge; running re-review."
+          # Re-review when the base review policy changed across the merge.
+          if ! git diff --no-ext-diff --no-textconv --quiet "$mb_before" "$mb_after" -- REVIEW.md scripts/audit/missed_bug_classes.md; then
+            echo "Base review policy (REVIEW.md or scripts/audit/missed_bug_classes.md) changed on origin/$BASE_REF across merge; running re-review."
             finish
           fi
           # Compare each head's diff against its merge-base with origin/$BASE_REF using
@@ -749,6 +757,7 @@ jobs:
     # Dependabot excluded for the same reason as pr-review above.
     # Run when the gate succeeded without skipping, or if the gate failed transiently.
     if: |
+      !cancelled() &&
       (needs.pr-rereview-gate.result == 'success' ||
        needs.pr-rereview-gate.result == 'failure') &&
       needs.pr-rereview-gate.outputs.skip != 'true' &&
