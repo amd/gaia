@@ -10,7 +10,7 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { spawn } = require("child_process");
-const { app, BrowserWindow, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, screen, session, shell } = require("electron");
 
 const PANE = path.join(__dirname, "..", "..", "..", "src", "gaia", "apps", "webui", "services", "browser-pane");
 const { createBrowserPaneService, PANE_PARTITION } = require(path.join(PANE, "ipc.cjs"));
@@ -62,10 +62,13 @@ app.whenReady().then(async () => {
   );
   const modelPort = await listen(model);
 
-  // Drawn, so pages behave as they do in the app, but never on the user's screen and never focused.
-  const win = new BrowserWindow({
-    show: false, x: -32000, y: -32000, width: 900, height: 700, focusable: false, skipTaskbar: true,
-  });
+  // Drawn, so pages behave as they do in the app, but off every screen (except in CI) and never focused.
+  const at = process.env.CI ? 40 : -32000;
+  const win = new BrowserWindow({ show: false, x: at, y: at, width: 900, height: 700, focusable: false, skipTaskbar: true });
+  const b = win.getBounds();
+  const onScreen = screen.getAllDisplays().some(({ bounds: d }) =>
+    b.x < d.x + d.width && b.x + b.width > d.x && b.y < d.y + d.height && b.y + b.height > d.y);
+  if (onScreen && !process.env.CI) throw new Error("The test window would show on this screen, so it was not opened.");
   const devServers = { list: () => [] };
   const pane = createBrowserPaneService({
     ipcMain, session: session.fromPartition(PANE_PARTITION), shell, userDataDir: app.getPath("userData"),
@@ -139,8 +142,7 @@ app.whenReady().then(async () => {
   const opened = await turn(["browser_open", { url: `http://127.0.0.1:${sitePort}/` }]);
   const ref = (opened.said.join().match(/g\d+e\d+/) || [])[0];
   refused.click = await turn(["browser_click", { ref }]);
-  const [x, y] = win.getPosition();
-  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, refused, opened, at: [x, y], focused: win.isFocused() })}`);
+  console.log(`FIXTURE ${JSON.stringify({ gaiaPort, refused, opened })}`);
   app.quit();
 }).catch((err) => {
   console.error(err);
