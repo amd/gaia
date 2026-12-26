@@ -276,7 +276,6 @@ function App() {
                 }
                 // A new pinned embedded server is an update, not first-run setup: the models stay.
                 if (!check.ready && check.stage === 'upgrade') {
-                    setSetup({ state: 'upgrading' });
                     // A re-check after the wait timed out finds that update still going: follow it.
                     const run = await api.getSetupStatus();
                     // A reload shares the backend and its last refusal. Only an explicit retry
@@ -284,6 +283,7 @@ function App() {
                     if (waitForStart && run.upgrade_embedded && run.state === 'failed' && run.error && serverInUse(run.error)) {
                         throw new UpgradeFailed(run.error);
                     }
+                    setSetup({ state: 'upgrading' });
                     const updating = run.upgrade_embedded && (run.state === 'running' || run.state === 'verifying');
                     if (!updating) await api.startSetup(remote, false, { upgradeEmbedded: true });
                     await waitForEmbeddedUpgrade();
