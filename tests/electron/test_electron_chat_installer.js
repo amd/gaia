@@ -183,7 +183,8 @@ describe('Chat App Installer Readiness', () => {
 
     it('should default to the same port the Electron app connects to', () => {
       const server = fs.readFileSync(path.join(BACKEND_PATH, 'server.py'), 'utf8');
-      expect(server).toMatch(/^from gaia\.ports import AGENT_UI_PORT\r?$/m);
+      // The server also imports helpers from gaia.ports when it registers the desktop port.
+      expect(server).toMatch(/^from gaia\.ports import (?:\w+, )*AGENT_UI_PORT(?:, \w+)*\r?$/m);
       expect(server).toMatch(/^DEFAULT_PORT = AGENT_UI_PORT\r?$/m);
       expect(server).not.toContain('4001');
 

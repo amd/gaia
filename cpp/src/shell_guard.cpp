@@ -2152,10 +2152,15 @@ private:
             const size_t host = url.rfind("http://", 0) == 0 ? 7 : url.rfind("https://", 0) == 0 ? 8 : 0;
             // curl writes out `{a,b}` and `[1-3]` into several addresses. `[::1]` alone is an address.
             const size_t rest = host > 0 && url.compare(host, 5, "[::1]") == 0 ? host + 5 : host;
-            if (host == 0 || url.find_first_of("{}[]", rest) != std::string::npos ||
-                url.substr(host, url.find_first_of("/?#", host) - host).find('@') != std::string::npos) {
-                return false;
-            }
+            if (host == 0 || url.find_first_of("{}[]", rest) != std::string::npos) return false;
+            // Only check a host written out literally. Escapes in the path or query are fine.
+            const auto authority = url.substr(host, url.find_first_of("/?#", host) - host);
+            const size_t end = rest > host ? rest - host : authority.find(':');
+            const auto name = authority.substr(0, end);
+            constexpr auto hostChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
+            if (name.empty() || (name != "[::1]" && name.find_first_not_of(hostChars) != std::string::npos)) return false;
+            if (end < authority.size() && (authority[end] != ':' || end + 1 == authority.size() ||
+                authority.find_first_not_of("0123456789", end + 1) != std::string::npos)) return false;
         }
         out_.requested.insert(out_.requested.end(), request->urls.begin(), request->urls.end());
         return true;

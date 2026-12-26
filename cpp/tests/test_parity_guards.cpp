@@ -1119,6 +1119,22 @@ TEST(ShellPrivateFetchTest, AGrantThatNamesThePortCoversTheNextRequest) {
     fs::remove_all(work);
 }
 
+TEST(ShellPrivateFetchTest, OnlyAnExplicitHostCanBeCheckedAsAPlainRequest) {
+    const auto judge = [](const std::string& url) {
+        return judgeShellCommand("curl -s '" + url + "'", fs::current_path().u8string(), {}, nullptr);
+    };
+    for (const char* url : {"https:///example.test/file", "https://%65xample.test/", "https://:443/"}) {
+        const auto report = judge(url);
+        EXPECT_FALSE(report.unchecked.empty()) << url;
+        EXPECT_TRUE(report.requested.empty()) << url;
+    }
+    for (const char* url : {"https://example.test:443/a%20b?x=%25", "http://[::1]:8123/"}) {
+        const auto report = judge(url);
+        EXPECT_TRUE(report.unchecked.empty()) << url;
+        EXPECT_EQ(report.requested, std::vector<std::string>{url}) << url;
+    }
+}
+
 // Auto asks about every call whose card carries a note, so these are the calls it may run by itself.
 TEST(ShellPrivateFetchTest, OnlyAServerOfTheChatsFolderAndItsPortCarryNoWarning) {
     if (BashTools::detectShell().empty()) GTEST_SKIP() << "without bash GAIA reads no command line";
