@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <regex>
 #include <set>
+#include <string_view>
 #include <vector>
 
 namespace gaia {
@@ -568,11 +569,11 @@ bool looksGenerated(const std::string& text, std::size_t from, std::size_t to) {
 }
 
 // A template or a stand-in for a secret, not a secret.
-bool isPlaceholder(const std::string& v) {
+bool isPlaceholder(const std::string& v, bool allowExampleWords = true) {
     if (v.empty()) return true;
     static const std::set<std::string> words = {"password", "passwd",  "pass",       "pwd",          "secret",
                                                 "token",    "changeme", "example",    "mypassword",   "yourpassword"};
-    if (words.count(lowerCopy(v))) return true;
+    if (allowExampleWords && words.count(lowerCopy(v))) return true;
     const std::size_t n = v.size();
     if (v[0] == '{') {
         std::size_t i = 1;
@@ -889,6 +890,299 @@ std::string redactCredentials(const std::string& text) {
 
 std::string redactFileText(const std::string& text) {
     return maskPrivateKeys(maskTokens(maskSecretQueries(maskUserinfo(text, true), true), true));
+}
+
+namespace {
+// Settings-file indexing shares its contract with gaia.credential_shapes and
+// tests/fixtures/config_secret_cases.json. Scan, don't recursively parse, long
+// lines: a generated settings file may contain an entire table on one line.
+using View = std::string_view;
+
+View trimSetting(View s, View chars = " \t\"';,") {
+    const auto first = s.find_first_not_of(chars);
+    if (first == View::npos) return {};
+    return s.substr(first, s.find_last_not_of(chars) - first + 1);
+}
+
+bool hasSuffix(View s, View suffix) {
+    return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
+}
+
+bool secretSettingName(View name) {
+    if (hasSuffix(name, "Pass")) return true;
+    const std::string lower = lowerCopy(std::string(name));
+    View key(lower);
+    if (hasSuffix(key, "s") && !hasSuffix(key, "ss")) key.remove_suffix(1);
+    for (const auto* suffix : {"password", "passwd", "passphrase", "pwd", "secret", "token",
+                               "credential", "requirepass", "masterauth"}) {
+        if (hasSuffix(key, suffix)) return true;
+    }
+    if (hasSuffix(key, "pass")) return key.size() == 4 || !isAlpha(key[key.size() - 5]);
+    if (!hasSuffix(key, "key")) return false;
+    key.remove_suffix(3);
+    if (!key.empty() && (key.back() == '.' || key.back() == '-' || key.back() == '_')) key.remove_suffix(1);
+    for (const auto* prefix : {"api", "access", "account", "auth", "private", "secret", "encryption", "signing", "shared"}) {
+        if (hasSuffix(key, prefix)) return true;
+    }
+    return false;
+}
+
+bool secretGroup(View lowerName) {
+    return hasSuffix(lowerName, "s") && !hasSuffix(lowerName, "credentials") && !hasSuffix(lowerName, "pass") &&
+           secretSettingName(lowerName);
+}
+
+bool secretSettingValue(View lowerName, View raw) {
+    const View value = trimSetting(raw);
+    if (value.empty()) return false;
+    if (hasSuffix(lowerName, "tokens") && std::all_of(value.begin(), value.end(), isDigit)) return false;
+    static const std::set<std::string> switches = {
+        "true", "false", "yes", "no", "on", "off", "none", "null", "~", "read", "write"};
+    if (switches.count(lowerCopy(std::string(value)))) return false;
+    // A named password such as "changeme" is still a password.
+    return !isPlaceholder(std::string(value), false);
+}
+
+void skipSettingSpace(View line, size_t& pos) {
+    while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t')) ++pos;
+}
+
+struct Setting {
+    View name;
+    size_t start = 0;
+    bool commented = false;
+};
+
+Setting readSetting(View line, size_t pos, bool inTable) {
+    bool commented = false;
+    if (!inTable) {
+        if (line.substr(0, 3) == "\xEF\xBB\xBF") pos += 3;
+        skipSettingSpace(line, pos);
+        const auto first = pos;
+        while (pos < line.size() && (line[pos] == '#' || line[pos] == ';' || line[pos] == '!')) ++pos;
+        commented = pos > first;
+        skipSettingSpace(line, pos);
+        if (pos + 1 < line.size() && line[pos] == '-' && isSpace(line[pos + 1])) ++pos;
+        skipSettingSpace(line, pos);
+        for (const auto* command : {"export", "set"}) {
+            const auto end = pos + std::strlen(command);
+            if (end < line.size() && isSpace(line[end]) && lowerCopy(std::string(line.substr(pos, end - pos))) == command) {
+                size_t next = end;
+                skipSettingSpace(line, next);
+                if (next < line.size() && line[next] != '=' && line[next] != ':') pos = next;
+                break;
+            }
+        }
+    }
+    skipSettingSpace(line, pos);
+    if (pos < line.size() && (line[pos] == '"' || line[pos] == '\'')) ++pos;
+    const auto first = pos;
+    while (pos < line.size()) {
+        const char c = line[pos];
+        if (!isWord(c) && static_cast<unsigned char>(c) < 128 && c != '.' && c != '-' && c != '[' &&
+            c != ']' && c != '/') break;
+        ++pos;
+    }
+    if (pos == first) return {};
+    const View name = line.substr(first, pos - first);
+    if (pos < line.size() && (line[pos] == '"' || line[pos] == '\'')) ++pos;
+    const auto afterName = pos;
+    skipSettingSpace(line, pos);
+    if (pos < line.size() && (line[pos] == '=' || line[pos] == ':')) {
+        ++pos;
+        skipSettingSpace(line, pos);
+    } else {
+        // A space alone separates a setting only for forms like "requirepass VALUE".
+        if (inTable || pos == afterName || pos == line.size()) return {};
+        if (trimSetting(line.substr(pos), " \t").find_first_of(" \t") != View::npos) return {};
+    }
+    return {name, pos, commented};
+}
+
+bool opensSettingMap(View value) {
+    if (value.empty() || value.front() != '{') return false;
+    return value.find_first_not_of(" \t", 1) == View::npos || !readSetting(value, 1, true).name.empty();
+}
+
+void appendInlineSettings(std::string& out, View line, std::string group = {}) {
+    size_t copied = 0, pos = 0, previous = 0;
+    bool namesValue = false;
+    while ((pos = line.find_first_of("{,;\"'", pos)) != View::npos) {
+        if (line.substr(previous, pos - previous).find('}') != View::npos) {
+            group.clear();
+            namesValue = false;
+        }
+        const Setting item = readSetting(line, ++pos, true);
+        previous = pos;
+        if (item.name.empty()) continue;
+        pos = item.start;
+        const auto lower = lowerCopy(std::string(item.name));
+        if (opensSettingMap(line.substr(pos))) {
+            if (secretGroup(lower)) group = lower;
+            continue;
+        }
+        const bool secret = !group.empty() || secretSettingName(item.name) || (namesValue && lower == "value");
+        if (!secret) {
+            if (lower == "name" || lower == "key") {
+                size_t begin = pos;
+                if (begin < line.size() && (line[begin] == '"' || line[begin] == '\'')) ++begin;
+                size_t end = begin;
+                while (end < line.size() && (isWord(line[end]) || line[end] == '-' || line[end] == '.')) ++end;
+                namesValue = secretSettingName(line.substr(begin, end - begin));
+            }
+            continue;
+        }
+        size_t end = pos;
+        if (pos < line.size() && (line[pos] == '"' || line[pos] == '\'')) {
+            const auto close = line.find(line[pos], pos + 1);
+            end = close == View::npos ? line.size() : close + 1;
+        } else {
+            end = line.find_first_of(",;}\"'", pos);
+            if (end == View::npos) end = line.size();
+        }
+        const View value = line.substr(pos, end - pos);
+        if (secretSettingValue(group.empty() ? lower : group, value)) {
+            out += line.substr(copied, pos - copied);
+            out += kRedacted;
+            copied = pos = end;
+        }
+    }
+    out += line.substr(copied);
+}
+
+struct SettingLine {
+    View text;
+    View ending;
+    size_t next;
+};
+
+// Keep only the current line and lookahead, even for files with millions of blank lines.
+SettingLine settingLine(View input, size_t pos) {
+    const auto end = std::min(input.find_first_of("\r\n", pos), input.size());
+    const size_t next = end == input.size() ? end : end + (input.substr(end, 2) == "\r\n" ? 2 : 1);
+    return {input.substr(pos, end - pos), input.substr(end, next - end), next};
+}
+
+bool childSetting(View body) {
+    if (body.substr(0, 2) == "- " || body.substr(0, 2) == "-\t") body.remove_prefix(2);
+    const auto end = body.find_first_of(" \t:=");
+    if (end == 0 || end == View::npos) return false;
+    const auto sep = body.find_first_not_of(" \t", end);
+    if (sep == View::npos) return false;
+    // Continuation values like "fixture:blue" and base64 padding aren't fields.
+    if (body[sep] == ':') return sep + 1 == body.size() || isSpace(body[sep + 1]);
+    const auto value = body.find_first_not_of(" \t", sep + 1);
+    return body[sep] == '=' && value != View::npos && body[value] != '=';
+}
+
+SettingLine settingEnd(View input, SettingLine first, View value) {
+    SettingLine last = first;
+    if (hasSuffix(value, "\\")) {
+        while (last.next < input.size() && hasSuffix(last.text, "\\")) last = settingLine(input, last.next);
+        return last;
+    }
+    const auto quote = value.substr(0, 3);
+    if (quote == "\"\"\"" || quote == "\'\'\'") {
+        if (value.find(quote, 3) != View::npos) return first;
+        while (last.next < input.size()) {
+            last = settingLine(input, last.next);
+            if (last.text.find(quote) != View::npos) break;
+        }
+        return last;
+    }
+    if (!value.empty() && value.front() == '[') {
+        size_t depth = 0;
+        for (;;) {
+            for (char c : value) {
+                if (c == '[') ++depth;
+                if (c == ']' && depth && --depth == 0) return last;
+            }
+            if (last.next == input.size()) return last;
+            last = settingLine(input, last.next);
+            value = last.text;
+        }
+    }
+    const auto indent = first.text.find_first_not_of(" \t");
+    const bool levelList = first.text[indent] != '-' && (value.empty() || value.substr(0, 2) == "# ");
+    for (size_t pos = first.next; pos < input.size();) {
+        const auto next = settingLine(input, pos);
+        pos = next.next;
+        const auto level = next.text.find_first_not_of(" \t");
+        if (level == View::npos) continue;
+        const View body = next.text.substr(level);
+        const bool list = body == "-" || body.substr(0, 2) == "- ";
+        if (level < indent || (level == indent && !(list && levelList))) break;
+        if (last.next == first.next && trimSetting(value, " \t\"'").empty() && childSetting(body)) break;
+        last = next;
+    }
+    return last;
+}
+
+}  // namespace
+
+std::string redactConfigSecrets(const std::string& text) {
+    const std::string masked = redactFileText(text);
+    const View input(masked);
+    std::string out;
+    out.reserve(input.size());
+    bool namesValue = false;
+    std::string group;
+    size_t groupIndent = View::npos, childIndent = View::npos;
+    for (size_t offset = 0; offset < input.size();) {
+        const auto current = settingLine(input, offset);
+        offset = current.next;
+        const View line = current.text;
+        const Setting item = readSetting(line, 0, false);
+        const auto lower = lowerCopy(std::string(item.name));
+        const View value = line.substr(item.start);
+        const View body = trimSetting(line, " \t");
+        const auto indent = line.find_first_not_of(" \t");
+        if (!body.empty() && !item.commented) {
+            if (body.front() == '[' && body.back() == ']') {
+                auto section = lowerCopy(std::string(trimSetting(body, "[]")));
+                group = secretGroup(section) ? section : "";
+                groupIndent = childIndent = View::npos;  // INI/TOML section
+                out += line;
+                out += current.ending;
+                continue;
+            }
+            if (groupIndent != View::npos && indent <= groupIndent) group.clear();
+            else if (childIndent == View::npos) childIndent = indent;
+        }
+        const bool inGroup = !group.empty() && !item.name.empty() && indent == childIndent && body.front() != '-' &&
+                             !(item.commented && trimSetting(value).find(' ') != View::npos);
+        const std::string label = inGroup ? group : lower;
+        const bool secret = inGroup || secretSettingName(item.name) || (namesValue && lower == "value");
+        const bool plural = secretGroup(lower);
+        if (plural && !item.commented && (value.empty() || trimSetting(value, " \t") == "{")) {
+            group = lower;
+            groupIndent = line.find_first_not_of(" \t-");
+            childIndent = View::npos;
+        }
+        if (line.find_first_not_of(" \t") != View::npos) {
+            namesValue = (lower == "name" || lower == "key") && secretSettingName(trimSetting(value));
+        }
+        const bool present = !trimSetting(value).empty();
+        if (secret && opensSettingMap(value)) {
+            out += line.substr(0, item.start);
+            appendInlineSettings(out, value, plural ? lower : "");
+        } else if (!secret || (present && !secretSettingValue(label, value))) {
+            appendInlineSettings(out, line);
+        } else {
+            const auto last = item.commented ? current : settingEnd(input, current, value);
+            if (present || last.next != current.next) {
+                out += line.substr(0, item.start);
+                out += kRedacted;
+            } else {
+                out += line;
+            }
+            out += last.ending;
+            offset = last.next;
+            continue;
+        }
+        out += current.ending;
+    }
+    return out;
 }
 
 bool holdsCredentials(const std::string& text) { return !text.empty() && redactFileText(text) != text; }

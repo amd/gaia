@@ -457,6 +457,27 @@ TEST(SecretsTest, APrivateKeyInToolOutputIsMasked) {
     EXPECT_EQ(gaia::redactCredentials(cert), cert) << "a certificate is public";
 }
 
+TEST(CredentialMaskParityTest, DenseLinesAndRepeatedLabelsReachTheLastSetting) {
+    std::string labels = "items: ";
+    for (int i = 0; i < 20000; ++i) labels += "{name: a";
+    const std::string input = labels + "{password: fixture-blue}\n" + std::string(1000000, '\n') + "password=hidden";
+    const auto masked = redactConfigSecrets(input);
+    EXPECT_EQ(masked.find("fixture-blue"), std::string::npos);
+    EXPECT_EQ(masked.find("hidden"), std::string::npos);
+    EXPECT_NE(masked.find("password=[redacted]"), std::string::npos);
+}
+
+TEST(CredentialMaskParityTest, SettingsFilesMatchThePythonIndex) {
+    std::ifstream in(std::filesystem::u8path(GAIA_REPO_FIXTURES_DIR) / "config_secret_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/config_secret_cases.json is missing";
+    const json fixture = json::parse(in);
+    ASSERT_FALSE(fixture.at("cases").empty());
+    for (const auto& c : fixture.at("cases")) {
+        const std::string input = c.at("input");
+        EXPECT_EQ(redactConfigSecrets(input), c.at("masked").get<std::string>()) << input;
+    }
+}
+
 // Python runs the same table in tests/unit/test_credential_mask_parity.py.
 TEST(CredentialMaskParityTest, MasksASavedTurnAsThePythonAgentDoes) {
     std::ifstream in(std::filesystem::u8path(GAIA_REPO_FIXTURES_DIR) / "credential_mask_cases.json");
